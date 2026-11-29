@@ -148,13 +148,15 @@ pub fn node_frame(session: &Session, node: NodeId, frame_px: [u32; 2], rect: Rec
     // Only a single direct control consumer is unambiguous; don't reuse brush_plan's
     // fallback to an unrelated or upstream view here.
     let standalone = graph.node(node).is_some_and(|n| n.kind == NodeKind::Generator) && graph.input_edge(node, 0).is_none();
-    let control = if standalone && node != viewed {
-        let edges: Vec<_> = graph.edges().iter().filter(|e| e.from == node).collect();
-        if edges.len() == 1 && graph.node(edges[0].to).is_some_and(|n| n.is_control_input(edges[0].to_port)) {
-            frames::handle_chain(graph, edges[0].to, viewed).map(|chain| (edges[0].to, chain))
-        } else { None }
+    // A Generator off the viewed picture's image path edits through the node whose control
+    // input it feeds, when that node lies on the path (with or without its own image input).
+    let direct = frames::handle_chain(graph, node, viewed);
+    let control = if direct.is_none() && graph.node(node).is_some_and(|n| n.kind == NodeKind::Generator) {
+        graph.edges().iter()
+            .filter(|e| e.from == node && graph.node(e.to).is_some_and(|n| n.is_control_input(e.to_port)))
+            .find_map(|e| frames::handle_chain(graph, e.to, viewed).map(|chain| (e.to, chain)))
     } else { None };
-    let (anchor, chain) = match control { Some(c) => c, None => (node, frames::handle_chain(graph, node, viewed)?) };
+    let (anchor, chain) = match control { Some(c) => c, None => (node, direct?) };
     let image = if standalone { ImageId(u64::MAX - node.0) } else { viewed_image };
     let size = if chain.is_empty() {
         (frame_px[0], frame_px[1])
