@@ -110,7 +110,7 @@ pub fn prepare_viewer(viewer: &mut Viewer, session: &Session) {
 impl Tools {
     /// Handles the pointer for the tool of the selected node. Returns a message
     /// for the status bar when something could not be done.
-    pub fn show(&mut self, ui: &egui::Ui, geom: &Geometry, session: &mut Session, frame: [u32; 2]) -> Option<String> {
+    pub fn show(&mut self, ui: &egui::Ui, geom: &Geometry, session: &mut Session, frame: [u32; 2], controls_open: bool) -> Option<String> {
         let mode = session.tool_mode();
         if !matches!(mode, ToolMode::Brush(_)) {
             self.paint = None;
@@ -125,7 +125,8 @@ impl Tools {
                 self.crop(ui, geom, session, node, frame);
                 None
             }
-            ToolMode::None => self.handles.show(ui, geom, session, frame),
+            ToolMode::None if controls_open || crate::handles::picking(session).is_some() => self.handles.show(ui, geom, session, frame),
+            ToolMode::None => None,
         }
     }
 

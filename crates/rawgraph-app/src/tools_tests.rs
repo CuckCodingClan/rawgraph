@@ -79,7 +79,7 @@ impl View {
         let (viewer, tools, s) = (&mut self.viewer, &mut self.tools, &mut self.s);
         let out = self.ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-                crate::app::show_viewer(viewer, tools, s, ui);
+                crate::app::show_viewer(viewer, tools, s, ui, true);
             });
         });
         out.drop_without_applying_deltas();
