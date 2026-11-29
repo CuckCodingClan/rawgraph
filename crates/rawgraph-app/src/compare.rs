@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Vec2};
 use rawgraph_core::{ImageId, graph::NodeId};
 use rawgraph_project::{Flag, ImageEntry};
 
-use crate::viewer::{fit_scale, zoom_around, ZoomMode};
+use crate::viewer::{fit_scale, relative_zoom, zoom_around, ZoomMode};
 
 /// A pane independently follows or pins each selection dimension.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -74,13 +74,12 @@ pub fn halves(rect: Rect) -> (Rect, Rect) {
 /// The scale both halves use: the common fit while in Fit mode.
 pub fn shared_scale(mode: ZoomMode, avail: Vec2, sizes: [Option<Vec2>; 2]) -> f32 {
     match mode {
-        ZoomMode::Custom(s) => s.max(shared_scale(ZoomMode::Fit, avail, sizes)),
         ZoomMode::Relative(factor) => shared_scale(ZoomMode::Fit, avail, sizes) * factor,
         ZoomMode::Fit => sizes.into_iter().flatten().map(|s| fit_scale(avail, s)).fold(f32::INFINITY, f32::min).clamp(1e-4, 1e6),
     }
 }
 
-/// Paints both halves; handles wheel zoom, drag pan and double-click for the pair.
+/// Paints both halves; handles wheel zoom, drag pan and click for the pair.
 pub fn show(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer::Viewer, left: &Half<'_>, right: &Half<'_>) -> f32 {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Compare view"));
@@ -89,7 +88,6 @@ pub fn show(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer
     let (lr, rr) = halves(rect);
     let size_of = |h: &Half<'_>| h.texture.map(|_| Vec2::new(h.size[0] as f32, h.size[1] as f32)).filter(|s| s.x > 0.0 && s.y > 0.0);
     let sizes = [size_of(left), size_of(right)];
-    let ppp = ui.ctx().pixels_per_point();
     let fit = shared_scale(ZoomMode::Fit, lr.size(), sizes);
     let mut scale = shared_scale(view.mode, lr.size(), sizes);
 
@@ -105,22 +103,22 @@ pub fn show(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer
     }
     if response.hovered() {
         let (scroll, pinch, cursor) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
-        if viewer.wheel_navigates { viewer.accumulate_navigation(scroll); }
+        if viewer.wheel_navigates && !ui.input(|i| i.modifiers.ctrl) { viewer.accumulate_navigation(scroll); }
         let factor = pinch * (if viewer.wheel_navigates { 0.0 } else { scroll.y } * 0.0025).exp();
         if (factor - 1.0).abs() > 1e-4 {
-            let new = (scale * factor).clamp(fit, (64.0 / ppp).max(fit));
+            let new = relative_zoom(scale, fit, factor);
             // Zoom around the cursor measured from the centre of the half it is over.
             let centre = cursor.map_or(lr.center(), |c| if c.x < rect.center().x { lr.center() } else { rr.center() });
             let from_centre = cursor.map_or(Vec2::ZERO, |c| c - centre);
             view.pan = zoom_around(view.pan, from_centre, scale, new);
             scale = new;
-            view.mode = if new <= fit { ZoomMode::Fit } else { ZoomMode::Custom(scale) };
+            view.mode = if new <= fit { ZoomMode::Fit } else { ZoomMode::Relative(scale / fit) };
         }
     }
     if response.dragged() {
         view.pan += response.drag_delta();
         if matches!(view.mode, ZoomMode::Fit) {
-            view.mode = ZoomMode::Custom(scale);
+            view.mode = ZoomMode::Relative(scale / fit);
         }
     }
     if matches!(view.mode, ZoomMode::Fit) {
@@ -214,6 +212,20 @@ mod tests {
     }
 
     #[test]
+    fn unequal_small_images_keep_relative_zoom_when_resized() {
+        let avail = Vec2::new(800.0, 600.0);
+        let sizes = [Some(Vec2::new(40.0, 20.0)), Some(Vec2::new(20.0, 50.0))];
+        let fit = shared_scale(ZoomMode::Fit, avail, sizes);
+        let zoom = relative_zoom(fit, fit, 2.5);
+        let mode = ZoomMode::Relative(zoom / fit);
+        let larger = sizes.map(|s| s.map(|v| v * 10.0));
+        let new_scale = shared_scale(mode, avail, larger);
+        assert!((new_scale / shared_scale(ZoomMode::Fit, avail, larger) - 2.5).abs() < 1e-6);
+        assert!((sizes[1].unwrap() * zoom - larger[1].unwrap() * new_scale).length() < 1e-4);
+        assert!(zoom > fit);
+    }
+
+    #[test]
     fn both_halves_share_one_scale() {
         let avail = Vec2::new(800.0, 600.0);
         let wide = Some(Vec2::new(1600.0, 1000.0));
@@ -221,7 +233,7 @@ mod tests {
         assert!((shared_scale(ZoomMode::Fit, avail, [wide, wide]) - 0.5).abs() < 1e-6);
         assert!((shared_scale(ZoomMode::Fit, avail, [wide, tall]) - 0.375).abs() < 1e-6, "the portrait image decides: both stay fully visible");
         assert!((shared_scale(ZoomMode::Fit, avail, [None, wide]) - 0.5).abs() < 1e-6);
-        assert_eq!(shared_scale(ZoomMode::Custom(2.0), avail, [wide, tall]), 2.0);
+        assert_eq!(shared_scale(ZoomMode::Relative(2.0), avail, [wide, tall]), 0.75);
         assert!(shared_scale(ZoomMode::Fit, avail, [None, None]) > 0.0);
         let (l, r) = halves(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 500.0)));
         assert!(l.max.x < r.min.x && (l.width() - r.width()).abs() < 1e-3);
