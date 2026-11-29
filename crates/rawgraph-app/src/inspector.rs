@@ -544,8 +544,18 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
         }
         WidgetKind::Combo => {
             let rawgraph_core::ParamKind::Choice(options) = spec.kind else { return };
-            let label_resp = show_label.then(|| ui.label(label.clone()));
             let mut idx = (current.max(0.0).round() as usize).min(options.len().saturating_sub(1));
+            if let Some(swatch) = session.project.graph.node(id).and_then(|n| crate::icons::swatch_for(n.kind, spec.name)) {
+                let label_resp = ui.label(label.clone());
+                let (changed, _) = crate::icons::swatch_row(ui, options, &mut idx, swatch);
+                if changed { value = idx as f32; }
+                publish_menu(&label_resp, session, id, spec);
+                if (value - current).abs() > f32::EPSILON {
+                    if let Some(n) = session.project.graph.node_mut(id) { n.set_param(spec.name, image, value); }
+                }
+                return;
+            }
+            let label_resp = show_label.then(|| ui.label(label.clone()));
             let combo = egui::ComboBox::from_id_salt((id.0, spec.name))
                 .selected_text(options.get(idx).copied().unwrap_or(""))
                 .width((ui.available_width() - 8.0).max(80.0))
@@ -602,7 +612,9 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
 
 /// Right-click menu of a parameter: publish it on the group the node is in, or unpublish it.
 fn publish_menu(resp: &egui::Response, session: &mut Session, id: rawgraph_core::NodeId, spec: &rawgraph_core::graph::ParamSpec) {
-    resp.context_menu(|ui| {
+    // Own popup id: the default one (`widget id + "popup"`) is the combo box's own popup, and the
+    // context menu closes it on every left click, so a dropdown could never be opened.
+    egui::Popup::context_menu(resp).id(resp.id.with("publish_menu")).show(|ui| {
         let Some(group) = session.project.graph.parent_of(id) else {
             ui.add_enabled(false, egui::Button::new("Publish to group"))
                 .on_disabled_hover_text("This node is not inside a group. Select nodes and press Ctrl+G to make one.");
@@ -921,6 +933,47 @@ mod tests {
         let id = s.project.graph.add_node(kind, [0.0, 0.0]);
         s.selected_node = Some(id);
         (s, id)
+    }
+
+    #[test]
+    fn the_filter_kernel_menu_selects_every_kernel() {
+        use eframe::egui::{Event, PointerButton, Modifiers, Pos2};
+        let (mut s, id) = session_with(NodeKind::Blur);
+        let src = s.node_by_index(0).unwrap();
+        s.project.graph.connect(src, id, 0).unwrap();
+        let img = s.current_image();
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut frame = |s: &mut Session, events: Vec<Event>| {
+            t += 0.05;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 1400.0))), time: Some(t), events, ..Default::default() };
+            let out = ctx.run_ui(input, |ui| { egui::CentralPanel::default().show(ui, |ui| show(ui, s)); });
+            let mut found = Vec::new();
+            fn walk(shape: &egui::Shape, rect: egui::Rect, into: &mut Vec<(String, egui::Rect)>) {
+                match shape {
+                    egui::Shape::Text(t) => into.push((t.galley.text().to_owned(), egui::Rect::from_min_size(t.pos, t.galley.size()))),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, rect, into)),
+                    _ => {}
+                }
+            }
+            for c in &out.shapes { walk(&c.shape, c.clip_rect, &mut found); }
+            out.drop_without_applying_deltas();
+            found
+        };
+        let click = |p: Pos2| vec![Event::PointerMoved(p), Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }, Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }];
+        frame(&mut s, vec![]);
+        let options = ["Box", "Lens (disk)", "Motion", "Median"];
+        for (want, name) in [(1, options[0]), (2, options[1]), (3, options[2]), (7, options[3])] {
+            let texts = frame(&mut s, vec![]);
+            let current = ["Gaussian", "Box", "Lens (disk)", "Motion", "Median"];
+            let (_, combo) = texts.iter().find(|(t, _)| current.contains(&t.as_str())).expect("kernel combo is shown").clone();
+            let texts = frame(&mut s, click(combo.center()));
+            let texts = if texts.iter().any(|(t, _)| t == name) { texts } else { frame(&mut s, vec![]) };
+            let (_, item) = texts.iter().rev().find(|(t, _)| t == name).unwrap_or_else(|| panic!("{name} missing in the open menu")).clone();
+            frame(&mut s, click(item.center()));
+            frame(&mut s, vec![]);
+            assert_eq!(s.project.graph.node(id).unwrap().choice("kernel", img), want, "selecting {name}");
+        }
     }
 
     #[test]
