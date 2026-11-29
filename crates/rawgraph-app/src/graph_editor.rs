@@ -461,7 +461,7 @@ impl Default for GraphEditor {
     fn default() -> Self {
         Self {
             pan: Vec2::ZERO,
-            zoom: 1.0,
+            zoom: DEFAULT_GRAPH_ZOOM,
             frame_all_pending: true,
             frame_all_delay: 2,
             auto_framed: false,
@@ -497,10 +497,10 @@ pub fn bounds_in(graph: &Graph, level: Option<NodeId>) -> Option<Rect> {
     rect
 }
 
-/// Smallest zoom the automatic framing uses: the smallest node text (10.5
-/// graph units) then still measures about 9 points on screen.
-pub const MIN_READABLE_ZOOM: f32 = 0.86;
-const MAX_FIT_ZOOM: f32 = 1.4;
+/// The normal canvas scale, matching the old graph at roughly 77% zoom.
+const DEFAULT_GRAPH_ZOOM: f32 = 0.77;
+/// Automatic framing stops here on crowded canvases instead of shrinking without limit.
+const MIN_READABLE_ZOOM: f32 = 0.72;
 const FRAME_MARGIN: f32 = 36.0;
 
 /// Pan and zoom that show `content` in `viewport` (pan is relative to the
@@ -511,7 +511,7 @@ const FRAME_MARGIN: f32 = 36.0;
 pub fn fit_view(content: Rect, viewport: Rect, focus: Option<Rect>) -> (Vec2, f32) {
     let avail = (viewport.size() - Vec2::splat(2.0 * FRAME_MARGIN)).max(Vec2::splat(40.0));
     let fit = (avail.x / content.width().max(1.0)).min(avail.y / content.height().max(1.0));
-    let zoom = fit.clamp(MIN_READABLE_ZOOM, MAX_FIT_ZOOM);
+    let zoom = fit.clamp(MIN_READABLE_ZOOM, DEFAULT_GRAPH_ZOOM);
     let vp = viewport.size();
     let axis = |vp: f32, c_min: f32, c_max: f32, f: Option<(f32, f32)>| -> f32 {
         let size = (c_max - c_min) * zoom;
@@ -1889,7 +1889,8 @@ mod tests {
         let content = bounds(&g).unwrap();
         let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 400.0));
         let (pan, zoom) = fit_view(content, viewport, None);
-        assert!(zoom >= MIN_READABLE_ZOOM);
+        assert_eq!(zoom, 0.77, "automatic framing must not enlarge a graph past the default scale");
+        assert_eq!(GraphEditor::default().zoom, zoom);
         let tl = content.min.to_vec2() * zoom + pan;
         let br = content.max.to_vec2() * zoom + pan;
         assert!(tl.x >= 0.0 && tl.y >= 0.0, "{tl:?}");
@@ -1906,9 +1907,7 @@ mod tests {
             let (_, zoom) = fit_view(content, viewport, None);
             assert!(zoom >= MIN_READABLE_ZOOM - 1e-6, "{zoom} in {size:?}");
         }
-        // The smallest node text is then still about 9 points.
-        let smallest_text_pt = 10.5 * std::hint::black_box(MIN_READABLE_ZOOM);
-        assert!(smallest_text_pt >= 8.9, "{smallest_text_pt}");
+
         // With a focus, the focused node stays on screen after panning.
         let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 300.0));
         let target = g.nodes().nth(5).unwrap();
