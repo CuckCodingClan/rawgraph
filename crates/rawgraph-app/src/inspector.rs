@@ -187,6 +187,11 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
                 if kind == NodeKind::PointCurve && name == "channel" {
                     continue;
                 }
+                if kind == NodeKind::Generator && name == "gradient_center_y" { continue; }
+                if kind == NodeKind::Generator && name == "gradient_center_x" {
+                    param_pair(ui, session, id, ["gradient_center_x", "gradient_center_y"], ["Center (%)", "X", "Y"], image);
+                    continue;
+                }
                 if let Some(spec) = kind.param_spec(name) {
                     param_widget(ui, session, id, spec, image);
                 }
@@ -579,17 +584,7 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
             menu_resp = Some(resp);
         }
         WidgetKind::Slider | WidgetKind::LogSlider => {
-            let label_resp = ui.add(egui::Label::new(label).sense(egui::Sense::click())).on_hover_text("Double-click to reset to the default");
-            let width = (ui.available_width() - 76.0).max(80.0);
-            if filter_radius {
-                let mut percent = value / 10.0;
-                if crate::fine_slider::show(ui, &mut percent, 0.0..=100.0, spec.default / 10.0, true, &label_resp, width, 3).changed() {
-                    value = percent * 10.0;
-                }
-            } else {
-                crate::fine_slider::show(ui, &mut value, spec.min..=spec.max, spec.default, kind == WidgetKind::LogSlider, &label_resp, width, 3);
-            }
-            menu_resp = Some(label_resp);
+            menu_resp = Some(slider_row(ui, spec, &mut value, &label, filter_radius, kind == WidgetKind::LogSlider, false, EDITOR_WIDTH));
         }
     }
     if let Some(r) = menu_resp {
@@ -597,6 +592,77 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
     }
     if (value - current).abs() > f32::EPSILON {
         session.set_param_selected(id, image, spec.name, value);
+    }
+}
+
+/// Width of the numeric editor at the right end of a slider row.
+const EDITOR_WIDTH: f32 = 64.0;
+/// Narrowest track that still reads as a slider.
+const MIN_TRACK: f32 = 48.0;
+/// The same for the two halves of a paired X / Y row.
+const PAIR_EDITOR_WIDTH: f32 = 56.0;
+const PAIR_MIN_TRACK: f32 = 32.0;
+
+fn label_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color()).size().x)
+}
+
+/// Whether label, a usable track and the value editor fit on one row in the width left.
+fn fits_inline(ui: &egui::Ui, label: &str) -> bool {
+    ui.available_width() >= label_width(ui, label) + MIN_TRACK + EDITOR_WIDTH + ui.spacing().item_spacing.x * 2.0
+}
+
+/// One slider: label, track and editable value on a single row when it fits, stacked otherwise.
+/// `force_inline` keeps the row horizontal (the caller has checked the width).
+#[allow(clippy::too_many_arguments)]
+fn slider_row(ui: &mut egui::Ui, spec: &rawgraph_core::graph::ParamSpec, value: &mut f32, label: &str, filter_radius: bool, log: bool, force_inline: bool, editor_width: f32) -> egui::Response {
+    let spacing = ui.spacing().item_spacing.x;
+    let inline = force_inline || fits_inline(ui, label);
+    let draw = |ui: &mut egui::Ui, value: &mut f32| {
+        let label_resp = ui.add(egui::Label::new(label.to_owned()).sense(egui::Sense::click())).on_hover_text("Double-click to reset to the default");
+        let width = (ui.available_width() - editor_width - spacing).max(20.0);
+        if filter_radius {
+            let mut percent = *value / 10.0;
+            if crate::fine_slider::show_with_editor_width(ui, &mut percent, 0.0..=100.0, spec.default / 10.0, true, &label_resp, width, 3, Some(editor_width)).changed() { *value = percent * 10.0; }
+        } else {
+            crate::fine_slider::show_with_editor_width(ui, value, spec.min..=spec.max, spec.default, log, &label_resp, width, 3, Some(editor_width));
+        }
+        label_resp
+    };
+    if inline { ui.horizontal(|ui| draw(ui, value)).inner } else { draw(ui, value) }
+}
+
+/// Two related normalised sliders (such as a centre X / Y) side by side under one caption when
+/// both fit; two ordinary rows otherwise. Each keeps its own range, default and publish menu.
+fn param_pair(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::NodeId, names: [&str; 2], labels: [&str; 3], image: rawgraph_core::ImageId) {
+    let [caption, short_x, short_y] = labels;
+    let short = [short_x, short_y];
+    let kind = session.project.graph.node(id).map_or(NodeKind::Source, |n| n.kind);
+    let (Some(sx), Some(sy)) = (kind.param_spec(names[0]), kind.param_spec(names[1])) else { return };
+    let specs = [sx, sy];
+    let spacing = ui.spacing().item_spacing.x;
+    let need = label_width(ui, caption) + spacing + 2.0 * (label_width(ui, short[0]).max(label_width(ui, short[1])) + PAIR_MIN_TRACK + PAIR_EDITOR_WIDTH + spacing * 2.0) + spacing;
+    if ui.available_width() < need {
+        for spec in specs { param_widget(ui, session, id, spec, image); }
+        return;
+    }
+    let mut values = specs.map(|s| session.project.graph.node(id).map_or(s.default, |n| n.param(s.name, image)));
+    let before = values;
+    let mut resps = Vec::new();
+    ui.horizontal(|ui| {
+        ui.label(caption);
+        let half = ((ui.available_width() - spacing) / 2.0).max(0.0);
+        for i in 0..2 {
+            ui.allocate_ui_with_layout(egui::vec2(half, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                resps.push(slider_row(ui, specs[i], &mut values[i], short[i], false, false, true, PAIR_EDITOR_WIDTH));
+            });
+        }
+    });
+    for i in 0..2 {
+        publish_menu(&resps[i], session, id, specs[i]);
+        if (values[i] - before[i]).abs() > f32::EPSILON {
+            if let Some(n) = session.project.graph.node_mut(id) { n.set_param(specs[i].name, image, values[i]); }
+        }
     }
 }
 
@@ -1289,4 +1355,9 @@ mod tests {
         }
         assert_eq!(m.param("ev", m.other), 1.0);
     }
+}
+
+#[cfg(test)]
+mod compact_tests {
+    include!("inspector_compact_tests.rs");
 }

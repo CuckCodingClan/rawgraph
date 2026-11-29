@@ -33,6 +33,11 @@ fn value_at(t: f32, min: f32, max: f32, log: bool) -> f32 {
 /// Draw a slider and an independently editable numeric field. The caller draws the label.
 #[allow(clippy::too_many_arguments)]
 pub fn show(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, default: f32, log: bool, label: &egui::Response, width: f32, decimals: usize) -> egui::Response {
+    show_with_editor_width(ui, value, range, default, log, label, width, decimals, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_with_editor_width(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, default: f32, log: bool, label: &egui::Response, width: f32, decimals: usize, editor_width: Option<f32>) -> egui::Response {
     ui.horizontal(|ui| {
     let (min, max) = (*range.start(), *range.end());
     let original = *value;
@@ -77,7 +82,8 @@ pub fn show(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<
     painter.circle_filled(Pos2::new(x, y), 6.0, ui.visuals().widgets.active.fg_stroke.color);
     track_response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), *value as f64, ""));
     track_response = track_response.labelled_by(label.id);
-    let edit = ui.add(egui::DragValue::new(value).range(min..=max).speed((max - min) as f64 / 500.0).max_decimals(decimals)).labelled_by(label.id);
+    let editor = egui::DragValue::new(value).range(min..=max).speed((max - min) as f64 / 500.0).max_decimals(decimals);
+    let edit = if let Some(width) = editor_width { ui.add_sized([width, ui.spacing().interact_size.y], editor) } else { ui.add(editor) }.labelled_by(label.id);
     if *value != original { track_response.mark_changed(); }
     track_response.on_hover_text("Drag or use arrow keys; double-click to reset") | edit
     }).inner
