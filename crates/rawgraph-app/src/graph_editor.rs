@@ -387,6 +387,7 @@ struct Search {
     selected: usize,
 
     connection: Option<ConnDrag>,
+    splice: Option<rawgraph_core::graph::Edge>,
 }
 
 pub struct GraphEditor {
@@ -401,6 +402,8 @@ pub struct GraphEditor {
     framed_size: Vec2,
     conn: Option<ConnDrag>,
     search: Option<Search>,
+    selected_wire: Option<rawgraph_core::graph::Edge>,
+    wire_pos: Pos2,
     menu_graph_pos: [f32; 2],
     /// True while the pointer is over the editor (the app uses it for Tab).
     pub hovered: bool,
@@ -468,6 +471,8 @@ impl Default for GraphEditor {
             framed_size: Vec2::ZERO,
             conn: None,
             search: None,
+            selected_wire: None,
+            wire_pos: Pos2::ZERO,
             menu_graph_pos: [0.0, 0.0],
             hovered: false,
             open_search: false,
@@ -678,7 +683,7 @@ impl GraphEditor {
                 if let Some(c) = pointer {
                     let x = Xform { origin: rect.min, pan: self.pan, zoom: self.zoom };
                     let g = x.to_graph(c);
-                    self.search = Some(Search { graph_pos: [g.x, g.y], screen_pos: c, query: String::new(), selected: 0, connection: None });
+                    self.search = Some(Search { graph_pos: [g.x, g.y], screen_pos: c, query: String::new(), selected: 0, connection: None, splice: None });
                 }
             }
         }
@@ -757,6 +762,7 @@ impl GraphEditor {
 
         // Wires sit behind the nodes: the stored wires as this level shows them.
         let level_edges = session.project.graph.level_edges(level);
+        if self.selected_wire.is_some_and(|e| !level_edges.iter().any(|le| le.edge == e)) { self.selected_wire = None; }
         let mut remove_boundary: Vec<(bool, usize)> = Vec::new();
         if let (Some(open), Some(st)) = (level, stubs) {
             let (mut edges_in, mut edges_out) = (Vec::new(), Vec::new());
@@ -780,6 +786,10 @@ impl GraphEditor {
                 End::Node { node, port } => graph.node(node).and_then(|n| n.output_type(port)).map_or(Color32::GRAY, port_color),
                 End::Boundary { .. } => port_color(PortType::Images),
             };
+            if self.selected_wire == Some(le.edge) {
+                let pts = wire_points(xf.to_screen(a), xf.to_screen(b), self.zoom);
+                painter.add(CubicBezierShape::from_points_stroke(pts, false, Color32::TRANSPARENT, Stroke::new(6.0, Color32::WHITE)));
+            }
             draw_wire(&painter, xf.to_screen(a), xf.to_screen(b), color, self.zoom);
         }
 
@@ -938,6 +948,7 @@ impl GraphEditor {
                     }
                     session.set_node_selection(sel);
                 } else if resp.clicked() {
+                    self.selected_wire = None;
                     let mut sel = session.node_sel.clone();
                     if additive {
                         sel.toggle(id);
@@ -1108,6 +1119,20 @@ impl GraphEditor {
         });
         self.edit.list = list_slot;
         self.groups.macro_list = macro_slot;
+        if graph_focus && !typing && self.search.is_none() && self.selected_wire.is_some()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
+            let p = self.wire_pos;
+            let g = xf.to_graph(p);
+            self.search = Some(Search { graph_pos: [g.x, g.y], screen_pos: p, query: String::new(), selected: 0, connection: None, splice: self.selected_wire });
+        }
+        if bg.clicked() && !space && self.conn.is_none() && self.search.is_none() {
+            if let Some(p) = pointer {
+                let over_port = nearest_input(&inputs, p, self.zoom, None).is_some() || nearest_output(&outputs, p, self.zoom, None).is_some();
+                let over_node = visible.iter().filter_map(|id| session.project.graph.node(*id)).any(|n| Rect::from_min_size(xf.to_screen(Pos2::new(n.pos[0], n.pos[1])), actual_node_size(n) * self.zoom).contains(p));
+                self.selected_wire = if over_port || over_node { None } else { nearest_wire(&session.project.graph, &level_edges, stubs, &xf, p) };
+                self.wire_pos = p;
+            }
+        }
         if bg.double_clicked() && !space && self.conn.is_none() && self.search.is_none() {
             if let Some(p) = pointer {
                 if let Some(edge) = nearest_wire(&session.project.graph, &level_edges, stubs, &xf, p) {
@@ -1155,7 +1180,7 @@ impl GraphEditor {
                     let over_node = visible.iter().filter_map(|id| session.project.graph.node(*id)).any(|n| Rect::from_min_size(xf.to_screen(Pos2::new(n.pos[0], n.pos[1])), actual_node_size(n) * self.zoom).contains(p));
                     if rect.contains(p) && !over_port && !over_node {
                         let g = xf.to_graph(p);
-                        self.search = Some(Search { graph_pos: [g.x, g.y], screen_pos: p, query: String::new(), selected: 0, connection: Some(conn) });
+                        self.search = Some(Search { graph_pos: [g.x, g.y], screen_pos: p, query: String::new(), selected: 0, connection: Some(conn), splice: None });
                     } else { match conn {
                         ConnDrag::FromOutput(src, from_port, old) => {
                             if let Some((to, port, _, _)) = nearest_input(&inputs, p, self.zoom, None) {
@@ -1454,13 +1479,13 @@ impl GraphEditor {
         let mut add_macro: Option<String> = None;
         let q = search.query.to_lowercase();
         let macro_matches: Vec<crate::macros::MacroInfo> = match (&self.recipes_dir, search.connection) {
-            (Some(dir), None) => groups_ui::cached_macro_list(&mut self.groups.macro_list, dir)
+            (Some(dir), None) if search.splice.is_none() => groups_ui::cached_macro_list(&mut self.groups.macro_list, dir)
                 .into_iter()
                 .filter(|m| m.usable && (m.stem.to_lowercase().contains(&q) || "macros".contains(&q) && !q.is_empty() || q.is_empty()))
                 .collect(),
             _ => Vec::new(),
         };
-        let matches: Vec<NodeKind> = node_groups().into_iter().flat_map(|(_, kinds)| kinds).filter(|k| (k.label().to_lowercase().contains(&q) || group_of(*k).to_lowercase().contains(&q)) && search.connection.is_none_or(|c| compatible_port(&session.project.graph, c, *k).is_some())).collect();
+        let matches: Vec<NodeKind> = node_groups().into_iter().flat_map(|(_, kinds)| kinds).filter(|k| (k.label().to_lowercase().contains(&q) || group_of(*k).to_lowercase().contains(&q)) && search.connection.is_none_or(|c| compatible_port(&session.project.graph, c, *k).is_some()) && search.splice.is_none_or(|e| splice_ports(&session.project.graph, e, *k, self.groups.level()).is_some())).collect();
         let total = matches.len() + macro_matches.len();
         search.selected = search.selected.min(total.saturating_sub(1));
 
@@ -1533,9 +1558,11 @@ impl GraphEditor {
             let id = graph.add_node(kind, pos);
             if kind == NodeKind::Source { crate::node_ui::set_source_folder(&mut graph, id, None); }
             if let Some(open) = self.groups.level() {
-                if let Err(e) = graph.adopt(open, &[id]) { status.error(e.to_string()); }
+                if let Err(e) = graph.adopt(open, &[id]) { status.error(e.to_string()); self.search = None; return; }
             }
-            let result = match (search.connection, port) {
+            let result = if let Some(edge) = search.splice {
+                if let Some((input, output)) = splice_ports(&session.project.graph, edge, kind, self.groups.level()) { graph.splice_edge(edge, id, input, output) } else { self.search = None; return; }
+            } else { match (search.connection, port) {
                 (Some(ConnDrag::FromOutput(src, src_port, old)), Some(port)) => {
                     if let Some(edge) = old { graph.disconnect_edge(edge); }
                     graph.connect_ports(src, src_port, id, port)
@@ -1543,13 +1570,14 @@ impl GraphEditor {
                 (Some(ConnDrag::FromInput { node, port }), Some(from_port)) => graph.connect_ports(id, from_port, node, port),
                 (None, _) => Ok(()),
                 _ => { self.search = None; return; }
-            };
+            }};
             match result {
-                Ok(()) => { session.project.graph = graph; session.set_node_selection(NodeSelection::single(id)); status.info(format!("Added {}", kind.label())); }
+                Ok(()) => { self.selected_wire = None; session.project.graph = graph; session.set_node_selection(NodeSelection::single(id)); status.info(format!("Added {}", kind.label())); }
                 Err(e) => status.error(format!("Cannot connect: {e}")),
             }
         }
         if close {
+            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("rawgraph_node_search_text")));
             self.search = None;
         }
     }
@@ -1585,6 +1613,18 @@ fn insert_hdr_panorama(graph: &mut Graph, pos: [f32; 2]) -> (NodeId, NodeId) {
     // Both are image nodes with one image input and output: this connection cannot fail.
     let _ = graph.connect(hdr, pano, 0);
     (hdr, pano)
+}
+
+fn splice_ports(graph: &Graph, edge: rawgraph_core::graph::Edge, kind: NodeKind, level: Option<NodeId>) -> Option<(usize, usize)> {
+    for input in 0..kind.inputs().len() {
+        for output in 0..kind.outputs().len() {
+            let mut trial = graph.clone();
+            let id = trial.add_node(kind, [0.0, 0.0]);
+            if let Some(group) = level { if trial.adopt(group, &[id]).is_err() { continue; } }
+            if trial.splice_edge(edge, id, input, output).is_ok() { return Some((input, output)); }
+        }
+    }
+    None
 }
 
 fn compatible_port(graph: &Graph, conn: ConnDrag, kind: NodeKind) -> Option<usize> {
@@ -2061,6 +2101,31 @@ mod tests {
         fn in_port(&self, id: NodeId, port: usize) -> Pos2 {
             self.xf().to_screen(input_port(self.s.project.graph.node(id).unwrap(), port))
         }
+    }
+
+    #[test]
+    fn wire_click_ctrl_space_cancel_and_insert_undo() {
+        let (mut g, src, exp, _) = loose_graph();
+        g.connect(src, exp, 0).unwrap();
+        let original = g.clone();
+        let edge = g.edges()[0];
+        let mut h = Harness::new(g);
+        let p = h.out_port(src).lerp(h.in_port(exp, 0), 0.5);
+        h.click(p);
+        assert_eq!(h.ed.selected_wire, Some(edge));
+        h.mods = Modifiers::CTRL;
+        h.frame(vec![Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: true, repeat: false, modifiers: Modifiers::CTRL }]);
+        assert!(h.ed.search.is_some());
+        h.mods = Modifiers::NONE;
+        h.key(Key::Escape);
+        assert_eq!(h.s.project.graph, original);
+        h.mods = Modifiers::CTRL;
+        h.frame(vec![Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: true, repeat: false, modifiers: Modifiers::CTRL }]);
+        h.mods = Modifiers::NONE;
+        h.frame(vec![Event::Text("exposure".to_owned())]);
+        h.key(Key::Enter);
+        assert_ne!(h.s.project.graph, original);
+        assert_eq!(h.hist.undo().unwrap(), original);
     }
 
     #[test]

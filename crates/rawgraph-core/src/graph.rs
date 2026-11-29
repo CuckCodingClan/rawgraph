@@ -1728,6 +1728,22 @@ impl Graph {
         self.edges.retain(|e| !(e.to == to && e.to_port == port));
     }
 
+    /// Atomically replace one edge with a path through an existing node.
+    /// The downstream edge occupies the original position, preserving collection order.
+    pub fn splice_edge(&mut self, edge: Edge, node: NodeId, input: usize, output: usize) -> Result<(), GraphError> {
+        let mut graph = self.clone();
+        let Some(index) = graph.edges.iter().position(|e| *e == edge) else {
+            return Err(GraphError::UnknownNode(edge.from));
+        };
+        graph.disconnect_edge(edge);
+        graph.connect_ports(edge.from, edge.from_port, node, input)?;
+        graph.connect_ports(node, output, edge.to, edge.to_port)?;
+        let downstream = graph.edges.pop().expect("connection just inserted");
+        graph.edges.insert(index, downstream);
+        *self = graph;
+        Ok(())
+    }
+
     /// Disconnect exactly one wire, leaving other wires on the input untouched.
     pub fn disconnect_edge(&mut self, edge: Edge) -> bool {
         if let Some(index) = self.edges.iter().position(|e| *e == edge) {
