@@ -31,7 +31,10 @@ $rootToml = Get-Content (Join-Path $RepoRoot 'Cargo.toml') -Raw
 $m = [regex]::Match($rootToml, '(?ms)\[workspace\.package\].*?^\s*version\s*=\s*"([^"]+)"')
 if (-not $m.Success) { $m = [regex]::Match($rootToml, '(?m)^\s*version\s*=\s*"([^"]+)"') }
 if (-not $m.Success) { Fail 'cannot read version from Cargo.toml' }
-$Version = $m.Groups[1].Value
+# Cargo stores SemVer (26.11.3); everything people read uses YYMM.N (2611.3). See README, Versioning.
+$parts = $m.Groups[1].Value.Split('.')
+if ($parts.Count -ne 3) { Fail "unexpected version '$($m.Groups[1].Value)' in Cargo.toml (want YY.M.N)" }
+$Version = '{0:00}{1:00}.{2}' -f [int]$parts[0], [int]$parts[1], [int]$parts[2]
 $PkgName = "RawGraph-$Version-windows-x64"
 Write-Host "Version $Version -> $PkgName"
 

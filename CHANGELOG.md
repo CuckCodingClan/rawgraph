@@ -1,6 +1,6 @@
 # Changelog
 
-- 2026-11-28 — Release 26.11.3: mask migration (graph formats 1-4 -> 6), GPU Develop local tone / Filter / Sharpen, export preview for more codecs, WebP with ICC, HEIC export (Windows encoder), Depth Map worker process, project-file safety fixes, LUT node, node groups and macros, HDR Merge, Panorama and HDR panorama, keywords, caption-sheet naming and batch rename, multi-monitor workspaces, gallery remembers the last photo per node.
+- 2026-11-28 — Release 2611.3: mask migration (graph formats 1-4 -> 6), GPU Develop local tone / Filter / Sharpen, export preview for more codecs, WebP with ICC, HEIC export (Windows encoder), Depth Map worker process, project-file safety fixes, LUT node, node groups and macros, HDR Merge, Panorama and HDR panorama, keywords, caption-sheet naming and batch rename, multi-monitor workspaces, gallery remembers the last photo per node.
 - 2026-11-28 — Caption sheets and batch rename (Library > Rename files, `{sheet_name}` / `{caption}` / `{no}` export tokens).
 
 - 2026-11-28 — Keywords: project format 3 (`keywords` table, migration from 2), keyword panel and filter, Keyword measure of Metadata Filter / Split by Metadata, XMP keyword import and sidecar export, keywords in exported JPEG / PNG / TIFF / WebP, `{keywords}` file name token.
