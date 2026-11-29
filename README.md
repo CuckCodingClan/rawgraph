@@ -2,7 +2,9 @@
 
 Local-first RAW photo analysis, organization, and non-destructive editing through reusable node graphs. A professional tool inspired by the node workflows of Cinema 4D Xpresso and Fusion.
 
-## Design rule: size is relative to the view, not to pixels
+## Design rule: dimensions and positions are relative
+
+**This applies throughout RawGraph, not just in the viewer.** Express every ordinary editing dimension and position relative to the thing it acts on: the image or canvas for crop, placement, and generator handles; the relevant frame or container for layout. Use normalized coordinates, percentages of the relevant extent, or multipliers. The same settings must preserve the same framing, placement, and proportions across resolutions, previews, and exports. Pixel counts are an implementation detail unless the operation explicitly requires an exact pixel count.
 
 **Fit is the reference for viewer zoom.** Fit shows the whole image. Click zoom uses **2× or 3× Fit**, and **Ctrl+scroll** zooms continuously around the pointer. Show zoom as **Fit** or a multiple of Fit, not as a percentage of native pixels. Do not add a default **100% / 1:1** mode, snap to pixel size, or make a zoom-in action shrink a small image. When zoom is retained across photos, retain the same multiple of each photo’s Fit, regardless of resolution.
 
