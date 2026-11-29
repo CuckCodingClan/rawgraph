@@ -661,7 +661,8 @@ fn param_pair(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::NodeI
     for i in 0..2 {
         publish_menu(&resps[i], session, id, specs[i]);
         if (values[i] - before[i]).abs() > f32::EPSILON {
-            if let Some(n) = session.project.graph.node_mut(id) { n.set_param(specs[i].name, image, values[i]); }
+            // Like every other control: in Individual mode the edit reaches all selected photos.
+            session.set_param_selected(id, image, specs[i].name, values[i]);
         }
     }
 }
@@ -1224,7 +1225,7 @@ mod tests {
         }
         m.history = crate::history::History::new(&m.s.project.graph);
         let label = m.label("Exposure (stops)");
-        m.click(egui::pos2(label.min.x + 150.0, label.max.y + 12.0));
+        m.click(egui::pos2(label.max.x + 90.0, label.center().y));
         let moved = m.param("ev", m.selected[2]);
         assert!(moved != 0.0 && moved != 0.25, "the slider moved: {moved}");
         for img in m.selected {
@@ -1242,7 +1243,7 @@ mod tests {
     fn all_mode_and_a_single_selection_are_unchanged() {
         let mut m = Multi::new(NodeKind::Exposure);
         let label = m.label("Exposure (stops)");
-        m.click(egui::pos2(label.min.x + 150.0, label.max.y + 12.0));
+        m.click(egui::pos2(label.max.x + 90.0, label.center().y));
         let n = m.s.project.graph.node(m.id).unwrap();
         assert_eq!(n.individual_count(), 0, "All mode writes the shared value");
         assert!(n.param("ev", m.other) != 0.0, "the shared value reaches every photo");
@@ -1252,7 +1253,7 @@ mod tests {
         m.s.click_image(ids[0], false, false, &ids);
         m.frame(vec![]);
         let label = m.label("Exposure (stops)");
-        m.click(egui::pos2(label.min.x + 150.0, label.max.y + 12.0));
+        m.click(egui::pos2(label.max.x + 90.0, label.center().y));
         assert!(m.param("ev", ids[0]) != 0.0);
         assert_eq!(m.param("ev", ids[1]), 0.0, "a single selection edits one photo");
         assert_eq!(m.s.project.graph.node(m.id).unwrap().individual_count(), 1);
