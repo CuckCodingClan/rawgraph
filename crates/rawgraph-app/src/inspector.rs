@@ -949,14 +949,14 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 1400.0))), time: Some(t), events, ..Default::default() };
             let out = ctx.run_ui(input, |ui| { egui::CentralPanel::default().show(ui, |ui| show(ui, s)); });
             let mut found = Vec::new();
-            fn walk(shape: &egui::Shape, rect: egui::Rect, into: &mut Vec<(String, egui::Rect)>) {
+            fn walk(shape: &egui::Shape, into: &mut Vec<(String, egui::Rect)>) {
                 match shape {
                     egui::Shape::Text(t) => into.push((t.galley.text().to_owned(), egui::Rect::from_min_size(t.pos, t.galley.size()))),
-                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, rect, into)),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, into)),
                     _ => {}
                 }
             }
-            for c in &out.shapes { walk(&c.shape, c.clip_rect, &mut found); }
+            for c in &out.shapes { walk(&c.shape, &mut found); }
             out.drop_without_applying_deltas();
             found
         };
