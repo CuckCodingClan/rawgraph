@@ -295,7 +295,7 @@ impl App {
         }
         if image == self.session.current_image() {
             // Selecting the shown image again would change nothing: start from an empty viewer.
-            self.viewer = Viewer::with_preferences(self.viewer.click_zoom, self.viewer.wheel_navigates);
+            self.viewer = Viewer::with_preferences(self.viewer.click_zoom);
             self.last_key = None;
         }
         d.final_frame = None;
