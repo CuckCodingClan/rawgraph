@@ -1,6 +1,6 @@
 # RawGraph node structure
 
-Current inventory for graph format 6 (sub-graph format 5; format 5 added the Keyword measure, `keyword_op` and the Export `meta_keywords` toggle, format 6 added node groups; older Export nodes that copied no metadata get `meta_keywords` off when they load, so they do not start embedding keywords), not a list of what shipped in `2611.001`. Node labels, stable keys, port types, choice order and defaults come from the core graph definitions. Tables describe stored settings; Controls may group settings or hide ones that do not apply.
+Current inventory for graph format 6 (sub-graph format 5; format 5 added the Keyword measure, `keyword_op` and the Export `meta_keywords` toggle, format 6 added node groups; older Export nodes that copied no metadata get `meta_keywords` off when they load, so they do not start embedding keywords), not a list of what shipped in `2611.1`. Node labels, stable keys, port types, choice order and defaults come from the core graph definitions. Tables describe stored settings; Controls may group settings or hide ones that do not apply.
 
 Graphs of format 1 and 2 (and sub-graphs of format 1) are rewritten to these nodes when loaded; see [Per-pixel image controls](user-guide.md#per-pixel-image-controls) for the mapping of the removed mask kinds and ports.
 

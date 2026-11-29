@@ -75,11 +75,23 @@ mod xmp_import;
 
 use std::sync::atomic::Ordering;
 
+/// The version as people read it: `YYMM.N` (see README, Versioning). Cargo holds it as `YY.M.N`.
 fn display_version() -> String {
-    let build: u32 = env!("CARGO_PKG_VERSION_PATCH").parse().expect("numeric Cargo patch version");
-    let year: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().expect("numeric Cargo major version");
-    let month: u32 = env!("CARGO_PKG_VERSION_MINOR").parse().expect("numeric Cargo minor version");
-    format!("{year:02}{month:02}.{build}")
+    let part = |s: &str| -> u32 { s.parse().expect("numeric Cargo version part") };
+    format_version(part(env!("CARGO_PKG_VERSION_MAJOR")), part(env!("CARGO_PKG_VERSION_MINOR")), part(env!("CARGO_PKG_VERSION_PATCH")))
+}
+
+fn format_version(year: u32, month: u32, release: u32) -> String {
+    format!("{year:02}{month:02}.{release}")
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn versions_read_yymm_dot_release_without_padding() {
+        assert_eq!(super::format_version(26, 11, 3), "2611.3");
+        assert_eq!(super::format_version(27, 1, 12), "2701.12");
+    }
 }
 
 fn main() {

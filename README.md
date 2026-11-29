@@ -27,6 +27,14 @@ For quick testing on Windows, double-click `RawGraph Dev.cmd` in the repository 
 
 CI (`.github/workflows/ci.yml`): Linux clippy + tests on every push to `main` and every pull request, Windows tests on pull requests, macOS only when started manually.
 
+## Versioning
+
+Versions are written **`YYMM.N`**: two-digit year and month, then the release number within that month, starting at `1` and not zero-padded. Example: `2611.3` is the third release of November 2026.
+
+- **Use this form everywhere people read a version:** window title, splash screen, `--version`, package and file names, the changelog, release pull requests, branches (`release/2611.3`), and Git tags (`2611.3`).
+- **`Cargo.toml` is the only exception.** Cargo requires SemVer, so the workspace version is the same three numbers with dots: `26.11.3`. Do not use that form anywhere else.
+- **A release** is its own small pull request that bumps the workspace version and adds the changelog line, followed by the tag on `main`.
+
 ## Documentation
 
 | Looking for | Start here |
