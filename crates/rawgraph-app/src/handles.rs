@@ -143,20 +143,31 @@ impl NodeFrame {
 pub fn node_frame(session: &Session, node: NodeId, frame_px: [u32; 2], rect: Rect) -> Option<NodeFrame> {
     let graph = &session.project.graph;
     let (viewed, port) = session.render_target()?;
-    let chain = frames::handle_chain(graph, node, viewed)?;
-    let image = session.image_for_target(viewed, port).unwrap_or_else(|| session.current_image());
+    let viewed_image = session.image_for_target(viewed, port).unwrap_or_else(|| session.current_image());
+    // A standalone gradient used as a control is resized to its consumer's frame.
+    // Only a single direct control consumer is unambiguous; don't reuse brush_plan's
+    // fallback to an unrelated or upstream view here.
+    let standalone = graph.node(node).is_some_and(|n| n.kind == NodeKind::Generator) && graph.input_edge(node, 0).is_none();
+    let control = if standalone && node != viewed {
+        let edges: Vec<_> = graph.edges().iter().filter(|e| e.from == node).collect();
+        if edges.len() == 1 && graph.node(edges[0].to).is_some_and(|n| n.is_control_input(edges[0].to_port)) {
+            frames::handle_chain(graph, edges[0].to, viewed).map(|chain| (edges[0].to, chain))
+        } else { None }
+    } else { None };
+    let (anchor, chain) = match control { Some(c) => c, None => (node, frames::handle_chain(graph, node, viewed)?) };
+    let image = if standalone { ImageId(u64::MAX - node.0) } else { viewed_image };
     let size = if chain.is_empty() {
         (frame_px[0], frame_px[1])
     } else {
-        let n = graph.node(node)?;
-        let standalone = matches!(n.kind, NodeKind::Generator | NodeKind::Draw) && graph.input_edge(node, 0).is_none();
-        let source = if standalone { (n.param("width", image).round().max(1.0) as u32, n.param("height", image).round().max(1.0) as u32) } else { session.source_size_at(node, image)? };
-        frames::size_into(graph, node, image, source)
+        let n = graph.node(anchor)?;
+        let generated = matches!(n.kind, NodeKind::Generator | NodeKind::Draw) && graph.input_edge(anchor, 0).is_none();
+        let source = if generated { (n.param("width", image).round().max(1.0) as u32, n.param("height", image).round().max(1.0) as u32) } else { session.source_size_at(anchor, viewed_image)? };
+        frames::size_into(graph, anchor, viewed_image, source)
     };
     if size.0 == 0 || size.1 == 0 || frame_px[0] == 0 || frame_px[1] == 0 {
         return None;
     }
-    let params: Vec<_> = chain.iter().filter_map(|id| graph.node(*id)).map(|n| crate::tools::transform_params(n, image)).collect();
+    let params: Vec<_> = chain.iter().filter_map(|id| graph.node(*id)).map(|n| crate::tools::transform_params(n, viewed_image)).collect();
     Some(NodeFrame { image, size: [size.0 as f32, size.1 as f32], mapper: Mapper::from_stages(size, &params), rect })
 }
 
@@ -223,6 +234,10 @@ pub struct Handles {
 }
 
 impl Handles {
+    pub fn clear_interaction(&mut self) {
+        self.hot = false;
+        self.drag = None;
+    }
     /// Whether the primary button belongs to the handles this frame (no pan / click zoom).
     pub fn claims_pointer(&self, session: &Session) -> bool {
         self.drag.is_some() || self.hot || picking(session).is_some()

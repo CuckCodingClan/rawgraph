@@ -24,6 +24,7 @@ struct View {
     t: f64,
     pos: Pos2,
     steps: usize,
+    controls_open: bool,
 }
 
 impl View {
@@ -36,7 +37,7 @@ impl View {
         s.project.graph.connect(src, node, 0).unwrap();
         s.selected = Some(IMG);
         s.selected_node = Some(node);
-        let mut v = Self { ctx: egui::Context::default(), viewer: Viewer::default(), tools: Tools::default(), history: History::new(&s.project.graph), s, node, t: 0.0, pos: Pos2::new(5.0, 5.0), steps: 0 };
+        let mut v = Self { ctx: egui::Context::default(), viewer: Viewer::default(), tools: Tools::default(), history: History::new(&s.project.graph), s, node, t: 0.0, pos: Pos2::new(5.0, 5.0), steps: 0, controls_open: true };
         v.set_frame(node);
         v.frame(vec![]);
         v.frame(vec![]);
@@ -77,7 +78,7 @@ impl View {
         let (viewer, tools, s) = (&mut self.viewer, &mut self.tools, &mut self.s);
         let out = self.ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-                crate::app::show_viewer(viewer, tools, s, ui);
+                crate::app::show_viewer(viewer, tools, s, ui, self.controls_open);
             });
         });
         out.drop_without_applying_deltas();
@@ -248,6 +249,44 @@ fn handles_hide_when_the_pointer_leaves_the_viewer() {
     assert!(v.tools.handles.hot);
     v.frame(vec![Event::PointerGone]);
     assert!(!v.tools.handles.hot, "nothing is drawn or hot without the pointer over the viewer");
+}
+
+#[test]
+fn standalone_gradient_controls_pinned_develop_and_hiding_controls_cancels_drag() {
+    let mut v = View::new(NodeKind::Generator);
+    v.s.project.graph.disconnect(v.node, 0);
+    let src = v.s.node_by_index(0).unwrap();
+    let develop = v.s.project.graph.add_node(NodeKind::Develop, [0.0; 2]);
+    v.s.project.graph.connect(src, develop, 0).unwrap();
+    let port = v.s.project.graph.expose_parameter(develop, "exposure", rawgraph_core::PortType::Images).unwrap();
+    v.s.project.graph.connect(v.node, develop, port).unwrap();
+    v.s.project.graph.node_mut(develop).unwrap().set_param("exposure", IMG, 1.0);
+    v.s.viewed_node = Some(develop);
+    v.set_frame(develop);
+    v.history = History::new(&v.s.project.graph);
+    v.frame(vec![]);
+    let evaluate = |v: &View| {
+        let Value::Images(img) = Evaluator::new().eval(&v.s.project.graph, develop, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
+        img.data().to_vec()
+    };
+    let before = evaluate(&v);
+    v.drag_screen(v.at([0.5, 0.5]), v.at([0.7, 0.7]));
+    assert_ne!(evaluate(&v), before, "the actual Develop pixels change");
+    assert_eq!(v.s.viewed_node, Some(develop));
+    assert_eq!(v.s.selected, Some(IMG));
+    assert_eq!(v.steps, 1);
+    assert!(v.history.undo().is_some());
+    let c = v.at([0.7, 0.7]);
+    v.move_to(c);
+    v.button(true);
+    assert!(v.tools.handles.drag.is_some());
+    v.controls_open = false;
+    v.frame(vec![]);
+    assert!(!v.tools.handles.hot && v.tools.handles.drag.is_none());
+    let graph = v.s.project.graph.clone();
+    v.move_to(v.at([0.8, 0.8]));
+    v.button(false);
+    assert_eq!(v.s.project.graph, graph);
 }
 
 #[test]

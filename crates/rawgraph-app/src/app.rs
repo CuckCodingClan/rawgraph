@@ -3088,7 +3088,7 @@ Click to dismiss")).clicked();
             return;
         }
         if self.primary_target().image.is_none() { return; }
-        if let Some(message) = show_viewer(&mut self.viewer, &mut self.tools, &mut self.session, ui) {
+        if let Some(message) = show_viewer(&mut self.viewer, &mut self.tools, &mut self.session, ui, self.ws.layout.show_inspector) {
             self.status.error(message);
         }
     }
@@ -3208,7 +3208,7 @@ Click to dismiss")).clicked();
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                 if self.compare.active() {
                     self.compare_area(ui);
-                } else if let Some(message) = self.single_viewer_request().and_then(|_| show_viewer(&mut self.viewer, &mut self.tools, &mut self.session, ui)) {
+                } else if let Some(message) = self.single_viewer_request().and_then(|_| show_viewer(&mut self.viewer, &mut self.tools, &mut self.session, ui, self.ws.layout.show_inspector)) {
                     self.status.error(message);
                 }
             });
@@ -3787,14 +3787,15 @@ pub fn apply_cli_state(session: &mut Session, cli: &Cli) {
 }
 
 /// Shows the viewer and lets the tool of the selected node work on top of it.
-pub fn show_viewer(viewer: &mut Viewer, tools: &mut Tools, session: &mut Session, ui: &mut egui::Ui) -> Option<String> {
+pub fn show_viewer(viewer: &mut Viewer, tools: &mut Tools, session: &mut Session, ui: &mut egui::Ui, controls_open: bool) -> Option<String> {
+    if !controls_open { tools.handles.clear_interaction(); }
     crate::tools::prepare_viewer(viewer, session);
     if tools.handles.claims_pointer(session) {
         // A handle under the pointer owns the primary button: no pan, no click zoom.
         viewer.tool_active = true;
     }
     let geom = viewer.show(ui);
-    let result = if viewer.awaiting_final() { None } else { geom.as_ref().and_then(|geom| tools.show(ui, geom, session, viewer.frame_size)) };
+    let result = if viewer.awaiting_final() { None } else { geom.as_ref().and_then(|geom| tools.show(ui, geom, session, viewer.frame_size, controls_open)) };
     let step = std::mem::take(&mut viewer.navigation_step);
     if step != 0 { session.step_viewer_image(step); }
     result

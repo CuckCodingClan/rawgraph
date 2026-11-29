@@ -344,9 +344,11 @@ Preview filenames, the window title, and `--version` use `YYMM.###` (three-digit
 ## Viewer handles
 
 Some nodes can be edited directly on the picture. The handles appear only while that node
-is selected and the pointer is over the viewer, and only when the viewer shows the node's
-own result or a later stage reached through nothing but Crop / Rotate nodes (they then
-follow the crop and rotation). Drag a handle to change the setting live; each drag is one
+is selected, its Controls/inspector panel is open and the pointer is over the viewer. The
+ordinary viewer can show the node's own result or a downstream result, including a pinned
+consumer of a standalone Generator connected to one control input. Handles follow downstream
+Crop / Rotate stages. Unrelated views, multiple consumers and unsupported geometry do not
+provide this control mapping; split-view editing is not supported. Drag a handle to change the setting live; each drag is one
 undo step. Double-click a handle to reset what it controls. In Individual mode a drag only
 changes the photo on screen. Space+drag and the middle button still pan.
 
