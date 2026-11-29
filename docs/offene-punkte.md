@@ -1,6 +1,6 @@
 # RawGraph – Fragen und offene Punkte
 
-Stand: 28.11.2026, Version 26.11.3 (nach Welle 8 und dem Auftrag vom 28.11.: Masken-Migration, GPU-Ausbau, Export-Vorschau/WebP-ICC, HEIC, Depth-Worker, Altmängel, LUT, Gruppen und Makros, HDR Merge, Panorama, HDR-Panorama, Stichwörter, Benennung aus der Beschriftungs-Excel, Stapel-Umbenennung, Arbeitsbereiche). Grundlage sind `README.md` (Anforderungen und Fahrplan) und `node_structure.md` (Node-Liste).
+Stand: 28.11.2026, Version 26.11.3 (nach Welle 8 und dem Auftrag vom 28.11.: Masken-Migration, GPU-Ausbau, Export-Vorschau/WebP-ICC, HEIC, Depth-Worker, Altmängel, LUT, Gruppen und Makros, HDR Merge, Panorama, HDR-Panorama, Stichwörter, Benennung aus der Beschriftungs-Excel, Stapel-Umbenennung, Arbeitsbereiche). Grundlage sind [Anforderungen und Fahrplan](roadmap.md) und `node_structure.md` (Node-Liste).
 
 Antworten bitte mit der Nummer. Wo ein Vorschlag steht, reicht „Vorschlag“.
 
@@ -56,7 +56,7 @@ Offen geblieben und nicht begonnen: Frage 15 (Benennung aus deiner Beschriftungs
 - **Lens Correction „Auto“** wirkt nur bei Sony-DNG. Ob die Korrektur genau so sitzt wie bei Adobe, ist nicht gegengeprüft (Annahme zum Bezugsrahmen der Daten).
 - **AVIF ist langsam:** 3–5 s je Bild bei Langkante 2048, rund 7,5 s bei 24 Megapixeln. Adobe RGB geht als AVIF nicht. Die AVIF-Pixel sind nicht durch Zurücklesen geprüft, nur der Dateiaufbau.
 - **Exportierte Farbprofile** sind durch Tests belegt, aber in keinem farbverwalteten Betrachter (Photoshop) angesehen.
-- **GPU-Vorschau:** Develop-Regler, Belichtung, Kontrast, Kurven (alle sieben Arten), Farbton/Sättigung, Farbräder, Vignette und die Anzeige laufen auf der GPU, ebenso die Nachbarschafts-Operationen Develop Lichter/Schatten/Weiß/Schwarz (lokale Tonwerte; das 512-px-Gitter wird auf der CPU geschätzt), Filter (Gauß und Box, Tief- und Hochpass) und Schärfen. Layer, Lens Correction, Rauschminderung, Klarheit, Zuschneiden, Filter mit Radius-Karte oder anderem Kern, Schärfen mit Mengen-Karte, alles mit Maske, die Vergleichsansicht und der Export laufen auf der CPU (siehe README, „What runs on the GPU“).
+- **GPU-Vorschau:** Develop-Regler, Belichtung, Kontrast, Kurven (alle sieben Arten), Farbton/Sättigung, Farbräder, Vignette und die Anzeige laufen auf der GPU, ebenso die Nachbarschafts-Operationen Develop Lichter/Schatten/Weiß/Schwarz (lokale Tonwerte; das 512-px-Gitter wird auf der CPU geschätzt), Filter (Gauß und Box, Tief- und Hochpass) und Schärfen. Layer, Lens Correction, Rauschminderung, Klarheit, Zuschneiden, Filter mit Radius-Karte oder anderem Kern, Schärfen mit Mengen-Karte, alles mit Maske, die Vergleichsansicht und der Export laufen auf der CPU (siehe [What runs on the GPU](user-guide.md#what-runs-on-the-gpu)).
 - **Bildwechsel** wird durch das Vorladen der Nachbarbilder nur um 7–11 ms schneller.
 - **Pinsel reagiert träge:** rund 50 ms von der Mausbewegung bis zum Bild bei 30 Strichen; im Fenster nicht nachgemessen.
 - **Speichern während eines Ordner-Scans** geht jetzt: gespeichert wird, was bis dahin gefunden ist; der Scan läuft weiter und ergänzt danach ohne falschen Konflikt (Revision und Verlauf werden übernommen). Noch nicht fertig gehashte Bilder stehen als „ausstehend“ in der Datei und werden beim nächsten Scan nachgeholt.
