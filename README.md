@@ -32,7 +32,7 @@ CI (`.github/workflows/ci.yml`): Linux clippy + tests on every push to `main` an
 | Looking for | Start here |
 | --- | --- |
 | Viewer, gallery, workspaces, editing, and export | [User guide](docs/user-guide.md) |
-| Node types, ports, and settings | [Node reference](node_structure.md) |
+| Node types, ports, and settings | [Node reference](docs/node_structure.md) |
 | Loading, caching, and benchmark commands | [Performance and benchmarks](docs/performance.md) |
 | Project storage, migration, and recovery | [Project file format](docs/project-format.md) |
 | Setup for the optional Depth Map model | [Depth Map setup](docs/depth-estimate.md) |
