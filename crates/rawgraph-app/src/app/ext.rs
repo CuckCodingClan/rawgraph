@@ -19,9 +19,9 @@ type MembershipKey = (rawgraph_core::Graph, u64, usize, ImageId, NodeId);
 
 #[derive(Default)]
 pub(super) struct PaneRender {
-    renderer: Option<Renderer>,
+    pub(super) renderer: Option<Renderer>,
     pub(super) viewer: Viewer,
-    key: Option<RequestKey>,
+    pub(super) key: Option<RequestKey>,
     scopes: Option<rawgraph_scope_views::PrepareSettings>,
     image: Option<ImageId>,
     error: Option<String>,
@@ -316,7 +316,7 @@ impl App {
         self.resolve_compare_pins();
         for index in 0..2 {
             let target = self.primary_target();
-            if index == 1 && target.image.is_some() && !target.image_pinned && Self::gallery_members(self.gallery_result.as_ref(), target).is_none() { continue; }
+            if index == 1 && !self.session.scanning && target.image.is_some() && !target.image_pinned && Self::gallery_members(self.gallery_result.as_ref(), target).is_none() { continue; }
             let scopes = (index == 1 && self.scopes_pos != ScopesPos::Hidden).then(|| self.scope_panel.prepare_settings());
             let key = self.pane_key(index);
             let pane = &mut self.cmp_panes[index];
@@ -340,6 +340,9 @@ impl App {
                 pane.renderer = Some(Renderer::new(ctx.clone(), provider));
             }
             if pane.key.as_ref() != Some(&key) || pane.scopes != scopes {
+                if let Some(scan) = &self.scan {
+                    if pane.renderer.as_ref().unwrap().is_alive() { scan.set_viewer_pending(true); }
+                }
                 pane.renderer.as_mut().unwrap().submit(self.session.project.graph.clone(), key.node, key.port, key.image, self.session.view, scopes.clone(), None);
                 pane.viewer.rendering();
                 pane.scopes = scopes;
