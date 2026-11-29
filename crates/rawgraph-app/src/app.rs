@@ -1704,7 +1704,11 @@ impl App {
         let node = self.primary_target().node;
         let key = (self.neutral_graph(), node, self.session.images_gen, self.session.scan_found());
         if self.gallery_key.as_ref() != Some(&key) {
-            if !self.session.scanning || self.gallery_key.as_ref().is_none_or(|old| old.0 != key.0 || old.1 != key.1) {
+            // Keep the last collection for this node while the latest graph and
+            // metadata are evaluated. Pixel edits must not tear down the filmstrip;
+            // real membership changes replace this snapshot when the worker replies.
+            // A different target must never inherit another node's collection.
+            if self.gallery_result.as_ref().is_some_and(|result| result.view_node != node) {
                 self.gallery_result = None;
             }
             if node.is_some() {
@@ -3926,6 +3930,62 @@ mod tests {
             assert!(Instant::now() < until, "gallery worker did not finish");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn gallery_slider_keeps_tiles_and_updates_real_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        let develop = app.session.node_by_index(1).unwrap();
+        app.session.selected_node = Some(develop);
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        let selected = app.primary_target().image.unwrap();
+        let original = App::gallery_members(app.gallery_result.as_ref(), app.primary_target()).unwrap().clone();
+        assert!(!original.is_empty());
+        let draw = |app: &mut App| {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.filmstrip_panel(ui, 0)).drop_without_applying_deltas();
+            let target = app.primary_target();
+            app.filmstrip.request_live(&ctx, &mut app.session, target, false);
+        };
+        draw(&mut app);
+        let wanted = app.filmstrip.scan_wanted().to_vec();
+        assert!(!wanted.is_empty());
+        let until = Instant::now() + Duration::from_secs(15);
+        while app.filmstrip.live.texture(selected).is_none() {
+            app.filmstrip.live.poll(&ctx);
+            assert!(Instant::now() < until, "live thumbnail did not arrive");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let texture = app.filmstrip.live.texture(selected).unwrap().id();
+        for step in 1..=5 {
+            assert!(app.session.project.graph.node_mut(develop).unwrap().set_param("exposure", selected, step as f32 * 0.2));
+            app.refresh_gallery();
+            assert_eq!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()), Some(&original));
+            draw(&mut app);
+            assert_eq!(app.filmstrip.scan_wanted(), wanted);
+            assert_eq!(app.primary_target().image, Some(selected));
+            assert_eq!(app.filmstrip.live.texture(selected).unwrap().id(), texture);
+        }
+        // The retained snapshot is only temporary: disconnecting the input
+        // changes membership, which must arrive on the same target.
+        app.session.project.graph.disconnect(develop, 0);
+        app.refresh_gallery();
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.refresh_gallery();
+            if !app.gallery_collection.pending() { break; }
+            assert!(Instant::now() < until, "updated collection did not arrive");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()).unwrap().is_empty());
+        let other = app.session.project.graph.add_node(NodeKind::Generator, [0.0; 2]);
+        app.session.selected_node = Some(other);
+        assert!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()).is_none());
+        app.refresh_gallery();
+        assert!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()).is_none());
+        app.shutdown();
     }
 
     #[test]
