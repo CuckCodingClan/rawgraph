@@ -1814,7 +1814,7 @@ pub mod tests {
         let mut s = Session::new(Project::new(), provider());
         s.begin_scan();
         s.scan_folder = Some((dir.path().to_owned(), true));
-        let job = ScanJob::start(eframe::egui::Context::default(), s.project.clone(), dir.path().to_owned(), true);
+        let job = ScanJob::start(eframe::egui::Context::default(), s.project.clone(), dir.path().to_owned(), true, false);
         let file = out.path().join("p.rawgraph");
         let mut saved_at_catalog = false;
         let finished = loop {

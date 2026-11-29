@@ -1420,7 +1420,7 @@ impl App {
         let absolute = std::path::absolute(&folder).unwrap_or_else(|_| folder.clone());
         self.session.scan_count = Some((crate::session::folder_key(&absolute.to_string_lossy()), recursive, 0));
         self.session.scan_folder = Some((absolute.clone(), recursive));
-        self.scan = Some(ScanJob::start(ctx.clone(), self.session.project.clone(), folder.clone(), recursive));
+        self.scan = Some(ScanJob::start(ctx.clone(), self.session.project.clone(), folder.clone(), recursive, self.renderer.pending() && self.renderer.is_alive()));
         self.status.info(format!("Scanning {}", folder.display()));
     }
 
@@ -1545,6 +1545,9 @@ impl App {
 
     fn poll_renderer(&mut self, ctx: &egui::Context) {
         let reply = self.renderer.poll();
+        if let Some(scan) = &self.scan {
+            scan.set_viewer_pending(self.last_key.is_some() && self.renderer.pending() && self.renderer.is_alive());
+        }
         if self.last_key.is_none() {
             self.renderer.take_refined();
             self.renderer.take_histogram();
@@ -1789,6 +1792,7 @@ impl App {
 
     fn submit_if_needed(&mut self) {
         let Some((image, node, port)) = self.single_viewer_request() else {
+            if let Some(scan) = &self.scan { scan.set_viewer_pending(false); }
             if self.last_key.take().is_some() {
                 self.viewer = Viewer::with_preferences(self.viewer.click_zoom, self.viewer.wheel_navigates);
                 self.frame_info = None;
@@ -1802,7 +1806,9 @@ impl App {
         };
         // The panels need a few frames to settle; asking before that would use
         // default scope settings and cost a second render.
-        if self.frames < SETTLE_FRAMES || (!self.compare.active() && Self::gallery_members(self.gallery_result.as_ref(), self.primary_target()).is_none()) {
+        // During a scan, the renderer can validate the selected image on its own. Do not
+        // queue it behind the gallery's whole-collection membership calculation.
+        if self.frames < SETTLE_FRAMES || (!self.session.scanning && !self.compare.active() && Self::gallery_members(self.gallery_result.as_ref(), self.primary_target()).is_none()) {
             return;
         }
         let scopes = (!self.compare.active() && self.scopes_pos != ScopesPos::Hidden).then(|| self.scope_panel.prepare_settings());
@@ -1824,6 +1830,9 @@ impl App {
         key.compare = self.compare.active();
         key.timing = self.timing_debug;
         if self.last_key.as_ref() != Some(&key) {
+            if let Some(scan) = &self.scan {
+                scan.set_viewer_pending(self.renderer.is_alive());
+            }
             if self.last_key.as_ref().is_some_and(|k| k.preview != key.preview) {
                 self.prefetch.forget();
             }
@@ -3948,6 +3957,22 @@ mod tests {
         assert_ne!(app.viewer.texture_id().unwrap(), placeholder);
         assert_eq!(app.viewer.badge(&ctx, Instant::now()), None);
         assert!(!app.scopes_stale);
+        app.shutdown();
+    }
+
+    #[test]
+    fn viewer_submits_during_scan_without_a_gallery_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        assert!(app.gallery_result.is_none());
+        app.submit_if_needed();
+        assert!(app.last_key.is_none(), "outside a scan the normal gallery gate still applies");
+        app.session.begin_scan();
+        let (_, node, _) = app.single_viewer_request().expect("a viewable image is selected");
+        app.submit_if_needed();
+        assert_eq!(app.last_key.as_ref().map(|key| key.node), Some(node));
         app.shutdown();
     }
 

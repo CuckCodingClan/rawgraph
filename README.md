@@ -97,6 +97,10 @@ Source scans run in stages so a large folder is usable at once:
 4. **Metadata**: full capture details are read last, one file at a time, and pause
    while visible thumbnails are still loading.
 
+The viewer does not wait for the gallery’s collection calculation during a scan.
+Hashing and metadata workers finish any file read already in progress, then wait
+until the current viewer render finishes before starting another.
+
 On a synthetic folder of 10,000 tiny PNGs in 100 subfolders (Linux, NFS share,
 warm cache) the count arrives after about 55 ms and the full list after about
 100 ms. The previous scanner added images one at a time, each only after its hash
