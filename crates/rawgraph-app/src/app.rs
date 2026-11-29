@@ -1420,7 +1420,7 @@ impl App {
         let absolute = std::path::absolute(&folder).unwrap_or_else(|_| folder.clone());
         self.session.scan_count = Some((crate::session::folder_key(&absolute.to_string_lossy()), recursive, 0));
         self.session.scan_folder = Some((absolute.clone(), recursive));
-        self.scan = Some(ScanJob::start(ctx.clone(), self.session.project.clone(), folder.clone(), recursive, self.renderer.pending() && self.renderer.is_alive()));
+        self.scan = Some(ScanJob::start(ctx.clone(), self.session.project.clone(), folder.clone(), recursive, self.viewer_render_pending()));
         self.status.info(format!("Scanning {}", folder.display()));
     }
 
@@ -1543,11 +1543,21 @@ impl App {
         self.start_export(ctx);
     }
 
+    fn viewer_render_pending(&self) -> bool {
+        (self.last_key.is_some() && self.renderer.pending() && self.renderer.is_alive())
+            || (self.compare.active() && self.cmp_panes.iter().enumerate().any(|(i, pane)| {
+                self.pane_key(i).is_some() && pane.key.is_some()
+                    && pane.renderer.as_ref().is_some_and(|r| r.pending() && r.is_alive())
+            }))
+    }
+
+    fn update_scan_viewer_priority(&self) {
+        if let Some(scan) = &self.scan { scan.set_viewer_pending(self.viewer_render_pending()); }
+    }
+
     fn poll_renderer(&mut self, ctx: &egui::Context) {
         let reply = self.renderer.poll();
-        if let Some(scan) = &self.scan {
-            scan.set_viewer_pending(self.last_key.is_some() && self.renderer.pending() && self.renderer.is_alive());
-        }
+        self.update_scan_viewer_priority();
         if self.last_key.is_none() {
             self.renderer.take_refined();
             self.renderer.take_histogram();
@@ -1792,7 +1802,6 @@ impl App {
 
     fn submit_if_needed(&mut self) {
         let Some((image, node, port)) = self.single_viewer_request() else {
-            if let Some(scan) = &self.scan { scan.set_viewer_pending(false); }
             if self.last_key.take().is_some() {
                 self.viewer = Viewer::with_preferences(self.viewer.click_zoom, self.viewer.wheel_navigates);
                 self.frame_info = None;
@@ -1802,6 +1811,7 @@ impl App {
                     self.scopes_stale = false;
                 }
             }
+            self.update_scan_viewer_priority();
             return;
         };
         // The panels need a few frames to settle; asking before that would use
@@ -1831,7 +1841,7 @@ impl App {
         key.timing = self.timing_debug;
         if self.last_key.as_ref() != Some(&key) {
             if let Some(scan) = &self.scan {
-                scan.set_viewer_pending(self.renderer.is_alive());
+                scan.set_viewer_pending(self.renderer.is_alive() || self.viewer_render_pending());
             }
             if self.last_key.as_ref().is_some_and(|k| k.preview != key.preview) {
                 self.prefetch.forget();
@@ -3409,6 +3419,7 @@ impl eframe::App for App {
         self.update_selection_preview(&ctx);
         self.compare_step(&ctx);
         self.submit_if_needed();
+        self.update_scan_viewer_priority();
         let target = self.primary_target();
         self.filmstrip.request_live(&ctx, &mut self.session, target, self.renderer_mode != RendererMode::Cpu && !self.cli.capture());
         self.filmstrip.poll(&ctx);
@@ -3973,6 +3984,63 @@ mod tests {
         let (_, node, _) = app.single_viewer_request().expect("a viewable image is selected");
         app.submit_if_needed();
         assert_eq!(app.last_key.as_ref().map(|key| key.node), Some(node));
+        app.shutdown();
+    }
+
+    #[test]
+    fn split_scan_renders_without_gallery_and_prioritizes_each_live_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        app.toggle_compare();
+        app.compare_step(&ctx);
+        assert!(app.cmp_panes[0].key.is_some());
+        assert!(app.cmp_panes[1].key.is_none(), "outside a scan the gallery gate remains");
+        app.session.begin_scan();
+        app.scan = Some(ScanJob::start(ctx.clone(), app.session.project.clone(), dir.path().to_owned(), true, false));
+        app.compare_step(&ctx);
+        assert!(app.cmp_panes[1].key.is_some(), "primary pane must not wait for gallery membership");
+        assert!(app.scan.as_ref().unwrap().viewer_pending(), "pause is set on compare submit");
+        app.poll_renderer(&ctx);
+        assert!(app.scan.as_ref().unwrap().viewer_pending(), "main renderer cannot unpause pending compare panes");
+        app.cmp_panes[0].key = None;
+        app.update_scan_viewer_priority();
+        assert!(app.scan.as_ref().unwrap().viewer_pending(), "right pane alone retains priority");
+        app.cmp_panes[1].key = None;
+        app.update_scan_viewer_priority();
+        assert!(!app.scan.as_ref().unwrap().viewer_pending(), "cleared panes cannot hold the scanner");
+        app.cmp_panes[0].key = app.pane_key(0);
+        app.update_scan_viewer_priority();
+        assert!(app.scan.as_ref().unwrap().viewer_pending(), "left pane alone retains priority");
+        app.toggle_compare();
+        app.update_scan_viewer_priority();
+        assert!(!app.scan.as_ref().unwrap().viewer_pending(), "inactive panes cannot hold the scanner");
+        app.shutdown();
+    }
+
+    #[test]
+    fn split_scan_resumes_after_both_renderers_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        app.toggle_compare();
+        app.session.begin_scan();
+        app.scan = Some(ScanJob::start(ctx.clone(), app.session.project.clone(), dir.path().to_owned(), true, false));
+        app.compare_step(&ctx);
+        assert!(app.scan.as_ref().unwrap().viewer_pending());
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            ctx.run_ui(egui::RawInput::default(), |_| app.compare_step(&ctx)).drop_without_applying_deltas();
+            app.update_scan_viewer_priority();
+            if !app.scan.as_ref().unwrap().viewer_pending() { break; }
+            assert!(Instant::now() < until, "scanner remained paused after compare renders");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(app.cmp_ready());
         app.shutdown();
     }
 

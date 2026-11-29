@@ -146,6 +146,11 @@ impl ScanJob {
         }
     }
 
+    #[cfg(test)]
+    pub fn viewer_pending(&self) -> bool {
+        self.shared.priority.lock().unwrap().viewer_pending
+    }
+
     pub fn cancel(&self) {
         // Hold the predicate lock so a waiting reader cannot miss the wakeup.
         let _priority = self.shared.priority.lock().unwrap();
