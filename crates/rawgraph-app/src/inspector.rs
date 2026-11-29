@@ -222,8 +222,11 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
                 }
                 ui.label(format!("{count} image{} adjusted", if count == 1 { "" } else { "s" }));
                 if ui.add_enabled(has, egui::Button::new("Reset this image")).clicked() {
+                    let targets = session.edit_targets(id, image);
                     if let Some(n) = session.project.graph.node_mut(id) {
-                        n.clear_individual(image);
+                        for t in targets {
+                            n.clear_individual(t);
+                        }
                     }
                 }
             });
@@ -288,13 +291,7 @@ fn wheel_group_ui(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: I
             ui.label(if changed { title.color(Color32::from_rgb(255, 196, 120)) } else { title });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(changed, egui::Button::new("Reset group")).on_hover_text("Back to the defaults of this group").clicked() {
-                    if let Some(n) = session.project.graph.node_mut(id) {
-                        for name in &group.names {
-                            if let Some(spec) = kind.param_spec(name) {
-                                n.set_param(name, image, spec.default);
-                            }
-                        }
-                    }
+                    reset_group(session, id, image, group);
                 }
             });
         });
@@ -464,13 +461,8 @@ fn develop_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: 
 
 /// Sets every parameter of `group` back to its default (one undo step).
 pub fn reset_group(session: &mut Session, id: NodeId, image: ImageId, group: &ParamGroup) {
-    let Some(node) = session.project.graph.node_mut(id) else { return };
-    let kind = node.kind;
-    for name in &group.names {
-        if let Some(spec) = kind.param_spec(name) {
-            node.set_param(name, image, spec.default);
-        }
-    }
+    let names: Vec<&str> = group.names.clone();
+    session.reset_params_selected(id, image, &names);
 }
 
 /// A framed block of parameters with its title and a "Reset" button that sets the whole group back.
@@ -551,7 +543,7 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
                 if changed { value = idx as f32; }
                 publish_menu(&label_resp, session, id, spec);
                 if (value - current).abs() > f32::EPSILON {
-                    if let Some(n) = session.project.graph.node_mut(id) { n.set_param(spec.name, image, value); }
+                    session.set_param_selected(id, image, spec.name, value);
                 }
                 return;
             }
@@ -604,9 +596,7 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
         publish_menu(&r, session, id, spec);
     }
     if (value - current).abs() > f32::EPSILON {
-        if let Some(n) = session.project.graph.node_mut(id) {
-            n.set_param(spec.name, image, value);
-        }
+        session.set_param_selected(id, image, spec.name, value);
     }
 }
 
@@ -1074,5 +1064,229 @@ mod tests {
         let text = inspector_text(&mut s);
         assert!(text.contains("Resulting size:") && text.contains("full size:"), "{text}");
         assert!(!text.contains("full size: shown once"), "the full size of the decoded demo image is known: {text}");
+    }
+
+    // ---- Individual mode with several photos selected in the gallery
+
+    /// The real inspector driven with pointer events; three photos selected (the last clicked one is
+    /// the primary image), a fourth one not.
+    struct Multi {
+        ctx: egui::Context,
+        s: Session,
+        id: NodeId,
+        history: crate::history::History,
+        t: f64,
+        selected: [ImageId; 3],
+        other: ImageId,
+    }
+
+    impl Multi {
+        fn new(kind: NodeKind) -> Self {
+            let mut s = crate::session::tests::demo_session_four();
+            let id = s.project.graph.add_node(kind, [0.0, 0.0]);
+            s.selected_node = Some(id);
+            let src = s.node_by_index(0).unwrap();
+            s.project.graph.connect(src, id, 0).unwrap();
+            s.refresh_visible();
+            let ids: Vec<ImageId> = s.visible().to_vec();
+            s.click_image(ids[0], false, false, &ids);
+            s.click_image(ids[1], true, false, &ids);
+            s.click_image(ids[2], true, false, &ids);
+            assert_eq!(s.selected_images(), vec![ids[0], ids[1], ids[2]]);
+            let history = crate::history::History::new(&s.project.graph);
+            let mut m = Self { ctx: egui::Context::default(), s, id, history, t: 0.0, selected: [ids[0], ids[1], ids[2]], other: ids[3] };
+            m.frame(vec![]);
+            m.frame(vec![]);
+            m
+        }
+
+        fn individual(mut self) -> Self {
+            self.s.set_mode(self.id, Mode::Individual);
+            self.history = crate::history::History::new(&self.s.project.graph);
+            self
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+            self.t += 0.05;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 1400.0))), time: Some(self.t), events, ..Default::default() };
+            let s = &mut self.s;
+            let out = self.ctx.run_ui(input, |ui| { egui::CentralPanel::default().show(ui, |ui| show(ui, s)); });
+            let mut found = Vec::new();
+            fn walk(shape: &egui::Shape, into: &mut Vec<(String, egui::Rect)>) {
+                match shape {
+                    egui::Shape::Text(t) => into.push((t.galley.text().to_owned(), egui::Rect::from_min_size(t.pos, t.galley.size()))),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, into)),
+                    _ => {}
+                }
+            }
+            for c in &out.shapes { walk(&c.shape, &mut found); }
+            out.drop_without_applying_deltas();
+            let down = self.ctx.input(|i| i.pointer.any_down());
+            self.history.commit_if_changed(&self.s.project.graph, down);
+            found
+        }
+
+        fn label(&mut self, text: &str) -> egui::Rect {
+            self.frame(vec![]).iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text:?} not shown")).1
+        }
+
+        fn click(&mut self, p: egui::Pos2) {
+            use egui::{Event, Modifiers, PointerButton};
+            self.frame(vec![Event::PointerMoved(p)]);
+            self.frame(vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+            self.frame(vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+            self.frame(vec![]);
+        }
+
+        fn param(&self, name: &str, image: ImageId) -> f32 {
+            self.s.project.graph.node(self.id).unwrap().param(name, image)
+        }
+
+        fn edited(&self) -> usize {
+            self.history.undo_len()
+        }
+    }
+
+    #[test]
+    fn a_slider_edit_in_individual_mode_reaches_every_selected_photo_only() {
+        let mut m = Multi::new(NodeKind::Exposure).individual();
+        {
+            // Another parameter stays as it is on the other photos: only the moved one is copied.
+            let n = m.s.project.graph.node_mut(m.id).unwrap();
+            n.set_param("ev", m.selected[1], 0.25);
+            n.set_param("ev", m.other, 0.5);
+        }
+        m.history = crate::history::History::new(&m.s.project.graph);
+        let label = m.label("Exposure (stops)");
+        m.click(egui::pos2(label.min.x + 150.0, label.max.y + 12.0));
+        let moved = m.param("ev", m.selected[2]);
+        assert!(moved != 0.0 && moved != 0.25, "the slider moved: {moved}");
+        for img in m.selected {
+            assert_eq!(m.param("ev", img), moved, "{img:?} follows the selection");
+        }
+        assert_eq!(m.param("ev", m.other), 0.5, "the unselected photo keeps its own value");
+        assert_eq!(m.edited(), 1, "one undo step");
+        let undone = m.history.undo().unwrap();
+        m.s.project.graph = undone;
+        assert_eq!(m.param("ev", m.selected[1]), 0.25);
+        assert_eq!(m.param("ev", m.selected[0]), 0.0);
+    }
+
+    #[test]
+    fn all_mode_and_a_single_selection_are_unchanged() {
+        let mut m = Multi::new(NodeKind::Exposure);
+        let label = m.label("Exposure (stops)");
+        m.click(egui::pos2(label.min.x + 150.0, label.max.y + 12.0));
+        let n = m.s.project.graph.node(m.id).unwrap();
+        assert_eq!(n.individual_count(), 0, "All mode writes the shared value");
+        assert!(n.param("ev", m.other) != 0.0, "the shared value reaches every photo");
+
+        let mut m = Multi::new(NodeKind::Exposure).individual();
+        let ids = m.s.visible().to_vec();
+        m.s.click_image(ids[0], false, false, &ids);
+        m.frame(vec![]);
+        let label = m.label("Exposure (stops)");
+        m.click(egui::pos2(label.min.x + 150.0, label.max.y + 12.0));
+        assert!(m.param("ev", ids[0]) != 0.0);
+        assert_eq!(m.param("ev", ids[1]), 0.0, "a single selection edits one photo");
+        assert_eq!(m.s.project.graph.node(m.id).unwrap().individual_count(), 1);
+    }
+
+    #[test]
+    fn a_checkbox_edit_reaches_every_selected_photo() {
+        let mut m = Multi::new(NodeKind::NoiseReduction).individual();
+        let before: Vec<f32> = m.selected.iter().map(|i| m.param("iso_adaptive", *i)).collect();
+        let label = m.label("ISO adaptive");
+        m.click(label.center());
+        let after: Vec<f32> = m.selected.iter().map(|i| m.param("iso_adaptive", *i)).collect();
+        assert!(after.iter().all(|v| *v != before[0]) && after.windows(2).all(|w| w[0] == w[1]), "{before:?} -> {after:?}");
+        assert_eq!(m.param("iso_adaptive", m.other), before[0]);
+        assert_eq!(m.s.project.graph.node(m.id).unwrap().individual_count(), 3);
+        assert_eq!(m.edited(), 1);
+    }
+
+    #[test]
+    fn a_picture_button_row_edit_reaches_every_selected_photo() {
+        let mut m = Multi::new(NodeKind::Generator).individual();
+        let label = m.label("Type");
+        let default = m.param("type", m.selected[0]);
+        // The swatch row sits under the label; its second picture button is 32 + 3 px further right.
+        m.click(egui::pos2(label.min.x + 32.0 + 3.0 + 16.0, label.max.y + 6.0 + 12.0));
+        let chosen = m.param("type", m.selected[0]);
+        assert!(chosen != default, "the second picture button was clicked");
+        for img in m.selected {
+            assert_eq!(m.param("type", img), chosen);
+        }
+        assert_eq!(m.param("type", m.other), default);
+        assert_eq!(m.s.project.graph.node(m.id).unwrap().individual_count(), 3, "only the selected photos got values");
+        assert_eq!(m.edited(), 1);
+    }
+
+    #[test]
+    fn a_combo_box_edit_reaches_every_selected_photo() {
+        let mut m = Multi::new(NodeKind::Blur).individual();
+        let texts = m.frame(vec![]);
+        let (_, combo) = texts.iter().find(|(t, _)| t == "Gaussian").expect("kernel combo").clone();
+        m.click(combo.center());
+        m.frame(vec![]);
+        let item = m.frame(vec![]).iter().rev().find(|(t, _)| t == "Box").expect("menu item").1;
+        m.click(item.center());
+        for img in m.selected {
+            assert_eq!(m.param("kernel", img), 1.0);
+        }
+        assert_eq!(m.param("kernel", m.other), 0.0);
+        assert_eq!(m.edited(), 1);
+    }
+
+    #[test]
+    fn reset_group_and_reset_this_image_follow_the_selection() {
+        let mut m = Multi::new(NodeKind::ColorWheels).individual();
+        {
+            let n = m.s.project.graph.node_mut(m.id).unwrap();
+            for img in m.selected.into_iter().chain([m.other]) {
+                n.set_param("gain_r", img, 0.3);
+                n.set_param("gamma", img, 0.2);
+            }
+            // Gain is reset, the lift of the first photo is not part of that group.
+            n.set_param("lift_b", m.selected[0], 0.1);
+        }
+        m.history = crate::history::History::new(&m.s.project.graph);
+        let texts = m.frame(vec![]);
+        let reset: Vec<egui::Rect> = texts.iter().filter(|(t, _)| t == "Reset group").map(|(_, r)| *r).collect();
+        assert_eq!(reset.len(), 3);
+        m.click(reset[2].center());
+        for img in m.selected {
+            assert_eq!(m.param("gain_r", img), 0.0, "gain reset for {img:?}");
+            assert_eq!(m.param("gamma", img), 0.2, "other groups keep their values");
+        }
+        assert_eq!(m.param("gain_r", m.other), 0.3, "the unselected photo is untouched");
+        assert_eq!(m.param("lift_b", m.selected[0]), 0.1);
+        assert_eq!(m.edited(), 1, "one undo step");
+
+        // "Reset this image" clears every selected photo's own values.
+        let label = m.label("Reset this image");
+        m.click(label.center());
+        let n = m.s.project.graph.node(m.id).unwrap();
+        assert!(m.selected.iter().all(|i| !n.has_individual(*i)));
+        assert!(n.has_individual(m.other));
+        assert_eq!(m.edited(), 2);
+    }
+
+    #[test]
+    fn a_double_click_reset_of_a_slider_follows_the_selection() {
+        let mut m = Multi::new(NodeKind::Exposure).individual();
+        {
+            let n = m.s.project.graph.node_mut(m.id).unwrap();
+            for img in m.selected.into_iter().chain([m.other]) {
+                n.set_param("ev", img, 1.0);
+            }
+        }
+        let label = m.label("Exposure (stops)");
+        m.click(label.center());
+        m.click(label.center());
+        for img in m.selected {
+            assert_eq!(m.param("ev", img), 0.0);
+        }
+        assert_eq!(m.param("ev", m.other), 1.0);
     }
 }

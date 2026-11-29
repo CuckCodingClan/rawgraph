@@ -792,6 +792,43 @@ impl Session {
         }
     }
 
+    /// The images an edit of `node` made for `image` is written to. In Individual mode, an edit
+    /// of the primary image reaches every image of the gallery selection; in All mode, for a single
+    /// selection, or for a synthetic image (a Draw canvas) it is `image` alone.
+    pub fn edit_targets(&self, node: NodeId, image: ImageId) -> Vec<ImageId> {
+        let individual = self.project.graph.node(node).is_some_and(|n| n.mode == Mode::Individual);
+        if !individual || image != self.current_image() {
+            return vec![image];
+        }
+        let mut ids = self.selected_images();
+        if !ids.contains(&image) {
+            ids.push(image);
+        }
+        ids
+    }
+
+    /// Writes one parameter for `image` and, in Individual mode, for every other selected image
+    /// (only this parameter). `true` when the node took the name.
+    pub fn set_param_selected(&mut self, node: NodeId, image: ImageId, name: &str, value: f32) -> bool {
+        let targets = self.edit_targets(node, image);
+        let Some(n) = self.project.graph.node_mut(node) else { return false };
+        let mut ok = false;
+        for t in targets {
+            ok |= n.set_param(name, t, value);
+        }
+        ok
+    }
+
+    /// Sets parameters back to their defaults for the same images as [`Self::set_param_selected`].
+    pub fn reset_params_selected(&mut self, node: NodeId, image: ImageId, names: &[&str]) {
+        let Some(kind) = self.project.graph.node(node).map(|n| n.kind) else { return };
+        for name in names {
+            if let Some(spec) = kind.param_spec(name) {
+                self.set_param_selected(node, image, name, spec.default);
+            }
+        }
+    }
+
     /// A click on an image of the list `ids`: plain = only this one, Ctrl = toggle it in the
     /// selection, Shift = everything between the primary image and this one.
     pub fn click_image(&mut self, id: ImageId, ctrl: bool, shift: bool, ids: &[ImageId]) {
@@ -1297,6 +1334,17 @@ pub mod tests {
 
     pub fn demo_session() -> Session {
         Session::demo(provider())
+    }
+
+    /// A demo session with a fourth photo, so that three can be selected and one left out.
+    pub fn demo_session_four() -> Session {
+        let mut s = demo_session();
+        let mut extra = s.demo_entries[0].clone();
+        extra.id = ImageId(4);
+        extra.path = PathBuf::from("demo:4");
+        s.demo_entries.push(extra);
+        s.refresh_visible();
+        s
     }
 
     /// A project with `n` small PNG files, scanned synchronously.

@@ -658,32 +658,25 @@ fn layer_row(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: ImageI
             ui.label(RichText::new(BOTTOM_LAYER_HINT).weak().small());
         }
         if changed && crate::icons::button(ui, crate::icons::Icon::Reset, "Reset layer", true).clicked() {
-            if let Some(nd) = session.project.graph.node_mut(id) {
-                for name in ["on", "blend", "opacity", "fit", "filter"] {
-                    let key = format!("l{n}_{name}");
-                    if let Some(spec) = NodeKind::Layer.param_spec(&key) {
-                        nd.set_param(&key, image, spec.default);
-                    }
-                }
-            }
+            let keys: Vec<String> = ["on", "blend", "opacity", "fit", "filter"].iter().map(|name| format!("l{n}_{name}")).collect();
+            let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+            session.reset_params_selected(id, image, &names);
         }
     });
-    if let Some(nd) = session.project.graph.node_mut(id) {
-        if on != settings.on {
-            nd.set_param(&format!("l{n}_on"), image, if on { 1.0 } else { 0.0 });
-        }
-        if (opacity - settings.opacity).abs() > f32::EPSILON {
-            nd.set_param(&format!("l{n}_opacity"), image, opacity);
-        }
-        if blend != b0 {
-            nd.set_param(&format!("l{n}_blend"), image, blend as f32);
-        }
-        if fit != f0 {
-            nd.set_param(&format!("l{n}_fit"), image, fit as f32);
-        }
-        if filter != l0 {
-            nd.set_param(&format!("l{n}_filter"), image, filter as f32);
-        }
+    if on != settings.on {
+        session.set_param_selected(id, image, &format!("l{n}_on"), if on { 1.0 } else { 0.0 });
+    }
+    if (opacity - settings.opacity).abs() > f32::EPSILON {
+        session.set_param_selected(id, image, &format!("l{n}_opacity"), opacity);
+    }
+    if blend != b0 {
+        session.set_param_selected(id, image, &format!("l{n}_blend"), blend as f32);
+    }
+    if fit != f0 {
+        session.set_param_selected(id, image, &format!("l{n}_fit"), fit as f32);
+    }
+    if filter != l0 {
+        session.set_param_selected(id, image, &format!("l{n}_filter"), filter as f32);
     }
 }
 
@@ -1000,10 +993,8 @@ pub fn export_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, imag
     if let Some(m) = message {
         ui.label(RichText::new(m).color(ERROR));
     }
-    if let Some(n) = session.project.graph.node_mut(id) {
-        for (name, v) in new_values {
-            n.set_param(name, image, v);
-        }
+    for (name, v) in new_values {
+        session.set_param_selected(id, image, name, v);
     }
 }
 

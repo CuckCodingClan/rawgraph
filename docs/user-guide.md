@@ -16,7 +16,7 @@ The gallery, scopes, and Clean Feed follow the single viewer or the right **Prim
 
 Each tile uses the Primary viewer's stage and display settings, but renders its
 own photo even when the Primary viewer pins a different photo. Group edits update
-all affected photos; Individual edits only update the affected photo. Camera JPEGs
+all affected photos; Individual edits only update the affected photos (the photo on screen, or every photo selected in the gallery). Camera JPEGs
 are provisional until the editable render is ready. Thumbnails and provisional
 previews honour an embedded input colour profile (Adobe RGB, Display P3 and other
 matrix/TRC RGB profiles, in JPEG, PNG and TIFF files and in the JPEG previews of RAW
@@ -258,6 +258,8 @@ original identity.
 
 ## Groups and macros
 
+**Individual mode and the gallery selection.** With several photos selected in the gallery (Ctrl/Shift+click), a Controls edit in Individual mode is written to every selected photo: only the setting you changed (slider, checkbox, drop-down, picture buttons, Layer rows, Export switches), never a copy of the other settings, so each photo keeps its other own values; "Reset group", "Reset this image" and a double-click reset follow the selection too, and the whole edit is one undo step. Photos that are not selected are never touched, and All mode and a single selection behave as before. Curves, brush strokes, the crop tool and other structured data still edit the photo on screen only.
+
 **Group.** Select nodes and press **Ctrl+G** (Edit > Group selection): they collapse into one Group box. A wire that crosses the selection becomes a port of the box (labelled from the inner port, e.g. "Exposure: Images", top to bottom); wires inside stay inside. An inner input that is required and not yet connected also becomes a port, and a group with no outgoing wire gets the end of its chain as its output, so it can be viewed. **Ctrl+Shift+G** ungroups: the nodes come back at their positions with every wire, value and Individual value as before (a group followed by an ungroup is the identical graph).
 
 **Open and leave.** Double-click or **Enter** opens the selected group; the breadcrumb bar ("Graph > Group > ...") and **Esc** go back up. The open group shows its inner nodes with a "Group inputs" and a "Group outputs" stub; right-click an inner port to "Expose as group input / output", right-click a stub port to remove it. Nodes added, pasted or inserted while a group is open belong to it. Groups nest (up to 16 levels). Rename and colour a group from its context menu; delete, copy, paste and duplicate take the whole group with everything inside. Every operation is one undo step.
@@ -349,8 +351,8 @@ ordinary viewer can show the node's own result or a downstream result, including
 consumer of a standalone Generator connected to one control input. Handles follow downstream
 Crop / Rotate stages. Unrelated views, multiple consumers and unsupported geometry do not
 provide this control mapping; split-view editing is not supported. Drag a handle to change the setting live; each drag is one
-undo step. Double-click a handle to reset what it controls. In Individual mode a drag only
-changes the photo on screen. Space+drag and the middle button still pan.
+undo step. Double-click a handle to reset what it controls. In Individual mode a drag changes the photos selected in the gallery
+(the photo on screen when only one is selected), and only the setting that moved. Space+drag and the middle button still pan.
 
 - **Generator (Gradient):** Linear shows a line from the start (hollow knob, where the ramp
   begins) to the end (filled knob); drag either end to set angle and length while the other

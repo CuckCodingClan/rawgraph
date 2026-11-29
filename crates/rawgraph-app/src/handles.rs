@@ -98,19 +98,19 @@ pub fn reset_names(model: &Model, part: Part) -> &'static [&'static str] {
     }
 }
 
-/// Writes the values that differ from the node's current ones; `true` when anything changed.
+/// Writes the values that differ from the node's current ones for `image`; `true` when anything
+/// changed. In Individual mode the same values go to every photo selected in the gallery.
 pub fn set_params(session: &mut Session, node: NodeId, image: ImageId, values: &[(&str, f32)]) -> bool {
-    let Some(n) = session.project.graph.node_mut(node) else { return false };
+    let Some(n) = session.project.graph.node(node) else { return false };
+    let differing: Vec<(&str, f32)> = values.iter().copied().filter(|&(name, v)| (n.param(name, image) - v).abs() > 1e-5).collect();
     let mut changed = false;
-    for &(name, v) in values {
-        if (n.param(name, image) - v).abs() > 1e-5 {
-            changed |= n.set_param(name, image, v);
-        }
+    for (name, v) in differing {
+        changed |= session.set_param_selected(node, image, name, v);
     }
     changed
 }
 
-/// Resets parameters to their defaults (for this image in Individual mode).
+/// Resets parameters to their defaults (for the selected photos in Individual mode).
 pub fn reset_params(session: &mut Session, node: NodeId, image: ImageId, names: &[&str]) -> bool {
     let Some(kind) = session.project.graph.node(node).map(|n| n.kind) else { return false };
     let values: Vec<(&str, f32)> = names.iter().filter_map(|name| kind.param_spec(name).map(|s| (*name, s.default))).collect();
