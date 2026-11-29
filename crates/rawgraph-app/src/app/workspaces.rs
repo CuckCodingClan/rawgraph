@@ -317,6 +317,10 @@ impl App {
     }
 
     pub(super) fn set_scopes_pos(&mut self, p: ScopesPos) {
+        if p == ScopesPos::Hidden && self.scopes_pos != ScopesPos::Hidden {
+            // The top-bar toggle puts the scopes back where they were.
+            self.scopes_restore = self.scopes_pos;
+        }
         if p == ScopesPos::Window {
             self.open_role(WindowRole::Scopes);
         } else {
@@ -398,8 +402,9 @@ impl App {
         }
         ui.menu_button("Panels", |ui| {
             let l = &mut self.ws.layout;
-            ui.checkbox(&mut l.show_filmstrip, "Filmstrip");
-            ui.checkbox(&mut l.show_inspector, "Inspector");
+            ui.checkbox(&mut l.show_filmstrip, "Gallery");
+            ui.checkbox(&mut l.show_metadata, "Metadata");
+            ui.checkbox(&mut l.show_inspector, "Controls");
             ui.add_enabled(self.workspace == Workspace::Single, egui::Checkbox::new(&mut l.show_graph, "Node graph")).on_disabled_hover_text("The dual workspace always shows the node graph");
         });
         let open_roles: Vec<WindowRole> = WindowRole::ALL.into_iter().filter(|r| self.aux(*r).is_open()).collect();

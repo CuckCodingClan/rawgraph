@@ -97,7 +97,7 @@ pub fn profile_text(profile: &rawgraph_io::InputProfile) -> (String, bool) {
 fn node_section(ui: &mut egui::Ui, session: &mut Session) {
     let image_name = session.current_entry().map(crate::testimages::display_name).unwrap_or_default();
     let Some(id) = session.selected_node.filter(|id| session.project.graph.node(*id).is_some()) else {
-        ui.heading("Inspector");
+        ui.heading("Controls");
         ui.label(RichText::new("Select a node in the graph to edit its parameters.").weak());
         return;
     };
@@ -719,7 +719,7 @@ fn group_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::No
     ui.add_space(6.0);
     ui.label(RichText::new("Published parameters").strong());
     if def.published.is_empty() {
-        ui.label(RichText::new("None yet. Open the group, right-click a parameter in the inspector of an inner node and choose \"Publish to group\".").weak());
+        ui.label(RichText::new("None yet. Open the group, right-click a parameter in the Controls of an inner node and choose \"Publish to group\".").weak());
     }
     let mut unpublish: Option<usize> = None;
     for (i, p) in def.published.iter().enumerate() {

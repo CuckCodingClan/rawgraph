@@ -1,6 +1,6 @@
 # RawGraph node structure
 
-Current inventory for graph format 6 (sub-graph format 5; format 5 added the Keyword measure, `keyword_op` and the Export `meta_keywords` toggle, format 6 added node groups; older Export nodes that copied no metadata get `meta_keywords` off when they load, so they do not start embedding keywords), not a list of what shipped in `2611.001`. Node labels, stable keys, port types, choice order and defaults come from the core graph definitions. Tables describe stored settings; the inspector may group settings or hide ones that do not apply.
+Current inventory for graph format 6 (sub-graph format 5; format 5 added the Keyword measure, `keyword_op` and the Export `meta_keywords` toggle, format 6 added node groups; older Export nodes that copied no metadata get `meta_keywords` off when they load, so they do not start embedding keywords), not a list of what shipped in `2611.001`. Node labels, stable keys, port types, choice order and defaults come from the core graph definitions. Tables describe stored settings; Controls may group settings or hide ones that do not apply.
 
 Graphs of format 1 and 2 (and sub-graphs of format 1) are rewritten to these nodes when loaded; see [Per-pixel image controls](user-guide.md#per-pixel-image-controls) for the mapping of the removed mask kinds and ports.
 
@@ -22,7 +22,7 @@ A structural node, not part of the add-node menu: Ctrl+G turns selected nodes in
 
 - **Inputs / Outputs:** defined by the group, all `Images`. An input stands for an inner input port (a wire into the box is stored as a wire into that inner port), an output for an inner output port (a wire out of the box starts at that inner port). Labels are editable; they start as "<inner node>: <inner port>". Viewing a group shows the node behind its first output.
 - **Stored in the node:** `label`, optional `color` (RGB), optional `origin` (the macro it was inserted from; a note only, the group is a copy), `members` (direct children, nodes and nested groups), `inputs`, `outputs` (`label`, inner `node`, `port`), `published` (`label`, inner `node`, parameter key).
-- **Published parameters:** listed on the box and in the group's inspector; they read and write the inner node's own parameter, with its All / Individual mode.
+- **Published parameters:** listed on the box and in the group's Controls; they read and write the inner node's own parameter, with its All / Individual mode.
 - **Rules checked on load:** every group has members; a node is in at most one group; groups never contain themselves and nest at most 16 deep; ports and published entries are unique and point at real ports and parameters of nodes inside the group; every wire across a group boundary has a port on each group it crosses; wires never end at a group node.
 
 ## Collection
@@ -41,7 +41,7 @@ A structural node, not part of the add-node menu: Ctrl+G turns selected nodes in
 | Missing metadata | `missing` | Exclude | Exclude / Include |
 | Keyword test | `keyword_op` | contains | contains / does not contain |
 
-**Keyword measure** (stored choice 5, appended; the numeric measures are unchanged). The text to look for is the structured setting `Keyword` (a string, up to 1024 characters, empty = any keyword). An image matches "contains" when one of its keywords contains the text, case-insensitively and in any part of the path (`rom` finds `Travel|Italy|Rome`); "does not contain" is the opposite, so an image without keywords matches it. Minimum, maximum and Missing metadata do not apply to the Keyword measure (an image without keywords is not "missing": it contains nothing); Invert still flips the result. The inspector hides the settings that do not apply. Older files have no `keyword_op` and no text: they read as "contains" and empty.
+**Keyword measure** (stored choice 5, appended; the numeric measures are unchanged). The text to look for is the structured setting `Keyword` (a string, up to 1024 characters, empty = any keyword). An image matches "contains" when one of its keywords contains the text, case-insensitively and in any part of the path (`rom` finds `Travel|Italy|Rome`); "does not contain" is the opposite, so an image without keywords matches it. Minimum, maximum and Missing metadata do not apply to the Keyword measure (an image without keywords is not "missing": it contains nothing); Invert still flips the result. Controls hides the settings that do not apply. Older files have no `keyword_op` and no text: they read as "contains" and empty.
 
 ### Merge (`Merge`)
 
@@ -259,7 +259,7 @@ Applies an Adobe / Resolve `.cube` lookup table (1D, 3D, or a 1D shaper followed
 
 ### Filter (`Blur`)
 
-The inspector displays Radius as a percentage of the long edge; stored values are per mille. Direction (RGB) overrides Motion angle only for Motion Blur. It decodes R/G as XY in [−1, 1], normalizes XY and ignores blue and alpha. Neutral or invalid XY leaves a pixel unblurred.
+Controls displays Radius as a percentage of the long edge; stored values are per mille. Direction (RGB) overrides Motion angle only for Motion Blur. It decodes R/G as XY in [−1, 1], normalizes XY and ignores blue and alpha. Neutral or invalid XY leaves a pixel unblurred.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
@@ -507,7 +507,7 @@ Legacy compatibility only: hidden from the add-node UI and no longer part of new
 
 ### Export (`Export`)
 
-Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`, and with a loaded caption sheet `{sheet_name}`, `{caption}`, `{no:03}`; an image without a sheet row fails on its own), artist, copyright, and description. The inspector groups PNG and TIFF by format with a separate 8/16-bit selector; the table lists their underlying stored choices. PNG 16-bit data map bypasses photo colour transforms. Viewing the node shows what the codec does to the picture, without writing a file: JPEG, PNG/TIFF 8-bit, WebP and HEIC (system decoder) are encoded and decoded again; PNG/TIFF 16-bit, the data map and EXR are lossless and shown unchanged with a note; AVIF has no decoder in this build and says so. XMP is metadata-only. HEIC (stored choice 10, appended) is written through the operating system's encoder (Windows with the HEVC Video Extensions; elsewhere unavailable) and is greyed out with the reason when missing. WebP embeds the ICC profile of the output space.
+Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`, and with a loaded caption sheet `{sheet_name}`, `{caption}`, `{no:03}`; an image without a sheet row fails on its own), artist, copyright, and description. Controls groups PNG and TIFF by format with a separate 8/16-bit selector; the table lists their underlying stored choices. PNG 16-bit data map bypasses photo colour transforms. Viewing the node shows what the codec does to the picture, without writing a file: JPEG, PNG/TIFF 8-bit, WebP and HEIC (system decoder) are encoded and decoded again; PNG/TIFF 16-bit, the data map and EXR are lossless and shown unchanged with a note; AVIF has no decoder in this build and says so. XMP is metadata-only. HEIC (stored choice 10, appended) is written through the operating system's encoder (Windows with the HEVC Video Extensions; elsewhere unavailable) and is greyed out with the reason when missing. WebP embeds the ICC profile of the output space.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** None
