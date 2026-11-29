@@ -283,10 +283,6 @@ fn preset_shortcuts_are_unique_and_win_over_ctrl_digits() {
             }
         }
     }
-    let pos = |c: Command| SHORTCUT_ORDER.iter().position(|x| *x == c).unwrap();
-    for p in Preset::ALL {
-        assert!(pos(Command::Preset(p)) < pos(Command::Actual), "egui ignores an extra Alt, so Ctrl+1 would match Ctrl+Alt+1 first");
-    }
     let dir = tempfile::tempdir().unwrap();
     let mut app = headless_app(dir.path());
     let ctx = egui::Context::default();
@@ -299,14 +295,14 @@ fn preset_shortcuts_are_unique_and_win_over_ctrl_digits() {
         ctx.run_ui(raw, |_| got = app.handle_shortcuts(&ctx)).drop_without_applying_deltas();
         assert_eq!(got, vec![expect], "Ctrl+Alt+digit selects the preset only");
     }
-    // Plain Ctrl+1 is still 100 %.
+    // Plain Ctrl+1 no longer selects a pixel-sized view.
     let mut plain = Modifiers::CTRL;
     plain.command = true;
     let event = egui::Event::Key { key: Key::Num1, physical_key: Some(Key::Num1), pressed: true, repeat: false, modifiers: plain };
     let raw = egui::RawInput { events: vec![event], ..Default::default() };
     let mut got = Vec::new();
     ctx.run_ui(raw, |_| got = app.handle_shortcuts(&ctx)).drop_without_applying_deltas();
-    assert_eq!(got, vec![Command::Actual]);
+    assert!(got.is_empty());
     app.shutdown();
 }
 

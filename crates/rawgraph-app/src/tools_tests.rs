@@ -203,7 +203,7 @@ fn alt_drag_erases_and_the_toggle_flips_it() {
 #[test]
 fn coordinates_stay_right_after_zooming_and_panning() {
     let mut v = View::new(NodeKind::Draw);
-    v.viewer.mode = crate::viewer::ZoomMode::Custom(2.0);
+    v.viewer.mode = crate::viewer::ZoomMode::Relative(2.0);
     v.frame(vec![]);
     let before = v.at([0.5, 0.5]);
     v.move_to(before);
@@ -225,7 +225,7 @@ fn coordinates_stay_right_after_zooming_and_panning() {
 #[test]
 fn space_drag_pans_instead_of_painting() {
     let mut v = View::new(NodeKind::Draw);
-    v.viewer.mode = crate::viewer::ZoomMode::Custom(2.0);
+    v.viewer.mode = crate::viewer::ZoomMode::Relative(2.0);
     v.frame(vec![]);
     let a = v.at([0.5, 0.5]);
     v.move_to(a);

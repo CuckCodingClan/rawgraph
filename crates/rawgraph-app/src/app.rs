@@ -157,7 +157,6 @@ enum Command {
     ViewNode,
     FrameAll,
     Fit,
-    Actual,
     SetWorkspace(Workspace),
     Preset(Preset),
     ToggleClean,
@@ -243,7 +242,6 @@ fn shortcut_of(cmd: Command) -> Option<KeyboardShortcut> {
         Command::ViewNode => sc(Modifiers::NONE, Key::V),
         Command::FrameAll => sc(Modifiers::NONE, Key::F),
         Command::Fit => sc(c, Key::Num0),
-        Command::Actual => sc(c, Key::Num1),
         Command::SetWorkspace(Workspace::Dual) => sc(cs, Key::D),
         Command::Preset(p) => workspaces::preset_shortcut(p),
         Command::ToggleClean => sc(cs, Key::C),
@@ -260,8 +258,7 @@ fn shortcut_of(cmd: Command) -> Option<KeyboardShortcut> {
 }
 
 /// Commands bound to a key, most specific modifier combination first.
-const SHORTCUT_ORDER: [Command; 23] = [
-    // Ctrl+Alt+1..5 first: Ctrl+1 (100 %) would also match them, extra Alt is ignored by egui.
+const SHORTCUT_ORDER: [Command; 22] = [
     Command::Preset(Preset::Single),
     Command::Preset(Preset::Dual),
     Command::Preset(Preset::DualScopes),
@@ -280,7 +277,6 @@ const SHORTCUT_ORDER: [Command; 23] = [
     Command::Undo,
     Command::Redo,
     Command::Fit,
-    Command::Actual,
     Command::ViewNode,
     Command::FrameAll,
     Command::ScanReport,
@@ -1005,7 +1001,6 @@ impl App {
             }
             Command::FrameAll => self.editor.request_frame_all(),
             Command::Fit => { if self.compare.active() { self.cmp_view = SharedView::default(); } else { self.viewer.fit(); } },
-            Command::Actual => { if self.compare.active() { self.cmp_view.mode = crate::viewer::ZoomMode::Custom(1.0 / ctx.pixels_per_point().max(0.1)); self.cmp_view.pan = egui::Vec2::ZERO; } else { self.viewer.actual_size(ctx.pixels_per_point()); } },
             Command::SetWorkspace(w) => self.set_workspace(w),
             Command::Preset(p) => self.apply_key(p.slug()),
             Command::ToggleClean => self.toggle_role(WindowRole::CleanFeed),
@@ -2775,7 +2770,6 @@ impl App {
                 }
                 ui.separator();
                 item(ui, cmds, "Fit", Command::Fit, true);
-                item(ui, cmds, "100 %", Command::Actual, true);
                 item(ui, cmds, "Last scan report", Command::ScanReport, has_report);
                 ui.separator();
                 item(ui, cmds, "Reset layout", Command::ResetLayout, true);
@@ -2797,7 +2791,6 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let ppp = ui.ctx().pixels_per_point();
         ui.horizontal_centered(|ui| {
             self.project_status(ui);
             if let Some(e) = self.session.current_entry() {
@@ -2834,7 +2827,8 @@ impl App {
             }
             if self.viewer.texture_id().is_some() {
                 ui.separator();
-                ui.label(format!("zoom {:.0} %", self.viewer.zoom_percent(ppp)));
+                let mode = if self.compare.active() { self.cmp_view.mode } else { self.viewer.mode };
+                ui.label(format!("zoom {}", crate::viewer::zoom_label(mode)));
             }
             if let Some(note) = self.display_note() {
                 ui.separator();
@@ -2989,8 +2983,7 @@ Click to dismiss")).clicked();
                 ("Drag from a port", "Connect; drag off an input to disconnect"),
                 ("Double-click slider", "Reset to default"),
                 ("Viewer: click, wheel, drag", "Toggle fit zoom, zoom/navigate, pan"),
-                ("Viewer: double-click", "Toggle fit / 100 %"),
-                ("Ctrl+0 / Ctrl+1", "Fit / 100 %"),
+                ("Ctrl+0", "Fit"),
                 ("Ctrl+Alt+1 ... 5", "Workspace presets: Single, Dual, Dual + Scopes, + Clean Feed, Clean Feed only"),
                 ("Ctrl+Shift+D", "Dual workspace"),
                 ("Ctrl+Shift+C", "Clean feed window"),
@@ -3072,7 +3065,6 @@ Click to dismiss")).clicked();
         ui.horizontal(|ui| {
             if ui.selectable_label(self.compare.active(), "Split").on_hover_text("Toggle split viewer (C)").clicked() { cmds.push(Command::Compare); }
             if ui.button("Fit").clicked() { cmds.push(Command::Fit); }
-            if ui.button("100%").clicked() { cmds.push(Command::Actual); }
             ui.separator();
             let pinned = self.session.viewed_node.is_some();
             if crate::icons::button(ui, if pinned { crate::icons::Icon::Unpin } else { crate::icons::Icon::Pin }, if pinned { "Unpin viewer" } else { "Pin viewer" }, pinned || self.session.target_node().is_some()).clicked() {
@@ -3343,9 +3335,6 @@ impl eframe::App for App {
         }
         if !self.cli_applied && self.scan.is_none() && self.missing_job.is_none() {
             self.apply_cli();
-            if self.cli.actual_size {
-                self.viewer.actual_size(ctx.pixels_per_point());
-            }
             self.cli_extras(&ctx);
             self.cli_export(&ctx);
             self.cli_open_node_dialogs();

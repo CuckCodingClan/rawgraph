@@ -55,8 +55,6 @@ pub struct Cli {
     pub bench_out: Option<PathBuf>,
     /// Do not descend into sub-folders when scanning.
     pub no_recursive: bool,
-    /// Show the viewer at 100 % (noise and detail checks).
-    pub actual_size: bool,
     /// Nodes to add, with an optional position.
     pub add_node: Vec<(rawgraph_core::NodeKind, Option<[f32; 2]>)>,
     /// `(from node, to node, input port)` by index (first output port).
@@ -255,7 +253,6 @@ Usage: rawgraph-app [options]
   --scopes bottom|right|window|hidden  where the scopes live
   --bench-tools                timing run of the paint and curve tools, then exit
   --no-gpu-preload             do not upload the neighbour images to the GPU in the background
-  --actual-size                show the viewer at 100 %
   --bench                      timing run over all images, then exit
   --bench-first-frame <folder> selection -> first visible picture / final frame per image
                                (reads the folder only; use a fresh --data-dir), then exit
@@ -595,7 +592,6 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
                 cli.gpu_fail = Some(crate::gpu_path::GpuFailure::parse(&v).ok_or_else(|| format!("--gpu-fail: \"{v}\" is not oom, lost or other"))?);
             }
             "--no-recursive" => cli.no_recursive = true,
-            "--actual-size" => cli.actual_size = true,
             "--add-node" => cli.add_node.push(parse_add_node(it.next())?),
             "--connect" => {
                 let (from, out, to, port, explicit) = parse_connect(it.next())?;
@@ -900,10 +896,10 @@ mod tests {
     #[test]
     fn export_flags() {
         use crate::export::{Fmt, Scope};
-        let cli = parse("--export C:/out --export-format tif --export-long-edge 1600 --export-scope filtered --open-export-dialog --export-folder C:/e --actual-size").unwrap();
+        let cli = parse("--export C:/out --export-format tif --export-long-edge 1600 --export-scope filtered --open-export-dialog --export-folder C:/e").unwrap();
         assert_eq!(cli.export, Some(PathBuf::from("C:/out")));
         assert_eq!((cli.export_format, cli.export_long_edge, cli.export_scope), (Some(Fmt::Tiff), Some(1600), Some(Scope::Filtered)));
-        assert!(cli.open_export_dialog && cli.actual_size);
+        assert!(cli.open_export_dialog);
         assert_eq!(cli.export_folder, Some(PathBuf::from("C:/e")));
         for bad in ["--export-format bmp", "--export-scope some", "--export-long-edge 0", "--export-long-edge x", "--export"] {
             assert!(parse(bad).is_err(), "{bad}");

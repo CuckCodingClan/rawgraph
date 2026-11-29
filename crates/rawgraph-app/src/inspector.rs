@@ -206,7 +206,7 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
         }
         if kind == NodeKind::Sharpen {
             ui.add_space(6.0);
-            ui.label(RichText::new("Sharpening acts at pixel level: judge it at 100 % zoom; in a reduced preview it is weaker than in the full-size export.").color(Color32::from_rgb(235, 190, 120)));
+            ui.label(RichText::new("Sharpening may appear weaker in a reduced preview than in the full-size export. Zoom in to inspect detail, and check the export.").color(Color32::from_rgb(235, 190, 120)));
         }
 
         let node = session.project.graph.node(id);
