@@ -79,7 +79,7 @@ fn display_version() -> String {
     let build: u32 = env!("CARGO_PKG_VERSION_PATCH").parse().expect("numeric Cargo patch version");
     let year: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().expect("numeric Cargo major version");
     let month: u32 = env!("CARGO_PKG_VERSION_MINOR").parse().expect("numeric Cargo minor version");
-    format!("{year:02}{month:02}.{build:03}")
+    format!("{year:02}{month:02}.{build}")
 }
 
 fn main() {
