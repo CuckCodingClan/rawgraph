@@ -1,6 +1,6 @@
 # RawGraph – Fragen und offene Punkte
 
-Stand: 28.11.2026, Version 26.11.3 (nach Welle 8 und dem Auftrag vom 28.11.: Masken-Migration, GPU-Ausbau, Export-Vorschau/WebP-ICC, HEIC, Depth-Worker, Altmängel, LUT, Gruppen und Makros, HDR Merge, Panorama, HDR-Panorama, Stichwörter, Benennung aus der Beschriftungs-Excel, Stapel-Umbenennung, Arbeitsbereiche). Grundlage sind [Anforderungen und Fahrplan](roadmap.md) und `node_structure.md` (Node-Liste).
+Stand: 28.11.2026, Version 26.11.3 (nach Welle 8 und dem Auftrag vom 28.11.: Masken-Migration, GPU-Ausbau, Export-Vorschau/WebP-ICC, HEIC, Depth-Worker, Altmängel, LUT, Gruppen und Makros, HDR Merge, Panorama, HDR-Panorama, Stichwörter, Benennung aus der Beschriftungs-Excel, Stapel-Umbenennung, Arbeitsbereiche). Grundlage sind [Anforderungen und Fahrplan](roadmap.md) und [Node-Liste](node_structure.md).
 
 Antworten bitte mit der Nummer. Wo ein Vorschlag steht, reicht „Vorschlag“.
 

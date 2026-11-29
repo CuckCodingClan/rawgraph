@@ -5,7 +5,7 @@
 
 - 2026-11-28 — Keywords: project format 3 (`keywords` table, migration from 2), keyword panel and filter, Keyword measure of Metadata Filter / Split by Metadata, XMP keyword import and sidecar export, keywords in exported JPEG / PNG / TIFF / WebP, `{keywords}` file name token.
 - 2026-11-28 — Project defects: save during a folder scan, in-place incremental project saves (rollback journal, atomic conflict check), XMP import on a dedicated 8-thread pool, undo history shares unchanged nodes (`Graph` nodes are `Arc`, copy on write).
-- 2026-11-15 — Wave 8: nodes of `node_structure.md` (Source folders, Merge rule, Layer, Develop tone, Curves set, Lens Correction auto, Export node), colourised scopes, output colour spaces, AVIF, project format 2 with history and conflict check; new requirements (platforms, project storage and collaboration).
+- 2026-11-15 — Wave 8: nodes in the [node reference](docs/node_structure.md) (Source folders, Merge rule, Layer, Develop tone, Curves set, Lens Correction auto, Export node), colourised scopes, output colour spaces, AVIF, project format 2 with history and conflict check; new requirements (platforms, project storage and collaboration).
 - 2026-11-15 — Wave 7: Lift/Gamma/Gain, Clarity/Texture, more GPU operations, brush behind crop, curve histogram, packaging script.
 - 2026-11-15 — Wave 6: GPU preview path in the application with CPU fallback.
 - 2026-11-15 — Waves 4 and 5: Develop stage, effects crate, masks, split node, curve, brush, crop, 16-bit export, GPU prototype (see [crate layout](docs/roadmap.md#structure)).

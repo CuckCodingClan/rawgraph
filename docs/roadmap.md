@@ -66,7 +66,7 @@ See the [RawGraph design rules](../README.md#design-rule-dimensions-and-position
 
 ```text
 README.md                      # Overview, design rules, quick start
-node_structure.md              # List of required nodes and their capabilities
+docs/node_structure.md         # List of required nodes and their capabilities
 Cargo.toml                     # Workspace; pixel crates are fully optimised in dev builds
 crates/
   rawgraph-core/               # Float image buffers (ACEScg), colour math, capture EV, typed graph

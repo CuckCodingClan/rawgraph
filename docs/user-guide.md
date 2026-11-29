@@ -1,6 +1,6 @@
 # User guide
 
-[Back to RawGraph](../README.md) · [Node reference](../node_structure.md)
+[Back to RawGraph](../README.md) · [Node reference](node_structure.md)
 
 ## Windows startup and console
 
@@ -153,7 +153,7 @@ image and keyword, see [project file format](project-format.md)) and never writt
 - **Filter.** The *Keywords* button in the filmstrip header filters the list by keywords: any or all of the
   checked keywords (a parent finds its children), or only images without keywords.
 - **Graph.** Metadata Filter and Split by Metadata have the measure *Keyword* with the tests *contains* /
-  *does not contain* (see [node reference](../node_structure.md)).
+  *does not contain* (see [node reference](node_structure.md)).
 - **XMP import** (File > Import ratings and keywords from XMP) reads `dc:subject` and
   `lr:hierarchicalSubject` from sidecars and embedded packets and adds them to the images (*Merge keywords*,
   on by default; nothing is removed; "Only images I have not rated here" protects the rating, flag and label of rated
@@ -161,7 +161,7 @@ image and keyword, see [project file format](project-format.md)) and never writt
   **Adobe XMP sidecar** export writes the keywords too (`dc:subject` with the last levels and
   `lr:hierarchicalSubject` with the paths); it still skips existing sidecars and refuses source folders.
 - **Export.** The Export node has a *Keywords* metadata switch (on by default) that writes the keywords as an
-  XMP packet into JPEG, PNG, TIFF and WebP files (not AVIF or EXR; details in [node reference](../node_structure.md)), and the
+  XMP packet into JPEG, PNG, TIFF and WebP files (not AVIF or EXR; details in [node reference](node_structure.md)), and the
   file name token `{keywords}` (`untagged` when an image has no keywords or they leave no usable name, so a
   keyword never stops a batch). A JPEG holds about 64 KB of XMP: if a huge list does not fit, the keywords
   at the end of the sorted list are left out and the export reports "N keywords not embedded (JPEG XMP
