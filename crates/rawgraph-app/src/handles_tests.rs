@@ -290,6 +290,33 @@ fn standalone_gradient_controls_pinned_develop_and_hiding_controls_cancels_drag(
 }
 
 #[test]
+fn a_gradient_feeding_two_controls_edits_on_a_node_pinned_further_down() {
+    let mut v = View::new(NodeKind::Generator);
+    v.s.project.graph.disconnect(v.node, 0);
+    let src = v.s.node_by_index(0).unwrap();
+    let g = &mut v.s.project.graph;
+    let develop = g.add_node(NodeKind::Develop, [0.0; 2]);
+    g.connect(src, develop, 0).unwrap();
+    let unrelated = g.add_node(NodeKind::Develop, [0.0; 2]);
+    g.connect(src, unrelated, 0).unwrap();
+    let after = g.add_node(NodeKind::Vignette, [0.0; 2]);
+    g.connect(develop, after, 0).unwrap();
+    let a = g.expose_parameter(unrelated, "exposure", rawgraph_core::PortType::Images).unwrap();
+    g.connect(v.node, unrelated, a).unwrap();
+    let b = g.expose_parameter(develop, "exposure", rawgraph_core::PortType::Images).unwrap();
+    g.connect(v.node, develop, b).unwrap();
+    v.s.viewed_node = Some(after);
+    v.set_frame(after);
+    v.history = History::new(&v.s.project.graph);
+    v.frame(vec![]);
+    let before = gradient(&v);
+    let centre = v.at(before.position(Part::Center));
+    v.drag_screen(centre, centre + Vec2::new(60.0, 40.0));
+    assert_ne!(gradient(&v).center, before.center, "the centre handle moved the gradient");
+    assert_eq!(v.s.viewed_node, Some(after));
+}
+
+#[test]
 fn individual_mode_writes_only_the_current_image() {
     let mut v = View::new(NodeKind::Vignette);
     v.s.set_mode(v.node, Mode::Individual);
