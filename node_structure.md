@@ -2,7 +2,7 @@
 
 Current inventory for graph format 6 (sub-graph format 5; format 5 added the Keyword measure, `keyword_op` and the Export `meta_keywords` toggle, format 6 added node groups; older Export nodes that copied no metadata get `meta_keywords` off when they load, so they do not start embedding keywords), not a list of what shipped in `2611.001`. Node labels, stable keys, port types, choice order and defaults come from the core graph definitions. Tables describe stored settings; the inspector may group settings or hide ones that do not apply.
 
-Graphs of format 1 and 2 (and sub-graphs of format 1) are rewritten to these nodes when loaded; see the README section "Per-pixel image controls" for the mapping of the removed mask kinds and ports.
+Graphs of format 1 and 2 (and sub-graphs of format 1) are rewritten to these nodes when loaded; see [Per-pixel image controls](docs/user-guide.md#per-pixel-image-controls) for the mapping of the removed mask kinds and ports.
 
 ## Propose changes here
 
@@ -91,7 +91,7 @@ Group by, gap and size are read from the All values even in Individual mode. The
 
 ### Panorama (`Panorama`)
 
-Cuts the incoming collection into image groups (a sweep of overlapping frames per group) and stitches each group into one panorama (see the README section "Panorama"). The output collection is the references (the middle frame of each group in capture order, the lower middle for an even count), in the input order; each output image has the identity of its reference and the size of the panorama, not of the reference frame. A group of one image passes through unchanged. Behind an HDR Merge the groups are formed from the HDR images (HDR panorama). Category: Collection.
+Cuts the incoming collection into image groups (a sweep of overlapping frames per group) and stitches each group into one panorama (see [Panorama](docs/user-guide.md#panorama)). The output collection is the references (the middle frame of each group in capture order, the lower middle for an even count), in the input order; each output image has the identity of its reference and the size of the panorama, not of the reference frame. A group of one image passes through unchanged. Behind an HDR Merge the groups are formed from the HDR images (HDR panorama). Category: Collection.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
