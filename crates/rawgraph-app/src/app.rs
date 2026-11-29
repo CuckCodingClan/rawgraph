@@ -113,7 +113,6 @@ struct Settings {
     preview_size: u32,
     renderer: RendererMode,
     click_zoom: f32,
-    wheel_navigates: bool,
     editable_thumb_gib: u32,
     /// Always write the whole project file instead of updating it in place.
     always_rewrite: bool,
@@ -130,7 +129,6 @@ impl Default for Settings {
             preview_size: DEFAULT_PREVIEW,
             renderer: RendererMode::Auto,
             click_zoom: 2.0,
-            wheel_navigates: false,
             editable_thumb_gib: crate::live_thumbs::DEFAULT_GIB,
             always_rewrite: false,
         }
@@ -807,7 +805,7 @@ impl App {
             last_cpu_pixels: None,
             bench_refined: Vec::new(),
             last_frame_at: None,
-            viewer: Viewer::with_preferences(settings.click_zoom, settings.wheel_navigates),
+            viewer: Viewer::with_preferences(settings.click_zoom),
             filmstrip,
             quick_preview: crate::quick_preview::QuickPreview::new(cc.egui_ctx.clone(), thumb_cache.clone()),
             quick_generation: 0,
@@ -1076,7 +1074,7 @@ impl App {
         self.frame_info = None;
         self.last_error = None;
         self.scope_panel.clear();
-        self.viewer = Viewer::with_preferences(self.viewer.click_zoom, self.viewer.wheel_navigates);
+        self.viewer = Viewer::with_preferences(self.viewer.click_zoom);
         self.scan_report = None;
         self.capture_job = None;
         self.scopes_stale = false;
@@ -1741,7 +1739,7 @@ impl App {
         };
         let viewer = if self.compare.active() { &mut self.cmp_panes[1].viewer } else { &mut self.viewer };
         let Some((image, node)) = target else {
-            if viewer.preview_image.is_some() { *viewer = Viewer::with_preferences(viewer.click_zoom, viewer.wheel_navigates); }
+            if viewer.preview_image.is_some() { *viewer = Viewer::with_preferences(viewer.click_zoom); }
             return;
         };
         // The gallery already renders the Primary viewer's node for every photo, so its
@@ -1802,7 +1800,7 @@ impl App {
     fn submit_if_needed(&mut self) {
         let Some((image, node, port)) = self.single_viewer_request() else {
             if self.last_key.take().is_some() {
-                self.viewer = Viewer::with_preferences(self.viewer.click_zoom, self.viewer.wheel_navigates);
+                self.viewer = Viewer::with_preferences(self.viewer.click_zoom);
                 self.frame_info = None;
                 self.last_error = None;
                 if !self.compare.active() {
@@ -2708,9 +2706,6 @@ impl App {
                 ui.label(RichText::new("Viewer click zoom (relative to fit)").weak());
                 ui.radio_value(&mut self.viewer.click_zoom, 2.0, "2× fit");
                 ui.radio_value(&mut self.viewer.click_zoom, 3.0, "3× fit");
-                ui.label(RichText::new("Viewer wheel / swipe").weak());
-                ui.radio_value(&mut self.viewer.wheel_navigates, false, "Zoom");
-                ui.radio_value(&mut self.viewer.wheel_navigates, true, "Navigate images");
                 ui.separator();
                 let mut rewrite = rawgraph_project::always_rewrite();
                 if ui.checkbox(&mut rewrite, "Always rewrite the whole project file").on_hover_text("Saves by writing a complete new file instead of updating the project file in place. Used automatically on network drives and in sync folders (Nextcloud, Dropbox, OneDrive).").changed() {
@@ -2986,7 +2981,8 @@ Click to dismiss")).clicked();
                 ("Scroll / Ctrl+scroll", "Pan / zoom the graph"),
                 ("Drag from a port", "Connect; drag off an input to disconnect"),
                 ("Double-click slider", "Reset to default"),
-                ("Viewer: click, wheel, drag", "Toggle fit zoom, zoom/navigate, pan"),
+                ("Viewer: click, scroll, drag", "Toggle fit zoom, navigate images, pan"),
+                ("Ctrl+scroll (viewer)", "Zoom around the pointer"),
                 ("Ctrl+0", "Fit"),
                 ("Ctrl+Alt+1 ... 5", "Workspace presets: Single, Dual, Dual + Scopes, + Clean Feed, Clean Feed only"),
                 ("Ctrl+Shift+D", "Dual workspace"),
@@ -3485,7 +3481,6 @@ impl eframe::App for App {
             scopes_pos: self.scopes_pos,
             preview_size: self.session.provider.preview_size(),
             click_zoom: self.viewer.click_zoom,
-            wheel_navigates: self.viewer.wheel_navigates,
             editable_thumb_gib: self.filmstrip.live.budget(),
             always_rewrite: rawgraph_project::always_rewrite(),
             // GPU-only is a test setting from the command line, never saved.

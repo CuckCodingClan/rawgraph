@@ -65,7 +65,6 @@ pub struct Viewer {
     gpu_tex: Option<egui::TextureId>,
     pub frame_size: [u32; 2],
     pub click_zoom: f32,
-    pub wheel_navigates: bool,
     pub navigation_step: i32,
     scroll_accum: f32,
     pub mode: ZoomMode,
@@ -100,7 +99,6 @@ impl Default for Viewer {
             gpu_tex: None,
             frame_size: [0, 0],
             click_zoom: 2.0,
-            wheel_navigates: false,
             navigation_step: 0,
             scroll_accum: 0.0,
             mode: ZoomMode::Fit,
@@ -122,8 +120,8 @@ impl Default for Viewer {
 }
 
 impl Viewer {
-    pub fn with_preferences(click_zoom: f32, wheel_navigates: bool) -> Self {
-        Self { click_zoom: if click_zoom == 3.0 { 3.0 } else { 2.0 }, wheel_navigates, ..Self::default() }
+    pub fn with_preferences(click_zoom: f32) -> Self {
+        Self { click_zoom: if click_zoom == 3.0 { 3.0 } else { 2.0 }, ..Self::default() }
     }
 
     /// The texture that shows the current picture (GPU or CPU frame).
@@ -267,7 +265,7 @@ impl Viewer {
         painter.rect_filled(rect, 0.0, Color32::from_gray(14));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Image viewer"));
 
-        if response.hovered() && self.wheel_navigates && !self.tool_active && !ui.input(|i| i.modifiers.ctrl) {
+        if response.hovered() && !self.tool_active && !ui.input(|i| i.modifiers.ctrl) {
             let scroll = ui.input(|i| i.smooth_scroll_delta);
             self.accumulate_navigation(scroll);
         }
@@ -304,10 +302,9 @@ impl Viewer {
         }
 
         if response.hovered() {
-            let (scroll, pinch, cursor) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.pointer.hover_pos()));
-            let scroll = if self.wheel_navigates { 0.0 } else { scroll };
-            let pinch = if self.pinch_to_tool { 1.0 } else { pinch };
-            let factor = pinch * (scroll * 0.0025).exp();
+            let (zoom, cursor) = ui.input(|i| (i.zoom_delta(), i.pointer.hover_pos()));
+            // egui converts Ctrl+wheel and pinch into zoom_delta, separate from navigation.
+            let factor = if self.pinch_to_tool { 1.0 } else { zoom };
             if (factor - 1.0).abs() > 1e-4 {
                 let new = relative_zoom(scale, fit, factor);
                 let from_centre = cursor.map_or(Vec2::ZERO, |c| c - rect.center());
@@ -486,9 +483,8 @@ mod tests {
             assert!(size.x <= viewport.x + 0.01 && size.y <= viewport.y + 0.01);
             for m in [2.0, 3.0] { assert!(((fit * m) / fit - m).abs() < 1e-5); }
         }
-        let v = Viewer::with_preferences(3.0, true);
+        let v = Viewer::with_preferences(3.0);
         assert_eq!(v.click_zoom, 3.0);
-        assert!(v.wheel_navigates);
     }
 
     #[test]

@@ -102,9 +102,8 @@ pub fn show(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer
         view.pan = Vec2::ZERO;
     }
     if response.hovered() {
-        let (scroll, pinch, cursor) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
-        if viewer.wheel_navigates && !ui.input(|i| i.modifiers.ctrl) { viewer.accumulate_navigation(scroll); }
-        let factor = pinch * (if viewer.wheel_navigates { 0.0 } else { scroll.y } * 0.0025).exp();
+        let (scroll, factor, cursor) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
+        if !ui.input(|i| i.modifiers.ctrl) { viewer.accumulate_navigation(scroll); }
         if (factor - 1.0).abs() > 1e-4 {
             let new = relative_zoom(scale, fit, factor);
             // Zoom around the cursor measured from the centre of the half it is over.
