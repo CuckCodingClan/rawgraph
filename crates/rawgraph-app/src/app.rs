@@ -55,6 +55,8 @@ mod rename;
 mod revs;
 mod workspaces;
 #[cfg(test)]
+mod panel_toggle_tests;
+#[cfg(test)]
 mod workspaces_tests;
 
 /// Process exit code requested by the app (screenshot failures).
@@ -135,8 +137,18 @@ impl Default for Settings {
     }
 }
 
+/// The panels of the top-right toggle buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelToggle {
+    Gallery,
+    Scopes,
+    Metadata,
+    Controls,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
+    TogglePanel(PanelToggle),
     NewProject,
     OpenProject,
     OpenFolder,
@@ -509,6 +521,8 @@ pub struct App {
     clean_win: AuxWindow,
     scopes_win: AuxWindow,
     scopes_pos: ScopesPos,
+    /// Where the scopes were before the top-bar toggle hid them.
+    scopes_restore: ScopesPos,
     /// Workspace presets, saved workspaces, intended window displays and panel sizes.
     ws: workspaces::Workspaces,
     monitors: Vec<MonitorInfo>,
@@ -822,6 +836,7 @@ impl App {
             clean_win: AuxWindow::from_state(clean_state),
             scopes_win: AuxWindow::from_state(scopes_state),
             scopes_pos,
+            scopes_restore: ScopesPos::BottomRight,
             ws,
             monitors: Vec::new(),
             monitors_at: None,
@@ -1007,6 +1022,15 @@ impl App {
                 self.set_scopes_pos(next);
             }
             Command::SetScopesPos(p) => self.set_scopes_pos(p),
+            Command::TogglePanel(panel) => match panel {
+                PanelToggle::Gallery => self.ws.layout.show_filmstrip = !self.ws.layout.show_filmstrip,
+                PanelToggle::Metadata => self.ws.layout.show_metadata = !self.ws.layout.show_metadata,
+                PanelToggle::Controls => self.ws.layout.show_inspector = !self.ws.layout.show_inspector,
+                PanelToggle::Scopes => {
+                    let next = if self.scopes_pos == ScopesPos::Hidden { self.scopes_restore } else { ScopesPos::Hidden };
+                    self.set_scopes_pos(next);
+                }
+            },
             Command::ResetLayout => {
                 let defaults = if self.workspace == Workspace::Dual { MainLayout::dual() } else { MainLayout::default() };
                 self.ws.layout = MainLayout { scopes_pos: self.ws.layout.scopes_pos, ..defaults };
@@ -2613,6 +2637,27 @@ impl App {
 
     // ---------------------------------------------------------------------- UI
 
+    /// The panel toggles at the right end of the menu bar. Every button has the width of its label,
+    /// so nothing moves when a panel opens or closes.
+    fn panel_toggles(&self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
+        use crate::icons::{panel_toggle, Icon};
+        let layout = &self.ws.layout;
+        let panels = [
+            (PanelToggle::Gallery, Icon::Gallery, "Gallery", layout.show_filmstrip),
+            (PanelToggle::Scopes, Icon::Scopes, "Scopes", self.scopes_pos != ScopesPos::Hidden),
+            (PanelToggle::Metadata, Icon::Metadata, "Metadata", layout.show_metadata),
+            (PanelToggle::Controls, Icon::Controls, "Controls", layout.show_inspector),
+        ];
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (panel, icon, label, open) in panels.into_iter().rev() {
+                if panel_toggle(ui, crate::icons::toggle_id(label), icon, label, open).clicked() {
+                    cmds.push(Command::TogglePanel(panel));
+                }
+            }
+        });
+    }
+
     fn menu_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
         let ctx = ui.ctx().clone();
         let can_undo = self.history.can_undo();
@@ -2779,6 +2824,7 @@ impl App {
                 item(ui, cmds, "Shortcuts", Command::Shortcuts, true);
                 item(ui, cmds, "Open demo images", Command::OpenDemo, true);
             });
+            self.panel_toggles(ui, cmds);
         });
         if thumb_budget != self.filmstrip.live.budget() { self.filmstrip.live.set_budget(thumb_budget); }
         if let Some(n) = new_preview {
@@ -2984,6 +3030,7 @@ Click to dismiss")).clicked();
                 ("Viewer: click, scroll, drag", "Toggle fit zoom, navigate images, pan"),
                 ("Ctrl+scroll (viewer)", "Zoom around the pointer"),
                 ("Ctrl+0", "Fit"),
+                ("Top-right buttons", "Show or hide Gallery, Scopes, Metadata and Controls"),
                 ("Ctrl+Alt+1 ... 5", "Workspace presets: Single, Dual, Dual + Scopes, + Clean Feed, Clean Feed only"),
                 ("Ctrl+Shift+D", "Dual workspace"),
                 ("Ctrl+Shift+C", "Clean feed window"),
@@ -3128,17 +3175,23 @@ Click to dismiss")).clicked();
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.graph_area(ui, epoch + 2000));
     }
 
-    /// The inspector (always scrollable), plus the scopes in "Right column" mode.
+    /// Hook for the Metadata panel. Intentionally empty until `metadata-hookup.patch` mounts
+    /// `metadata_panel::MetadataPanel` here.
+    fn metadata_ui(&mut self, ui: &mut egui::Ui) {
+        let _ = ui;
+    }
+
+    /// The Controls panel (always scrollable), the Metadata panel and, in "Right column" mode, the scopes.
     fn right_column(&mut self, ui: &mut egui::Ui, epoch: u32, _width: f32) {
         let height = ui.available_height();
         let layout = self.ws.layout.clone();
         let scopes_column = self.scopes_pos == ScopesPos::RightColumn;
-        if !layout.show_inspector && !scopes_column {
+        if !layout.show_inspector && !layout.show_metadata && !scopes_column {
             return;
         }
         self.reset_panel(ui, "right", epoch);
         let panel = egui::Panel::right(("right", epoch)).resizable(true).default_size(layout.inspector_w).size_range(300.0..=900.0).show(ui, |ui| {
-            if scopes_column && layout.show_inspector {
+            if scopes_column && (layout.show_inspector || layout.show_metadata) {
                 self.reset_panel(ui, "scopes-col", epoch);
                 let scopes = egui::Panel::bottom(("scopes-col", epoch)).resizable(true).default_size((height * layout.scopes_frac).max(220.0)).size_range(120.0..=(height * 0.8).max(200.0)).show(ui, |ui| self.scopes_ui(ui));
                 if height > 1.0 {
@@ -3146,6 +3199,12 @@ Click to dismiss")).clicked();
                 }
             } else if scopes_column {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.scopes_ui(ui));
+            }
+            if layout.show_metadata && layout.show_inspector {
+                self.reset_panel(ui, "metadata-col", epoch);
+                egui::Panel::bottom(("metadata-col", epoch)).resizable(true).default_size((height * 0.35).max(160.0)).size_range(100.0..=(height * 0.7).max(160.0)).show(ui, |ui| self.metadata_ui(ui));
+            } else if layout.show_metadata {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.metadata_ui(ui));
             }
             if layout.show_inspector {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| inspector::show(ui, &mut self.session));

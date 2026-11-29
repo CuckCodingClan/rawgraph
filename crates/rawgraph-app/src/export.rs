@@ -500,7 +500,7 @@ pub fn show_node_dialog(ctx: &egui::Context, area: egui::Rect, st: &mut NodeExpo
     let window = egui::Window::new("Export through the Export node").open(&mut open).collapsible(false).resizable(false).default_width(480.0);
     let window = if area.is_positive() { window.constrain_to(area).default_pos(area.center() - egui::vec2(240.0, 200.0)) } else { window };
     window.show(ctx, |ui| {
-        ui.label(RichText::new("The settings come from the node (change them in its inspector):").weak());
+        ui.label(RichText::new("The settings come from the node (change them in its Controls):").weak());
         egui::Grid::new("node_export_grid").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
             for (k, v) in lines {
                 ui.label(k.as_str());
