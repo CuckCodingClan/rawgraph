@@ -1287,6 +1287,18 @@ impl Node {
         self.individual_data.remove(&image);
     }
 
+    /// Puts every setting back to its default, for all images: numeric values and edit data
+    /// (curves, gradient stops, strokes, ranges, keyword). Wiring, exposed ports, the mode and
+    /// the node's setup (Source folder, Export folder and names, LUT file) stay.
+    pub fn reset_settings(&mut self) {
+        self.all.clear();
+        self.individual.clear();
+        self.individual_data.clear();
+        if !matches!(self.data, Some(NodeData::Folder(_) | NodeData::Export(_) | NodeData::LutFile(_))) {
+            self.data = None;
+        }
+    }
+
     /// Number of images with their own stored values or data.
     pub fn individual_count(&self) -> usize {
         let mut images: BTreeSet<ImageId> =
@@ -2871,6 +2883,27 @@ mod tests {
 
     const A: ImageId = ImageId(1);
     const B: ImageId = ImageId(2);
+
+    #[test]
+    fn reset_settings_restores_defaults_and_keeps_setup() {
+        let mut g = Graph::new();
+        let lut = g.add_node(NodeKind::Lut, [0.0; 2]);
+        let n = g.node_mut(lut).unwrap();
+        n.set_param("strength", ImageId(0), 0.3);
+        n.set_data(ImageId(0), Some(NodeData::LutFile("/x.cube".into())));
+        n.mode = Mode::Individual;
+        n.set_param("strength", ImageId(5), 0.1);
+        n.reset_settings();
+        assert_eq!(n.param("strength", ImageId(5)), NodeKind::Lut.param_spec("strength").map_or(0.0, |s| s.default));
+        assert_eq!(n.individual_count(), 0);
+        assert_eq!(n.mode, Mode::Individual);
+        assert_eq!(n.data(ImageId(0)), Some(&NodeData::LutFile("/x.cube".into())));
+        let curve = g.add_node(NodeKind::PointCurve, [0.0; 2]);
+        let c = g.node_mut(curve).unwrap();
+        c.set_data(ImageId(0), Some(NodeData::Curve(vec![[0.0, 0.1], [1.0, 0.9]])));
+        c.reset_settings();
+        assert_eq!(c.data(ImageId(0)), None);
+    }
 
     #[test]
     fn connect_checks_ports_and_cycles() {

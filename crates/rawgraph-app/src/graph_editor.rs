@@ -1007,6 +1007,10 @@ impl GraphEditor {
                     actions.push(Action::Edit(EditOp::SaveRecipe));
                     ui.close();
                 }
+                if node.group().is_none() && ui.button("Reset settings").on_hover_text("Every setting back to its default, for all images. Wires and the node's folder or file stay.").clicked() {
+                    actions.push(Action::Reset(id));
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("View this node  (V)").clicked() {
                     actions.push(Action::View(id));
@@ -1438,6 +1442,10 @@ impl GraphEditor {
                     }
                 }
                 Action::GroupColor(id, color) => { let _ = session.project.graph.set_group_color(id, color); }
+                Action::Reset(id) => {
+                    if let Some(n) = session.project.graph.node_mut(id) { n.reset_settings(); }
+                    if let Some(n) = session.project.graph.node(id) { status.info(format!("Reset {}", n.kind.label())); }
+                }
                 Action::Connect { from, from_port, to, port, old } => {
                     let mut graph = session.project.graph.clone();
                     if let Some(edge) = old { graph.disconnect_edge(edge); }
@@ -1598,6 +1606,8 @@ enum Action {
     /// HDR Merge followed by Panorama, connected.
     AddHdrPanorama([f32; 2]),
     View(NodeId),
+    /// Every setting of the node back to its default (see `Node::reset_settings`).
+    Reset(NodeId),
     Delete(NodeId),
     /// An editing command that runs at the start of the next frame.
     Edit(EditOp),
