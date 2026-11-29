@@ -2,6 +2,14 @@
 
 Local-first RAW photo analysis, organization, and non-destructive editing through reusable node graphs. A professional tool inspired by the node workflows of Cinema 4D Xpresso and Fusion.
 
+## Design rule: size is relative to the view, not to pixels
+
+**Fit is the reference for viewer zoom.** Fit shows the whole image. Click zoom uses **2× or 3× Fit**, and **Ctrl+scroll** zooms continuously around the pointer. Show zoom as **Fit** or a multiple of Fit, not as a percentage of native pixels. Do not add a default **100% / 1:1** mode, snap to pixel size, or make a zoom-in action shrink a small image. When zoom is retained across photos, retain the same multiple of each photo’s Fit, regardless of resolution.
+
+**Sharper pixels must not move the picture.** Preview resolution, native resolution, and display density determine how much detail to render, not how big the image appears. Replacing a proxy with a sharper render must preserve the zoom, pan, and image point under the cursor. A small image may have no more detail to reveal; it still zooms in normally.
+
+**Use pixels only for controls where an exact pixel count is the point**, such as export dimensions. For ordinary viewing and editing, prefer fit-relative or image-relative controls. Keep pixel-based options explicit and opt-in; never use them as the default way to size or zoom an image.
+
 ## Requirements
 
 - **Desktop platforms:** native desktop application for Windows, macOS, and Linux, with consistent project/workflow behavior across platforms.
