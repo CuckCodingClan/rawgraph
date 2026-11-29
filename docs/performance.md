@@ -60,7 +60,8 @@ folder is used and removed afterwards.
 - Close other GPU-heavy programs first: with the GPU saturated by another job the window
   needs minutes to start and every number is inflated. Check free video memory
   (`nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader`) before a run.
-- One NAS result is recorded in [known issues and open questions](offene-punkte.md). It is a post-scan measurement; representative Windows SSD and active-scan results still need to be measured.
+- NAS result (28.11.2026, release build, `--bench-first-frame`, 33 DNG of 31 MB, preview 2560, two rounds): first picture (thumbnail or embedded preview) median 43 ms (p95 59 ms) uncached, 10 ms cached; finished render 0.66 s (p95 0.71 s) uncached, 0.57 s cached. Final frames ran on the CPU because another job held 6.3 of 8 GB of video memory. This was measured after the scan; representative Windows SSD and active-scan results still need to be measured.
+- First scan on the NAS: about 35 ms per file, roughly two minutes for 3,700 images (before staged scanning).
 
 Source scans run in stages so a large folder is usable at once:
 
