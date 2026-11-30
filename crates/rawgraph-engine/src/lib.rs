@@ -2314,6 +2314,7 @@ fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, heig
     let pattern = match node.choice("type", image) {
         1 => Pattern::Noise { seed: param("seed").round() as u32 },
         2 => Pattern::Checker { cell_size: (param("cell_size").round() as u32).max(1), invert: node.toggle("invert", image) },
+        3 => Pattern::Solid { color: [param("solid_r"), param("solid_g"), param("solid_b")] },
         _ => Pattern::StyledGradient {
             ramp: rawgraph_core::generator::Ramp {
                 color_middle: node.toggle("ramp_middle_color", image).then(|| (param("ramp_color_position") / 100.0, [param("ramp_color_r"), param("ramp_color_g"), param("ramp_color_b")])),
@@ -3589,6 +3590,17 @@ mod tests {
         let changed = ev.eval_image(&g, filter, A, &p, &c).unwrap();
         assert!(ev.misses() > misses);
         assert_ne!(*out, *changed);
+    }
+
+    #[test]
+    fn solid_generator_renders_selected_colour() {
+        let mut g = Graph::new();
+        let id = g.add_node(NodeKind::Generator, [0.0; 2]);
+        for (name, value) in [("type", 3.0), ("solid_r", 0.2), ("solid_g", 0.4), ("solid_b", 0.8)] {
+            set(&mut g, id, name, A, value);
+        }
+        let out = render_generator(g.node(id).unwrap(), A, 3, 2).unwrap();
+        for pixel in out.data().as_chunks::<4>().0 { assert_eq!(pixel, &[0.2, 0.4, 0.8, 1.0]); }
     }
 
     #[test]
