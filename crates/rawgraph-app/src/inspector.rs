@@ -28,7 +28,8 @@ pub fn missing_fields(c: &CaptureInfo) -> Vec<&'static str> {
     m
 }
 
-pub fn capture_summary(c: &CaptureInfo) -> String {
+#[cfg(test)]
+fn capture_summary(c: &CaptureInfo) -> String {
     let iso = c.iso.map_or("ISO ?".to_owned(), |v| format!("ISO {v:.0}"));
     let shutter = c.shutter_s.map_or("? s".to_owned(), |t| {
         if t > 0.0 && t < 1.0 {
