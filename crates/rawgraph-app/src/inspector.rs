@@ -179,6 +179,22 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
                 if matches!(kind, NodeKind::MetadataFilter | NodeKind::MetadataSplit) && ((keyword_measure && matches!(name, "min" | "max" | "missing")) || (!keyword_measure && name == "keyword_op")) {
                     continue;
                 }
+                if kind == NodeKind::Generator && name.starts_with("solid_") {
+                    if name == "solid_r" && session.project.graph.node(id).is_some_and(|n| n.choice("type", image) == 3) {
+                        let names = ["solid_r", "solid_g", "solid_b"];
+                        let node = session.project.graph.node(id).unwrap();
+                        let original = names.map(|name| node.param(name, image));
+                        let mut rgb = original;
+                        ui.horizontal(|ui| {
+                            let label = ui.label("Colour");
+                            if crate::color_picker::show(ui, egui::Id::unique(("solid_colour", id.0)), &mut rgb) {
+                                for (name, value) in names.into_iter().zip(rgb) { session.set_param_selected(id, image, name, value); }
+                            }
+                            if let Some(spec) = kind.param_spec("solid_r") { publish_menu(&label, session, id, spec); }
+                        });
+                    }
+                    continue;
+                }
                 if kind == NodeKind::Generator {
                     let Some(node) = session.project.graph.node(id) else { continue };
                     let ty = node.choice("type", image);
@@ -1008,6 +1024,7 @@ mod tests {
             (0.0, vec!["Gradient angle", "Gradient scale", "Reverse gradient"], vec!["Noise seed", "Pattern cell size", "Invert pattern"]),
             (1.0, vec!["Noise seed"], vec!["Gradient angle", "Gradient scale", "Pattern cell size", "Invert pattern"]),
             (2.0, vec!["Pattern cell size", "Invert pattern"], vec!["Gradient angle", "Gradient scale", "Noise seed"]),
+            (3.0, vec!["Colour"], vec!["Gradient angle", "Gradient scale", "Noise seed", "Pattern cell size", "Invert pattern"]),
         ] {
             s.project.graph.node_mut(id).unwrap().set_param("type", image, ty);
             let text = inspector_text(&mut s);
@@ -1298,6 +1315,33 @@ mod tests {
         assert_eq!(m.param("iso_adaptive", m.other), before[0]);
         assert_eq!(m.s.project.graph.node(m.id).unwrap().individual_count(), 3);
         assert_eq!(m.edited(), 1);
+    }
+
+    #[test]
+    fn the_solid_colour_picker_edits_every_selected_photo_in_one_undo_step() {
+        let mut m = Multi::new(NodeKind::Generator);
+        let first = m.selected[0];
+        m.s.project.graph.node_mut(m.id).unwrap().set_param("type", first, 3.0);
+        let mut m = m.individual();
+        let text: Vec<String> = m.frame(vec![]).into_iter().map(|(t, _)| t).collect();
+        for hidden in ["Gradient angle", "Gradient scale", "Noise seed", "Pattern cell size", "Gradient ramp"] {
+            assert!(!text.iter().any(|t| t == hidden), "{hidden} is not a Solid control: {text:?}");
+        }
+        let label = m.label("Colour");
+        // The swatch button follows the label on its row.
+        m.click(egui::pos2(label.max.x + 20.0, label.center().y));
+        m.frame(vec![]);
+        let picker = crate::color_picker::layout(&m.ctx, egui::Id::unique(("solid_colour", m.id.0))).expect("the swatch opens the picker");
+        assert_eq!(m.edited(), 0, "opening the picker edits nothing");
+        let p = egui::pos2(picker.square.left() + 0.75 * picker.square.width(), picker.square.top() + 0.25 * picker.square.height());
+        m.click(p);
+        let rgb = ["solid_r", "solid_g", "solid_b"].map(|n| m.param(n, first));
+        assert_ne!(rgb, [1.0, 1.0, 1.0], "the colour changed: {rgb:?}");
+        for img in m.selected {
+            assert_eq!(["solid_r", "solid_g", "solid_b"].map(|n| m.param(n, img)), rgb, "{img:?} follows the selection");
+        }
+        assert_eq!(m.param("solid_r", m.other), 1.0, "the unselected photo keeps the default");
+        assert_eq!(m.edited(), 1, "one undo step for the pick");
     }
 
     #[test]

@@ -78,7 +78,8 @@ fn generator_type(option: usize, u: f32, v: f32) -> f32 {
             let h = ((u * 97.0).floor() as u32).wrapping_mul(73_856_093) ^ ((v * 89.0).floor() as u32).wrapping_mul(19_349_663);
             (h.wrapping_mul(2_654_435_761) >> 24) as f32 / 255.0
         }
-        _ => if ((u * 4.0).floor() as i32 + (v * 3.0).floor() as i32) % 2 == 0 { 0.9 } else { 0.15 },
+        2 => if ((u * 4.0).floor() as i32 + (v * 3.0).floor() as i32) % 2 == 0 { 0.9 } else { 0.15 },
+        _ => 0.65,
     }
 }
 
