@@ -48,12 +48,21 @@ fn is_rendered(session: &Session) -> bool {
 }
 
 pub fn show(ui: &mut egui::Ui, session: &mut Session) {
-    let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    show_with(ui, session, |_| {});
+}
+
+/// `show`, with `leading` laid out at the top of the scrolled content (tests use it to inject an oversized child).
+fn show_with(ui: &mut egui::Ui, session: &mut Session, leading: impl FnOnce(&mut egui::Ui)) {
+    // A vertical-only ScrollArea grows to its widest child, and the resizable
+    // right panel then adopts that width. Scrolling both axes makes the viewport
+    // a hard boundary; the panel divider stays the only way to change the width.
+    let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
     if let Some(y) = session.inspector_scroll {
         // `--inspector-scroll`: screenshots of a long inspector.
         area = area.vertical_scroll_offset(y);
     }
     area.show(ui, |ui| {
+        leading(ui);
         let develop_selected = session.selected_node.and_then(|id| session.project.graph.node(id)).is_some_and(|n| n.kind == NodeKind::Develop);
         if is_rendered(session) && !develop_selected {
             ui.group(|ui| {
@@ -929,6 +938,43 @@ fn capture_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A child wider than the viewport must not widen the resizable Controls panel; the divider still must.
+    #[test]
+    fn oversized_child_does_not_widen_controls_but_divider_still_resizes() {
+        let mut s = crate::session::tests::demo_session();
+        let ctx = egui::Context::default();
+        let width = std::cell::Cell::new(0.0_f32);
+        let run = |s: &mut Session, events: Vec<egui::Event>, overflow: bool| {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), events, ..Default::default() };
+            ctx.run_ui(raw, |ui| {
+                let panel = egui::Panel::right("controls-width-test").resizable(true).default_size(370.0).size_range(300.0..=900.0).show(ui, |ui| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                        show_with(ui, s, |ui| {
+                            if overflow {
+                                ui.allocate_space(egui::vec2(ui.available_width() + 20.0, 1.0));
+                            }
+                        })
+                    });
+                });
+                width.set(panel.response.rect.width());
+            }).drop_without_applying_deltas();
+        };
+        for _ in 0..3 { run(&mut s, vec![], false); }
+        let before = width.get();
+        for _ in 0..30 { run(&mut s, vec![], true); }
+        assert!((width.get() - before).abs() < 1.0, "oversized child widened Controls: {before} -> {}", width.get());
+
+        let start = egui::pos2(1000.0 - before - 1.0, 300.0);
+        let end = start - egui::vec2(50.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        run(&mut s, vec![egui::Event::PointerMoved(start)], true);
+        run(&mut s, vec![button(start, true)], true);
+        run(&mut s, vec![egui::Event::PointerMoved(end)], true);
+        run(&mut s, vec![button(end, false)], true);
+        run(&mut s, vec![], true);
+        assert!(width.get() > before + 30.0, "divider must still resize Controls: {before} -> {}", width.get());
+    }
 
     #[test]
     fn widgets_follow_the_parameter_kind() {
