@@ -325,12 +325,12 @@ The **Filter** node offers low pass and high pass with Gaussian (the original th
 
 ## Filter motion direction
 
-Expose **Direction (RGB)** on Filter using Add Input. When connected, it overrides Motion angle.
-It reads scene-linear R and G directly as X and Y, decoded by `2 * channel - 1`,
-then normalizes XY; B and map alpha are ignored. Neutral (0.5, 0.5), near-zero
-or non-finite XY leaves the pixel unblurred. Without a map for an image, Motion
-angle applies. Maps are nearest-neighbour scaled; positive Y points down. Motion
-blur preserves the source alpha. Other kernels ignore the direction map.
+Expose **Direction (RGB)** on Filter using Add Input. Its hue is added to Motion angle:
+red adds 0°, green 120° and blue 240°. Saturation, brightness and alpha do not
+change the angle; grey or non-finite RGB adds 0°. The control map is evaluated
+as data, so a Generator supplies its chosen colours without display conversion.
+Maps are nearest-neighbour scaled; positive Y points down. Motion blur preserves
+the source alpha. Other kernels ignore the direction map.
 
 ## Adobe XMP export
 

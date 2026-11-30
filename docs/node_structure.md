@@ -259,7 +259,7 @@ Applies an Adobe / Resolve `.cube` lookup table (1D, 3D, or a 1D shaper followed
 
 ### Filter (`Blur`)
 
-Controls displays Radius as a percentage of the long edge; stored values are per mille. Direction (RGB) overrides Motion angle only for Motion Blur. It decodes R/G as XY in [−1, 1], normalizes XY and ignores blue and alpha. Neutral or invalid XY leaves a pixel unblurred.
+Controls displays Radius as a percentage of the long edge; stored values are per mille. For Motion Blur, Direction (RGB) adds its hue to Motion angle: red 0°, green 120°, blue 240°. Saturation, brightness and alpha do not matter; grey and non-finite colours add zero. Control maps are evaluated as data, preserving Generator colours without display conversion.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images

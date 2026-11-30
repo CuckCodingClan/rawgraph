@@ -520,9 +520,8 @@ pub fn filter_sampled(img: &ImageBuf, radius: f32, kernel: usize, angle: f32, ma
     filter_sampled_direction(img, radius, kernel, angle, mask, None)
 }
 
-/// Motion directions use linear normal-map R/G decoded as XY in [-1, 1].
-/// Neutral (0.5, 0.5), non-finite, and near-zero vectors leave that pixel unchanged.
-/// The map is nearest-neighbour scaled to the image; its blue and alpha are ignored.
+/// Motion direction adds the RGB map's hue to the base angle. Grey and
+/// non-finite colours add zero. The map is nearest-neighbour scaled; alpha is ignored.
 pub fn filter_sampled_direction(img: &ImageBuf, radius: f32, kernel: usize, angle: f32, mask: Option<&MaskBuf>, direction: Option<&ImageBuf>) -> ImageBuf {
     let (w, h) = (img.width() as usize, img.height() as usize);
     if w == 0 || h == 0 || !radius.is_finite() || radius <= 0.0 { return img.clone(); }
@@ -556,10 +555,18 @@ pub fn filter_sampled_direction(img: &ImageBuf, radius: f32, kernel: usize, angl
             let (cos, sin) = if kernel == 3 {
                 if let Some(map) = direction.filter(|map| map.width() > 0 && map.height() > 0) {
                     let p = map.pixel((x * map.width() as usize / w) as u32, (y * map.height() as usize / h) as u32);
-                    let (vx, vy) = (p[0] * 2.0 - 1.0, p[1] * 2.0 - 1.0);
-                    let len = vx.hypot(vy);
-                    if !len.is_finite() || len <= 1e-6 { continue; }
-                    (vx / len, vy / len)
+                    let (r, g, b) = (p[0], p[1], p[2]);
+                    let hue = if r.is_finite() && g.is_finite() && b.is_finite() {
+                        let max = r.max(g).max(b);
+                        let min = r.min(g).min(b);
+                        let delta = max - min;
+                        if delta <= 0.0 || !delta.is_finite() { 0.0 }
+                        else if max == r { ((g - b) / delta).rem_euclid(6.0) }
+                        else if max == g { (b - r) / delta + 2.0 }
+                        else { (r - g) / delta + 4.0 }
+                    } else { 0.0 };
+                    let a = angle + hue * std::f32::consts::PI / 3.0;
+                    (a.cos(), a.sin())
                 } else { (angle.cos(), angle.sin()) }
             } else { (angle.cos(), angle.sin()) };
             let center = [src[(y * w + x) * 4], src[(y * w + x) * 4 + 1], src[(y * w + x) * 4 + 2], src[(y * w + x) * 4 + 3]];
@@ -622,23 +629,20 @@ mod sampled_filter_tests {
     }
 
     #[test]
-    fn normal_direction_vectors_and_neutral_preserve_alpha() {
+    fn hue_direction_adds_to_angle_and_preserves_alpha() {
         let mut img = ImageBuf::from_rgba(17, 17, [0.0, 0.0, 0.0, 0.25].repeat(17 * 17)).unwrap();
         img.set_pixel(8, 8, [1.0, 1.0, 1.0, 0.75]);
-        let map = |r, g| ImageBuf::from_rgba(1, 1, vec![r, g, 1.0, 0.0]).unwrap();
-        let run = |r, g| filter_sampled_direction(&img, 4.0, 3, 90.0, None, Some(&map(r, g)));
-        let horizontal = run(1.0, 0.5);
-        let vertical = run(0.5, 1.0);
-        let diagonal = run(1.0, 1.0);
-        assert!(horizontal.pixel(10, 8)[0] > 0.0);
-        assert_eq!(horizontal.pixel(8, 10)[0], 0.0);
-        assert!(vertical.pixel(8, 10)[0] > 0.0);
-        assert_eq!(vertical.pixel(10, 8)[0], 0.0);
-        assert!(diagonal.pixel(10, 10)[0] > 0.0);
-        assert_eq!(run(0.5, 0.5), img);
-        assert_eq!(run(f32::NAN, 0.5), img);
-        for (a, b) in horizontal.data().chunks_exact(4).zip(img.data().chunks_exact(4)) { assert_eq!(a[3], b[3]); }
-        assert_eq!(filter_sampled_direction(&img, 4.0, 3, 90.0, None, None), vertical);
+        let run = |rgb: [f32; 3], angle| {
+            let map = ImageBuf::from_rgba(1, 1, vec![rgb[0], rgb[1], rgb[2], 0.0]).unwrap();
+            filter_sampled_direction(&img, 4.0, 3, angle, None, Some(&map))
+        };
+        let red = run([1.0, 0.0, 0.0], 30.0);
+        for (rgb, degrees) in [([1.0, 0.0, 0.0], 0.0), ([0.0, 1.0, 0.0], 120.0), ([0.0, 0.0, 1.0], 240.0), ([0.5, 0.5, 0.5], 0.0), ([f32::NAN, 0.0, 0.0], 0.0)] {
+            assert_eq!(run(rgb, 30.0), filter_sampled(&img, 4.0, 3, 30.0 + degrees, None));
+        }
+        assert_eq!(red, run([0.5, 0.25, 0.25], 30.0));
+        assert_ne!(red, run([1.0, 0.0, 0.0], 90.0));
+        for (a, b) in red.data().chunks_exact(4).zip(img.data().chunks_exact(4)) { assert_eq!(a[3], b[3]); }
     }
 
     #[test]
