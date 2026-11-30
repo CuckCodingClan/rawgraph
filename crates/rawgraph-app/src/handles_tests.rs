@@ -371,11 +371,13 @@ fn the_motion_arrow_appears_only_for_motion_blur_and_sets_the_angle() {
     assert!((v.param("angle") - 90.0).abs() < 1.0, "pointing down is 90 degrees: {}", v.param("angle"));
     v.double_click(c + Vec2::new(0.0, ARROW));
     assert_eq!(v.param("angle"), 0.0);
-    // A connected Direction (RGB) map overrides the angle: no arrow.
+    // A connected hue map adds to the base direction; the arrow remains editable.
     let port = v.s.project.graph.expose_parameter(v.node, "direction", rawgraph_core::PortType::Images).unwrap();
     let map = v.s.project.graph.add_node(NodeKind::Generator, [0.0, 0.0]);
     v.s.project.graph.connect(map, v.node, port).unwrap();
-    assert!(v.model().is_none());
+    assert!(matches!(v.model(), Some(Model::Motion { .. })));
+    v.drag_screen(tip, c + Vec2::new(0.0, ARROW));
+    assert!((v.param("angle") - 90.0).abs() < 1.0);
 }
 
 #[test]

@@ -262,7 +262,7 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
     if kind == NodeKind::Blur {
         ui.add_space(8.0);
         ui.label(RichText::new("High pass: 0.5 + input − low pass (unclipped RGB); alpha is unchanged.").weak());
-        ui.label(RichText::new("Add Input can expose Radius as a full-range intensity map or Direction (RGB) for Motion Blur.").weak());
+        ui.label(RichText::new("Add Input can expose Radius as a full-range intensity map or Direction (hue) for Motion Blur.").weak());
     }
 }
 

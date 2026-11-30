@@ -299,7 +299,7 @@ reference photos and exports against Camera Raw before drawing quality conclusio
 
 ## Per-pixel image controls
 
-Click the blue title-bar **+** tab to add a control input. Develop exposes Exposure, Contrast, Lights, Shadows, White and Black; Exposure is available on the standalone Exposure node; Contrast, Saturation and Sharpen each expose their amount; Filter exposes Radius and Direction (RGB). A connected map scales that slider's effect per pixel: black gives no effect (the parameter's neutral value), white gives the slider value, and values in between interpolate linearly; values outside 0–1 are clamped. The slider still sets the strength. Image inputs use linear ACEScg luminance; use an exposed image channel if you need a particular channel. Both the local tone processing and Legacy tone support these inputs. An unconnected input leaves the slider in control.
+Click the blue title-bar **+** tab to add a control input. Develop exposes Exposure, Contrast, Lights, Shadows, White and Black; Exposure is available on the standalone Exposure node; Contrast, Saturation and Sharpen each expose their amount; Filter exposes Radius and Direction (hue). A connected intensity map scales that slider's effect per pixel: black gives no effect (the parameter's neutral value), white gives the slider value, and values in between interpolate linearly; values outside 0–1 are clamped. The slider still sets the strength. Image inputs use linear ACEScg luminance; use an exposed image channel if you need a particular channel. Both the local tone processing and Legacy tone support these inputs. An unconnected input leaves the slider in control.
 
 Intensity maps are resized to the photo. A control uses the matching photo when present; otherwise a single-image output such as a standalone Generator or Draw applies to every photo. A disjoint multi-image output is ignored. Control images do not enter the main gallery. **View → Show mask overlay** (M) tints the first connected intensity control red without affecting the render, scopes or export.
 
@@ -325,7 +325,7 @@ The **Filter** node offers low pass and high pass with Gaussian (the original th
 
 ## Filter motion direction
 
-Expose **Direction (RGB)** on Filter using Add Input. Its hue is added to Motion angle:
+Expose **Direction (hue)** on Filter using Add Input. Its hue is added to Direction:
 red adds 0°, green 120° and blue 240°. Saturation, brightness and alpha do not
 change the angle; grey or non-finite RGB adds 0°. The control map is evaluated
 as data, so a Generator supplies its chosen colours without display conversion.
@@ -378,8 +378,7 @@ undo step. Double-click a handle to reset what it controls. In Individual mode a
   knob (top right) or a feather knob (bottom right).
 - **Filter (Motion kernel):** an arrow from the image centre points along the blur; the
   faint line through the centre shows the streak length (the radius). Drag the arrow head
-  to set Motion angle. Hidden when a Direction (RGB) map is connected or another kernel is
-  chosen.
+  to set Direction, even when a Direction (hue) map is connected. Hidden for other kernels.
 - **White balance picker:** White Balance and Develop have a **Pick neutral** button. Then
   click a grey or white area in the viewer: RawGraph averages a small patch of the node's
   input (not its output) and sets temperature and tint so that patch becomes neutral.

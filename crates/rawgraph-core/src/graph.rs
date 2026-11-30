@@ -317,7 +317,7 @@ const BLUR_PARAMS: &[ParamSpec] = &[
     plog("radius", "Radius", "\u{2030} of long edge", 0.0, 1000.0, 5.0),
     choice("pass", "Pass", &["Low pass", "High pass"], 0),
     choice("kernel", "Kernel", &["Gaussian", "Box", "Lens (disk)", "Motion", "Radial zoom", "Radial spin", "Shape (diamond)", "Median", "Bilateral"], 0),
-    p("angle", "Motion angle", "deg", 0.0, 360.0, 0.0),
+    p("angle", "Direction", "deg", 0.0, 360.0, 0.0),
 ];
 const CONTRAST_PARAMS: &[ParamSpec] = &[
     p("amount", "Amount", "", -1.0, 1.0, 0.0),
@@ -1577,7 +1577,7 @@ impl Graph {
     /// Label of an implemented image control, including non-scalar inputs.
     pub fn parameter_input_label(kind: NodeKind, parameter: &str) -> Option<&'static str> {
         if !Self::supported_parameter_inputs(kind).contains(&parameter) { return None; }
-        if kind == NodeKind::Blur && parameter == "direction" { return Some("Direction (RGB)"); }
+        if kind == NodeKind::Blur && parameter == "direction" { return Some("Direction (hue)"); }
         kind.param_spec(parameter).map(|p| p.label)
     }
 

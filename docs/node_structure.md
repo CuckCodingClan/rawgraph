@@ -259,18 +259,18 @@ Applies an Adobe / Resolve `.cube` lookup table (1D, 3D, or a 1D shaper followed
 
 ### Filter (`Blur`)
 
-Controls displays Radius as a percentage of the long edge; stored values are per mille. For Motion Blur, Direction (RGB) adds its hue to Motion angle: red 0°, green 120°, blue 240°. Saturation, brightness and alpha do not matter; grey and non-finite colours add zero. Control maps are evaluated as data, preserving Generator colours without display conversion.
+Controls displays Radius as a percentage of the long edge; stored values are per mille. For Motion Blur, Direction (hue) adds its hue to Direction: red 0°, green 120°, blue 240°. Saturation, brightness and alpha do not matter; grey and non-finite colours add zero. Control maps are evaluated as data, preserving Generator colours without display conversion.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
-- **Add Input:** Radius (`radius`), Direction (RGB) (`direction`)
+- **Add Input:** Radius (`radius`), Direction (hue) (`direction`)
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Radius | `radius` | 5 | 0 to 1000 ‰ of long edge (log scale) |
 | Pass | `pass` | Low pass | Low pass / High pass |
 | Kernel | `kernel` | Gaussian | Gaussian / Box / Lens (disk) / Motion / Radial zoom / Radial spin / Shape (diamond) / Median / Bilateral |
-| Motion angle | `angle` | 0 | 0 to 360 deg |
+| Direction | `angle` | 0 | 0 to 360 deg |
 
 GPU preview: Gaussian and Box, low and high pass, without a connected Radius map, run in the GPU tail (separable passes). The other kernels and a connected Radius or Direction map are a CPU base.
 

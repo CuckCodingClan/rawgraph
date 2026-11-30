@@ -39,7 +39,7 @@ pub enum Model {
 
 /// The handle settings of `node` for `image`, `None` when the node has no handles (or they
 /// mean nothing in its current state). `size`: pixel size of the node's frame.
-pub fn model_of(graph: &Graph, node: &Node, image: ImageId, size: [f32; 2]) -> Option<Model> {
+pub fn model_of(_graph: &Graph, node: &Node, image: ImageId, size: [f32; 2]) -> Option<Model> {
     let p = |name: &str| node.param(name, image);
     match node.kind {
         NodeKind::Generator if node.choice("type", image) == 0 => Some(Model::Gradient(Gradient {
@@ -50,16 +50,11 @@ pub fn model_of(graph: &Graph, node: &Node, image: ImageId, size: [f32; 2]) -> O
             vertical: node.toggle("vertical", image),
         })),
         NodeKind::Vignette => Some(Model::Vignette { midpoint: p("midpoint"), feather: p("feather") }),
-        NodeKind::Blur if node.choice("kernel", image) == 3 && !direction_connected(graph, node) => {
+        NodeKind::Blur if node.choice("kernel", image) == 3 => {
             Some(Model::Motion { angle: p("angle"), radius: p("radius") / 1000.0 * size[0].max(size[1]) })
         }
         _ => None,
     }
-}
-
-/// A connected Direction (RGB) map overrides the motion angle.
-fn direction_connected(graph: &Graph, node: &Node) -> bool {
-    node.exposed_inputs().iter().enumerate().any(|(i, e)| e.as_ref().is_some_and(|e| e.parameter == "direction") && graph.input_edge(node.id, node.kind.inputs().len() + i).is_some())
 }
 
 /// The parts of a model, in hit priority order.
