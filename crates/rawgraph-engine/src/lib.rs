@@ -2328,6 +2328,7 @@ fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, heig
             style: node.choice("gradient_style", image) as u32,
             angle: param("gradient_angle"),
             scale: param("gradient_scale") / 100.0,
+            scale_y: param("gradient_scale_y") / 100.0,
             center: [param("gradient_center_x") / 100.0, param("gradient_center_y") / 100.0],
             reverse: node.toggle("gradient_reverse", image),
             start: [param("start_r"), param("start_g"), param("start_b")],
@@ -3228,6 +3229,26 @@ mod tests {
         assert_eq!(individual, run(&restored, out, A, &p, &mut Evaluator::new()));
         g.node_mut(generator).unwrap().mode = Mode::All;
         assert_eq!(edited, run(&g, out, A, &p, &mut ev));
+    }
+
+    #[test]
+    fn radial_engine_pixels_are_circular_rotatable_and_resolution_relative() {
+        let mut graph = Graph::new();
+        let node = graph.add_node(NodeKind::Generator, [0.0; 2]);
+        set(&mut graph, node, "gradient_style", A, 1.0);
+        for (w, h) in [(101, 101), (201, 101), (101, 201)] {
+            let image = render_generator(graph.node(node).unwrap(), A, w, h).unwrap();
+            let (x, y) = (w / 2, h / 2);
+            assert!((image.pixel(x + 20, y)[0] - image.pixel(x, y + 20)[0]).abs() < 1e-6);
+        }
+        set(&mut graph, node, "gradient_scale", A, 50.0);
+        set(&mut graph, node, "gradient_scale_y", A, 100.0);
+        set(&mut graph, node, "gradient_angle", A, 90.0);
+        let image = render_generator(graph.node(node).unwrap(), A, 201, 101).unwrap();
+        assert!((image.pixel(120, 50)[0] - 40.0 / 101.0).abs() < 1e-5);
+        assert!((image.pixel(100, 70)[0] - 80.0 / 101.0).abs() < 1e-5);
+        let bigger = render_generator(graph.node(node).unwrap(), A, 603, 303).unwrap();
+        assert!((image.pixel(120, 50)[0] - bigger.pixel(361, 151)[0]).abs() < 1e-6);
     }
 
     #[test]

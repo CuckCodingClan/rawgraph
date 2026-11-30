@@ -198,7 +198,8 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
                     let ty = node.choice("type", image);
                     if (ty != 0 && (name == "vertical" || name.starts_with("gradient_") || name.starts_with("ramp_")))
                         || (ty != 1 && name == "seed") || (ty != 2 && matches!(name, "cell_size" | "invert"))
-                        || (ty == 0 && node.choice("gradient_style", image) == 1 && matches!(name, "gradient_angle" | "vertical"))
+                        || (ty == 0 && node.choice("gradient_style", image) != 1 && name == "gradient_scale_y")
+                        || (ty == 0 && node.choice("gradient_style", image) == 1 && name == "vertical")
                         || (name == "ramp_smoothness" && node.choice("ramp_interpolation", image) != 1) { continue; }
                 }
                 if kind == NodeKind::Generator && (name.starts_with("start_") || name.starts_with("end_") || (name.starts_with("ramp_") && !matches!(name, "ramp_interpolation" | "ramp_smoothness" | "ramp_dither"))) { continue; }
@@ -207,6 +208,11 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
                 }
                 // The tabs of the curves editor choose the channel.
                 if kind == NodeKind::PointCurve && name == "channel" {
+                    continue;
+                }
+                if kind == NodeKind::Generator && session.project.graph.node(id).is_some_and(|n| n.choice("gradient_style", image) == 1) && name == "gradient_scale_y" { continue; }
+                if kind == NodeKind::Generator && session.project.graph.node(id).is_some_and(|n| n.choice("gradient_style", image) == 1) && name == "gradient_scale" {
+                    param_pair(ui, session, id, ["gradient_scale", "gradient_scale_y"], ["Scale (%)", "X", "Y"], image);
                     continue;
                 }
                 if kind == NodeKind::Generator && name == "gradient_center_y" { continue; }
@@ -1039,7 +1045,7 @@ mod tests {
         s.project.graph.node_mut(id).unwrap().set_param("type", image, 0.0);
         s.project.graph.node_mut(id).unwrap().set_param("gradient_style", image, 1.0);
         let text = inspector_text(&mut s);
-        assert!(!text.contains("Gradient angle"), "radial direction has no effect: {text}");
+        assert!(text.contains("Gradient angle") && text.contains("Scale (%)"), "radial axes and rotation: {text}");
     }
 
     #[test]
