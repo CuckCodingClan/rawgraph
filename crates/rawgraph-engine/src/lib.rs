@@ -3605,22 +3605,26 @@ mod tests {
         let base = p.image(A).unwrap();
         let port = g.expose_parameter(filter, "direction", PortType::Images).unwrap();
         g.connect(map, filter, port).unwrap();
-        set(&mut g, map, "output", A, 1.0);
+        set(&mut g, map, "output", A, 0.0);
         set(&mut g, map, "start_r", A, 1.0);
         set(&mut g, map, "end_r", A, 1.0);
         set(&mut g, map, "start_g", A, 0.5);
         set(&mut g, map, "end_g", A, 0.5);
-        let direction = ev.eval_image(&g, map, A, &p, &c).unwrap();
+        let direction = render_generator(g.node(map).unwrap(), A, 64, 64).unwrap();
         let horizontal = ev.eval_image(&g, filter, A, &p, &c).unwrap();
         assert_eq!(*horizontal, ops::filter_sampled_direction(&base, 3.84, 3, 0.0, None, Some(&direction)));
+        set(&mut g, filter, "angle", A, 45.0);
+        let angled = ev.eval_image(&g, filter, A, &p, &c).unwrap();
+        assert_eq!(*angled, ops::filter_sampled_direction(&base, 3.84, 3, 45.0, None, Some(&direction)));
+        assert_ne!(*horizontal, *angled);
         set(&mut g, map, "start_r", A, 0.5);
         set(&mut g, map, "end_r", A, 0.5);
         set(&mut g, map, "start_g", A, 1.0);
         set(&mut g, map, "end_g", A, 1.0);
-        let vertical = ev.eval_image(&g, filter, A, &p, &c).unwrap();
-        assert_ne!(*horizontal, *vertical);
-        let direction = ev.eval_image(&g, map, A, &p, &c).unwrap();
-        assert_eq!(*vertical, ops::filter_sampled_direction(&base, 3.84, 3, 0.0, None, Some(&direction)));
+        let changed = ev.eval_image(&g, filter, A, &p, &c).unwrap();
+        assert_ne!(*angled, *changed);
+        let direction = render_generator(g.node(map).unwrap(), A, 64, 64).unwrap();
+        assert_eq!(*changed, ops::filter_sampled_direction(&base, 3.84, 3, 45.0, None, Some(&direction)));
     }
 
     #[test]
