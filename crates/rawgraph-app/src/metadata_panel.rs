@@ -78,25 +78,29 @@ impl MetadataPanel {
                 ui.ctx().copy_text(text);
             }
         });
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for group in ["Capture", "Camera", "Lens", "File", "GPS", "Description", "EXIF: Image", "EXIF: Photo", "EXIF: GPS", "EXIF: Interop", "EXIF: Thumbnail", "Embedded XMP", "Sidecar XMP", "IPTC"] {
                 let fields: Vec<_> = visible.iter().filter(|f| f.group == group).collect();
                 if !fields.is_empty() {
                     let raw = group.starts_with("EXIF:") || group.contains("XMP") || group == "IPTC";
                     egui::CollapsingHeader::new(group).default_open(!raw).open(if query.is_empty() { None } else { Some(true) }).show(ui, |ui| {
-                        egui::Grid::new(("metadata", group)).striped(true).show(ui, |ui| {
-                            for field in fields {
-                                ui.label(&field.name);
-                                let response = ui.add(egui::Label::new(&field.value).wrap().selectable(true));
+                        for field in fields {
+                            ui.horizontal_top(|ui| {
+                                let width = ui.available_width();
+                                let spacing = ui.spacing().item_spacing.x;
+                                let name_width = (width - spacing).max(0.0) * 0.3;
+                                ui.add_sized([name_width, 0.0], egui::Label::new(&field.name).wrap());
+                                let response = ui.add_sized([ui.available_width(), 0.0], egui::Label::new(&field.value).wrap().selectable(true));
+                                #[cfg(test)]
+                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-metadata-value-rect"), response.rect));
                                 response.context_menu(|ui| {
                                     if ui.button("Copy value").clicked() {
                                         ui.ctx().copy_text(field.value.clone());
                                         ui.close();
                                     }
                                 });
-                                ui.end_row();
-                            }
-                        });
+                            });
+                        }
                     });
                 }
             }
@@ -111,6 +115,29 @@ fn matches_query(name: &str, value: &str, query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metadata_values_use_available_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new(crate::session::tests::png_project(dir.path(), 1), crate::session::tests::provider());
+        let path = session.entry(session.visible()[0]).unwrap().path.clone();
+        let mut panel = MetadataPanel {
+            path: Some(path),
+            result: Some(rawgraph_io::InspectedMetadata {
+                fields: vec![rawgraph_io::MetadataField { group: "Camera".into(), name: "Model".into(), value: "EOS R5".into() }],
+                notices: vec![],
+            }),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        for width in [400.0, 800.0] {
+            for _ in 0..3 {
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0))), ..Default::default() };
+                ctx.run_ui(raw, |ui| { egui::CentralPanel::default().show(ui, |ui| panel.show(ui, &session, Some(session.visible()[0]))); }).drop_without_applying_deltas();
+            }
+            let rect: egui::Rect = ctx.data(|d| d.get_temp(egui::Id::unique("test-metadata-value-rect"))).unwrap();
+            assert!(rect.width() > width * 0.5, "value width {} of {width}", rect.width());
+        }
+    }
     #[test] fn search_matches_names_and_values_case_insensitively() {
         assert!(matches_query("Camera Model", "Sony", "camera"));
         assert!(matches_query("Model", "Sony", "sony"));
