@@ -125,6 +125,37 @@ fn scopes_toggle_restores_the_previous_placement() {
 }
 
 #[test]
+fn metadata_resize_survives_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = tempfile::tempdir().unwrap();
+    let mut app = headless_app(dir.path());
+    app.session = crate::session::Session::new(crate::session::tests::png_project(photos.path(), 2), crate::session::tests::provider());
+    app.ws.layout.show_metadata = true;
+    app.ws.layout.show_inspector = true;
+    app.ws.reset_panels = false;
+    app.scopes_pos = ScopesPos::Hidden;
+    let ctx = egui::Context::default();
+    for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+    let rect = |ctx: &egui::Context| -> egui::Rect { ctx.data(|d| d.get_temp(egui::Id::unique("test-metadata-rect"))).unwrap() };
+    let initial = rect(&ctx);
+    assert!(initial.height() > 300.0, "initial: {initial:?}");
+    let start = egui::pos2(initial.center().x, initial.top());
+    let end = start + egui::vec2(0.0, -100.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    frame(&ctx, &mut app, vec![egui::Event::PointerMoved(start)]);
+    frame(&ctx, &mut app, vec![button(start, true)]);
+    frame(&ctx, &mut app, vec![egui::Event::PointerMoved(end)]);
+    frame(&ctx, &mut app, vec![button(end, false)]);
+    frame(&ctx, &mut app, vec![]);
+    let resized = rect(&ctx).height();
+    assert!(resized > initial.height() + 50.0, "initial {initial:?}, resized {resized}");
+    app.session.select_index(1);
+    for _ in 0..4 { frame(&ctx, &mut app, vec![]); }
+    assert!((rect(&ctx).height() - resized).abs() < 1.0, "resized {resized}, after {:?}", rect(&ctx));
+    app.shutdown();
+}
+
+#[test]
 fn panel_flags_survive_a_saved_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = headless_app(dir.path());

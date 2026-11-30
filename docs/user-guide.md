@@ -14,6 +14,8 @@ The gallery, scopes, and Clean Feed follow the single viewer or the right **Prim
 
 ## Metadata panel
 
+When Controls is open, drag the Metadata panel's upper edge to resize it; the size stays put while moving between photos. Metadata uses the full column width and long values wrap.
+
 The top-right **Metadata** panel inspects the Primary photo without changing it or decoding its pixels. Search matches section, name, or value; Copy copies matching rows, and right-click a value to copy it. Capture, camera, lens, file, GPS and description summaries precede the collapsible raw lists. The panel reads available EXIF from supported containers, embedded XMP in JPEG, PNG and TIFF, both `.xmp` sidecar naming conventions, and traditional IPTC in JPEG Photoshop APP13 resources. When EXIF cannot be read, supported RAW metadata is used as a fallback. Data differs between files; missing fields are not proof they were absent from an unsupported container.
 
 MakerNotes and other undefined binary blobs are reported as present but not decoded. Extended JPEG XMP, embedded XMP in CR3/ISO-BMFF and IPTC outside JPEG APP13 are not decoded. Sidecars are limited to 4 MiB, the panel to 4096 fields and each value to 2048 characters. Reload refreshes the current result.

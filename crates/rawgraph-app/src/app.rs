@@ -3209,7 +3209,15 @@ Click to dismiss")).clicked();
             }
             if layout.show_metadata && layout.show_inspector {
                 self.reset_panel(ui, "metadata-col", epoch);
-                egui::Panel::bottom(("metadata-col", epoch)).resizable(true).default_size((height * 0.35).max(160.0)).size_range(100.0..=(height * 0.7).max(160.0)).show(ui, |ui| self.metadata_ui(ui));
+                let available = ui.available_height();
+                let panel = egui::Panel::bottom(("metadata-col", epoch)).resizable(true).default_size(available * 0.5).size_range((available * 0.15)..=(available * 0.85)).show(ui, |ui| {
+                    ui.set_min_height(ui.available_height());
+                    self.metadata_ui(ui);
+                });
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-metadata-rect"), panel.response.rect));
+                #[cfg(not(test))]
+                let _ = panel;
             } else if layout.show_metadata {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.metadata_ui(ui));
             }
