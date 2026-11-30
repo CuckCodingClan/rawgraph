@@ -418,15 +418,15 @@ impl App {
             }
         });
         self.resolve_compare_pins();
-        let session = &self.session;
+        let entries = [self.pane_target(0).image.and_then(|id| self.session.entry(id)).cloned(), self.pane_target(1).image.and_then(|id| self.session.entry(id)).cloned()];
         let ctx = ui.ctx().clone();
         let panes = &self.cmp_panes;
         let make_half = |i: usize| {
             let pane = &panes[i];
             let ViewerTarget { image, node, .. } = self.pane_target(i);
-            let entry = image.and_then(|id| session.entry(id));
+            let entry = entries[i].as_ref();
             let image_label = entry.map(display_name).unwrap_or_else(|| image.map(|id| format!("Image #{}", id.0)).unwrap_or_else(|| "No image".into()));
-            let node_label = node.map(|id| session.project.graph.node(id).map(|n| format!("{} #{}", n.kind.label(), id.0)).unwrap_or_else(|| format!("Missing node #{}", id.0))).unwrap_or_else(|| "No node".into());
+            let node_label = node.map(|id| self.session.project.graph.node(id).map(|n| format!("{} #{}", n.kind.label(), id.0)).unwrap_or_else(|| format!("Missing node #{}", id.0))).unwrap_or_else(|| "No node".into());
             let desired = self.pane_key(i);
             let valid = desired.as_ref().is_some_and(|key| pane.key.as_ref() == Some(key) && pane.image == Some(key.image) && pane.renderer.as_ref().is_some_and(|r| !r.pending()));
             let texture = if (i == 0 || desired.as_ref().map(|k| k.image) == pane.viewer.preview_image) && desired.is_some() && (!valid || pane.error.is_none()) { pane.viewer.texture_id() } else { None };
@@ -435,7 +435,9 @@ impl App {
         };
         let left = make_half(0);
         let right = make_half(1);
-        let scale = compare::show(ui, &mut self.cmp_view, &mut self.viewer, &left, &right);
+        let targets = [self.pane_target(0), self.pane_target(1)];
+        let (scale, message) = compare::show_with_handles(ui, &mut self.cmp_view, &mut self.viewer, [&left, &right], &mut self.cmp_handles, &mut self.session, targets, self.ws.layout.show_inspector);
+        if let Some(message) = message { self.status.info(message); }
         self.viewer.last_scale = scale;
         let step = std::mem::take(&mut self.viewer.navigation_step);
         if step != 0 {
