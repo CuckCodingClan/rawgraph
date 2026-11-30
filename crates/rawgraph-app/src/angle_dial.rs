@@ -16,12 +16,19 @@ pub fn rect(ctx: &egui::Context, id: egui::Id) -> Option<egui::Rect> {
     ctx.data(|d| d.get_temp(id.with("dial_rect")))
 }
 
-/// The dial and its number field. The angle is measured like the picture shows it: 0 points
-/// right, 90 points down. Returns true when the value changed. `label` resets on a double-click
+/// The number field and the dial, in that order (callers lay the row out from the right, so the
+/// number sits on the right edge like every other value). The angle is measured like the picture
+/// shows it: 0 points right, 90 points down. Returns true when the value changed. `label` resets on a double-click
 /// like the dial itself.
 pub fn show(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, range: std::ops::RangeInclusive<f32>, default: f32, label: &egui::Response, editor_width: f32) -> bool {
     let (min, max) = (*range.start(), *range.end());
     let before = *value;
+    // The number: typing or dragging past an end carries on at the other end.
+    let mut typed = *value;
+    let editor = ui.add_sized([editor_width, ui.spacing().interact_size.y], egui::DragValue::new(&mut typed).speed(0.5).max_decimals(1).suffix("\u{b0}"));
+    if editor.changed() {
+        *value = wrap(typed, min, max);
+    }
     let side = ui.spacing().interact_size.y + 8.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
     let response = response.on_hover_text("Drag around the centre to turn. Double-click to reset.");
@@ -67,12 +74,6 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, value: &mut f32, range: std::ops::R
     painter.circle_filled(tip, 2.5, ui.visuals().selection.stroke.color);
     painter.circle_filled(Pos2::new(centre.x, centre.y), 1.5, visuals.fg_stroke.color);
 
-    // The number: typing or dragging past an end carries on at the other end.
-    let mut typed = *value;
-    let editor = ui.add_sized([editor_width, ui.spacing().interact_size.y], egui::DragValue::new(&mut typed).speed(0.5).max_decimals(1).suffix("\u{b0}"));
-    if editor.changed() {
-        *value = wrap(typed, min, max);
-    }
     (*value - before).abs() > f32::EPSILON
 }
 
