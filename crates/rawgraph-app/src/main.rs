@@ -9,6 +9,7 @@ mod cli;
 mod clock;
 mod collection;
 mod compare;
+mod color_picker;
 mod crop_logic;
 mod curve_editor;
 mod curve_logic;
