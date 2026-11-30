@@ -37,6 +37,7 @@ mod handles;
 mod handles_logic;
 mod icons;
 mod missing_check;
+mod metadata_panel;
 mod node_ui;
 mod prefetch;
 mod quick_preview;

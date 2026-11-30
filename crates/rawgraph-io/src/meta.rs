@@ -188,7 +188,7 @@ pub(crate) fn gps_from_parts(
     Some(GpsInfo { latitude, longitude, altitude_m })
 }
 
-fn gps_from_exif(ex: &exif::Exif) -> Option<GpsInfo> {
+pub(crate) fn gps_from_exif(ex: &exif::Exif) -> Option<GpsInfo> {
     let get = |tag| ex.get_field(tag, exif::In::PRIMARY);
     let rationals = |tag| match &get(tag)?.value {
         exif::Value::Rational(v) if !v.is_empty() => Some(v.iter().map(|r| r.to_f64()).collect::<Vec<f64>>()),

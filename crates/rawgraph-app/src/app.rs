@@ -523,6 +523,7 @@ pub struct App {
     scopes_pos: ScopesPos,
     /// Where the scopes were before the top-bar toggle hid them.
     scopes_restore: ScopesPos,
+    metadata_panel: crate::metadata_panel::MetadataPanel,
     /// Workspace presets, saved workspaces, intended window displays and panel sizes.
     ws: workspaces::Workspaces,
     monitors: Vec<MonitorInfo>,
@@ -837,6 +838,7 @@ impl App {
             scopes_win: AuxWindow::from_state(scopes_state),
             scopes_pos,
             scopes_restore: ScopesPos::BottomRight,
+            metadata_panel: Default::default(),
             ws,
             monitors: Vec::new(),
             monitors_at: None,
@@ -3175,10 +3177,10 @@ Click to dismiss")).clicked();
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.graph_area(ui, epoch + 2000));
     }
 
-    /// Hook for the Metadata panel. Intentionally empty until `metadata-hookup.patch` mounts
-    /// `metadata_panel::MetadataPanel` here.
+    /// The Metadata panel of the primary image.
     fn metadata_ui(&mut self, ui: &mut egui::Ui) {
-        let _ = ui;
+        let image = self.primary_target().image;
+        self.metadata_panel.show(ui, &self.session, image);
     }
 
     /// The Controls panel (always scrollable), the Metadata panel and, in "Right column" mode, the scopes.
