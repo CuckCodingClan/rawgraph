@@ -1,4 +1,4 @@
-//! Experimental local multi-project store. Not yet connected to the application UI.
+//! Local multi-project store used by the application's project manager.
 //!
 //! Keep this database on a local disk, not a network share or synchronised folder.
 use std::path::Path;
@@ -83,6 +83,14 @@ impl Library {
     }
     pub fn create(&mut self, name: &str) -> Result<Project, ProjectError> {
         let p = Project::new();
+        self.insert(name, &p)?;
+        Ok(p)
+    }
+    /// Stores `p` as a new project with a fresh id and revision 0 (e.g. a starter graph).
+    pub fn create_from(&mut self, name: &str, mut p: Project) -> Result<Project, ProjectError> {
+        p.uuid = ids::new_uuid();
+        p.revision = 0;
+        p.history = HistoryLog::default();
         self.insert(name, &p)?;
         Ok(p)
     }
