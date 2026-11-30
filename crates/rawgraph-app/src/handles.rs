@@ -47,7 +47,8 @@ pub fn model_of(_graph: &Graph, node: &Node, image: ImageId, size: [f32; 2]) -> 
             angle: p("gradient_angle"),
             scale: p("gradient_scale") / 100.0,
             scale_y: p("gradient_scale_y") / 100.0,
-            size,
+            // Frame-relative axes (migrated masks) are fractions of width / height.
+            size: if node.toggle("gradient_frame_axes", image) { [1.0, 1.0] } else { size },
             center: [p("gradient_center_x") / 100.0, p("gradient_center_y") / 100.0],
             vertical: node.toggle("vertical", image),
         })),

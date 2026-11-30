@@ -233,13 +233,12 @@ fn radial_mask_renders_like_the_old_mask() {
 }
 
 #[test]
-fn unequal_radii_are_only_approximated() {
+fn unequal_radii_render_like_the_old_mask() {
     let all = json!({"radius_x": 0.4, "radius_y": 0.1, "feather": 0.5});
     let g = exposure_doc(vec![node(3, "RadialMask", all)], &[(3, 0, 2, 1)]);
     let got = strength(&eval(&g, 2), &eval(&g, 1));
     let want = plane(W, H, |x, y| old_radial(W, H, 0.5, 0.5, 0.4, 0.1, 0.5, 0.0, false, x, y));
-    let (mean, _) = stats(&got, &want);
-    assert!(mean > 0.02, "the shapes differ ({mean}), which the note says");
+    expect_close(&got, &want, 0.005, 0.1, "unequal radii");
 }
 
 fn stroke(points: &[[f32; 2]], radius: f32, hardness: f32, erase: bool) -> Value {

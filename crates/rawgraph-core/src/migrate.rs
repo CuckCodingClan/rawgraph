@@ -1042,16 +1042,14 @@ fn convert_radial(p: Param) -> Conv {
     let angle = p("angle", 0.0);
     let invert = p("invert", 0.0) >= 0.5;
     let mut notes = Vec::new();
-    let r = if (rx - ry).abs() <= 0.01 * rx.max(ry).max(1e-6) {
-        rx
-    } else {
-        notes.push(format!(
-            "Radius X ({rx:.2}) and Y ({ry:.2}) differ; the Generator radial gradient is a circle in image proportions, so the geometric mean is used{}",
-            if angle != 0.0 { " and the angle is dropped" } else { "" }
-        ));
-        (rx.max(0.0) * ry.max(0.0)).sqrt()
-    };
-    if r <= 0.0 {
+    // The old radii were fractions of the image width / height, so the shape stretched with the
+    // image. The Generator's `gradient_frame_axes` keeps exactly that: X / Y scales are the
+    // diameters as fractions of width / height. The old angle turned the ellipse in pixel space;
+    // it has no frame-relative counterpart and is dropped (rotation 0).
+    if angle != 0.0 {
+        notes.push("the angle is dropped; the Generator radial gradient keeps the radii but is not rotated".to_owned());
+    }
+    if rx <= 0.0 || ry <= 0.0 {
         notes.push("a zero radius gives an empty mask; a 1 % radius is used".to_owned());
     }
     // Plateau up to d = 1 - feather, then a smoothstep to 0 at d = 1.
@@ -1070,7 +1068,10 @@ fn convert_radial(p: Param) -> Conv {
     Conv {
         params: vec![
             ("gradient_style", 1.0),
-            ("gradient_scale", (2.0 * r * 100.0).clamp(1.0, 400.0)),
+            ("gradient_scale", (2.0 * rx * 100.0).clamp(1.0, 400.0)),
+            ("gradient_scale_y", (2.0 * ry * 100.0).clamp(1.0, 400.0)),
+            ("gradient_angle", 0.0),
+            ("gradient_frame_axes", 1.0),
             ("gradient_center_x", (cx * 100.0).clamp(-100.0, 200.0)),
             ("gradient_center_y", (cy * 100.0).clamp(-100.0, 200.0)),
             ("ramp_interpolation", 1.0),
