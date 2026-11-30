@@ -368,8 +368,10 @@ Some nodes can be edited directly on the picture. The handles appear only while 
 is selected, its Controls panel is open and the pointer is over the viewer. The
 ordinary viewer can show the node's own result or a downstream result, including a pinned
 consumer of a standalone Generator connected to one control input. Handles follow downstream
-Crop / Rotate stages. Unrelated views, multiple consumers and unsupported geometry do not
-provide this control mapping; split-view editing is not supported. Drag a handle to change the setting live; each drag is one
+Crop / Rotate stages. Each Split Viewer pane applies these rules to its own picture and pin;
+starting a drag in one pane keeps that pane's mapping until release. Unrelated views, multiple
+consumers and unsupported geometry do not provide this control mapping. Brush painting and crop
+frame editing remain available only in the single viewer. Drag a handle to change the setting live; each drag is one
 undo step. Double-click a handle to reset what it controls. In Individual mode a drag changes the photos selected in the gallery
 (the photo on screen when only one is selected), and only the setting that moved. Space+drag and the middle button still pan.
 

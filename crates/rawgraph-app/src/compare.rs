@@ -80,7 +80,7 @@ pub fn shared_scale(mode: ZoomMode, avail: Vec2, sizes: [Option<Vec2>; 2]) -> f3
 }
 
 /// Paints both halves; handles wheel zoom, drag pan and click for the pair.
-pub fn show(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer::Viewer, left: &Half<'_>, right: &Half<'_>) -> f32 {
+pub fn show(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer::Viewer, left: &Half<'_>, right: &Half<'_>, tool_active: bool) -> (f32, [Option<crate::viewer::Geometry>; 2]) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Compare view"));
     let painter = ui.painter_at(rect);
@@ -91,7 +91,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer
     let fit = shared_scale(ZoomMode::Fit, lr.size(), sizes);
     let mut scale = shared_scale(view.mode, lr.size(), sizes);
 
-    if response.clicked() {
+    if !tool_active && response.clicked() {
         if matches!(view.mode, ZoomMode::Fit) {
             view.mode = ZoomMode::Relative(viewer.click_zoom);
             scale = fit * viewer.click_zoom;
@@ -101,7 +101,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer
         }
         view.pan = Vec2::ZERO;
     }
-    if response.hovered() {
+    if !tool_active && response.hovered() {
         let (scroll, factor, cursor) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
         if !ui.input(|i| i.modifiers.ctrl) { viewer.accumulate_navigation(scroll); }
         if (factor - 1.0).abs() > 1e-4 {
@@ -114,7 +114,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer
             view.mode = if new <= fit { ZoomMode::Fit } else { ZoomMode::Relative(scale / fit) };
         }
     }
-    if response.dragged() {
+    if !tool_active && response.dragged() {
         view.pan += response.drag_delta();
         if matches!(view.mode, ZoomMode::Fit) {
             view.mode = ZoomMode::Relative(scale / fit);
@@ -146,7 +146,35 @@ pub fn show(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer
         if let Some(badge) = half.badge { crate::viewer::paint_progress(&p, area, badge); }
     }
     painter.rect_filled(Rect::from_min_max(Pos2::new(rect.center().x - 1.0, rect.min.y), Pos2::new(rect.center().x + 1.0, rect.max.y)), 0.0, Color32::from_gray(60));
-    scale
+    let geometry = [(left, lr), (right, rr)].map(|(half, area)| size_of(half).map(|sz| crate::viewer::Geometry {
+        viewport: area,
+        image_rect: Rect::from_center_size(area.center() + view.pan, sz * scale),
+        scale,
+        response: response.clone(),
+    }));
+    (scale, geometry)
+}
+
+/// Paint the pair and dispatch each pane's handles against its own render target.
+#[allow(clippy::too_many_arguments)]
+pub fn show_with_handles(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut crate::viewer::Viewer, halves: [&Half<'_>; 2], handles: &mut [crate::handles::Handles; 2], session: &mut crate::session::Session, targets: [crate::session::ViewerTarget; 2], controls_open: bool) -> (f32, Option<String>) {
+    if !controls_open { for h in handles.iter_mut() { h.clear_interaction(); } }
+    let claimed = controls_open && handles.iter().any(|h| h.claims_pointer(session));
+    let (scale, geometry) = show(ui, view, viewer, halves[0], halves[1], claimed);
+    let mut message = None;
+    if controls_open {
+        for (i, geom) in geometry.iter().enumerate() {
+            let target = targets[i];
+            if let (Some(geom), Some((viewed, _)), Some(image)) = (geom, session.render_viewer_target(target), target.image) {
+                let selected_transform = session.selected_node.filter(|id| Some(*id) == target.node && session.project.graph.node(*id).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Transform));
+                let anchor = selected_transform.unwrap_or(viewed);
+                message = handles[i].show_target(ui, geom, session, halves[i].size, anchor, image).or(message);
+            } else {
+                handles[i].clear_interaction();
+            }
+        }
+    }
+    (scale, message)
 }
 
 /// The thin label at the top of a half: tag, file name, stars, flag.

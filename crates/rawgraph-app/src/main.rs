@@ -11,6 +11,8 @@ mod clock;
 mod collection;
 mod compare;
 mod color_picker;
+#[cfg(test)]
+mod split_handles_tests;
 mod crop_logic;
 mod curve_editor;
 mod curve_logic;
