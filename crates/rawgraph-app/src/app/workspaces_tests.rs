@@ -37,6 +37,49 @@ fn open_roles(app: &App) -> Vec<WindowRole> {
 }
 
 #[test]
+fn settings_menu_interaction_and_saved_zoom() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = headless_app(dir.path());
+    let ctx = egui::Context::default();
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+    app.window_area = area;
+    let mut time = 0.0;
+    let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(area), time: Some(time), events, ..Default::default() };
+        time += 0.1;
+        let out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| app.menu_bar(ui, &mut Vec::new()));
+            app.settings_window(ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+    };
+    fn click(frame: &mut impl FnMut(&mut App, Vec<egui::Event>), app: &mut App, p: egui::Pos2) {
+        use egui::{Event, Modifiers, PointerButton};
+        frame(app, vec![Event::PointerMoved(p)]);
+        frame(app, vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        frame(app, vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+    }
+    frame(&mut app, vec![]);
+    let rect = |id| ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(id)).unwrap());
+    click(&mut frame, &mut app, rect("test-view-menu").center());
+    click(&mut frame, &mut app, rect("test-settings-menu").center());
+    assert!(app.show_settings);
+    frame(&mut app, vec![]);
+    click(&mut frame, &mut app, rect("test-settings-zoom").center());
+    assert_eq!(app.viewer.click_zoom, 3.0);
+    let mut storage = Mem::default();
+    eframe::App::save(&mut app, &mut storage);
+    let settings: Settings = eframe::get_value(&storage, SETTINGS_KEY).unwrap();
+    assert_eq!(settings.click_zoom, 3.0);
+    app.shutdown();
+    let mut cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    cc.storage = Some(&storage);
+    let mut reloaded = App::new(&cc, Cli { demo: true, data_dir: Some(dir.path().to_owned()), ..Default::default() });
+    assert_eq!(reloaded.viewer.click_zoom, 3.0);
+    reloaded.shutdown();
+}
+
+#[test]
 fn presets_open_and_close_the_right_windows() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = headless_app(dir.path());

@@ -65,9 +65,6 @@ pub fn show(ui: &mut egui::Ui, session: &mut Session) {
             ui.add_space(6.0);
         }
         node_section(ui, session);
-        ui.add_space(10.0);
-        ui.separator();
-        view_section(ui, session);
     });
 }
 
@@ -920,23 +917,6 @@ fn capture_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::
     if let (Some(d), Some(n)) = (new_delta, session.project.graph.node_mut(id)) {
         n.set_param("delta", image, d);
     }
-}
-
-fn view_section(ui: &mut egui::Ui, session: &mut Session) {
-    ui.add_space(4.0);
-    ui.heading("View");
-    ui.label(RichText::new("Tone map affects preview and scopes; exports can optionally apply the selected tone map (EXR stays linear).").weak());
-    ui.horizontal(|ui| {
-        ui.label("Tone map");
-        egui::ComboBox::from_id_salt("view-tone").selected_text(session.view.tone.label()).show_ui(ui, |ui| {
-            for t in crate::session::ViewTone::ALL {
-                let r = ui.selectable_value(&mut session.view.tone, t, t.label());
-                if t == crate::session::ViewTone::Aces {
-                    r.on_hover_text("An approximation of the ACES 1.x SDR rendering (fitted curve), not the reference transform.");
-                }
-            }
-        });
-    });
 }
 
 #[cfg(test)]

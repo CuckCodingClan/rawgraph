@@ -536,6 +536,8 @@ pub struct App {
     frame_info: Option<FrameInfo>,
     last_error: Option<String>,
     show_shortcuts: bool,
+    show_settings: bool,
+    settings_project: bool,
     layout_epoch: u32,
     late_disconnect_done: bool,
     frames: u64,
@@ -851,6 +853,8 @@ impl App {
             frame_info: None,
             last_error: None,
             show_shortcuts: false,
+            show_settings: false,
+            settings_project: false,
             layout_epoch: 0,
             late_disconnect_done: false,
             frames: 0,
@@ -2669,13 +2673,8 @@ impl App {
         let has_sel = self.session.selected_node.is_some();
         let clean_open = self.clean_win.is_open();
         let scopes_pos = self.scopes_pos;
-        let preview = self.session.provider.preview_size();
         let has_report = self.scan_report.is_some();
         let show_overlay = self.show_mask_overlay;
-        let mut new_preview = None;
-        let mut thumb_budget = self.filmstrip.live.budget();
-        let renderer_mode = self.renderer_mode;
-        let mut new_renderer = None;
         let item_tip = |ui: &mut egui::Ui, cmds: &mut Vec<Command>, label: &str, cmd: Command, enabled: bool, tip: &str| {
             let mut button = egui::Button::new(label);
             if let Some(s) = shortcut_of(cmd) {
@@ -2749,37 +2748,15 @@ impl App {
                     self.timing_gpu_tail = false;
                 }
             });
-            ui.menu_button("View", |ui| {
+            let view_menu = ui.menu_button("View", |ui| {
                 ui.menu_button("Workspace", |ui| self.workspace_menu(ui));
                 ui.separator();
-                ui.label(RichText::new("Viewer click zoom (relative to fit)").weak());
-                ui.radio_value(&mut self.viewer.click_zoom, 2.0, "2× fit");
-                ui.radio_value(&mut self.viewer.click_zoom, 3.0, "3× fit");
-                ui.separator();
-                let mut rewrite = rawgraph_project::always_rewrite();
-                if ui.checkbox(&mut rewrite, "Always rewrite the whole project file").on_hover_text("Saves by writing a complete new file instead of updating the project file in place. Used automatically on network drives and in sync folders (Nextcloud, Dropbox, OneDrive).").changed() {
-                    rawgraph_project::set_always_rewrite(rewrite);
-                }
-                ui.separator();
-                ui.label(RichText::new("Preview size (long edge)").weak());
-                for n in PREVIEW_SIZES {
-                    if ui.radio(preview == n, format!("{n} px")).clicked() {
-                        new_preview = Some(n);
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                ui.menu_button("Editable thumbnail cache", |ui| {
-                    ui.add(egui::DragValue::new(&mut thumb_budget).range(0..=128).suffix(" GiB"));
-                    ui.label("0 keeps editable bases in memory only.");
-                });
-                ui.label(RichText::new("Renderer").weak());
-                let tip = "Automatic runs the last pointwise nodes and the display transform on the GPU and falls back to the CPU when that is not possible.\nExport, collection counts and the compare view's reference image always use the CPU.";
-                for m in [RendererMode::Auto, RendererMode::Cpu] {
-                    if ui.radio(renderer_mode == m, m.label()).on_hover_text(tip).clicked() {
-                        new_renderer = Some(m);
-                        ui.close();
-                    }
+                let settings_button = ui.button("Settings...");
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-settings-menu"), settings_button.rect));
+                if settings_button.clicked() {
+                    self.show_settings = true;
+                    ui.close();
                 }
                 ui.separator();
                 let clean_label = if clean_open { "Close clean feed" } else { "Clean feed" };
@@ -2824,19 +2801,84 @@ impl App {
                 ui.separator();
                 item(ui, cmds, "Clear thumbnail cache...", Command::ClearThumbCache, true);
             });
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-view-menu"), view_menu.response.rect));
+            #[cfg(not(test))]
+            let _ = view_menu;
             ui.menu_button("Help", |ui| {
                 item(ui, cmds, "Shortcuts", Command::Shortcuts, true);
                 item(ui, cmds, "Open demo images", Command::OpenDemo, true);
             });
             self.panel_toggles(ui, cmds);
         });
-        if thumb_budget != self.filmstrip.live.budget() { self.filmstrip.live.set_budget(thumb_budget); }
-        if let Some(n) = new_preview {
-            self.session.provider.set_preview_size(n);
-        }
-        if let Some(m) = new_renderer {
-            self.renderer_mode = m;
-        }
+
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings { return; }
+        let mut open = self.show_settings;
+        let area = self.window_area;
+        egui::Window::new("Settings").open(&mut open).default_width(470.0).constrain_to(area).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.settings_project, false, "Program");
+                ui.selectable_value(&mut self.settings_project, true, "Project");
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().max_height((area.height() * 0.7).max(100.0)).show(ui, |ui| {
+                if self.settings_project {
+                    ui.heading("Project");
+                    ui.label("Project-specific settings are edited in the Source, Develop and Export node controls and saved with the project.");
+                    ui.label("View tone is a session setting under Program, not saved in the project.");
+                } else {
+                    ui.heading("Viewer");
+                    ui.horizontal(|ui| {
+                        ui.label("Click zoom");
+                        ui.radio_value(&mut self.viewer.click_zoom, 2.0, "2× Fit");
+                        let three = ui.radio_value(&mut self.viewer.click_zoom, 3.0, "3× Fit");
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-settings-zoom"), three.rect));
+                        #[cfg(not(test))]
+                        let _ = three;
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("View tone (session only)");
+                        for t in crate::session::ViewTone::ALL {
+                            let response = ui.selectable_value(&mut self.session.view.tone, t, t.label());
+                            if t == crate::session::ViewTone::Aces { response.on_hover_text("Approximation of ACES 1.x SDR, not the reference transform."); }
+                        }
+                    });
+                    ui.label(RichText::new("Affects preview and scopes; exports can optionally apply it (EXR stays linear).").weak());
+                    ui.separator();
+                    ui.heading("Performance");
+                    let mut preview = self.session.provider.preview_size();
+                    egui::ComboBox::from_id_salt("settings-preview").selected_text(format!("{preview} px")).show_ui(ui, |ui| {
+                        for n in PREVIEW_SIZES { ui.selectable_value(&mut preview, n, format!("{n} px")); }
+                    });
+                    if preview != self.session.provider.preview_size() { self.session.provider.set_preview_size(preview); }
+                    ui.label("Preview size (long edge)");
+                    ui.horizontal(|ui| {
+                        ui.label("Renderer");
+                        for m in [RendererMode::Auto, RendererMode::Cpu] {
+                            ui.radio_value(&mut self.renderer_mode, m, m.label()).on_hover_text("Automatic uses the GPU where possible and falls back to CPU. Export, collection counts and the compare reference always use CPU.");
+                        }
+                    });
+                    let mut budget = self.filmstrip.live.budget();
+                    ui.horizontal(|ui| {
+                        ui.label("Editable thumbnail cache");
+                        ui.add(egui::DragValue::new(&mut budget).range(0..=128).suffix(" GiB"));
+                    });
+                    if budget != self.filmstrip.live.budget() { self.filmstrip.live.set_budget(budget); }
+                    ui.label(RichText::new("0 keeps editable bases in memory only.").weak());
+                    ui.separator();
+                    ui.heading("Saving");
+                    let mut rewrite = rawgraph_project::always_rewrite();
+                    if ui.checkbox(&mut rewrite, "Always rewrite the whole project file").on_hover_text("Write a complete new file instead of updating in place. Used automatically on network drives and in sync folders.").changed() {
+                        rawgraph_project::set_always_rewrite(rewrite);
+                    }
+                }
+            });
+        });
+        self.show_settings = open;
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -3447,6 +3489,7 @@ impl eframe::App for App {
         self.handle_ui_requests(&ctx);
         self.update_selection_preview(&ctx);
         self.shortcuts_window(&ctx);
+        self.settings_window(&ctx);
         self.report_window(&ctx);
         self.prompt_window(&ctx);
         self.save_flow_window(&ctx);
