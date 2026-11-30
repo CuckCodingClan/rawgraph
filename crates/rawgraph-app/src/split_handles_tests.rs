@@ -100,3 +100,38 @@ fn split_drag_crossing_divider_keeps_original_frame() {
     assert_eq!(s.steps, 1);
     assert_eq!(s.view, view);
 }
+
+#[test]
+fn split_double_click_resets_in_the_pane_it_happens_in() {
+    for pane in 0..2 {
+        let mut s = Split::new();
+        let before = s.x();
+        let start = Split::center(pane);
+        let moved = start + Vec2::new(55.0, 0.0);
+        s.drag(start, moved);
+        assert!(s.x() > before + 1.0);
+        for _ in 0..2 {
+            s.move_to(moved);
+            s.button(true);
+            s.button(false);
+        }
+        s.frame(vec![]);
+        assert!((s.x() - before).abs() < 0.01, "pane {pane}: double-click resets the centre: {}", s.x());
+    }
+}
+
+#[test]
+fn split_scroll_and_zoom_are_ignored_while_a_handle_is_dragged() {
+    let mut s = Split::new();
+    let view = s.view;
+    let start = Split::center(0);
+    s.move_to(start);
+    s.button(true);
+    s.move_to(start + Vec2::new(30.0, 0.0));
+    s.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, 3.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }]);
+    s.frame(vec![Event::Zoom(1.5)]);
+    s.frame(vec![]);
+    assert_eq!(s.view, view, "the pair keeps its zoom and pan during a handle drag");
+    assert_eq!(s.viewer.navigation_step, 0, "scrolling does not step to another photo during a handle drag");
+    s.button(false);
+}

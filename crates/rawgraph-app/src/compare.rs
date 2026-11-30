@@ -166,9 +166,7 @@ pub fn show_with_handles(ui: &mut egui::Ui, view: &mut SharedView, viewer: &mut 
         for (i, geom) in geometry.iter().enumerate() {
             let target = targets[i];
             if let (Some(geom), Some((viewed, _)), Some(image)) = (geom, session.render_viewer_target(target), target.image) {
-                let selected_transform = session.selected_node.filter(|id| Some(*id) == target.node && session.project.graph.node(*id).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Transform));
-                let anchor = selected_transform.unwrap_or(viewed);
-                message = handles[i].show_target(ui, geom, session, halves[i].size, anchor, image).or(message);
+                message = handles[i].show_target(ui, geom, session, halves[i].size, viewed, image).or(message);
             } else {
                 handles[i].clear_interaction();
             }
