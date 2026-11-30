@@ -22,6 +22,8 @@ MakerNotes and other undefined binary blobs are reported as present but not deco
 
 ## Gallery thumbnails
 
+The gallery keeps filenames, ratings and flag badges visible. Capture details such as ISO, shutter and aperture are in the **Metadata** panel. In the gallery filter row, the arrow changes sort direction and the circular arrow clears filters without changing the sort; hover either icon for its action.
+
 Each tile uses the Primary viewer's stage and display settings, but renders its
 own photo even when the Primary viewer pins a different photo. Group edits update
 all affected photos; Individual edits only update the affected photos (the photo on screen, or every photo selected in the gallery). Camera JPEGs

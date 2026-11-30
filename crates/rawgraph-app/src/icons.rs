@@ -1,10 +1,12 @@
 //! Font-independent action icons, with accessible labels.
 use eframe::egui::{self, pos2, vec2, Response, Sense, Stroke, Ui};
 
-pub enum Icon { Reset, Delete, Pin, Unpin, Gallery, Scopes, Metadata, Controls }
+pub enum Icon { Reset, Delete, Pin, Unpin, Gallery, Scopes, Metadata, Controls, SortAscending, SortDescending }
 
 pub fn button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(26.0, 24.0), if enabled { Sense::click() } else { Sense::hover() });
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("test-icon", label)), rect));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let visuals = ui.style().interact(&response);
     let stroke = Stroke::new(1.6, if enabled { visuals.fg_stroke.color } else { ui.visuals().weak_text_color() });
@@ -30,6 +32,14 @@ fn draw(p: &egui::Painter, c: egui::Pos2, stroke: Stroke, icon: Icon) {
         Icon::Scopes => { rect(-7.0,-6.0,7.0,6.0); line(vec![pt(-5.0,3.0),pt(-2.5,-1.0),pt(0.0,2.0),pt(2.5,-3.5),pt(5.0,0.0)]); }
         Icon::Metadata => { line(vec![pt(-6.0,-4.0),pt(6.0,-4.0)]); line(vec![pt(-6.0,0.0),pt(6.0,0.0)]); line(vec![pt(-6.0,4.0),pt(1.0,4.0)]); }
         Icon::Controls => { line(vec![pt(-6.0,-4.0),pt(6.0,-4.0)]); line(vec![pt(-6.0,3.0),pt(6.0,3.0)]); rect(-3.5,-6.0,-1.0,-2.0); rect(1.0,1.0,3.5,5.0); }
+        Icon::SortAscending | Icon::SortDescending => {
+            let s = if matches!(icon, Icon::SortAscending) { -1.0 } else { 1.0 };
+            line(vec![pt(-4.0,-6.0),pt(-4.0,6.0)]);
+            line(vec![pt(-7.0,3.0*s),pt(-4.0,6.0*s),pt(-1.0,3.0*s)]);
+            line(vec![pt(1.0,-4.0),pt(6.0,-4.0)]);
+            line(vec![pt(1.0,0.0),pt(4.0,0.0)]);
+            line(vec![pt(1.0,4.0),pt(2.0,4.0)]);
+        }
     }
 }
 

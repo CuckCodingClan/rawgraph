@@ -177,3 +177,31 @@ fn panel_flags_survive_a_saved_workspace() {
     assert!(!old.layout.show_metadata);
     app.shutdown();
 }
+
+#[test]
+fn gallery_icon_controls_work_at_narrow_and_wide_widths() {
+    for width in [170.0, 420.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        app.ws.layout.filmstrip_w = width;
+        app.session.filter.text = "example".to_owned();
+        let ctx = egui::Context::default();
+        for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+        let icon = |label: &str| ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("test-icon", label))).unwrap());
+        let click_at = |app: &mut App, pos: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            frame(&ctx, app, vec![egui::Event::PointerMoved(pos)]);
+            frame(&ctx, app, vec![button(true)]);
+            frame(&ctx, app, vec![button(false)]);
+        };
+        let direction = icon("Ascending sort; switch to descending");
+        let clear = icon("Clear filters");
+        assert!(direction.right() <= width && clear.right() <= width, "icons clip at {width}: {direction:?} {clear:?}");
+        click_at(&mut app, direction.center());
+        assert!(app.session.filter.descending);
+        click_at(&mut app, clear.center());
+        assert!(app.session.filter.text.is_empty());
+        assert!(app.session.filter.descending, "clearing filters must preserve sort direction");
+        app.shutdown();
+    }
+}
