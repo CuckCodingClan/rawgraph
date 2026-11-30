@@ -179,6 +179,14 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
                 if matches!(kind, NodeKind::MetadataFilter | NodeKind::MetadataSplit) && ((keyword_measure && matches!(name, "min" | "max" | "missing")) || (!keyword_measure && name == "keyword_op")) {
                     continue;
                 }
+                if kind == NodeKind::Generator {
+                    let Some(node) = session.project.graph.node(id) else { continue };
+                    let ty = node.choice("type", image);
+                    if (ty != 0 && (name == "vertical" || name.starts_with("gradient_") || name.starts_with("ramp_")))
+                        || (ty != 1 && name == "seed") || (ty != 2 && matches!(name, "cell_size" | "invert"))
+                        || (ty == 0 && node.choice("gradient_style", image) == 1 && matches!(name, "gradient_angle" | "vertical"))
+                        || (name == "ramp_smoothness" && node.choice("ramp_interpolation", image) != 1) { continue; }
+                }
                 if kind == NodeKind::Generator && (name.starts_with("start_") || name.starts_with("end_") || (name.starts_with("ramp_") && !matches!(name, "ramp_interpolation" | "ramp_smoothness" | "ramp_dither"))) { continue; }
                 if kind == NodeKind::Blur && name == "angle" && !session.project.graph.node(id).is_some_and(|n| n.choice("kernel", image) == 3) {
                     continue;
@@ -990,6 +998,26 @@ mod tests {
         let id = s.project.graph.add_node(kind, [0.0, 0.0]);
         s.selected_node = Some(id);
         (s, id)
+    }
+
+    #[test]
+    fn generator_controls_match_the_selected_type() {
+        let (mut s, id) = session_with(NodeKind::Generator);
+        let image = s.current_image();
+        for (ty, shown, hidden) in [
+            (0.0, vec!["Gradient angle", "Gradient scale", "Reverse gradient"], vec!["Noise seed", "Pattern cell size", "Invert pattern"]),
+            (1.0, vec!["Noise seed"], vec!["Gradient angle", "Gradient scale", "Pattern cell size", "Invert pattern"]),
+            (2.0, vec!["Pattern cell size", "Invert pattern"], vec!["Gradient angle", "Gradient scale", "Noise seed"]),
+        ] {
+            s.project.graph.node_mut(id).unwrap().set_param("type", image, ty);
+            let text = inspector_text(&mut s);
+            for label in shown { assert!(text.contains(label), "missing {label}: {text}"); }
+            for label in hidden { assert!(!text.contains(label), "unexpected {label}: {text}"); }
+        }
+        s.project.graph.node_mut(id).unwrap().set_param("type", image, 0.0);
+        s.project.graph.node_mut(id).unwrap().set_param("gradient_style", image, 1.0);
+        let text = inspector_text(&mut s);
+        assert!(!text.contains("Gradient angle"), "radial direction has no effect: {text}");
     }
 
     #[test]
