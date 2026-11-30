@@ -112,10 +112,14 @@ fn rows_are_not_clipped_and_editors_are_right_aligned_at_a_normal_width() {
     // A short label sits on the same row as its track and value.
     let (mut rig, _) = Rig::new(360.0);
     let f = rig.frame(vec![]);
-    let label = text_rect(&f, "Gradient angle (deg)");
+    let label = text_rect(&f, "Gradient scale (%)");
     let slider = f.sliders.iter().find(|s| (s.center().y - label.center().y).abs() < 4.0).expect("slider shares the label row");
     let editor = f.editors.iter().find(|e| (e.center().y - label.center().y).abs() < 4.0).expect("editor shares the label row");
     assert!(label.max.x <= slider.min.x + 1.0 && slider.max.x <= editor.min.x + 1.0, "{label:?} {slider:?} {editor:?}");
+    // The angle is a dial: its number sits on the label's row, on the same right edge.
+    let angle = text_rect(&f, "Gradient angle (deg)");
+    let number = f.editors.iter().find(|e| (e.center().y - angle.center().y).abs() < 8.0).expect("the angle's number shares the label row");
+    assert!((number.max.x - editor.max.x).abs() < 0.5 && angle.max.x < number.min.x, "{angle:?} {number:?} {editor:?}");
 }
 
 #[test]

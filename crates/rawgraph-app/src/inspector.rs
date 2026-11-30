@@ -555,11 +555,21 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
     // Angles that go all the way round get a dial that carries on past the end of the range.
     let node_kind = session.project.graph.node(id).map(|n| n.kind);
     if matches!((node_kind, spec.name), (Some(NodeKind::Generator), "gradient_angle") | (Some(NodeKind::Blur), "angle")) {
-        let label_resp = ui.horizontal(|ui| {
-            let label_resp = ui.add(egui::Label::new(label.clone()).sense(egui::Sense::click())).on_hover_text("Double-click to reset to the default");
-            crate::angle_dial::show(ui, egui::Id::unique(("angle_dial", id.0, spec.name)), &mut value, spec.min..=spec.max, spec.default, &label_resp, EDITOR_WIDTH);
+        // Same row shape as a slider: label left, value on the right edge; stacked when narrow.
+        let dial_id = egui::Id::unique(("angle_dial", id.0, spec.name));
+        let (min, max, default) = (spec.min, spec.max, spec.default);
+        let sensed = |ui: &mut egui::Ui| ui.add(egui::Label::new(label.clone()).sense(egui::Sense::click())).on_hover_text("Double-click to reset to the default");
+        let label_resp = if fits_inline(ui, &label) {
+            ui.horizontal(|ui| {
+                let label_resp = sensed(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| crate::angle_dial::show(ui, dial_id, &mut value, min..=max, default, &label_resp, EDITOR_WIDTH));
+                label_resp
+            }).inner
+        } else {
+            let label_resp = sensed(ui);
+            ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| crate::angle_dial::show(ui, dial_id, &mut value, min..=max, default, &label_resp, EDITOR_WIDTH)));
             label_resp
-        }).inner;
+        };
         publish_menu(&label_resp, session, id, spec);
         if (value - current).abs() > f32::EPSILON {
             session.set_param_selected(id, image, spec.name, value);
