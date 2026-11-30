@@ -2126,6 +2126,9 @@ mod tests {
         h.mods = Modifiers::CTRL;
         h.frame(vec![Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: true, repeat: false, modifiers: Modifiers::CTRL }]);
         assert!(h.ed.search.is_some());
+        assert_eq!(splice_ports(&h.s.project.graph, edge, NodeKind::Exposure, None), Some((0, 0)));
+        assert_eq!(splice_ports(&h.s.project.graph, edge, NodeKind::Source, None), None);
+        assert_eq!(splice_ports(&h.s.project.graph, edge, NodeKind::Output, None), None);
         h.mods = Modifiers::NONE;
         h.key(Key::Escape);
         assert_eq!(h.s.project.graph, original);
@@ -2134,7 +2137,11 @@ mod tests {
         h.mods = Modifiers::NONE;
         h.frame(vec![Event::Text("exposure".to_owned())]);
         h.key(Key::Enter);
-        assert_ne!(h.s.project.graph, original);
+        let added = h.s.selected_node.unwrap();
+        assert_eq!(h.s.project.graph.node(added).unwrap().kind, NodeKind::Exposure);
+        assert_eq!(h.s.project.graph.edges().len(), 2);
+        assert!(h.s.project.graph.edges().contains(&rawgraph_core::graph::Edge { from: src, from_port: 0, to: added, to_port: 0 }));
+        assert!(h.s.project.graph.edges().contains(&rawgraph_core::graph::Edge { from: added, from_port: 0, to: exp, to_port: 0 }));
         assert_eq!(h.hist.undo().unwrap(), original);
     }
 
