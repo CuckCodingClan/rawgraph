@@ -12,6 +12,12 @@ Click a node to preview its result. Pin the viewer to keep that stage visible wh
 
 The gallery, scopes, and Clean Feed follow the single viewer or the right **Primary** pane in Split Viewer, not the selected node of the Controls panel. The gallery lists the primary node’s collection and highlights the primary image. Each node’s gallery remembers the photo last selected in it, so switching to another node or collection and back returns to that photo instead of the first one (for the current session). Both split panes have independent image and node pins; unpinned dimensions follow selection (an image-only pin can retain its last compatible node). The left **Reference** pane does not drive the gallery, scopes, or Clean Feed. Wheel and arrow navigation and gallery clicks stay in the primary collection; unpin the primary image to step through it. In both single and Split View, click toggles between Fit and 2× or 3× Fit. Ctrl+scroll zooms continuously around the pointer; Ctrl+0 returns to Fit. Plain scroll or swipe navigates between images. Zooming currently magnifies the rendered preview; it does not request more image detail. Drag a connection from a port to blank canvas to add and wire a compatible node. You can delete any node, including the last Source, and undo the deletion. An empty graph has a blank viewer and an empty gallery. A new project starts with Source → Develop → Export; the Export node asks for an output folder until one is set.
 
+## Metadata panel
+
+The top-right **Metadata** panel inspects the Primary photo without changing it or decoding its pixels. Search matches section, name, or value; Copy copies matching rows, and right-click a value to copy it. Capture, camera, lens, file, GPS and description summaries precede the collapsible raw lists. The panel reads available EXIF from supported containers, embedded XMP in JPEG, PNG and TIFF, both `.xmp` sidecar naming conventions, and traditional IPTC in JPEG Photoshop APP13 resources. When EXIF cannot be read, supported RAW metadata is used as a fallback. Data differs between files; missing fields are not proof they were absent from an unsupported container.
+
+MakerNotes and other undefined binary blobs are reported as present but not decoded. Extended JPEG XMP, embedded XMP in CR3/ISO-BMFF and IPTC outside JPEG APP13 are not decoded. Sidecars are limited to 4 MiB, the panel to 4096 fields and each value to 2048 characters. Reload refreshes the current result.
+
 ## Gallery thumbnails
 
 Each tile uses the Primary viewer's stage and display settings, but renders its
