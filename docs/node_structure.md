@@ -409,7 +409,7 @@ Outputs opaque grayscale relative depth (black near, white far). Requires the op
 
 ### Generator (`Generator`)
 
-Controls shows only settings used by the selected type; Radial has no angle control, and smoothness is shown only for smooth ramp interpolation. Solid stores its colour in `solid_r`, `solid_g`, and `solid_b` (each -4 to 4), edited together with a colour picker. Gradient angle is edited with a dial that wraps around; colour stops and the Solid colour use the shared colour picker.
+Controls shows only settings used by the selected type; Radial has independent X/Y scales relative to the shorter frame edge and an angle, so equal scales form a circle. Smoothness is shown only for smooth ramp interpolation. Solid stores its colour in `solid_r`, `solid_g`, and `solid_b` (each -4 to 4), edited together with a colour picker. Gradient angle is edited with a dial that wraps around; colour stops and the Solid colour use the shared colour picker.
 
 Image input is optional: it supplies dimensions and collection membership when connected; otherwise Generator produces a standalone image. Gradient has separate draggable colour and opacity ramps, each with 2–256 stops. Select a stop to edit its position, value or midpoint to the next stop, or to delete it. The structured setting is `GradientRamp`; old scalar ramp values are fallback data. Noise remains a separate mode. Display values are inverse-view transformed with the current session tone map (excluding preview exposure); Data preserves numeric values. Control-input evaluation uses data values. Export evaluation uses the session view tone. Saturated ACES-fit colours outside the invertible gamut are projected and can change hue. Gradient center X / Y place the gradient origin in percent of the frame (50 / 50 is the centre, the old fixed origin, so existing graphs render identically); the viewer handles edit center, angle and scale on the picture.
 
@@ -425,7 +425,8 @@ Image input is optional: it supplies dimensions and collection membership when c
 | Vertical gradient (legacy) | `vertical` | Off | Off / On |
 | Gradient style | `gradient_style` | Linear | Linear / Radial / Angle / Reflected / Diamond |
 | Gradient angle | `gradient_angle` | 0 | -180 to 180 deg |
-| Gradient scale | `gradient_scale` | 100 | 1 to 400 % |
+| Gradient scale (Radial X) | `gradient_scale` | 100 | 1 to 400 % |
+| Radial scale Y | `gradient_scale_y` | 100 | 1 to 400 % |
 | Gradient center X | `gradient_center_x` | 50 | -100 to 200 % |
 | Gradient center Y | `gradient_center_y` | 50 | -100 to 200 % |
 | Reverse gradient | `gradient_reverse` | Off | Off / On |

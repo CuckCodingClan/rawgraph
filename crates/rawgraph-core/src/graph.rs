@@ -278,6 +278,7 @@ const GENERATOR_PARAMS: &[ParamSpec] = &[
     choice("gradient_style", "Gradient style", &["Linear", "Radial", "Angle", "Reflected", "Diamond"], 0),
     p("gradient_angle", "Gradient angle", "deg", -180.0, 180.0, 0.0),
     p("gradient_scale", "Gradient scale", "%", 1.0, 400.0, 100.0),
+    p("gradient_scale_y", "Radial scale Y", "%", 1.0, 400.0, 100.0),
     // Gradient origin in percent of the frame (50 / 50 = centre); may lie outside the frame.
     p("gradient_center_x", "Gradient center X", "%", -100.0, 200.0, 50.0),
     p("gradient_center_y", "Gradient center Y", "%", -100.0, 200.0, 50.0),

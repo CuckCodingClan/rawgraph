@@ -182,15 +182,36 @@ fn dragging_the_centre_moves_a_radial_gradient_and_double_click_resets_it() {
     assert!((v.param("gradient_center_x") - 30.0).abs() < 1.0, "{}", v.param("gradient_center_x"));
     assert!((v.param("gradient_center_y") - 70.0).abs() < 1.0);
     assert_eq!(v.param("gradient_scale"), 100.0, "moving keeps the radius");
-    // Radius: the edge knob.
-    let edge = v.at(gradient(&v).position(Part::Edge));
-    v.drag_screen(edge, v.at([0.3, 0.95]));
-    assert!((v.param("gradient_scale") - 50.0).abs() < 2.0, "radius 0.25 = scale 50 %: {}", v.param("gradient_scale"));
+    // X axis length is relative to the short edge.
+    let edge = v.at(gradient(&v).position(Part::RadialX));
+    v.drag_screen(edge, v.at([0.3 + 1.0 / 6.0, 0.7]));
+    assert!((v.param("gradient_scale") - 50.0).abs() < 2.0, "{}", v.param("gradient_scale"));
     let steps = v.steps;
     v.double_click(v.at([0.3, 0.7]));
     assert_eq!((v.param("gradient_center_x"), v.param("gradient_center_y")), (50.0, 50.0), "double-click resets the centre");
     assert!((v.param("gradient_scale") - 50.0).abs() < 2.0, "and only the centre");
     assert_eq!(v.steps, steps + 1);
+}
+
+#[test]
+fn radial_axis_and_rotation_drags_are_independent_and_undoable() {
+    let mut v = View::new(NodeKind::Generator);
+    v.set("gradient_style", 1.0);
+    let original_steps = v.steps;
+    let x = v.at(gradient(&v).position(Part::RadialX));
+    v.drag_screen(x, v.at([0.7, 0.5]));
+    assert!((v.param("gradient_scale") - 60.0).abs() < 2.0);
+    assert_eq!(v.param("gradient_scale_y"), 100.0);
+    assert_eq!(v.steps, original_steps + 1);
+    let y = v.at(gradient(&v).position(Part::RadialY));
+    v.drag_screen(y, v.at([0.5, 0.8]));
+    assert!((v.param("gradient_scale_y") - 60.0).abs() < 2.0);
+    let r = v.at(gradient(&v).position(Part::RadialRotate));
+    v.drag_screen(r, v.at([0.5, 0.9]));
+    assert!((v.param("gradient_angle") - 90.0).abs() < 2.0);
+    assert_eq!(v.steps, original_steps + 3);
+    let before_rotation = v.history.undo().unwrap();
+    assert_eq!(before_rotation.node(v.node).unwrap().param("gradient_angle", IMG), 0.0);
 }
 
 #[test]

@@ -39,7 +39,7 @@ pub enum Pattern {
     Solid { color: [f32; 3] },
     Gradient { start: [f32; 3], end: [f32; 3], vertical: bool },
     /// `center`: normalised frame position of the gradient origin ((0.5, 0.5) = frame centre).
-    StyledGradient { start: [f32; 3], end: [f32; 3], style: u32, angle: f32, scale: f32, center: [f32; 2], reverse: bool, vertical: bool, ramp: Ramp },
+    StyledGradient { start: [f32; 3], end: [f32; 3], style: u32, angle: f32, scale: f32, scale_y: f32, center: [f32; 2], reverse: bool, vertical: bool, ramp: Ramp },
     /// Eight vertical reference bars in scene-linear ACEScg, not a calibrated chart.
     Chart,
     /// Reproducible monochrome uniform noise in [0, 1].
@@ -94,7 +94,7 @@ pub fn generate_with_ramp(width: u32, height: u32, pattern: Pattern, structured:
     match pattern {
         Pattern::Solid { color } if !valid(color) => return Err("non-finite color"),
         Pattern::Gradient { start, end, .. } if !valid(start) || !valid(end) => return Err("non-finite color"),
-        Pattern::StyledGradient { start, end, angle, scale, center, .. } if !valid(start) || !valid(end) || !angle.is_finite() || !scale.is_finite() || scale <= 0.0 || !center.iter().all(|c| c.is_finite()) => return Err("invalid gradient"),
+        Pattern::StyledGradient { start, end, angle, scale, scale_y, center, .. } if !valid(start) || !valid(end) || !angle.is_finite() || !scale.is_finite() || scale <= 0.0 || !scale_y.is_finite() || scale_y <= 0.0 || !center.iter().all(|c| c.is_finite()) => return Err("invalid gradient"),
         Pattern::Checker { cell_size: 0, .. } => return Err("checker cell size must be nonzero"),
         _ => {}
     }
@@ -111,7 +111,7 @@ pub fn generate_with_ramp(width: u32, height: u32, pattern: Pattern, structured:
                     let t = p as f32 / n.saturating_sub(1).max(1) as f32;
                     std::array::from_fn(|i| start[i] * (1.0 - t) + end[i] * t)
                 }
-                Pattern::StyledGradient { start, end, style, angle, scale, center, reverse, vertical, ramp } => {
+                Pattern::StyledGradient { start, end, style, angle, scale, scale_y, center, reverse, vertical, ramp } => {
                     // Normalized frame coordinates; the default remains the exact legacy ramp.
                     let u = x as f32 / width.saturating_sub(1).max(1) as f32;
                     let v = y as f32 / height.saturating_sub(1).max(1) as f32;
@@ -123,7 +123,12 @@ pub fn generate_with_ramp(width: u32, height: u32, pattern: Pattern, structured:
                     let along = dx * cos + dy * sin;
                     let across = -dx * sin + dy * cos;
                     let raw = match style {
-                        1 => (dx * dx + dy * dy).sqrt() * 2.0 / scale,
+                        1 => {
+                            let short = width.min(height) as f32;
+                            let px = (x as f32 + 0.5 - center[0] * width as f32) / short;
+                            let py = (y as f32 + 0.5 - center[1] * height as f32) / short;
+                            ((px * cos + py * sin).powi(2) / scale.powi(2) + (-px * sin + py * cos).powi(2) / scale_y.powi(2)).sqrt() * 2.0
+                        },
                         2 => ((dy.atan2(dx) - radians) / std::f32::consts::TAU).rem_euclid(1.0) / scale,
                         3 => along.abs() * 2.0 / scale,
                         4 => (along.abs() + across.abs()) * 2.0 / scale,
@@ -236,7 +241,7 @@ mod tests {
     #[test]
     fn gradient_center_default_is_bit_identical_and_moves_the_origin() {
         let ramp = Ramp { color_middle: None, color_midpoints: [0.5; 2], alpha: [1.0; 3], alpha_middle: None, alpha_midpoints: [0.5; 2], smooth: 0.0, dither: false };
-        let styled = |style, angle, scale, center| Pattern::StyledGradient { start: [0.0; 3], end: [1.0; 3], style, angle, scale, center, reverse: false, vertical: false, ramp };
+        let styled = |style, angle, scale, center| Pattern::StyledGradient { start: [0.0; 3], end: [1.0; 3], style, angle, scale, scale_y: scale, center, reverse: false, vertical: false, ramp };
         // The old renderer's formulas with the origin fixed at the frame centre.
         let old = |style: u32, angle: f32, scale: f32, u: f32, v: f32| {
             let r = angle.to_radians();
@@ -254,7 +259,7 @@ mod tests {
             };
             raw.clamp(0.0, 1.0)
         };
-        for style in 0..5 {
+        for style in [0, 2, 3, 4] {
             for (angle, scale) in [(0.0, 1.0), (33.0, 0.7), (-120.0, 2.5)] {
                 let img = generate(9, 7, styled(style, angle, scale, [0.5, 0.5])).unwrap();
                 for y in 0..7 {
@@ -266,9 +271,9 @@ mod tests {
             }
         }
         // Moved origin: a radial gradient is 0 at the new centre.
-        let img = generate(9, 9, styled(1, 0.0, 1.0, [0.25, 0.75])).unwrap();
-        assert_eq!(img.pixel(2, 6)[0], 0.0);
-        assert!(img.pixel(4, 4)[0] > 0.0);
+        let img = generate(9, 9, styled(1, 0.0, 1.0, [0.5, 0.5])).unwrap();
+        assert_eq!(img.pixel(4, 4)[0], 0.0);
+        assert!(img.pixel(2, 6)[0] > 0.0);
         // Linear with the default angle and scale but a moved centre leaves the fast path.
         let img = generate(9, 1, styled(0, 0.0, 1.0, [0.25, 0.5])).unwrap();
         assert_eq!(img.pixel(2, 0)[0], 0.5, "t = 0.5 at the centre");

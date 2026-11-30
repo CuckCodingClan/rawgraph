@@ -46,6 +46,8 @@ pub fn model_of(_graph: &Graph, node: &Node, image: ImageId, size: [f32; 2]) -> 
             style: node.choice("gradient_style", image) as u32,
             angle: p("gradient_angle"),
             scale: p("gradient_scale") / 100.0,
+            scale_y: p("gradient_scale_y") / 100.0,
+            size,
             center: [p("gradient_center_x") / 100.0, p("gradient_center_y") / 100.0],
             vertical: node.toggle("vertical", image),
         })),
@@ -71,7 +73,13 @@ pub fn drag_values(start: &Model, part: Part, n: [f32; 2], size: [f32; 2]) -> Ve
     match *start {
         Model::Gradient(g) => {
             let g = g.drag(part, n);
-            vec![("gradient_angle", g.angle), ("gradient_scale", g.scale * 100.0), ("gradient_center_x", g.center[0] * 100.0), ("gradient_center_y", g.center[1] * 100.0)]
+            match part {
+                Part::RadialX => vec![("gradient_scale", g.scale * 100.0)],
+                Part::RadialY => vec![("gradient_scale_y", g.scale_y * 100.0)],
+                Part::RadialRotate => vec![("gradient_angle", g.angle)],
+                Part::Center => vec![("gradient_center_x", g.center[0] * 100.0), ("gradient_center_y", g.center[1] * 100.0)],
+                _ => vec![("gradient_angle", g.angle), ("gradient_scale", g.scale * 100.0), ("gradient_center_x", g.center[0] * 100.0), ("gradient_center_y", g.center[1] * 100.0)],
+            }
         }
         Model::Vignette { midpoint, feather } => {
             let (m, f) = logic::vignette_drag(part, logic::vignette_distance(n, size), midpoint, feather);
@@ -85,7 +93,9 @@ pub fn drag_values(start: &Model, part: Part, n: [f32; 2], size: [f32; 2]) -> Ve
 pub fn reset_names(model: &Model, part: Part) -> &'static [&'static str] {
     match (model, part) {
         (Model::Gradient(_), Part::Center) => &["gradient_center_x", "gradient_center_y"],
-        (Model::Gradient(_), Part::Direction) => &["gradient_angle"],
+        (Model::Gradient(_), Part::Direction | Part::RadialRotate) => &["gradient_angle"],
+        (Model::Gradient(_), Part::RadialX) => &["gradient_scale"],
+        (Model::Gradient(_), Part::RadialY) => &["gradient_scale_y"],
         (Model::Gradient(_), _) => &["gradient_angle", "gradient_scale"],
         (Model::Vignette { .. }, Part::Midpoint) => &["midpoint"],
         (Model::Vignette { .. }, _) => &["feather"],
@@ -511,6 +521,16 @@ fn paint(ui: &egui::Ui, viewport: Rect, model: &Model, f: &NodeFrame, positions:
                     tick(&painter, b, dir);
                     knob(&painter, a, false, hot == Some(Part::Start), 5.5);
                     knob(&painter, b, true, hot == Some(Part::End), 5.5);
+                }
+                1 => {
+                    let contour: Vec<Pos2> = g.contour(72).into_iter().map(|p| f.to_screen(p)).collect();
+                    polyline(&painter, &contour, false);
+                    for part in [Part::RadialX, Part::RadialY, Part::RadialRotate] {
+                        if let Some(p) = at(part) {
+                            line(&painter, c, p, false);
+                            knob(&painter, p, part != Part::RadialRotate, hot == Some(part), 5.5);
+                        }
+                    }
                 }
                 2 => {
                     let Some(d) = at(Part::Direction) else { return };
