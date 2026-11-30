@@ -234,18 +234,16 @@ pub struct Handles {
     /// The pointer was over a handle last frame: the viewer leaves the primary button to us.
     hot: bool,
     pick: Option<Receiver<Pick>>,
-    straighten: Option<(NodeId, ImageId, f32, f32, bool)>,
 }
 
 impl Handles {
     pub fn clear_interaction(&mut self) {
         self.hot = false;
         self.drag = None;
-        self.straighten = None;
     }
     /// Whether the primary button belongs to the handles this frame (no pan / click zoom).
     pub fn claims_pointer(&self, session: &Session) -> bool {
-        self.drag.is_some() || self.straighten.is_some() || self.hot || picking(session).is_some()
+        self.drag.is_some() || self.hot || picking(session).is_some()
     }
 
     /// A white-balance pick is being computed.
@@ -257,16 +255,16 @@ impl Handles {
     /// Handles the pointer for the selected node's handles; returns a status message.
     pub fn show(&mut self, ui: &egui::Ui, geom: &Geometry, session: &mut Session, frame_px: [u32; 2]) -> Option<String> {
         let frame = session.selected_node.and_then(|node| node_frame(session, node, frame_px, geom.image_rect));
-        self.show_frame(ui, geom, session, frame, false)
+        self.show_frame(ui, geom, session, frame)
     }
 
     /// Show handles in a pane using that pane's independently resolved target.
     pub fn show_target(&mut self, ui: &egui::Ui, geom: &Geometry, session: &mut Session, frame_px: [u32; 2], viewed: NodeId, image: ImageId) -> Option<String> {
         let frame = session.selected_node.and_then(|node| node_frame_for_target(session, node, frame_px, geom.image_rect, viewed, image));
-        self.show_frame(ui, geom, session, frame, true)
+        self.show_frame(ui, geom, session, frame)
     }
 
-    fn show_frame(&mut self, ui: &egui::Ui, geom: &Geometry, session: &mut Session, frame: Option<NodeFrame>, split: bool) -> Option<String> {
+    fn show_frame(&mut self, ui: &egui::Ui, geom: &Geometry, session: &mut Session, frame: Option<NodeFrame>) -> Option<String> {
         let message = self.poll_pick(session);
         self.hot = false;
         let Some(node) = session.selected_node else {
@@ -293,10 +291,6 @@ impl Handles {
             return self.picker(ui, geom, session, node, &f, inside && !space && !middle).or(message);
         }
 
-        if split && session.project.graph.node(node).is_some_and(|n| n.kind == NodeKind::Transform) {
-            self.show_straighten(ui, geom, session, node, &f);
-            return message;
-        }
         let Some(model) = session.project.graph.node(node).and_then(|n| model_of(&session.project.graph, n, f.image, f.size)) else {
             self.drag = None;
             return message;
@@ -348,46 +342,6 @@ impl Handles {
         }
         paint(ui, geom.viewport, &model, &f, &positions, hot);
         message
-    }
-
-    fn show_straighten(&mut self, ui: &egui::Ui, geom: &Geometry, session: &mut Session, node: NodeId, f: &NodeFrame) {
-        let ctx = ui.ctx();
-        let image = f.image;
-        let angle = session.project.graph.node(node).map_or(0.0, |n| n.param("angle", image));
-        let scale = geom.image_rect.width() / f.size[0];
-        let picture = crate::crop_logic::picture_size(f.size[0] as u32, f.size[1] as u32, angle, session.project.graph.node(node).map_or(0, |n| n.choice("rotate", image) as u8));
-        let rect = session.project.graph.node(node).map(|n| crate::tools::crop_rect_of(n, image));
-        let pic = Rect::from_center_size(geom.image_rect.center(), Vec2::new(picture[0], picture[1]) * scale);
-        let Some(rect) = rect else { return };
-        let screen = [pic.min.x + rect.l * pic.width(), pic.min.y + rect.t * pic.height(), pic.min.x + rect.r * pic.width(), pic.min.y + rect.b * pic.height()];
-        let center = pic.center();
-        let knob = crate::tools::straighten_knob(screen, geom.viewport);
-        let (pos, latest, down, pressed, double, space, middle) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.latest_pos(), i.pointer.primary_down(), i.pointer.primary_pressed(), i.pointer.button_double_clicked(PointerButton::Primary), i.key_down(Key::Space), i.pointer.middle_down()));
-        let inside = geom.response.hovered() && pos.is_some_and(|p| geom.viewport.contains(p));
-        let deg = |p: Pos2| (p.y - center.y).atan2(p.x - center.x).to_degrees();
-        if self.straighten.is_some_and(|(n, im, _, _, _)| n != node || im != image) { self.straighten = None; }
-        if pressed && inside && !space && !middle && pos.is_some_and(|p| p.distance(knob) <= HIT) {
-            self.straighten = pos.map(|p| (node, image, deg(p), angle, false));
-        }
-        if let Some((_, _, press, start, moved)) = &mut self.straighten {
-            if let Some(p) = latest {
-                let delta = (deg(p) - *press + 180.0).rem_euclid(360.0) - 180.0;
-                *moved |= delta.abs() > 0.05;
-                if *moved { set_params(session, node, image, &[("angle", crate::crop_logic::straighten_angle(*start, delta))]); }
-            }
-            if !down {
-                if double && !*moved { reset_params(session, node, image, &["angle"]); }
-                self.straighten = None;
-            }
-            ctx.request_repaint();
-        }
-        self.hot = self.straighten.is_some() || (inside && !space && pos.is_some_and(|p| p.distance(knob) <= HIT));
-        if self.hot { ctx.set_cursor_icon(if down { CursorIcon::Grabbing } else { CursorIcon::Grab }); }
-        if inside || self.straighten.is_some() {
-            let p = ui.painter_at(geom.viewport);
-            p.line_segment([Pos2::new(knob.x, screen[1]), knob], Stroke::new(1.5, Color32::WHITE));
-            p.circle_filled(knob, 6.0, if self.hot { HOT } else { Color32::WHITE });
-        }
     }
 
     fn picker(&mut self, ui: &egui::Ui, geom: &Geometry, session: &mut Session, node: NodeId, f: &NodeFrame, inside: bool) -> Option<String> {
