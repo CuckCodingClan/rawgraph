@@ -41,3 +41,19 @@ fn library_roundtrip_isolation_duplicate_conflict_and_delete() {
     drop(lib);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn last_opened_persists_and_must_reference_an_existing_project() {
+    let root = std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = root.join(format!("rawgraph-library-last-{}", super::ids::new_uuid()));
+    let path = dir.join("nested").join("projects.sqlite3");
+    let mut lib = Library::open(&path).unwrap();
+    assert_eq!(lib.last_opened().unwrap(), None);
+    let a = lib.create("A").unwrap();
+    assert!(lib.set_last_opened("missing").is_err());
+    lib.set_last_opened(&a.uuid).unwrap();
+    drop(lib);
+    let lib = Library::open(&path).unwrap();
+    assert_eq!(lib.last_opened().unwrap().as_deref(), Some(a.uuid.as_str()));
+    let _ = std::fs::remove_dir_all(dir);
+}
