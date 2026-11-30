@@ -197,6 +197,8 @@ pub struct Session {
     pub project_path: Option<PathBuf>,
     /// Unsaved changes (graph, ratings, flags, labels, scanned images).
     pub dirty: bool,
+    /// Name of the open library project; `None` for file projects and the demo.
+    pub library_label: Option<String>,
     /// The three built-in test images instead of the project's images.
     pub demo: bool,
     /// Last photo selected in each node's gallery, so switching nodes/collections
@@ -267,6 +269,7 @@ impl Session {
             view: ViewSettings::default(),
             project_path: None,
             dirty: false,
+            library_label: None,
             demo: false,
             filter: FilterUi::default(),
             brush: BrushSettings::default(),
@@ -310,6 +313,7 @@ impl Session {
         self.demo_entries = testimages::entries();
         self.demo = true;
         self.project_path = None;
+        self.library_label = None;
         self.dirty = false;
         self.scanning = false;
         self.scan_folder = None;
@@ -1006,6 +1010,9 @@ impl Session {
         if self.demo {
             return "Demo images".to_owned();
         }
+        if let Some(name) = &self.library_label {
+            return name.clone();
+        }
         self.project_path
             .as_ref()
             .and_then(|p| p.file_stem())
@@ -1026,6 +1033,7 @@ impl Session {
         self.baseline = Baseline::of(&project);
         self.project = project;
         self.project_path = path;
+        self.library_label = None;
         self.dirty = false;
         self.demo = false;
         self.scanning = false;
@@ -1066,6 +1074,14 @@ impl Session {
         self.dirty = false;
         self.baseline = Baseline::of(&self.project);
         Ok(revision)
+    }
+
+    /// Accept a successfully saved library snapshot while preserving an active scan.
+    pub fn library_saved(&mut self, project: Project) {
+        self.project = project;
+        self.dirty = false;
+        self.baseline = Baseline::of(&self.project);
+        self.next_summary = None;
     }
 
     /// Opens a project file; the note is set when the file was converted from format 1 or an

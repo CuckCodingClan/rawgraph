@@ -836,6 +836,7 @@ impl App {
             Ok(opened) => {
                 self.cancel_scan();
                 self.discard_own_recovery();
+                self.library_active = None;
                 self.session.replace_project(opened.project, Some(path.to_path_buf()));
                 self.after_document_change();
                 self.start_capture_refresh(ctx);

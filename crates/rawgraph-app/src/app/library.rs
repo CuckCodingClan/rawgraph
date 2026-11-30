@@ -1,0 +1,297 @@
+//! The project manager: create, open/switch, rename, duplicate and delete projects of the local
+//! library. Switching goes through `guard`, so unsaved changes are asked about first.
+
+use super::*;
+
+impl App {
+    fn library_ready(&mut self) -> Option<&mut rawgraph_project::library::Library> {
+        if self.library.is_none() {
+            self.status.error("Project library unavailable");
+        }
+        self.library.as_mut()
+    }
+
+    /// Queues an action that replaces the document; asks about unsaved changes first.
+    pub(super) fn request_library_action(&mut self, action: LibraryAction, ctx: &egui::Context) {
+        self.library_pending = Some(action);
+        self.guard(Pending::LibraryAction, ctx);
+    }
+
+    pub(super) fn execute_library_action(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.library_pending.take() else { return };
+        let loaded = match action {
+            LibraryAction::Create(name) => {
+                let Some(lib) = self.library_ready() else { return };
+                lib.create_from(&name, crate::session::fresh_project()).map(|p| (p, name.trim().to_owned()))
+            }
+            LibraryAction::Open(id) => {
+                let Some(lib) = self.library_ready() else { return };
+                lib.load(&id).and_then(|p| {
+                    let name = lib.list()?.into_iter().find(|i| i.id == id).map(|i| i.name).unwrap_or_default();
+                    Ok((p, name))
+                })
+            }
+        };
+        match loaded {
+            Ok((project, name)) => {
+                let id = project.uuid().to_owned();
+                if let Some(lib) = self.library.as_mut() {
+                    if let Err(e) = lib.set_last_opened(&id) {
+                        self.status.error(format!("Cannot remember the open project: {e}"));
+                    }
+                }
+                self.cancel_scan();
+                self.discard_own_recovery();
+                self.session.replace_project(project, None);
+                self.session.library_label = Some(name.clone());
+                self.library_active = Some(id.clone());
+                self.library_selected = Some(id);
+                self.after_document_change();
+                self.start_capture_refresh(ctx);
+                self.start_missing_check(ctx);
+                self.status.clear_notes();
+                self.status.info(format!("Opened {name}"));
+            }
+            Err(e) => self.status.error(format!("Cannot open the project: {e}")),
+        }
+    }
+
+    pub(super) fn library_rename(&mut self, id: &str, name: &str) {
+        let Some(lib) = self.library_ready() else { return };
+        match lib.rename(id, name) {
+            Ok(()) => {
+                if self.library_active.as_deref() == Some(id) {
+                    self.session.library_label = Some(name.trim().to_owned());
+                }
+                self.status.info(format!("Renamed to {}", name.trim()));
+            }
+            Err(e) => self.status.error(format!("Cannot rename: {e}")),
+        }
+    }
+
+    /// Copies the saved state of a project (unsaved edits of the open one are not included).
+    pub(super) fn library_duplicate(&mut self, id: &str) {
+        let Some(lib) = self.library_ready() else { return };
+        let result = lib.list().and_then(|list| {
+            let name = list.into_iter().find(|i| i.id == id).map(|i| i.name).unwrap_or_default();
+            lib.duplicate(id, &format!("{name} copy"))
+        });
+        match result {
+            Ok(copy) => {
+                self.library_selected = Some(copy.uuid().to_owned());
+                self.status.info("Duplicated the saved state of the project");
+            }
+            Err(e) => self.status.error(format!("Cannot duplicate: {e}")),
+        }
+    }
+
+    /// Deletes a project after the user confirmed. Deleting the open one leaves a new untitled project.
+    pub(super) fn library_delete_confirmed(&mut self, id: &str) {
+        let Some(lib) = self.library_ready() else { return };
+        if let Err(e) = lib.delete(id) {
+            self.status.error(format!("Cannot delete: {e}"));
+            return;
+        }
+        if self.library_selected.as_deref() == Some(id) {
+            self.library_selected = None;
+        }
+        if self.library_active.as_deref() == Some(id) {
+            self.library_active = None;
+            self.cancel_scan();
+            self.discard_own_recovery();
+            self.session.new_project();
+            self.after_document_change();
+        }
+        self.status.info("Project deleted");
+    }
+
+    pub(super) fn library_windows(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.library_delete.clone() {
+            let name = self.library.as_ref().and_then(|l| l.list().ok()).and_then(|l| l.into_iter().find(|i| i.id == id)).map_or_else(String::new, |i| i.name);
+            let mut choice = None;
+            egui::Window::new("Delete project").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(format!("Delete \"{name}\" and all its saved revisions? This cannot be undone."));
+                if self.library_active.as_deref() == Some(id.as_str()) {
+                    ui.label("It is open now; any unsaved changes are lost.");
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Delete").clicked() { choice = Some(true); }
+                    if ui.button("Cancel").clicked() { choice = Some(false); }
+                });
+            });
+            match choice {
+                Some(yes) => {
+                    self.library_delete = None;
+                    if yes { self.library_delete_confirmed(&id); }
+                }
+                None => {}
+            }
+        }
+        if !self.library_window { return; }
+        let list = self.library.as_ref().map(|l| l.list()).transpose().unwrap_or_else(|e| { self.status.error(format!("Cannot list projects: {e}")); None }).unwrap_or_default();
+        let mut open = true;
+        let mut create = None;
+        let mut act: Option<(&str, String)> = None;
+        egui::Window::new("Project library").open(&mut open).default_width(360.0).show(ctx, |ui| {
+            if self.library.is_none() {
+                ui.label("The project library is unavailable (see the status bar).");
+                return;
+            }
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut self.library_input);
+                if ui.add_enabled(!self.library_input.trim().is_empty(), egui::Button::new("New project")).clicked() {
+                    create = Some(self.library_input.trim().to_owned());
+                }
+            });
+            ui.separator();
+            if list.is_empty() { ui.label("No projects yet."); }
+            for info in &list {
+                let active = self.library_active.as_deref() == Some(info.id.as_str());
+                let text = format!("{}{}  (revision {})", info.name, if active { "  - open" } else { "" }, info.revision);
+                let selected = self.library_selected.as_deref() == Some(info.id.as_str());
+                if ui.selectable_label(selected, text).clicked() { self.library_selected = Some(info.id.clone()); }
+            }
+            ui.separator();
+            let sel = self.library_selected.clone().filter(|id| list.iter().any(|i| &i.id == id));
+            if let (Some(id), Some(new_name)) = (&sel, &mut self.library_rename) {
+                let id = id.clone();
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(new_name);
+                    if ui.button("Apply").clicked() { act = Some(("rename", id)); }
+                    if ui.button("Cancel").clicked() { act = Some(("cancel-rename", String::new())); }
+                });
+            }
+            ui.horizontal(|ui| {
+                let on = sel.is_some();
+                if ui.add_enabled(on, egui::Button::new("Open")).clicked() { act = sel.clone().map(|id| ("open", id)); }
+                if ui.add_enabled(on, egui::Button::new("Rename")).clicked() { act = sel.clone().map(|id| ("start-rename", id)); }
+                if ui.add_enabled(on, egui::Button::new("Duplicate")).clicked() { act = sel.clone().map(|id| ("duplicate", id)); }
+                if ui.add_enabled(on, egui::Button::new("Delete...")).clicked() { act = sel.clone().map(|id| ("delete", id)); }
+            });
+        });
+        self.library_window = open;
+        if let Some(name) = create {
+            self.library_input.clear();
+            self.request_library_action(LibraryAction::Create(name), ctx);
+        }
+        if let Some((what, id)) = act {
+            match what {
+                "open" => self.request_library_action(LibraryAction::Open(id), ctx),
+                "start-rename" => self.library_rename = list.iter().find(|i| i.id == id).map(|i| i.name.clone()),
+                "cancel-rename" => self.library_rename = None,
+                "rename" => {
+                    if let Some(name) = self.library_rename.take() { self.library_rename(&id, &name); }
+                }
+                "duplicate" => self.library_duplicate(&id),
+                "delete" => self.library_delete = Some(id),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rawgraph_core::NodeKind;
+
+    fn app(dir: &std::path::Path) -> App {
+        let ctx = egui::Context::default();
+        App::new(&eframe::CreationContext::_new_kittest(ctx), Cli { demo: true, data_dir: Some(dir.to_owned()), ..Default::default() })
+    }
+
+    fn count(app: &App, kind: NodeKind) -> usize {
+        app.session.project.graph.nodes().filter(|n| n.kind == kind).count()
+    }
+
+    fn ids(app: &App) -> Vec<(String, String)> {
+        app.library.as_ref().unwrap().list().unwrap().into_iter().map(|i| (i.name, i.id)).collect()
+    }
+
+    fn id_of(app: &App, name: &str) -> String {
+        ids(app).into_iter().find(|(n, _)| n == name).unwrap().1
+    }
+
+    #[test]
+    fn two_projects_stay_isolated_through_edit_switch_save_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        assert!(app.library.is_some(), "library must open in {:?}", dir.path());
+
+        // Project A gets a Contrast node, project B a Blur node, both saved.
+        app.request_library_action(LibraryAction::Create("A".into()), &ctx);
+        assert_eq!(app.session.project_name(), "A");
+        app.session.project.graph.add_node(NodeKind::Contrast, [10.0, 10.0]);
+        app.session.touch();
+        app.save_project(None, None, &ctx);
+        assert!(!app.session.dirty);
+        app.request_library_action(LibraryAction::Create("B".into()), &ctx);
+        let (a_contrast, b_contrast) = (1, count(&app, NodeKind::Contrast));
+        assert_eq!(b_contrast, 0, "B must not inherit A's node");
+        let b_blur_before = count(&app, NodeKind::Blur);
+        app.session.project.graph.add_node(NodeKind::Blur, [20.0, 20.0]);
+        app.session.touch();
+        app.save_project(None, None, &ctx);
+        let (a_id, b_id) = (id_of(&app, "A"), id_of(&app, "B"));
+
+        // Edit B (unsaved), then ask to switch to A: the prompt appears and nothing switches yet.
+        app.session.project.graph.add_node(NodeKind::Blur, [30.0, 30.0]);
+        app.session.touch();
+        app.request_library_action(LibraryAction::Open(a_id.clone()), &ctx);
+        assert!(app.prompt.is_some(), "unsaved change must ask first");
+        assert_eq!(app.session.project_name(), "B");
+        // "Save" in the prompt: save then carry out the pending switch.
+        let pending = app.prompt.take().unwrap();
+        app.save_project(None, Some(pending), &ctx);
+        assert_eq!(app.session.project_name(), "A");
+        assert_eq!(count(&app, NodeKind::Contrast), a_contrast);
+        assert_eq!(count(&app, NodeKind::Blur), b_blur_before, "A must not see B's blur nodes");
+
+        // Reopen the whole library from disk in a fresh app: last opened is A, B kept both edits.
+        drop(app);
+        let mut app2 = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), Cli { data_dir: Some(dir.path().to_owned()), ..Default::default() });
+        assert_eq!(app2.library_active.as_deref(), Some(a_id.as_str()));
+        assert_eq!(app2.session.project_name(), "A");
+        assert_eq!(count(&app2, NodeKind::Contrast), a_contrast);
+        assert_eq!(count(&app2, NodeKind::Blur), b_blur_before);
+        app2.request_library_action(LibraryAction::Open(b_id.clone()), &ctx);
+        assert_eq!(app2.session.project_name(), "B");
+        assert_eq!(count(&app2, NodeKind::Contrast), 0);
+        assert_eq!(count(&app2, NodeKind::Blur), b_blur_before + 2);
+    }
+
+    #[test]
+    fn discard_rename_duplicate_and_confirmed_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        app.request_library_action(LibraryAction::Create("One".into()), &ctx);
+        let one = id_of(&app, "One");
+        app.session.project.graph.add_node(NodeKind::Contrast, [1.0, 1.0]);
+        app.session.touch();
+        app.request_library_action(LibraryAction::Create("Two".into()), &ctx);
+        // Discard from the prompt: the edit of One is dropped, Two opens.
+        let pending = app.prompt.take().unwrap();
+        app.execute(pending, &ctx);
+        assert_eq!(app.session.project_name(), "Two");
+        app.request_library_action(LibraryAction::Open(one.clone()), &ctx);
+        assert_eq!(count(&app, NodeKind::Contrast), 0, "discarded edit must not persist");
+
+        app.library_rename(&one, "Uno");
+        assert_eq!(app.session.project_name(), "Uno");
+        assert!(app.library.as_mut().unwrap().rename(&one, "  ").is_err());
+        app.library_duplicate(&one);
+        let names: Vec<String> = ids(&app).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["Two", "Uno", "Uno copy"]);
+
+        // Delete is only done by the confirmed path; deleting the open project leaves an untitled one.
+        app.library_delete = Some(one.clone());
+        assert_eq!(ids(&app).len(), 3);
+        app.library_delete_confirmed(&one);
+        assert_eq!(ids(&app).len(), 2);
+        assert_eq!(app.library_active, None);
+        assert_eq!(app.session.project_name(), "Untitled project");
+        assert!(app.library.as_ref().unwrap().load(&one).is_err());
+    }
+}

@@ -36,6 +36,10 @@ impl DataDirs {
         &self.root
     }
 
+    pub fn library(&self) -> PathBuf {
+        self.root.join("projects.sqlite3")
+    }
+
     pub fn recovery(&self) -> PathBuf {
         self.root.join("recovery")
     }

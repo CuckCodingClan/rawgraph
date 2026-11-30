@@ -49,6 +49,7 @@ use crate::windows::{self, AuxState, AuxWindow, MonitorInfo};
 use crate::workspace::{MainLayout, Preset, WindowRole, WorkspaceStore};
 
 mod ext;
+mod library;
 mod ff_driver;
 mod nodes;
 mod rename;
@@ -151,6 +152,7 @@ enum Command {
     TogglePanel(PanelToggle),
     NewProject,
     OpenProject,
+    ProjectManager,
     OpenFolder,
     Save,
     SaveAs,
@@ -203,6 +205,12 @@ enum Pending {
     OpenProject,
     OpenDemo,
     Quit,
+    LibraryAction,
+}
+
+enum LibraryAction {
+    Create(String),
+    Open(String),
 }
 
 enum DialogKind {
@@ -578,6 +586,14 @@ pub struct App {
     tool_bench: Option<ToolBench>,
     // ---- library and safety net
     dirs: DataDirs,
+    library: Option<rawgraph_project::library::Library>,
+    library_active: Option<String>,
+    library_window: bool,
+    library_input: String,
+    library_selected: Option<String>,
+    library_delete: Option<String>,
+    library_rename: Option<String>,
+    library_pending: Option<LibraryAction>,
     thumb_cache: Option<Arc<rawgraph_project::ThumbCache>>,
     session_key: String,
     lock: Option<SessionLock>,
@@ -720,7 +736,6 @@ impl App {
         }
 
         crate::splash::stage(crate::splash::Stage::PreparingEditor);
-        let history = History::new(&session.project.graph);
         let renderer_mode = cli.renderer.unwrap_or(settings.renderer);
         let renderer = Renderer::with_gpu(
             cc.egui_ctx.clone(),
@@ -736,6 +751,28 @@ impl App {
         );
         rawgraph_project::set_always_rewrite(settings.always_rewrite);
         let dirs = DataDirs::from_option(cli.data_dir.as_deref());
+        let mut library = match rawgraph_project::library::Library::open(&dirs.library()) {
+            Ok(library) => Some(library),
+            Err(e) => { status.error(format!("Project library unavailable: {e}")); None }
+        };
+        let mut library_active = None;
+        if !screenshot_mode && !cli.demo && cli.project.is_none() && cli.open_folder.is_none() {
+            if let Some(lib) = library.as_mut() {
+                match lib.last_opened().and_then(|id| match id {
+                    Some(id) => Ok(Some((lib.load(&id)?, id))), None => Ok(None),
+                }) {
+                    Ok(Some((project, id))) => {
+                        let name = lib.list().ok().and_then(|list| list.into_iter().find(|p| p.id == id)).map(|p| p.name);
+                        session.replace_project(project, None);
+                        session.library_label = name;
+                        library_active = Some(id);
+                    }
+                    Ok(None) => {},
+                    Err(e) => status.error(format!("Cannot reopen last library project: {e}")),
+                }
+            }
+        }
+        let history = History::new(&session.project.graph);
         let thumb_cache = rawgraph_project::ThumbCache::new(&dirs.thumbs(), CACHE_BUDGET).map_err(|e| eprintln!("thumbnail cache: {e}")).ok().map(Arc::new);
         let mut live = crate::live_thumbs::LiveThumbs::new(cc.egui_ctx.clone(), provider.clone(), dirs.thumbs().join("linear"), settings.editable_thumb_gib);
         live.allow_gpu(cc.wgpu_render_state.is_some());
@@ -886,6 +923,14 @@ impl App {
             tools: Tools::default(),
             tool_bench: None,
             dirs,
+            library,
+            library_active,
+            library_window: false,
+            library_input: String::new(),
+            library_selected: None,
+            library_delete: None,
+            library_rename: None,
+            library_pending: None,
             thumb_cache,
             session_key,
             lock,
@@ -960,6 +1005,7 @@ impl App {
 
     fn run(&mut self, cmd: Command, ctx: &egui::Context) {
         match cmd {
+            Command::ProjectManager => self.library_window = true,
             Command::NewProject => self.guard(Pending::NewProject, ctx),
             Command::OpenProject => self.guard(Pending::OpenProject, ctx),
             Command::OpenDemo => self.guard(Pending::OpenDemo, ctx),
@@ -1073,7 +1119,9 @@ impl App {
             return;
         }
         match p {
+            Pending::LibraryAction => self.execute_library_action(ctx),
             Pending::NewProject => {
+                self.library_active = None;
                 self.cancel_scan();
                 self.discard_own_recovery();
                 self.session.new_project();
@@ -1083,6 +1131,7 @@ impl App {
             }
             Pending::OpenProject => self.open_dialog(DialogKind::OpenProject),
             Pending::OpenDemo => {
+                self.library_active = None;
                 self.cancel_scan();
                 self.discard_own_recovery();
                 self.session.enter_demo();
@@ -1274,6 +1323,21 @@ impl App {
     fn save_project(&mut self, path: Option<PathBuf>, then: Option<Pending>, ctx: &egui::Context) {
         if self.session.demo {
             self.status.error("The demo images are not a project; open a folder first");
+            return;
+        }
+        if path.is_none() && self.library_active.is_some() {
+            let mut project = self.session.saveable_project();
+            let result = self.library.as_mut().ok_or_else(|| "Project library unavailable".to_owned())
+                .and_then(|lib| lib.save(&mut project, "Saved from editor").map_err(|e| e.to_string()));
+            match result {
+                Ok(revision) => {
+                    self.session.library_saved(project);
+                    self.discard_own_recovery();
+                    self.status.info(format!("Saved {} (revision {revision})", self.session.project_name()));
+                    if let Some(next) = then { self.execute(next, ctx); }
+                }
+                Err(e) => self.status.error(format!("Save failed; changes remain open: {e}")),
+            }
             return;
         }
         let Some(target) = path.or_else(|| self.session.project_path.clone()) else {
@@ -2696,7 +2760,8 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 item(ui, cmds, "New project", Command::NewProject, true);
-                item(ui, cmds, "Open project...", Command::OpenProject, true);
+                item_tip(ui, cmds, "Project library...", Command::ProjectManager, true, "Create, open, rename, duplicate and delete the projects kept in the local library");
+                item(ui, cmds, "Open project file...", Command::OpenProject, true);
                 item(ui, cmds, "Open folder...", Command::OpenFolder, true);
                 item(ui, cmds, "Import ratings and keywords from XMP...", Command::ImportXmp, true);
                 ui.separator();
@@ -3492,6 +3557,7 @@ impl eframe::App for App {
         self.settings_window(&ctx);
         self.report_window(&ctx);
         self.prompt_window(&ctx);
+        self.library_windows(&ctx);
         self.save_flow_window(&ctx);
         self.history_window(&ctx);
         self.export_windows(&ctx);
