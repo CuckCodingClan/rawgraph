@@ -552,6 +552,20 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
     let label = if filter_radius { "Radius (% of long edge)".to_owned() }
         else if spec.unit.is_empty() { spec.label.to_owned() } else { format!("{} ({})", spec.label, spec.unit) };
     let kind = widget_for(spec);
+    // Angles that go all the way round get a dial that carries on past the end of the range.
+    let node_kind = session.project.graph.node(id).map(|n| n.kind);
+    if matches!((node_kind, spec.name), (Some(NodeKind::Generator), "gradient_angle") | (Some(NodeKind::Blur), "angle")) {
+        let label_resp = ui.horizontal(|ui| {
+            let label_resp = ui.add(egui::Label::new(label.clone()).sense(egui::Sense::click())).on_hover_text("Double-click to reset to the default");
+            crate::angle_dial::show(ui, egui::Id::unique(("angle_dial", id.0, spec.name)), &mut value, spec.min..=spec.max, spec.default, &label_resp, EDITOR_WIDTH);
+            label_resp
+        }).inner;
+        publish_menu(&label_resp, session, id, spec);
+        if (value - current).abs() > f32::EPSILON {
+            session.set_param_selected(id, image, spec.name, value);
+        }
+        return;
+    }
     // The widget a right-click on opens the "Publish to group" menu.
     let menu_resp: Option<egui::Response>;
     match kind {
@@ -1315,6 +1329,62 @@ mod tests {
         assert_eq!(m.param("iso_adaptive", m.other), before[0]);
         assert_eq!(m.s.project.graph.node(m.id).unwrap().individual_count(), 3);
         assert_eq!(m.edited(), 1);
+    }
+
+    /// Drags the dial of `label` from the direction `from` to `to` (degrees, 0 = right, 90 = down)
+    /// through `via`, on a circle of 10 points around its centre.
+    fn turn_dial(m: &mut Multi, param: &'static str, degrees: &[f32]) {
+        use egui::{Event, Modifiers, PointerButton};
+        let rect = crate::angle_dial::rect(&m.ctx, egui::Id::unique(("angle_dial", m.id.0, param))).expect("the dial is shown");
+        let at = |deg: f32| rect.center() + egui::vec2(deg.to_radians().cos(), deg.to_radians().sin()) * 10.0;
+        let first = at(degrees[0]);
+        m.frame(vec![Event::PointerMoved(first)]);
+        m.frame(vec![Event::PointerButton { pos: first, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        for d in &degrees[1..] {
+            m.frame(vec![Event::PointerMoved(at(*d))]);
+        }
+        let last = at(*degrees.last().unwrap());
+        m.frame(vec![Event::PointerButton { pos: last, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        m.frame(vec![]);
+    }
+
+    #[test]
+    fn the_gradient_angle_dial_wraps_past_both_ends_and_edits_the_selection_in_one_step() {
+        let mut m = Multi::new(NodeKind::Generator).individual();
+        let first = m.selected[0];
+        m.frame(vec![]);
+        // Clockwise through 180 degrees: the value carries on at -180 instead of stopping.
+        turn_dial(&mut m, "gradient_angle", &[120.0, 150.0, 175.0, 185.0, 200.0]);
+        let v = m.param("gradient_angle", first);
+        assert!((v + 160.0).abs() < 1.5, "200 degrees is -160 in a -180..180 range: {v}");
+        for img in m.selected {
+            assert_eq!(m.param("gradient_angle", img), v);
+        }
+        assert_eq!(m.param("gradient_angle", m.other), 0.0, "the unselected photo keeps its angle");
+        assert_eq!(m.edited(), 1, "one undo step for the whole turn");
+        // And back the other way.
+        turn_dial(&mut m, "gradient_angle", &[-160.0, -175.0, -185.0, -200.0]);
+        let v = m.param("gradient_angle", first);
+        assert!((v - 160.0).abs() < 1.5, "-200 degrees is 160: {v}");
+    }
+
+    #[test]
+    fn the_filter_direction_dial_wraps_at_360_and_double_click_resets() {
+        let mut m = Multi::new(NodeKind::Blur);
+        let first = m.selected[0];
+        m.s.project.graph.node_mut(m.id).unwrap().set_param("kernel", first, 3.0);
+        m.history = crate::history::History::new(&m.s.project.graph);
+        m.frame(vec![]);
+        turn_dial(&mut m, "angle", &[300.0, 340.0, 355.0, 365.0, 380.0]);
+        let v = m.param("angle", first);
+        assert!((v - 20.0).abs() < 1.5, "380 degrees is 20 in a 0..360 range: {v}");
+        turn_dial(&mut m, "angle", &[20.0, 5.0, -5.0, -30.0]);
+        let v = m.param("angle", first);
+        assert!((v - 330.0).abs() < 1.5, "-30 degrees is 330: {v}");
+        let rect = crate::angle_dial::rect(&m.ctx, egui::Id::unique(("angle_dial", m.id.0, "angle"))).unwrap();
+        m.click(rect.center());
+        m.click(rect.center());
+        assert_eq!(m.param("angle", first), 0.0, "double-click resets to the default");
     }
 
     #[test]

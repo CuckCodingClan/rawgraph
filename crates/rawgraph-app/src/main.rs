@@ -1,6 +1,7 @@
 //! RawGraph desktop application (wave 1: interactive loop on built-in test images).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod angle_dial;
 mod app;
 mod autosave;
 mod brush_logic;

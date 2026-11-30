@@ -20,7 +20,6 @@ struct PickerState {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
-    pub button: Rect,
     pub square: Rect,
     pub strip: Rect,
     pub previous: Rect,
@@ -185,7 +184,7 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, value: &mut [f32; 3]) -> bool {
         state.hsv = hsv;
         ui.data_mut(|d| d.insert_temp(state_id, state));
         #[cfg(test)]
-        ui.data_mut(|d| d.insert_temp(id.with("picker_layout"), Layout { button: button.rect, square: rects[0], strip: rects[1], previous: rects[2], hex: rects[3] }));
+        ui.data_mut(|d| d.insert_temp(id.with("picker_layout"), Layout { square: rects[0], strip: rects[1], previous: rects[2], hex: rects[3] }));
     });
     if changed {
         *value = shown;
