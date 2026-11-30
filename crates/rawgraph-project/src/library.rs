@@ -50,6 +50,13 @@ pub struct ProjectInfo { pub id: String, pub name: String, pub revision: u64 }
 pub struct Library { conn: Connection }
 impl Library {
     pub fn open(path: &Path) -> Result<Self, ProjectError> {
+        let parent = path.parent().ok_or_else(|| db("Library path has no parent"))?;
+        let existing = parent.ancestors().find(|p| p.is_dir()).ok_or_else(|| db("Library parent does not exist"))?;
+        let choice = crate::writemode::detect(existing, &crate::writemode::onedrive_roots());
+        if choice.mode != crate::WriteMode::InPlace {
+            return Err(db(format!("Library must be on a local, unsynchronised disk ({}); no database was opened", choice.reason)));
+        }
+        std::fs::create_dir_all(parent).map_err(db)?;
         let conn = Connection::open(path).map_err(db)?;
         conn.busy_timeout(Duration::from_secs(2)).map_err(db)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db)?;
@@ -58,7 +65,16 @@ impl Library {
             if existing != 0 { return Err(ProjectError::Database("Not an empty RawGraph library; original was not changed".into())); }
             conn.execute_batch("BEGIN IMMEDIATE; CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL); PRAGMA user_version=1; COMMIT;").map_err(db)?;
         } else if version != 1 { return Err(ProjectError::Database(format!("Unsupported library version {version}"))); }
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)").map_err(db)?;
         Ok(Self { conn })
+    }
+    pub fn last_opened(&self) -> Result<Option<String>, ProjectError> {
+        self.conn.query_row("SELECT value FROM library_settings WHERE key='last_opened'", [], |r| r.get(0)).optional().map_err(db)
+    }
+    pub fn set_last_opened(&mut self, id: &str) -> Result<(), ProjectError> {
+        let count = self.conn.execute("INSERT INTO library_settings (key,value) SELECT 'last_opened',id FROM projects WHERE id=?1 ON CONFLICT(key) DO UPDATE SET value=excluded.value", [id]).map_err(db)?;
+        if count != 1 { return Err(db("Project no longer exists")); }
+        Ok(())
     }
     pub fn list(&self) -> Result<Vec<ProjectInfo>, ProjectError> {
         let mut stmt = self.conn.prepare("SELECT id,name,revision FROM projects ORDER BY name,id").map_err(db)?;
