@@ -33,7 +33,7 @@ Antworten bitte mit der Nummer. Wo ein Vorschlag steht, reicht „Vorschlag“.
 - **Pinsel reagiert träge:** rund 50 ms von der Mausbewegung bis zum Bild bei 30 Strichen.
 - **Weichzeichner mit großem Radius** rechnet auf einem verkleinerten Bild; Abweichung 1–2 %, vor allem am Rand.
 - **Rückgängig-Speicher:** Wird derselbe Knoten in jedem Schritt geändert (z. B. Strich für Strich in einem Draw-Knoten mit Tausenden Strichen), hält jeder Schritt eine Kopie dieses Knotens.
-- **Statuszeile:** „autosave“ wird bei langen Meldungen rechts überdeckt.
+- **Statuszeile:** „autosave“ bleibt auch bei langen Meldungen sichtbar; Meldungen werden bei Platzmangel abgeschnitten (headloser Statusleisten-Test).
 - **Arbeitsspeicher beim Export:** 1,4 GB je Bild, mit Rauschminderung in voller Größe 3,1 GB; ein Layer-Bild braucht das je Ebene.
 - **Weitergabe-Paket:** nicht signiert (Windows warnt beim Start), kein Installer, auf keinem zweiten Rechner gestartet. Das Paketskript ist seit der Umstellung der Paketnamen auf `YYMM.N` nicht gelaufen.
 

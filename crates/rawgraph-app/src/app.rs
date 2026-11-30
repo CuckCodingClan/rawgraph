@@ -2841,6 +2841,10 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
+            // Place the recovery indicator before variable-width status and job content.
+            let last = self.last_recovery_ms.map_or_else(|| "No recovery copy has been written yet.".to_owned(), |ms| format!("Last recovery copy: {}", crate::clock::local_stamp(ms)));
+            ui.label(RichText::new("autosave").weak().small()).on_hover_text(format!("{last}\nWhile there are unsaved changes a copy is kept every minute so a crash loses little."));
+            ui.separator();
             self.project_status(ui);
             if let Some(e) = self.session.current_entry() {
                 ui.label(RichText::new(display_name(e)).strong());
@@ -2883,9 +2887,6 @@ impl App {
                 ui.separator();
                 ui.label(RichText::new("display missing").color(egui::Color32::from_rgb(255, 190, 90))).on_hover_text(format!("{note}. The windows return to their displays when these are connected again."));
             }
-            ui.separator();
-            let last = self.last_recovery_ms.map_or_else(|| "No recovery copy has been written yet.".to_owned(), |ms| format!("Last recovery copy: {}", crate::clock::local_stamp(ms)));
-            ui.label(RichText::new("autosave").weak().small()).on_hover_text(format!("{last}\nWhile there are unsaved changes a copy is kept every minute so a crash loses little."));
             let mut cancel_xmp = false;
             if let Some(job) = &self.xmp_job {
                 ui.separator();
@@ -2934,6 +2935,8 @@ impl App {
             // Right side: transient notice, else the first problem.
             let mut dismiss_notes = false;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Notices are lower priority than the controls already laid out on the left.
+                ui.set_clip_rect(ui.clip_rect().intersect(ui.available_rect_before_wrap()));
                 if let Some((text, is_error)) = self.status.current() {
                     let color = if is_error { egui::Color32::from_rgb(255, 150, 120) } else { egui::Color32::from_gray(210) };
                     ui.label(RichText::new(text).color(color));
@@ -3979,6 +3982,38 @@ mod tests {
     fn headless_app(dir: &std::path::Path) -> App {
         let ctx = egui::Context::default();
         App::new(&eframe::CreationContext::_new_kittest(ctx), Cli { demo: true, data_dir: Some(dir.to_owned()), ..Default::default() })
+    }
+
+    #[test]
+    fn status_bar_autosave_visible_with_long_notice_at_narrow_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        app.status.info("Long status message ".repeat(100));
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 100.0))), ..Default::default() };
+        let out = ctx.run_ui(input, |ui| {
+            egui::Panel::bottom("test-status").show(ui, |ui| app.status_bar(ui));
+        });
+        let mut indicator = None;
+        let mut notice_clips = Vec::new();
+        fn walk(shape: &egui::Shape, clip: egui::Rect, indicator: &mut Option<egui::Rect>, notice_clips: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == "autosave" => {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    assert!(clip.contains_rect(rect), "autosave clipped: {rect:?} by {clip:?}");
+                    *indicator = Some(rect);
+                }
+                egui::Shape::Text(t) if t.galley.text().contains("Long status message") => notice_clips.push(clip),
+                egui::Shape::Vec(shapes) => for s in shapes { walk(s, clip, indicator, notice_clips); },
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes { walk(&clipped.shape, clipped.clip_rect, &mut indicator, &mut notice_clips); }
+        let indicator = indicator.expect("autosave was not painted");
+        assert!(indicator.right() <= 300.0);
+        assert!(!notice_clips.is_empty(), "notice was not painted");
+        assert!(notice_clips.iter().all(|clip| !clip.intersects(indicator)), "notice can obscure autosave");
+        out.drop_without_applying_deltas();
     }
 
     fn load_gallery(app: &mut App) {
