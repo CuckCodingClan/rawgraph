@@ -119,12 +119,9 @@ impl App {
                     if ui.button("Cancel").clicked() { choice = Some(false); }
                 });
             });
-            match choice {
-                Some(yes) => {
-                    self.library_delete = None;
-                    if yes { self.library_delete_confirmed(&id); }
-                }
-                None => {}
+            if let Some(yes) = choice {
+                self.library_delete = None;
+                if yes { self.library_delete_confirmed(&id); }
             }
         }
         if !self.library_window { return; }
