@@ -2334,6 +2334,7 @@ fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, heig
             start: [param("start_r"), param("start_g"), param("start_b")],
             end: [param("end_r"), param("end_g"), param("end_b")],
             vertical: node.toggle("vertical", image),
+            frame_axes: node.toggle("gradient_frame_axes", image),
         },
     };
     let ramp = match node.data(image) { Some(NodeData::GradientRamp(r)) => Some(r), _ => None };

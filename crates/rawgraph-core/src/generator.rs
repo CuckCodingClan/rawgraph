@@ -39,7 +39,7 @@ pub enum Pattern {
     Solid { color: [f32; 3] },
     Gradient { start: [f32; 3], end: [f32; 3], vertical: bool },
     /// `center`: normalised frame position of the gradient origin ((0.5, 0.5) = frame centre).
-    StyledGradient { start: [f32; 3], end: [f32; 3], style: u32, angle: f32, scale: f32, scale_y: f32, center: [f32; 2], reverse: bool, vertical: bool, ramp: Ramp },
+    StyledGradient { start: [f32; 3], end: [f32; 3], style: u32, angle: f32, scale: f32, scale_y: f32, center: [f32; 2], reverse: bool, vertical: bool, frame_axes: bool, ramp: Ramp },
     /// Eight vertical reference bars in scene-linear ACEScg, not a calibrated chart.
     Chart,
     /// Reproducible monochrome uniform noise in [0, 1].
@@ -111,7 +111,7 @@ pub fn generate_with_ramp(width: u32, height: u32, pattern: Pattern, structured:
                     let t = p as f32 / n.saturating_sub(1).max(1) as f32;
                     std::array::from_fn(|i| start[i] * (1.0 - t) + end[i] * t)
                 }
-                Pattern::StyledGradient { start, end, style, angle, scale, scale_y, center, reverse, vertical, ramp } => {
+                Pattern::StyledGradient { start, end, style, angle, scale, scale_y, center, reverse, vertical, frame_axes, ramp } => {
                     // Normalized frame coordinates; the default remains the exact legacy ramp.
                     let u = x as f32 / width.saturating_sub(1).max(1) as f32;
                     let v = y as f32 / height.saturating_sub(1).max(1) as f32;
@@ -124,9 +124,11 @@ pub fn generate_with_ramp(width: u32, height: u32, pattern: Pattern, structured:
                     let across = -dx * sin + dy * cos;
                     let raw = match style {
                         1 => {
-                            let short = width.min(height) as f32;
-                            let px = (x as f32 + 0.5 - center[0] * width as f32) / short;
-                            let py = (y as f32 + 0.5 - center[1] * height as f32) / short;
+                            // Radial axes are relative to the short edge (circular); migrated masks
+                            // keep the old per-axis frame fractions (`frame_axes`).
+                            let (sx, sy) = if frame_axes { (width as f32, height as f32) } else { (width.min(height) as f32, width.min(height) as f32) };
+                            let px = (x as f32 + 0.5 - center[0] * width as f32) / sx;
+                            let py = (y as f32 + 0.5 - center[1] * height as f32) / sy;
                             ((px * cos + py * sin).powi(2) / scale.powi(2) + (-px * sin + py * cos).powi(2) / scale_y.powi(2)).sqrt() * 2.0
                         },
                         2 => ((dy.atan2(dx) - radians) / std::f32::consts::TAU).rem_euclid(1.0) / scale,
@@ -241,7 +243,7 @@ mod tests {
     #[test]
     fn gradient_center_default_is_bit_identical_and_moves_the_origin() {
         let ramp = Ramp { color_middle: None, color_midpoints: [0.5; 2], alpha: [1.0; 3], alpha_middle: None, alpha_midpoints: [0.5; 2], smooth: 0.0, dither: false };
-        let styled = |style, angle, scale, center| Pattern::StyledGradient { start: [0.0; 3], end: [1.0; 3], style, angle, scale, scale_y: scale, center, reverse: false, vertical: false, ramp };
+        let styled = |style, angle, scale, center| Pattern::StyledGradient { start: [0.0; 3], end: [1.0; 3], style, angle, scale, scale_y: scale, center, reverse: false, vertical: false, frame_axes: false, ramp };
         // The old renderer's formulas with the origin fixed at the frame centre.
         let old = |style: u32, angle: f32, scale: f32, u: f32, v: f32| {
             let r = angle.to_radians();

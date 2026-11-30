@@ -152,10 +152,12 @@ fn radial_mask_becomes_a_radial_generator_with_a_smooth_ramp() {
 }
 
 #[test]
-fn unequal_radial_radii_are_approximated_and_reported() {
+fn unequal_radial_radii_map_onto_the_frame_relative_axes_and_the_angle_is_reported() {
     let mask = node(3, "RadialMask", json!({"radius_x": 0.4, "radius_y": 0.1, "angle": 45.0}));
     let (g, notes) = load(&consumer_doc("Exposure", json!({}), vec![mask], &[(3, 0, 2, 1)]));
-    assert!((n(&g, 3).param("gradient_scale", A) - 40.0).abs() < 1e-3, "2 * sqrt(0.4 * 0.1)");
+    let gen = n(&g, 3);
+    assert!((gen.param("gradient_scale", A) - 80.0).abs() < 1e-3 && (gen.param("gradient_scale_y", A) - 20.0).abs() < 1e-3, "diameters 2 * rx, 2 * ry");
+    assert!(gen.toggle("gradient_frame_axes", A) && gen.param("gradient_angle", A) == 0.0);
     assert!(notes.len() == 1 && notes[0].starts_with("Radial Mask (node 3):") && notes[0].contains("angle is dropped"), "{notes:?}");
 }
 
@@ -542,9 +544,9 @@ fn an_exposure_with_both_inputs_says_that_the_result_differs() {
 fn per_image_values_keep_only_what_differs_and_report_per_image_approximations() {
     let mut mask = node(3, "RadialMask", json!({"radius_x": 0.3, "radius_y": 0.3}));
     mask["mode"] = json!("Individual");
-    mask["individual"] = json!({"2": {"radius_x": 0.4, "radius_y": 0.1}});
+    mask["individual"] = json!({"2": {"radius_x": 0.4, "radius_y": 0.1, "angle": 30.0}});
     let (g, notes) = load(&consumer_doc("Exposure", json!({}), vec![mask], &[(3, 0, 2, 1)]));
-    assert!(notes.iter().any(|t| t.starts_with("Radial Mask (node 3): image 2:") && t.contains("geometric mean")), "{notes:?}");
+    assert!(notes.iter().any(|t| t.starts_with("Radial Mask (node 3): image 2:") && t.contains("angle is dropped")), "{notes:?}");
     let v: Value = serde_json::from_str(&g.to_json()).unwrap();
     let image2 = v["nodes"]["3"]["individual"]["2"].as_object().expect("the override");
     assert!(image2.contains_key("gradient_scale") && !image2.contains_key("output") && !image2.contains_key("gradient_style"), "{image2:?}");
