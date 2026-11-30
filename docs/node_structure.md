@@ -409,7 +409,7 @@ Outputs opaque grayscale relative depth (black near, white far). Requires the op
 
 ### Generator (`Generator`)
 
-Controls shows only settings used by the selected type; Radial has no angle control, and smoothness is shown only for smooth ramp interpolation. Solid stores its colour in `solid_r`, `solid_g`, and `solid_b` (each -4 to 4), edited together with a colour picker.
+Controls shows only settings used by the selected type; Radial has no angle control, and smoothness is shown only for smooth ramp interpolation. Solid stores its colour in `solid_r`, `solid_g`, and `solid_b` (each -4 to 4), edited together with a colour picker. Gradient angle is edited with a dial that wraps around; colour stops and the Solid colour use the shared colour picker.
 
 Image input is optional: it supplies dimensions and collection membership when connected; otherwise Generator produces a standalone image. Gradient has separate draggable colour and opacity ramps, each with 2–256 stops. Select a stop to edit its position, value or midpoint to the next stop, or to delete it. The structured setting is `GradientRamp`; old scalar ramp values are fallback data. Noise remains a separate mode. Display values are inverse-view transformed with the current session tone map (excluding preview exposure); Data preserves numeric values. Control-input evaluation uses data values. Export evaluation uses the session view tone. Saturated ACES-fit colours outside the invertible gamut are projected and can change hue. Gradient center X / Y place the gradient origin in percent of the frame (50 / 50 is the centre, the old fixed origin, so existing graphs render identically); the viewer handles edit center, angle and scale on the picture.
 

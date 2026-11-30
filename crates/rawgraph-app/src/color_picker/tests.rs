@@ -11,7 +11,7 @@ struct Rig {
 
 impl Rig {
     fn new(value: [f32; 3]) -> Self {
-        let mut r = Self { ctx: egui::Context::default(), id: egui::Id::new("picker-test"), value, t: 0.0, changes: 0 };
+        let mut r = Self { ctx: egui::Context::default(), id: egui::Id::unique("picker-test"), value, t: 0.0, changes: 0 };
         r.frame(vec![]);
         r.frame(vec![]);
         r
