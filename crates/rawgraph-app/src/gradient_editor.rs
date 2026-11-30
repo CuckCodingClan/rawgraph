@@ -59,7 +59,7 @@ pub fn show(ui: &mut egui::Ui, session: &mut Session, id: NodeId) {
     if let Some(i) = state.selected.filter(|i| *i < positions(&ramp,state.lane).len()) {
         ui.label(if state.lane != 0 { "Opacity stop" } else if display_output { "Colour stop (display RGB)" } else { "Colour stop (data RGB)" });
         let mut pos = positions(&ramp,state.lane)[i]; if ui.add(egui::Slider::new(&mut pos,0.0..=1.0).text("Position")).changed() { move_stop(&mut ramp,state.lane,i,pos); }
-        if state.lane == 0 { ui.horizontal(|ui| { for (c,label) in ramp.colors[i].color.iter_mut().zip(["R", "G", "B"]) { ui.add(egui::DragValue::new(c).speed(0.01).prefix(label)); } }); } else { ui.add(egui::Slider::new(&mut ramp.opacities[i].opacity,0.0..=1.0).text("Opacity")); }
+        if state.lane == 0 { crate::color_picker::show(ui, key(id, &format!("colour_stop_{i}")), &mut ramp.colors[i].color); } else { ui.add(egui::Slider::new(&mut ramp.opacities[i].opacity,0.0..=1.0).text("Opacity")); }
         let len=positions(&ramp,state.lane).len(); if i+1<len { let m=if state.lane==0 { &mut ramp.colors[i].midpoint } else { &mut ramp.opacities[i].midpoint }; ui.add(egui::Slider::new(m,0.01..=0.99).text("Midpoint to next stop")); }
         if ui.add_enabled(len>2,egui::Button::new("Delete stop")).clicked() { if state.lane==0 { ramp.colors.remove(i); } else { ramp.opacities.remove(i); } state.selected=None; }
     }
