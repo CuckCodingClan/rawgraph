@@ -40,8 +40,10 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
         Ok(m) => add(&mut out, "File", "Size", &format!("{} bytes", m.len())),
         Err(e) => { out.notices.push(format!("File unavailable: {e}")); return out; }
     }
+    let mut orientation = None;
     match File::open(path).and_then(|f| exif::Reader::new().read_from_container(&mut BufReader::new(f)).map_err(std::io::Error::other)) {
         Ok(ex) => {
+            orientation = ex.get_field(exif::Tag::Orientation, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0));
             if let Some(gps) = crate::meta::gps_from_exif(&ex) { add_gps(&mut out, gps); }
             for field in ex.fields().take(MAX_FIELDS) {
                 let group = if field.ifd_num == exif::In::THUMBNAIL { "EXIF: Thumbnail" } else {
@@ -62,12 +64,19 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
                     exif::Tag::LensModel | exif::Tag::LensMake | exif::Tag::LensSerialNumber => Some("Lens"),
                     exif::Tag::ExposureTime | exif::Tag::FNumber | exif::Tag::PhotographicSensitivity |
                     exif::Tag::FocalLength | exif::Tag::FocalLengthIn35mmFilm | exif::Tag::DateTimeOriginal |
-                    exif::Tag::ExposureBiasValue => Some("Capture"),
+                    exif::Tag::ExposureBiasValue | exif::Tag::MeteringMode | exif::Tag::WhiteBalance |
+                    exif::Tag::Flash | exif::Tag::ExposureMode | exif::Tag::ExposureProgram |
+                    exif::Tag::LightSource | exif::Tag::BrightnessValue | exif::Tag::SubjectDistance |
+                    exif::Tag::SubjectArea | exif::Tag::DigitalZoomRatio => Some("Capture"),
+                    exif::Tag::Orientation | exif::Tag::PixelXDimension | exif::Tag::PixelYDimension |
+                    exif::Tag::ImageWidth | exif::Tag::ImageLength => Some("Image"),
                     exif::Tag::ImageDescription | exif::Tag::Artist | exif::Tag::Copyright => Some("Description"),
                     _ if field.tag.context() == exif::Context::Gps => Some("GPS"),
                     _ => None,
                 };
-                if let Some(group) = summary { add(&mut out, group, &name, &value); }
+                if let Some(group) = summary.filter(|_| field.ifd_num == exif::In::PRIMARY) {
+                    add(&mut out, group, &name, &value);
+                }
             }
         }
         Err(e) => {
@@ -85,6 +94,12 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
                 ("Capture", "Focal length", md.focal_length.map(|(n,d)| format!("{:.1} mm", n as f64 / d as f64))),
             ] { if let Some(value) = value { add(&mut out, group, name, &value); } }
         }
+    }
+    // Only rendered formats: TIFF-like RAW headers can report sensor/thumbnail dimensions,
+    // not the developed active crop. Never call those dimensions processed output.
+    let rendered = path.extension().and_then(|s| s.to_str()).is_some_and(|s| ["jpg", "jpeg", "png", "webp", "tif", "tiff"].iter().any(|ext| s.eq_ignore_ascii_case(ext)));
+    if let Some((w, h)) = rendered.then(|| image::image_dimensions(path).ok()).flatten() {
+        add_rendered_dimensions(&mut out, w, h, orientation);
     }
     if let Some(packet) = crate::read_xmp_packet(path) { parse_xmp(&mut out, "Embedded XMP", &packet); }
     else { out.notices.push("Embedded XMP: absent or unsupported container".into()); }
@@ -111,8 +126,23 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
     }
     inspect_iptc(path, &mut out);
     if out.fields.len() == MAX_FIELDS { out.notices.push("Metadata field limit reached; additional fields omitted".into()); }
-    out.notices.push("Proprietary MakerNotes are not decoded".into());
+    out.notices.push("Proprietary MakerNotes are not decoded; missing capture fields are unavailable. Source dimensions do not reflect graph edits; RAW developed dimensions are not inspected here.".into());
     out
+}
+
+fn add_rendered_dimensions(out: &mut InspectedMetadata, w: u32, h: u32, orientation: Option<u32>) {
+    if w == 0 || h == 0 { return; }
+    add(out, "Image", "Stored dimensions", &format!("{w} × {h} px"));
+    let orientation = match orientation {
+        None => { out.notices.push("EXIF orientation absent; display dimensions assume no rotation".into()); 1 },
+        Some(n @ 1..=8) => n,
+        Some(_) => { out.notices.push("EXIF orientation unrecognized; display dimensions unavailable".into()); return; }
+    };
+    let (w, h) = if (5..=8).contains(&orientation) { (h, w) } else { (w, h) };
+    add(out, "Image", "Displayed source dimensions", &format!("{w} × {h} px (before edits)"));
+    let shape = if w > h { "Landscape" } else if w < h { "Portrait" } else { "Square" };
+    add(out, "Image", "Displayed orientation", shape);
+    add(out, "Image", "Aspect ratio (long / short)", &format!("{:.6} (derived from displayed source dimensions)", f64::from(w.max(h)) / f64::from(w.min(h))));
 }
 
 fn add_gps(out: &mut InspectedMetadata, gps: crate::meta::GpsInfo) {
@@ -266,6 +296,26 @@ mod tests {
         add_gps(&mut out, crate::meta::GpsInfo { latitude: -33.5, longitude: -70.5, altitude_m: Some(-10.0) });
         assert!(out.fields.iter().any(|f| f.name == "Latitude" && f.value.contains(" S)")));
         assert!(out.fields.iter().any(|f| f.name == "Longitude" && f.value.contains(" W)")));
+    }
+    #[test] fn external_real_jpeg_orientation_fixtures() {
+        let Ok(dir) = std::env::var("RAWGRAPH_METADATA_FIXTURES") else { return };
+        for (name, shape) in [("Landscape_6.jpg", "Landscape"), ("Portrait_1.jpg", "Portrait")] {
+            let out = inspect_metadata(&Path::new(&dir).join(name));
+            assert!(out.fields.iter().any(|f| f.name == "Displayed orientation" && f.value == shape), "{name}: {out:?}");
+            assert!(out.fields.iter().any(|f| f.name.starts_with("Aspect ratio") && f.value.starts_with("1.500000")), "{name}: {out:?}");
+        }
+    }
+    #[test] fn displayed_aspects_and_unknown_orientation() {
+        for (w, h, o, shape, ratio) in [(600,400,Some(1),"Landscape","1.500000"), (600,400,Some(6),"Portrait","1.500000"), (300,400,Some(1),"Portrait","1.333333"), (1600,900,Some(1),"Landscape","1.777778"), (400,400,None,"Square","1.000000")] {
+            let mut out = InspectedMetadata::default();
+            add_rendered_dimensions(&mut out, w, h, o);
+            assert!(out.fields.iter().any(|f| f.name == "Displayed orientation" && f.value == shape));
+            assert!(out.fields.iter().any(|f| f.name.starts_with("Aspect ratio") && f.value.starts_with(ratio)));
+        }
+        let mut out = InspectedMetadata::default();
+        add_rendered_dimensions(&mut out, 600, 400, Some(9));
+        assert!(!out.fields.iter().any(|f| f.name == "Displayed orientation"));
+        assert!(out.notices.iter().any(|n| n.contains("unrecognized")));
     }
     #[test] fn missing_file_is_explicit() { assert!(inspect_metadata(Path::new("/nonexistent/rawgraph-metadata-test")).notices[0].contains("unavailable")); }
 }
