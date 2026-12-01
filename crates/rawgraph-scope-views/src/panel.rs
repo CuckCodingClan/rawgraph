@@ -12,7 +12,33 @@ use egui::{pos2, Color32, FontId, Rect, Ui, UiBuilder, Vec2};
 use rawgraph_scopes::{ClipStats, DisplayImage, ParadeMode};
 
 /// Height of the one-line clipping / saturation readout under the toolbar.
-const READOUT_ROW_H: f32 = 14.0;
+const READOUT_ROW_H: f32 = 18.0;
+
+fn draw_grid_icon(ui: &Ui, rect: Rect, cols: usize, rows: usize, color: Color32) {
+    let r = Rect::from_center_size(rect.center(), egui::vec2(15.0, 15.0));
+    let stroke = egui::Stroke::new(1.2, color);
+    ui.painter().rect_stroke(r, 1.0, stroke, egui::StrokeKind::Inside);
+    for i in 1..cols {
+        let x = egui::lerp(r.left()..=r.right(), i as f32 / cols as f32);
+        ui.painter().line_segment([pos2(x, r.top()), pos2(x, r.bottom())], stroke);
+    }
+    for i in 1..rows {
+        let y = egui::lerp(r.top()..=r.bottom(), i as f32 / rows as f32);
+        ui.painter().line_segment([pos2(r.left(), y), pos2(r.right(), y)], stroke);
+    }
+}
+
+fn draw_settings_icon(ui: &Ui, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let stroke = egui::Stroke::new(1.3, color);
+    ui.painter().circle_stroke(c, 4.5, stroke);
+    ui.painter().circle_filled(c, 1.2, color);
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0;
+        let v = egui::vec2(a.cos(), a.sin());
+        ui.painter().line_segment([c + v * 5.2, c + v * 7.0], stroke);
+    }
+}
 
 /// A slot retains its selection and draw-only settings even when hidden.
 struct Pane {
@@ -234,7 +260,7 @@ impl ScopePanel {
             }
             v
         };
-        let font = FontId::proportional(self.style.label_size);
+        let font = FontId::proportional(self.style.label_size.max(12.0));
         for (compact, with_sat) in [(false, true), (false, false), (true, true), (true, false)] {
             let spans = build(compact, with_sat);
             if spans.is_empty() || ui.painter().layout_job(spans_job(&spans, &font, &self.style)).size().x <= width {
@@ -283,20 +309,23 @@ impl ScopePanel {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            for (layout, icon, name) in [
-                (PanelLayout::Single(ScopeKind::Waveform), "□", "Single"),
-                (PanelLayout::Wide2, "◫", "Side by side"),
-                (PanelLayout::Grid2x2, "⊞", "2 × 2"),
-                (PanelLayout::Column4, "▤", "Four stacked"),
-                (PanelLayout::Grid3x3, "▦", "3 × 3"),
+            for (layout, cols, rows, name) in [
+                (PanelLayout::Single(ScopeKind::Waveform), 1, 1, "Single"),
+                (PanelLayout::Wide2, 2, 1, "Side by side"),
+                (PanelLayout::Grid2x2, 2, 2, "2 × 2"),
+                (PanelLayout::Column4, 1, 4, "Four stacked"),
+                (PanelLayout::Grid3x3, 3, 3, "3 × 3"),
             ] {
                 let selected = match layout {
                     PanelLayout::Single(_) => matches!(self.layout, PanelLayout::Single(_)),
                     _ => self.layout == layout,
                 };
-                if ui.selectable_label(selected, icon).on_hover_text(name).clicked() {
-                    self.layout = layout;
-                }
+                let response = ui.add_sized([24.0, 22.0], egui::Button::new("").selected(selected));
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("scope-layout-test", cols, rows)), response.rect.center()));
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+                draw_grid_icon(ui, response.rect, cols, rows, ui.visuals().widgets.inactive.fg_stroke.color);
+                if response.on_hover_text(name).clicked() { self.layout = layout; }
             }
             ui.menu_button("Shared analysis", |ui| {
                 ui.checkbox(&mut self.style.clip_readout, "Clip + saturation readout");
@@ -319,7 +348,7 @@ impl ScopePanel {
             let mut top = (ui.min_rect().bottom() + 4.0).min(full.bottom());
             let spans = self.readout_spans(ui, full.width());
             if !spans.is_empty() && full.bottom() - top > READOUT_ROW_H + 40.0 {
-                let font = FontId::proportional(self.style.label_size);
+                let font = FontId::proportional(self.style.label_size.max(12.0));
                 let galley = ui.painter().layout_job(spans_job(&spans, &font, &self.style));
                 ui.painter().with_clip_rect(clip).galley(pos2(full.left() + 1.0, top), galley, self.style.label_color);
                 top += READOUT_ROW_H;
@@ -332,14 +361,17 @@ impl ScopePanel {
                 self.visible[self.panes[i].kind.index()] = true;
             }
             for (i, (_, cell)) in cells.into_iter().enumerate() {
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("scope-cell-test", i)), cell));
                 ui.scope_builder(UiBuilder::new().id_salt(("scope-pane", i)).max_rect(cell), |ui| {
                     ui.set_clip_rect(clip.intersect(cell));
                     ui.horizontal(|ui| {
                         let pane = &mut self.panes[i];
-                        egui::ComboBox::from_id_salt("kind").selected_text(pane.kind.short()).width((cell.width() - 48.0).clamp(20.0, 60.0)).show_ui(ui, |ui| {
+                        let selector_width = (cell.width() - 42.0).clamp(0.0, 60.0);
+                        egui::ComboBox::from_id_salt("kind").selected_text(pane.kind.short()).width(selector_width).show_ui(ui, |ui| {
                             for kind in ScopeKind::ALL { ui.selectable_value(&mut pane.kind, kind, kind.title()); }
                         });
-                        ui.menu_button("⚙", |ui| {
+                        let (settings_response, _) = egui::containers::menu::MenuButton::from_button(egui::Button::new("").min_size(egui::vec2(22.0, 20.0))).ui(ui, |ui| {
                             ui.checkbox(&mut pane.style.graticule, "Graticule");
                             ui.checkbox(&mut pane.style.readout, "Hover readout");
                             match pane.kind {
@@ -384,6 +416,11 @@ impl ScopePanel {
                             }
                             if ui.button("Reset pane settings").clicked() { pane.style = ScopeStyle::default(); }
                         });
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("scope-settings-test", i)), settings_response.rect.center()));
+                        settings_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Pane {} settings", i + 1)));
+                        draw_settings_icon(ui, settings_response.rect, ui.visuals().widgets.inactive.fg_stroke.color);
+                        settings_response.on_hover_text("Pane settings");
                     });
                 });
                 let content = content_rect(cell);
@@ -409,7 +446,7 @@ impl ScopePanel {
 fn tone_color(tone: SpanTone, style: &ScopeStyle) -> Color32 {
     match tone {
         SpanTone::Label => style.label_color,
-        SpanTone::Zero => Color32::from_rgb(98, 98, 104),
+        SpanTone::Zero => Color32::from_rgb(170, 170, 176),
         SpanTone::High => CLIP_HIGH,
         SpanTone::Low => CLIP_LOW,
         SpanTone::Red => Color32::from_rgb(255, 112, 104),
@@ -476,8 +513,8 @@ mod tests {
         click(&mut panel, &ctx, p);
         assert_eq!(panel.panes[0].kind, ScopeKind::Vectorscope);
         assert_eq!(panel.panes[1].kind, ScopeKind::Parade);
-        let out = frame(&mut panel, &ctx, vec![]);
-        let p = find_text(&out, "⚙")[0];
+        frame(&mut panel, &ctx, vec![]);
+        let p = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("scope-settings-test", 0))).unwrap());
         click(&mut panel, &ctx, p);
         let out = frame(&mut panel, &ctx, vec![]);
         let p = find_text(&out, "Zoom 2×")[0];
@@ -490,14 +527,48 @@ mod tests {
         frame(&mut panel, &ctx, vec![]);
         assert!(panel.panes[0].style.zoom);
         assert_eq!(panel.panes[0].kind, ScopeKind::Vectorscope);
-        let out = frame(&mut panel, &ctx, vec![]);
-        let p = find_text(&out, "⚙")[0];
+        frame(&mut panel, &ctx, vec![]);
+        let p = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("scope-settings-test", 0))).unwrap());
         click(&mut panel, &ctx, p);
         let out = frame(&mut panel, &ctx, vec![]);
         let p = find_text(&out, "Reset pane settings")[0];
         click(&mut panel, &ctx, p);
         assert!(!panel.panes[0].style.zoom);
         assert_eq!(panel.panes[0].kind, ScopeKind::Vectorscope);
+    }
+
+    #[test]
+    fn layout_icons_and_panes_fit_narrow_and_wide() {
+        for width in [320.0, 1000.0] {
+            let ctx = egui::Context::default();
+            let mut panel = ScopePanel::new();
+            let run = |panel: &mut ScopePanel, events| {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(width, 420.0))), events, ..Default::default() }, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| panel.show(ui));
+                });
+                out.textures_delta.clear();
+            };
+            run(&mut panel, vec![]);
+            let p = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("scope-layout-test", 2_usize, 1_usize))).unwrap());
+            let button = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            run(&mut panel, vec![egui::Event::PointerMoved(p), button(true)]);
+            run(&mut panel, vec![button(false)]);
+            assert_eq!(panel.layout, PanelLayout::Wide2);
+            run(&mut panel, vec![]);
+            let cell = |i| ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("scope-cell-test", i))).unwrap());
+            let (a, b) = (cell(0_usize), cell(1_usize));
+            assert!((b.left() - a.right() - crate::layout::GAP).abs() < 0.01);
+            assert!((a.width() - b.width()).abs() < 0.01);
+            for i in 0..2 {
+                let c = cell(i);
+                let settings = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("scope-settings-test", i))).unwrap());
+                assert!(c.contains(settings));
+                let content = content_rect(c);
+                let square = crate::geometry::centred_square(content);
+                assert!(content.contains_rect(square));
+                assert!((square.width() - square.height()).abs() < 0.01);
+            }
+        }
     }
 
     #[test]
