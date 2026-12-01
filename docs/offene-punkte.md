@@ -23,7 +23,7 @@ Antworten bitte mit der Nummer. Wo ein Vorschlag steht, reicht „Vorschlag“.
 ## 2. Bekannte Mängel
 
 - **Layer nur im Modus „Match“.** „All combinations“ ist sichtbar, aber ausgegraut.
-- **Zoom vergrößert die Vorschau:** Beim Hineinzoomen wird noch keine höhere Auflösung nachgeladen. Schärfen ist in der Vorschau deshalb kaum sichtbar; die Stärke am Export in Originalauflösung beurteilen.
+- **Zoom-Details:** Der einzelne Viewer lädt bei Bedarf mehr Auflösung nach; Split View vergrößert weiterhin die Vorschau.
 - **Viewer-Anfasser in Split View:** Verlauf, Vignette, Bewegungsrichtung und Weißabgleich gehen in beiden Hälften. Pinsel, Zuschnitt und Ausrichten gehen nur im einzelnen Viewer. Die Weißabgleich-Pipette ist in Split View nicht automatisch getestet.
 - **Individual-Modus mit mehreren gewählten Fotos:** Regler, Auswahlfelder und Viewer-Anfasser wirken auf alle gewählten Fotos. Kurven, Pinselstriche, Zuschnitt und Verlaufsstopps ändern weiterhin nur das Foto im Viewer.
 - **Lens Correction „Auto“** wirkt nur bei Sony-DNG; ob sie genau wie bei Adobe sitzt, ist nicht gegengeprüft.
@@ -57,7 +57,7 @@ Automatisch mit künstlichen Eingaben getestet, aber von mir nicht mit echter Ma
 Reihenfolge nach meinem Vorschlag; Details im [Fahrplan](roadmap.md).
 
 1. **Layer-Modus „All combinations“:** jede Kombination als eigener Galerie-Eintrag „A × B“, Export-Name aus beiden Dateinamen.
-2. **Volle Auflösung beim Zoomen** im Viewer.
+2. **Höhere Auflösung beim Zoomen** auch in Split View.
 3. **Pinsel, Zuschnitt und Ausrichten in der geteilten Ansicht.**
 4. **ACES-Ausgabe und HDR:** echte Output-Transforms nach ACES 2.0, HDR-Vorschau und -Export in PQ (HDR10), Scopes mit Nits-Skala (Frage 19).
 5. **Objektivdatenbank** für Verzeichnung und Vignette (Frage 27); Farbsäume aus dem Bild schätzen; Kameraprofile.
