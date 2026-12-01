@@ -141,7 +141,8 @@ impl App {
         let mut open = true;
         let mut create = None;
         let mut act: Option<(&str, String)> = None;
-        egui::Window::new("Project Manager").open(&mut open).default_width(700.0).default_height(420.0).show(ctx, |ui| {
+        egui::Window::new("Project Manager").open(&mut open).default_width(700.0).default_height(420.0)
+            .pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
             let available = ui.available_size();
             let (area, _) = ui.allocate_exact_size(available, egui::Sense::hover());
             let gap = ui.spacing().item_spacing.x;
@@ -278,15 +279,20 @@ mod tests {
     #[test]
     fn manager_sidebar_is_right_of_projects() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = egui::Context::default();
         let mut app = app(dir.path());
         app.library_window = true;
         for width in [800.0, 1200.0] {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0))), ..Default::default() };
-            ctx.run_ui(input, |ui| app.library_windows(ui.ctx())).drop_without_applying_deltas();
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0));
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                ctx.run_ui(input, |ui| app.library_windows(ui.ctx())).drop_without_applying_deltas();
+            }
             let projects: egui::Rect = ctx.data(|d| d.get_temp(egui::Id::unique("projects-rect"))).unwrap();
             let sidebar: egui::Rect = ctx.data(|d| d.get_temp(egui::Id::unique("library-sidebar-rect"))).unwrap();
             assert!(sidebar.left() >= projects.right(), "{projects:?} {sidebar:?}");
+            let center = projects.union(sidebar).center();
+            assert!(center.distance(screen.center()) < 24.0, "content centered at {center:?}, viewport {screen:?}");
         }
     }
 
