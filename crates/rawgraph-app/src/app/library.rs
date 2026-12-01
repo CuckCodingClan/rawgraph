@@ -132,11 +132,46 @@ impl App {
                     if let Err(e) = lib.set_last_opened(&id) { self.status.error(format!("Cannot remember the open project: {e}")); }
                 }
                 self.discard_own_recovery();
+                self.live.saved();
                 self.status.info(format!("Saved {} in the library", name.trim()));
                 if let Some(next) = then { self.execute(next, ctx); }
                 true
             }
             Err(e) => { self.status.error(format!("Save failed; changes remain open: {e}")); false }
+        }
+    }
+
+    pub(super) fn live_token(&self) -> u64 {
+        self.session.edit_gen + self.live_bumps
+    }
+
+    /// Writes pending edits of the open library project now (project switch, close). True when
+    /// nothing is left unsaved; on failure the edits stay and the error is shown.
+    pub(super) fn flush_live(&mut self) -> bool {
+        if !self.live.enabled || self.session.demo || self.library_active.is_none() || self.rename_job.is_some() {
+            return !self.session.dirty;
+        }
+        if self.session.dirty {
+            self.write_library_revision();
+        }
+        !self.session.dirty
+    }
+
+    /// Live Save, once per frame: debounced, never during a gesture, never twice for one failure.
+    pub(super) fn live_save_step(&mut self, now: Instant, gesture: bool, ctx: &egui::Context) {
+        let eligible = !self.session.demo && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() && self.rename_job.is_none();
+        let dirty = self.session.dirty && eligible;
+        if !self.live.due(now, dirty, self.live_token(), gesture) {
+            if let (true, Some(wait)) = (dirty, self.live.wake_in(now)) {
+                ctx.request_repaint_after(wait);
+            }
+            return;
+        }
+        if self.library_active.is_some() {
+            self.write_library_revision();
+        } else if !self.live.declined && self.library.is_some() && self.library_save_name.is_none() {
+            // Untitled work: one question for a name before the first save.
+            self.library_save_name = Some((String::new(), None));
         }
     }
 
@@ -161,7 +196,10 @@ impl App {
         if let Some((mut name, then)) = self.library_save_name.take() {
             match Self::name_prompt(ctx, "Save project in library", &mut name) {
                 Some(true) if self.save_untitled_named(&name, then, ctx) => {}
-                Some(false) => self.status.info("Not saved; the project still has unsaved changes"),
+                Some(false) => {
+                    self.live.declined = true;
+                    self.status.info("Not saved; the project still has unsaved changes");
+                }
                 _ => self.library_save_name = Some((name, then)),
             }
         }
@@ -391,6 +429,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = app(dir.path());
         assert!(app.library.is_some(), "library must open in {:?}", dir.path());
+        app.live.enabled = false; // the prompt path (Live Save off)
 
         // Project A gets a Contrast node, project B a Blur node, both saved.
         app.request_library_action(LibraryAction::Create("A".into()), &ctx);
@@ -439,6 +478,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
         let mut app = app(dir.path());
+        app.live.enabled = false; // the prompt path (Live Save off)
         app.request_library_action(LibraryAction::Create("One".into()), &ctx);
         let one = id_of(&app, "One");
         app.session.project.graph.add_node(NodeKind::Contrast, [1.0, 1.0]);
@@ -508,5 +548,155 @@ mod tests {
         assert!(app.session.project.graph.nodes().any(|n| n.kind == NodeKind::Contrast));
         assert!(app.save_untitled_named("Recovered", None, &ctx));
         assert!(app.library.as_ref().unwrap().list().unwrap().iter().any(|p| p.name == "Recovered"));
+    }
+
+    fn active_project(app: &mut App, ctx: &egui::Context, name: &str) -> String {
+        app.request_library_action(LibraryAction::Create(name.into()), ctx);
+        app.library_active.clone().unwrap()
+    }
+
+    fn stored_nodes(app: &App, id: &str) -> usize {
+        app.library.as_ref().unwrap().load(id).unwrap().graph.nodes().count()
+    }
+
+    fn edit(app: &mut App) {
+        app.session.project.graph.add_node(NodeKind::Contrast, [1.0, 2.0]);
+        app.session.touch();
+    }
+
+    #[test]
+    fn live_save_persists_edits_without_ctrl_s_and_coalesces() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let id = active_project(&mut app, &ctx, "Live");
+        let before = stored_nodes(&app, &id);
+        let t0 = Instant::now();
+        // Many frames of edits: nothing is written while they continue.
+        for i in 0..50u64 {
+            edit(&mut app);
+            app.live_save_step(t0 + Duration::from_millis(i * 16), false, &ctx);
+        }
+        assert_eq!(stored_nodes(&app, &id), before);
+        assert!(app.session.dirty && app.dialog.is_none());
+        app.live_save_step(t0 + Duration::from_millis(49 * 16 + 1600), false, &ctx);
+        assert!(!app.session.dirty);
+        assert_eq!(stored_nodes(&app, &id), before + 50);
+        assert_eq!(app.library.as_ref().unwrap().load(&id).unwrap().revision(), 1, "50 edits, one revision");
+        // A reopened library sees the edits (no Ctrl+S anywhere).
+        let reopened = rawgraph_project::library::Library::open(&app.dirs.library()).unwrap();
+        assert_eq!(reopened.load(&id).unwrap().graph.nodes().count(), before + 50);
+    }
+
+    #[test]
+    fn live_save_waits_for_a_gesture_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let id = active_project(&mut app, &ctx, "Drag");
+        let before = stored_nodes(&app, &id);
+        let t0 = Instant::now();
+        edit(&mut app);
+        app.live_save_step(t0, true, &ctx);
+        app.live_save_step(t0 + Duration::from_secs(60), true, &ctx);
+        assert_eq!(stored_nodes(&app, &id), before);
+        app.live_save_step(t0 + Duration::from_secs(61), false, &ctx);
+        assert_eq!(stored_nodes(&app, &id), before + 1);
+    }
+
+    #[test]
+    fn switching_projects_flushes_pending_edits_without_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let a = active_project(&mut app, &ctx, "A");
+        let before = stored_nodes(&app, &a);
+        edit(&mut app);
+        app.request_library_action(LibraryAction::Create("B".into()), &ctx);
+        assert!(app.prompt.is_none(), "live save makes the question unnecessary");
+        assert_eq!(app.session.project_name(), "B");
+        assert_eq!(stored_nodes(&app, &a), before + 1);
+    }
+
+    #[test]
+    fn closing_flushes_pending_edits_and_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let id = active_project(&mut app, &ctx, "Closing");
+        let before = stored_nodes(&app, &id);
+        edit(&mut app);
+        app.run(Command::Quit, &ctx);
+        assert!(app.prompt.is_none() && app.allow_close);
+        assert_eq!(stored_nodes(&app, &id), before + 1);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_edits_and_the_dirty_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let id = active_project(&mut app, &ctx, "Fails");
+        let before = stored_nodes(&app, &id);
+        edit(&mut app);
+        // Somebody else saved the project first: the write conflicts.
+        let mut other = app.library.as_ref().unwrap().load(&id).unwrap();
+        app.library.as_mut().unwrap().save(&mut other, "other").unwrap();
+        let t0 = Instant::now();
+        app.live_save_step(t0, false, &ctx);
+        app.live_save_step(t0 + Duration::from_secs(2), false, &ctx);
+        assert!(app.session.dirty && app.live.error.is_some());
+        assert!(app.session.project.graph.nodes().count() > before);
+        // Not retried every frame ...
+        let revision = app.library.as_ref().unwrap().load(&id).unwrap().revision();
+        app.live_save_step(t0 + Duration::from_secs(30), false, &ctx);
+        assert_eq!(app.library.as_ref().unwrap().load(&id).unwrap().revision(), revision);
+        // ... and closing does not discard the edits.
+        app.run(Command::Quit, &ctx);
+        assert!(app.prompt.is_some() && !app.allow_close);
+    }
+
+    #[test]
+    fn untitled_work_asks_a_name_once_and_cancelling_keeps_the_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        app.session.new_project();
+        edit(&mut app);
+        let t0 = Instant::now();
+        app.live_save_step(t0, false, &ctx);
+        app.live_save_step(t0 + Duration::from_secs(2), false, &ctx);
+        assert!(app.library_save_name.is_some() && app.dialog.is_none());
+        // Cancel: edits stay, and the question does not come back every frame.
+        app.library_save_name = None;
+        app.live.declined = true;
+        app.live_save_step(t0 + Duration::from_secs(10), false, &ctx);
+        assert!(app.library_save_name.is_none() && app.session.dirty);
+        assert!(app.library.as_ref().unwrap().list().unwrap().is_empty());
+        // Naming it saves it; later edits save without a question.
+        assert!(app.save_untitled_named("Named", None, &ctx));
+        let id = app.library_active.clone().unwrap();
+        let before = stored_nodes(&app, &id);
+        edit(&mut app);
+        app.live_save_step(t0 + Duration::from_secs(20), false, &ctx);
+        app.live_save_step(t0 + Duration::from_secs(22), false, &ctx);
+        assert!(app.library_save_name.is_none());
+        assert_eq!(stored_nodes(&app, &id), before + 1);
+    }
+
+    #[test]
+    fn live_save_off_leaves_edits_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let id = active_project(&mut app, &ctx, "Off");
+        let before = stored_nodes(&app, &id);
+        app.live.enabled = false;
+        edit(&mut app);
+        let t0 = Instant::now();
+        app.live_save_step(t0, false, &ctx);
+        app.live_save_step(t0 + Duration::from_secs(60), false, &ctx);
+        assert_eq!(stored_nodes(&app, &id), before);
+        assert!(app.session.dirty);
     }
 }

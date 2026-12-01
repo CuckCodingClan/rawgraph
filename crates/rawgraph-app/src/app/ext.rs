@@ -221,6 +221,10 @@ impl App {
             job.cancel();
             let _ = job.rx.recv_timeout(Duration::from_secs(60));
         }
+        // Forced close: whatever Live Save has not written yet goes into the library first.
+        if self.session.dirty {
+            self.flush_live();
+        }
         if let Some(job) = self.autosave_job.take() {
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(5) {

@@ -22,6 +22,7 @@ mod dialogs;
 mod export;
 mod filmstrip;
 mod first_frame;
+mod live_save;
 mod live_thumbs;
 mod fine_slider;
 mod filter;

@@ -24,8 +24,15 @@ impl App {
         ui.label(RichText::new(self.session.project_name()).strong());
         let rev = self.session.project.revision();
         ui.label(RichText::new(format!("rev {rev}")).weak()).on_hover_text(if rev == 0 { "Not saved as a revision yet" } else { "The revision this copy is based on" });
-        if self.session.dirty {
-            ui.label(RichText::new("unsaved").color(egui::Color32::from_rgb(255, 190, 90)));
+        let warn = egui::Color32::from_rgb(255, 190, 90);
+        if let Some(e) = &self.live.error {
+            ui.label(RichText::new("Save failed").color(egui::Color32::from_rgb(255, 110, 110))).on_hover_text(format!("{e}\nYour edits are still open and unsaved."));
+        } else if self.session.dirty && self.live.enabled && self.library_active.is_some() {
+            ui.label(RichText::new("Saving...").color(warn)).on_hover_text("Live Save writes a moment after you stop editing");
+        } else if self.session.dirty {
+            ui.label(RichText::new("unsaved").color(warn));
+        } else if self.library_active.is_some() {
+            ui.label(RichText::new("Saved").weak());
         }
         ui.separator();
     }

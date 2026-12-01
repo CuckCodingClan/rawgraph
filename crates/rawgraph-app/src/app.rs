@@ -118,6 +118,8 @@ struct Settings {
     editable_thumb_gib: u32,
     /// Always write the whole project file instead of updating it in place.
     always_rewrite: bool,
+    /// Live Save: write the open library project automatically after edits.
+    live_save: bool,
 }
 
 impl Default for Settings {
@@ -133,6 +135,7 @@ impl Default for Settings {
             click_zoom: 2.0,
             editable_thumb_gib: crate::live_thumbs::DEFAULT_GIB,
             always_rewrite: false,
+            live_save: true,
         }
     }
 }
@@ -646,6 +649,8 @@ pub struct App {
     history_ui: revs::HistoryUi,
     library_save_name: Option<(String, Option<Pending>)>,
     library_new_name: Option<String>,
+    live: crate::live_save::LiveSave,
+    live_bumps: u64,
 }
 
 /// `--bench-tools`: synthetic paint and curve drags through the real render path.
@@ -949,6 +954,8 @@ impl App {
             history_ui: revs::HistoryUi::default(),
             library_save_name: None,
             library_new_name: None,
+            live: crate::live_save::LiveSave::with_enabled(settings.live_save),
+            live_bumps: 0,
         };
         app.source_seen = node_ui::source_states(&app.session.project.graph);
         app.tool_bench = app.cli.bench_tools.then(|| ToolBench {
@@ -1070,7 +1077,7 @@ impl App {
 
     /// Asks about unsaved changes before an action that replaces the document.
     fn guard(&mut self, p: Pending, ctx: &egui::Context) {
-        if self.session.dirty && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() {
+        if self.session.dirty && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() && !self.flush_live() {
             self.prompt = Some(p);
         } else {
             self.execute(p, ctx);
@@ -1106,6 +1113,7 @@ impl App {
 
     /// Resets everything derived from the previous document.
     fn after_document_change(&mut self) {
+        self.live.reset();
         self.history.reset(&self.session.project.graph);
         self.filmstrip.thumbs.clear();
         self.filmstrip.live.reset();
@@ -1297,10 +1305,12 @@ impl App {
             Ok(revision) => {
                 self.session.library_saved(project);
                 self.discard_own_recovery();
+                self.live.saved();
                 self.status.info(format!("Saved {} (revision {revision})", self.session.project_name()));
                 true
             }
             Err(e) => {
+                self.live.failed(self.live_token(), e.clone());
                 self.status.error(format!("Save failed; changes remain open: {e}"));
                 false
             }
@@ -2917,6 +2927,7 @@ impl App {
                     ui.label(RichText::new("0 keeps editable bases in memory only.").weak());
                     ui.separator();
                     ui.heading("Saving");
+                    ui.checkbox(&mut self.live.enabled, "Live Save").on_hover_text("Save the open project into the library a moment after you stop editing. Switching projects and closing always save first.");
                     let mut rewrite = rawgraph_project::always_rewrite();
                     if ui.checkbox(&mut rewrite, "Always rewrite the whole project file").on_hover_text("Write a complete new file instead of updating in place. Used automatically on network drives and in sync folders.").changed() {
                         rawgraph_project::set_always_rewrite(rewrite);
@@ -3509,7 +3520,7 @@ impl eframe::App for App {
             // Never leave a rename half done: stop it (it is put back), then the window can close.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.cancel_rename_for_close();
-        } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.session.dirty && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() {
+        } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.session.dirty && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() && !self.flush_live() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.prompt = Some(Pending::Quit);
         }
@@ -3593,9 +3604,11 @@ impl eframe::App for App {
         let gesture = ctx.input(|i| i.pointer.any_down()) || ctx.dragged_id().is_some();
         if self.history.commit_if_changed(&self.session.project.graph, gesture) {
             self.session.dirty = true;
+            self.live_bumps += 1;
         }
         self.session.sanitize();
         self.autosave_step(&ctx);
+        self.live_save_step(Instant::now(), gesture, &ctx);
         self.refresh_collection();
         self.tool_bench_step(&ctx);
         self.first_frame_drive(&ctx);
@@ -3678,6 +3691,7 @@ impl eframe::App for App {
             click_zoom: self.viewer.click_zoom,
             editable_thumb_gib: self.filmstrip.live.budget(),
             always_rewrite: rawgraph_project::always_rewrite(),
+            live_save: self.live.enabled,
             // GPU-only is a test setting from the command line, never saved.
             renderer: if self.renderer_mode == RendererMode::Gpu { RendererMode::Auto } else { self.renderer_mode },
         };
