@@ -1738,6 +1738,12 @@ impl Graph {
         spec.label.to_owned()
     }
 
+    /// Whether a new connection can coexist with existing wires at this input.
+    pub fn input_accepts_multiple(&self, to: NodeId, port: usize) -> bool {
+        let (to, port) = self.resolve_input(to, port);
+        self.node(to).is_some_and(|dst| dst.is_collection_input(port) && !matches!(dst.kind, NodeKind::Merge | NodeKind::Layer))
+    }
+
     pub fn disconnect(&mut self, to: NodeId, port: usize) {
         let (to, port) = self.resolve_input(to, port);
         self.edges.retain(|e| !(e.to == to && e.to_port == port));
