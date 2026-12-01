@@ -3,6 +3,18 @@
 
 use super::*;
 
+fn manager_panes(area: egui::Rect, gap: f32) -> (egui::Rect, egui::Rect) {
+    if area.width() < 500.0 {
+        let split = area.top() + area.height() * 0.58;
+        (egui::Rect::from_min_max(area.min, egui::pos2(area.right(), split - gap * 0.5)),
+         egui::Rect::from_min_max(egui::pos2(area.left(), split + gap * 0.5), area.max))
+    } else {
+        let split = area.left() + area.width() * 0.68;
+        (egui::Rect::from_min_max(area.min, egui::pos2(split - gap * 0.5, area.bottom())),
+         egui::Rect::from_min_max(egui::pos2(split + gap * 0.5, area.top()), area.max))
+    }
+}
+
 impl App {
     fn library_ready(&mut self) -> Option<&mut rawgraph_project::library::Library> {
         if self.library.is_none() {
@@ -129,13 +141,23 @@ impl App {
         let mut open = true;
         let mut create = None;
         let mut act: Option<(&str, String)> = None;
-        egui::Window::new("Project library").open(&mut open).default_width(360.0).show(ctx, |ui| {
+        egui::Window::new("Project Manager").open(&mut open).default_width(700.0).default_height(420.0).show(ctx, |ui| {
+            let available = ui.available_size();
+            let (area, _) = ui.allocate_exact_size(available, egui::Sense::hover());
+            let gap = ui.spacing().item_spacing.x;
+            let (projects, sidebar) = manager_panes(area, gap);
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| { d.insert_temp(egui::Id::unique("projects-rect"), projects); d.insert_temp(egui::Id::unique("library-sidebar-rect"), sidebar); });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(projects), |ui| {
+            ui.set_clip_rect(projects.intersect(ui.clip_rect()));
+            egui::ScrollArea::both().id_salt("project-pane").auto_shrink([false, false]).show(ui, |ui| {
+            ui.heading("Projects");
             if self.library.is_none() {
                 ui.label("The project library is unavailable (see the status bar).");
                 return;
             }
             ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut self.library_input);
+                ui.add(egui::TextEdit::singleline(&mut self.library_input).desired_width(ui.available_width() * 0.5));
                 if ui.add_enabled(!self.library_input.trim().is_empty(), egui::Button::new("New project")).clicked() {
                     create = Some(self.library_input.trim().to_owned());
                 }
@@ -165,8 +187,43 @@ impl App {
                 if ui.add_enabled(on, egui::Button::new("Duplicate")).clicked() { act = sel.clone().map(|id| ("duplicate", id)); }
                 if ui.add_enabled(on, egui::Button::new("Delete...")).clicked() { act = sel.clone().map(|id| ("delete", id)); }
             });
+                });
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(sidebar), |ui| {
+                    ui.set_clip_rect(sidebar.intersect(ui.clip_rect()));
+                    egui::ScrollArea::both().id_salt("library-pane").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.heading("Libraries");
+                    ui.separator();
+                    ui.add_enabled(self.library.is_some(), egui::Button::selectable(true, "Local library"));
+                    ui.small(if self.library.is_some() { "Current library" } else { "Unavailable" });
+                    ui.separator();
+                    if ui.button("+ Add local library...").clicked() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("library-preview"), 1_u8)); }
+                    if ui.button("+ Connect remote library...").clicked() { ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("library-preview"), 2_u8)); }
+                    ui.small("Adding and connecting libraries is not implemented yet.");
+                });
+            });
         });
         self.library_window = open;
+        let preview = ctx.data(|d| d.get_temp::<u8>(egui::Id::unique("library-preview"))).unwrap_or(0);
+        if open && preview != 0 {
+            let mut shown = true;
+            let title = if preview == 1 { "Add local library" } else { "Connect remote library" };
+            egui::Window::new(title).open(&mut shown).collapsible(false).show(ctx, |ui| {
+                ui.label("Preview only — not implemented.");
+                ui.add_enabled_ui(false, |ui| {
+                    let mut name = String::new();
+                    let mut location = String::new();
+                    ui.label("Library name");
+                    ui.text_edit_singleline(&mut name);
+                    ui.label(if preview == 1 { "Local location" } else { "Server address" });
+                    ui.text_edit_singleline(&mut location);
+                    let _ = ui.button(if preview == 1 { "Add library" } else { "Connect" });
+                });
+            });
+            if !shown { ctx.data_mut(|d| d.remove::<u8>(egui::Id::unique("library-preview"))); }
+        } else if !open {
+            ctx.data_mut(|d| d.remove::<u8>(egui::Id::unique("library-preview")));
+        }
         if let Some(name) = create {
             self.library_input.clear();
             self.request_library_action(LibraryAction::Create(name), ctx);
@@ -207,6 +264,30 @@ mod tests {
 
     fn id_of(app: &App, name: &str) -> String {
         ids(app).into_iter().find(|(n, _)| n == name).unwrap().1
+    }
+
+    #[test]
+    fn manager_panes_stack_when_narrow() {
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0));
+        let (projects, libraries) = manager_panes(area, 8.0);
+        assert!(projects.bottom() <= libraries.top());
+        assert_eq!(projects.width(), area.width());
+        assert_eq!(libraries.width(), area.width());
+    }
+
+    #[test]
+    fn manager_sidebar_is_right_of_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        app.library_window = true;
+        for width in [800.0, 1200.0] {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.library_windows(ui.ctx())).drop_without_applying_deltas();
+            let projects: egui::Rect = ctx.data(|d| d.get_temp(egui::Id::unique("projects-rect"))).unwrap();
+            let sidebar: egui::Rect = ctx.data(|d| d.get_temp(egui::Id::unique("library-sidebar-rect"))).unwrap();
+            assert!(sidebar.left() >= projects.right(), "{projects:?} {sidebar:?}");
+        }
     }
 
     #[test]
