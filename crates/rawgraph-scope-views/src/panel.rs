@@ -8,14 +8,18 @@ use crate::views::{
     HistogramView, ParadeView, VectorscopeView, WaveformView, CLIP_HIGH, CLIP_LOW,
 };
 use egui::text::{LayoutJob, TextFormat};
-use egui::{pos2, Align2, Color32, FontId, Rect, Ui, UiBuilder, Vec2};
+use egui::{pos2, Color32, FontId, Rect, Ui, UiBuilder, Vec2};
 use rawgraph_scopes::{analyze, ClipStats, DisplayImage, ParadeMode};
 
 /// Height of the one-line clipping / saturation readout under the toolbar.
 const READOUT_ROW_H: f32 = 14.0;
 
-/// Width from which the toolbar shows all options inline instead of in a menu.
-const WIDE_TOOLBAR: f32 = 900.0;
+/// A slot retains its selection and draw-only settings even when hidden.
+#[derive(Clone)]
+struct Pane {
+    kind: ScopeKind,
+    style: ScopeStyle,
+}
 
 /// All four scopes with a toolbar. Embed with [`ScopePanel::show`] and feed it with
 /// [`ScopePanel::set_image`], or (off the UI thread) with
@@ -41,6 +45,7 @@ pub struct ScopePanel {
     clipping: Option<ClipStats>,
     /// Mean saturation (percent) of the shown data.
     mean_saturation: Option<f32>,
+    panes: [Pane; 9],
 }
 
 impl Default for ScopePanel {
@@ -65,6 +70,7 @@ impl ScopePanel {
             shown: None,
             clipping: None,
             mean_saturation: None,
+            panes: std::array::from_fn(|i| Pane { kind: ScopeKind::ALL[i % 4], style: ScopeStyle::default() }),
         }
     }
 
@@ -143,6 +149,7 @@ impl ScopePanel {
     }
 
     /// Title of a scope cell: the parade and waveform names follow their modes.
+    #[cfg(test)]
     fn title(&self, kind: ScopeKind) -> String {
         match kind {
             ScopeKind::Parade => {
@@ -244,73 +251,46 @@ impl ScopePanel {
         self.style.waveform_rgb = mode == WaveformMode::Rgb;
     }
 
-    /// The mode pickers and clipping switches (waveform, parade, histogram, low-pass).
-    fn modes(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Waveform");
-            self.waveform_mode_combo(ui);
-        });
+    fn options(&mut self, ui: &mut Ui) {
+        ui.label("Gain");
+        ui.add(egui::Slider::new(&mut self.style.gain, 0.25..=4.0).logarithmic(true).fixed_decimals(2));
+        ui.horizontal(|ui| { ui.label("Waveform"); self.waveform_mode_combo(ui); });
         ui.horizontal(|ui| {
             ui.label("Parade");
             for m in [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr] {
                 ui.selectable_value(&mut self.style.parade_mode, m, parade_mode_label(m));
             }
         });
-        ui.horizontal(|ui| {
-            ui.label("Histogram");
-            for m in HistogramMode::ALL {
-                ui.selectable_value(&mut self.style.histogram_mode, m, m.label());
-            }
-        });
         ui.checkbox(&mut self.style.lowpass, "Low-pass (wave / parade)");
-        ui.checkbox(&mut self.style.clip_readout, "Clip + saturation readout");
-        ui.checkbox(&mut self.style.clip_markers, "Clip edge markers");
-    }
-
-    fn options(&mut self, ui: &mut Ui) {
-        ui.label("Gain");
-        ui.add(egui::Slider::new(&mut self.style.gain, 0.25..=4.0).logarithmic(true).fixed_decimals(2));
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.style.scale, ScaleKind::TenBit, "10-bit");
-            ui.selectable_value(&mut self.style.scale, ScaleKind::Percent, "%");
-        });
-        self.modes(ui);
-        ui.separator();
         ui.checkbox(&mut self.style.colourise, "Colorize");
         ui.checkbox(&mut self.style.glow, "Glow");
-        ui.checkbox(&mut self.style.zoom, "Zoom 2x");
-        ui.checkbox(&mut self.style.histogram_log, "Log hist");
-        ui.checkbox(&mut self.style.targets_100, "100 % targets");
-        ui.checkbox(&mut self.style.skin_line, "Skin line");
-        ui.checkbox(&mut self.style.graticule, "Graticule");
-        ui.checkbox(&mut self.style.readout, "Readout");
+        ui.checkbox(&mut self.style.clip_readout, "Clip + saturation readout");
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
-        let wide = ui.available_width() >= WIDE_TOOLBAR;
-        let shown = self.visible.iter().filter(|v| **v).count();
-        ui.horizontal(|ui| {
-            self.layout_combo(ui);
-            if self.layout == PanelLayout::Auto && shown < 4 {
-                self.focus_combo(ui);
+        ui.horizontal_wrapped(|ui| {
+            for (layout, icon, name) in [
+                (PanelLayout::Single(ScopeKind::Waveform), "□", "Single"),
+                (PanelLayout::Wide2, "◫", "Side by side"),
+                (PanelLayout::Grid2x2, "⊞", "2 × 2"),
+                (PanelLayout::Column4, "▤", "Four stacked"),
+                (PanelLayout::Grid3x3, "▦", "3 × 3"),
+            ] {
+                let selected = match layout {
+                    PanelLayout::Single(_) => matches!(self.layout, PanelLayout::Single(_)),
+                    _ => self.layout == layout,
+                };
+                if ui.selectable_label(selected, icon).on_hover_text(name).clicked() {
+                    self.layout = layout;
+                }
             }
-            if wide {
-                // Inline: slider and checkboxes in one row.
-                ui.label("Gain");
-                ui.add(egui::Slider::new(&mut self.style.gain, 0.25..=4.0).logarithmic(true).fixed_decimals(2));
-                ui.selectable_value(&mut self.style.scale, ScaleKind::TenBit, "10-bit");
-                ui.selectable_value(&mut self.style.scale, ScaleKind::Percent, "%");
-                self.waveform_mode_combo(ui);
-                ui.checkbox(&mut self.style.colourise, "Colorize");
-                ui.checkbox(&mut self.style.glow, "Glow");
-                ui.checkbox(&mut self.style.zoom, "Zoom 2x");
-                ui.checkbox(&mut self.style.histogram_log, "Log hist");
-                ui.checkbox(&mut self.style.targets_100, "100 %");
-                ui.checkbox(&mut self.style.graticule, "Grid");
-                ui.menu_button("Modes", |ui| self.modes(ui));
-            } else {
-                ui.menu_button("Options", |ui| self.options(ui));
-            }
+            ui.menu_button("Shared analysis", |ui| {
+                ui.label("These affect all panes of the same scope type.");
+                self.options(ui);
+                ui.separator();
+                self.layout_combo(ui);
+                if self.layout == PanelLayout::Auto { self.focus_combo(ui); }
+            });
         });
     }
 
@@ -332,20 +312,54 @@ impl ScopePanel {
                 top += READOUT_ROW_H;
             }
             let area = Rect::from_min_max(pos2(full.left(), top), full.max);
-            let mut style = self.style.clone();
-            style.pointer_override = self.simulated_pointer.map(|v| full.min + v);
             let cells = arrange(self.layout, area, self.focus);
             self.visible = [false; 4];
-            for (kind, _) in &cells {
-                self.visible[kind.index()] = true;
+            for i in 0..cells.len() {
+                self.visible[self.panes[i].kind.index()] = true;
             }
-            for (kind, cell) in cells {
-                let title = ui.painter().with_clip_rect(clip.intersect(cell));
-                title.text(cell.left_top(), Align2::LEFT_TOP, self.title(kind), egui::FontId::proportional(11.0), style.label_color);
+            for (i, (_, cell)) in cells.into_iter().enumerate() {
+                ui.scope_builder(UiBuilder::new().id_salt(("scope-pane", i)).max_rect(cell), |ui| {
+                    ui.set_clip_rect(clip.intersect(cell));
+                    ui.horizontal(|ui| {
+                        let pane = &mut self.panes[i];
+                        egui::ComboBox::from_id_salt("kind").selected_text(pane.kind.short()).width((cell.width() - 48.0).clamp(20.0, 60.0)).show_ui(ui, |ui| {
+                            for kind in ScopeKind::ALL { ui.selectable_value(&mut pane.kind, kind, kind.title()); }
+                        });
+                        ui.menu_button("⚙", |ui| {
+                            ui.checkbox(&mut pane.style.graticule, "Graticule");
+                            ui.checkbox(&mut pane.style.readout, "Hover readout");
+                            match pane.kind {
+                                ScopeKind::Histogram => {
+                                    for mode in HistogramMode::ALL { ui.selectable_value(&mut pane.style.histogram_mode, mode, mode.label()); }
+                                    ui.checkbox(&mut pane.style.histogram_log, "Logarithmic");
+                                    ui.add(egui::Slider::new(&mut pane.style.gain, 0.25..=4.0).text("Gain"));
+                                }
+                                ScopeKind::Vectorscope => {
+                                    ui.checkbox(&mut pane.style.zoom, "Zoom 2×");
+                                    ui.checkbox(&mut pane.style.targets_100, "100% targets");
+                                    ui.checkbox(&mut pane.style.skin_line, "Skin line");
+                                }
+                                ScopeKind::Waveform | ScopeKind::Parade => {
+                                    ui.checkbox(&mut pane.style.clip_markers, "Clip markers");
+                                }
+                            }
+                            if matches!(pane.kind, ScopeKind::Waveform | ScopeKind::Parade | ScopeKind::Histogram) {
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(&mut pane.style.scale, ScaleKind::TenBit, "10-bit");
+                                    ui.selectable_value(&mut pane.style.scale, ScaleKind::Percent, "%");
+                                });
+                            }
+                            if ui.button("Reset pane settings").clicked() { pane.style = ScopeStyle::default(); }
+                        });
+                    });
+                });
                 let content = content_rect(cell);
-                ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+                let pane = &self.panes[i];
+                let mut style = pane.style.clone();
+                style.pointer_override = self.simulated_pointer.map(|v| full.min + v);
+                ui.scope_builder(UiBuilder::new().id_salt(("scope-content", i)).max_rect(content), |ui| {
                     ui.set_clip_rect(clip.intersect(content));
-                    match kind {
+                    match pane.kind {
                         ScopeKind::Waveform => self.waveform.show(ui, &style),
                         ScopeKind::Parade => self.parade.show(ui, &style),
                         ScopeKind::Vectorscope => self.vectorscope.show(ui, &style),
@@ -388,6 +402,70 @@ fn spans_job(spans: &[ReadoutSpan], font: &FontId, style: &ScopeStyle) -> Layout
 mod tests {
     use super::*;
     use rawgraph_scopes::patterns;
+
+    fn frame(panel: &mut ScopePanel, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0))), events, ..Default::default() }, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| panel.show(ui));
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn find_text(out: &egui::FullOutput, text: &str) -> Vec<egui::Pos2> {
+        fn visit(shape: &egui::Shape, text: &str, found: &mut Vec<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.job.text == text => found.push(t.pos + t.galley.size() * 0.5),
+                egui::Shape::Vec(shapes) => for s in shapes { visit(s, text, found); },
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for s in &out.shapes { visit(&s.shape, text, &mut found); }
+        found
+    }
+
+    fn click(panel: &mut ScopePanel, ctx: &egui::Context, pos: egui::Pos2) -> egui::FullOutput {
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(panel, ctx, vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(panel, ctx, vec![button(false)])
+    }
+
+    #[test]
+    fn pane_menu_changes_only_selected_slot_and_retains_hidden_settings() {
+        let ctx = egui::Context::default();
+        let mut panel = ScopePanel::new();
+        panel.layout = PanelLayout::Wide2;
+        let out = frame(&mut panel, &ctx, vec![]);
+        let p = find_text(&out, "Wave")[0];
+        click(&mut panel, &ctx, p);
+        let out = frame(&mut panel, &ctx, vec![]);
+        let p = find_text(&out, "Vectorscope")[0];
+        click(&mut panel, &ctx, p);
+        assert_eq!(panel.panes[0].kind, ScopeKind::Vectorscope);
+        assert_eq!(panel.panes[1].kind, ScopeKind::Parade);
+        let out = frame(&mut panel, &ctx, vec![]);
+        let p = find_text(&out, "⚙")[0];
+        click(&mut panel, &ctx, p);
+        let out = frame(&mut panel, &ctx, vec![]);
+        let p = find_text(&out, "Zoom 2×")[0];
+        click(&mut panel, &ctx, p);
+        assert!(panel.panes[0].style.zoom);
+        assert!(!panel.panes[1].style.zoom);
+        panel.layout = PanelLayout::Single(ScopeKind::Waveform);
+        frame(&mut panel, &ctx, vec![]);
+        panel.layout = PanelLayout::Grid3x3;
+        frame(&mut panel, &ctx, vec![]);
+        assert!(panel.panes[0].style.zoom);
+        assert_eq!(panel.panes[0].kind, ScopeKind::Vectorscope);
+        let out = frame(&mut panel, &ctx, vec![]);
+        let p = find_text(&out, "⚙")[0];
+        click(&mut panel, &ctx, p);
+        let out = frame(&mut panel, &ctx, vec![]);
+        let p = find_text(&out, "Reset pane settings")[0];
+        click(&mut panel, &ctx, p);
+        assert!(!panel.panes[0].style.zoom);
+        assert_eq!(panel.panes[0].kind, ScopeKind::Vectorscope);
+    }
 
     #[test]
     fn needs_refresh_follows_data_modes_only() {

@@ -79,7 +79,7 @@ pub enum Shape {
 }
 
 /// Height of the title strip above each scope.
-pub const TITLE_H: f32 = 14.0;
+pub const TITLE_H: f32 = 24.0;
 /// Gap between cells.
 pub const GAP: f32 = 6.0;
 
