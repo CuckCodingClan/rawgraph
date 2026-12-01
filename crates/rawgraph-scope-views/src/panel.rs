@@ -24,6 +24,28 @@ struct Pane {
     histogram: HistogramView,
 }
 
+/// Serializable settings only: no prepared data, textures, or transient pointer state.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PanelPreferences {
+    pub layout: PanelLayout,
+    pub focus: ScopeKind,
+    pub panes: [PanePreferences; 9],
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PanePreferences {
+    pub kind: ScopeKind,
+    pub style: ScopeStyle,
+}
+
+impl Default for PanelPreferences {
+    fn default() -> Self {
+        Self { layout: PanelLayout::Auto, focus: ScopeKind::Waveform,
+            panes: std::array::from_fn(|i| PanePreferences { kind: ScopeKind::ALL[i % 4], style: ScopeStyle::default() }) }
+    }
+}
+
 /// All four scopes with a toolbar. Embed with [`ScopePanel::show`] and feed it with
 /// [`ScopePanel::set_image`], or (off the UI thread) with
 /// [`ScopePanel::prepare_settings`] -> [`prepare`] -> [`ScopePanel::set_prepared`].
@@ -76,6 +98,20 @@ impl ScopePanel {
             mean_saturation: None,
             panes: std::array::from_fn(|i| Pane { kind: ScopeKind::ALL[i % 4], style: ScopeStyle::default(), waveform: WaveformView::new(), parade: ParadeView::new(), vectorscope: VectorscopeView::new(), histogram: HistogramView::new() }),
             visible_count: 4,
+        }
+    }
+
+    pub fn preferences(&self) -> PanelPreferences {
+        PanelPreferences { layout: self.layout, focus: self.focus,
+            panes: std::array::from_fn(|i| PanePreferences { kind: self.panes[i].kind, style: self.panes[i].style.clone() }) }
+    }
+
+    pub fn apply_preferences(&mut self, prefs: &PanelPreferences) {
+        self.layout = prefs.layout;
+        self.focus = prefs.focus;
+        for (pane, saved) in self.panes.iter_mut().zip(&prefs.panes) {
+            pane.kind = saved.kind;
+            pane.style = saved.style.clone();
         }
     }
 

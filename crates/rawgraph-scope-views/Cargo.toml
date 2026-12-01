@@ -9,6 +9,7 @@ description = "egui widgets for the RawGraph scopes: histogram, waveform, RGB pa
 rawgraph-scopes = { path = "../rawgraph-scopes" }
 rawgraph-icons = { path = "../rawgraph-icons" }
 egui = "0.37.0"
+serde.workspace = true
 
 [dev-dependencies]
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }

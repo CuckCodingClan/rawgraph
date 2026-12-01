@@ -2,7 +2,7 @@
 
 use egui::{pos2, vec2, Rect};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ScopeKind {
     Waveform,
     Parade,
@@ -47,7 +47,7 @@ impl ScopeKind {
 }
 
 /// User-selectable arrangement. `Auto` picks one of the others from the area size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PanelLayout {
     Auto,
     /// Two panes side by side.

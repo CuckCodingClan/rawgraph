@@ -108,6 +108,7 @@ impl ScopesPos {
 #[serde(default)]
 struct Settings {
     scopes_pos: ScopesPos,
+    scope_panel: rawgraph_scope_views::PanelPreferences,
     workspace: Workspace,
     viewer: AuxState,
     clean: AuxState,
@@ -126,6 +127,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             scopes_pos: ScopesPos::BottomRight,
+            scope_panel: Default::default(),
             workspace: Workspace::Single,
             viewer: AuxState::default(),
             clean: AuxState::default(),
@@ -847,7 +849,7 @@ impl App {
             placeholder_src: "",
             first_frame: cli_first_frame,
             editor,
-            scope_panel: ScopePanel::new(),
+            scope_panel: { let mut panel = ScopePanel::new(); panel.apply_preferences(&settings.scope_panel); panel },
             scope_ms: 0.0,
             scope_worker_ms: 0.0,
             prefetch,
@@ -3708,6 +3710,7 @@ impl eframe::App for App {
             clean: self.clean_win.state.clone(),
             scopes: self.scopes_win.state.clone(),
             scopes_pos: self.scopes_pos,
+            scope_panel: self.scope_panel.preferences(),
             preview_size: self.session.provider.preview_size(),
             click_zoom: self.viewer.click_zoom,
             editable_thumb_gib: self.filmstrip.live.budget(),
@@ -4583,8 +4586,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = headless_app(dir.path());
         app.filmstrip.live.set_budget(23);
+        let mut prefs = app.scope_panel.preferences();
+        prefs.layout = rawgraph_scope_views::PanelLayout::Single(rawgraph_scope_views::ScopeKind::Waveform);
+        prefs.panes[0].kind = rawgraph_scope_views::ScopeKind::Histogram;
+        prefs.panes[8].kind = rawgraph_scope_views::ScopeKind::Histogram;
+        prefs.panes[8].style.gain = 2.5;
+        prefs.panes[8].style.histogram_log = true;
+        app.scope_panel.apply_preferences(&prefs);
         eframe::App::save(&mut app, &mut storage);
-        assert_eq!(eframe::get_value::<Settings>(&storage, SETTINGS_KEY).unwrap().editable_thumb_gib, 23);
+        let saved = eframe::get_value::<Settings>(&storage, SETTINGS_KEY).unwrap();
+        assert_eq!(saved.editable_thumb_gib, 23);
+        let mut restored = ScopePanel::new();
+        restored.apply_preferences(&saved.scope_panel);
+        assert_eq!(restored.preferences(), prefs);
+        let encoded = storage.0.get(SETTINGS_KEY).unwrap();
+        assert!(!encoded.contains("texture") && !encoded.contains("prepared"));
         app.shutdown();
     }
 

@@ -7,3 +7,4 @@ publish.workspace = true
 [dependencies]
 rawgraph-core.workspace = true
 rayon.workspace = true
+serde.workspace = true

@@ -232,7 +232,7 @@ pub fn vectorscope_targets() -> [(&'static str, f32, f32); 6] {
 pub const SKIN_TONE_LINE_DEG: f32 = 123.0;
 
 /// Layout of the parade scope.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ParadeMode {
     /// Three columns: R', G', B'.
     #[default]

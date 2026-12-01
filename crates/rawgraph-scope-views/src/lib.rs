@@ -24,7 +24,7 @@ mod tests_colour;
 mod views;
 
 pub use layout::{PanelLayout, ScopeKind};
-pub use panel::ScopePanel;
+pub use panel::{PanePreferences, PanelPreferences, ScopePanel};
 pub use prepare::{
     analyze_panes, prepare, PrepareSettings, PreparedHistogram, PreparedScopes, PreparedTrace, HISTOGRAM_BINS,
     PARADE_COLUMNS, PARADE_LEVELS, VECTORSCOPE_SIZE, WAVEFORM_COLUMNS, WAVEFORM_LEVELS,

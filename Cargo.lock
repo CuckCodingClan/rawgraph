@@ -3638,6 +3638,7 @@ dependencies = [
  "image",
  "rawgraph-icons",
  "rawgraph-scopes",
+ "serde",
 ]
 
 [[package]]
@@ -3646,6 +3647,7 @@ version = "26.11.3"
 dependencies = [
  "rawgraph-core",
  "rayon",
+ "serde",
 ]
 
 [[package]]
