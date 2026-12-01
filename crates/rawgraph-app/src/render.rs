@@ -62,6 +62,8 @@ pub struct Request {
     pub overlay: Option<NodeId>,
     pub hints: GpuHints,
     pub cancel: CancelToken,
+    /// Detail uses an independent provider and evaluator, never the preview cache.
+    pub detail_provider: Option<Arc<dyn ImageProvider>>,
 }
 
 /// A mask rendered as a red, partly transparent overlay (unmultiplied RGBA8).
@@ -190,7 +192,7 @@ impl FrameGate {
 
     /// True if a reply with this generation should be applied.
     pub fn accept(&mut self, generation: u64) -> bool {
-        if generation > self.shown {
+        if generation == self.submitted && generation > self.shown {
             self.shown = generation;
             true
         } else {
@@ -298,10 +300,15 @@ impl Renderer {
     /// Like [`Renderer::submit`] with the information the GPU path needs.
     #[allow(clippy::too_many_arguments)]
     pub fn submit_with(&mut self, graph: Graph, node: NodeId, port: Option<usize>, image: ImageId, view: ViewSettings, scopes: Option<PrepareSettings>, overlay: Option<NodeId>, hints: GpuHints) -> u64 {
+        self.submit_request(graph, node, port, image, view, scopes, overlay, hints, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn submit_request(&mut self, graph: Graph, node: NodeId, port: Option<usize>, image: ImageId, view: ViewSettings, scopes: Option<PrepareSettings>, overlay: Option<NodeId>, hints: GpuHints, detail_provider: Option<Arc<dyn ImageProvider>>) -> u64 {
         self.cancel.cancel();
         self.cancel = CancelToken::new();
         let generation = self.gate.next_generation();
-        let request = Request { generation, graph, node, port, image, view, scopes, overlay, hints, cancel: self.cancel.clone() };
+        let request = Request { generation, graph, node, port, image, view, scopes, overlay, hints, cancel: self.cancel.clone(), detail_provider };
         // A dead worker is reported through `is_alive`; nothing to do here.
         let _ = self.tx.send(Msg::Render(request));
         generation
@@ -360,6 +367,13 @@ impl Renderer {
 
     pub fn take_dumped(&mut self) -> Option<(PathBuf, Result<(), String>)> {
         self.dumped.take()
+    }
+
+    /// Cancel a request without replacing the current texture.
+    pub fn cancel_pending(&mut self) {
+        self.cancel.cancel();
+        let generation = self.gate.next_generation();
+        self.gate.accept(generation);
     }
 
     pub fn pending(&self) -> bool {
@@ -490,7 +504,13 @@ fn worker<B: Backend>(
                     continue;
                 }
                 let env = Env { no_gpu_reason: &no_gpu_reason, mode, shown: shown.load(Ordering::Relaxed), base_ms: &base_ms };
-                let mut reply = run_request(&mut evaluator, &request, provider.as_ref(), gpu.as_mut(), &env, &mut resting);
+                let mut reply = if let Some(detail) = &request.detail_provider {
+                    // Its short-lived evaluator drops all intermediate float images after this frame.
+                    let mut detail_evaluator = Evaluator::new();
+                    run_request(&mut detail_evaluator, &request, detail.as_ref(), None::<&mut GpuSession<B>>, &env, &mut resting)
+                } else {
+                    run_request(&mut evaluator, &request, provider.as_ref(), gpu.as_mut(), &env, &mut resting)
+                };
                 // The findings go with the frame (also when the group came from the cache); the evaluator's own
                 // list is emptied after every request so it cannot grow.
                 evaluator.take_notes();
@@ -1168,7 +1188,7 @@ mod tests {
         let g2 = gate.next_generation();
         let g3 = gate.next_generation();
         assert!(gate.pending());
-        assert!(gate.accept(g2), "a newer reply is shown even if an even newer one is pending");
+        assert!(!gate.accept(g2), "a superseded reply is dropped");
         assert!(gate.pending());
         assert!(!gate.accept(g1), "an older reply arriving late is dropped");
         assert!(!gate.accept(g2), "a duplicate is dropped");
@@ -1197,6 +1217,7 @@ mod tests {
             overlay: None,
             hints: GpuHints::default(),
             cancel: CancelToken::new(),
+            detail_provider: None,
         })
     }
 
@@ -1507,6 +1528,7 @@ mod tests {
             overlay: None,
             hints: GpuHints { cpu_reason: None, revision: 0, preview: 640, ..GpuHints::default() },
             cancel: CancelToken::new(),
+            detail_provider: None,
         }
     }
 

@@ -541,6 +541,8 @@ pub struct App {
     cli: Cli,
     cli_applied: bool,
     last_key: Option<RequestKey>,
+    detail_size: Option<u32>,
+    detail_generation: Option<u64>,
     frame_info: Option<FrameInfo>,
     last_error: Option<String>,
     show_shortcuts: bool,
@@ -887,6 +889,8 @@ impl App {
             cli,
             cli_applied: false,
             last_key: None,
+            detail_size: None,
+            detail_generation: None,
             frame_info: None,
             last_error: None,
             show_shortcuts: false,
@@ -1933,6 +1937,8 @@ impl App {
         key.compare = self.compare.active();
         key.timing = self.timing_debug;
         if self.last_key.as_ref() != Some(&key) {
+            self.detail_size = None;
+            self.detail_generation = None;
             if let Some(scan) = &self.scan {
                 scan.set_viewer_pending(self.renderer.is_alive() || self.viewer_render_pending());
             }
@@ -1957,6 +1963,34 @@ impl App {
             self.submitted_at = Some(Instant::now());
             self.last_key = Some(key);
         }
+    }
+
+    fn submit_detail_if_needed(&mut self, ctx: &egui::Context, gesture: bool) {
+        if self.compare.active() || gesture || self.viewer.awaiting_final() { return; }
+        let Some(key) = self.last_key.as_ref() else { return };
+        let Some((w, h)) = self.session.provider.full_size_of(key.image) else { return };
+        let max = w.max(h).min(ctx.input(|i| i.max_texture_side) as u32);
+        let wanted = self.viewer.detail_coverage;
+        if wanted <= key.preview as f32 * 1.1 || max <= key.preview {
+            if self.detail_generation.take().is_some() && self.renderer.pending() {
+                self.renderer.cancel_pending();
+                self.viewer.stop_rendering();
+                self.detail_size = None;
+            }
+            return;
+        }
+        let mut size = key.preview;
+        while (size as f32) < wanted / 1.1 && size < max {
+            size = size.saturating_mul(2).min(max);
+        }
+        if self.detail_size == Some(size) { return; }
+        if self.renderer.pending() && self.detail_generation.is_none() { return; }
+        let provider = Arc::new(crate::provider::SizedProvider::new(self.session.provider.clone(), size));
+        let hints = GpuHints { cpu_reason: Some("zoom detail".into()), preview: size, ..GpuHints::default() };
+        let generation = self.renderer.submit_request(key.graph.clone(), key.node, key.port, key.image, key.view, None, key.overlay, hints, Some(provider));
+        self.detail_size = Some(size);
+        self.detail_generation = Some(generation);
+        self.viewer.rendering();
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) -> Vec<Command> {
@@ -3613,6 +3647,7 @@ impl eframe::App for App {
         self.update_selection_preview(&ctx);
         self.compare_step(&ctx);
         self.submit_if_needed();
+        self.submit_detail_if_needed(&ctx, gesture);
         self.update_scan_viewer_priority();
         let target = self.primary_target();
         self.filmstrip.request_live(&ctx, &mut self.session, target, self.renderer_mode != RendererMode::Cpu && !self.cli.capture());
@@ -4275,6 +4310,41 @@ mod tests {
         assert_ne!(app.viewer.texture_id().unwrap(), placeholder);
         assert_eq!(app.viewer.badge(&ctx, Instant::now()), None);
         assert!(!app.scopes_stale);
+        app.shutdown();
+    }
+
+    #[test]
+    fn zoom_detail_replaces_preview_and_fit_does_not_request_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        app.session.provider.set_preview_size(256);
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        ctx.run_ui(egui::RawInput::default(), |_| app.update_selection_preview(&ctx)).drop_without_applying_deltas();
+        app.submit_if_needed();
+        let until = Instant::now() + Duration::from_secs(60);
+        while app.viewer.awaiting_final() {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "preview did not arrive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let preview = app.viewer.frame_size;
+        app.viewer.detail_coverage = 200.0;
+        ctx.run_ui(egui::RawInput::default(), |_| app.submit_detail_if_needed(&ctx, false)).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_none());
+        app.viewer.mode = crate::viewer::ZoomMode::Relative(3.0);
+        app.viewer.detail_coverage = 900.0;
+        ctx.run_ui(egui::RawInput::default(), |_| app.submit_detail_if_needed(&ctx, false)).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_some());
+        while app.renderer.pending() {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "detail did not arrive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.viewer.frame_size[0] > preview[0]);
+        assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(3.0));
         app.shutdown();
     }
 

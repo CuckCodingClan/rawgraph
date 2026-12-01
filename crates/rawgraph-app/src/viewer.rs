@@ -80,6 +80,8 @@ pub struct Viewer {
     pub excluded: Option<String>,
     /// Zoom in points per image pixel as last painted, for the status bar.
     pub last_scale: f32,
+    /// Physical display pixels per image pixel at the last paint.
+    pub detail_coverage: f32,
     /// Red mask overlay painted above the image (view only).
     overlay: Option<TextureHandle>,
     /// A tool owns the primary button: the picture pans only with Space+drag or the middle button.
@@ -110,6 +112,7 @@ impl Default for Viewer {
             rendering: None,
             excluded: None,
             last_scale: 1.0,
+            detail_coverage: 0.0,
             overlay: None,
             tool_active: false,
             pinch_to_tool: false,
@@ -153,6 +156,8 @@ impl Viewer {
     pub fn rendering(&mut self) {
         self.rendering.get_or_insert_with(std::time::Instant::now);
     }
+
+    pub fn stop_rendering(&mut self) { self.rendering = None; }
 
     pub fn awaiting_final(&self) -> bool { self.preview_generation.is_some() }
 
@@ -331,6 +336,7 @@ impl Viewer {
             self.pan = Vec2::ZERO;
         }
         self.last_scale = scale;
+        self.detail_coverage = image_size.x.max(image_size.y) * scale * ui.ctx().pixels_per_point();
 
         let size = image_size * scale;
         let image_rect = Rect::from_center_size(rect.center() + self.pan, size);
