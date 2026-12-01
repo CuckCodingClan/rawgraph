@@ -16,6 +16,8 @@ Local-first RAW photo analysis, organization, and non-destructive editing throug
 
 New projects start with **Source → Develop → Export**. Choose a folder in Source, select Develop to edit and preview, then set an output folder in Export. Source files stay external; your project stores the graph and edits.
 
+In the viewer toolbar, **Click: 2× Fit / 3× Fit** switches the target for the next image click without changing the current zoom. The target is shared with Split View and saved on exit. Click the image again to return to Fit; plain scroll changes photos and Ctrl+scroll zooms continuously.
+
 Open **View → Settings...** for program-wide viewer, preview, renderer, cache and save options. These preferences are saved on exit; view tone is an exception and lasts only for the current session. It affects the preview and scopes and can optionally be applied on export (EXR remains linear). The Project tab points to project-specific settings in the node Controls; those settings are saved in the project.
 
 Build and run with stable Rust (Windows also needs the MSVC build tools):

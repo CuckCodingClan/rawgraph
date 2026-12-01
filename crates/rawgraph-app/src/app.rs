@@ -2897,15 +2897,6 @@ impl App {
                 } else {
                     ui.heading("Viewer");
                     ui.horizontal(|ui| {
-                        ui.label("Click zoom");
-                        ui.radio_value(&mut self.viewer.click_zoom, 2.0, "2× Fit");
-                        let three = ui.radio_value(&mut self.viewer.click_zoom, 3.0, "3× Fit");
-                        #[cfg(test)]
-                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-settings-zoom"), three.rect));
-                        #[cfg(not(test))]
-                        let _ = three;
-                    });
-                    ui.horizontal(|ui| {
                         ui.label("View tone (session only)");
                         for t in crate::session::ViewTone::ALL {
                             let response = ui.selectable_value(&mut self.session.view.tone, t, t.label());
@@ -3241,10 +3232,21 @@ Click to dismiss")).clicked();
         }
     }
 
+    fn click_zoom_control(&mut self, ui: &mut egui::Ui) {
+        let response = ui.button(format!("Click: {:.0}× Fit", self.viewer.click_zoom))
+            .on_hover_text("Click zoom target: switch between 2× and 3× Fit. Does not change the current zoom.");
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-click-zoom"), response.rect));
+        if response.clicked() {
+            self.viewer.click_zoom = if self.viewer.click_zoom == 2.0 { 3.0 } else { 2.0 };
+        }
+    }
+
     fn viewer_area(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
         ui.horizontal(|ui| {
             if ui.selectable_label(self.compare.active(), "Split").on_hover_text("Toggle split viewer (C)").clicked() { cmds.push(Command::Compare); }
             if ui.button("Fit").clicked() { cmds.push(Command::Fit); }
+            self.click_zoom_control(ui);
             ui.separator();
             let pinned = self.session.viewed_node.is_some();
             if crate::icons::button(ui, if pinned { crate::icons::Icon::Unpin } else { crate::icons::Icon::Pin }, if pinned { "Unpin viewer" } else { "Pin viewer" }, pinned || self.session.target_node().is_some()).clicked() {
@@ -3406,6 +3408,7 @@ Click to dismiss")).clicked();
         let mut viewer_win = std::mem::take(&mut self.viewer_win);
         let out = viewer_win.show(ctx, viewer_id, "RawGraph - Viewer", false, &monitors, Some(true), |ui| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                ui.horizontal(|ui| self.click_zoom_control(ui));
                 if self.compare.active() {
                     self.compare_area(ui);
                 } else if let Some(message) = self.single_viewer_request().and_then(|_| show_viewer(&mut self.viewer, &mut self.tools, &mut self.session, ui, self.ws.layout.show_inspector)) {
