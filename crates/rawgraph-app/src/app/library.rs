@@ -68,6 +68,39 @@ impl App {
         }
     }
 
+    /// Import Project: the package becomes a new library entry with its own identity and history.
+    /// The package file is only read; the open project does not change.
+    pub(super) fn library_import_package(&mut self, path: &std::path::Path) {
+        let project = match rawgraph_project::Project::load(path) {
+            Ok(p) => p,
+            Err(e) => return self.status.error(format!("Cannot import {}: {e}", path.display())),
+        };
+        let name = path.file_stem().map(|s| s.to_string_lossy().trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Imported project".to_owned());
+        let Some(lib) = self.library_ready() else { return };
+        match lib.create_from(&name, project) {
+            Ok(copy) => {
+                self.library_selected = Some(copy.uuid().to_owned());
+                self.status.info(format!("Imported {name} into the library"));
+            }
+            Err(e) => self.status.error(format!("Cannot import {}: {e}", path.display())),
+        }
+    }
+
+    /// Export Project: writes a copy of the project (including unsaved edits of the open one) to
+    /// `path`. Nothing in the library, the open project or the Live Save target changes.
+    pub(super) fn library_export_package(&mut self, id: &str, path: PathBuf) {
+        let path = if path.extension().is_some_and(|e| e == "rawgraph") { path } else { let mut s = path.into_os_string(); s.push(".rawgraph"); PathBuf::from(s) };
+        let project = if self.library_active.as_deref() == Some(id) {
+            Ok(self.session.saveable_project())
+        } else {
+            self.library.as_ref().ok_or_else(|| "Project library unavailable".to_owned()).and_then(|l| l.load(id).map_err(|e| e.to_string()))
+        };
+        match project.and_then(|p| p.save(&path).map_err(|e| e.to_string())) {
+            Ok(()) => self.status.info(format!("Exported a copy to {}", path.display())),
+            Err(e) => self.status.error(format!("Cannot export: {e}")),
+        }
+    }
+
     pub(super) fn library_rename(&mut self, id: &str, name: &str) {
         let Some(lib) = self.library_ready() else { return };
         match lib.rename(id, name) {
@@ -280,6 +313,10 @@ impl App {
                 if ui.add_enabled(on, egui::Button::new("Duplicate")).clicked() { act = sel.clone().map(|id| ("duplicate", id)); }
                 if ui.add_enabled(on, egui::Button::new("Delete...")).clicked() { act = sel.clone().map(|id| ("delete", id)); }
             });
+            ui.horizontal(|ui| {
+                if ui.add_enabled(self.library.is_some(), egui::Button::new("Import project...")).on_hover_text("Adds a project package as a new, independent library project; the package file is not changed").clicked() { act = Some(("import", String::new())); }
+                if ui.add_enabled(sel.is_some(), egui::Button::new("Export project...")).on_hover_text("Writes a copy to a package file; the project stays in the library and Live Save keeps targeting it").clicked() { act = sel.clone().map(|id| ("export", id)); }
+            });
                 });
             });
             ui.scope_builder(egui::UiBuilder::new().max_rect(sidebar), |ui| {
@@ -330,6 +367,8 @@ impl App {
                     if let Some(name) = self.library_rename.take() { self.library_rename(&id, &name); }
                 }
                 "duplicate" => self.library_duplicate(&id),
+                "import" => self.open_dialog(DialogKind::ImportProject),
+                "export" => self.open_dialog(DialogKind::ExportProject(id)),
                 "delete" => self.library_delete = Some(id),
                 _ => {}
             }
@@ -698,5 +737,48 @@ mod tests {
         app.live_save_step(t0 + Duration::from_secs(60), false, &ctx);
         assert_eq!(stored_nodes(&app, &id), before);
         assert!(app.session.dirty);
+    }
+
+    #[test]
+    fn export_writes_a_copy_and_import_makes_an_independent_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let id = active_project(&mut app, &ctx, "Src");
+        edit(&mut app);
+        let target = out.path().join("copy.rawgraph");
+        let nodes = app.session.project.graph.nodes().count();
+        app.library_export_package(&id, target.clone());
+        // Export changes neither the open project nor the save target.
+        assert_eq!(app.library_active.as_deref(), Some(id.as_str()));
+        assert!(app.session.dirty && app.dialog.is_none());
+        let bytes = std::fs::read(&target).unwrap();
+        // Import: a new entry, the package file is untouched.
+        app.library_import_package(&target);
+        assert_eq!(std::fs::read(&target).unwrap(), bytes, "the package is not modified");
+        let list = app.library.as_ref().unwrap().list().unwrap();
+        let imported = list.iter().find(|p| p.name == "copy").expect("imported entry");
+        assert_ne!(imported.id, id);
+        assert_eq!(app.library_active.as_deref(), Some(id.as_str()), "the open project stays");
+        assert_eq!(app.library.as_ref().unwrap().load(&imported.id).unwrap().graph.nodes().count(), nodes);
+        // Editing and saving the open project never touches the package or the import.
+        edit(&mut app);
+        app.save_project(None, &ctx);
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        assert_eq!(app.library.as_ref().unwrap().load(&imported.id).unwrap().graph.nodes().count(), nodes);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn importing_a_broken_package_reports_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let _ = &ctx;
+        let mut app = app(dir.path());
+        let bad = dir.path().join("bad.rawgraph");
+        std::fs::write(&bad, b"not a project").unwrap();
+        app.library_import_package(&bad);
+        assert!(app.library.as_ref().unwrap().list().unwrap().is_empty());
     }
 }

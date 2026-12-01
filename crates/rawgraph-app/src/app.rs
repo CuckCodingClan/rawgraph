@@ -214,6 +214,10 @@ enum LibraryAction {
 enum DialogKind {
     ExportFolder,
     OpenFolder,
+    /// Pick a project package to import into the library.
+    ImportProject,
+    /// Pick where a copy of the library project with this id is written.
+    ExportProject(String),
     ImportGraph,
     ExportGraph,
     /// Pick the new place of a missing image's file.
@@ -1176,6 +1180,8 @@ impl App {
             match &kind {
                 DialogKind::ExportFolder => "Choose the export folder",
                 DialogKind::OpenFolder => "Open folder",
+                DialogKind::ImportProject => "Import project package",
+                DialogKind::ExportProject(_) => "Export a copy of the project",
                 DialogKind::ImportGraph => "Import graph",
                 DialogKind::ExportGraph => "Export graph",
                 DialogKind::LocateFile(_) => "Locate the file",
@@ -1197,7 +1203,13 @@ impl App {
             DialogKind::SourceFolder(_) | DialogKind::NodeExportFolder(_) => 8,
             DialogKind::LutFile(_) => 9,
             DialogKind::CaptionSheet => 10,
+            DialogKind::ImportProject => 11,
+            DialogKind::ExportProject(_) => 12,
         };
+        let export_name = match &kind {
+            DialogKind::ExportProject(id) => self.library.as_ref().and_then(|l| l.list().ok()).and_then(|l| l.into_iter().find(|p| &p.id == id)).map(|p| p.name),
+            _ => None,
+        }.unwrap_or_else(|| "project".to_owned());
         let _ = std::thread::Builder::new().name("rawgraph-dialog".into()).spawn(move || {
             let mut d = rfd::FileDialog::new().set_title(title);
             if let Some(s) = start {
@@ -1208,6 +1220,8 @@ impl App {
                 6 => d.pick_file(),
                 9 => d.add_filter("Cube LUT (*.cube)", &["cube", "CUBE", "Cube"]).pick_file(),
                 10 => d.add_filter("Caption sheet (*.xlsx, *.csv)", &["xlsx", "xlsm", "xls", "ods", "csv", "tsv"]).pick_file(),
+                11 => d.add_filter("RawGraph project package (*.rawgraph)", &["rawgraph"]).pick_file(),
+                12 => d.set_file_name(format!("{export_name}.rawgraph")).add_filter("RawGraph project package (*.rawgraph)", &["rawgraph"]).save_file(),
                 3 => d.add_filter("RawGraph graph (*.rawgraph.json)", &["json"]).pick_file(),
                 _ => d.set_file_name(format!("graph{GRAPH_EXT}")).add_filter("RawGraph graph (*.rawgraph.json)", &["json"]).save_file(),
             };
@@ -1230,6 +1244,8 @@ impl App {
             DialogKind::ExportFolder => self.export_ui.out_dir = path.to_string_lossy().into_owned(),
             DialogKind::LocateFile(id) => self.locate_file(id, path),
             DialogKind::CaptionSheet => self.caption_sheet_picked(path),
+            DialogKind::ImportProject => self.library_import_package(&path),
+            DialogKind::ExportProject(id) => self.library_export_package(&id, path),
             DialogKind::SourceFolder(node) => {
                 let folder = path.to_string_lossy().into_owned();
                 if !node_ui::set_source_folder(&mut self.session.project.graph, node, Some(folder)) {
