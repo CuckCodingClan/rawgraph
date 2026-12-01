@@ -239,7 +239,7 @@ Choose a display under **View → Clean feed display**, before or while it is op
 (see Workspaces above for how a missing display is handled). Placement depends on the
 OS/window manager; verify it on your display setup, especially on Wayland.
 
-Drop a folder onto the graph to create a Source there and scan that folder. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
+Drop a folder onto the graph to create a Source there and scan that folder. The ghost wire previews the nearest compatible input. An amber **Replace connection** preview means dropping will replace that input’s wire, leaving the old Source in the graph. One Undo restores the previous graph. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
 
 ## Multiple image inputs
 

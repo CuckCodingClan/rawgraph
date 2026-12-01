@@ -579,7 +579,7 @@ fn folder_target(graph: &Graph, level: Option<NodeId>, pos: Pos2, xf: Xform) -> 
     let source = xf.to_screen(output_port([pos.x, pos.y], 0));
     graph.children(level).into_iter().filter_map(|id| graph.node(id)).flat_map(|node| {
         (0..node.input_len())
-            .filter(move |&port| node.input_type(port) == Some(PortType::Images) && graph.input_edge(node.id, port).is_none())
+            .filter(move |&port| node.input_type(port) == Some(PortType::Images))
             .map(move |port| ((node.id, port), source.distance(xf.to_screen(input_port(node, port)))))
     }).filter(|(_, distance)| *distance <= FOLDER_SNAP_POINTS)
         .min_by(|a, b| a.1.total_cmp(&b.1)).map(|(target, _)| target)
@@ -593,9 +593,12 @@ fn add_dropped_folders(session: &mut Session, pos: Pos2, paths: &[std::path::Pat
         if let Some(group) = level { let _ = session.project.graph.adopt(group, &[id]); }
         if i == 0 {
             if let Some((node, port)) = target {
-                // Recheck because connect_ports replaces occupied single inputs.
-                if session.project.graph.input_edge(node, port).is_none() {
-                    let _ = session.project.graph.connect_ports(id, 0, node, port);
+                // Ordinary image inputs can collect multiple wires. A folder-drop
+                // replacement explicitly clears the target, but only on success.
+                let mut graph = session.project.graph.clone();
+                graph.disconnect(node, port);
+                if graph.connect_ports(id, 0, node, port).is_ok() {
+                    session.project.graph = graph;
                 }
             }
         }
@@ -738,7 +741,13 @@ impl GraphEditor {
                 painter.text(ghost.min + Vec2::new(8.0, 6.0), Align2::LEFT_TOP, "Source", FontId::proportional(14.0 * self.zoom), Color32::WHITE);
                 if let Some((id, port)) = folder_target(&session.project.graph, level, pos, xf) {
                     if let Some(node) = session.project.graph.node(id) {
-                        draw_wire(&painter, xf.to_screen(output_port([pos.x, pos.y], 0)), xf.to_screen(input_port(node, port)), COLOR_IMAGES, self.zoom);
+                        let replacing = session.project.graph.input_edge(id, port).is_some();
+                        let endpoint = xf.to_screen(input_port(node, port));
+                        let color = if replacing { Color32::from_rgb(255, 190, 90) } else { COLOR_IMAGES };
+                        draw_wire(&painter, xf.to_screen(output_port([pos.x, pos.y], 0)), endpoint, color, self.zoom);
+                        if replacing {
+                            painter.text(endpoint + Vec2::new(0.0, -8.0), Align2::CENTER_BOTTOM, "Replace connection", FontId::proportional(12.0), color);
+                        }
                     }
                 }
             }
@@ -1798,7 +1807,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_snap_matches_drop_never_replaces_and_undoes_atomically() {
+    fn folder_snap_replaces_closest_wire_and_undoes_atomically() {
         let mut g = Graph::new();
         let occupied = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
         let free = g.add_node(NodeKind::Contrast, [300.0, 30.0]);
@@ -1808,12 +1817,13 @@ mod tests {
         let original = h.s.project.graph.clone();
         let xf = Xform { origin: Pos2::ZERO, pan: Vec2::ZERO, zoom: 1.0 };
         let pos = Pos2::new(104.0, 0.0);
-        assert_eq!(folder_target(&h.s.project.graph, None, pos, xf), Some((free, 0)));
+        assert_eq!(folder_target(&h.s.project.graph, None, pos, xf), Some((occupied, 0)));
         add_dropped_folders(&mut h.s, pos, &["/test/new".into()], None, xf);
         h.hist.commit_if_changed(&h.s.project.graph, false);
         let added = h.s.selected_node.unwrap();
-        assert_eq!(h.s.project.graph.input_of(free, 0), Some(added));
-        assert_eq!(h.s.project.graph.input_of(occupied, 0), Some(old));
+        assert_eq!(h.s.project.graph.input_of(free, 0), None);
+        assert_eq!(h.s.project.graph.input_of(occupied, 0), Some(added));
+        assert!(h.s.project.graph.node(old).is_some());
         assert_eq!(h.hist.undo().unwrap(), original);
         assert_eq!(folder_target(&original, None, Pos2::new(-1000.0, -1000.0), xf), None);
         let mut s = crate::session::tests::demo_session();
