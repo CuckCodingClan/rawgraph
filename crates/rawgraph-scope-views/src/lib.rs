@@ -26,7 +26,7 @@ mod views;
 pub use layout::{PanelLayout, ScopeKind};
 pub use panel::ScopePanel;
 pub use prepare::{
-    prepare, PrepareSettings, PreparedHistogram, PreparedScopes, PreparedTrace, HISTOGRAM_BINS,
+    analyze_panes, prepare, PrepareSettings, PreparedHistogram, PreparedScopes, PreparedTrace, HISTOGRAM_BINS,
     PARADE_COLUMNS, PARADE_LEVELS, VECTORSCOPE_SIZE, WAVEFORM_COLUMNS, WAVEFORM_LEVELS,
 };
 pub use rawgraph_scopes::{ClipStats, ParadeMode};

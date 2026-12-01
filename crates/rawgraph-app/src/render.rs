@@ -579,8 +579,7 @@ fn worker<B: Backend>(
                     let (_, generation, display, settings, cancel) = cpu_resting.take().unwrap();
                     if !cancel.is_cancelled() {
                         let t = Instant::now();
-                        let set = rawgraph_scopes::analyze(&display, &settings.request());
-                        let prepared = rawgraph_scope_views::prepare(&set, &settings);
+                        let prepared = rawgraph_scope_views::analyze_panes(&display, &settings, false);
                         if !cancel.is_cancelled() {
                             let refined = Refined { generation, prepared, step: settings.step.max(1), scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                             if tx.send(Reply::Refined(Box::new(refined))).is_err() { return; }
@@ -641,10 +640,7 @@ fn read_scopes<B: Backend>(gpu: &mut GpuSession<B>, settings: &PrepareSettings, 
     match gpu.samples(sample_step(step) as u32) {
         Ok(samples) => {
             // The samples are the pixels `analyze` would visit at `step`: analyse them as they are.
-            let mut request = settings.request();
-            request.step = 1;
-            let set = rawgraph_scopes::analyze(&samples, &request);
-            Some(rawgraph_scope_views::prepare(&set, settings))
+            Some(rawgraph_scope_views::analyze_panes(&samples, settings, true))
         }
         Err(e) => {
             eprintln!("GPU preview: scopes could not be read ({e}); the previous scopes stay");

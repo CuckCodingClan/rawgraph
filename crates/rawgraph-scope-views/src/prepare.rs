@@ -24,6 +24,8 @@ pub const HISTOGRAM_BINS: usize = 256;
 /// Everything about the panel that affects the prepared pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrepareSettings {
+    /// Optional per-pane requests; children must not contain further pane requests.
+    pub panes: Vec<PrepareSettings>,
     pub waveform: bool,
     pub parade: bool,
     pub vectorscope: bool,
@@ -51,6 +53,7 @@ pub struct PrepareSettings {
 impl Default for PrepareSettings {
     fn default() -> Self {
         Self {
+            panes: Vec::new(),
             waveform: true,
             parade: true,
             vectorscope: true,
@@ -135,6 +138,8 @@ pub struct PreparedHistogram {
 /// Result of [`prepare`]; contains no egui types and is `Send`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedScopes {
+    /// Shared prepared results for the visible panes, in slot order.
+    pub panes: Vec<std::sync::Arc<PreparedScopes>>,
     /// The settings this data was prepared with.
     pub settings: PrepareSettings,
     pub waveform: Option<PreparedTrace>,
@@ -201,6 +206,7 @@ pub fn prepare(set: &ScopeSet, settings: &PrepareSettings) -> PreparedScopes {
     let gain = s.gain;
     let mode = parade_mode_of(set);
     let mut out = PreparedScopes {
+        panes: Vec::new(),
         settings: s.clone(),
         waveform: None,
         parade: None,
@@ -326,6 +332,40 @@ pub fn prepare(set: &ScopeSet, settings: &PrepareSettings) -> PreparedScopes {
             });
         }
     }
+    out
+}
+
+/// Analyse and prepare visible panes, sharing equal keys within this frame only.
+pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSettings, presampled: bool) -> PreparedScopes {
+    let mut requests = Vec::<(ScopeRequest, ScopeSet)>::new();
+    let mut prepared = Vec::<(PrepareSettings, std::sync::Arc<PreparedScopes>)>::new();
+    let mut panes = Vec::new();
+    for pane in settings.panes.iter().take(9) {
+        if let Some((_, result)) = prepared.iter().find(|(key, _)| key == pane) {
+            panes.push(result.clone());
+            continue;
+        }
+        let mut request = pane.request();
+        if presampled { request.step = 1; }
+        let index = match requests.iter().position(|(key, _)| *key == request) {
+            Some(index) => index,
+            None => {
+                requests.push((request, rawgraph_scopes::analyze(image, &request)));
+                requests.len() - 1
+            }
+        };
+        let result = std::sync::Arc::new(prepare(&requests[index].1, pane));
+        prepared.push((pane.clone(), result.clone()));
+        panes.push(result);
+    }
+    let mut out = if settings.panes.is_empty() {
+        let mut request = settings.request();
+        if presampled { request.step = 1; }
+        prepare(&rawgraph_scopes::analyze(image, &request), settings)
+    } else {
+        prepare(&ScopeSet::default(), settings)
+    };
+    out.panes = panes;
     out
 }
 

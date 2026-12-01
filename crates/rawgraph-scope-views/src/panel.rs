@@ -1,7 +1,7 @@
 //! `ScopePanel`: all four views plus a compact toolbar and an adaptive layout.
 
 use crate::layout::{arrange, content_rect, PanelLayout, ScopeKind};
-use crate::prepare::{prepare, PrepareSettings, PreparedScopes};
+use crate::prepare::{analyze_panes, PrepareSettings, PreparedScopes};
 use crate::readout::{clip_spans, saturation_spans, ReadoutSpan, SpanTone};
 use crate::style::{parade_mode_label, HistogramMode, ScaleKind, ScopeStyle, WaveformMode};
 use crate::views::{
@@ -9,16 +9,19 @@ use crate::views::{
 };
 use egui::text::{LayoutJob, TextFormat};
 use egui::{pos2, Color32, FontId, Rect, Ui, UiBuilder, Vec2};
-use rawgraph_scopes::{analyze, ClipStats, DisplayImage, ParadeMode};
+use rawgraph_scopes::{ClipStats, DisplayImage, ParadeMode};
 
 /// Height of the one-line clipping / saturation readout under the toolbar.
 const READOUT_ROW_H: f32 = 14.0;
 
 /// A slot retains its selection and draw-only settings even when hidden.
-#[derive(Clone)]
 struct Pane {
     kind: ScopeKind,
     style: ScopeStyle,
+    waveform: WaveformView,
+    parade: ParadeView,
+    vectorscope: VectorscopeView,
+    histogram: HistogramView,
 }
 
 /// All four scopes with a toolbar. Embed with [`ScopePanel::show`] and feed it with
@@ -46,6 +49,7 @@ pub struct ScopePanel {
     /// Mean saturation (percent) of the shown data.
     mean_saturation: Option<f32>,
     panes: [Pane; 9],
+    visible_count: usize,
 }
 
 impl Default for ScopePanel {
@@ -70,13 +74,39 @@ impl ScopePanel {
             shown: None,
             clipping: None,
             mean_saturation: None,
-            panes: std::array::from_fn(|i| Pane { kind: ScopeKind::ALL[i % 4], style: ScopeStyle::default() }),
+            panes: std::array::from_fn(|i| Pane { kind: ScopeKind::ALL[i % 4], style: ScopeStyle::default(), waveform: WaveformView::new(), parade: ParadeView::new(), vectorscope: VectorscopeView::new(), histogram: HistogramView::new() }),
+            visible_count: 4,
         }
     }
 
     /// Current state as the settings the pixels have to be prepared with.
     pub fn prepare_settings(&self) -> PrepareSettings {
         PrepareSettings {
+            panes: self.panes.iter().take(self.visible_count).map(|p| {
+                let mut s = PrepareSettings {
+                    waveform: p.kind == ScopeKind::Waveform,
+                    parade: p.kind == ScopeKind::Parade,
+                    vectorscope: p.kind == ScopeKind::Vectorscope,
+                    histogram: p.kind == ScopeKind::Histogram,
+                    step: self.sample_step.max(1),
+                    clipping: self.style.clip_readout,
+                    ..Default::default()
+                };
+                if p.kind != ScopeKind::Histogram {
+                    s.gain = p.style.gain;
+                    s.colourise = p.style.colourise;
+                }
+                if matches!(p.kind, ScopeKind::Waveform | ScopeKind::Parade) {
+                    s.glow = p.style.glow;
+                    s.lowpass = p.style.lowpass;
+                }
+                if p.kind == ScopeKind::Waveform {
+                    s.waveform_mode = p.style.waveform_mode;
+                    s.rgb_overlay = p.style.waveform_rgb;
+                }
+                if p.kind == ScopeKind::Parade { s.parade_mode = p.style.parade_mode; }
+                s
+            }).collect(),
             waveform: self.visible[ScopeKind::Waveform.index()],
             parade: self.visible[ScopeKind::Parade.index()],
             vectorscope: self.visible[ScopeKind::Vectorscope.index()],
@@ -106,6 +136,18 @@ impl ScopePanel {
 
     /// Uploads prepared pixels to the GPU textures. No analysis, no pixel conversion.
     pub fn set_prepared(&mut self, ctx: &egui::Context, prepared: PreparedScopes) {
+        if prepared.settings != self.prepare_settings() { return; }
+        for (index, pane) in self.panes.iter_mut().enumerate() {
+            let data = prepared.panes.get(index);
+            let wave = data.and_then(|d| d.waveform.as_ref());
+            let parade = data.and_then(|d| d.parade_traces().map(|t| (d.parade_mode, t)));
+            let vector = data.and_then(|d| d.vectorscope.as_ref());
+            let hist = data.and_then(|d| d.histogram.as_ref());
+            match wave { Some(t) => pane.waveform.set_pixels(ctx, t), None => pane.waveform.clear() }
+            match parade { Some((mode, t)) => pane.parade.set_planes(ctx, mode, t), None => pane.parade.clear() }
+            match vector { Some(t) => pane.vectorscope.set_pixels(ctx, t), None => pane.vectorscope.clear() }
+            match hist { Some(t) => pane.histogram.set_prepared(t), None => pane.histogram.clear() }
+        }
         match &prepared.waveform {
             Some(t) => self.waveform.set_pixels(ctx, t),
             None => self.waveform.clear(),
@@ -114,8 +156,8 @@ impl ScopePanel {
             Some(t) => self.parade.set_planes(ctx, prepared.parade_mode, t),
             None => self.parade.clear(),
         }
-        self.clipping = prepared.clipping;
-        self.mean_saturation = prepared.mean_saturation;
+        self.clipping = prepared.clipping.or_else(|| prepared.panes.iter().find_map(|p| p.clipping));
+        self.mean_saturation = prepared.mean_saturation.or_else(|| prepared.panes.iter().find_map(|p| p.mean_saturation));
         match &prepared.vectorscope {
             Some(t) => self.vectorscope.set_pixels(ctx, t),
             None => self.vectorscope.clear(),
@@ -132,8 +174,7 @@ impl ScopePanel {
     /// steps on a worker thread.
     pub fn set_image(&mut self, ctx: &egui::Context, img: &DisplayImage) {
         let settings = self.prepare_settings();
-        let set = analyze(img, &settings.request());
-        let prepared = prepare(&set, &settings);
+        let prepared = analyze_panes(img, &settings, false);
         self.set_prepared(ctx, prepared);
     }
 
@@ -143,6 +184,9 @@ impl ScopePanel {
         self.parade.clear();
         self.vectorscope.clear();
         self.histogram.clear();
+        for pane in &mut self.panes {
+            pane.waveform.clear(); pane.parade.clear(); pane.vectorscope.clear(); pane.histogram.clear();
+        }
         self.clipping = None;
         self.mean_saturation = None;
         self.shown = None;
@@ -165,6 +209,7 @@ impl ScopePanel {
     }
 
     /// The waveform mode in force: the old `waveform_rgb` flag wins over the mode field.
+    #[cfg(test)]
     fn effective_waveform_mode(&self) -> WaveformMode {
         if self.style.waveform_rgb {
             WaveformMode::Rgb
@@ -236,37 +281,6 @@ impl ScopePanel {
             });
     }
 
-    /// Waveform mode picker; keeps the old `waveform_rgb` flag in step.
-    fn waveform_mode_combo(&mut self, ui: &mut Ui) {
-        let mut mode = self.effective_waveform_mode();
-        egui::ComboBox::from_id_salt("scope-wave-mode")
-            .selected_text(format!("Wave {}", mode.label()))
-            .width(72.0)
-            .show_ui(ui, |ui| {
-                for m in WaveformMode::ALL {
-                    ui.selectable_value(&mut mode, m, m.label());
-                }
-            });
-        self.style.waveform_mode = mode;
-        self.style.waveform_rgb = mode == WaveformMode::Rgb;
-    }
-
-    fn options(&mut self, ui: &mut Ui) {
-        ui.label("Gain");
-        ui.add(egui::Slider::new(&mut self.style.gain, 0.25..=4.0).logarithmic(true).fixed_decimals(2));
-        ui.horizontal(|ui| { ui.label("Waveform"); self.waveform_mode_combo(ui); });
-        ui.horizontal(|ui| {
-            ui.label("Parade");
-            for m in [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr] {
-                ui.selectable_value(&mut self.style.parade_mode, m, parade_mode_label(m));
-            }
-        });
-        ui.checkbox(&mut self.style.lowpass, "Low-pass (wave / parade)");
-        ui.checkbox(&mut self.style.colourise, "Colorize");
-        ui.checkbox(&mut self.style.glow, "Glow");
-        ui.checkbox(&mut self.style.clip_readout, "Clip + saturation readout");
-    }
-
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             for (layout, icon, name) in [
@@ -285,8 +299,7 @@ impl ScopePanel {
                 }
             }
             ui.menu_button("Shared analysis", |ui| {
-                ui.label("These affect all panes of the same scope type.");
-                self.options(ui);
+                ui.checkbox(&mut self.style.clip_readout, "Clip + saturation readout");
                 ui.separator();
                 self.layout_combo(ui);
                 if self.layout == PanelLayout::Auto { self.focus_combo(ui); }
@@ -313,6 +326,7 @@ impl ScopePanel {
             }
             let area = Rect::from_min_max(pos2(full.left(), top), full.max);
             let cells = arrange(self.layout, area, self.focus);
+            self.visible_count = cells.len();
             self.visible = [false; 4];
             for i in 0..cells.len() {
                 self.visible[self.panes[i].kind.index()] = true;
@@ -339,8 +353,27 @@ impl ScopePanel {
                                     ui.checkbox(&mut pane.style.targets_100, "100% targets");
                                     ui.checkbox(&mut pane.style.skin_line, "Skin line");
                                 }
-                                ScopeKind::Waveform | ScopeKind::Parade => {
+                                ScopeKind::Waveform => {
+                                    for mode in WaveformMode::ALL {
+                                        if ui.selectable_value(&mut pane.style.waveform_mode, mode, mode.label()).changed() {
+                                            pane.style.waveform_rgb = mode == WaveformMode::Rgb;
+                                        }
+                                    }
                                     ui.checkbox(&mut pane.style.clip_markers, "Clip markers");
+                                }
+                                ScopeKind::Parade => {
+                                    for mode in [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr] {
+                                        ui.selectable_value(&mut pane.style.parade_mode, mode, parade_mode_label(mode));
+                                    }
+                                    ui.checkbox(&mut pane.style.clip_markers, "Clip markers");
+                                }
+                            }
+                            if pane.kind != ScopeKind::Histogram {
+                                ui.add(egui::Slider::new(&mut pane.style.gain, 0.25..=4.0).logarithmic(true).text("Gain"));
+                                ui.checkbox(&mut pane.style.colourise, "Colorize");
+                                if matches!(pane.kind, ScopeKind::Waveform | ScopeKind::Parade) {
+                                    ui.checkbox(&mut pane.style.glow, "Glow");
+                                    ui.checkbox(&mut pane.style.lowpass, "Low-pass");
                                 }
                             }
                             if matches!(pane.kind, ScopeKind::Waveform | ScopeKind::Parade | ScopeKind::Histogram) {
@@ -354,16 +387,16 @@ impl ScopePanel {
                     });
                 });
                 let content = content_rect(cell);
-                let pane = &self.panes[i];
+                let pane = &mut self.panes[i];
                 let mut style = pane.style.clone();
                 style.pointer_override = self.simulated_pointer.map(|v| full.min + v);
                 ui.scope_builder(UiBuilder::new().id_salt(("scope-content", i)).max_rect(content), |ui| {
                     ui.set_clip_rect(clip.intersect(content));
                     match pane.kind {
-                        ScopeKind::Waveform => self.waveform.show(ui, &style),
-                        ScopeKind::Parade => self.parade.show(ui, &style),
-                        ScopeKind::Vectorscope => self.vectorscope.show(ui, &style),
-                        ScopeKind::Histogram => self.histogram.show(ui, &style),
+                        ScopeKind::Waveform => pane.waveform.show(ui, &style),
+                        ScopeKind::Parade => pane.parade.show(ui, &style),
+                        ScopeKind::Vectorscope => pane.vectorscope.show(ui, &style),
+                        ScopeKind::Histogram => pane.histogram.show(ui, &style),
                     };
                 });
             }
@@ -465,6 +498,29 @@ mod tests {
         click(&mut panel, &ctx, p);
         assert!(!panel.panes[0].style.zoom);
         assert_eq!(panel.panes[0].kind, ScopeKind::Vectorscope);
+    }
+
+    #[test]
+    fn same_scope_modes_prepare_distinct_pixels_and_identical_panes_share() {
+        let mut panel = ScopePanel::new();
+        panel.visible_count = 3;
+        for p in &mut panel.panes[..3] { p.kind = ScopeKind::Waveform; }
+        panel.panes[0].style.waveform_mode = WaveformMode::Red;
+        panel.panes[1].style.waveform_mode = WaveformMode::Blue;
+        panel.panes[2].style.waveform_mode = WaveformMode::Red;
+        let settings = panel.prepare_settings();
+        let image = patterns::flat(64, 32, [0.8, 0.3, 0.1]);
+        let prepared = analyze_panes(&image, &settings, false);
+        assert_ne!(prepared.panes[0].waveform.as_ref().unwrap().rgba, prepared.panes[1].waveform.as_ref().unwrap().rgba);
+        assert!(std::sync::Arc::ptr_eq(&prepared.panes[0], &prepared.panes[2]));
+        let ctx = egui::Context::default();
+        panel.set_prepared(&ctx, prepared);
+        assert!(!panel.needs_refresh());
+        panel.panes[1].kind = ScopeKind::Parade;
+        panel.panes[1].style.parade_mode = ParadeMode::YCbCr;
+        let result = analyze_panes(&image, &panel.prepare_settings(), false);
+        assert_eq!(result.panes[1].parade_mode, ParadeMode::YCbCr);
+        assert_eq!(result.panes[1].parade_traces().unwrap().len(), 3);
     }
 
     #[test]
