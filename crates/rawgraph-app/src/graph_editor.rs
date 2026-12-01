@@ -578,10 +578,9 @@ const FOLDER_SNAP_POINTS: f32 = 48.0;
 fn folder_target(graph: &Graph, level: Option<NodeId>, pos: Pos2, xf: Xform) -> Option<(NodeId, usize)> {
     let source = xf.to_screen(output_port([pos.x, pos.y], 0));
     graph.children(level).into_iter().filter_map(|id| graph.node(id)).flat_map(|node| {
-        (0..node.input_len()).filter_map(move |port| {
-            (node.input_type(port) == Some(PortType::Images) && graph.input_edge(node.id, port).is_none())
-                .then(|| ((node.id, port), source.distance(xf.to_screen(input_port(node, port)))))
-        })
+        (0..node.input_len())
+            .filter(move |&port| node.input_type(port) == Some(PortType::Images) && graph.input_edge(node.id, port).is_none())
+            .map(move |port| ((node.id, port), source.distance(xf.to_screen(input_port(node, port)))))
     }).filter(|(_, distance)| *distance <= FOLDER_SNAP_POINTS)
         .min_by(|a, b| a.1.total_cmp(&b.1)).map(|(target, _)| target)
 }
