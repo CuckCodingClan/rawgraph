@@ -543,6 +543,8 @@ pub struct App {
     last_key: Option<RequestKey>,
     detail_size: Option<u32>,
     detail_generation: Option<u64>,
+    preview_generation: Option<u64>,
+    shown_preview_generation: Option<u64>,
     frame_info: Option<FrameInfo>,
     last_error: Option<String>,
     show_shortcuts: bool,
@@ -891,6 +893,8 @@ impl App {
             last_key: None,
             detail_size: None,
             detail_generation: None,
+            preview_generation: None,
+            shown_preview_generation: None,
             frame_info: None,
             last_error: None,
             show_shortcuts: false,
@@ -1678,6 +1682,9 @@ impl App {
             }
             match reply {
                 Reply::Frame(f) => {
+                    if Some(f.generation) == self.preview_generation {
+                        self.shown_preview_generation = Some(f.generation);
+                    }
                     if !self.compare.active() { self.scopes_stale = false; }
                     self.apply_frame(ctx, &f);
                 }
@@ -1958,7 +1965,7 @@ impl App {
             self.viewer.excluded = None;
             self.viewer.error = None;
             self.viewer.rendering();
-            self.renderer.submit_with(self.session.project.graph.clone(), node, port, key.image, self.session.view, key.scopes.clone(), key.overlay, hints);
+            self.preview_generation = Some(self.renderer.submit_with(self.session.project.graph.clone(), node, port, key.image, self.session.view, key.scopes.clone(), key.overlay, hints));
             self.submits += 1;
             self.submitted_at = Some(Instant::now());
             self.last_key = Some(key);
@@ -1967,6 +1974,7 @@ impl App {
 
     fn submit_detail_if_needed(&mut self, ctx: &egui::Context, gesture: bool) {
         if self.compare.active() || gesture || self.viewer.awaiting_final() { return; }
+        if self.preview_generation.is_none() || self.preview_generation != self.shown_preview_generation { return; }
         let Some(key) = self.last_key.as_ref() else { return };
         let Some((w, h)) = self.session.provider.full_size_of(key.image) else { return };
         let max = w.max(h).min(ctx.input(|i| i.max_texture_side) as u32);
@@ -4345,6 +4353,21 @@ mod tests {
         }
         assert!(app.viewer.frame_size[0] > preview[0]);
         assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(3.0));
+        // A new edit retains the old texture while its preview is pending. Detail
+        // must not cancel that preview, even though a final frame was shown before.
+        app.last_key = None;
+        app.submit_if_needed();
+        let new_preview = app.preview_generation.unwrap();
+        assert_ne!(app.shown_preview_generation, Some(new_preview));
+        ctx.run_ui(egui::RawInput::default(), |_| app.submit_detail_if_needed(&ctx, false)).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_none());
+        while app.shown_preview_generation != Some(new_preview) {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "updated preview did not arrive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ctx.run_ui(egui::RawInput::default(), |_| app.submit_detail_if_needed(&ctx, false)).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_some());
         app.shutdown();
     }
 

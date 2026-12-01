@@ -182,6 +182,7 @@ impl Reply {
 pub struct FrameGate {
     submitted: u64,
     shown: u64,
+    details: std::collections::BTreeSet<u64>,
 }
 
 impl FrameGate {
@@ -192,8 +193,10 @@ impl FrameGate {
 
     /// True if a reply with this generation should be applied.
     pub fn accept(&mut self, generation: u64) -> bool {
-        if generation == self.submitted && generation > self.shown {
+        let detail = self.details.contains(&generation);
+        if generation > self.shown && generation <= self.submitted && (!detail || generation == self.submitted) {
             self.shown = generation;
+            self.details.retain(|&g| g > generation);
             true
         } else {
             false
@@ -308,6 +311,9 @@ impl Renderer {
         self.cancel.cancel();
         self.cancel = CancelToken::new();
         let generation = self.gate.next_generation();
+        if detail_provider.is_some() {
+            self.gate.details.insert(generation);
+        }
         let request = Request { generation, graph, node, port, image, view, scopes, overlay, hints, cancel: self.cancel.clone(), detail_provider };
         // A dead worker is reported through `is_alive`; nothing to do here.
         let _ = self.tx.send(Msg::Render(request));
@@ -1188,12 +1194,26 @@ mod tests {
         let g2 = gate.next_generation();
         let g3 = gate.next_generation();
         assert!(gate.pending());
-        assert!(!gate.accept(g2), "a superseded reply is dropped");
+        assert!(gate.accept(g2), "a newer preview is shown even with a later request pending");
         assert!(gate.pending());
         assert!(!gate.accept(g1), "an older reply arriving late is dropped");
         assert!(!gate.accept(g2), "a duplicate is dropped");
         assert!(gate.accept(g3));
         assert!(!gate.pending());
+    }
+
+    #[test]
+    fn superseded_detail_cannot_replace_a_preview() {
+        let mut gate = FrameGate::default();
+        let preview = gate.next_generation();
+        assert!(gate.accept(preview));
+        let detail = gate.next_generation();
+        gate.details.insert(detail);
+        let next_preview = gate.next_generation();
+        assert!(!gate.accept(detail));
+        assert!(!gate.accept(detail));
+        assert!(gate.accept(next_preview));
+        assert!(!gate.accept(detail));
     }
 
     #[test]
