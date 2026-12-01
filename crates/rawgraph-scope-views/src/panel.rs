@@ -196,6 +196,8 @@ impl ScopePanel {
         let text = match self.layout {
             PanelLayout::Auto => "Auto",
             PanelLayout::Grid2x2 => "2 x 2",
+            PanelLayout::Wide2 => "Side by side",
+            PanelLayout::Grid3x3 => "3 x 3",
             PanelLayout::Row4 => "Row",
             PanelLayout::Column4 => "Column",
             PanelLayout::Single(k) => k.short(),
@@ -206,6 +208,8 @@ impl ScopePanel {
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.layout, PanelLayout::Auto, "Auto");
                 ui.selectable_value(&mut self.layout, PanelLayout::Grid2x2, "2 x 2");
+                ui.selectable_value(&mut self.layout, PanelLayout::Wide2, "Side by side");
+                ui.selectable_value(&mut self.layout, PanelLayout::Grid3x3, "3 x 3");
                 ui.selectable_value(&mut self.layout, PanelLayout::Row4, "Row of four");
                 ui.selectable_value(&mut self.layout, PanelLayout::Column4, "Column of four");
                 for k in ScopeKind::ALL {

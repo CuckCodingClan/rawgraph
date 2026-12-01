@@ -50,6 +50,10 @@ impl ScopeKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelLayout {
     Auto,
+    /// Two panes side by side.
+    Wide2,
+    /// Nine panes in a 3x3 grid.
+    Grid3x3,
     /// All four scopes in a 2x2 grid.
     Grid2x2,
     /// Four scopes side by side.
@@ -64,6 +68,7 @@ pub enum PanelLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Grid2x2,
+    Grid3x3,
     Row4,
     Column4,
     /// Two scopes side by side.
@@ -102,6 +107,8 @@ pub fn resolve(layout: PanelLayout, w: f32, h: f32) -> Shape {
     match layout {
         PanelLayout::Auto => auto_shape(w, h),
         PanelLayout::Grid2x2 => Shape::Grid2x2,
+        PanelLayout::Wide2 => Shape::Wide2,
+        PanelLayout::Grid3x3 => Shape::Grid3x3,
         PanelLayout::Row4 => Shape::Row4,
         PanelLayout::Column4 => Shape::Column4,
         PanelLayout::Single(_) => Shape::Single,
@@ -109,13 +116,15 @@ pub fn resolve(layout: PanelLayout, w: f32, h: f32) -> Shape {
 }
 
 fn split(area: Rect, cols: usize, rows: usize) -> Vec<Rect> {
-    let w = ((area.width() - GAP * (cols as f32 - 1.0)) / cols as f32).max(0.0);
-    let h = ((area.height() - GAP * (rows as f32 - 1.0)) / rows as f32).max(0.0);
+    let gx = if cols > 1 { GAP.min(area.width().max(0.0) / (cols - 1) as f32) } else { 0.0 };
+    let gy = if rows > 1 { GAP.min(area.height().max(0.0) / (rows - 1) as f32) } else { 0.0 };
+    let w = ((area.width() - gx * (cols as f32 - 1.0)) / cols as f32).max(0.0);
+    let h = ((area.height() - gy * (rows as f32 - 1.0)) / rows as f32).max(0.0);
     let mut v = Vec::new();
     for r in 0..rows {
         for c in 0..cols {
             v.push(Rect::from_min_size(
-                pos2(area.left() + c as f32 * (w + GAP), area.top() + r as f32 * (h + GAP)),
+                pos2(area.left() + c as f32 * (w + gx), area.top() + r as f32 * (h + gy)),
                 vec2(w, h),
             ));
         }
@@ -134,6 +143,7 @@ pub fn arrange(layout: PanelLayout, area: Rect, focus: ScopeKind) -> Vec<(ScopeK
     let four = ScopeKind::ALL;
     match shape {
         Shape::Grid2x2 => four.into_iter().zip(split(area, 2, 2)).collect(),
+        Shape::Grid3x3 => four.into_iter().cycle().take(9).zip(split(area, 3, 3)).collect(),
         Shape::Row4 => four.into_iter().zip(split(area, 4, 1)).collect(),
         Shape::Column4 => four.into_iter().zip(split(area, 1, 4)).collect(),
         Shape::Wide2 => [main, main.companion()].into_iter().zip(split(area, 2, 1)).collect(),
@@ -218,5 +228,19 @@ mod tests {
         let c = arrange(PanelLayout::Single(ScopeKind::Parade), a, ScopeKind::Waveform);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].0, ScopeKind::Parade);
+    }
+
+    #[test]
+    fn new_layouts_fit_even_very_narrow_areas() {
+        for (layout, count) in [(PanelLayout::Wide2, 2), (PanelLayout::Grid3x3, 9)] {
+            for (w, h) in [(1.0, 1.0), (120.0, 400.0), (900.0, 600.0)] {
+                let a = area(w, h);
+                let cells = arrange(layout, a, ScopeKind::Waveform);
+                assert_eq!(cells.len(), count);
+                for (_, cell) in cells {
+                    assert!(a.expand(0.001).contains_rect(cell), "{layout:?}: {cell:?}");
+                }
+            }
+        }
     }
 }
