@@ -572,10 +572,34 @@ fn native_drop_pos(ctx: &egui::Context, canvas: Rect) -> Option<Pos2> {
     ctx.input(|i| i.pointer.hover_pos()).filter(|p| canvas.contains(*p))
 }
 
-fn add_dropped_folders(session: &mut Session, pos: Pos2, paths: &[std::path::PathBuf]) {
+// Measure from the ghost's output, in screen points, so zoom does not change
+// the physical snap radius. Group inputs are resolved by input_edge.
+const FOLDER_SNAP_POINTS: f32 = 48.0;
+fn folder_target(graph: &Graph, level: Option<NodeId>, pos: Pos2, xf: Xform) -> Option<(NodeId, usize)> {
+    let source = xf.to_screen(output_port([pos.x, pos.y], 0));
+    graph.children(level).into_iter().filter_map(|id| graph.node(id)).flat_map(|node| {
+        (0..node.input_len()).filter_map(move |port| {
+            (node.input_type(port) == Some(PortType::Images) && graph.input_edge(node.id, port).is_none())
+                .then(|| ((node.id, port), source.distance(xf.to_screen(input_port(node, port)))))
+        })
+    }).filter(|(_, distance)| *distance <= FOLDER_SNAP_POINTS)
+        .min_by(|a, b| a.1.total_cmp(&b.1)).map(|(target, _)| target)
+}
+
+fn add_dropped_folders(session: &mut Session, pos: Pos2, paths: &[std::path::PathBuf], level: Option<NodeId>, xf: Xform) {
+    let target = folder_target(&session.project.graph, level, pos, xf);
     for (i, path) in paths.iter().enumerate() {
         let id = session.project.graph.add_node(NodeKind::Source, [pos.x, pos.y + i as f32 * 160.0]);
         crate::node_ui::set_source_folder(&mut session.project.graph, id, Some(path.to_string_lossy().into_owned()));
+        if let Some(group) = level { let _ = session.project.graph.adopt(group, &[id]); }
+        if i == 0 {
+            if let Some((node, port)) = target {
+                // Recheck because connect_ports replaces occupied single inputs.
+                if session.project.graph.input_edge(node, port).is_none() {
+                    let _ = session.project.graph.connect_ports(id, 0, node, port);
+                }
+            }
+        }
         session.set_node_selection(NodeSelection::single(id));
     }
     session.dirty = true;
@@ -635,14 +659,7 @@ impl GraphEditor {
                 } else {
                     let xf = Xform { origin: rect.min, pan: self.pan, zoom: self.zoom };
                     let graph_pos = xf.to_graph(pos);
-                    let known: std::collections::HashSet<NodeId> = session.project.graph.nodes().map(|n| n.id).collect();
-                    add_dropped_folders(session, graph_pos, &paths);
-                    if let Some(open) = level {
-                        let fresh: Vec<NodeId> = session.project.graph.nodes().map(|n| n.id).filter(|id| !known.contains(id)).collect();
-                        if let Err(e) = session.project.graph.adopt(open, &fresh) {
-                            status.error(e.to_string());
-                        }
-                    }
+                    add_dropped_folders(session, graph_pos, &paths, level, xf);
                     status.info(format!("Added {} Source node(s)", paths.len()));
                 }
             }
@@ -708,6 +725,25 @@ impl GraphEditor {
         let additive = mods.shift || mods.command;
 
         self.paint_grid(&painter, rect, &xf);
+        // HoveredFile provides paths but not positions; on Windows DragOver
+        // itself emits no winit event, so continuous preview depends on frames
+        // actually being delivered during the native OLE drag.
+        let folder_hover = ctx.input(|i| i.raw.hovered_files.iter().any(|f| f.path.as_ref().is_some_and(|p| p.is_dir())));
+        if folder_hover && !session.demo {
+            ctx.request_repaint();
+            if let Some(screen) = native_drop_pos(&ctx, rect) {
+                let pos = xf.to_graph(screen);
+                let ghost = Rect::from_min_size(screen, node_size(NodeKind::Source) * self.zoom);
+                painter.rect_filled(ghost, 4.0, Color32::from_rgba_unmultiplied(52, 104, 70, 120));
+                painter.rect_stroke(ghost, 4.0, Stroke::new(1.5, COLOR_IMAGES), StrokeKind::Inside);
+                painter.text(ghost.min + Vec2::new(8.0, 6.0), Align2::LEFT_TOP, "Source", FontId::proportional(14.0 * self.zoom), Color32::WHITE);
+                if let Some((id, port)) = folder_target(&session.project.graph, level, pos, xf) {
+                    if let Some(node) = session.project.graph.node(id) {
+                        draw_wire(&painter, xf.to_screen(output_port([pos.x, pos.y], 0)), xf.to_screen(input_port(node, port)), COLOR_IMAGES, self.zoom);
+                    }
+                }
+            }
+        }
 
         // Rubber band: dragging on empty space selects the nodes it touches.
         if bg.drag_started_by(egui::PointerButton::Primary) && !space && self.conn.is_none() && self.search.is_none() {
@@ -1750,7 +1786,7 @@ mod tests {
         session.new_project();
         let before = crate::node_ui::source_states(&session.project.graph);
         let paths = vec![std::path::PathBuf::from("/test/a"), std::path::PathBuf::from("/test/b")];
-        add_dropped_folders(&mut session, Pos2::new(40.0, 60.0), &paths);
+        add_dropped_folders(&mut session, Pos2::new(40.0, 60.0), &paths, None, Xform { origin: Pos2::ZERO, pan: Vec2::ZERO, zoom: 1.0 });
         let after = crate::node_ui::source_states(&session.project.graph);
         let scans = crate::node_ui::scans_needed(&before, &after, &|_, _| false);
         assert_eq!(scans.len(), 2);
@@ -1760,6 +1796,32 @@ mod tests {
         assert_eq!(created[0].pos, [40.0, 60.0]);
         assert_eq!(created[1].pos, [40.0, 220.0]);
         assert!(session.dirty);
+    }
+
+    #[test]
+    fn folder_snap_matches_drop_never_replaces_and_undoes_atomically() {
+        let mut g = Graph::new();
+        let occupied = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
+        let free = g.add_node(NodeKind::Contrast, [300.0, 30.0]);
+        let old = g.add_node(NodeKind::Source, [-400.0, 0.0]);
+        g.connect_ports(old, 0, occupied, 0).unwrap();
+        let mut h = Harness::new(g);
+        let original = h.s.project.graph.clone();
+        let xf = Xform { origin: Pos2::ZERO, pan: Vec2::ZERO, zoom: 1.0 };
+        let pos = Pos2::new(104.0, 0.0);
+        assert_eq!(folder_target(&h.s.project.graph, None, pos, xf), Some((free, 0)));
+        add_dropped_folders(&mut h.s, pos, &["/test/new".into()], None, xf);
+        h.hist.commit_if_changed(&h.s.project.graph, false);
+        let added = h.s.selected_node.unwrap();
+        assert_eq!(h.s.project.graph.input_of(free, 0), Some(added));
+        assert_eq!(h.s.project.graph.input_of(occupied, 0), Some(old));
+        assert_eq!(h.hist.undo().unwrap(), original);
+        assert_eq!(folder_target(&original, None, Pos2::new(-1000.0, -1000.0), xf), None);
+        let mut s = crate::session::tests::demo_session();
+        s.new_project();
+        let before = s.project.graph.edges().len();
+        add_dropped_folders(&mut s, Pos2::new(-1000.0, -1000.0), &["/test/free".into()], None, xf);
+        assert_eq!(s.project.graph.edges().len(), before);
     }
 
     #[test]
