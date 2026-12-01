@@ -1,7 +1,7 @@
 //! Font-independent action icons, with accessible labels.
 use eframe::egui::{self, pos2, vec2, Response, Sense, Stroke, Ui};
 
-pub enum Icon { Reset, Delete, Pin, Unpin, Gallery, Scopes, Metadata, Controls, SortAscending, SortDescending }
+pub enum Icon { Reset, Delete, Pin, Unpin, Gallery, Scopes, Metadata, Controls, SortAscending, SortDescending, Home }
 
 pub fn button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(26.0, 24.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -25,6 +25,10 @@ fn draw(p: &egui::Painter, c: egui::Pos2, stroke: Stroke, icon: Icon) {
     let line = |points: Vec<egui::Pos2>| { p.add(egui::Shape::line(points, stroke)); };
     let rect = |x0: f32, y0: f32, x1: f32, y1: f32| line(vec![pt(x0,y0),pt(x1,y0),pt(x1,y1),pt(x0,y1),pt(x0,y0)]);
     match icon {
+        Icon::Home => {
+            line(vec![pt(-7.0,0.0), pt(0.0,-6.5), pt(7.0,0.0)]);
+            line(vec![pt(-5.0,-1.8), pt(-5.0,6.0), pt(-1.6,6.0), pt(-1.6,2.0), pt(1.6,2.0), pt(1.6,6.0), pt(5.0,6.0), pt(5.0,-1.8)]);
+        }
         Icon::Reset => { line(vec![pt(-5.0,-3.0),pt(-2.0,-6.0),pt(3.0,-6.0),pt(6.0,-3.0),pt(6.0,2.0),pt(3.0,5.0),pt(-2.0,5.0),pt(-5.0,2.0)]); line(vec![pt(-6.0,-6.0),pt(-5.0,-3.0),pt(-2.0,-3.0)]); }
         Icon::Delete => { line(vec![pt(-6.0,-5.0),pt(6.0,-5.0)]); line(vec![pt(-3.0,-5.0),pt(-2.0,-7.0),pt(2.0,-7.0),pt(3.0,-5.0)]); line(vec![pt(-4.0,-3.0),pt(-3.0,6.0),pt(3.0,6.0),pt(4.0,-3.0)]); }
         Icon::Pin | Icon::Unpin => { line(vec![pt(-3.0,-6.0),pt(3.0,-6.0),pt(2.0,-1.0),pt(5.0,2.0),pt(-5.0,2.0),pt(-2.0,-1.0),pt(-3.0,-6.0)]); line(vec![pt(0.0,2.0),pt(0.0,7.0)]); if matches!(icon, Icon::Unpin) { line(vec![pt(-7.0,-7.0),pt(7.0,7.0)]); } }

@@ -2947,6 +2947,25 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let row = ui.available_rect_before_wrap();
+        let mut button = ui.new_child(egui::UiBuilder::new().id_salt("project-manager-button").max_rect(row)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let response = crate::icons::button(&mut button, crate::icons::Icon::Home, "Project Manager", true);
+        if response.clicked() {
+            self.library_window = true;
+        }
+        // Lay out status content independently so it cannot cover or displace the button.
+        let mut details = row;
+        details.max.x = (response.rect.left() - ui.spacing().item_spacing.x).max(row.left());
+        let mut status = ui.new_child(egui::UiBuilder::new().id_salt("status-details").max_rect(details));
+        status.set_clip_rect(details.intersect(ui.clip_rect()));
+        self.status_details(&mut status);
+        let mut used = row;
+        used.max.y = response.rect.bottom().max(status.min_rect().bottom());
+        ui.allocate_rect(used, egui::Sense::hover());
+    }
+
+    fn status_details(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             // Place the recovery indicator before variable-width status and job content.
             let last = self.last_recovery_ms.map_or_else(|| "No recovery copy has been written yet.".to_owned(), |ms| format!("Last recovery copy: {}", crate::clock::local_stamp(ms)));
@@ -4131,6 +4150,31 @@ mod tests {
         assert!(!notice_clips.is_empty(), "notice was not painted");
         assert!(notice_clips.iter().all(|clip| !clip.intersects(indicator)), "notice can obscure autosave");
         out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn status_bar_project_manager_button_stays_at_right_and_opens_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        app.status.info("Long status message ".repeat(100));
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 100.0));
+        let frame = |app: &mut App, events| {
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                egui::Panel::bottom("test-status").show(ui, |ui| app.status_bar(ui));
+            }).drop_without_applying_deltas();
+        };
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        assert!(!app.library_window);
+        let rect: egui::Rect = ctx.data(|d| d.get_temp(egui::Id::unique(("test-icon", "Project Manager")))).unwrap();
+        assert!(screen.contains_rect(rect) && rect.right() > 285.0 && rect.bottom() > 85.0, "{rect:?}");
+        let pos = rect.center();
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(&mut app, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        assert!(app.library_window);
     }
 
     fn load_gallery(app: &mut App) {
