@@ -1,7 +1,8 @@
-//! Font-independent action icons, with accessible labels.
+//! Action buttons with accessible labels. The icon drawings are SVG files in `assets/icons/`
+//! (see `rawgraph-icons`); only the procedural choice swatches below are still drawn in code.
 use eframe::egui::{self, pos2, vec2, Response, Sense, Stroke, Ui};
 
-pub enum Icon { Reset, Delete, Pin, Unpin, Gallery, Scopes, Metadata, Controls, SortAscending, SortDescending, Home }
+pub use rawgraph_icons::Icon;
 
 pub fn button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(26.0, 24.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -9,42 +10,14 @@ pub fn button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("test-icon", label)), rect));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let visuals = ui.style().interact(&response);
-    let stroke = Stroke::new(1.6, if enabled { visuals.fg_stroke.color } else { ui.visuals().weak_text_color() });
+    let tint = if enabled { visuals.fg_stroke.color } else { ui.visuals().weak_text_color() };
     let p = ui.painter();
     p.rect_filled(rect, 3.0, visuals.bg_fill);
     if enabled && response.has_focus() {
         p.rect_stroke(rect.shrink(1.0), 3.0, Stroke::new(2.0, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
     }
-    draw(p, rect.center(), stroke, icon);
+    rawgraph_icons::paint(p, icon, rect.center(), tint);
     response.on_hover_text(label)
-}
-
-/// The line drawing of an icon, centred on `c` (about 14 x 14 points).
-fn draw(p: &egui::Painter, c: egui::Pos2, stroke: Stroke, icon: Icon) {
-    let pt = |x: f32, y: f32| pos2(c.x + x, c.y + y);
-    let line = |points: Vec<egui::Pos2>| { p.add(egui::Shape::line(points, stroke)); };
-    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| line(vec![pt(x0,y0),pt(x1,y0),pt(x1,y1),pt(x0,y1),pt(x0,y0)]);
-    match icon {
-        Icon::Home => {
-            line(vec![pt(-7.0,0.0), pt(0.0,-6.5), pt(7.0,0.0)]);
-            line(vec![pt(-5.0,-1.8), pt(-5.0,6.0), pt(-1.6,6.0), pt(-1.6,2.0), pt(1.6,2.0), pt(1.6,6.0), pt(5.0,6.0), pt(5.0,-1.8)]);
-        }
-        Icon::Reset => { line(vec![pt(-5.0,-3.0),pt(-2.0,-6.0),pt(3.0,-6.0),pt(6.0,-3.0),pt(6.0,2.0),pt(3.0,5.0),pt(-2.0,5.0),pt(-5.0,2.0)]); line(vec![pt(-6.0,-6.0),pt(-5.0,-3.0),pt(-2.0,-3.0)]); }
-        Icon::Delete => { line(vec![pt(-6.0,-5.0),pt(6.0,-5.0)]); line(vec![pt(-3.0,-5.0),pt(-2.0,-7.0),pt(2.0,-7.0),pt(3.0,-5.0)]); line(vec![pt(-4.0,-3.0),pt(-3.0,6.0),pt(3.0,6.0),pt(4.0,-3.0)]); }
-        Icon::Pin | Icon::Unpin => { line(vec![pt(-3.0,-6.0),pt(3.0,-6.0),pt(2.0,-1.0),pt(5.0,2.0),pt(-5.0,2.0),pt(-2.0,-1.0),pt(-3.0,-6.0)]); line(vec![pt(0.0,2.0),pt(0.0,7.0)]); if matches!(icon, Icon::Unpin) { line(vec![pt(-7.0,-7.0),pt(7.0,7.0)]); } }
-        Icon::Gallery => { rect(-6.5,-6.0,-1.0,-1.0); rect(1.0,-6.0,6.5,-1.0); rect(-6.5,1.0,-1.0,6.0); rect(1.0,1.0,6.5,6.0); }
-        Icon::Scopes => { rect(-7.0,-6.0,7.0,6.0); line(vec![pt(-5.0,3.0),pt(-2.5,-1.0),pt(0.0,2.0),pt(2.5,-3.5),pt(5.0,0.0)]); }
-        Icon::Metadata => { line(vec![pt(-6.0,-4.0),pt(6.0,-4.0)]); line(vec![pt(-6.0,0.0),pt(6.0,0.0)]); line(vec![pt(-6.0,4.0),pt(1.0,4.0)]); }
-        Icon::Controls => { line(vec![pt(-6.0,-4.0),pt(6.0,-4.0)]); line(vec![pt(-6.0,3.0),pt(6.0,3.0)]); rect(-3.5,-6.0,-1.0,-2.0); rect(1.0,1.0,3.5,5.0); }
-        Icon::SortAscending | Icon::SortDescending => {
-            let s = if matches!(icon, Icon::SortAscending) { -1.0 } else { 1.0 };
-            line(vec![pt(-4.0,-6.0),pt(-4.0,6.0)]);
-            line(vec![pt(-7.0,3.0*s),pt(-4.0,6.0*s),pt(-1.0,3.0*s)]);
-            line(vec![pt(1.0,-4.0),pt(6.0,-4.0)]);
-            line(vec![pt(1.0,0.0),pt(4.0,0.0)]);
-            line(vec![pt(1.0,4.0),pt(2.0,4.0)]);
-        }
-    }
 }
 
 /// The widget id of the top-bar toggle with this label.
@@ -66,7 +39,7 @@ pub fn panel_toggle(ui: &mut Ui, id: egui::Id, icon: Icon, label: &str, open: bo
     if open || response.hovered() {
         p.rect_filled(rect, 3.0, if open { visuals.bg_fill } else { visuals.weak_bg_fill });
     }
-    draw(p, pos2(rect.left() + 13.0, rect.center().y), Stroke::new(1.6, color), icon);
+    rawgraph_icons::paint(p, icon, pos2(rect.left() + 13.0, rect.center().y), color);
     p.galley(pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0), galley, color);
     response.on_hover_text(if open { format!("Hide {label}") } else { format!("Show {label}") })
 }

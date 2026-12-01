@@ -14,32 +14,6 @@ use rawgraph_scopes::{ClipStats, DisplayImage, ParadeMode};
 /// Height of the one-line clipping / saturation readout under the toolbar.
 const READOUT_ROW_H: f32 = 18.0;
 
-fn draw_grid_icon(ui: &Ui, rect: Rect, cols: usize, rows: usize, color: Color32) {
-    let r = Rect::from_center_size(rect.center(), egui::vec2(15.0, 15.0));
-    let stroke = egui::Stroke::new(1.2, color);
-    ui.painter().rect_stroke(r, 1.0, stroke, egui::StrokeKind::Inside);
-    for i in 1..cols {
-        let x = egui::lerp(r.left()..=r.right(), i as f32 / cols as f32);
-        ui.painter().line_segment([pos2(x, r.top()), pos2(x, r.bottom())], stroke);
-    }
-    for i in 1..rows {
-        let y = egui::lerp(r.top()..=r.bottom(), i as f32 / rows as f32);
-        ui.painter().line_segment([pos2(r.left(), y), pos2(r.right(), y)], stroke);
-    }
-}
-
-fn draw_settings_icon(ui: &Ui, rect: Rect, color: Color32) {
-    let c = rect.center();
-    let stroke = egui::Stroke::new(1.3, color);
-    ui.painter().circle_stroke(c, 4.5, stroke);
-    ui.painter().circle_filled(c, 1.2, color);
-    for i in 0..8 {
-        let a = i as f32 * std::f32::consts::TAU / 8.0;
-        let v = egui::vec2(a.cos(), a.sin());
-        ui.painter().line_segment([c + v * 5.2, c + v * 7.0], stroke);
-    }
-}
-
 /// A slot retains its selection and draw-only settings even when hidden.
 struct Pane {
     kind: ScopeKind,
@@ -309,22 +283,23 @@ impl ScopePanel {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            for (layout, cols, rows, name) in [
-                (PanelLayout::Single(ScopeKind::Waveform), 1, 1, "Single"),
-                (PanelLayout::Wide2, 2, 1, "Side by side"),
-                (PanelLayout::Grid2x2, 2, 2, "2 × 2"),
-                (PanelLayout::Column4, 1, 4, "Four stacked"),
-                (PanelLayout::Grid3x3, 3, 3, "3 × 3"),
+            for (layout, cols, rows, icon, name) in [
+                (PanelLayout::Single(ScopeKind::Waveform), 1, 1, rawgraph_icons::Icon::LayoutSingle, "Single"),
+                (PanelLayout::Wide2, 2, 1, rawgraph_icons::Icon::LayoutSideBySide, "Side by side"),
+                (PanelLayout::Grid2x2, 2, 2, rawgraph_icons::Icon::Layout2x2, "2 × 2"),
+                (PanelLayout::Column4, 1, 4, rawgraph_icons::Icon::LayoutFourStacked, "Four stacked"),
+                (PanelLayout::Grid3x3, 3, 3, rawgraph_icons::Icon::Layout3x3, "3 × 3"),
             ] {
                 let selected = match layout {
                     PanelLayout::Single(_) => matches!(self.layout, PanelLayout::Single(_)),
                     _ => self.layout == layout,
                 };
+                let _ = (cols, rows); // only the test hook below needs the grid shape; the SVG carries the drawing
                 let response = ui.add_sized([24.0, 22.0], egui::Button::new("").selected(selected));
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("scope-layout-test", cols, rows)), response.rect.center()));
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
-                draw_grid_icon(ui, response.rect, cols, rows, ui.visuals().widgets.inactive.fg_stroke.color);
+                rawgraph_icons::paint(ui.painter(), icon, response.rect.center(), ui.visuals().widgets.inactive.fg_stroke.color);
                 if response.on_hover_text(name).clicked() { self.layout = layout; }
             }
             ui.menu_button("Shared analysis", |ui| {
@@ -419,7 +394,7 @@ impl ScopePanel {
                         #[cfg(test)]
                         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("scope-settings-test", i)), settings_response.rect.center()));
                         settings_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Pane {} settings", i + 1)));
-                        draw_settings_icon(ui, settings_response.rect, ui.visuals().widgets.inactive.fg_stroke.color);
+                        rawgraph_icons::paint(ui.painter(), rawgraph_icons::Icon::Settings, settings_response.rect.center(), ui.visuals().widgets.inactive.fg_stroke.color);
                         settings_response.on_hover_text("Pane settings");
                     });
                 });
