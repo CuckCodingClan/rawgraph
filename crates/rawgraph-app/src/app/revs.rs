@@ -17,7 +17,7 @@ pub(super) struct HistoryUi {
 
 impl App {
     /// Project name, revision and "unsaved" at the left end of the status bar.
-    pub(super) fn project_status(&self, ui: &mut egui::Ui) {
+    pub(super) fn project_status(&mut self, ui: &mut egui::Ui) {
         if self.session.demo {
             return;
         }
@@ -26,7 +26,10 @@ impl App {
         ui.label(RichText::new(format!("rev {rev}")).weak()).on_hover_text(if rev == 0 { "Not saved as a revision yet" } else { "The revision this copy is based on" });
         let warn = egui::Color32::from_rgb(255, 190, 90);
         if let Some(e) = &self.live.error {
-            ui.label(RichText::new("Save failed").color(egui::Color32::from_rgb(255, 110, 110))).on_hover_text(format!("{e}\nYour edits are still open and unsaved."));
+            ui.label(RichText::new("Save failed").color(egui::Color32::from_rgb(255, 110, 110))).on_hover_text(format!("{e}\nYour edits remain open and unsaved. Fix the problem, then retry. If another copy saved a newer revision, export your edits as a project copy before switching projects."));
+            if ui.button("Retry save").on_hover_text("Retry the library write without discarding edits").clicked() {
+                self.write_library_revision();
+            }
         } else if self.session.dirty && self.live.enabled && self.library_active.is_some() {
             ui.label(RichText::new("Saving...").color(warn)).on_hover_text("Live Save writes a moment after you stop editing");
         } else if self.session.dirty {

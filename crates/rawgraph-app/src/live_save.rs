@@ -58,6 +58,9 @@ impl LiveSave {
 
     /// How long until `due` can become true (for scheduling the next repaint).
     pub fn wake_in(&self, now: Instant) -> Option<Duration> {
+        if self.failed_at == self.seen && self.failed_at.is_some() {
+            return None;
+        }
         let last = self.last?;
         let a = (last + DEBOUNCE).saturating_duration_since(now);
         let b = self.first.map_or(a, |f| (f + MAX_WAIT).saturating_duration_since(now));
@@ -138,8 +141,10 @@ mod tests {
         assert!(s.due(ms(t0, 2000), true, 1, false));
         s.failed(1, "disk full".into());
         assert!(!s.due(ms(t0, 60_000), true, 1, false), "no retry loop");
+        assert_eq!(s.wake_in(ms(t0, 60_000)), None, "failure must not schedule perpetual repaints");
         assert_eq!(s.error.as_deref(), Some("disk full"));
         assert!(!s.due(ms(t0, 60_001), true, 2, false), "a new edit restarts the quiet time");
+        assert!(s.wake_in(ms(t0, 60_001)).is_some());
         assert!(s.due(ms(t0, 61_600), true, 2, false));
     }
 

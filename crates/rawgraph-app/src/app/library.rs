@@ -671,6 +671,24 @@ mod tests {
     }
 
     #[test]
+    fn retry_after_transient_library_failure_saves_the_same_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let id = active_project(&mut app, &ctx, "Retry");
+        let before = stored_nodes(&app, &id);
+        edit(&mut app);
+        let library = app.library.take();
+        assert!(!app.write_library_revision());
+        assert!(app.session.dirty && app.live.error.is_some());
+        app.library = library;
+        assert!(app.write_library_revision());
+        assert!(!app.session.dirty && app.live.error.is_none());
+        assert_eq!(stored_nodes(&app, &id), before + 1);
+        assert_eq!(app.library.as_ref().unwrap().load(&id).unwrap().revision(), 1);
+    }
+
+    #[test]
     fn a_failed_save_keeps_the_edits_and_the_dirty_state() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();

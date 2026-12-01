@@ -1313,10 +1313,15 @@ impl App {
 
     /// One library write of the active project. Returns false (and keeps the dirty state) on failure.
     fn write_library_revision(&mut self) -> bool {
+        let started = Instant::now();
         let mut project = self.session.saveable_project();
+        let snapshot = started.elapsed();
         let summary = self.session.save_summary();
         let result = self.library.as_mut().ok_or_else(|| "Project library unavailable".to_owned())
             .and_then(|lib| lib.save(&mut project, &summary).map_err(|e| e.to_string()));
+        if std::env::var_os("RAWGRAPH_LOG_SAVE_TIMING").is_some() {
+            eprintln!("library save: snapshot={snapshot:?} total={:?} success={}", started.elapsed(), result.is_ok());
+        }
         match result {
             Ok(revision) => {
                 self.session.library_saved(project);
@@ -1327,7 +1332,7 @@ impl App {
             }
             Err(e) => {
                 self.live.failed(self.live_token(), e.clone());
-                self.status.error(format!("Save failed; changes remain open: {e}"));
+                self.status.error(format!("Save failed; changes remain open. Fix the problem and choose Retry save (or press Ctrl+S). For a revision conflict, export a project copy first: {e}"));
                 false
             }
         }
