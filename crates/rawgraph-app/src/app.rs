@@ -4372,6 +4372,65 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires RAWGRAPH_ZOOM_RAW_DIR containing one licensed RAW fixture"]
+    fn zoom_detail_real_raw_reaches_native() {
+        let fixture = std::env::var_os("RAWGRAPH_ZOOM_RAW_DIR").expect("set RAWGRAPH_ZOOM_RAW_DIR");
+        let fixture = std::path::Path::new(&fixture);
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()),
+            Cli { data_dir: Some(dir.path().to_owned()), renderer: Some(RendererMode::Cpu), ..Default::default() });
+        bind_open_folder(&mut app.session, fixture, false);
+        let report = app.session.project.scan_folder(fixture, false, &rawgraph_io::is_supported, &|p| rawgraph_io::read_capture_info(p).ok());
+        assert_eq!(report.added.len(), 1);
+        app.session = Session::new(app.session.project.clone(), app.session.provider.clone());
+        app.session.provider.set_preview_size(DEFAULT_PREVIEW);
+        app.session.selected_node = app.session.node_by_index(1);
+        app.session.select_index(0);
+        app.scopes_pos = ScopesPos::Hidden;
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1200.0))), max_texture_side: Some(8192), ..Default::default() };
+        let wait = |app: &mut App| {
+            let start = Instant::now();
+            while app.renderer.pending() {
+                ctx.run_ui(input(), |ui| { app.poll_renderer(&ctx); app.viewer.show(ui); }).drop_without_applying_deltas();
+                assert!(app.viewer.error.is_none(), "{:?}", app.viewer.error);
+                assert!(start.elapsed() < Duration::from_secs(180), "render timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        app.submit_if_needed();
+        wait(&mut app);
+        let preview = app.viewer.frame_size;
+        let native = app.session.provider.full_size_of(app.session.current_image()).unwrap();
+        ctx.run_ui(input(), |ui| {
+            app.viewer.mode = crate::viewer::ZoomMode::Relative(3.0);
+            app.viewer.show(ui);
+            app.submit_detail_if_needed(&ctx, false);
+        }).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_some());
+        wait(&mut app);
+        let detail = app.viewer.frame_size;
+        eprintln!("RAW preview {preview:?}, detail {detail:?}, source {native:?}");
+        assert!(detail[0] > preview[0] && detail[1] > preview[1]);
+        assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(3.0));
+        // More demand must reach native when the texture limit permits it. Bayer
+        // decoding uses integer reduction, so the first refinement can be half-size.
+        ctx.run_ui(input(), |ui| {
+            app.viewer.mode = crate::viewer::ZoomMode::Relative(6.0);
+            app.viewer.show(ui);
+            app.submit_detail_if_needed(&ctx, false);
+        }).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_some());
+        wait(&mut app);
+        eprintln!("RAW higher zoom detail {:?}", app.viewer.frame_size);
+        assert_eq!(app.viewer.frame_size, [native.0, native.1]);
+        assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(6.0));
+        app.shutdown();
+    }
+
+    #[test]
     fn viewer_submits_during_scan_without_a_gallery_result() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = headless_app(dir.path());
