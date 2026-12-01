@@ -96,15 +96,15 @@ impl App {
         match rawgraph_project::load_recovery(file) {
             Ok((project, info)) => {
                 self.cancel_scan();
-                let keyed_by_path = info.project_path.is_some();
-                self.session.replace_project(project, info.project_path.clone());
+                // A recovered copy is unsaved work: it is saved into the library under a name of
+                // the user's choice. Its recovery file is removed once a newer copy exists.
+                self.library_active = None;
+                self.session.replace_project(project, None);
                 self.session.touch();
                 self.after_document_change();
                 self.start_capture_refresh(ctx);
                 self.start_missing_check(ctx);
-                // A copy keyed by the project path is replaced by the next autosave; an unsaved one is
-                // removed once a newer copy exists (or the project is saved).
-                self.pending_old_recovery = (!keyed_by_path).then(|| file.to_path_buf());
+                self.pending_old_recovery = Some(file.to_path_buf());
                 let name = dialogs::recovery_title(&info);
                 self.status.info(format!("Recovered \"{name}\" ({} images, copy of {}); unsaved", info.image_count, local_stamp(info.saved_unix_ms)));
             }
@@ -785,8 +785,6 @@ impl App {
 
 /// What to do again once an interrupted save has been rolled back.
 pub(super) enum Retry {
-    Open(PathBuf),
-    Save { target: PathBuf, then: Option<Pending> },
     Recovery(PathBuf),
 }
 
@@ -816,42 +814,10 @@ impl App {
                     let Some(state) = self.unfinished.take() else { return };
                     self.status.info(format!("Recovered an interrupted save of {}", state.file.display()));
                     match state.retry {
-                        Retry::Open(path) => self.open_project_path(&path, ctx),
-                        Retry::Save { target, then } => self.save_project(Some(target), then, ctx),
                         Retry::Recovery(file) => self.recover(&file, ctx),
                     }
                 }
             },
-        }
-    }
-
-    /// Opens a project file in the window: the current project stays open if that fails. Asks when an
-    /// interrupted save beside the file needs the user's word.
-    pub(super) fn open_project_path(&mut self, path: &std::path::Path, ctx: &egui::Context) {
-        if self.rename_job.is_some() {
-            self.status.error("A rename is running: wait until it has finished (or cancel it in the Rename window)");
-            return;
-        }
-        match crate::revisions::open_project_ex(path) {
-            Ok(opened) => {
-                self.cancel_scan();
-                self.discard_own_recovery();
-                self.library_active = None;
-                self.session.replace_project(opened.project, Some(path.to_path_buf()));
-                self.after_document_change();
-                self.start_capture_refresh(ctx);
-                self.start_missing_check(ctx);
-                self.status.clear_notes();
-                match opened.note {
-                    Some(n) if opened.recovered => self.status.info(format!("{n}; opened {}", path.display())),
-                    Some(n) => self.status.info(n),
-                    None => self.status.info(format!("Opened {}", path.display())),
-                }
-                self.status.migration("Project", self.session.project.migration_notes().to_vec());
-                self.check_rename_log_on_open();
-            }
-            Err(crate::revisions::OpenError::Unfinished(file)) => self.ask_unfinished(file, Retry::Open(path.to_path_buf())),
-            Err(e) => self.status.error(format!("Cannot open {}: {e}", path.display())),
         }
     }
 }

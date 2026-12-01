@@ -4,13 +4,13 @@
 //! Pure logic, no UI code.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
 use rawgraph_core::{CaptureInfo, Graph, ImageBuf, ImageId, Mode, NodeId, NodeKind};
 use rawgraph_engine::ImageProvider;
-use rawgraph_project::{ColorLabel, Flag, ImageEntry, Project, ProjectError};
+use rawgraph_project::{ColorLabel, Flag, ImageEntry, Project};
 use rawgraph_scopes::{DisplayTransform, ToneMap};
 
 use crate::brush_logic::BrushSettings;
@@ -1052,28 +1052,9 @@ impl Session {
         self.refresh_visible();
     }
 
-    /// Saves as a new revision (with a generated summary of what changed since the last
-    /// commit or load). `overwrite` skips the conflict and project checks. On success the
-    /// project has this path and is no longer changed; on failure nothing changes.
-    pub fn commit_project(&mut self, path: &Path, overwrite: bool) -> Result<u64, ProjectError> {
-        let revision = if self.scanning && !self.demo {
-            // A scan is still running: save what it has found so far; it continues afterwards.
-            // The images go into a copy that replaces the session's project only if the save
-            // succeeded, so a failed save (conflict, I/O error) changes nothing.
-            let mut copy = self.saveable_project();
-            let summary = self.baseline.summarize(&copy);
-            let revision = if overwrite { copy.commit_overwrite(path, &summary)? } else { copy.commit(path, &summary)? };
-            self.project = copy;
-            revision
-        } else {
-            let summary = self.next_summary.clone().unwrap_or_else(|| self.baseline.summarize(&self.project));
-            if overwrite { self.project.commit_overwrite(path, &summary)? } else { self.project.commit(path, &summary)? }
-        };
-        self.next_summary = None;
-        self.project_path = Some(path.to_path_buf());
-        self.dirty = false;
-        self.baseline = Baseline::of(&self.project);
-        Ok(revision)
+    /// The generated summary of what changed since the last save or load.
+    pub fn save_summary(&self) -> String {
+        self.next_summary.clone().unwrap_or_else(|| self.baseline.summarize(&self.saveable_project()))
     }
 
     /// Accept a successfully saved library snapshot while preserving an active scan.
@@ -1082,14 +1063,6 @@ impl Session {
         self.dirty = false;
         self.baseline = Baseline::of(&self.project);
         self.next_summary = None;
-    }
-
-    /// Opens a project file; the note is set when the file was converted from format 1 or an
-    /// interrupted save was rolled back first.
-    pub fn load_project(&mut self, path: &Path) -> Result<Option<&'static str>, crate::revisions::OpenError> {
-        let opened = crate::revisions::open_project_ex(path)?;
-        self.replace_project(opened.project, Some(path.to_path_buf()));
-        Ok(opened.note)
     }
 
     /// Replaces only the graph (import of a `.rawgraph.json`).
@@ -1342,10 +1315,31 @@ pub fn demo_graph_neutral() -> Graph {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use rawgraph_project::SortKey;
+    use rawgraph_project::{ProjectError, SortKey};
+    use std::path::Path;
 
     pub fn provider() -> Arc<FileProvider> {
         Arc::new(FileProvider::new(1 << 30))
+    }
+
+    /// A throw-away project library (on the scratch dir: the library refuses network drives).
+    pub fn test_lib() -> (tempfile::TempDir, rawgraph_project::library::Library) {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = rawgraph_project::library::Library::open(&dir.path().join("lib.db")).unwrap();
+        (dir, lib)
+    }
+
+    /// Saves like the application does: creates the library entry on the first call, then a revision.
+    pub fn lib_commit(s: &mut Session, lib: &mut rawgraph_project::library::Library) -> Result<u64, ProjectError> {
+        if !lib.list().unwrap().iter().any(|p| p.id == s.project.uuid()) {
+            let created = lib.create_from("test", s.saveable_project())?;
+            s.library_saved(created);
+        }
+        let mut p = s.saveable_project();
+        let summary = s.save_summary();
+        let revision = lib.save(&mut p, &summary)?;
+        s.library_saved(p);
+        Ok(revision)
     }
 
     pub fn demo_session() -> Session {
@@ -1632,21 +1626,18 @@ pub mod tests {
     #[test]
     fn unsaved_state_across_save_and_load() {
         let dir = tempfile::tempdir().unwrap();
+        let (_g, mut lib) = test_lib();
         let mut s = Session::new(png_project(dir.path(), 2), provider());
         let ids: Vec<ImageId> = s.visible().to_vec();
         s.set_rating(ids[0], 2);
         assert!(s.dirty);
         assert!(s.window_title().contains('*'));
-        let file = dir.path().join("p.rawgraph");
-        assert_eq!(s.commit_project(&file, false).unwrap(), 1);
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 1);
         assert!(!s.dirty && !s.window_title().contains('*'));
-        assert_eq!(s.project_name(), "p");
-        let mut t = Session::new(Project::new(), provider());
-        t.load_project(&file).unwrap();
-        assert!(!t.dirty);
-        assert_eq!(t.visible().len(), 2);
-        assert_eq!(t.entry(ids[0]).unwrap().rating, 2);
-        assert!(t.load_project(&dir.path().join("missing.rawgraph")).is_err());
+        let t = lib.load(s.project.uuid()).unwrap();
+        assert_eq!(t.images().len(), 2);
+        assert_eq!(t.image(ids[0]).unwrap().rating, 2);
+        assert!(lib.load("missing").is_err());
     }
 
     #[test]
@@ -1831,7 +1822,6 @@ pub mod tests {
     #[test]
     fn saving_during_a_scan_writes_what_was_found_and_keeps_the_revision_straight() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         let scanned = png_project(dir.path(), 3);
         let entries: Vec<ImageEntry> = scanned.images().to_vec();
         // What the scan thread works on: a clone of the session's project.
@@ -1844,26 +1834,26 @@ pub mod tests {
         s.scan_entry(entries[0].clone());
         s.scan_entry(entries[1].clone());
         s.set_rating(entries[1].id, 4);
-        let file = out.path().join("p.rawgraph");
+        let (_g, mut lib) = test_lib();
         assert!(s.dirty);
-        assert_eq!(s.commit_project(&file, false).unwrap(), 1, "saving is allowed while the scan runs");
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 1, "saving is allowed while the scan runs");
         assert!(!s.dirty && s.scanning);
-        let saved = Project::load(&file).unwrap();
+        let saved = lib.load(s.project.uuid()).unwrap();
         assert_eq!(saved.images().len(), 2, "the images found so far are in the file");
         assert_eq!(saved.image(entries[1].id).unwrap().rating, 4);
         assert_eq!(saved.folders().len(), 1, "and the folder that is being scanned");
         // A second save while it still runs.
         s.scan_entry(entries[2].clone());
-        assert_eq!(s.commit_project(&file, false).unwrap(), 2);
-        assert_eq!(Project::load(&file).unwrap().images().len(), 3);
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 2);
+        assert_eq!(lib.load(s.project.uuid()).unwrap().images().len(), 3);
         // The scan returns its copy, which knows nothing about the two saves.
         assert_eq!(finished.revision(), 0);
         s.finish_scan(finished, true);
         assert_eq!((s.project.revision(), s.project.history().len()), (2, 2), "revision and history carry over");
         assert!(s.dirty, "what the scan did after the last save is unsaved");
         // The next save is no false conflict and extends the history.
-        assert_eq!(s.commit_project(&file, false).unwrap(), 3);
-        let loaded = Project::load(&file).unwrap();
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 3);
+        let loaded = lib.load(s.project.uuid()).unwrap();
         assert_eq!((loaded.images().len(), loaded.history().len(), loaded.revision()), (3, 3, 3));
     }
 
@@ -1871,7 +1861,6 @@ pub mod tests {
     fn a_real_scan_can_be_saved_in_the_middle_and_merges_in_afterwards() {
         use crate::scan::{ScanJob, ScanMsg};
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         for i in 0..6 {
             image::RgbaImage::from_pixel(16, 16, image::Rgba([i * 20, 50, 90, 255])).save(dir.path().join(format!("p{i}.png"))).unwrap();
         }
@@ -1879,15 +1868,15 @@ pub mod tests {
         s.begin_scan();
         s.scan_folder = Some((dir.path().to_owned(), true));
         let job = ScanJob::start(eframe::egui::Context::default(), s.project.clone(), dir.path().to_owned(), true, false);
-        let file = out.path().join("p.rawgraph");
+        let (_g, mut lib) = test_lib();
         let mut saved_at_catalog = false;
         let finished = loop {
             match job.rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap() {
                 ScanMsg::Catalog(entries) => {
                     s.scan_catalog(entries);
                     // Save with the catalog only (hashes and metadata still pending).
-                    assert_eq!(s.commit_project(&file, false).unwrap(), 1);
-                    assert_eq!(Project::load(&file).unwrap().images().len(), 6);
+                    assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 1);
+                    assert_eq!(lib.load(s.project.uuid()).unwrap().images().len(), 6);
                     saved_at_catalog = true;
                 }
                 ScanMsg::Hashed(entries) => s.scan_entries(entries),
@@ -1900,8 +1889,8 @@ pub mod tests {
         s.finish_scan(finished, true);
         assert_eq!(s.project.revision(), 1);
         assert!(s.project.images().iter().all(|e| !e.content_hash.is_empty() && !e.capture.scan_pending));
-        assert_eq!(s.commit_project(&file, false).unwrap(), 2, "no false conflict");
-        let loaded = Project::load(&file).unwrap();
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 2, "no false conflict");
+        let loaded = lib.load(s.project.uuid()).unwrap();
         assert!(loaded.images().iter().all(|e| !e.content_hash.is_empty()));
         assert_eq!(loaded.history().len(), 2);
     }
@@ -1939,17 +1928,17 @@ pub mod tests {
     #[test]
     fn a_failed_save_during_a_scan_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         let (mut s, entries, _) = scanning_session(dir.path(), 3);
-        let file = out.path().join("p.rawgraph");
+        let (_g, mut lib) = test_lib();
         // Somebody else saved this project first: our copy is behind.
-        let mut other = s.project.clone();
-        other.commit(&file, "theirs").unwrap();
+        lib_commit(&mut s, &mut lib).unwrap();
+        let mut theirs = lib.load(s.project.uuid()).unwrap();
+        lib.save(&mut theirs, "theirs").unwrap();
         s.scan_entry(entries[0].clone());
         s.scan_entry(entries[1].clone());
         s.set_rating(entries[0].id, 3);
         let before = s.project.clone();
-        let err = s.commit_project(&file, false).unwrap_err();
+        let err = lib_commit(&mut s, &mut lib).unwrap_err();
         assert!(matches!(err, ProjectError::Conflict { .. }), "{err}");
         assert_eq!(s.project, before, "the images found so far were not taken into the project");
         assert_eq!(s.project.images().len(), 0);
@@ -1961,7 +1950,6 @@ pub mod tests {
     #[test]
     fn a_scan_that_brings_nothing_new_after_the_save_leaves_the_project_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         let (mut s, entries, finished) = scanning_session(dir.path(), 3);
         for e in &entries {
             s.scan_entry(e.clone());
@@ -1972,21 +1960,20 @@ pub mod tests {
         let mut graph_edit = s.project.graph.clone();
         graph_edit.add_node(NodeKind::Contrast, [0.0, 0.0]);
         s.set_graph(graph_edit);
-        let file = out.path().join("p.rawgraph");
-        assert_eq!(s.commit_project(&file, false).unwrap(), 1);
+        let (_g, mut lib) = test_lib();
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 1);
         assert!(!s.dirty);
         s.finish_scan(finished, false);
         assert!(!s.dirty, "everything the scan delivered was in the saved file already");
         assert_eq!(s.project.revision(), 1, "no extra revision");
         assert_eq!(s.project.image(entries[1].id).unwrap().rating, 4);
         assert_eq!(s.project.image(entries[2].id).unwrap().color_label, Some(ColorLabel::Red));
-        assert_eq!(Project::load(&file).unwrap(), s.project);
+        assert_eq!(lib.load(s.project.uuid()).unwrap(), s.project);
     }
 
     #[test]
     fn cancelling_after_a_save_keeps_what_was_saved_with_pending_entries_for_the_next_scan() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         let (mut s, entries, _) = scanning_session(dir.path(), 3);
         // The catalog arrived (entries without hash, capture pending), nothing hashed yet.
         let pending: Vec<ImageEntry> = entries
@@ -1999,13 +1986,13 @@ pub mod tests {
             })
             .collect();
         s.scan_catalog(pending.clone());
-        let file = out.path().join("p.rawgraph");
-        s.commit_project(&file, false).unwrap();
+        let (_g, mut lib) = test_lib();
+        lib_commit(&mut s, &mut lib).unwrap();
         s.cancel_scan_state();
         assert!(!s.scanning);
         assert_eq!(s.project.images().len(), 3, "what was saved stays in the session");
         assert!(s.project.images().iter().all(|e| e.content_hash.is_empty() && e.capture.scan_pending), "marked pending");
-        let saved = Project::load(&file).unwrap();
+        let saved = lib.load(s.project.uuid()).unwrap();
         assert_eq!(saved, s.project);
         assert_eq!(saved.folders().len(), 1);
         // The next scan of the folder reads the pending files (hash and metadata), and heals them.
@@ -2018,7 +2005,6 @@ pub mod tests {
     #[test]
     fn saving_during_a_rescan_does_not_write_emptied_hashes_over_good_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         let project = png_project(dir.path(), 3);
         let good: Vec<ImageEntry> = project.images().to_vec();
         let mut s = Session::new(project, provider());
@@ -2030,9 +2016,9 @@ pub mod tests {
         changed.file_size += 1;
         changed.capture = rawgraph_core::CaptureInfo { scan_pending: true, ..Default::default() };
         s.scan_catalog(vec![good[0].clone(), changed, good[2].clone()]);
-        let file = out.path().join("p.rawgraph");
-        s.commit_project(&file, false).unwrap();
-        let saved = Project::load(&file).unwrap();
+        let (_g, mut lib) = test_lib();
+        lib_commit(&mut s, &mut lib).unwrap();
+        let saved = lib.load(s.project.uuid()).unwrap();
         assert_eq!(saved.image(good[1].id).unwrap(), &good[1], "the saved entry keeps its good hash and capture");
         assert_eq!(saved.images().len(), 3);
     }

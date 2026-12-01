@@ -5,7 +5,6 @@ use crate::cli::Cli;
 pub enum Stage {
     #[cfg_attr(not(windows), allow(dead_code))]
     InitializingGpu,
-    OpeningProject,
     PreparingEditor,
 }
 
@@ -14,7 +13,6 @@ impl Stage {
     fn text(self) -> &'static str {
         match self {
             Self::InitializingGpu => "Initializing GPU...",
-            Self::OpeningProject => "Opening project...",
             Self::PreparingEditor => "Preparing editor...",
         }
     }
@@ -53,7 +51,7 @@ mod native {
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 if msg.message == CLOSE { break; }
                 if msg.message == UPDATE {
-                    let stage = if msg.wParam == 1 { Stage::OpeningProject } else { Stage::PreparingEditor };
+                    let stage = Stage::PreparingEditor;
                     SetWindowTextW(hwnd, title(stage).as_ptr());
                 } else {
                     TranslateMessage(&msg);
@@ -67,7 +65,7 @@ mod native {
     pub fn stage(stage: Stage) {
         let hwnd = WINDOW.load(Ordering::SeqCst);
         if hwnd != 0 {
-            let value = if stage == Stage::OpeningProject { 1 } else { 2 };
+            let value = if stage == Stage::PreparingEditor { 2 } else { 0 };
             unsafe { PostMessageW(hwnd as _, UPDATE, value, 0); }
         }
     }
@@ -114,7 +112,6 @@ mod tests {
     #[test]
     fn stages_have_truthful_labels() {
         assert_eq!(Stage::InitializingGpu.text(), "Initializing GPU...");
-        assert_eq!(Stage::OpeningProject.text(), "Opening project...");
         assert_eq!(Stage::PreparingEditor.text(), "Preparing editor...");
     }
 }

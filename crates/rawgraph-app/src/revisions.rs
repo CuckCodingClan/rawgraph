@@ -5,10 +5,9 @@
 //! Pure logic, no UI code.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use rawgraph_core::{Graph, ImageId, Mode};
-use rawgraph_project::{ColorLabel, Flag, HistoryEntry, Project, ProjectError};
+use rawgraph_project::{ColorLabel, Flag, HistoryEntry, Project};
 
 use crate::history::History;
 use crate::session::Session;
@@ -224,113 +223,3 @@ pub fn restore_graph_notes(session: &mut Session, history: &mut History, revisio
     Ok((true, notes))
 }
 
-// ------------------------------------------------------------------ opening and conflicts
-
-/// The format (schema) version stored in a project file, read from its `meta` table without
-/// opening a database; `None` when it cannot be found.
-pub fn file_format_version(path: &Path) -> Option<u32> {
-    let bytes = std::fs::read(path).ok()?;
-    let key = b"schema_version";
-    let mut from = 0usize;
-    while from + key.len() < bytes.len() {
-        let at = bytes[from..].windows(key.len()).position(|w| w == key)? + from + key.len();
-        let digits: String = bytes[at..].iter().take(4).take_while(|b| b.is_ascii_digit()).map(|b| char::from(*b)).collect();
-        if let Ok(v) = digits.parse::<u32>() {
-            return Some(v);
-        }
-        from = at;
-    }
-    None
-}
-
-/// Shown when a project of format 1 was opened.
-pub const CONVERTED_NOTE: &str = "Project converted from format 1 \u{2014} a backup copy is kept next to the file on the next save";
-
-/// The message for a project written by a newer RawGraph.
-pub fn too_new_text(file_version: u32, supported: u32) -> String {
-    format!("This project was saved by a newer version of RawGraph (format {file_version}, this version reads up to {supported})")
-}
-
-/// Shown when an interrupted save next to the project file was rolled back while opening it.
-pub const RECOVERED_NOTE: &str = "Recovered an interrupted save";
-
-/// Why a project file could not be opened.
-#[derive(Debug, PartialEq)]
-pub enum OpenError {
-    /// An interrupted save left its journal next to the file and the place is shared (network drive,
-    /// sync folder): the user has to say whether it may be rolled back. Carries the project file.
-    Unfinished(std::path::PathBuf),
-    Other(String),
-}
-
-impl std::fmt::Display for OpenError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            OpenError::Unfinished(file) => write!(f, "{}", ProjectError::UnfinishedSave(file.clone())),
-            OpenError::Other(text) => write!(f, "{text}"),
-        }
-    }
-}
-
-/// A project that was opened: the note is set when the file was of format 1 (converted in memory) or
-/// when an interrupted save was rolled back first.
-pub struct Opened {
-    pub project: Project,
-    pub note: Option<&'static str>,
-    pub recovered: bool,
-}
-
-/// Loads a project file. An interrupted save next to a file on a local drive that only this computer
-/// writes is rolled back automatically; on a network drive or in a sync folder `OpenError::Unfinished`
-/// is returned so the application can ask.
-pub fn open_project_ex(path: &Path) -> Result<Opened, OpenError> {
-    let version = file_format_version(path);
-    match Project::load_recovering(path) {
-        Ok((project, recovered)) => {
-            let note = if recovered { Some(RECOVERED_NOTE) } else { (version == Some(1)).then_some(CONVERTED_NOTE) };
-            Ok(Opened { project, note, recovered })
-        }
-        Err(ProjectError::UnfinishedSave(file)) => Err(OpenError::Unfinished(file)),
-        Err(ProjectError::TooNew { file_version, supported }) => Err(OpenError::Other(too_new_text(file_version, supported))),
-        Err(e) => Err(OpenError::Other(e.to_string())),
-    }
-}
-
-/// Like [`open_project_ex`] with the error as text.
-#[cfg(test)]
-pub fn open_project(path: &Path) -> Result<(Project, Option<&'static str>), String> {
-    open_project_ex(path).map(|o| (o.project, o.note)).map_err(|e| e.to_string())
-}
-
-/// What overwriting the file at `target` throws away: the revisions of the others
-/// after `loaded_revision`, read from the file when that works.
-pub fn lost_changes_text(target: &Path, loaded_revision: u64, disk_revision: u64) -> String {
-    if let Ok(disk) = Project::load(target) {
-        let theirs: Vec<&HistoryEntry> = disk.history().iter().filter(|e| e.revision > loaded_revision).collect();
-        if !theirs.is_empty() {
-            let mut authors: Vec<&str> = Vec::new();
-            let mut devices: Vec<&str> = Vec::new();
-            for e in &theirs {
-                if !authors.contains(&e.author.as_str()) {
-                    authors.push(&e.author);
-                }
-                if !devices.contains(&e.device.as_str()) {
-                    devices.push(&e.device);
-                }
-            }
-            let n = theirs.len();
-            return format!("{n} revision{} by {} on {}", if n == 1 { "" } else { "s" }, authors.join(", "), devices.join(", "));
-        }
-    }
-    let first = loaded_revision.saturating_add(1);
-    if first >= disk_revision {
-        format!("revision {disk_revision}")
-    } else {
-        format!("revisions {first} to {disk_revision}")
-    }
-}
-
-/// Suggested file name for a copy saved after a conflict: "<name> (conflict <date>).rawgraph".
-pub fn conflict_copy_name(project_name: &str, date: &str) -> String {
-    format!("{project_name} (conflict {date}).rawgraph")
-}

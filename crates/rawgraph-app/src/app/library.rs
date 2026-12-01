@@ -117,7 +117,61 @@ impl App {
         self.status.info("Project deleted");
     }
 
+    fn save_untitled_named(&mut self, name: &str, then: Option<Pending>, ctx: &egui::Context) -> bool {
+        let project = self.session.saveable_project();
+        let result = self.library.as_mut().ok_or_else(|| "Project library unavailable".to_owned())
+            .and_then(|lib| lib.create_from(name, project).map_err(|e| e.to_string()));
+        match result {
+            Ok(project) => {
+                let id = project.uuid().to_owned();
+                self.session.library_saved(project);
+                self.session.library_label = Some(name.trim().to_owned());
+                self.library_active = Some(id.clone());
+                self.library_selected = Some(id.clone());
+                if let Some(lib) = self.library.as_mut() {
+                    if let Err(e) = lib.set_last_opened(&id) { self.status.error(format!("Cannot remember the open project: {e}")); }
+                }
+                self.discard_own_recovery();
+                self.status.info(format!("Saved {} in the library", name.trim()));
+                if let Some(next) = then { self.execute(next, ctx); }
+                true
+            }
+            Err(e) => { self.status.error(format!("Save failed; changes remain open: {e}")); false }
+        }
+    }
+
+    /// A modal-style name question: Some(true) = confirmed, Some(false) = cancelled, None = open.
+    fn name_prompt(ctx: &egui::Context, title: &str, name: &mut String) -> Option<bool> {
+        let mut action = None;
+        egui::Window::new(title).collapsible(false).resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label("Project name");
+                let edit = ui.text_edit_singleline(name);
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.horizontal(|ui| {
+                    let ok = !name.trim().is_empty();
+                    if ui.add_enabled(ok, egui::Button::new("Save")).clicked() || (enter && ok) { action = Some(true); }
+                    if ui.button("Cancel").clicked() { action = Some(false); }
+                });
+            });
+        action
+    }
+
     pub(super) fn library_windows(&mut self, ctx: &egui::Context) {
+        if let Some((mut name, then)) = self.library_save_name.take() {
+            match Self::name_prompt(ctx, "Save project in library", &mut name) {
+                Some(true) if self.save_untitled_named(&name, then, ctx) => {}
+                Some(false) => self.status.info("Not saved; the project still has unsaved changes"),
+                _ => self.library_save_name = Some((name, then)),
+            }
+        }
+        if let Some(mut name) = self.library_new_name.take() {
+            match Self::name_prompt(ctx, "New project", &mut name) {
+                Some(true) => self.request_library_action(LibraryAction::Create(name.trim().to_owned()), ctx),
+                Some(false) => {}
+                None => self.library_new_name = Some(name),
+            }
+        }
         if let Some(id) = self.library_delete.clone() {
             let name = self.library.as_ref().and_then(|l| l.list().ok()).and_then(|l| l.into_iter().find(|i| i.id == id)).map_or_else(String::new, |i| i.name);
             let mut choice = None;
@@ -250,6 +304,41 @@ mod tests {
     use super::*;
     use rawgraph_core::NodeKind;
 
+    #[test]
+    fn untitled_save_creates_library_entry_and_keeps_graph() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        app.session.new_project();
+        app.session.project.graph.add_node(NodeKind::Contrast, [1.0, 2.0]);
+        app.session.touch();
+        app.save_project(None, &ctx);
+        assert!(app.library_save_name.is_some());
+        assert!(app.dialog.is_none());
+        assert!(app.save_untitled_named("Work", None, &ctx));
+        let id = app.library_active.clone().unwrap();
+        let saved = app.library.as_ref().unwrap().load(&id).unwrap();
+        assert!(saved.graph.nodes().any(|n| n.kind == NodeKind::Contrast));
+        app.session.touch();
+        app.save_project(None, &ctx);
+        assert_eq!(app.library.as_ref().unwrap().load(&id).unwrap().revision(), 1);
+    }
+
+    #[test]
+    fn unavailable_library_never_opens_file_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        app.session.new_project();
+        app.library = None;
+        app.session.touch();
+        app.save_project(Some(Pending::Quit), &ctx);
+        assert!(app.dialog.is_none());
+        assert!(app.library_save_name.is_none());
+        assert!(app.session.dirty);
+        assert!(!app.allow_close);
+    }
+
     fn app(dir: &std::path::Path) -> App {
         let ctx = egui::Context::default();
         App::new(&eframe::CreationContext::_new_kittest(ctx), Cli { demo: true, data_dir: Some(dir.to_owned()), ..Default::default() })
@@ -308,7 +397,7 @@ mod tests {
         assert_eq!(app.session.project_name(), "A");
         app.session.project.graph.add_node(NodeKind::Contrast, [10.0, 10.0]);
         app.session.touch();
-        app.save_project(None, None, &ctx);
+        app.save_project(None, &ctx);
         assert!(!app.session.dirty);
         app.request_library_action(LibraryAction::Create("B".into()), &ctx);
         let (a_contrast, b_contrast) = (1, count(&app, NodeKind::Contrast));
@@ -316,7 +405,7 @@ mod tests {
         let b_blur_before = count(&app, NodeKind::Blur);
         app.session.project.graph.add_node(NodeKind::Blur, [20.0, 20.0]);
         app.session.touch();
-        app.save_project(None, None, &ctx);
+        app.save_project(None, &ctx);
         let (a_id, b_id) = (id_of(&app, "A"), id_of(&app, "B"));
 
         // Edit B (unsaved), then ask to switch to A: the prompt appears and nothing switches yet.
@@ -327,7 +416,7 @@ mod tests {
         assert_eq!(app.session.project_name(), "B");
         // "Save" in the prompt: save then carry out the pending switch.
         let pending = app.prompt.take().unwrap();
-        app.save_project(None, Some(pending), &ctx);
+        app.save_project(Some(pending), &ctx);
         assert_eq!(app.session.project_name(), "A");
         assert_eq!(count(&app, NodeKind::Contrast), a_contrast);
         assert_eq!(count(&app, NodeKind::Blur), b_blur_before, "A must not see B's blur nodes");
@@ -377,5 +466,47 @@ mod tests {
         assert_eq!(app.library_active, None);
         assert_eq!(app.session.project_name(), "Untitled project");
         assert!(app.library.as_ref().unwrap().load(&one).is_err());
+    }
+
+    #[test]
+    fn new_project_asks_a_name_and_creates_a_library_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        app.run(Command::NewProject, &ctx);
+        assert!(app.library_new_name.is_some() && app.dialog.is_none());
+        app.request_library_action(LibraryAction::Create("Fresh".into()), &ctx);
+        assert_eq!(app.session.project_name(), "Fresh");
+        assert!(app.library_active.is_some());
+    }
+
+    #[test]
+    fn closing_untitled_work_with_save_asks_a_name_not_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        app.session.new_project();
+        app.session.touch();
+        app.save_project(Some(Pending::Quit), &ctx);
+        assert!(app.library_save_name.is_some() && app.dialog.is_none() && !app.allow_close);
+        assert!(app.save_untitled_named("Closing", Some(Pending::Quit), &ctx));
+        assert!(app.allow_close && !app.session.dirty);
+    }
+
+    #[test]
+    fn recovery_copy_of_unsaved_work_is_loaded_and_saved_into_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        app.session.new_project();
+        app.session.project.graph.add_node(NodeKind::Contrast, [1.0, 2.0]);
+        app.session.touch();
+        let file = app.session.project.save_recovery(&app.dirs.recovery(), None, "crash").unwrap();
+        app.session.new_project();
+        app.recover(&file, &ctx);
+        assert!(app.session.dirty && app.library_active.is_none());
+        assert!(app.session.project.graph.nodes().any(|n| n.kind == NodeKind::Contrast));
+        assert!(app.save_untitled_named("Recovered", None, &ctx));
+        assert!(app.library.as_ref().unwrap().list().unwrap().iter().any(|p| p.name == "Recovered"));
     }
 }

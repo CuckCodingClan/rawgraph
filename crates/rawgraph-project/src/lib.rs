@@ -403,6 +403,8 @@ impl Project {
     /// would make the next save conflict with the file the user saved
     /// themselves. Call this before swapping.
     pub fn inherit_versioning(&mut self, from: &Project) {
+        // The library gives an untitled project its identity at the first save, possibly mid-scan.
+        self.uuid.clone_from(&from.uuid);
         self.revision = from.revision;
         self.history = from.history.clone();
         self.migrated_from = from.migrated_from;

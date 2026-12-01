@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, ViewportId};
 use rawgraph_core::{Graph, ImageId, Mode, NodeId, NodeKind};
-use rawgraph_project::{ColorLabel, Flag, Project, ScanReport};
+use rawgraph_project::{ColorLabel, Flag, ScanReport};
 use rawgraph_scope_views::ScopePanel;
 use rawgraph_scope_views::PrepareSettings;
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,6 @@ const SETTINGS_KEY: &str = "rawgraph.settings.v2";
 /// never reset the other settings.
 const WORKSPACES_KEY: &str = "rawgraph.workspaces.v1";
 const GRAPH_EXT: &str = ".rawgraph.json";
-const PROJECT_EXT: &str = ".rawgraph";
 const MIN_FRAMES_BEFORE_SHOT: u64 = 30;
 const SHOT_TIMEOUT: Duration = Duration::from_secs(150);
 /// Frames to wait before the first render request, so the panels (and with
@@ -151,11 +150,9 @@ enum PanelToggle {
 enum Command {
     TogglePanel(PanelToggle),
     NewProject,
-    OpenProject,
     ProjectManager,
     OpenFolder,
     Save,
-    SaveAs,
     History,
     ImportGraph,
     ExportGraph,
@@ -201,8 +198,6 @@ enum Command {
 /// Actions that replace the document and therefore ask about unsaved changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {
-    NewProject,
-    OpenProject,
     OpenDemo,
     Quit,
     LibraryAction,
@@ -215,9 +210,7 @@ enum LibraryAction {
 
 enum DialogKind {
     ExportFolder,
-    OpenProject,
     OpenFolder,
-    SaveAs(Option<Pending>),
     ImportGraph,
     ExportGraph,
     /// Pick the new place of a missing image's file.
@@ -248,11 +241,9 @@ fn shortcut_of(cmd: Command) -> Option<KeyboardShortcut> {
     let cs = Modifiers::COMMAND | Modifiers::SHIFT;
     Some(match cmd {
         Command::NewProject => sc(c, Key::N),
-        Command::OpenProject => sc(c, Key::O),
         Command::OpenFolder => sc(cs, Key::O),
         Command::Save => sc(c, Key::S),
         Command::Export => sc(c, Key::E),
-        Command::SaveAs => sc(cs, Key::S),
         Command::Quit => sc(c, Key::Q),
         Command::Undo => sc(c, Key::Z),
         Command::Redo => sc(c, Key::Y),
@@ -276,19 +267,17 @@ fn shortcut_of(cmd: Command) -> Option<KeyboardShortcut> {
 }
 
 /// Commands bound to a key, most specific modifier combination first.
-const SHORTCUT_ORDER: [Command; 22] = [
+const SHORTCUT_ORDER: [Command; 20] = [
     Command::Preset(Preset::Single),
     Command::Preset(Preset::Dual),
     Command::Preset(Preset::DualScopes),
     Command::Preset(Preset::DualScopesClean),
     Command::Preset(Preset::CleanOnly),
-    Command::SaveAs,
     Command::OpenFolder,
     Command::SetWorkspace(Workspace::Dual),
     Command::ToggleClean,
     Command::ToggleScopes,
     Command::NewProject,
-    Command::OpenProject,
     Command::Save,
     Command::Export,
     Command::Quit,
@@ -653,11 +642,10 @@ pub struct App {
     /// `--run-export-node` has printed its report.
     cli_run_reported: bool,
     /// An open question about a save (conflict, foreign project).
-    save_flow: crate::save_flow::SaveFlow<Pending>,
     /// The History window.
     history_ui: revs::HistoryUi,
-    /// File name offered by the next "Save as" dialog (after a conflict).
-    save_as_name: Option<String>,
+    library_save_name: Option<(String, Option<Pending>)>,
+    library_new_name: Option<String>,
 }
 
 /// `--bench-tools`: synthetic paint and curve drags through the real render path.
@@ -717,28 +705,6 @@ impl App {
             Session::new(crate::session::fresh_project(), provider.clone())
         };
         let mut status = Status::default();
-        let mut startup_unfinished: Option<PathBuf> = None;
-        if let Some(path) = &cli.project {
-            crate::splash::stage(crate::splash::Stage::OpeningProject);
-            match session.load_project(path) {
-                Ok(note) => {
-                    if let Some(n) = note {
-                        status.info(n);
-                    }
-                    status.migration("Project", session.project.migration_notes().to_vec());
-                }
-                Err(crate::revisions::OpenError::Unfinished(_)) => {
-                    // The dialog opens with the first frame.
-                    startup_unfinished = Some(path.clone());
-                    eprintln!("--project: {} has an unfinished save beside it", path.display());
-                }
-                Err(e) => {
-                    status.error(format!("Cannot open {}: {e}", path.display()));
-                    eprintln!("--project: {e}");
-                }
-            }
-        }
-
         crate::splash::stage(crate::splash::Stage::PreparingEditor);
         let renderer_mode = cli.renderer.unwrap_or(settings.renderer);
         let renderer = Renderer::with_gpu(
@@ -760,7 +726,7 @@ impl App {
             Err(e) => { status.error(format!("Project library unavailable: {e}")); None }
         };
         let mut library_active = None;
-        if !screenshot_mode && !cli.demo && cli.project.is_none() && cli.open_folder.is_none() {
+        if !screenshot_mode && !cli.demo && cli.open_folder.is_none() {
             if let Some(lib) = library.as_mut() {
                 match lib.last_opened().and_then(|id| match id {
                     Some(id) => Ok(Some((lib.load(&id)?, id))), None => Ok(None),
@@ -980,9 +946,9 @@ impl App {
             export_queue: std::collections::VecDeque::new(),
             cli_run_started: false,
             cli_run_reported: false,
-            save_flow: crate::save_flow::SaveFlow::default(),
             history_ui: revs::HistoryUi::default(),
-            save_as_name: None,
+            library_save_name: None,
+            library_new_name: None,
         };
         app.source_seen = node_ui::source_states(&app.session.project.graph);
         app.tool_bench = app.cli.bench_tools.then(|| ToolBench {
@@ -1000,9 +966,6 @@ impl App {
         });
         app.start_capture_refresh(&cc.egui_ctx);
         app.start_missing_check(&cc.egui_ctx);
-        if let Some(path) = startup_unfinished {
-            app.ask_unfinished(path.clone(), ext::Retry::Open(path));
-        }
         if let Some(folder) = app.cli.open_folder.clone() {
             app.start_scan(&cc.egui_ctx, folder);
         }
@@ -1014,15 +977,13 @@ impl App {
     fn run(&mut self, cmd: Command, ctx: &egui::Context) {
         match cmd {
             Command::ProjectManager => self.library_window = true,
-            Command::NewProject => self.guard(Pending::NewProject, ctx),
-            Command::OpenProject => self.guard(Pending::OpenProject, ctx),
+            Command::NewProject => self.library_new_name = Some(String::new()),
             Command::OpenDemo => self.guard(Pending::OpenDemo, ctx),
             Command::OpenFolder => self.open_dialog(DialogKind::OpenFolder),
-            Command::Save => self.save_project(None, None, ctx),
+            Command::Save => self.save_project(None, ctx),
             Command::History => self.history_ui.open = !self.history_ui.open,
             Command::Export => self.show_export = !self.show_export,
             Command::RunExportNodes => self.open_run_nodes(),
-            Command::SaveAs => self.open_dialog(DialogKind::SaveAs(None)),
             Command::ImportGraph => self.open_dialog(DialogKind::ImportGraph),
             Command::ExportGraph => self.open_dialog(DialogKind::ExportGraph),
             Command::Quit => self.guard(Pending::Quit, ctx),
@@ -1128,16 +1089,6 @@ impl App {
         }
         match p {
             Pending::LibraryAction => self.execute_library_action(ctx),
-            Pending::NewProject => {
-                self.library_active = None;
-                self.cancel_scan();
-                self.discard_own_recovery();
-                self.session.new_project();
-                self.after_document_change();
-                self.status.clear_notes();
-                self.status.info("New project");
-            }
-            Pending::OpenProject => self.open_dialog(DialogKind::OpenProject),
             Pending::OpenDemo => {
                 self.library_active = None;
                 self.cancel_scan();
@@ -1216,9 +1167,7 @@ impl App {
         let (title, start) = (
             match &kind {
                 DialogKind::ExportFolder => "Choose the export folder",
-                DialogKind::OpenProject => "Open project",
                 DialogKind::OpenFolder => "Open folder",
-                DialogKind::SaveAs(_) => "Save project",
                 DialogKind::ImportGraph => "Import graph",
                 DialogKind::ExportGraph => "Export graph",
                 DialogKind::LocateFile(_) => "Locate the file",
@@ -1231,9 +1180,7 @@ impl App {
             self.session.project_path.as_ref().and_then(|p| p.parent()).map(std::path::Path::to_path_buf),
         );
         let which = match &kind {
-            DialogKind::OpenProject => 0,
             DialogKind::OpenFolder => 1,
-            DialogKind::SaveAs(_) => 2,
             DialogKind::ImportGraph => 3,
             DialogKind::ExportGraph => 4,
             DialogKind::ExportFolder => 5,
@@ -1243,19 +1190,16 @@ impl App {
             DialogKind::LutFile(_) => 9,
             DialogKind::CaptionSheet => 10,
         };
-        let name = self.save_as_name.take().unwrap_or_else(|| format!("{}{PROJECT_EXT}", self.session.project_name().replace("Untitled project", "untitled")));
         let _ = std::thread::Builder::new().name("rawgraph-dialog".into()).spawn(move || {
             let mut d = rfd::FileDialog::new().set_title(title);
             if let Some(s) = start {
                 d = d.set_directory(s);
             }
             let picked = match which {
-                0 => d.add_filter("RawGraph project (*.rawgraph)", &["rawgraph"]).pick_file(),
                 1 | 5 | 7 | 8 => d.pick_folder(),
                 6 => d.pick_file(),
                 9 => d.add_filter("Cube LUT (*.cube)", &["cube", "CUBE", "Cube"]).pick_file(),
                 10 => d.add_filter("Caption sheet (*.xlsx, *.csv)", &["xlsx", "xlsm", "xls", "ods", "csv", "tsv"]).pick_file(),
-                2 => d.set_file_name(name).add_filter("RawGraph project (*.rawgraph)", &["rawgraph"]).save_file(),
                 3 => d.add_filter("RawGraph graph (*.rawgraph.json)", &["json"]).pick_file(),
                 _ => d.set_file_name(format!("graph{GRAPH_EXT}")).add_filter("RawGraph graph (*.rawgraph.json)", &["json"]).save_file(),
             };
@@ -1274,8 +1218,6 @@ impl App {
         let Some(d) = self.dialog.take() else { return };
         let Some(path) = result else { return };
         match d.kind {
-            // The current project stays open if that fails.
-            DialogKind::OpenProject => self.open_project_path(&path, ctx),
             DialogKind::OpenFolder => self.start_scan(ctx, path),
             DialogKind::ExportFolder => self.export_ui.out_dir = path.to_string_lossy().into_owned(),
             DialogKind::LocateFile(id) => self.locate_file(id, path),
@@ -1304,7 +1246,6 @@ impl App {
                     self.check_relink_folder();
                 }
             }
-            DialogKind::SaveAs(then) => self.save_project(Some(ensure_extension(path, PROJECT_EXT, Some(".json"))), then, ctx),
             DialogKind::ImportGraph => match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| Graph::from_json_repaired(&t).map_err(|e| e.to_string())) {
                 Ok((g, notes)) => {
                     self.session.set_graph(g);
@@ -1325,35 +1266,45 @@ impl App {
         }
     }
 
-    /// Saves to `path` or the project's own path as a new revision; opens "Save as" if there is
-    /// none. `then` is carried out only once the save has really been written (a conflict or
-    /// a failure keeps the project open and changed).
-    fn save_project(&mut self, path: Option<PathBuf>, then: Option<Pending>, ctx: &egui::Context) {
+    /// Saves the open project into the library. Untitled work asks for a project name first
+    /// (never for a file). `then` runs only once the save has really been written; a failure
+    /// or conflict keeps the project open and changed.
+    fn save_project(&mut self, then: Option<Pending>, ctx: &egui::Context) {
         if self.session.demo {
             self.status.error("The demo images are not a project; open a folder first");
             return;
         }
-        if path.is_none() && self.library_active.is_some() {
-            let mut project = self.session.saveable_project();
-            let result = self.library.as_mut().ok_or_else(|| "Project library unavailable".to_owned())
-                .and_then(|lib| lib.save(&mut project, "Saved from editor").map_err(|e| e.to_string()));
-            match result {
-                Ok(revision) => {
-                    self.session.library_saved(project);
-                    self.discard_own_recovery();
-                    self.status.info(format!("Saved {} (revision {revision})", self.session.project_name()));
-                    if let Some(next) = then { self.execute(next, ctx); }
-                }
-                Err(e) => self.status.error(format!("Save failed; changes remain open: {e}")),
+        if self.library_active.is_some() {
+            if self.write_library_revision() {
+                if let Some(next) = then { self.execute(next, ctx); }
             }
             return;
         }
-        let Some(target) = path.or_else(|| self.session.project_path.clone()) else {
-            self.open_dialog(DialogKind::SaveAs(then));
+        if self.library.is_none() {
+            self.status.error("Project library unavailable; changes remain open");
             return;
-        };
-        let outcome = self.save_flow.save(&mut self.session, &target, then);
-        self.after_save(outcome, ctx);
+        }
+        self.library_save_name = Some((String::new(), then));
+    }
+
+    /// One library write of the active project. Returns false (and keeps the dirty state) on failure.
+    fn write_library_revision(&mut self) -> bool {
+        let mut project = self.session.saveable_project();
+        let summary = self.session.save_summary();
+        let result = self.library.as_mut().ok_or_else(|| "Project library unavailable".to_owned())
+            .and_then(|lib| lib.save(&mut project, &summary).map_err(|e| e.to_string()));
+        match result {
+            Ok(revision) => {
+                self.session.library_saved(project);
+                self.discard_own_recovery();
+                self.status.info(format!("Saved {} (revision {revision})", self.session.project_name()));
+                true
+            }
+            Err(e) => {
+                self.status.error(format!("Save failed; changes remain open: {e}"));
+                false
+            }
+        }
     }
 
     // ----------------------------------------------------------------- export
@@ -1615,9 +1566,6 @@ impl App {
         apply_cli_state(&mut self.session, &cli);
         self.history.reset(&self.session.project.graph);
         self.editor.request_frame_all();
-        if let Some(path) = &cli.save_project {
-            self.cli_save_project(path, cli.simulate_conflict);
-        }
         if cli.open_history || cli.select_revision.is_some() {
             self.history_ui.open = true;
             self.history_ui.selected = cli.select_revision;
@@ -2803,13 +2751,13 @@ impl App {
             ui.menu_button("File", |ui| {
                 item(ui, cmds, "New project", Command::NewProject, true);
                 item_tip(ui, cmds, "Project library...", Command::ProjectManager, true, "Create, open, rename, duplicate and delete the projects kept in the local library");
-                item(ui, cmds, "Open project file...", Command::OpenProject, true);
+
                 item(ui, cmds, "Open folder...", Command::OpenFolder, true);
                 item(ui, cmds, "Import ratings and keywords from XMP...", Command::ImportXmp, true);
                 ui.separator();
                 item(ui, cmds, "Save", Command::Save, true);
-                item(ui, cmds, "Save as...", Command::SaveAs, true);
-                item_tip(ui, cmds, "History...", Command::History, true, "The revisions saved in this project file; an older graph can be restored");
+
+                item_tip(ui, cmds, "History...", Command::History, true, "The revisions saved in this project; an older graph can be restored");
                 ui.separator();
                 item(ui, cmds, "Export...", Command::Export, true);
                 item_tip(ui, cmds, "Run Export nodes...", Command::RunExportNodes, true, "Runs the Export nodes of the graph one after another");
@@ -3263,7 +3211,7 @@ Click to dismiss")).clicked();
                 self.prompt = None;
                 // Carried out by `after_save` once the revision is written; a conflict keeps the
                 // action (and the application) waiting for the user's decision.
-                self.save_project(None, Some(pending), ctx);
+                self.save_project(Some(pending), ctx);
             }
             Some(1) => {
                 self.prompt = None;
@@ -3590,7 +3538,7 @@ impl eframe::App for App {
 
         self.session.reconcile_image_selection();
         let mut cmds = self.handle_shortcuts(&ctx);
-        if self.prompt.is_none() && !self.save_flow.is_open() {
+        if self.prompt.is_none() {
             // A K request of the last frame for a keyword panel that was not drawn is dropped.
             self.filmstrip.end_frame();
             self.handle_culling(&ctx);
@@ -3622,7 +3570,6 @@ impl eframe::App for App {
         self.report_window(&ctx);
         self.prompt_window(&ctx);
         self.library_windows(&ctx);
-        self.save_flow_window(&ctx);
         self.history_window(&ctx);
         self.export_windows(&ctx);
         self.node_export_windows(&ctx);
@@ -4647,7 +4594,6 @@ mod tests {
         assert_eq!(ensure_extension(PathBuf::from("a/b"), GRAPH_EXT, Some(".json")), PathBuf::from("a/b.rawgraph.json"));
         assert_eq!(ensure_extension(PathBuf::from("a/b.json"), GRAPH_EXT, Some(".json")), PathBuf::from("a/b.rawgraph.json"));
         assert_eq!(ensure_extension(PathBuf::from("a/b.rawgraph.json"), GRAPH_EXT, Some(".json")), PathBuf::from("a/b.rawgraph.json"));
-        assert_eq!(ensure_extension(PathBuf::from("a/p"), PROJECT_EXT, None), PathBuf::from("a/p.rawgraph"));
     }
 
     #[test]

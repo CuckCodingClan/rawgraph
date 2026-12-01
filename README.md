@@ -16,6 +16,8 @@ Local-first RAW photo analysis, organization, and non-destructive editing throug
 
 New projects start with **Source → Develop → Export**. Choose a folder in Source, select Develop to edit and preview, then set an output folder in Export. Source files stay external; your project stores the graph and edits.
 
+Projects live only in the local Project Manager library; there are no standalone project files to open, save or drop onto the window. **New project** asks for a name and creates a library project. Ctrl+S (and closing or switching with unsaved changes) saves into the library; untitled work is asked for a project **name** once, never for a file path. If the library is unavailable the error is shown and your edits stay open. Crash-recovery copies stay internal and are offered at the next start. Project package import/export is not implemented yet (next step).
+
 In the viewer toolbar, **Click: 2× Fit / 3× Fit** switches the target for the next image click without changing the current zoom. The target is shared with Split View and saved on exit. Click the image again to return to Fit; plain scroll changes photos and Ctrl+scroll zooms continuously.
 
 Open **View → Settings...** for program-wide viewer, preview, renderer, cache and save options. These preferences are saved on exit; view tone is an exception and lasts only for the current session. It affects the preview and scopes and can optionally be applied on export (EXR remains linear). The Project tab points to project-specific settings in the node Controls; those settings are saved in the project.

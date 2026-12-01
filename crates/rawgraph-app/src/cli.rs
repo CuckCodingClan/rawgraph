@@ -30,8 +30,6 @@ pub struct Cli {
     pub scale: Option<f32>,
     pub help: bool,
     pub open_folder: Option<PathBuf>,
-    pub project: Option<PathBuf>,
-    pub save_project: Option<PathBuf>,
     /// `(image index in the filtered list, rating)`
     pub rate: Vec<(usize, u8)>,
     /// `(image index in the filtered list, keywords)`: added to the image.
@@ -165,9 +163,6 @@ pub struct Cli {
     pub open_history: bool,
     /// Select this revision in the History window (opens it).
     pub select_revision: Option<u64>,
-    /// Before `--save-project`: commit a change to the project file through a second `Project`
-    /// value, as if somebody else had saved since this copy was opened.
-    pub simulate_conflict: bool,
 }
 
 /// One `--paint` option: node index, normalised points, optional `[size %, hardness, flow]`.
@@ -185,8 +180,6 @@ Usage: rawgraph-app [options]
   --disconnect <node>:<port>   remove the connection into an input (repeatable)
   --late-disconnect <n>:<port> like --disconnect, but after the first preview arrived
   --open-folder <path>         scan a folder into the project at start
-  --project <file.rawgraph>    open a project at start
-  --save-project <file>        save the project as a new revision after the start-up actions
   --rate <image>:<n>           rate image (index in the list) 0-5 (repeatable)
   --keyword <image>:<a,b|c>    add keywords to an image (index in the list; repeatable)
   --filter-keyword <a,b>       filmstrip filter: images with any of these keywords
@@ -230,8 +223,6 @@ Usage: rawgraph-app [options]
   --open-export-dialog         show the export dialog at start
   --open-history               show the History window at start
   --select-revision <n>        select revision n in the History window (opens it)
-  --simulate-conflict          before --save-project: save a change through a second copy of the
-                               project file, so the save finds a conflict
   --add-node <Kind>[@x,y]      add a node (Contrast, Highlights, Noise, Filter, Merge, ...)
   --connect <from>[.<out>]:<to>:<port>  connect node indices (output port 0 unless given)
   --split-ranges <node>:<name>=<min>..<max>[,...]  ranges of a Split by Metadata (selected image)
@@ -543,8 +534,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
             "--set" => cli.set.push(parse_set(it.next())?),
             "--disconnect" => cli.disconnect.push(parse_disconnect(it.next())?),
             "--open-folder" => cli.open_folder = Some(PathBuf::from(it.next().ok_or("--open-folder needs a path")?)),
-            "--project" => cli.project = Some(PathBuf::from(it.next().ok_or("--project needs a path")?)),
-            "--save-project" => cli.save_project = Some(PathBuf::from(it.next().ok_or("--save-project needs a path")?)),
+            "--project" => return Err("Standalone project files are no longer supported; use Project Manager".into()),
+            "--save-project" => return Err("Standalone project files are no longer supported; use Project Manager".into()),
             "--rate" => cli.rate.push(parse_rate(it.next())?),
             "--keyword" => cli.keyword.push(parse_keyword(it.next())?),
             "--filter-keyword" => {
@@ -706,7 +697,6 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
             }
             "--open-export-dialog" => cli.open_export_dialog = true,
             "--open-history" => cli.open_history = true,
-            "--simulate-conflict" => cli.simulate_conflict = true,
             "--select-revision" => {
                 let v = it.next().ok_or("--select-revision needs a revision number")?;
                 cli.select_revision = Some(v.parse::<u64>().map_err(|_| format!("--select-revision: \"{v}\" is not a revision number"))?);
@@ -830,10 +820,8 @@ mod tests {
 
     #[test]
     fn wave_two_flags() {
-        let cli = parse("--open-folder C:/x/y --project a.rawgraph --save-project b.rawgraph --rate 2:5 --rate 0:1 --filter-iso 100:800 --preview-size 1920 --bench").unwrap();
+        let cli = parse("--open-folder C:/x/y --rate 2:5 --rate 0:1 --filter-iso 100:800 --preview-size 1920 --bench").unwrap();
         assert_eq!(cli.open_folder, Some(PathBuf::from("C:/x/y")));
-        assert_eq!(cli.project, Some(PathBuf::from("a.rawgraph")));
-        assert_eq!(cli.save_project, Some(PathBuf::from("b.rawgraph")));
         assert_eq!(cli.rate, vec![(2, 5), (0, 1)]);
         assert_eq!(cli.filter_iso, Some((Some(100.0), Some(800.0))));
         assert_eq!(cli.preview_size, Some(1920));
