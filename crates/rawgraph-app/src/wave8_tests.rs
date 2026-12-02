@@ -534,16 +534,11 @@ impl ByKind for Graph {
 }
 
 #[test]
-fn an_export_never_targets_a_folder_of_source_photos() {
-    use crate::export::{node_blocker, writes_into_sources};
+fn export_node_allows_a_source_folder_as_destination() {
+    use crate::export::node_blocker;
     let dir = tempfile::tempdir().unwrap();
     let mut s = Session::new(png_project(dir.path(), 2), provider());
-    let catalog = crate::export::catalog_items(&s);
     let folder = dir.path().to_string_lossy().into_owned();
-    assert!(writes_into_sources(&catalog, &folder));
-    assert!(writes_into_sources(&catalog, &format!("{}\\", folder.to_uppercase())), "case and a trailing separator do not matter");
-    assert!(!writes_into_sources(&catalog, &dir.path().join("out").to_string_lossy()), "a sub-folder of the sources is another folder");
-    assert!(!writes_into_sources(&catalog, ""));
     let export = {
         let g = &mut s.project.graph;
         let out = g.nodes().find(|n| n.kind == NodeKind::Output).unwrap().id;
@@ -555,7 +550,7 @@ fn an_export_never_targets_a_folder_of_source_photos() {
     assert_eq!(node_blocker(&s, export).as_deref(), Some("The Export node has no output folder"));
     let img = s.current_image();
     crate::node_ui::set_export_text(&mut s.project.graph, export, img, crate::node_ui::ExportField::OutDir, &folder).unwrap();
-    assert!(node_blocker(&s, export).is_some_and(|m| m.contains("source photos")));
+    assert_eq!(node_blocker(&s, export), None);
     crate::node_ui::set_export_text(&mut s.project.graph, export, img, crate::node_ui::ExportField::OutDir, &dir.path().join("out").to_string_lossy()).unwrap();
     assert_eq!(node_blocker(&s, export), None);
 }

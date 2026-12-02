@@ -461,6 +461,13 @@ fn sources_are_never_overwritten_by_an_export_node() {
         }
         assert_eq!(files_in(&r.t.path("src")), vec!["a.png", "b.png"]);
     }
+    r.text(|x| x.name_template = "{name}-export".into());
+    let rep = r.run();
+    assert_eq!(rep.written(), 2, "{rep:?}");
+    assert_eq!(files_in(&r.t.path("src")), vec!["a-export.png", "a.png", "b-export.png", "b.png"]);
+    for (i, item) in r.catalog.iter().enumerate() {
+        assert_eq!(fs::read(&item.source).expect("read"), before[i]);
+    }
 }
 
 // ------------------------------------------------------------------------------ metadata

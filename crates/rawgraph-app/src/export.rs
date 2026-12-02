@@ -446,21 +446,15 @@ pub fn node_plan(session: &mut Session, node: NodeId, scope: Scope) -> (Vec<Expo
     (items, NodeRun { catalog, display, members, culling, sheet: session.caption_sheet.clone() })
 }
 
-/// Whether `out_dir` is the folder of any source photo of `catalog`: an export never writes there.
-pub fn writes_into_sources(catalog: &[ExportItem], out_dir: &str) -> bool {
-    let out = crate::session::folder_key(out_dir);
-    !out.is_empty() && catalog.iter().any(|i| i.source.parent().is_some_and(|p| crate::session::folder_key(&p.to_string_lossy()) == out))
-}
-
-/// The reason an export through `node` cannot start, if there is one: no output folder, or an output
-/// folder that holds source photos.
+/// The reason an export through `node` cannot start, if there is one.
+/// Destination collisions with source files are checked by the batch exporter.
 pub fn node_blocker(session: &Session, node: NodeId) -> Option<String> {
     let n = session.project.graph.node(node)?;
     let spec = rawgraph_core::export_spec(n, session.current_image());
     if spec.text.out_dir.trim().is_empty() {
         return Some("The Export node has no output folder".to_owned());
     }
-    writes_into_sources(&catalog_items(session), spec.text.out_dir.trim()).then(|| "The output folder holds source photos; an export never writes there. Choose another folder.".to_owned())
+    None
 }
 
 /// State of the export dialog in node mode.
