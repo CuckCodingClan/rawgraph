@@ -8,8 +8,10 @@ use crate::graph::{ImageId, Node, NodeKind};
 /// Number of layer inputs of a Layer node. Layer 1 is the bottom.
 pub const MAX_LAYERS: usize = 8;
 
-pub const LAYER_BLEND_MODES: [&str; 9] =
-    ["Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference"];
+pub const LAYER_BLEND_MODES: [&str; 14] = [
+    "Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference",
+    "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion",
+];
 pub const LAYER_FITS: [&str; 4] = ["Fit", "Fill", "Crop", "Stretch"];
 pub const LAYER_FILTERS: [&str; 3] = ["Linear", "Bicubic", "Nearest"];
 pub const LAYER_MODES: [&str; 2] = ["Match", "All combinations"];
@@ -27,10 +29,15 @@ pub enum BlendMode {
     Darken,
     Lighten,
     Difference,
+    SoftLight,
+    HardLight,
+    ColorDodge,
+    ColorBurn,
+    Exclusion,
 }
 
 impl BlendMode {
-    pub const ALL: [BlendMode; 9] = [
+    pub const ALL: [BlendMode; 14] = [
         BlendMode::Normal,
         BlendMode::Add,
         BlendMode::Subtract,
@@ -40,6 +47,11 @@ impl BlendMode {
         BlendMode::Darken,
         BlendMode::Lighten,
         BlendMode::Difference,
+        BlendMode::SoftLight,
+        BlendMode::HardLight,
+        BlendMode::ColorDodge,
+        BlendMode::ColorBurn,
+        BlendMode::Exclusion,
     ];
 
     /// Mode with this index in [`LAYER_BLEND_MODES`]; out of range gives Normal.
