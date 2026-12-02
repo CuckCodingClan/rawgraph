@@ -1919,6 +1919,9 @@ impl App {
             .map(|n| n.id)
             .filter(|_| port.is_none());
         let mut key = RequestKey::for_image(&self.session, image, node, port, scopes, overlay);
+        if let Some(preview) = self.tools.handles.preview_graph(&self.session, image).filter(|_| self.ws.layout.show_inspector && !self.compare.active()) {
+            key.graph = preview;
+        }
         key.overlay_frame = overlay_frame.clone();
         key.histogram = histogram;
         key.mode = self.renderer_mode;
@@ -1946,7 +1949,7 @@ impl App {
             self.viewer.excluded = None;
             self.viewer.error = None;
             self.viewer.rendering();
-            self.preview_generation = Some(self.renderer.submit_with(self.session.project.graph.clone(), node, port, key.image, self.session.view, key.scopes.clone(), key.overlay, hints));
+            self.preview_generation = Some(self.renderer.submit_with(key.graph.clone(), node, port, key.image, self.session.view, key.scopes.clone(), key.overlay, hints));
             self.submits += 1;
             self.submitted_at = Some(Instant::now());
             self.last_key = Some(key);
