@@ -4276,6 +4276,89 @@ mod tests {
     }
 
     #[test]
+    fn export_long_edge_real_text_edits_with_viewed_worker() {
+        use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let source = app.session.node_by_index(0).unwrap();
+        let export = app.session.project.graph.add_node(NodeKind::Export, [0.0; 2]);
+        app.session.project.graph.connect(source, export, 0).unwrap();
+        app.session.selected_node = Some(export);
+        let image = app.session.current_image();
+        app.session.set_param_selected(export, image, "size", 1.0);
+        app.scopes_pos = ScopesPos::Hidden;
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        let mut editor = Rect::NOTHING;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 1800.0))), time: Some(time), events, max_texture_side: Some(8192), ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| crate::inspector::show(ui, &mut app.session));
+                app.submit_if_needed();
+                app.poll_renderer(&ctx);
+            });
+            fn text(shape: &egui::Shape, found: &mut Option<Rect>) {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Long edge" => *found = Some(Rect::from_min_size(t.pos, t.galley.size())),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| text(s, found)),
+                    _ => {}
+                }
+            }
+            let mut label = None;
+            for shape in &out.shapes { text(&shape.shape, &mut label); }
+            if let (Some(label), Some(update)) = (label, &out.platform_output.accesskit_update) {
+                let mut candidates: Vec<Rect> = update.nodes.iter().filter_map(|(_, n)| {
+                    if n.role() != egui::accesskit::Role::SpinButton { return None; }
+                    let b = n.bounds()?;
+                    Some(Rect::from_min_max(Pos2::new(b.x0 as f32, b.y0 as f32), Pos2::new(b.x1 as f32, b.y1 as f32)))
+                }).filter(|r| r.center().y >= label.center().y - 4.0).collect();
+                candidates.sort_by(|a, b| a.center().y.total_cmp(&b.center().y));
+                if let Some(r) = candidates.first() { editor = *r; }
+            }
+            out.drop_without_applying_deltas();
+            editor
+        };
+        frame(&mut app, vec![]);
+        let r = frame(&mut app, vec![]);
+        assert!(r.is_positive(), "long edge editor not found");
+        let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        for (input, expected) in [("16", Some(16.0)), ("15", Some(16.0)), ("32000", Some(32000.0)), ("999999", Some(32000.0)), ("garbage", None), ("NaN", None), ("inf", None), ("-inf", None), ("17", Some(17.0)), ("31", Some(31.0)), ("16", Some(16.0))] {
+            for _ in 0..2 {
+                frame(&mut app, vec![Event::PointerMoved(r.center())]);
+                for pressed in [true, false] {
+                    frame(&mut app, vec![Event::PointerButton { pos: r.center(), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+                }
+            }
+            frame(&mut app, vec![key(Key::A, Modifiers::COMMAND)]);
+            frame(&mut app, vec![Event::Text(input.to_owned())]);
+            frame(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+            frame(&mut app, vec![]);
+            let stored = app.session.project.graph.node(export).unwrap().param("long_edge", image);
+            assert!(stored.is_finite() && (16.0..=32000.0).contains(&stored), "{input}: {stored}");
+            if let Some(expected) = expected { assert_eq!(stored, expected, "{input}"); }
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.renderer.pending() {
+            frame(&mut app, vec![]);
+            assert!(Instant::now() < deadline, "worker did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        frame(&mut app, vec![]);
+        assert!(app.viewer.error.is_none(), "worker: {:?}", app.viewer.error);
+        assert_eq!(app.single_viewer_request().unwrap().1, export);
+        let [w, h] = app.viewer.frame_size;
+        assert_eq!(w.max(h), 16);
+        let id = app.viewer.texture_id().expect("preview texture");
+        let size = ctx.tex_manager().read().meta(id).unwrap().size;
+        assert_eq!(size, [w as usize, h as usize]);
+        app.shutdown();
+    }
+
+    #[test]
     fn gallery_selection_displays_cached_pixels_before_the_worker_reply() {
         use rawgraph_engine::ImageProvider;
         let dir = tempfile::tempdir().unwrap();
