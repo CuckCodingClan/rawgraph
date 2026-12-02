@@ -1822,6 +1822,48 @@ mod tests {
         assert_eq!(s.project.graph.edges().len(), before);
     }
 
+    #[derive(Debug)]
+    struct TestDroppedFile(std::path::PathBuf);
+
+    impl egui::DroppedFile for TestDroppedFile {
+        fn path(&self) -> &std::path::Path { &self.0 }
+        fn bytes(&self) -> Result<Vec<u8>, String> { std::fs::read(&self.0).map_err(|e| e.to_string()) }
+    }
+
+    #[test]
+    fn folder_hover_and_drop_choose_same_non_destructive_target() {
+        let mut g = Graph::new();
+        let single = g.add_node(NodeKind::Merge, [400.0, 100.0]);
+        let collection = g.add_node(NodeKind::Exposure, [400.0, 120.0]);
+        let free = g.add_node(NodeKind::Contrast, [400.0, 150.0]);
+        let old = g.add_node(NodeKind::Source, [20.0, 300.0]);
+        g.connect_ports(old, 0, single, 0).unwrap();
+        g.connect_ports(old, 0, collection, 0).unwrap();
+        let mut h = Harness::new(g);
+        h.ed.pan = Vec2::ZERO;
+        h.ed.zoom = 1.0;
+        h.ed.auto_framed = false;
+        let before = h.s.project.graph.clone();
+        let dest = input_port(before.node(collection).unwrap(), 0);
+        let blocked = input_port(before.node(single).unwrap(), 0);
+        let position = blocked - output_port([0.0, 0.0], 0).to_vec2();
+        assert_eq!(folder_target(&before, None, position, h.xf()), Some((collection, 0)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let steps = h.hist.undo_len();
+        let shapes = h.frame_files(vec![Event::PointerMoved(position)], vec![egui::HoveredFile { path: Some(path.clone()), ..Default::default() }], vec![]);
+        let expected = wire_points(output_port([position.x, position.y], 0), dest, 1.0);
+        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::CubicBezier(b) if b.points == expected)), "preview must paint the selected wire");
+        assert_eq!(h.s.project.graph, before);
+        h.frame_files(vec![], vec![], vec![std::sync::Arc::new(TestDroppedFile(path))]);
+        let added = h.s.selected_node.unwrap();
+        assert_eq!(h.s.project.graph.input_edges(collection, 0).map(|e| e.from).collect::<Vec<_>>(), vec![old, added]);
+        assert_eq!(h.s.project.graph.input_of(single, 0), Some(old));
+        assert_eq!(h.s.project.graph.input_of(free, 0), None);
+        assert_eq!(h.hist.undo_len(), steps + 1);
+        assert_eq!(h.hist.undo().unwrap(), before);
+    }
+
     #[test]
     fn transform_roundtrip_and_zoom_anchor() {
         let mut x = Xform { origin: Pos2::new(100.0, 50.0), pan: Vec2::new(20.0, -10.0), zoom: 1.0 };
@@ -2077,7 +2119,11 @@ mod tests {
             h
         }
 
-        fn frame(&mut self, mut events: Vec<Event>) {
+        fn frame(&mut self, events: Vec<Event>) {
+            self.frame_files(events, Vec::new(), Vec::new());
+        }
+
+        fn frame_files(&mut self, mut events: Vec<Event>, hovered_files: Vec<egui::HoveredFile>, dropped_files: Vec<egui::DroppedFileHandle>) -> Vec<egui::epaint::ClippedShape> {
             if self.mods != self.last_mods {
                 events.insert(0, Event::ModifiersChanged(self.mods));
                 self.last_mods = self.mods;
@@ -2086,6 +2132,8 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
                 time: Some(self.t),
                 events,
+                hovered_files,
+                dropped_files,
                 ..Default::default()
             };
             self.t += 0.04;
@@ -2098,6 +2146,7 @@ mod tests {
                     ed.show(ui, s, st);
                 });
             });
+            let shapes = out.shapes.clone();
             out.drop_without_applying_deltas();
             let gesture = self.ctx.input(|i| i.pointer.any_down());
             self.hist.commit_if_changed(&self.s.project.graph, gesture);
@@ -2111,6 +2160,7 @@ mod tests {
                     panic!("the graph the editor left cannot be opened again: {e}");
                 }
             }
+            shapes
         }
 
         fn settle(&mut self) {
