@@ -748,6 +748,11 @@ impl Evaluator {
         let provider = env.provider;
         // Pure function of graph, image and provider metadata; memoised for this evaluation.
         let fingerprint = node_fingerprint(graph, id, image, env, memo, &mut Vec::new())?;
+        if node.is_bypassed() {
+            let (up, port) = env.input_edge(graph, id, 0, image).ok_or(EvalError::MissingInput { node: id, port: 0 })?;
+            let (_, value) = self.eval_node(graph, up, image, env, cancel, visiting, memo)?;
+            return Ok((fingerprint, output_value(graph, up, port, value)));
+        }
         if node.kind == NodeKind::Layer {
             return self.eval_layer(graph, node, image, fingerprint, env, cancel, visiting);
         }
@@ -1607,6 +1612,14 @@ fn node_fingerprint_inner(
     let provider = env.provider;
     let mut hasher = DefaultHasher::new();
     node.kind.hash(&mut hasher);
+    node.is_bypassed().hash(&mut hasher);
+    if node.is_bypassed() {
+        let (up, port) = env.input_edge(graph, id, 0, image).ok_or(EvalError::MissingInput { node: id, port: 0 })?;
+        port.hash(&mut hasher);
+        output_channel(graph.node(up).unwrap(), port).hash(&mut hasher);
+        node_fingerprint(graph, up, image, env, memo, visiting)?.hash(&mut hasher);
+        return Ok(hasher.finish());
+    }
     env.control.hash(&mut hasher);
     if node.kind == NodeKind::Generator && node.choice("output", image) == 0 && !env.control {
         (env.view_tone as u8).hash(&mut hasher);
@@ -1956,6 +1969,7 @@ fn develop_base_is_neutral(settings: &DevelopSettings) -> bool {
 /// Classifies `node` for the tail walk. The neutral cases are exactly the evaluator's
 /// identity short-circuits in `compute`.
 fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider: &dyn ImageProvider, gpu: bool) -> TailStep {
+    if node.is_bypassed() { return TailStep::Through(Vec::new()); }
     let id = node.id;
     let param = |name: &str| node.param(name, image);
     let images = provider.images();
@@ -4564,6 +4578,51 @@ mod tests {
             g.connect(w[0], w[1], 0).unwrap();
         }
         (g, ids)
+    }
+
+    #[test]
+    fn bypass_develop_reuses_pixels_and_invalidates_downstream_cache() {
+        let (mut g, [src, dev, _, _, _, _, out]) = default_graph();
+        let p = TestProvider::default();
+        set(&mut g, dev, "exposure", A, 1.0);
+        let mut ev = Evaluator::new();
+        let active = run(&g, out, A, &p, &mut ev);
+        let source = run(&g, src, A, &p, &mut Evaluator::new());
+        assert_ne!(*active, *source);
+        let before = ev.fingerprint(&g, out, A, &p).unwrap();
+        g.node_mut(dev).unwrap().bypassed = true;
+        assert_ne!(before, ev.fingerprint(&g, out, A, &p).unwrap());
+        assert_eq!(*run(&g, out, A, &p, &mut ev), *source);
+        for gpu in [false, true] {
+            let tp = if gpu { ev.plan_tail_gpu(&g, out, A, &p) } else { ev.plan_tail(&g, out, A, &p) }.unwrap();
+            let base = ev.eval_base(&g, &tp, A, &p, &CancelToken::new()).unwrap();
+            assert_eq!(apply_tail_cpu(&base, &tp.ops), *source);
+        }
+        g.node_mut(dev).unwrap().bypassed = false;
+        assert_eq!(*run(&g, out, A, &p, &mut ev), *active);
+    }
+
+    #[test]
+    fn bypass_state_round_trips_and_unsupported_nodes_are_guarded() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let dev = g.add_node(NodeKind::Develop, [0.0; 2]);
+        let export = g.add_node(NodeKind::Export, [0.0; 2]);
+        assert!(!g.node(dev).unwrap().is_bypassed());
+        g.node_mut(dev).unwrap().bypassed = true;
+        g.node_mut(src).unwrap().bypassed = true;
+        assert!(!g.node(src).unwrap().is_bypassed());
+        assert!(!g.node(export).unwrap().supports_bypass());
+        for kind in [NodeKind::Source, NodeKind::Output, NodeKind::Export, NodeKind::Merge, NodeKind::Layer, NodeKind::MetadataSplit, NodeKind::Transform, NodeKind::LensManual, NodeKind::CaptureEv] {
+            let id = g.add_node(kind, [0.0; 2]);
+            g.node_mut(id).unwrap().bypassed = true;
+            assert!(!g.node(id).unwrap().is_bypassed(), "{kind:?}");
+        }
+        let restored = Graph::from_json(&g.to_json()).unwrap();
+        assert!(restored.node(dev).unwrap().is_bypassed());
+        assert!(!restored.node(src).unwrap().is_bypassed());
+        let old = g.to_json().replace("\"bypassed\": true,", "").replace("\"bypassed\": false,", "");
+        assert!(!Graph::from_json(&old).unwrap().node(dev).unwrap().is_bypassed());
     }
 
     #[test]

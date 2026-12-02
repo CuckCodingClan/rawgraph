@@ -260,6 +260,21 @@ fn rig() -> Option<(Rig, std::sync::MutexGuard<'static, ()>)> {
 }
 
 #[test]
+fn bypass_gpu_frame_matches_cpu_when_toggled_and_reenabled() {
+    let Some((mut rig, _lock)) = rig() else { return };
+    let (mut g, ids, out) = graph(&[(NodeKind::Develop, &[("exposure", 1.0), ("highlights", -0.5)]), (NodeKind::Exposure, &[("ev", 0.3)])]);
+    let (active, plan) = rig.frame(&g, out);
+    assert!(active <= 1);
+    assert!(plan.ops.iter().any(|op| matches!(op, TailOp::LocalTone { .. })));
+    g.node_mut(ids[1]).unwrap().bypassed = true;
+    let (bypassed, plan) = rig.frame(&g, out);
+    assert!(bypassed <= 1);
+    assert!(!plan.ops.iter().any(|op| matches!(op, TailOp::LocalTone { .. })));
+    g.node_mut(ids[1]).unwrap().bypassed = false;
+    assert!(rig.frame(&g, out).0 <= 1);
+}
+
+#[test]
 fn develop_local_tone_runs_on_the_gpu_and_sliders_do_not_touch_the_base() {
     let Some((mut rig, _lock)) = rig() else { return };
     let (mut g, ids, out) = graph(&[(

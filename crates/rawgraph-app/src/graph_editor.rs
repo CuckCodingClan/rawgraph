@@ -1022,6 +1022,13 @@ impl GraphEditor {
                         }
                     });
                 }
+                let bypass_label = if node.is_bypassed() { "Enable (Bypass)  (D)" } else { "Disable (Bypass)  (D)" };
+                let bypass_response = ui.add_enabled(node.supports_bypass(), egui::Button::new(bypass_label)).on_hover_text(if node.supports_bypass() { "Pass the image through without processing" } else { "Bypass is unavailable for this node: its pass-through semantics are not supported" });
+                #[cfg(test)] record_port_control(&bypass_response, id, "bypass");
+                if bypass_response.clicked() {
+                    actions.push(Action::Edit(EditOp::SetBypass(id, !node.is_bypassed())));
+                    ui.close();
+                }
                 if ui.button("Group selection  (Ctrl+G)").clicked() { actions.push(Action::Edit(EditOp::GroupSelection)); ui.close(); }
                 ui.separator();
                 if ui.button("Copy  (Ctrl+C)").on_hover_text(PER_IMAGE_NOTE).clicked() {
@@ -1317,6 +1324,7 @@ impl GraphEditor {
             Some(g) => g.color.map_or(groups_ui::GROUP_COLOR, |c| Color32::from_rgb(c[0], c[1], c[2])),
             None => title_color(node.kind),
         };
+        let head = if node.is_bypassed() { head.gamma_multiply(0.65) } else { head };
         painter.rect_filled(title.rect, CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, head);
 
         if z < 0.35 {
@@ -2714,6 +2722,58 @@ mod tests {
         h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("other widget")));
         h.frame(vec![Event::Paste(text)]);
         assert_eq!(h.s.project.graph.nodes().count(), 4);
+    }
+
+    #[test]
+    fn bypass_menu_clicks_are_atomic_and_unsupported_source_is_disabled() {
+        let (g, src, effect, _) = row_graph();
+        let mut h = Harness::new(g);
+        let open = |h: &mut Harness, id| {
+            let p = h.node_title_pos(id);
+            h.move_to(p);
+            for pressed in [true, false] {
+                h.frame(vec![Event::PointerButton { pos: p, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            h.frame(vec![]);
+        };
+        let before = h.s.project.graph.clone();
+        let steps = h.undo_steps();
+        open(&mut h, effect);
+        h.click(port_control(&h, effect, "bypass").center());
+        h.settle();
+        assert!(h.s.project.graph.node(effect).unwrap().is_bypassed());
+        assert_eq!(h.undo_steps(), steps + 1);
+        assert_eq!(h.hist.undo().unwrap(), before);
+        assert!(h.hist.redo().unwrap().node(effect).unwrap().is_bypassed());
+        open(&mut h, effect);
+        h.click(port_control(&h, effect, "bypass").center());
+        h.settle();
+        assert!(!h.s.project.graph.node(effect).unwrap().is_bypassed());
+        let before = h.s.project.graph.clone();
+        open(&mut h, src);
+        h.click(port_control(&h, src, "bypass").center());
+        h.settle();
+        assert_eq!(h.s.project.graph, before);
+    }
+
+    #[test]
+    fn bypass_shortcut_is_undoable_and_respects_text_focus() {
+        let (g, a, b, _) = row_graph();
+        let mut h = Harness::new(g);
+        h.click(h.node_title_pos(b));
+        let before = h.s.project.graph.clone();
+        let steps = h.undo_steps();
+        h.key(Key::D);
+        assert!(h.s.project.graph.node(b).unwrap().is_bypassed());
+        assert_eq!(h.undo_steps(), steps + 1);
+        assert_eq!(h.hist.undo().unwrap(), before);
+        assert!(h.hist.redo().unwrap().node(b).unwrap().is_bypassed());
+        h.other_input = Some("abc".into());
+        h.frame(vec![]);
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test_other_input")));
+        h.key(Key::D);
+        assert!(h.s.project.graph.node(b).unwrap().is_bypassed());
+        assert!(!h.s.project.graph.node(a).unwrap().is_bypassed());
     }
 
     #[test]

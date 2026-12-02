@@ -29,6 +29,8 @@ pub enum EditOp {
     /// Paste at a graph position (background menu).
     PasteAt([f32; 2]),
     Duplicate,
+    ToggleBypass,
+    SetBypass(NodeId, bool),
     SelectAll,
     /// Opens the "Save selection as recipe" prompt.
     SaveRecipe,
@@ -343,6 +345,9 @@ impl GraphEditor {
             if ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(c, egui::Key::A))) {
                 ops.push(EditOp::SelectAll);
             }
+            if ctx.input(|i| i.modifiers == egui::Modifiers::NONE) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::D)) {
+                ops.push(EditOp::ToggleBypass);
+            }
             if ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(c, egui::Key::D))) {
                 ops.push(EditOp::Duplicate);
             }
@@ -362,6 +367,20 @@ impl GraphEditor {
                     self.paste_text(text.as_deref(), Some(p), session, status);
                 }
                 EditOp::Duplicate => self.duplicate_selection(session, status),
+                EditOp::ToggleBypass => {
+                    let ids = session.node_sel.ids().to_vec();
+                    let disable = ids.iter().filter_map(|id| session.project.graph.node(*id)).any(|n| n.supports_bypass() && !n.is_bypassed());
+                    for id in ids {
+                        if let Some(n) = session.project.graph.node_mut(id) {
+                            if n.supports_bypass() { n.bypassed = disable; }
+                        }
+                    }
+                }
+                EditOp::SetBypass(id, bypassed) => {
+                    if let Some(n) = session.project.graph.node_mut(id) {
+                        if n.supports_bypass() { n.bypassed = bypassed; }
+                    }
+                }
                 EditOp::SelectAll => {
                     let mut sel = session.node_sel.clone();
                     sel.select_level(&session.project.graph, self.groups.level());
