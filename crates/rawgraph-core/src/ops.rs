@@ -754,7 +754,7 @@ pub fn develop_legacy_mapped(img: &mut ImageBuf, values: crate::DevelopTone, map
 /// - Lights: `smoothstep(0, 5, base)` stops above grey (midtones stay put);
 /// - Shadows: `smoothstep(0, -5, base)`, faded out again between -5 and -9 stops
 ///   so lifted shadows do not grey true blacks;
-/// - White / Black: `smoothstep(±1, ±5, e)` on `e` = mean of the pixel and the
+/// - White / Black: `smoothstep(0, ±5, e)` on `e` = mean of the pixel and the
 ///   fine base, so the endpoints act mostly pointwise but keep some local texture.
 ///
 /// Gains are applied to RGB equally (hue and ratios kept); where the result is
@@ -923,7 +923,7 @@ pub fn develop_local_tone_mapped(img: &mut ImageBuf, highlights: f32, shadows: f
             let lights = smoothstep(0.0, 5.0, base);
             let darks = smoothstep(0.0, -5.0, base) * (1.0 - smoothstep(-5.0, -9.0, base));
             let e = 0.5 * (l + fine);
-            let ev = 2.0 * (hi * lights + sh * darks) + wh * smoothstep(1.0, 5.0, e) + bl * smoothstep(-1.0, -5.0, e);
+            let ev = 2.0 * (hi * lights + sh * darks) + wh * smoothstep(0.0, 5.0, e) + bl * smoothstep(0.0, -5.0, e);
             if ev == 0.0 { continue; }
             let gain = ev.exp2();
             for v in &mut px[..3] { *v *= gain; }
@@ -1530,6 +1530,24 @@ mod tests {
 #[cfg(test)]
 mod local_develop_tests {
     use super::*;
+    #[test]
+    fn endpoint_moderate_moves_visible_on_linear_ramp() {
+        let input = grey(1025, 1, |x, _| x as f32 / 1024.0 * 2.0);
+        let srgb = |x: f32| if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+        for (white, sign) in [(true, 0.5), (true, -0.5), (false, 0.5), (false, -0.5)] {
+            let mut out = input.clone();
+            develop_local_tone(&mut out, 0.0, 0.0, if white { sign } else { 0.0 }, if white { 0.0 } else { sign });
+            let x = if white { 384 } else { 16 }; // 0.75 and 0.03125 linear
+            let before = input.pixel(x, 0)[0];
+            let after = out.pixel(x, 0)[0];
+            let codes = (srgb(after) - srgb(before)) * 255.0;
+            println!("white={white} amount={sign}: linear {before:.6}->{after:.6}, display delta {codes:.2} codes");
+            assert!(codes * sign.signum() > 3.0);
+            let opposite = if white { 16 } else { 384 };
+            assert!((out.pixel(opposite, 0)[0] - input.pixel(opposite, 0)[0]).abs() < 1e-6);
+            for x in 1..1025 { assert!(out.pixel(x, 0)[0] >= out.pixel(x - 1, 0)[0], "white={white} sign={sign} x={x}"); }
+        }
+    }
     #[test]
     fn local_context_identity_hdr_and_endpoints() {
         let mut a = ImageBuf::new(9, 1);
