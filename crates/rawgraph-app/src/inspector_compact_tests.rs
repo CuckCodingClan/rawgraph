@@ -109,13 +109,14 @@ fn check_rows(width: f32) {
 #[test]
 fn rows_are_not_clipped_and_editors_are_right_aligned_at_a_normal_width() {
     check_rows(360.0);
-    // A short label sits on the same row as its track and value.
+    // Two-line layout: label left and editor right on the first line, full-width track below.
     let (mut rig, _) = Rig::new(360.0);
     let f = rig.frame(vec![]);
     let label = text_rect(&f, "Gradient scale (%)");
-    let slider = f.sliders.iter().find(|s| (s.center().y - label.center().y).abs() < 4.0).expect("slider shares the label row");
-    let editor = f.editors.iter().find(|e| (e.center().y - label.center().y).abs() < 4.0).expect("editor shares the label row");
-    assert!(label.max.x <= slider.min.x + 1.0 && slider.max.x <= editor.min.x + 1.0, "{label:?} {slider:?} {editor:?}");
+    let editor = f.editors.iter().find(|e| (e.center().y - label.center().y).abs() < 4.0 && e.min.x > label.max.x).expect("editor shares the label row");
+    let slider = f.sliders.iter().find(|s| s.center().y > label.center().y && s.center().y - label.center().y < 40.0).expect("track below the label");
+    assert!(label.max.x <= editor.min.x + 1.0 && slider.min.y >= label.max.y - 1.0, "{label:?} {slider:?} {editor:?}");
+    assert!(slider.width() > 360.0 - 40.0, "track spans the panel: {slider:?}");
     // The angle is a dial: its number sits on the label's row, on the same right edge.
     let angle = text_rect(&f, "Gradient angle (deg)");
     let number = f.editors.iter().find(|e| (e.center().y - angle.center().y).abs() < 8.0).expect("the angle's number shares the label row");
@@ -133,17 +134,18 @@ fn rows_are_not_clipped_and_editors_are_right_aligned_at_a_narrow_width() {
 }
 
 #[test]
-fn center_x_and_y_share_a_row_when_there_is_space_and_stack_when_not() {
-    let (mut rig, _) = Rig::new(360.0);
-    let f = rig.frame(vec![]);
-    let x = text_rect(&f, "X");
-    let y = text_rect(&f, "Y");
-    assert!((x.center().y - y.center().y).abs() < 2.0 && x.max.x < y.min.x, "X and Y share a row at 360: {x:?} {y:?}");
-    let (mut rig, _) = Rig::new(220.0);
-    let f = rig.frame(vec![]);
-    let cx = text_rect(&f, "Gradient center X (%)");
-    let cy = text_rect(&f, "Gradient center Y (%)");
-    assert!(cy.min.y > cx.max.y - 1.0, "stacked rows when narrow: {cx:?} {cy:?}");
+fn center_x_and_y_are_stacked_with_full_width_tracks_at_every_width() {
+    for width in [360.0, 220.0] {
+        let (mut rig, _) = Rig::new(width);
+        let f = rig.frame(vec![]);
+        let cx = text_rect(&f, "Gradient center X (%)");
+        let cy = text_rect(&f, "Gradient center Y (%)");
+        assert!(cy.min.y > cx.max.y - 1.0, "stacked rows at {width}: {cx:?} {cy:?}");
+        let track = |l: Rect| *f.sliders.iter().find(|s| s.center().y > l.center().y && s.center().y - l.center().y < 40.0).expect("track below label");
+        for t in [track(cx), track(cy)] {
+            assert!(t.width() > width - 40.0, "track keeps the full width at {width}: {t:?}");
+        }
+    }
 }
 
 #[test]
@@ -166,11 +168,8 @@ fn typing_a_value_sets_the_parameter() {
 fn center_x_and_y_edit_independently() {
     let (mut rig, id) = Rig::new(360.0);
     let f = rig.frame(vec![]);
-    let row_y = text_rect(&f, "X").center().y;
-    let mut row: Vec<Rect> = f.editors.iter().copied().filter(|e| (e.center().y - row_y).abs() < 4.0).collect();
-    row.sort_by(|a, b| a.min.x.partial_cmp(&b.min.x).unwrap());
-    assert_eq!(row.len(), 2, "two editors on the pair row: {row:?}");
-    let (ex, ey) = (row[0], row[1]);
+    let editor_of = |text: &str| { let l = text_rect(&f, text); *f.editors.iter().find(|e| (e.center().y - l.center().y).abs() < 4.0 && e.min.x > l.max.x).expect("editor on the label row") };
+    let (ex, ey) = (editor_of("Gradient center X (%)"), editor_of("Gradient center Y (%)"));
     let type_into = |rig: &mut Rig, r: Rect, text: &str| {
         rig.click(r.center());
         rig.click(r.center());

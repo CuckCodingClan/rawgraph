@@ -18,6 +18,7 @@ mod panel;
 pub mod prepare;
 pub mod readout;
 pub mod render;
+pub mod two_line_slider;
 mod style;
 #[cfg(test)]
 mod tests_colour;
