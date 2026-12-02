@@ -548,7 +548,10 @@ fn layer_node_shape() {
         let blend = k.param_spec(&format!("l{i}_blend")).unwrap();
         assert_eq!(
             blend.kind,
-            ParamKind::Choice(&["Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference"])
+            ParamKind::Choice(&[
+                "Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference",
+                "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion",
+            ])
         );
         let op = k.param_spec(&format!("l{i}_opacity")).unwrap();
         assert_eq!((op.kind, op.min, op.max, op.default), (ParamKind::Continuous, 0.0, 1.0, 1.0));
