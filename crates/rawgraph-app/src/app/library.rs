@@ -261,11 +261,20 @@ impl App {
                 if yes { self.library_delete_confirmed(&id); }
             }
         }
-        if !self.library_window { return; }
+        if !self.library_window {
+            ctx.data_mut(|d| d.remove::<bool>(egui::Id::unique("project-manager-was-open")));
+            return;
+        }
+        let first_frame = !ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("project-manager-was-open"))).unwrap_or(false);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("project-manager-was-open"), true));
         let list = self.library.as_ref().map(|l| l.list()).transpose().unwrap_or_else(|e| { self.status.error(format!("Cannot list projects: {e}")); None }).unwrap_or_default();
         let mut open = true;
         let mut create = None;
         let mut act: Option<(&str, String)> = None;
+        let search_id = egui::Id::unique("project-manager-search");
+        let mut search = ctx.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
+        let blocked = self.prompt.is_some() || self.library_save_name.is_some() || self.library_new_name.is_some() || self.library_delete.is_some()
+            || ctx.data(|d| d.get_temp::<u8>(egui::Id::unique("library-preview"))).unwrap_or(0) != 0;
         egui::Window::new("Project Manager").open(&mut open).default_width(700.0).default_height(420.0)
             .pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
             let available = ui.available_size();
@@ -289,15 +298,39 @@ impl App {
                 }
             });
             ui.separator();
+            let search_focused = ui.memory(|m| m.has_focus(search_id));
+            let enter = !blocked && search_focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            let search_response = ui.add_enabled(!blocked, egui::TextEdit::singleline(&mut search).id(search_id).hint_text("Search projects").desired_width(ui.available_width()));
+            if first_frame && !blocked { search_response.request_focus(); }
+            let query = search.trim().to_lowercase();
+            let visible: Vec<_> = list.iter().filter(|info| info.name.to_lowercase().contains(&query)).collect();
+            if !blocked && search_response.has_focus() && self.library_rename.is_none() {
+                let down = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+                let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+                if (down || up) && !visible.is_empty() {
+                    let current = visible.iter().position(|i| self.library_selected.as_deref() == Some(i.id.as_str()));
+                    let index = match (current, down) {
+                        (Some(i), true) => (i + 1).min(visible.len() - 1),
+                        (Some(i), false) => i.saturating_sub(1),
+                        (None, true) => 0,
+                        (None, false) => visible.len() - 1,
+                    };
+                    self.library_selected = Some(visible[index].id.clone());
+                }
+                if enter {
+                    act = self.library_selected.as_ref().filter(|id| visible.iter().any(|i| &i.id == *id)).map(|id| ("open", id.clone()));
+                }
+            }
             if list.is_empty() { ui.label("No projects yet."); }
-            for info in &list {
+            else if visible.is_empty() { ui.label("No matching projects."); }
+            for info in visible {
                 let active = self.library_active.as_deref() == Some(info.id.as_str());
                 let text = format!("{}{}  (revision {})", info.name, if active { "  - open" } else { "" }, info.revision);
                 let selected = self.library_selected.as_deref() == Some(info.id.as_str());
                 if ui.selectable_label(selected, text).clicked() { self.library_selected = Some(info.id.clone()); }
             }
             ui.separator();
-            let sel = self.library_selected.clone().filter(|id| list.iter().any(|i| &i.id == id));
+            let sel = self.library_selected.clone().filter(|id| list.iter().any(|i| &i.id == id && i.name.to_lowercase().contains(&query)));
             if let (Some(id), Some(new_name)) = (&sel, &mut self.library_rename) {
                 let id = id.clone();
                 ui.horizontal(|ui| {
@@ -333,6 +366,7 @@ impl App {
                 });
             });
         });
+        ctx.data_mut(|d| d.insert_temp(search_id, search));
         self.library_window = open;
         let preview = ctx.data(|d| d.get_temp::<u8>(egui::Id::unique("library-preview"))).unwrap_or(0);
         if open && preview != 0 {
@@ -431,6 +465,34 @@ mod tests {
 
     fn id_of(app: &App, name: &str) -> String {
         ids(app).into_iter().find(|(n, _)| n == name).unwrap().1
+    }
+
+    #[test]
+    fn manager_search_keyboard_opens_through_save_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let ctx = egui::Context::default();
+        app.request_library_action(LibraryAction::Create("Alpha".into()), &ctx);
+        app.request_library_action(LibraryAction::Create("Beta".into()), &ctx);
+        let alpha = id_of(&app, "Alpha");
+        app.session.touch();
+        app.live.enabled = false;
+        app.library_window = true;
+        let frame = |app: &mut App, events| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 700.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.library_windows(ui.ctx())).drop_without_applying_deltas();
+        };
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("aLpH".into())]);
+        frame(&mut app, vec![key(egui::Key::ArrowDown)]);
+        assert_eq!(app.library_selected.as_deref(), Some(alpha.as_str()));
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        assert!(app.prompt.is_some());
+        assert_ne!(app.library_active.as_deref(), Some(alpha.as_str()));
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        assert!(app.prompt.is_some());
     }
 
     #[test]

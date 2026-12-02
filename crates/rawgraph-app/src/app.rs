@@ -1983,6 +1983,7 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) -> Vec<Command> {
+        if self.library_window { return Vec::new(); }
         let typing = ctx.egui_wants_keyboard_input();
         let mut cmds = Vec::new();
         // Alternative redo binding; must be checked before Ctrl+Z.
@@ -3572,7 +3573,7 @@ impl eframe::App for App {
 
         self.session.reconcile_image_selection();
         let mut cmds = self.handle_shortcuts(&ctx);
-        if self.prompt.is_none() {
+        if self.prompt.is_none() && !self.library_window {
             // A K request of the last frame for a keyword panel that was not drawn is dropped.
             self.filmstrip.end_frame();
             self.handle_culling(&ctx);
