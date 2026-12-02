@@ -799,6 +799,27 @@ fn group_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::No
             let inner = session.project.graph.node(p.node).map_or("node", |n| n.kind.label());
             ui.label(RichText::new(format!("{inner} (node {}) | {}", p.node.0, if individual { "Individual: moving the slider sets this image's own value" } else { "All" })).weak().small());
             param_widget(ui, session, p.node, spec, image);
+            let supported = session.project.graph.node(p.node).is_some_and(|n| rawgraph_core::Graph::supported_parameter_inputs(n.kind).contains(&p.param.as_str()));
+            if supported {
+                if let Some(port) = session.project.graph.published_intensity_port(id, i) {
+                    let wired = session.project.graph.input_edge(id, port).is_some();
+                    let label = if wired { "Disconnect and remove intensity input" } else { "Remove intensity input" };
+                    if ui.small_button(label).on_hover_text("Removes this group input and any wire crossing this boundary").clicked() {
+                        let _ = session.project.graph.remove_group_port(id, true, port);
+                    }
+                } else {
+                    let expose = ui.small_button("Expose intensity input").on_hover_text("Add an image input: black is neutral, white is the slider value");
+                    let error_id = expose.id.with("intensity-error");
+                    if expose.clicked() {
+                        let error = session.project.graph.expose_published_intensity(id, i).err().map(|e| e.to_string());
+                        ui.ctx().data_mut(|d| d.insert_temp(error_id, error));
+                    }
+                    if let Some(Some(error)) = ui.ctx().data(|d| d.get_temp::<Option<String>>(error_id)) {
+                        ui.label(RichText::new(error).color(Color32::RED));
+                    }
+                    #[cfg(test)] ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("expose_intensity_test", id)), expose.rect));
+                }
+            }
         });
     }
     if let Some(i) = unpublish {
@@ -938,6 +959,46 @@ fn capture_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn published_intensity_controls_click_exposes_named_port_and_undoes() {
+        let mut s = crate::session::tests::demo_session();
+        let image = s.current_image();
+        let mut g = rawgraph_core::Graph::new();
+        let source = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        let exposure = g.add_node(NodeKind::Exposure, [260.0, 0.0]);
+        let output = g.add_node(NodeKind::Output, [540.0, 0.0]);
+        g.connect(source, exposure, 0).unwrap();
+        g.connect(exposure, output, 0).unwrap();
+        g.node_mut(exposure).unwrap().set_param("ev", image, 2.0);
+        let group = g.group_nodes(&[exposure], "Published exposure").unwrap();
+        let published = g.publish_param(group, exposure, "ev", Some("Brightness")).unwrap();
+        let before = g.clone();
+        s.project.graph = g;
+        s.set_node_selection(crate::selection::NodeSelection::single(group));
+        let mut history = crate::history::History::new(&before);
+        let ctx = egui::Context::default();
+        let frame = |s: &mut Session, events| {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 720.0))), events, ..Default::default() };
+            ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| group_section(ui, s, group));
+            }).drop_without_applying_deltas();
+        };
+        for _ in 0..3 { frame(&mut s, vec![]); }
+        let pos = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("expose_intensity_test", group)))).unwrap().center();
+        frame(&mut s, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(&mut s, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+            let _ = history.commit_if_changed(&s.project.graph, pressed);
+        }
+        let g = &s.project.graph;
+        let port = g.published_intensity_port(group, published).expect("new group input");
+        assert_eq!(g.node(group).unwrap().group().unwrap().inputs[port].label, "Brightness");
+        assert_eq!(g.resolve_input(group, port).0, exposure);
+        assert_eq!(g.edges(), before.edges());
+        assert_eq!(g.node(exposure).unwrap().param("ev", image), 2.0);
+        assert_eq!(history.undo().unwrap(), before);
+    }
 
     /// A child wider than the viewport must not widen the resizable Controls panel; the divider still must.
     #[test]
