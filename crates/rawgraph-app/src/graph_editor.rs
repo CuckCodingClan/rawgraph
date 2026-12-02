@@ -39,6 +39,8 @@ const TAB_OUTPUT: Color32 = Color32::from_rgb(180, 70, 74);
 pub const COLOR_IMAGES: Color32 = Color32::from_rgb(92, 165, 240);
 const COLOR_SELECTED: Color32 = Color32::from_rgb(255, 210, 90);
 const COLOR_WARN: Color32 = Color32::from_rgb(255, 176, 40);
+const COLOR_INSERT: Color32 = Color32::from_rgb(120, 230, 140);
+const INSERT_SNAP_POINTS: f32 = 6.0;
 
 pub fn port_color(ty: PortType) -> Color32 {
     match ty {
@@ -808,24 +810,20 @@ impl GraphEditor {
         }
         for le in &level_edges {
             let graph = &session.project.graph;
-            let pos_of = |end: End, output: bool| -> Option<Pos2> {
-                match end {
-                    End::Node { node, port } => graph.node(node).map(|n| if output { output_port(n.pos, port) } else { input_port(n, port) }),
-                    End::Boundary { port } => stubs.map(|s| if output { s.in_port(port) } else { s.out_port(port) }),
-                }
-            };
-            let (Some(a), Some(b)) = (pos_of(le.from, true), pos_of(le.to, false)) else { continue };
+            let Some([a, b]) = wire_endpoints(graph, le, stubs, &xf) else { continue };
             let color = match le.from {
                 End::Node { node, port } => graph.node(node).and_then(|n| n.output_type(port)).map_or(Color32::GRAY, port_color),
                 End::Boundary { .. } => port_color(PortType::Images),
             };
             if self.selected_wire == Some(le.edge) {
-                let pts = wire_points(xf.to_screen(a), xf.to_screen(b), self.zoom);
+                let pts = wire_points(a, b, self.zoom);
                 painter.add(CubicBezierShape::from_points_stroke(pts, false, Color32::TRANSPARENT, Stroke::new(6.0, Color32::WHITE)));
             }
-            draw_wire(&painter, xf.to_screen(a), xf.to_screen(b), color, self.zoom);
+            draw_wire(&painter, a, b, color, self.zoom);
         }
 
+        // Reserve a paint slot behind the cards for a node-drag target highlight.
+        let splice_highlight = painter.add(egui::Shape::Noop);
         // Port screen positions for the drop test, filled while drawing.
         let mut inputs: Vec<(NodeId, usize, Pos2, PortType)> = Vec::new();
         let mut outputs: Vec<(NodeId, usize, Pos2, PortType)> = Vec::new();
@@ -992,9 +990,23 @@ impl GraphEditor {
                 } else if resp.secondary_clicked() && !session.node_sel.contains(id) {
                     session.set_node_selection(NodeSelection::single(id));
                 }
-                if resp.dragged_by(egui::PointerButton::Primary) {
-                    let d = resp.drag_delta() / self.zoom;
-                    actions.push(Action::Move(id, d));
+                let dragging = resp.dragged_by(egui::PointerButton::Primary);
+                let dropped = resp.drag_stopped_by(egui::PointerButton::Primary);
+                let delta = if dragging { resp.drag_delta() } else if dropped { ctx.input(|i| i.pointer.delta()) } else { Vec2::ZERO };
+                if delta != Vec2::ZERO {
+                    actions.push(Action::Move(id, delta / self.zoom));
+                }
+                if (dragging || dropped) && session.node_sel.len() == 1 && session.node_sel.contains(id) {
+                    let target = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
+                        node_drop_splice(&session.project.graph, id, &level_edges, &xf, node_rect.translate(delta), p)
+                    });
+                    if let Some((splice, points)) = target {
+                        if dropped {
+                            actions.push(Action::Splice(splice));
+                        } else {
+                            painter.set(splice_highlight, CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, Stroke::new(4.0, COLOR_INSERT)));
+                        }
+                    }
                 }
                 if resp.double_clicked() && node.group().is_some() {
                     actions.push(Action::Edit(EditOp::OpenGroup(id)));
@@ -1466,6 +1478,15 @@ impl GraphEditor {
                         }
                     }
                 }
+                Action::Splice(splice) => {
+                    match session.project.graph.splice_edge(splice.edge, splice.node, splice.input, splice.output) {
+                        Ok(()) => {
+                            self.selected_wire = None;
+                            status.info("Inserted node into connection");
+                        }
+                        Err(e) => status.error(format!("Cannot insert node: {e}")),
+                    }
+                }
                 Action::RemoveGroupPort(id, input, k) => {
                     if let Err(e) = session.project.graph.remove_group_port(id, input, k) { status.error(e.to_string()); }
                 }
@@ -1631,6 +1652,7 @@ enum Action {
     RemoveInput(NodeId, usize),
     RemoveOutput(NodeId, usize),
     Move(NodeId, Vec2),
+    Splice(NodeSplice),
     Connect { from: NodeId, from_port: usize, to: NodeId, port: usize, old: Option<rawgraph_core::graph::Edge> },
     RemoveGroupPort(NodeId, bool, usize),
     ExposeGroupPort(NodeId, bool, usize),
@@ -1715,29 +1737,103 @@ fn wire_points(from: Pos2, to: Pos2, zoom: f32) -> [Pos2; 4] {
     [from, from + Vec2::new(dx, 0.0), to - Vec2::new(dx, 0.0), to]
 }
 
+fn wire_endpoints(graph: &Graph, edge: &rawgraph_core::LevelEdge, stubs: Option<groups_ui::Stubs>, xf: &Xform) -> Option<[Pos2; 2]> {
+    let from = match edge.from {
+        End::Node { node, port } => output_port(graph.node(node)?.pos, port),
+        End::Boundary { port } => stubs?.in_port(port),
+    };
+    let to = match edge.to {
+        End::Node { node, port } => input_port(graph.node(node)?, port),
+        End::Boundary { port } => stubs?.out_port(port),
+    };
+    Some([xf.to_screen(from), xf.to_screen(to)])
+}
+
+#[derive(Clone, Copy)]
+struct NodeSplice { edge: rawgraph_core::graph::Edge, node: NodeId, input: usize, output: usize }
+
+/// Pick a wire crossed by the moving card. The cursor wins when it is on a wire;
+/// otherwise prefer the curve nearest the middle of the card. Only use unambiguous
+/// main image ports, never overwrite a wire, and don't consider group boundary stubs.
+fn node_drop_splice(graph: &Graph, node: NodeId, edges: &[rawgraph_core::LevelEdge], xf: &Xform, card: Rect, pointer: Pos2) -> Option<(NodeSplice, [Pos2; 4])> {
+    let n = graph.node(node)?;
+    let mut main_inputs = (0..n.input_len()).filter(|&port| {
+        let (leaf, port) = graph.resolve_input(node, port);
+        graph.node(leaf).is_some_and(|n| n.is_collection_input(port) && n.input_type(port) == Some(PortType::Images))
+    });
+    let input = main_inputs.next()?;
+    if main_inputs.next().is_some() || graph.input_edge(node, input).is_some() { return None; }
+    let outputs = n.group().map_or(n.kind.outputs().len(), |g| g.outputs.len());
+    if outputs != 1 || n.output_type(0) != Some(PortType::Images) { return None; }
+    let upstream = graph.resolve_input(node, input).0;
+    let downstream = graph.resolve_output(node, 0);
+    if !graph.depends_on(downstream.0, upstream) { return None; }
+
+    let area = card.expand(INSERT_SNAP_POINTS);
+    edges.iter().filter_map(|le| {
+        let (End::Node { node: from, .. }, End::Node { node: to, .. }) = (le.from, le.to) else { return None };
+        if node == from || node == to { return None; }
+        let [a, b] = wire_endpoints(graph, le, None, xf)?;
+        let points = wire_points(a, b, xf.zoom);
+        let curve = CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, Stroke::NONE);
+        if !area.intersects(curve.logical_bounding_rect()) { return None; }
+        let mut cursor_distance = f32::INFINITY;
+        let mut center_distance = f32::INFINITY;
+        let mut crosses = false;
+        for seg in curve.flatten(Some(0.5)).windows(2) {
+            let (a, b) = (seg[0], seg[1]);
+            cursor_distance = cursor_distance.min(segment_distance(pointer, a, b));
+            center_distance = center_distance.min(segment_distance(card.center(), a, b));
+            crosses |= segment_crosses(area, a, b);
+        }
+        if !crosses { return None; }
+        let e = le.edge;
+        if graph.depends_on(e.from, upstream) || graph.depends_on(downstream.0, e.to)
+            || graph.input_edges(e.to, e.to_port).any(|s| (s.from, s.from_port) == downstream)
+        {
+            return None;
+        }
+        let score = if cursor_distance <= INSERT_SNAP_POINTS { (false, cursor_distance) } else { (true, center_distance) };
+        Some((score, NodeSplice { edge: e, node, input, output: 0 }, points))
+    }).min_by(|a, b| a.0.0.cmp(&b.0.0).then_with(|| a.0.1.total_cmp(&b.0.1)))
+        .map(|(_, splice, points)| (splice, points))
+}
+
+fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let d = b - a;
+    let len = d.length_sq();
+    let t = if len > 0.0 { ((p - a).dot(d) / len).clamp(0.0, 1.0) } else { 0.0 };
+    p.distance(a + d * t)
+}
+
+fn segment_crosses(rect: Rect, a: Pos2, b: Pos2) -> bool {
+    let (mut enter, mut exit) = (0.0_f32, 1.0_f32);
+    for (a, b, min, max) in [(a.x, b.x, rect.left(), rect.right()), (a.y, b.y, rect.top(), rect.bottom())] {
+        let d = b - a;
+        if d == 0.0 {
+            if a < min || a > max { return false; }
+        } else {
+            let (lo, hi) = ((min - a) / d, (max - a) / d);
+            enter = enter.max(lo.min(hi));
+            exit = exit.min(lo.max(hi));
+        }
+    }
+    enter <= exit
+}
+
 fn nearest_wire(graph: &Graph, edges: &[rawgraph_core::LevelEdge], stubs: Option<groups_ui::Stubs>, xf: &Xform, p: Pos2) -> Option<rawgraph_core::graph::Edge> {
     let mut best = 8.0_f32;
     let mut hit = None;
     for le in edges {
         let edge = &le.edge;
-        let start = match le.from {
-            End::Node { node, port } => graph.node(node).map(|n| output_port(n.pos, port)),
-            End::Boundary { port } => stubs.map(|s| s.in_port(port)),
-        };
-        let end = match le.to {
-            End::Node { node, port } => graph.node(node).map(|n| input_port(n, port)),
-            End::Boundary { port } => stubs.map(|s| s.out_port(port)),
-        };
-        let (Some(start), Some(end)) = (start, end) else { continue };
-        let pts = wire_points(xf.to_screen(start), xf.to_screen(end), xf.zoom);
+        let Some([start, end]) = wire_endpoints(graph, le, stubs, xf) else { continue };
+        let pts = wire_points(start, end, xf.zoom);
         let mut prev = pts[0];
         for i in 1..=64 {
             let t = i as f32 / 64.0;
             let u = 1.0 - t;
             let q = (pts[0].to_vec2() * (u*u*u) + pts[1].to_vec2() * (3.0*u*u*t) + pts[2].to_vec2() * (3.0*u*t*t) + pts[3].to_vec2() * (t*t*t)).to_pos2();
-            let d = q - prev;
-            let fraction = if d.length_sq() > 0.0 { ((p - prev).dot(d) / d.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-            let distance = p.distance(prev + d * fraction);
+            let distance = segment_distance(p, prev, q);
             if distance < best { best = distance; hit = Some(*edge); }
             prev = q;
         }
@@ -2253,6 +2349,67 @@ mod tests {
         assert!(h.s.project.graph.edges().contains(&rawgraph_core::graph::Edge { from: src, from_port: 0, to: added, to_port: 0 }));
         assert!(h.s.project.graph.edges().contains(&rawgraph_core::graph::Edge { from: added, from_port: 0, to: exp, to_port: 0 }));
         assert_eq!(h.hist.undo().unwrap(), original);
+    }
+
+    fn node_splice_highlight(shapes: &[egui::epaint::ClippedShape]) -> bool {
+        shapes.iter().any(|s| matches!(&s.shape, egui::Shape::CubicBezier(curve)
+            if curve.stroke == egui::epaint::PathStroke::new(4.0, COLOR_INSERT)))
+    }
+
+    #[test]
+    fn node_splice_highlights_exact_wire_and_undoes_move_and_insert() {
+        let (mut g, src, exp, _) = loose_graph();
+        let insert = g.add_node(NodeKind::Contrast, [230.0, 170.0]);
+        let other = g.add_node(NodeKind::Source, [0.0, 280.0]);
+        g.node_mut(exp).unwrap().pos = [620.0, 0.0];
+        g.connect(src, exp, 0).unwrap();
+        g.connect(other, exp, 0).unwrap();
+        let original = g.clone();
+        let mut h = Harness::new(g);
+        let from = h.node_title_pos(insert);
+        let wire = h.out_port(src).lerp(h.in_port(exp, 0), 0.5);
+        // Grab by the title, not at the wire: the body itself crosses the wire.
+        let to = wire - Vec2::new(0.0, 20.0) * h.xf().zoom;
+        h.move_to(from);
+        h.button(true);
+        h.move_to(from.lerp(to, 0.5));
+        h.pos = to;
+        let shapes = h.frame_files(vec![Event::PointerMoved(to)], vec![], vec![]);
+        assert!(node_splice_highlight(&shapes));
+        assert_eq!(h.s.project.graph.edges(), original.edges(), "preview does not edit wires");
+        h.button(false);
+        h.settle();
+        let graph = &h.s.project.graph;
+        assert_eq!(graph.input_of(insert, 0), Some(src));
+        assert_eq!(graph.input_edges(exp, 0).map(|e| e.from).collect::<Vec<_>>(), vec![insert, other]);
+        assert_ne!(graph.node(insert).unwrap().pos, original.node(insert).unwrap().pos);
+        assert_eq!(h.hist.undo().unwrap(), original);
+    }
+
+    #[test]
+    fn node_splice_declines_occupied_inputs_and_cycles() {
+        let (mut g, src, exp, _) = loose_graph();
+        let insert = g.add_node(NodeKind::Contrast, [230.0, 170.0]);
+        let other = g.add_node(NodeKind::Source, [0.0, 280.0]);
+        g.node_mut(exp).unwrap().pos = [620.0, 0.0];
+        g.connect(src, exp, 0).unwrap();
+        g.connect(other, insert, 0).unwrap();
+        let mut h = Harness::new(g);
+        let edges = h.s.project.graph.edges().to_vec();
+        let wire = h.out_port(src).lerp(h.in_port(exp, 0), 0.5);
+        h.drag(h.node_title_pos(insert), wire);
+        assert_eq!(h.s.project.graph.edges(), edges);
+
+        let mut g = h.s.project.graph.clone();
+        g.disconnect(insert, 0);
+        let head = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        g.disconnect(exp, 0);
+        g.connect(insert, head, 0).unwrap();
+        g.connect(head, exp, 0).unwrap();
+        let e = *g.input_edges(exp, 0).next().unwrap();
+        let old = g.clone();
+        assert!(matches!(g.splice_edge(e, insert, 0, 0), Err(rawgraph_core::graph::GraphError::WouldCycle)));
+        assert_eq!(g, old);
     }
 
     #[test]

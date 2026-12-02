@@ -245,7 +245,9 @@ Drop a folder onto the graph to create a Source there and scan that folder. The 
 
 Connect multiple Sources or edit branches to the same ordinary image input. The node processes their combined collection; if an image arrives more than once, the first connected branch carrying it supplies its pixels. Use Merge for explicit filename collision rules. Exposed control inputs and the individual Merge and Layer ports accept one wire each.
 
-Click a wire to highlight it, then press **Ctrl+Space** to search for a compatible node and insert it into that exact connection. Escape cancels without changing the graph; Undo restores the original connection. Double-click a wire to disconnect it.
+Drag a node with a free main image input and a single main output over a wire. The target wire highlights green; release to insert the node into that exact connection. Other wires stay intact, and one Undo restores both the wire and the node's original position. A multi-node drag only moves the selection.
+
+To insert a new node instead, click a wire and press **Ctrl+Space** to search for a compatible node. Escape cancels the search without changing the graph. Double-click a wire to disconnect it.
 
 ## RAW input exposure
 

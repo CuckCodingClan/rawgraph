@@ -1329,6 +1329,7 @@ pub enum GraphError {
     NoOutput(NodeId),
     TypeMismatch { expected: PortType, found: PortType },
     WouldCycle,
+    SpliceConflict(&'static str),
     UnsupportedVersion(u32),
     /// A sub-graph (clipboard, recipe) of a newer format.
     UnsupportedSubgraphVersion(u32),
@@ -1347,6 +1348,7 @@ impl std::fmt::Display for GraphError {
                 write!(f, "port expects {expected:?} but the connection carries {found:?}")
             }
             GraphError::WouldCycle => write!(f, "connection would create a cycle"),
+            GraphError::SpliceConflict(message) => f.write_str(message),
             GraphError::UnsupportedVersion(v) => {
                 write!(f, "graph format version {v} is newer than this build supports ({GRAPH_FORMAT_VERSION})")
             }
@@ -1750,16 +1752,24 @@ impl Graph {
     }
 
     /// Atomically replace one edge with a path through an existing node.
+    /// Rejects occupied insertion inputs and duplicate downstream connections.
     /// The downstream edge occupies the original position, preserving collection order.
     pub fn splice_edge(&mut self, edge: Edge, node: NodeId, input: usize, output: usize) -> Result<(), GraphError> {
-        let mut graph = self.clone();
-        let Some(index) = graph.edges.iter().position(|e| *e == edge) else {
+        let Some(index) = self.edges.iter().position(|e| *e == edge) else {
             return Err(GraphError::UnknownNode(edge.from));
         };
+        let downstream = self.resolve_output(node, output);
+        if self.input_edge(node, input).is_some() {
+            return Err(GraphError::SpliceConflict("The inserted node's input is already connected"));
+        }
+        if self.input_edges(edge.to, edge.to_port).any(|e| (e.from, e.from_port) == downstream) {
+            return Err(GraphError::SpliceConflict("The inserted node already feeds this input"));
+        }
+        let mut graph = self.clone();
         graph.disconnect_edge(edge);
         graph.connect_ports(edge.from, edge.from_port, node, input)?;
         graph.connect_ports(node, output, edge.to, edge.to_port)?;
-        let downstream = graph.edges.pop().expect("connection just inserted");
+        let downstream = graph.edges.pop().expect("new downstream connection just inserted");
         graph.edges.insert(index, downstream);
         *self = graph;
         Ok(())
