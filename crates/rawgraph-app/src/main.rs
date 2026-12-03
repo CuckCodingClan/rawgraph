@@ -36,6 +36,7 @@ mod groups;
 mod histogram;
 mod history;
 mod inspector;
+mod dropdown;
 mod keyword_panel;
 mod gradient_editor;
 mod handles;

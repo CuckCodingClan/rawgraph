@@ -618,9 +618,7 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
                 .selected_text(options.get(idx).copied().unwrap_or(""))
                 .width((ui.available_width() - 8.0).max(80.0))
                 .show_ui(ui, |ui| {
-                    for (i, o) in options.iter().enumerate() {
-                        ui.selectable_value(&mut idx, i, *o);
-                    }
+                    if let Some(i) = crate::dropdown::choices(ui, idx, options, &|_| None) { idx = i; }
                 })
                 .response;
             menu_resp = Some(combo.clone());
