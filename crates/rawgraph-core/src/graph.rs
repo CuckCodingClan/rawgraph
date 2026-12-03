@@ -680,7 +680,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 35] = [
+    pub const ALL: [NodeKind; 36] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,

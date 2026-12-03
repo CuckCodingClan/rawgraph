@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn preprocess_converts_colour_and_normalises() {
         // Mid grey ACEScg-neutral: sRGB code value of linear 0.18, then ImageNet mean/std.
-        let rgba = vec![0.18_f32, 0.18, 0.18, 1.0].repeat(20 * 10);
+        let rgba = [0.18_f32, 0.18, 0.18, 1.0].repeat(20 * 10);
         let (x, nw, nh) = preprocess(20, 10, &rgba).unwrap();
         assert_eq!((nw, nh), model_input_size(20, 10));
         assert_eq!(x.len(), 3 * nw * nh);

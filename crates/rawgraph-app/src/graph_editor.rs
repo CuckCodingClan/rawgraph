@@ -2032,7 +2032,7 @@ mod tests {
             assert_eq!(folder_target(&g, None, ghost_at(100.0), xf), Some((target, 0)), "100 units at zoom {zoom}");
             assert_eq!(folder_target(&g, None, ghost_at(FOLDER_SNAP_UNITS + 2.0), xf), None, "beyond at zoom {zoom}");
         }
-        assert!(FOLDER_SNAP_UNITS >= 2.0 * 48.0);
+        const { assert!(FOLDER_SNAP_UNITS >= 2.0 * 48.0) };
     }
 
     #[test]
