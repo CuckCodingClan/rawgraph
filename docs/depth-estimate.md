@@ -1,5 +1,13 @@
 # Depth Map (bundled, CPU)
 
+## Normal Map model
+
+Normal Map's default Model source uses the separately downloaded [MoGe-2 ViT-B Normal ONNX](https://huggingface.co/Ruicheng/moge-2-vitb-normal-onnx) (MIT), pinned revision `2d247a122ada42ce700fe59273cd62e076da1f32`, `model.onnx`, 419,411,850 bytes, SHA-256 `bbf14e07a30f11e69d36ab861590123f5598ababcbc8946a063eb4a966f35a21`. It shares the download, verification, status, cancellation and single-session cache described below; switching models releases the other session. A failed download is an evaluation error with a manual download hint. The normal model is not fetched until needed.
+
+Low, Medium and High use 1200, 2500 and 3600 tokens respectively. Images are converted from ACEScg to clipped sRGB, resized around the token budget to multiples of 14 and passed as NCHW RGB 0..1. The upstream [ONNX documentation](https://github.com/microsoft/MoGe/blob/main/docs/onnx.md) specifies `image` and scalar `num_tokens` inputs; its model code outputs `normal` as NHWC and `mask` as NHW. Raw camera-space normals are converted to +X right, +Y up, +Z toward viewer and encoded `0.5 + 0.5*n`; vectors are bilinearly resized and renormalised. Mask values at or below 0.5 yield flat normals. Inference is CPU-only, off the UI thread, and cancellable. This is an estimate, not measured geometry; clipped HDR and occlusions limit accuracy.
+
+The ignored test `normal_model::real_normal_model_on_raw` requires `RAWGRAPH_MODEL_DIR` and `RAWGRAPH_NORMAL_RAW` and can download the model if absent; run only on a suitable machine.
+
 Depth Map takes an Images input and produces an opaque grayscale Images output (linear RGB, black near and white far), not metric distance. The model runs **inside RawGraph** through ONNX Runtime. There is no Python, no worker process and nothing to configure.
 
 ## First use and the model download

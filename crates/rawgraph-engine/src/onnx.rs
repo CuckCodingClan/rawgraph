@@ -53,6 +53,17 @@ pub const DEPTH_ANYTHING_V2_SMALL: ModelSpec = ModelSpec {
     sha256: "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
 };
 
+/// MoGe-2 ViT-B normal model, pinned official ONNX export (MIT).
+pub const MOGE_2_VITB_NORMAL: ModelSpec = ModelSpec {
+    id: "moge-2-vitb-normal",
+    name: "MoGe-2 ViT-B Normal",
+    license: "MIT",
+    url: "https://huggingface.co/Ruicheng/moge-2-vitb-normal-onnx/resolve/2d247a122ada42ce700fe59273cd62e076da1f32/model.onnx",
+    file_name: "moge-2-vitb-normal-2d247a1.onnx",
+    size: 419_411_850,
+    sha256: "bbf14e07a30f11e69d36ab861590123f5598ababcbc8946a063eb4a966f35a21",
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelError {
     Cancelled,
@@ -233,10 +244,10 @@ fn download_to(spec: &ModelSpec, part: &Path, cancel: &CancelToken, hint: &str) 
         .timeout_recv_body(Some(Duration::from_secs(60)))
         .build()
         .into();
-    let response = agent.get(spec.url).call().map_err(|e| fail(format!("Depth Map: cannot download the model {name} from {}: {e}. {hint}", spec.url)))?;
+    let response = agent.get(spec.url).call().map_err(|e| fail(format!("Model: cannot download the model {name} from {}: {e}. {hint}", spec.url)))?;
     if let Some(len) = response.body().content_length() {
         if len != spec.size {
-            return Err(fail(format!("Depth Map: the server announced {len} bytes for the model {name}, expected {}. {hint}", spec.size)));
+            return Err(fail(format!("Model: the server announced {len} bytes for the model {name}, expected {}. {hint}", spec.size)));
         }
     }
     let mut reader = response.into_body().into_reader();
@@ -249,13 +260,13 @@ fn download_to(spec: &ModelSpec, part: &Path, cancel: &CancelToken, hint: &str) 
         if cancel.is_cancelled() {
             return Err(ModelError::Cancelled);
         }
-        let n = reader.read(&mut buf).map_err(|e| fail(format!("Depth Map: the download of the model {name} failed after {done} bytes: {e}. {hint}")))?;
+        let n = reader.read(&mut buf).map_err(|e| fail(format!("Model: the download of the model {name} failed after {done} bytes: {e}. {hint}")))?;
         if n == 0 {
             break;
         }
         done += n as u64;
         if done > spec.size {
-            return Err(fail(format!("Depth Map: the download of the model {name} is larger than the expected {} bytes. {hint}", spec.size)));
+            return Err(fail(format!("Model: the download of the model {name} is larger than the expected {} bytes. {hint}", spec.size)));
         }
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n]).map_err(|e| fail(format!("cannot write {}: {e}", part.display())))?;
@@ -270,7 +281,7 @@ fn download_to(spec: &ModelSpec, part: &Path, cancel: &CancelToken, hint: &str) 
     let digest = hex(&hasher.finalize());
     if done != spec.size || digest != spec.sha256 {
         return Err(fail(format!(
-            "Depth Map: the downloaded model {name} failed verification (got {done} bytes, SHA-256 {digest}; expected {} bytes, {}). It was discarded. {hint}",
+            "Model: the downloaded model {name} failed verification (got {done} bytes, SHA-256 {digest}; expected {} bytes, {}). It was discarded. {hint}",
             spec.size, spec.sha256
         )));
     }
@@ -289,7 +300,7 @@ fn environment() -> Result<&'static ort::environment::Environment, ModelError> {
     ENVIRONMENT
         .get_or_init(|| ort::init().with_name("rawgraph").with_telemetry(false).build().map_err(|e| e.to_string()))
         .as_ref()
-        .map_err(|e| fail(format!("Depth Map: cannot start ONNX Runtime: {e}")))
+        .map_err(|e| fail(format!("Model: cannot start ONNX Runtime: {e}")))
 }
 
 /// Locks the session slot; gives up with `Cancelled` while waiting for another request.
@@ -326,7 +337,7 @@ pub fn with_session<R>(spec: &ModelSpec, cancel: &CancelToken, f: impl FnOnce(&m
         let loaded = environment().and_then(|env| {
             Session::builder(env)
                 .and_then(|mut b| b.commit_from_file(&path))
-                .map_err(|e| fail(format!("Depth Map: cannot load the model {} from {}: {e}", spec.name, path.display())))
+                .map_err(|e| fail(format!("Model: cannot load the model {} from {}: {e}", spec.name, path.display())))
         });
         match loaded {
             Ok(session) => *slot = Some(Loaded { id: spec.id, session }),
@@ -339,7 +350,7 @@ pub fn with_session<R>(spec: &ModelSpec, cancel: &CancelToken, f: impl FnOnce(&m
         }
         set_status(ModelStatus::Ready { name: spec.name });
     }
-    let Some(loaded) = slot.as_mut() else { return Err(fail("Depth Map: no model loaded")) };
+    let Some(loaded) = slot.as_mut() else { return Err(fail("Model: no model loaded")) };
     f(&mut loaded.session)
 }
 
@@ -359,7 +370,7 @@ pub struct CancelGuard {
 
 impl CancelGuard {
     pub fn new(cancel: &CancelToken) -> Result<Self, ModelError> {
-        let options = Arc::new(RunOptions::new().map_err(|e| fail(format!("Depth Map: cannot prepare the inference: {e}")))?);
+        let options = Arc::new(RunOptions::new().map_err(|e| fail(format!("Model: cannot prepare the inference: {e}")))?);
         let done = Arc::new(AtomicBool::new(false));
         let (o, d, c) = (options.clone(), done.clone(), cancel.clone());
         let watcher = std::thread::spawn(move || {

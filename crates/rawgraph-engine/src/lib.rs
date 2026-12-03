@@ -7,6 +7,7 @@
 //! touch the cache entries of another.
 
 pub mod depth;
+pub mod normals;
 pub mod onnx;
 
 use std::collections::hash_map::DefaultHasher;
@@ -1629,6 +1630,9 @@ fn node_fingerprint_inner(
         // The pinned model is part of the result: a different model must not reuse cached depth.
         depth::MODEL.sha256.hash(&mut hasher);
     }
+    if node.kind == NodeKind::NormalMap && node.choice("source", image) == 0 {
+        normals::MODEL.sha256.hash(&mut hasher);
+    }
     image.hash(&mut hasher);
     provider.revision(image).hash(&mut hasher);
     for spec in node.param_specs() {
@@ -2439,6 +2443,16 @@ fn compute(
         }
         NodeKind::NormalMap => {
             let src = input_image(inputs, 0, id)?;
+            if node.choice("source", image) == 0 {
+                let tokens = [1200, 2500, 3600][node.choice("detail", image).min(2)];
+                return match normals::estimate(src.width(), src.height(), src.data(), tokens, cancel) {
+                    Ok(data) => ImageBuf::from_rgba(src.width(), src.height(), data)
+                        .map(|img| Value::Images(Arc::new(img)))
+                        .ok_or_else(|| EvalError::Provider("Normal Map: invalid output size".into())),
+                    Err(onnx::ModelError::Cancelled) => Err(EvalError::Cancelled),
+                    Err(onnx::ModelError::Failed(e)) => Err(EvalError::Provider(e)),
+                };
+            }
             let values = src.data().as_chunks::<4>().0.iter().map(luma).collect();
             Ok(Value::Images(Arc::new(normals_map(src.width(), src.height(), values, param("strength"), param("smoothing"), node.toggle("flip_y", image)))))
         }
@@ -2774,6 +2788,7 @@ mod tests {
         let normals = graph.add_node(NodeKind::NormalMap, [0.0; 2]);
         graph.connect(generator, normals, 0).unwrap();
         let image = ImageId(u64::MAX - generator.0);
+        set(&mut graph, normals, "source", image, 1.0);
         let provider = TestProvider::default();
         let mut eval = Evaluator::new();
         set(&mut graph, generator, "output", image, 1.0);
@@ -7261,6 +7276,7 @@ mod colour_range_tests {
             let mut g = Graph::new();
             let gen = solid(&mut g, [0.5, 0.5, 0.5]);
             let normals = g.add_node(NodeKind::NormalMap, [0.0; 2]);
+            set(&mut g, normals, "source", 1.0);
             let range = g.add_node(NodeKind::ColourRange, [0.0; 2]);
             g.connect(gen, normals, 0).unwrap();
             g.connect(normals, range, 0).unwrap();

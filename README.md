@@ -49,7 +49,7 @@ Versions are written **`YYMM.N`**: two-digit year and month, then the release nu
 | Node types, ports, and settings | [Node reference](docs/node_structure.md) |
 | Loading, caching, and benchmark commands | [Performance and benchmarks](docs/performance.md) |
 | Project storage, migration, and recovery | [Project file format](docs/project-format.md) |
-| Bundled Depth Map model, download and build notes | [Depth Map](docs/depth-estimate.md) |
+| Bundled Depth Map and Normal Map models, download and build notes | [ML models](docs/depth-estimate.md) |
 | Requirements, milestones, and crate layout | [Roadmap](docs/roadmap.md) |
 | Known limitations and open questions | [Open points (German)](docs/offene-punkte.md) |
 | Release history | [Changelog](CHANGELOG.md) |

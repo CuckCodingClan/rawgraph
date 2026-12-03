@@ -182,6 +182,10 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
             let keyword_measure = matches!(kind, NodeKind::MetadataFilter | NodeKind::MetadataSplit)
                 && session.project.graph.node(id).is_some_and(|n| n.choice("measure", image) == rawgraph_core::Measure::Keyword as usize);
             for name in rest {
+                if kind == NodeKind::NormalMap {
+                    let model = session.project.graph.node(id).is_some_and(|n| n.choice("source", image) == 0);
+                    if (model && matches!(name, "strength" | "smoothing" | "flip_y")) || (!model && name == "detail") { continue; }
+                }
                 // The Keyword measure has no numeric range; the numeric measures have no keyword test.
                 if matches!(kind, NodeKind::MetadataFilter | NodeKind::MetadataSplit) && ((keyword_measure && matches!(name, "min" | "max" | "missing")) || (!keyword_measure && name == "keyword_op")) {
                     continue;
@@ -1140,6 +1144,17 @@ mod tests {
         let id = s.project.graph.add_node(kind, [0.0, 0.0]);
         s.selected_node = Some(id);
         (s, id)
+    }
+
+    #[test]
+    fn normal_controls_follow_source() {
+        let (mut s, id) = session_with(NodeKind::NormalMap);
+        let image = s.current_image();
+        let text = inspector_text(&mut s);
+        assert!(text.contains("Detail") && !text.contains("Smoothing") && !text.contains("Flip Y"));
+        s.project.graph.node_mut(id).unwrap().set_param("source", image, 1.0);
+        let text = inspector_text(&mut s);
+        assert!(!text.contains("Detail") && text.contains("Strength") && text.contains("Smoothing") && text.contains("Flip Y"));
     }
 
     #[test]
