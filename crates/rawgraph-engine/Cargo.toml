@@ -8,15 +8,18 @@ publish.workspace = true
 rawgraph-core.workspace = true
 rawgraph-scopes = { path = "../rawgraph-scopes" }
 rawgraph-fx = { path = "../rawgraph-fx" }
+# In-process ONNX Runtime (MIT OR Apache-2.0). `download-binaries` makes the build script fetch a
+# statically linked ONNX Runtime from pyke's CDN (hash-checked against the crate's dist.tsv), so a
+# plain `cargo run` needs no DLL install. rustls (not native-tls) keeps Linux free of OpenSSL headers.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-23"] }
+# Model download (runtime, not build script) and its SHA-256 check.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 serde_json.workspace = true
 rayon.workspace = true
+rawgraph-io = { path = "../rawgraph-io" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading"] }
-
-# Custom harness: the test executable doubles as the fake depth worker (`--fake <mode> ...`).
-[[test]]
-name = "depth_worker"
-harness = false
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }

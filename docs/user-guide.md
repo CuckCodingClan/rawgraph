@@ -350,7 +350,7 @@ Choose **Adobe XMP** in an Export node to write ratings and colour labels for th
 
 ## Depth Map and Normal Map
 
-**Depth Map** outputs a grayscale relative-depth image (black near, white far; opaque alpha). It requires the opt-in CPU model and worker described in [Depth Map setup](depth-estimate.md). **Normal Map** interprets the linear luminance of its single image input as height and encodes normals as RGB, with strength, smoothing, and Flip Y. If you want near depth to represent higher terrain, invert luminance before the Normal Map. For predictable numeric heights from Generator, choose Data output. Export via **PNG 16-bit data map** at Original size to preserve the encoded channels without photo color transforms.
+**Depth Map** outputs a grayscale relative-depth image (black near, white far; opaque alpha). It runs a bundled CPU model inside RawGraph. The first evaluation downloads the model (about 99 MB, checked by SHA-256) into the application data folder and shows the progress in the status bar; if the download is blocked, the node reports the error and the manual alternative. Later runs need no network. Details: [Depth Map](depth-estimate.md). **Normal Map** interprets the linear luminance of its single image input as height and encodes normals as RGB, with strength, smoothing, and Flip Y. If you want near depth to represent higher terrain, invert luminance before the Normal Map. For predictable numeric heights from Generator, choose Data output. Export via **PNG 16-bit data map** at Original size to preserve the encoded channels without photo color transforms.
 
 ## Draw
 

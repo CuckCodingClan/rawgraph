@@ -159,8 +159,6 @@ fn main() {
     };
     let cli_for_app = cli.clone();
     let result = eframe::run_native("RawGraph", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, cli_for_app)))));
-    // No orphan Depth Map worker process after the window is gone.
-    rawgraph_engine::depth::shutdown_depth_workers();
     if let Err(e) = result {
         eprintln!("rawgraph-app: {e}");
         if let Some(dir) = &bench_temp_dir {

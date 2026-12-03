@@ -406,7 +406,7 @@ Interprets linear image luminance as height and encodes the resulting normals as
 
 ### Depth Map (`DepthMap`)
 
-Outputs opaque grayscale relative depth (black near, white far). Requires the optional worker and model described in [Depth Map setup](depth-estimate.md).
+Outputs opaque grayscale relative depth (black near, white far). Runs the bundled Depth Anything V2 Small model in-process; the model is downloaded on first use ([Depth Map](depth-estimate.md)).
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
