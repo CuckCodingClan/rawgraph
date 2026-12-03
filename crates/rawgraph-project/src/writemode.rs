@@ -155,7 +155,7 @@ pub(crate) fn detect(dir: &Path, onedrive: &[PathBuf]) -> WriteChoice {
     WriteChoice::new(WriteMode::InPlace, "local drive")
 }
 
-fn onedrive_roots() -> Vec<PathBuf> {
+pub(crate) fn onedrive_roots() -> Vec<PathBuf> {
     ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"].iter().filter_map(std::env::var_os).filter(|v| !v.is_empty()).map(PathBuf::from).collect()
 }
 

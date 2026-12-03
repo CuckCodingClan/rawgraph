@@ -70,11 +70,11 @@ impl ImageProvider for Synth {
     }
 }
 
-/// Source -> Develop -> Curves -> Output with `setup` applied to the Develop and Curves nodes.
-fn chain(setup: impl FnOnce(&mut Node, &mut Node)) -> (Graph, NodeId) {
+/// Source -> `kind` -> Curves -> Output with `setup` applied to the `kind` and Curves nodes.
+fn chain_of(kind: NodeKind, setup: impl FnOnce(&mut Node, &mut Node)) -> (Graph, NodeId) {
     let mut g = Graph::new();
     let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-    let dev = g.add_node(NodeKind::Develop, [0.0, 0.0]);
+    let dev = g.add_node(kind, [0.0, 0.0]);
     let curves = g.add_node(NodeKind::PointCurve, [0.0, 0.0]);
     let out = g.add_node(NodeKind::Output, [0.0, 0.0]);
     g.connect(src, dev, 0).unwrap();
@@ -121,13 +121,6 @@ fn gpu_vs_cpu(graph: &Graph, out: NodeId, expect_tone_base: bool) -> Option<(u8,
     Some((worst, differing))
 }
 
-/// Legacy tone runs every Develop tone op on the GPU tail; these tests check that path.
-fn tone_values(dev: &mut Node) {
-    assert!(dev.set_param("legacy_tone", IMG, 1.0));
-    for (name, v) in [("exposure", 0.5), ("contrast", 0.3), ("highlights", -0.35), ("shadows", 0.4), ("whites", 0.3), ("blacks", -0.25), ("vibrance", 0.45), ("saturation", 0.2)] {
-        assert!(dev.set_param(name, IMG, v), "{name}");
-    }
-}
 
 fn set_curve(c: &mut Node, channel: u8, points: Vec<[f32; 2]>) {
     let mut entries = match c.data(IMG) {
@@ -139,36 +132,28 @@ fn set_curve(c: &mut Node, channel: u8, points: Vec<[f32; 2]>) {
 }
 
 #[test]
-fn develop_tone_values_run_on_the_gpu_like_on_the_cpu() {
-    let (g, out) = chain(|d, _| tone_values(d));
-    if let Some((worst, share)) = gpu_vs_cpu(&g, out, true) {
-        assert!(worst <= 1, "Develop tone: largest difference {worst} code values ({share:.4} of the values differ)");
-    }
-}
-
-#[test]
-fn whites_blacks_and_dynamic_alone_run_on_the_gpu_like_on_the_cpu() {
-    for (name, v) in [("whites", 0.5), ("blacks", -0.4), ("blacks", 0.4), ("vibrance", 0.6), ("vibrance", -0.5)] {
-        let (g, out) = chain(|d, _| {
-            d.set_param("legacy_tone", IMG, 1.0);
-            d.set_param(name, IMG, v);
+fn presence_vibrance_and_saturation_run_on_the_gpu_like_on_the_cpu() {
+    for (vibrance, amount) in [(0.6, 1.0), (-0.5, 1.0), (0.0, 1.4), (0.45, 0.8)] {
+        let (g, out) = chain_of(NodeKind::Saturation, |p, _| {
+            assert!(p.set_param("vibrance", IMG, vibrance));
+            assert!(p.set_param("amount", IMG, amount));
         });
-        if let Some((worst, _)) = gpu_vs_cpu(&g, out, true) {
-            assert!(worst <= 1, "{name} {v}: largest difference {worst}");
+        if let Some((worst, _)) = gpu_vs_cpu(&g, out, false) {
+            assert!(worst <= 1, "vibrance {vibrance} saturation {amount}: largest difference {worst}");
         }
     }
 }
 
 #[test]
-fn local_develop_tone_is_a_cpu_base_and_the_gpu_frame_matches() {
-    let (g, out) = chain(|d, c| {
-        for (name, v) in [("exposure", 0.5), ("highlights", -0.6), ("shadows", 0.5), ("whites", 0.3), ("blacks", -0.25), ("saturation", 0.2)] {
-            assert!(d.set_param(name, IMG, v), "{name}");
+fn tone_node_is_a_cpu_base_in_the_pointwise_plan_and_the_gpu_frame_matches() {
+    let (g, out) = chain_of(NodeKind::DevelopTone, |t, c| {
+        for (name, v) in [("highlights", -0.6), ("shadows", 0.5), ("whites", 0.3), ("blacks", -0.25)] {
+            assert!(t.set_param(name, IMG, v), "{name}");
         }
         set_curve(c, 0, vec![[0.0, 0.0], [0.4, 0.3], [1.0, 1.0]]);
     });
     if let Some((worst, share)) = gpu_vs_cpu(&g, out, false) {
-        assert!(worst <= 1, "local tone: largest difference {worst} ({share:.4} differ)");
+        assert!(worst <= 1, "Tone: largest difference {worst} ({share:.4} differ)");
     }
 }
 
@@ -184,24 +169,10 @@ fn every_curve_channel_runs_on_the_gpu_like_on_the_cpu() {
         (6, vec![[0.0, 0.5], [0.15, 0.1], [0.5, 0.9], [1.0, 0.5]]),
     ];
     for (channel, points) in curves {
-        let (g, out) = chain(|_, c| set_curve(c, channel, points.clone()));
+        let (g, out) = chain_of(NodeKind::Develop, |_, c| set_curve(c, channel, points.clone()));
         if let Some((worst, share)) = gpu_vs_cpu(&g, out, false) {
             assert!(worst <= 1, "curve channel {channel}: largest difference {worst} code values ({share:.4} differ)");
         }
-    }
-}
-
-#[test]
-fn tone_values_and_all_curve_channels_together_run_on_the_gpu_like_on_the_cpu() {
-    let (g, out) = chain(|d, c| {
-        tone_values(d);
-        set_curve(c, 0, vec![[0.0, 0.0], [0.4, 0.3], [1.0, 1.0]]);
-        set_curve(c, 4, vec![[0.0, 0.5], [0.5, 0.7], [1.0, 0.5]]);
-        set_curve(c, 5, vec![[0.0, 0.55], [0.5, 0.3], [1.0, 0.55]]);
-        set_curve(c, 6, vec![[0.0, 0.5], [0.6, 0.2], [1.0, 0.5]]);
-    });
-    if let Some((worst, share)) = gpu_vs_cpu(&g, out, true) {
-        assert!(worst <= 1, "combined: largest difference {worst} code values ({share:.4} differ)");
     }
 }
 
@@ -337,32 +308,6 @@ fn resetting_one_channel_keeps_the_others_and_the_tabs_show_which_are_changed() 
     assert_eq!(crate::curve_editor::y_readout(5, 0.75).as_deref(), Some("+30\u{b0}"));
     assert_eq!(crate::curve_editor::y_readout(6, 0.25).as_deref(), Some("x0.50"));
     assert_eq!(crate::curve_editor::y_readout(1, 0.25), None);
-}
-
-#[test]
-fn develop_groups_reset_only_their_own_parameters() {
-    let mut s = crate::session::tests::demo_session();
-    let dev = s.project.graph.nodes().find(|n| n.kind == NodeKind::Develop).unwrap().id;
-    let img = s.current_image();
-    {
-        let n = s.project.graph.node_mut(dev).unwrap();
-        for (name, v) in [("exposure", 1.0), ("contrast", 0.5), ("whites", -0.4), ("saturation", 0.3), ("vibrance", 0.2), ("brightness", 2.0)] {
-            assert!(n.set_param(name, img, v));
-        }
-    }
-    let (groups, _) = crate::groups::param_groups(NodeKind::Develop);
-    let tone = groups.iter().find(|g| g.title == "Tone").unwrap();
-    assert!(crate::groups::group_changed(s.project.graph.node(dev).unwrap(), img, tone));
-    crate::inspector::reset_group(&mut s, dev, img, tone);
-    let n = s.project.graph.node(dev).unwrap();
-    assert!(!crate::groups::group_changed(n, img, tone), "the Tone group is neutral again");
-    assert_eq!((n.param("exposure", img), n.param("contrast", img), n.param("whites", img)), (0.0, 0.0, 0.0));
-    assert_eq!((n.param("saturation", img), n.param("vibrance", img), n.param("brightness", img)), (0.3, 0.2, 2.0), "other groups keep their values");
-    let colour = groups.iter().find(|g| g.title == "Colour").unwrap();
-    crate::inspector::reset_group(&mut s, dev, img, colour);
-    let n = s.project.graph.node(dev).unwrap();
-    assert_eq!((n.param("saturation", img), n.param("vibrance", img), n.param("brightness", img)), (0.0, 0.0, 2.0));
-    assert!(n.toggle("baseline", img));
 }
 
 // ------------------------------------------------------------------ node-mode export
@@ -534,16 +479,11 @@ impl ByKind for Graph {
 }
 
 #[test]
-fn an_export_never_targets_a_folder_of_source_photos() {
-    use crate::export::{node_blocker, writes_into_sources};
+fn export_node_allows_a_source_folder_as_destination() {
+    use crate::export::node_blocker;
     let dir = tempfile::tempdir().unwrap();
     let mut s = Session::new(png_project(dir.path(), 2), provider());
-    let catalog = crate::export::catalog_items(&s);
     let folder = dir.path().to_string_lossy().into_owned();
-    assert!(writes_into_sources(&catalog, &folder));
-    assert!(writes_into_sources(&catalog, &format!("{}\\", folder.to_uppercase())), "case and a trailing separator do not matter");
-    assert!(!writes_into_sources(&catalog, &dir.path().join("out").to_string_lossy()), "a sub-folder of the sources is another folder");
-    assert!(!writes_into_sources(&catalog, ""));
     let export = {
         let g = &mut s.project.graph;
         let out = g.nodes().find(|n| n.kind == NodeKind::Output).unwrap().id;
@@ -555,7 +495,7 @@ fn an_export_never_targets_a_folder_of_source_photos() {
     assert_eq!(node_blocker(&s, export).as_deref(), Some("The Export node has no output folder"));
     let img = s.current_image();
     crate::node_ui::set_export_text(&mut s.project.graph, export, img, crate::node_ui::ExportField::OutDir, &folder).unwrap();
-    assert!(node_blocker(&s, export).is_some_and(|m| m.contains("source photos")));
+    assert_eq!(node_blocker(&s, export), None);
     crate::node_ui::set_export_text(&mut s.project.graph, export, img, crate::node_ui::ExportField::OutDir, &dir.path().join("out").to_string_lossy()).unwrap();
     assert_eq!(node_blocker(&s, export), None);
 }

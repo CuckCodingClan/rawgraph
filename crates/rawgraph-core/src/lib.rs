@@ -32,7 +32,7 @@ mod pano_tests;
 
 pub use capture::{path_in_folder, CaptureInfo, Measure};
 pub use color::{OutputSpace, Transfer, OUTPUT_SPACES};
-pub use develop::{develop_settings, develop_tone, BaselineSource, DevelopSettings, DevelopTone};
+pub use develop::{develop_settings, BaselineSource, DevelopSettings};
 pub use export::{
     export_spec, ExportCollision, ExportFileFormat, ExportSize, ExportSpec, ExportText, MetaSelection, EXPORT_COLLISIONS,
     EXPORT_FORMATS, EXPORT_SIZES,
@@ -46,8 +46,8 @@ pub use graph::{End, GroupDef, GroupPort, LevelEdge, MacroFile, Published, MACRO
 pub use generator::{ColorStop, OpacityStop, GradientRamp};
 pub use image::{ImageBuf, MaskBuf};
 pub use layer::{
-    layer_settings, BlendMode, FitMode, LayerSettings, ResampleFilter, LAYER_BLEND_MODES, LAYER_FILTERS, LAYER_FITS,
-    MAX_LAYERS,
+    layer_key, layer_of_param, layer_settings, BlendMode, FitMode, LayerId, LayerSettings, ResampleFilter, DEFAULT_LAYERS,
+    LAYER_BLEND_MODES, LAYER_FIELDS, LAYER_FILTERS, LAYER_FITS,
 };
 pub use lut::{Lut, LutError, LutSpace, LutState};
 pub use stack::{exposure_ev, group_exposure_evs, group_images, group_kind, GroupKindSpec, GroupRule, GroupSettings, ImageGroup, Reference, GROUP_RULES, PANORAMA_GROUP_RULES};

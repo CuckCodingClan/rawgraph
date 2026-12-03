@@ -8,7 +8,7 @@ use rawgraph_io::SourceKind;
 use rawgraph_project::{ColorLabel, Flag, ImageEntry};
 
 use crate::filter::{sort_label, SORT_KEYS};
-use crate::inspector::capture_summary;
+
 use crate::session::{Session, ViewerTarget};
 use crate::testimages::display_name;
 use crate::textfit::{fit_start, text_width};
@@ -134,16 +134,21 @@ impl Filmstrip {
                 });
         });
         Self::keyword_filter(ui, f, session, tree);
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("flt-sort").width(66.0).selected_text(format!("Sort: {}", sort_label(f.sort))).show_ui(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("flt-sort").width(56.0).selected_text(sort_label(f.sort)).show_ui(ui, |ui| {
                 for k in SORT_KEYS {
                     ui.selectable_value(&mut f.sort, k, sort_label(k));
                 }
             });
-            if ui.button(if f.descending { "Desc" } else { "Asc" }).on_hover_text("Sort direction").clicked() {
+            let (icon, label) = if f.descending {
+                (crate::icons::Icon::SortDescending, "Descending sort; switch to ascending")
+            } else {
+                (crate::icons::Icon::SortAscending, "Ascending sort; switch to descending")
+            };
+            if crate::icons::button(ui, icon, label, true).clicked() {
                 f.descending = !f.descending;
             }
-            if ui.add_enabled(f.is_active(), egui::Button::new("Clear")).clicked() {
+            if crate::icons::button(ui, crate::icons::Icon::Reset, "Clear filters", f.is_active()).clicked() {
                 let (sort, desc) = (f.sort, f.descending);
                 *f = crate::filter::FilterUi { sort, descending: desc, ..Default::default() };
             }
@@ -355,7 +360,7 @@ impl Filmstrip {
     pub fn capture_info(ui: &mut egui::Ui, session: &Session, image: Option<rawgraph_core::ImageId>) {
         let Some(e) = image.and_then(|id| session.entry(id)) else { return };
         ui.label(RichText::new(display_name(e)).strong());
-        ui.label(capture_summary(&e.capture));
+
         ui.label(e.capture.ev100().map_or("EV100 unknown".to_owned(), |v| format!("EV100 {v:+.2}")));
         if e.capture.flash_fired == Some(true) {
             ui.label("Flash fired");
@@ -440,14 +445,7 @@ fn draw_row(ui: &mut egui::Ui, width: f32, e: &ImageEntry, selected: bool, tex: 
         let c = Pos2::new(rect.min.x + 14.0 + f32::from(i) * 15.0, y1 + 17.0);
         draw_star(&painter, c, 6.5, i < e.rating);
     }
-    if let Some(iso) = e.capture.iso {
-        let text = format!("ISO {iso:.0}");
-        let w = text_width(&painter, &text, &FontId::proportional(11.5));
-        // Never over the stars (a narrow panel drops the ISO value).
-        if rect.right() - 6.0 - w > rect.min.x + STARS_END {
-            painter.text(Pos2::new(rect.max.x - 6.0, y1 + 17.0), Align2::RIGHT_CENTER, text, FontId::proportional(11.5), Color32::from_gray(140));
-        }
-    }
+
     match (line.shown == name, stack_tip) {
         (true, None) => resp,
         (true, Some(tip)) => resp.on_hover_text(tip),
@@ -472,8 +470,7 @@ pub(crate) fn draw_stack_badge(painter: &egui::Painter, img_rect: Rect, count: u
 const NAME_FONT: FontId = FontId::proportional(12.5);
 const NOTE_FONT: FontId = FontId::proportional(10.5);
 const NOTE: &str = "not in view";
-/// Right end of the five stars, from the left edge of the row.
-const STARS_END: f32 = 14.0 + 4.0 * 15.0 + 6.5 + 4.0;
+
 
 /// Where the file name and the note on the right of the same line go.
 pub(crate) struct NameLine {

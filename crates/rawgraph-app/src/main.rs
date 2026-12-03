@@ -1,6 +1,7 @@
 //! RawGraph desktop application (wave 1: interactive loop on built-in test images).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod angle_dial;
 mod app;
 mod autosave;
 mod brush_logic;
@@ -9,6 +10,9 @@ mod cli;
 mod clock;
 mod collection;
 mod compare;
+mod color_picker;
+#[cfg(test)]
+mod split_handles_tests;
 mod crop_logic;
 mod curve_editor;
 mod curve_logic;
@@ -18,6 +22,7 @@ mod dialogs;
 mod export;
 mod filmstrip;
 mod first_frame;
+mod live_save;
 mod live_thumbs;
 mod fine_slider;
 mod filter;
@@ -31,12 +36,14 @@ mod groups;
 mod histogram;
 mod history;
 mod inspector;
+mod dropdown;
 mod keyword_panel;
 mod gradient_editor;
 mod handles;
 mod handles_logic;
 mod icons;
 mod missing_check;
+mod metadata_panel;
 mod node_ui;
 mod prefetch;
 mod quick_preview;
@@ -50,7 +57,6 @@ mod rename_ops;
 mod rename_ui;
 mod render;
 mod revisions;
-mod save_flow;
 mod scan;
 mod selection;
 mod session;
@@ -75,11 +81,23 @@ mod xmp_import;
 
 use std::sync::atomic::Ordering;
 
+/// The version as people read it: `YYMM.N` (see README, Versioning). Cargo holds it as `YY.M.N`.
 fn display_version() -> String {
-    let build: u32 = env!("CARGO_PKG_VERSION_PATCH").parse().expect("numeric Cargo patch version");
-    let year: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().expect("numeric Cargo major version");
-    let month: u32 = env!("CARGO_PKG_VERSION_MINOR").parse().expect("numeric Cargo minor version");
-    format!("{year:02}{month:02}.{build:03}")
+    let part = |s: &str| -> u32 { s.parse().expect("numeric Cargo version part") };
+    format_version(part(env!("CARGO_PKG_VERSION_MAJOR")), part(env!("CARGO_PKG_VERSION_MINOR")), part(env!("CARGO_PKG_VERSION_PATCH")))
+}
+
+fn format_version(year: u32, month: u32, release: u32) -> String {
+    format!("{year:02}{month:02}.{release}")
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn versions_read_yymm_dot_release_without_padding() {
+        assert_eq!(super::format_version(26, 11, 3), "2611.3");
+        assert_eq!(super::format_version(27, 1, 12), "2701.12");
+    }
 }
 
 fn main() {
@@ -141,8 +159,6 @@ fn main() {
     };
     let cli_for_app = cli.clone();
     let result = eframe::run_native("RawGraph", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, cli_for_app)))));
-    // No orphan Depth Map worker process after the window is gone.
-    rawgraph_engine::depth::shutdown_depth_workers();
     if let Err(e) = result {
         eprintln!("rawgraph-app: {e}");
         if let Some(dir) = &bench_temp_dir {

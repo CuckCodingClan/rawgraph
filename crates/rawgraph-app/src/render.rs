@@ -62,6 +62,8 @@ pub struct Request {
     pub overlay: Option<NodeId>,
     pub hints: GpuHints,
     pub cancel: CancelToken,
+    /// Detail uses an independent provider and evaluator, never the preview cache.
+    pub detail_provider: Option<Arc<dyn ImageProvider>>,
 }
 
 /// A mask rendered as a red, partly transparent overlay (unmultiplied RGBA8).
@@ -180,6 +182,7 @@ impl Reply {
 pub struct FrameGate {
     submitted: u64,
     shown: u64,
+    details: std::collections::BTreeSet<u64>,
 }
 
 impl FrameGate {
@@ -190,8 +193,10 @@ impl FrameGate {
 
     /// True if a reply with this generation should be applied.
     pub fn accept(&mut self, generation: u64) -> bool {
-        if generation > self.shown {
+        let detail = self.details.contains(&generation);
+        if generation > self.shown && generation <= self.submitted && (!detail || generation == self.submitted) {
             self.shown = generation;
+            self.details.retain(|&g| g > generation);
             true
         } else {
             false
@@ -298,10 +303,18 @@ impl Renderer {
     /// Like [`Renderer::submit`] with the information the GPU path needs.
     #[allow(clippy::too_many_arguments)]
     pub fn submit_with(&mut self, graph: Graph, node: NodeId, port: Option<usize>, image: ImageId, view: ViewSettings, scopes: Option<PrepareSettings>, overlay: Option<NodeId>, hints: GpuHints) -> u64 {
+        self.submit_request(graph, node, port, image, view, scopes, overlay, hints, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn submit_request(&mut self, graph: Graph, node: NodeId, port: Option<usize>, image: ImageId, view: ViewSettings, scopes: Option<PrepareSettings>, overlay: Option<NodeId>, hints: GpuHints, detail_provider: Option<Arc<dyn ImageProvider>>) -> u64 {
         self.cancel.cancel();
         self.cancel = CancelToken::new();
         let generation = self.gate.next_generation();
-        let request = Request { generation, graph, node, port, image, view, scopes, overlay, hints, cancel: self.cancel.clone() };
+        if detail_provider.is_some() {
+            self.gate.details.insert(generation);
+        }
+        let request = Request { generation, graph, node, port, image, view, scopes, overlay, hints, cancel: self.cancel.clone(), detail_provider };
         // A dead worker is reported through `is_alive`; nothing to do here.
         let _ = self.tx.send(Msg::Render(request));
         generation
@@ -360,6 +373,13 @@ impl Renderer {
 
     pub fn take_dumped(&mut self) -> Option<(PathBuf, Result<(), String>)> {
         self.dumped.take()
+    }
+
+    /// Cancel a request without replacing the current texture.
+    pub fn cancel_pending(&mut self) {
+        self.cancel.cancel();
+        let generation = self.gate.next_generation();
+        self.gate.accept(generation);
     }
 
     pub fn pending(&self) -> bool {
@@ -490,7 +510,13 @@ fn worker<B: Backend>(
                     continue;
                 }
                 let env = Env { no_gpu_reason: &no_gpu_reason, mode, shown: shown.load(Ordering::Relaxed), base_ms: &base_ms };
-                let mut reply = run_request(&mut evaluator, &request, provider.as_ref(), gpu.as_mut(), &env, &mut resting);
+                let mut reply = if let Some(detail) = &request.detail_provider {
+                    // Its short-lived evaluator drops all intermediate float images after this frame.
+                    let mut detail_evaluator = Evaluator::new();
+                    run_request(&mut detail_evaluator, &request, detail.as_ref(), None::<&mut GpuSession<B>>, &env, &mut resting)
+                } else {
+                    run_request(&mut evaluator, &request, provider.as_ref(), gpu.as_mut(), &env, &mut resting)
+                };
                 // The findings go with the frame (also when the group came from the cache); the evaluator's own
                 // list is emptied after every request so it cannot grow.
                 evaluator.take_notes();
@@ -553,8 +579,7 @@ fn worker<B: Backend>(
                     let (_, generation, display, settings, cancel) = cpu_resting.take().unwrap();
                     if !cancel.is_cancelled() {
                         let t = Instant::now();
-                        let set = rawgraph_scopes::analyze(&display, &settings.request());
-                        let prepared = rawgraph_scope_views::prepare(&set, &settings);
+                        let prepared = rawgraph_scope_views::analyze_panes(&display, &settings, false);
                         if !cancel.is_cancelled() {
                             let refined = Refined { generation, prepared, step: settings.step.max(1), scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                             if tx.send(Reply::Refined(Box::new(refined))).is_err() { return; }
@@ -615,10 +640,7 @@ fn read_scopes<B: Backend>(gpu: &mut GpuSession<B>, settings: &PrepareSettings, 
     match gpu.samples(sample_step(step) as u32) {
         Ok(samples) => {
             // The samples are the pixels `analyze` would visit at `step`: analyse them as they are.
-            let mut request = settings.request();
-            request.step = 1;
-            let set = rawgraph_scopes::analyze(&samples, &request);
-            Some(rawgraph_scope_views::prepare(&set, settings))
+            Some(rawgraph_scope_views::analyze_panes(&samples, settings, true))
         }
         Err(e) => {
             eprintln!("GPU preview: scopes could not be read ({e}); the previous scopes stay");
@@ -977,7 +999,7 @@ fn run_cpu(evaluator: &mut Evaluator, req: &Request, provider: &dyn ImageProvide
         None => {
             let port = req.graph.node(req.node)?.exposed_inputs().iter().enumerate().find_map(|(i, input)| {
                 let input = input.as_ref()?;
-                let port = req.graph.node(req.node)?.kind.inputs().len() + i;
+                let port = req.graph.node(req.node)?.builtin_input_len() + i;
                 (input.parameter != "direction" && req.graph.input_of(req.node, port) == Some(n)).then_some(port)
             })?;
             let map = evaluator.eval_control_image(&req.graph, req.node, port, req.image, provider, &req.cancel).ok().flatten()?;
@@ -1136,8 +1158,8 @@ pub fn describe_error(graph: &Graph, e: &EvalError) -> String {
     let port_label = |node: NodeId, port: usize| {
         graph
             .node(node)
-            .and_then(|n| n.kind.inputs().get(port))
-            .map_or_else(|| format!("#{port}"), |s| s.label.to_owned())
+            .and_then(|n| n.builtin_input_label(port))
+            .unwrap_or_else(|| format!("#{port}"))
     };
     match e {
         EvalError::MissingInput { node, port } => {
@@ -1168,12 +1190,26 @@ mod tests {
         let g2 = gate.next_generation();
         let g3 = gate.next_generation();
         assert!(gate.pending());
-        assert!(gate.accept(g2), "a newer reply is shown even if an even newer one is pending");
+        assert!(gate.accept(g2), "a newer preview is shown even with a later request pending");
         assert!(gate.pending());
         assert!(!gate.accept(g1), "an older reply arriving late is dropped");
         assert!(!gate.accept(g2), "a duplicate is dropped");
         assert!(gate.accept(g3));
         assert!(!gate.pending());
+    }
+
+    #[test]
+    fn superseded_detail_cannot_replace_a_preview() {
+        let mut gate = FrameGate::default();
+        let preview = gate.next_generation();
+        assert!(gate.accept(preview));
+        let detail = gate.next_generation();
+        gate.details.insert(detail);
+        let next_preview = gate.next_generation();
+        assert!(!gate.accept(detail));
+        assert!(!gate.accept(detail));
+        assert!(gate.accept(next_preview));
+        assert!(!gate.accept(detail));
     }
 
     #[test]
@@ -1197,6 +1233,7 @@ mod tests {
             overlay: None,
             hints: GpuHints::default(),
             cancel: CancelToken::new(),
+            detail_provider: None,
         })
     }
 
@@ -1507,6 +1544,7 @@ mod tests {
             overlay: None,
             hints: GpuHints { cpu_reason: None, revision: 0, preview: 640, ..GpuHints::default() },
             cancel: CancelToken::new(),
+            detail_provider: None,
         }
     }
 

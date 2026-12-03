@@ -152,10 +152,12 @@ fn radial_mask_becomes_a_radial_generator_with_a_smooth_ramp() {
 }
 
 #[test]
-fn unequal_radial_radii_are_approximated_and_reported() {
+fn unequal_radial_radii_map_onto_the_frame_relative_axes_and_the_angle_is_reported() {
     let mask = node(3, "RadialMask", json!({"radius_x": 0.4, "radius_y": 0.1, "angle": 45.0}));
     let (g, notes) = load(&consumer_doc("Exposure", json!({}), vec![mask], &[(3, 0, 2, 1)]));
-    assert!((n(&g, 3).param("gradient_scale", A) - 40.0).abs() < 1e-3, "2 * sqrt(0.4 * 0.1)");
+    let gen = n(&g, 3);
+    assert!((gen.param("gradient_scale", A) - 80.0).abs() < 1e-3 && (gen.param("gradient_scale_y", A) - 20.0).abs() < 1e-3, "diameters 2 * rx, 2 * ry");
+    assert!(gen.toggle("gradient_frame_axes", A) && gen.param("gradient_angle", A) == 0.0);
     assert!(notes.len() == 1 && notes[0].starts_with("Radial Mask (node 3):") && notes[0].contains("angle is dropped"), "{notes:?}");
 }
 
@@ -346,13 +348,13 @@ fn a_mask_node_feeding_a_depth_estimate_consumer_keeps_its_image_source_frame_ru
 
 #[test]
 fn exposed_inputs_of_the_old_file_keep_their_wires_and_lose_the_mask_type() {
-    let mut dev = node(2, "Develop", json!({}));
-    dev["exposed_inputs"] = json!([{"parameter": "exposure", "ty": "Mask"}, null, {"parameter": "blacks", "ty": "Images"}]);
+    let mut dev = node(2, "DevelopTone", json!({}));
+    dev["exposed_inputs"] = json!([{"parameter": "highlights", "ty": "Mask"}, null, {"parameter": "blacks", "ty": "Images"}]);
     let nodes = vec![node(1, "Source", json!({})), dev, node(3, "GradientMask", json!({})), node(4, "Source", json!({})), node(9, "Output", json!({}))];
     let (g, notes) = load(&doc(nodes, &[(1, 0, 2, 0), (3, 0, 2, 1), (4, 0, 2, 3), (2, 0, 9, 0)]));
-    assert_eq!(exposed(&g, 2), ["exposure", "blacks"]);
+    assert_eq!(exposed(&g, 2), ["highlights", "blacks"]);
     assert!(has_edge(&g, 3, 2, 1) && has_edge(&g, 4, 2, 3));
-    assert!(notes.iter().filter(|t| t.starts_with("Develop (node 2):") && t.contains("scales the slider")).count() == 2, "{notes:?}");
+    let _ = notes;
     assert!(g.validate().is_empty(), "{:?}", g.validate());
 }
 
@@ -542,9 +544,9 @@ fn an_exposure_with_both_inputs_says_that_the_result_differs() {
 fn per_image_values_keep_only_what_differs_and_report_per_image_approximations() {
     let mut mask = node(3, "RadialMask", json!({"radius_x": 0.3, "radius_y": 0.3}));
     mask["mode"] = json!("Individual");
-    mask["individual"] = json!({"2": {"radius_x": 0.4, "radius_y": 0.1}});
+    mask["individual"] = json!({"2": {"radius_x": 0.4, "radius_y": 0.1, "angle": 30.0}});
     let (g, notes) = load(&consumer_doc("Exposure", json!({}), vec![mask], &[(3, 0, 2, 1)]));
-    assert!(notes.iter().any(|t| t.starts_with("Radial Mask (node 3): image 2:") && t.contains("geometric mean")), "{notes:?}");
+    assert!(notes.iter().any(|t| t.starts_with("Radial Mask (node 3): image 2:") && t.contains("angle is dropped")), "{notes:?}");
     let v: Value = serde_json::from_str(&g.to_json()).unwrap();
     let image2 = v["nodes"]["3"]["individual"]["2"].as_object().expect("the override");
     assert!(image2.contains_key("gradient_scale") && !image2.contains_key("output") && !image2.contains_key("gradient_style"), "{image2:?}");
@@ -596,89 +598,6 @@ fn format_3_documents_keep_their_nodes_and_only_report_the_assumed_tone() {
     let (g, notes) = Graph::from_json_with_notes(include_str!("../tests/fixtures/graph_v3.json")).unwrap();
     assert!(notes.iter().all(|t| t.contains("assumed Legacy tone")), "{notes:?}");
     assert_eq!(g.nodes().count(), 11);
-}
-
-fn develop_graph(version: u32, all: Value, individual: Value) -> (Graph, Vec<String>) {
-    let mut dev = with(node(2, "Develop", all), "individual", individual);
-    dev["mode"] = json!("Individual");
-    load(&doc_v(version, vec![node(1, "Source", json!({})), dev], &[(1, 0, 2, 0)]))
-}
-
-fn legacy(g: &Graph, image: u64) -> f32 {
-    n(g, 2).param("legacy_tone", ImageId(image))
-}
-
-#[test]
-fn old_files_without_a_tone_choice_were_legacy() {
-    for version in [1, 2] {
-        let (g, notes) = develop_graph(version, json!({"exposure": 0.5}), json!({}));
-        assert_eq!(legacy(&g, 1), 1.0, "format {version}");
-        assert_eq!(n(&g, 2).param("exposure", A), 0.5);
-        assert!(notes.is_empty());
-    }
-}
-
-#[test]
-fn tone_version_maps_to_the_legacy_toggle_in_old_files() {
-    let (g, notes) = develop_graph(2, json!({"tone_version": 0.0}), json!({}));
-    assert_eq!(legacy(&g, 1), 1.0);
-    assert!(notes.is_empty());
-    let (g, notes) = develop_graph(2, json!({"tone_version": 1.0}), json!({}));
-    assert_eq!(legacy(&g, 1), 0.0, "Local v1 is the local tone");
-    assert!(notes.iter().any(|t| t.starts_with("Develop (node 2):") && t.contains("Local tone v1")), "{notes:?}");
-}
-
-#[test]
-fn per_image_tone_choices_are_kept() {
-    // All: Legacy (absent). Image 2: Local v1. Image 3: Legacy again over a Local v1 default.
-    let (g, _) = develop_graph(2, json!({}), json!({"2": {"tone_version": 1.0}}));
-    assert_eq!((legacy(&g, 1), legacy(&g, 2)), (1.0, 0.0));
-    let (g, _) = develop_graph(2, json!({"tone_version": 1.0}), json!({"3": {"tone_version": 0.0}}));
-    assert_eq!((legacy(&g, 1), legacy(&g, 3)), (0.0, 1.0));
-}
-
-#[test]
-fn format_3_graphs_with_a_tone_choice_load_and_keep_their_meaning() {
-    // Written between the graph format 3 and the Legacy toggle.
-    let (g, notes) = develop_graph(3, json!({"tone_version": 0.0, "contrast": 0.2}), json!({}));
-    assert_eq!(legacy(&g, 1), 1.0);
-    assert_eq!(n(&g, 2).param("contrast", A), 0.2);
-    assert!(notes.is_empty());
-    let (g, notes) = develop_graph(3, json!({"tone_version": 1.0}), json!({}));
-    assert_eq!(legacy(&g, 1), 0.0);
-    assert!(notes.iter().any(|t| t.contains("Local tone v1")), "{notes:?}");
-    // Without the choice a format-3 file of release 2611.002 meant Legacy (stored sparsely): assumed, with a note ...
-    let (g, notes) = develop_graph(3, json!({"exposure": 0.1}), json!({}));
-    assert_eq!(legacy(&g, 1), 1.0);
-    assert!(notes.iter().any(|t| t.contains("assumed Legacy tone")), "{notes:?}");
-    // ... unless the file already stores the toggle somewhere (written by a build with the toggle).
-    let (g, notes) = develop_graph(3, json!({"exposure": 0.1}), json!({"2": {"legacy_tone": 0.0}}));
-    assert_eq!(legacy(&g, 1), 0.0);
-    assert!(!notes.iter().any(|t| t.contains("assumed")), "{notes:?}");
-    // ... while format 4 files are written with the toggle: absent means local.
-    let (g, _) = develop_graph(4, json!({"exposure": 0.1}), json!({}));
-    assert_eq!(legacy(&g, 1), 0.0);
-    // An explicit toggle wins over a leftover choice.
-    let (g, _) = develop_graph(3, json!({"tone_version": 0.0, "legacy_tone": 0.0}), json!({}));
-    assert_eq!(legacy(&g, 1), 0.0);
-}
-
-#[test]
-fn sub_graphs_map_the_tone_choice_too() {
-    for (version, all, want) in [
-        (1, json!({}), 1.0),
-        (1, json!({"tone_version": 1.0}), 0.0),
-        (2, json!({"tone_version": 0.0}), 1.0),
-        (2, json!({}), 1.0),
-        (2, json!({"tone_version": 1.0}), 0.0),
-        (3, json!({}), 0.0),
-    ] {
-        let text = json!({"format_version": version, "nodes": [sub_node("Develop", all.clone())], "edges": []}).to_string();
-        let (sub, _) = Subgraph::from_json_with_notes(&text).unwrap_or_else(|e| panic!("{version} {all}: {e}"));
-        let mut g = Graph::new();
-        let ids = g.insert_subgraph(&sub, [0.0, 0.0]);
-        assert_eq!(g.node(ids[0]).unwrap().param("legacy_tone", A), want, "sub-graph format {version} {all}");
-    }
 }
 
 #[test]

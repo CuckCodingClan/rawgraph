@@ -28,7 +28,8 @@ pub enum EditOp {
     Paste,
     /// Paste at a graph position (background menu).
     PasteAt([f32; 2]),
-    Duplicate,
+    ToggleBypass,
+    SetBypass(NodeId, bool),
     SelectAll,
     /// Opens the "Save selection as recipe" prompt.
     SaveRecipe,
@@ -230,19 +231,6 @@ impl GraphEditor {
         true
     }
 
-    pub fn duplicate_selection(&mut self, session: &mut Session, status: &mut Status) {
-        let Some(text) = graph_clip::copy_text(&session.project.graph, session.node_sel.ids()) else {
-            status.info("Select nodes first");
-            return;
-        };
-        let n = session.node_sel.len();
-        if self.paste_text(Some(&text), None, session, status) {
-            // Duplicating again moves on from the new copy, so the count starts over.
-            self.edit.paste_count = 0;
-            status.info(format!("Duplicated {}", pluralize(n)));
-        }
-    }
-
     /// New nodes land in the group that is open, and only the boxes shown (not their insides) are selected.
     /// Fails (the caller restores the graph) when the groups would nest too deeply.
     fn settle_inserted(&mut self, session: &mut Session, ids: &[NodeId]) -> Result<Vec<NodeId>, String> {
@@ -343,8 +331,9 @@ impl GraphEditor {
             if ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(c, egui::Key::A))) {
                 ops.push(EditOp::SelectAll);
             }
+            // Plain letter keys stay free for tools; commands use a modifier.
             if ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(c, egui::Key::D))) {
-                ops.push(EditOp::Duplicate);
+                ops.push(EditOp::ToggleBypass);
             }
         }
         for op in ops {
@@ -361,7 +350,20 @@ impl GraphEditor {
                     let text = self.clipboard_read(None);
                     self.paste_text(text.as_deref(), Some(p), session, status);
                 }
-                EditOp::Duplicate => self.duplicate_selection(session, status),
+                EditOp::ToggleBypass => {
+                    let ids = session.node_sel.ids().to_vec();
+                    let disable = ids.iter().filter_map(|id| session.project.graph.node(*id)).any(|n| n.supports_bypass() && !n.is_bypassed());
+                    for id in ids {
+                        if let Some(n) = session.project.graph.node_mut(id) {
+                            if n.supports_bypass() { n.bypassed = disable; }
+                        }
+                    }
+                }
+                EditOp::SetBypass(id, bypassed) => {
+                    if let Some(n) = session.project.graph.node_mut(id) {
+                        if n.supports_bypass() { n.bypassed = bypassed; }
+                    }
+                }
                 EditOp::SelectAll => {
                     let mut sel = session.node_sel.clone();
                     sel.select_level(&session.project.graph, self.groups.level());

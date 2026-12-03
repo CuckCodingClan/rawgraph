@@ -171,13 +171,10 @@ pub fn brush_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId) {
         }
         ui.add_space(4.0);
         let b = &mut session.brush;
-        ui.spacing_mut().slider_width = (ui.available_width() - 90.0).max(80.0);
-        let l = ui.label("Size (% of long edge)");
-        ui.add(egui::Slider::new(&mut b.size_pct, brush_logic::SIZE_PCT_MIN..=40.0).logarithmic(true).clamping(egui::SliderClamping::Always).max_decimals(2)).labelled_by(l.id);
-        let l = ui.label("Hardness");
-        ui.add(egui::Slider::new(&mut b.hardness, 0.0..=1.0).clamping(egui::SliderClamping::Always).max_decimals(2)).labelled_by(l.id);
-        let l = ui.label("Flow");
-        ui.add(egui::Slider::new(&mut b.flow, 0.0..=1.0).clamping(egui::SliderClamping::Always).max_decimals(2)).labelled_by(l.id);
+        let defaults = brush_logic::BrushSettings::default();
+        crate::fine_slider::two_line(ui, &mut b.size_pct, brush_logic::SIZE_PCT_MIN..=40.0, defaults.size_pct, true, "Size (% of long edge)", 2);
+        crate::fine_slider::two_line(ui, &mut b.hardness, 0.0..=1.0, defaults.hardness, false, "Hardness", 2);
+        crate::fine_slider::two_line(ui, &mut b.flow, 0.0..=1.0, defaults.flow, false, "Flow", 2);
         ui.checkbox(&mut b.erase, "Erase").on_hover_text("Strokes erase the drawing. Holding Alt while painting does the same.");
         ui.add_space(4.0);
         ui.label(RichText::new(count_text(count)).strong());
@@ -331,5 +328,19 @@ mod tests {
         assert_eq!(graph_rows_name(&s, id, img, 0, false).as_deref(), Some("Low (0..400)"));
         assert_eq!(graph_rows_name(&s, id, img, 0, true).as_deref(), Some("Low"));
         assert_eq!(graph_rows_name(&s, id, img, 1, false), None);
+    }
+
+    #[test]
+    fn brush_sliders_are_two_line_and_drag_reset_through_the_ui() {
+        use crate::fine_slider::testing::assert_drag_and_label_reset;
+        let defaults = crate::brush_logic::BrushSettings::default();
+        for (label, default, pick) in [
+            ("Size (% of long edge)", defaults.size_pct, (|b: &crate::brush_logic::BrushSettings| b.size_pct) as fn(&_) -> f32),
+            ("Hardness", defaults.hardness, |b| b.hardness),
+            ("Flow", defaults.flow, |b| b.flow),
+        ] {
+            let (mut s, id) = session_with(NodeKind::Draw);
+            assert_drag_and_label_reset(360.0, label, default, |ui| { brush_section(ui, &mut s, id); pick(&s.brush) });
+        }
     }
 }

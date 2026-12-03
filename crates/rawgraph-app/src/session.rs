@@ -4,13 +4,13 @@
 //! Pure logic, no UI code.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
 use rawgraph_core::{CaptureInfo, Graph, ImageBuf, ImageId, Mode, NodeId, NodeKind};
 use rawgraph_engine::ImageProvider;
-use rawgraph_project::{ColorLabel, Flag, ImageEntry, Project, ProjectError};
+use rawgraph_project::{ColorLabel, Flag, ImageEntry, Project};
 use rawgraph_scopes::{DisplayTransform, ToneMap};
 
 use crate::brush_logic::BrushSettings;
@@ -197,6 +197,8 @@ pub struct Session {
     pub project_path: Option<PathBuf>,
     /// Unsaved changes (graph, ratings, flags, labels, scanned images).
     pub dirty: bool,
+    /// Name of the open library project; `None` for file projects and the demo.
+    pub library_label: Option<String>,
     /// The three built-in test images instead of the project's images.
     pub demo: bool,
     /// Last photo selected in each node's gallery, so switching nodes/collections
@@ -267,6 +269,7 @@ impl Session {
             view: ViewSettings::default(),
             project_path: None,
             dirty: false,
+            library_label: None,
             demo: false,
             filter: FilterUi::default(),
             brush: BrushSettings::default(),
@@ -310,6 +313,7 @@ impl Session {
         self.demo_entries = testimages::entries();
         self.demo = true;
         self.project_path = None;
+        self.library_label = None;
         self.dirty = false;
         self.scanning = false;
         self.scan_folder = None;
@@ -792,6 +796,43 @@ impl Session {
         }
     }
 
+    /// The images an edit of `node` made for `image` is written to. In Individual mode, an edit
+    /// of the primary image reaches every image of the gallery selection; in All mode, for a single
+    /// selection, or for a synthetic image (a Draw canvas) it is `image` alone.
+    pub fn edit_targets(&self, node: NodeId, image: ImageId) -> Vec<ImageId> {
+        let individual = self.project.graph.node(node).is_some_and(|n| n.mode == Mode::Individual);
+        if !individual || image != self.current_image() {
+            return vec![image];
+        }
+        let mut ids = self.selected_images();
+        if !ids.contains(&image) {
+            ids.push(image);
+        }
+        ids
+    }
+
+    /// Writes one parameter for `image` and, in Individual mode, for every other selected image
+    /// (only this parameter). `true` when the node took the name.
+    pub fn set_param_selected(&mut self, node: NodeId, image: ImageId, name: &str, value: f32) -> bool {
+        let targets = self.edit_targets(node, image);
+        let Some(n) = self.project.graph.node_mut(node) else { return false };
+        let mut ok = false;
+        for t in targets {
+            ok |= n.set_param(name, t, value);
+        }
+        ok
+    }
+
+    /// Sets parameters back to their defaults for the same images as [`Self::set_param_selected`].
+    pub fn reset_params_selected(&mut self, node: NodeId, image: ImageId, names: &[&str]) {
+        let Some(kind) = self.project.graph.node(node).map(|n| n.kind) else { return };
+        for name in names {
+            if let Some(spec) = kind.param_spec(name) {
+                self.set_param_selected(node, image, name, spec.default);
+            }
+        }
+    }
+
     /// A click on an image of the list `ids`: plain = only this one, Ctrl = toggle it in the
     /// selection, Shift = everything between the primary image and this one.
     pub fn click_image(&mut self, id: ImageId, ctrl: bool, shift: bool, ids: &[ImageId]) {
@@ -969,6 +1010,9 @@ impl Session {
         if self.demo {
             return "Demo images".to_owned();
         }
+        if let Some(name) = &self.library_label {
+            return name.clone();
+        }
         self.project_path
             .as_ref()
             .and_then(|p| p.file_stem())
@@ -989,6 +1033,7 @@ impl Session {
         self.baseline = Baseline::of(&project);
         self.project = project;
         self.project_path = path;
+        self.library_label = None;
         self.dirty = false;
         self.demo = false;
         self.scanning = false;
@@ -1007,36 +1052,17 @@ impl Session {
         self.refresh_visible();
     }
 
-    /// Saves as a new revision (with a generated summary of what changed since the last
-    /// commit or load). `overwrite` skips the conflict and project checks. On success the
-    /// project has this path and is no longer changed; on failure nothing changes.
-    pub fn commit_project(&mut self, path: &Path, overwrite: bool) -> Result<u64, ProjectError> {
-        let revision = if self.scanning && !self.demo {
-            // A scan is still running: save what it has found so far; it continues afterwards.
-            // The images go into a copy that replaces the session's project only if the save
-            // succeeded, so a failed save (conflict, I/O error) changes nothing.
-            let mut copy = self.saveable_project();
-            let summary = self.baseline.summarize(&copy);
-            let revision = if overwrite { copy.commit_overwrite(path, &summary)? } else { copy.commit(path, &summary)? };
-            self.project = copy;
-            revision
-        } else {
-            let summary = self.next_summary.clone().unwrap_or_else(|| self.baseline.summarize(&self.project));
-            if overwrite { self.project.commit_overwrite(path, &summary)? } else { self.project.commit(path, &summary)? }
-        };
-        self.next_summary = None;
-        self.project_path = Some(path.to_path_buf());
-        self.dirty = false;
-        self.baseline = Baseline::of(&self.project);
-        Ok(revision)
+    /// The generated summary of what changed since the last save or load.
+    pub fn save_summary(&self) -> String {
+        self.next_summary.clone().unwrap_or_else(|| self.baseline.summarize(&self.saveable_project()))
     }
 
-    /// Opens a project file; the note is set when the file was converted from format 1 or an
-    /// interrupted save was rolled back first.
-    pub fn load_project(&mut self, path: &Path) -> Result<Option<&'static str>, crate::revisions::OpenError> {
-        let opened = crate::revisions::open_project_ex(path)?;
-        self.replace_project(opened.project, Some(path.to_path_buf()));
-        Ok(opened.note)
+    /// Accept a successfully saved library snapshot while preserving an active scan.
+    pub fn library_saved(&mut self, project: Project) {
+        self.project = project;
+        self.dirty = false;
+        self.baseline = Baseline::of(&self.project);
+        self.next_summary = None;
     }
 
     /// Replaces only the graph (import of a `.rawgraph.json`).
@@ -1225,9 +1251,7 @@ impl Session {
 
     /// Switches a node's mode (used by the CLI and tests).
     pub fn set_mode(&mut self, id: NodeId, mode: Mode) {
-        if let Some(n) = self.project.graph.node_mut(id) {
-            n.mode = mode;
-        }
+        self.project.graph.set_group_mode(id, mode);
     }
 }
 
@@ -1235,9 +1259,12 @@ impl Session {
 /// defaults (as-shot white balance, baseline exposure on).
 pub fn default_graph() -> Graph {
     let mut g = Graph::new();
-    let kinds = [NodeKind::Source, NodeKind::Develop, NodeKind::Export];
-    let ids: Vec<NodeId> = kinds.iter().enumerate().map(|(i, k)| g.add_node(*k, [i as f32 * 240.0, 40.0])).collect();
-    crate::node_ui::set_source_folder(&mut g, ids[0], None);
+    let src = g.add_node(NodeKind::Source, [0.0, 40.0]);
+    let preset = rawgraph_core::graph::develop_preset().expect("built-in Develop preset is valid");
+    let develop = g.insert_macro(&preset, [240.0, 40.0]).expect("built-in Develop preset can be inserted");
+    let output = g.add_node(NodeKind::Export, [480.0, 40.0]);
+    let ids = [src, develop, output];
+    crate::node_ui::set_source_folder(&mut g, src, None);
     for pair in ids.windows(2) {
         g.connect(pair[0], pair[1], 0).expect("default chain is valid");
     }
@@ -1289,14 +1316,46 @@ pub fn demo_graph_neutral() -> Graph {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use rawgraph_project::SortKey;
+    use rawgraph_project::{ProjectError, SortKey};
+    use std::path::Path;
 
     pub fn provider() -> Arc<FileProvider> {
         Arc::new(FileProvider::new(1 << 30))
     }
 
+    /// A throw-away project library (on the scratch dir: the library refuses network drives).
+    pub fn test_lib() -> (tempfile::TempDir, rawgraph_project::library::Library) {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = rawgraph_project::library::Library::open(&dir.path().join("lib.db")).unwrap();
+        (dir, lib)
+    }
+
+    /// Saves like the application does: creates the library entry on the first call, then a revision.
+    pub fn lib_commit(s: &mut Session, lib: &mut rawgraph_project::library::Library) -> Result<u64, ProjectError> {
+        if !lib.list().unwrap().iter().any(|p| p.id == s.project.uuid()) {
+            let created = lib.create_from("test", s.saveable_project())?;
+            s.library_saved(created);
+        }
+        let mut p = s.saveable_project();
+        let summary = s.save_summary();
+        let revision = lib.save(&mut p, &summary)?;
+        s.library_saved(p);
+        Ok(revision)
+    }
+
     pub fn demo_session() -> Session {
         Session::demo(provider())
+    }
+
+    /// A demo session with a fourth photo, so that three can be selected and one left out.
+    pub fn demo_session_four() -> Session {
+        let mut s = demo_session();
+        let mut extra = s.demo_entries[0].clone();
+        extra.id = ImageId(4);
+        extra.path = PathBuf::from("demo:4");
+        s.demo_entries.push(extra);
+        s.refresh_visible();
+        s
     }
 
     /// A project with `n` small PNG files, scanned synchronously.
@@ -1529,16 +1588,14 @@ pub mod tests {
         let g = default_graph();
         let issues: Vec<String> = g.validate().into_iter().map(|i| i.message).collect();
         assert_eq!(issues, ["Export: no output folder set"], "the only hint is to choose an export folder");
-        let kinds: Vec<NodeKind> = g.nodes().map(|n| n.kind).collect();
-        assert_eq!(kinds, [NodeKind::Source, NodeKind::Develop, NodeKind::Export]);
-        // A plain chain: every node is fed by the one before it.
-        let ids: Vec<NodeId> = g.nodes().map(|n| n.id).collect();
-        assert!(matches!(g.node(ids[0]).unwrap().data(ImageId(0)), Some(rawgraph_core::NodeData::Folder(f)) if f.is_empty()));
-        assert!(!g.contains_in(ids[0], ImageId(42), &rawgraph_core::Catalog { images: &[ImageId(42)], capture: &|_| None, memo: None }));
-        assert_eq!(g.edges().len(), ids.len() - 1);
-        for pair in ids.windows(2) {
-            assert_eq!(g.input_of(pair[1], 0), Some(pair[0]));
-        }
+        let src = g.nodes().find(|n| n.kind == NodeKind::Source).unwrap().id;
+        let group = g.nodes().find(|n| n.kind == NodeKind::Group).unwrap().id;
+        let export = g.nodes().find(|n| n.kind == NodeKind::Export).unwrap().id;
+        assert!(g.node(group).unwrap().group().is_some());
+        assert!(matches!(g.node(src).unwrap().data(ImageId(0)), Some(rawgraph_core::NodeData::Folder(f)) if f.is_empty()));
+        assert!(!g.contains_in(src, ImageId(42), &rawgraph_core::Catalog { images: &[ImageId(42)], capture: &|_| None, memo: None }));
+        let feeding = g.input_of(export, 0).expect("export is fed");
+        assert!(g.ancestors(feeding).contains(&group), "the Develop group feeds the export");
         for n in g.nodes() {
             for spec in n.kind.params() {
                 assert_eq!(n.param(spec.name, ImageId(1)), spec.default, "{:?} {} is neutral", n.kind, spec.name);
@@ -1548,7 +1605,6 @@ pub mod tests {
         let dev = g.nodes().find(|n| n.kind == NodeKind::Develop).unwrap();
         assert_eq!(dev.choice("wb", ImageId(1)), 0, "As shot");
         assert!(dev.toggle("baseline", ImageId(1)), "baseline exposure on");
-        assert!(demo_graph_neutral().nodes().nth(1).is_some_and(|n| n.kind == NodeKind::Develop));
         let mut s = demo_session();
         s.new_project();
         assert_eq!(s.project.graph, default_graph());
@@ -1568,21 +1624,18 @@ pub mod tests {
     #[test]
     fn unsaved_state_across_save_and_load() {
         let dir = tempfile::tempdir().unwrap();
+        let (_g, mut lib) = test_lib();
         let mut s = Session::new(png_project(dir.path(), 2), provider());
         let ids: Vec<ImageId> = s.visible().to_vec();
         s.set_rating(ids[0], 2);
         assert!(s.dirty);
         assert!(s.window_title().contains('*'));
-        let file = dir.path().join("p.rawgraph");
-        assert_eq!(s.commit_project(&file, false).unwrap(), 1);
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 1);
         assert!(!s.dirty && !s.window_title().contains('*'));
-        assert_eq!(s.project_name(), "p");
-        let mut t = Session::new(Project::new(), provider());
-        t.load_project(&file).unwrap();
-        assert!(!t.dirty);
-        assert_eq!(t.visible().len(), 2);
-        assert_eq!(t.entry(ids[0]).unwrap().rating, 2);
-        assert!(t.load_project(&dir.path().join("missing.rawgraph")).is_err());
+        let t = lib.load(s.project.uuid()).unwrap();
+        assert_eq!(t.images().len(), 2);
+        assert_eq!(t.image(ids[0]).unwrap().rating, 2);
+        assert!(lib.load("missing").is_err());
     }
 
     #[test]
@@ -1767,7 +1820,6 @@ pub mod tests {
     #[test]
     fn saving_during_a_scan_writes_what_was_found_and_keeps_the_revision_straight() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         let scanned = png_project(dir.path(), 3);
         let entries: Vec<ImageEntry> = scanned.images().to_vec();
         // What the scan thread works on: a clone of the session's project.
@@ -1780,26 +1832,26 @@ pub mod tests {
         s.scan_entry(entries[0].clone());
         s.scan_entry(entries[1].clone());
         s.set_rating(entries[1].id, 4);
-        let file = out.path().join("p.rawgraph");
+        let (_g, mut lib) = test_lib();
         assert!(s.dirty);
-        assert_eq!(s.commit_project(&file, false).unwrap(), 1, "saving is allowed while the scan runs");
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 1, "saving is allowed while the scan runs");
         assert!(!s.dirty && s.scanning);
-        let saved = Project::load(&file).unwrap();
+        let saved = lib.load(s.project.uuid()).unwrap();
         assert_eq!(saved.images().len(), 2, "the images found so far are in the file");
         assert_eq!(saved.image(entries[1].id).unwrap().rating, 4);
         assert_eq!(saved.folders().len(), 1, "and the folder that is being scanned");
         // A second save while it still runs.
         s.scan_entry(entries[2].clone());
-        assert_eq!(s.commit_project(&file, false).unwrap(), 2);
-        assert_eq!(Project::load(&file).unwrap().images().len(), 3);
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 2);
+        assert_eq!(lib.load(s.project.uuid()).unwrap().images().len(), 3);
         // The scan returns its copy, which knows nothing about the two saves.
         assert_eq!(finished.revision(), 0);
         s.finish_scan(finished, true);
         assert_eq!((s.project.revision(), s.project.history().len()), (2, 2), "revision and history carry over");
         assert!(s.dirty, "what the scan did after the last save is unsaved");
         // The next save is no false conflict and extends the history.
-        assert_eq!(s.commit_project(&file, false).unwrap(), 3);
-        let loaded = Project::load(&file).unwrap();
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 3);
+        let loaded = lib.load(s.project.uuid()).unwrap();
         assert_eq!((loaded.images().len(), loaded.history().len(), loaded.revision()), (3, 3, 3));
     }
 
@@ -1807,23 +1859,22 @@ pub mod tests {
     fn a_real_scan_can_be_saved_in_the_middle_and_merges_in_afterwards() {
         use crate::scan::{ScanJob, ScanMsg};
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         for i in 0..6 {
             image::RgbaImage::from_pixel(16, 16, image::Rgba([i * 20, 50, 90, 255])).save(dir.path().join(format!("p{i}.png"))).unwrap();
         }
         let mut s = Session::new(Project::new(), provider());
         s.begin_scan();
         s.scan_folder = Some((dir.path().to_owned(), true));
-        let job = ScanJob::start(eframe::egui::Context::default(), s.project.clone(), dir.path().to_owned(), true);
-        let file = out.path().join("p.rawgraph");
+        let job = ScanJob::start(eframe::egui::Context::default(), s.project.clone(), dir.path().to_owned(), true, false);
+        let (_g, mut lib) = test_lib();
         let mut saved_at_catalog = false;
         let finished = loop {
             match job.rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap() {
                 ScanMsg::Catalog(entries) => {
                     s.scan_catalog(entries);
                     // Save with the catalog only (hashes and metadata still pending).
-                    assert_eq!(s.commit_project(&file, false).unwrap(), 1);
-                    assert_eq!(Project::load(&file).unwrap().images().len(), 6);
+                    assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 1);
+                    assert_eq!(lib.load(s.project.uuid()).unwrap().images().len(), 6);
                     saved_at_catalog = true;
                 }
                 ScanMsg::Hashed(entries) => s.scan_entries(entries),
@@ -1836,8 +1887,8 @@ pub mod tests {
         s.finish_scan(finished, true);
         assert_eq!(s.project.revision(), 1);
         assert!(s.project.images().iter().all(|e| !e.content_hash.is_empty() && !e.capture.scan_pending));
-        assert_eq!(s.commit_project(&file, false).unwrap(), 2, "no false conflict");
-        let loaded = Project::load(&file).unwrap();
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 2, "no false conflict");
+        let loaded = lib.load(s.project.uuid()).unwrap();
         assert!(loaded.images().iter().all(|e| !e.content_hash.is_empty()));
         assert_eq!(loaded.history().len(), 2);
     }
@@ -1875,17 +1926,17 @@ pub mod tests {
     #[test]
     fn a_failed_save_during_a_scan_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         let (mut s, entries, _) = scanning_session(dir.path(), 3);
-        let file = out.path().join("p.rawgraph");
+        let (_g, mut lib) = test_lib();
         // Somebody else saved this project first: our copy is behind.
-        let mut other = s.project.clone();
-        other.commit(&file, "theirs").unwrap();
+        lib_commit(&mut s, &mut lib).unwrap();
+        let mut theirs = lib.load(s.project.uuid()).unwrap();
+        lib.save(&mut theirs, "theirs").unwrap();
         s.scan_entry(entries[0].clone());
         s.scan_entry(entries[1].clone());
         s.set_rating(entries[0].id, 3);
         let before = s.project.clone();
-        let err = s.commit_project(&file, false).unwrap_err();
+        let err = lib_commit(&mut s, &mut lib).unwrap_err();
         assert!(matches!(err, ProjectError::Conflict { .. }), "{err}");
         assert_eq!(s.project, before, "the images found so far were not taken into the project");
         assert_eq!(s.project.images().len(), 0);
@@ -1897,7 +1948,6 @@ pub mod tests {
     #[test]
     fn a_scan_that_brings_nothing_new_after_the_save_leaves_the_project_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         let (mut s, entries, finished) = scanning_session(dir.path(), 3);
         for e in &entries {
             s.scan_entry(e.clone());
@@ -1908,21 +1958,20 @@ pub mod tests {
         let mut graph_edit = s.project.graph.clone();
         graph_edit.add_node(NodeKind::Contrast, [0.0, 0.0]);
         s.set_graph(graph_edit);
-        let file = out.path().join("p.rawgraph");
-        assert_eq!(s.commit_project(&file, false).unwrap(), 1);
+        let (_g, mut lib) = test_lib();
+        assert_eq!(lib_commit(&mut s, &mut lib).unwrap(), 1);
         assert!(!s.dirty);
         s.finish_scan(finished, false);
         assert!(!s.dirty, "everything the scan delivered was in the saved file already");
         assert_eq!(s.project.revision(), 1, "no extra revision");
         assert_eq!(s.project.image(entries[1].id).unwrap().rating, 4);
         assert_eq!(s.project.image(entries[2].id).unwrap().color_label, Some(ColorLabel::Red));
-        assert_eq!(Project::load(&file).unwrap(), s.project);
+        assert_eq!(lib.load(s.project.uuid()).unwrap(), s.project);
     }
 
     #[test]
     fn cancelling_after_a_save_keeps_what_was_saved_with_pending_entries_for_the_next_scan() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         let (mut s, entries, _) = scanning_session(dir.path(), 3);
         // The catalog arrived (entries without hash, capture pending), nothing hashed yet.
         let pending: Vec<ImageEntry> = entries
@@ -1935,13 +1984,13 @@ pub mod tests {
             })
             .collect();
         s.scan_catalog(pending.clone());
-        let file = out.path().join("p.rawgraph");
-        s.commit_project(&file, false).unwrap();
+        let (_g, mut lib) = test_lib();
+        lib_commit(&mut s, &mut lib).unwrap();
         s.cancel_scan_state();
         assert!(!s.scanning);
         assert_eq!(s.project.images().len(), 3, "what was saved stays in the session");
         assert!(s.project.images().iter().all(|e| e.content_hash.is_empty() && e.capture.scan_pending), "marked pending");
-        let saved = Project::load(&file).unwrap();
+        let saved = lib.load(s.project.uuid()).unwrap();
         assert_eq!(saved, s.project);
         assert_eq!(saved.folders().len(), 1);
         // The next scan of the folder reads the pending files (hash and metadata), and heals them.
@@ -1954,7 +2003,6 @@ pub mod tests {
     #[test]
     fn saving_during_a_rescan_does_not_write_emptied_hashes_over_good_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         let project = png_project(dir.path(), 3);
         let good: Vec<ImageEntry> = project.images().to_vec();
         let mut s = Session::new(project, provider());
@@ -1966,9 +2014,9 @@ pub mod tests {
         changed.file_size += 1;
         changed.capture = rawgraph_core::CaptureInfo { scan_pending: true, ..Default::default() };
         s.scan_catalog(vec![good[0].clone(), changed, good[2].clone()]);
-        let file = out.path().join("p.rawgraph");
-        s.commit_project(&file, false).unwrap();
-        let saved = Project::load(&file).unwrap();
+        let (_g, mut lib) = test_lib();
+        lib_commit(&mut s, &mut lib).unwrap();
+        let saved = lib.load(s.project.uuid()).unwrap();
         assert_eq!(saved.image(good[1].id).unwrap(), &good[1], "the saved entry keeps its good hash and capture");
         assert_eq!(saved.images().len(), 3);
     }

@@ -167,6 +167,7 @@ pub struct Outcome {
 }
 
 /// What [`heal_from_log`] found.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Healed {
     pub relinked: usize,
@@ -176,6 +177,7 @@ pub struct Healed {
 /// For a project opened after a rename it was not saved after: every finished run of the log (oldest
 /// first) whose file is gone from its old name and present at its new one moves the project's image to
 /// the new name. Nothing on disk is touched. Also counts interrupted runs.
+#[cfg(test)]
 pub fn heal_from_log(session: &mut Session, log_path: &Path) -> Result<Healed, String> {
     let log = RenameLog::load(log_path)?;
     let mut healed = Healed { interrupted: log.interrupted(), ..Default::default() };

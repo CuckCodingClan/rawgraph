@@ -98,12 +98,15 @@ pub struct WindowSpec {
 #[serde(default)]
 pub struct MainLayout {
     pub show_filmstrip: bool,
+    /// The Controls panel (the node's parameters). The field keeps its old name for saved workspaces.
     pub show_inspector: bool,
+    /// The Metadata panel, docked in the right column.
+    pub show_metadata: bool,
     /// The node graph strip below the viewer (single workspace only).
     pub show_graph: bool,
     /// Width of the filmstrip in points.
     pub filmstrip_w: f32,
-    /// Width of the inspector column in points.
+    /// Width of the right column (Controls, Metadata, scopes) in points.
     pub inspector_w: f32,
     /// Height of the graph strip as a fraction of the free height (single workspace).
     pub graph_frac: f32,
@@ -119,6 +122,7 @@ impl Default for MainLayout {
         Self {
             show_filmstrip: true,
             show_inspector: true,
+            show_metadata: false,
             show_graph: true,
             filmstrip_w: 232.0,
             inspector_w: 400.0,
@@ -224,8 +228,8 @@ impl Preset {
 
     pub fn description(self) -> &'static str {
         match self {
-            Preset::Single => "One window: viewer, graph, inspector and docked scopes.",
-            Preset::Dual => "Viewer fullscreen on display 2; graph and inspector stay on display 1.",
+            Preset::Single => "One window: viewer, graph, controls and docked scopes.",
+            Preset::Dual => "Viewer fullscreen on display 2; graph and controls stay on display 1.",
             Preset::DualScopes => "Dual, plus the scopes in their own window on display 3.",
             Preset::DualScopesClean => "Dual, scopes on display 3 and the clean feed on display 4.",
             Preset::CleanOnly => "Single, plus the clean feed fullscreen on display 2.",

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, RichText};
 use rawgraph_core::{
     export_spec, ExportFileFormat, ExportSpec, ExportText, Graph, ImageId, LensProfile, Mode, Node, NodeData, NodeId, NodeKind, OutputSpace, ParamKind,
-    LAYER_BLEND_MODES, LAYER_FILTERS, LAYER_FITS, MAX_LAYERS, OUTPUT_SPACES,
+    layer_key, LayerId, LAYER_BLEND_MODES, LAYER_FIELDS, LAYER_FILTERS, LAYER_FITS, OUTPUT_SPACES,
 };
 
 use crate::collection::{with_thousands as th, LayerStats, MergeStats};
@@ -133,7 +133,7 @@ pub fn cpu_stage(graph: &Graph, node: NodeId) -> Option<&'static str> {
         if label.is_some() {
             return label;
         }
-        cur = n.kind.inputs().iter().enumerate().filter(|(_, s)| s.ty == rawgraph_core::PortType::Images).find_map(|(p, _)| graph.input_of(cur, p))?;
+        cur = (0..n.builtin_input_len()).find_map(|p| graph.input_of(cur, p))?;
     }
     None
 }
@@ -142,7 +142,8 @@ pub fn cpu_stage(graph: &Graph, node: NodeId) -> Option<&'static str> {
 
 /// The connected layers of a Layer node (0-based), bottom layer first.
 pub fn connected_layers(graph: &Graph, id: NodeId) -> Vec<usize> {
-    (0..MAX_LAYERS).filter(|p| graph.input_of(id, *p).is_some()).collect()
+    let Some(node) = graph.node(id) else { return Vec::new() };
+    (0..node.layers().len()).filter(|p| graph.input_of(id, *p).is_some()).collect()
 }
 
 /// Box summary of a Layer node: "3 layers, Match".
@@ -402,26 +403,10 @@ fn combo(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, curren
             .selected_text(options.get(current).copied().unwrap_or(""))
             .width((ui.available_width() - 8.0).max(80.0))
             .show_ui(ui, |ui| {
-                for (i, o) in options.iter().enumerate() {
-                    match disabled(i) {
-                        Some(why) => {
-                            ui.add_enabled(false, egui::Button::selectable(i == current, *o)).on_disabled_hover_text(why.as_str());
-                        }
-                        None => {
-                            if ui.selectable_label(i == current, *o).clicked() && i != current {
-                                picked = Some(i);
-                            }
-                        }
-                    }
-                }
+                picked = crate::dropdown::choices(ui, current, options, disabled).filter(|i| *i != current);
             });
     });
     picked
-}
-
-fn slider(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, enabled: bool) -> egui::Response {
-    ui.spacing_mut().slider_width = (ui.available_width() - 76.0).max(80.0);
-    ui.add_enabled(enabled, egui::Slider::new(value, min..=max).clamping(egui::SliderClamping::Always).max_decimals(3))
 }
 
 // ------------------------------------------------------------------------------- Source UI
@@ -611,22 +596,35 @@ pub fn layer_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image
     if connected.is_empty() {
         ui.add_space(4.0);
         ui.label(RichText::new("Connect collections to the Layer inputs. Layer 1 is the bottom layer.").color(WARN));
-        return;
     }
-    for (pos, layer) in connected.iter().copied().enumerate() {
-        layer_row(ui, session, id, image, layer, pos == 0);
+    let layers: Vec<LayerId> = session.project.graph.node(id).map(|n| n.layers().to_vec()).unwrap_or_default();
+    // The stack is listed like it is composed: the top layer first, the bottom (canvas) layer last.
+    let mut remove = None;
+    for (pos, layer) in layers.iter().copied().enumerate().rev() {
+        let bottom = connected.first() == Some(&pos);
+        if layer_row(ui, session, id, image, (pos, layer), (bottom, pos + 1 == layers.len()), layers.len() > 1) {
+            remove = Some(layer);
+        }
+    }
+    ui.add_space(4.0);
+    if crate::icons::button(ui, crate::icons::Icon::Add, "Add layer", true).clicked() {
+        session.project.graph.add_layer(id);
+    }
+    if let Some(layer) = remove {
+        session.project.graph.remove_layer(id, layer);
     }
 }
 
-fn layer_row(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: ImageId, layer: usize, bottom: bool) {
+/// One layer of the list; `true` when its remove button was clicked. `at` is the position (0 is the
+/// bottom) and identity of the layer, `bottom` whether it is the canvas layer.
+fn layer_row(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: ImageId, at: (usize, LayerId), (bottom, top): (bool, bool), removable: bool) -> bool {
+    let (layer, lid) = at;
     let n = layer + 1;
     let state = layer_row_state(bottom);
-    let Some(node) = session.project.graph.node(id) else { return };
+    let Some(node) = session.project.graph.node(id) else { return false };
     let settings = rawgraph_core::layer_settings(node, layer, image);
-    let changed = (0..5).any(|i| {
-        let name = ["on", "blend", "opacity", "fit", "filter"][i];
-        crate::groups::is_changed(node, image, &format!("l{n}_{name}"))
-    });
+    let changed = LAYER_FIELDS.iter().any(|name| crate::groups::is_changed(node, image, &layer_key(lid, name)));
+    let mut removed = false;
     let mut on = settings.on;
     let mut opacity = settings.opacity;
     let (mut blend, mut fit, mut filter) = (settings.blend as usize, settings.fit as usize, settings.filter as usize);
@@ -636,55 +634,59 @@ fn layer_row(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: ImageI
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.checkbox(&mut on, "");
-            ui.label(changed_color(changed, &if bottom { format!("Layer {n} (bottom)") } else { format!("Layer {n}") }));
+            let text = match (top, layer == 0) {
+                (true, false) => format!("Layer {n} (top)"),
+                (_, true) => format!("Layer {n} (bottom)"),
+                _ => format!("Layer {n}"),
+            };
+            let title = ui.label(changed_color(changed, &text)).interact(egui::Sense::click());
+            // Double-click resets the layer's settings; there is no reset button.
+            if title.on_hover_text("Double-click to reset this layer").double_clicked() {
+                let keys: Vec<String> = LAYER_FIELDS.iter().map(|name| layer_key(lid, name)).collect();
+                let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+                session.reset_params_selected(id, image, &names);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::icons::button(ui, crate::icons::Icon::Delete, "Remove layer", removable).clicked() {
+                    removed = true;
+                }
+            });
         });
         ui.add_enabled_ui(on, |ui| {
             ui.label("Blend mode");
-            if let Some(i) = combo(ui, (id.0, n, "blend"), blend, &LAYER_BLEND_MODES, &|_| None, state.blend_enabled) {
+            if let Some(i) = combo(ui, (id.0, lid, "blend"), blend, &LAYER_BLEND_MODES, &|_| None, state.blend_enabled) {
                 blend = i;
             }
-            ui.label("Opacity");
-            slider(ui, &mut opacity, 0.0, 1.0, true);
+            crate::fine_slider::two_line(ui, &mut opacity, 0.0..=1.0, 1.0, false, "Opacity", 3);
             ui.label("Fit");
-            if let Some(i) = combo(ui, (id.0, n, "fit"), fit, &LAYER_FITS, &|_| None, state.fit_enabled) {
+            if let Some(i) = combo(ui, (id.0, lid, "fit"), fit, &LAYER_FITS, &|_| None, state.fit_enabled) {
                 fit = i;
             }
             ui.label("Filter");
-            if let Some(i) = combo(ui, (id.0, n, "filter"), filter, &LAYER_FILTERS, &|_| None, state.filter_enabled) {
+            if let Some(i) = combo(ui, (id.0, lid, "filter"), filter, &LAYER_FILTERS, &|_| None, state.filter_enabled) {
                 filter = i;
             }
         });
         if bottom {
             ui.label(RichText::new(BOTTOM_LAYER_HINT).weak().small());
         }
-        if changed && crate::icons::button(ui, crate::icons::Icon::Reset, "Reset layer", true).clicked() {
-            if let Some(nd) = session.project.graph.node_mut(id) {
-                for name in ["on", "blend", "opacity", "fit", "filter"] {
-                    let key = format!("l{n}_{name}");
-                    if let Some(spec) = NodeKind::Layer.param_spec(&key) {
-                        nd.set_param(&key, image, spec.default);
-                    }
-                }
-            }
-        }
     });
-    if let Some(nd) = session.project.graph.node_mut(id) {
-        if on != settings.on {
-            nd.set_param(&format!("l{n}_on"), image, if on { 1.0 } else { 0.0 });
-        }
-        if (opacity - settings.opacity).abs() > f32::EPSILON {
-            nd.set_param(&format!("l{n}_opacity"), image, opacity);
-        }
-        if blend != b0 {
-            nd.set_param(&format!("l{n}_blend"), image, blend as f32);
-        }
-        if fit != f0 {
-            nd.set_param(&format!("l{n}_fit"), image, fit as f32);
-        }
-        if filter != l0 {
-            nd.set_param(&format!("l{n}_filter"), image, filter as f32);
-        }
+    if on != settings.on {
+        session.set_param_selected(id, image, &layer_key(lid, "on"), if on { 1.0 } else { 0.0 });
     }
+    if (opacity - settings.opacity).abs() > f32::EPSILON {
+        session.set_param_selected(id, image, &layer_key(lid, "opacity"), opacity);
+    }
+    if blend != b0 {
+        session.set_param_selected(id, image, &layer_key(lid, "blend"), blend as f32);
+    }
+    if fit != f0 {
+        session.set_param_selected(id, image, &layer_key(lid, "fit"), fit as f32);
+    }
+    if filter != l0 {
+        session.set_param_selected(id, image, &layer_key(lid, "filter"), filter as f32);
+    }
+    removed
 }
 
 // ---------------------------------------------------------------------------------- Lens UI
@@ -828,17 +830,6 @@ pub fn export_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, imag
                 ui.end_row();
             }
 
-            let q_ok = quality_applies(spec.format) && !(spec.format == ExportFileFormat::Webp && spec.webp_lossless);
-            ui.label("Quality").on_hover_text("Applies to JPEG, AVIF, HEIC and lossy WebP");
-            ui.vertical(|ui| {
-                ui.set_width(ctrl_w);
-                let mut q = f32::from(spec.quality);
-                if slider(ui, &mut q, 1.0, 100.0, q_ok).changed() {
-                    new_values.push(("quality", q.round()));
-                }
-            });
-            ui.end_row();
-
             if spec.format == ExportFileFormat::Webp {
                 ui.label("Compression");
                 let mut lossless = spec.webp_lossless;
@@ -857,28 +848,12 @@ pub fn export_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, imag
                 }
             });
             ui.end_row();
-            match size_i {
-                1 => {
-                    ui.label("Long edge");
-                    let mut v = node.param("long_edge", image);
-                    let r = ui.add(egui::DragValue::new(&mut v).range(16.0..=32000.0).speed(8.0).max_decimals(0).suffix(" px")).on_hover_text("Never enlarges the picture");
-                    if r.changed() {
-                        new_values.push(("long_edge", v.round()));
-                    }
-                    ui.end_row();
-                }
-                2 => {
-                    ui.label("Percent");
-                    let mut v = node.param("percent", image);
-                    ui.vertical(|ui| {
-                        ui.set_width(ctrl_w);
-                        if slider(ui, &mut v, 1.0, 100.0, true).changed() {
-                            new_values.push(("percent", v.round()));
-                        }
-                    });
-                    ui.end_row();
-                }
-                _ => {}
+            if size_i == 1 {
+                ui.label("Long edge");
+                let mut v = node.param("long_edge", image);
+                let r = ui.add(egui::DragValue::new(&mut v).range(16.0..=32000.0).speed(8.0).max_decimals(0).suffix(" px")).on_hover_text("Never enlarges the picture");
+                if r.changed() { new_values.push(("long_edge", v.round())); }
+                ui.end_row();
             }
 
             let space_ok = colour_space_applies(spec.format);
@@ -977,6 +952,16 @@ pub fn export_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, imag
                 ui.end_row();
             }
         });
+        let q_ok = quality_applies(spec.format) && !(spec.format == ExportFileFormat::Webp && spec.webp_lossless);
+        let mut q = f32::from(spec.quality);
+        let changed = ui.add_enabled_ui(q_ok, |ui| crate::fine_slider::two_line(ui, &mut q, 1.0..=100.0, 92.0, false, "Quality", 0)).inner.on_hover_text("Applies to JPEG, AVIF, HEIC and lossy WebP").changed();
+        if changed { new_values.push(("quality", q.round())); }
+        if node.choice("size", image) == 2 {
+            let mut percent = node.param("percent", image);
+            if crate::fine_slider::two_line(ui, &mut percent, 1.0..=100.0, 100.0, false, "Percent", 0).changed() {
+                new_values.push(("percent", percent.round()));
+            }
+        }
     });
 
     if spec.format == ExportFileFormat::Xmp {
@@ -1000,10 +985,8 @@ pub fn export_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, imag
     if let Some(m) = message {
         ui.label(RichText::new(m).color(ERROR));
     }
-    if let Some(n) = session.project.graph.node_mut(id) {
-        for (name, v) in new_values {
-            n.set_param(name, image, v);
-        }
+    for (name, v) in new_values {
+        session.set_param_selected(id, image, name, v);
     }
 }
 
@@ -1129,6 +1112,8 @@ mod tests {
         let a = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let b = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+        g.add_layer(layer).unwrap();
+        g.add_layer(layer).unwrap();
         g.connect(a, layer, 1).unwrap();
         g.connect(b, layer, 3).unwrap();
         assert_eq!(connected_layers(&g, layer), vec![1, 3], "only connected layers get rows, bottom first");
@@ -1184,6 +1169,7 @@ mod tests {
         let export = g.add_node(NodeKind::Export, [0.0, 0.0]);
         let lens = g.add_node(NodeKind::LensManual, [0.0, 0.0]);
         g.connect(src, merge, 0).unwrap();
+        g.add_layer(layer).unwrap();
         g.connect(src, layer, 0).unwrap();
         g.connect(src, layer, 2).unwrap();
         g.connect(src, export, 0).unwrap();
@@ -1426,5 +1412,24 @@ mod lut_file_tests {
         let long = "a".repeat(rawgraph_core::export::MAX_EXPORT_TEXT_CHARS + 1);
         let e = set_lut_file(&mut g, lut, ImageId(1), Some(long)).unwrap_err();
         assert!(e.contains("too long") && e.contains("1024"), "{e}");
+    }
+
+    #[test]
+    fn layer_opacity_and_export_sliders_drag_and_reset_through_the_ui() {
+        use crate::fine_slider::testing::assert_drag_and_label_reset;
+        let image = ImageId(1);
+        let (mut s, layer) = { let mut s = crate::session::tests::demo_session(); let src = s.project.graph.add_node(NodeKind::Source, [0.0, 0.0]);
+            let layer = s.project.graph.add_node(NodeKind::Layer, [0.0, 0.0]); s.project.graph.connect(src, layer, 0).unwrap(); (s, layer) };
+        let image = if s.current_image() == ImageId(0) { image } else { s.current_image() };
+        assert_drag_and_label_reset(400.0, "Opacity", 1.0, |ui| { let lid = s.project.graph.node(layer).unwrap().layers()[1]; layer_row(ui, &mut s, layer, image, (1, lid), (false, true), true); rawgraph_core::layer_settings(s.project.graph.node(layer).unwrap(), 1, image).opacity });
+
+        for (label, size) in [("Quality", 0.0_f32), ("Percent", 2.0)] {
+            let mut s = crate::session::tests::demo_session();
+            let export = s.project.graph.add_node(NodeKind::Export, [0.0, 0.0]);
+            let image = s.current_image();
+            s.project.graph.node_mut(export).unwrap().set_param("size", image, size);
+            let (name, default) = if label == "Quality" { ("quality", 92.0) } else { ("percent", 100.0) };
+            assert_drag_and_label_reset(420.0, label, default, |ui| { export_section(ui, &mut s, export, image); s.project.graph.node(export).unwrap().param(name, image) });
+        }
     }
 }

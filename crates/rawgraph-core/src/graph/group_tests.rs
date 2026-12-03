@@ -4,6 +4,51 @@ use crate::graph::{ImageId, Mode, PortType, GRAPH_FORMAT_VERSION, SUBGRAPH_FORMA
 const A: ImageId = ImageId(1);
 const B: ImageId = ImageId(2);
 
+#[test]
+fn develop_preset_copies_ordered_chain_and_publishes_all_parameters() {
+    let preset = develop_preset().unwrap();
+    let mut graph = Graph::new();
+    let group = graph.insert_macro(&preset, [10.0, 20.0]).unwrap();
+    let def = graph.node(group).unwrap().group().unwrap();
+    let kinds = [NodeKind::Develop, NodeKind::Exposure, NodeKind::Contrast, NodeKind::DevelopTone,
+        NodeKind::Clarity, NodeKind::Saturation, NodeKind::PointCurve, NodeKind::HueSaturation,
+        NodeKind::Sharpen, NodeKind::NoiseReduction, NodeKind::LensManual];
+    assert_eq!(def.members.len(), kinds.len());
+    for (id, kind) in def.members.iter().zip(kinds) {
+        assert_eq!(graph.node(*id).unwrap().kind, kind);
+        for spec in kind.params() {
+            assert!(graph.published_index(group, *id, spec.name).is_some());
+        }
+    }
+    for pair in def.members.windows(2) {
+        assert!(graph.edges().iter().any(|e| e.from == pair[0] && e.to == pair[1] && e.to_port == 0));
+    }
+    let second = graph.insert_macro(&preset, [40.0, 50.0]).unwrap();
+    assert_ne!(group, second);
+    assert_ne!(graph.node(group).unwrap().group().unwrap().members[0], graph.node(second).unwrap().group().unwrap().members[0]);
+}
+
+#[test]
+fn outer_group_mode_rejects_child_switch_and_adopts_without_losing_values() {
+    let mut g = Graph::new();
+    let first = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    let inner = g.group_nodes(&[first], "inner").unwrap();
+    let outer = g.group_nodes(&[inner], "outer").unwrap();
+    g.set_group_mode(outer, Mode::Individual);
+    assert_eq!(g.node(first).unwrap().mode, Mode::Individual);
+    g.node_mut(first).unwrap().set_param("ev", B, -1.25);
+    g.set_group_mode(inner, Mode::All);
+    assert_eq!(g.node(outer).unwrap().mode, Mode::Individual);
+    assert_eq!(g.node(first).unwrap().mode, Mode::Individual);
+    let added = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    g.adopt(inner, &[added]).unwrap();
+    assert_eq!(g.node(added).unwrap().mode, Mode::Individual);
+    g.set_group_mode(outer, Mode::All);
+    assert_eq!(g.node(first).unwrap().mode, Mode::All);
+    g.set_group_mode(outer, Mode::Individual);
+    assert_eq!(g.node(first).unwrap().param("ev", B), -1.25);
+}
+
 /// Source -> Develop -> Exposure -> Contrast -> Saturation -> Output, with distinct values and an
 /// Individual value on Exposure and Contrast.
 #[allow(dead_code)]
@@ -40,6 +85,18 @@ fn same_content(a: &Graph, b: &Graph) -> bool {
     a.nodes().filter(|n| n.kind != NodeKind::Group).eq(b.nodes().filter(|n| n.kind != NodeKind::Group)) && a.edges() == b.edges()
 }
 
+/// Equal apart from the mode, which grouping unifies (a group is All or Individual as a whole).
+fn same_but_mode(a: Option<&Node>, b: Option<&Node>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => { let mut a = a.clone(); a.mode = b.mode; a == *b }
+        (a, b) => a == b,
+    }
+}
+
+fn same_nodes_but_mode(a: &Graph, b: &Graph) -> bool {
+    a.nodes().count() == b.nodes().count() && a.nodes().zip(b.nodes()).all(|(x, y)| same_but_mode(Some(x), Some(y))) && a.edges() == b.edges()
+}
+
 fn group_of(g: &Graph, id: NodeId) -> &GroupDef {
     g.node(id).unwrap().group().unwrap()
 }
@@ -53,14 +110,16 @@ fn group_and_ungroup_restore_everything_exactly() {
     assert_ne!(g, before);
     assert_eq!(g.node(grp).unwrap().kind, NodeKind::Group);
     // Nothing of the inner nodes changed: ids, positions, values, Individual values, wires.
+    // Only the mode is unified: the mixed selection becomes one Individual group.
     for id in [c.exp, c.con] {
-        assert_eq!(g.node(id), before.node(id));
+        assert!(same_but_mode(g.node(id), before.node(id)));
+        assert_eq!(g.node(id).unwrap().mode, Mode::Individual);
     }
     assert_eq!(g.edges(), before.edges());
     let members = g.ungroup(grp).unwrap();
     assert_eq!(members, vec![c.exp, c.con]);
-    assert!(same_content(&g, &before), "a group followed by an ungroup is the identical graph");
-    assert!(g.nodes().eq(before.nodes()));
+    assert!(same_nodes_but_mode(&g, &before), "a group followed by an ungroup keeps nodes, values and wires");
+    assert_eq!(g.node(c.con).unwrap().mode, Mode::Individual, "ungrouping keeps the unified mode");
     assert_eq!(g.node(c.exp).unwrap().param("ev", B), -1.25, "Individual data is kept");
     assert!(!g.has_groups());
 }
@@ -219,14 +278,14 @@ fn nested_groups_ports_and_ungrouping_in_either_order() {
     assert_eq!(a.parent_of(inner), None);
     assert_eq!(a.parent_of(c.exp), Some(inner));
     a.ungroup(inner).unwrap();
-    assert!(a.nodes().eq(before.nodes()) && a.edges() == before.edges());
+    assert!(same_nodes_but_mode(&a, &before));
     // Ungroup the inner first, then the outer.
     let mut b = g.clone();
     b.ungroup(inner).unwrap();
     assert_eq!(b.parent_of(c.exp), Some(outer));
     b.check_groups().unwrap();
     b.ungroup(outer).unwrap();
-    assert!(b.nodes().eq(before.nodes()) && b.edges() == before.edges(), "same nodes and wires (only the id counter moved on)");
+    assert!(same_nodes_but_mode(&b, &before), "same nodes and wires (only the id counter moved on)");
     // Deleting the outer group removes everything inside it.
     g.remove_node(outer);
     assert_eq!(g.nodes().count(), 2);
@@ -272,6 +331,38 @@ fn publishing_and_unpublishing_parameters() {
     // The published value is the inner value itself.
     g.node_mut(c.con).unwrap().set_param("amount", A, 0.9);
     assert_eq!(g.node(c.con).unwrap().param("amount", A), 0.9);
+    g.check_groups().unwrap();
+}
+
+#[test]
+fn published_intensity_routes_nested_leaf_and_preserves_existing_port() {
+    let c = chain();
+    let mut g = c.g;
+    let leaf = g.expose_parameter(c.exp, "ev", PortType::Images).unwrap();
+    let inner = g.group_nodes(&[c.exp, c.con], "Inner").unwrap();
+    let outer = g.group_nodes(&[inner], "Outer").unwrap();
+    let p = g.publish_param(outer, c.exp, "ev", Some("Brightness")).unwrap();
+    let boundary = g.expose_published_intensity(outer, p).unwrap();
+    assert_eq!(g.resolve_input(outer, boundary), (c.exp, leaf));
+    assert_eq!(group_of(&g, outer).inputs[boundary].label, "Brightness");
+    assert_eq!(g.published_intensity_port(outer, p), Some(boundary));
+    assert!(group_of(&g, inner).inputs.iter().any(|port| port.node == c.exp && port.port == leaf));
+    let map = g.add_node(NodeKind::Source, [0.0, 400.0]);
+    g.connect_ports(map, 0, outer, boundary).unwrap();
+    assert_eq!(g.input_of(c.exp, leaf), Some(map));
+    g.check_groups().unwrap();
+    let preset = g.extract_macro(outer, "Tone preset", "Contains a named map input").unwrap();
+    let copy = g.insert_macro(&preset, [500.0, 400.0]).unwrap();
+    let copied_port = g.published_intensity_port(copy, p).unwrap();
+    let copied_leaf = g.resolve_input(copy, copied_port);
+    assert_ne!(copied_leaf.0, c.exp);
+    assert_eq!(group_of(&g, copy).inputs[copied_port].label, "Brightness");
+    assert!(g.input_of(copy, copied_port).is_none(), "external wires do not follow the preset");
+    g.connect_ports(map, 0, copy, copied_port).unwrap();
+    g.remove_group_port(outer, true, boundary).unwrap();
+    assert_eq!(g.input_of(copy, copied_port), Some(map), "removing the original port does not affect its copy");
+    assert!(g.input_of(c.exp, leaf).is_none());
+    assert!(g.node(c.exp).unwrap().input_type(leaf).is_some());
     g.check_groups().unwrap();
 }
 

@@ -30,8 +30,6 @@ pub struct Cli {
     pub scale: Option<f32>,
     pub help: bool,
     pub open_folder: Option<PathBuf>,
-    pub project: Option<PathBuf>,
-    pub save_project: Option<PathBuf>,
     /// `(image index in the filtered list, rating)`
     pub rate: Vec<(usize, u8)>,
     /// `(image index in the filtered list, keywords)`: added to the image.
@@ -55,8 +53,6 @@ pub struct Cli {
     pub bench_out: Option<PathBuf>,
     /// Do not descend into sub-folders when scanning.
     pub no_recursive: bool,
-    /// Show the viewer at 100 % (noise and detail checks).
-    pub actual_size: bool,
     /// Nodes to add, with an optional position.
     pub add_node: Vec<(rawgraph_core::NodeKind, Option<[f32; 2]>)>,
     /// `(from node, to node, input port)` by index (first output port).
@@ -167,9 +163,6 @@ pub struct Cli {
     pub open_history: bool,
     /// Select this revision in the History window (opens it).
     pub select_revision: Option<u64>,
-    /// Before `--save-project`: commit a change to the project file through a second `Project`
-    /// value, as if somebody else had saved since this copy was opened.
-    pub simulate_conflict: bool,
 }
 
 /// One `--paint` option: node index, normalised points, optional `[size %, hardness, flow]`.
@@ -187,8 +180,6 @@ Usage: rawgraph-app [options]
   --disconnect <node>:<port>   remove the connection into an input (repeatable)
   --late-disconnect <n>:<port> like --disconnect, but after the first preview arrived
   --open-folder <path>         scan a folder into the project at start
-  --project <file.rawgraph>    open a project at start
-  --save-project <file>        save the project as a new revision after the start-up actions
   --rate <image>:<n>           rate image (index in the list) 0-5 (repeatable)
   --keyword <image>:<a,b|c>    add keywords to an image (index in the list; repeatable)
   --filter-keyword <a,b>       filmstrip filter: images with any of these keywords
@@ -232,8 +223,6 @@ Usage: rawgraph-app [options]
   --open-export-dialog         show the export dialog at start
   --open-history               show the History window at start
   --select-revision <n>        select revision n in the History window (opens it)
-  --simulate-conflict          before --save-project: save a change through a second copy of the
-                               project file, so the save finds a conflict
   --add-node <Kind>[@x,y]      add a node (Contrast, Highlights, Noise, Filter, Merge, ...)
   --connect <from>[.<out>]:<to>:<port>  connect node indices (output port 0 unless given)
   --split-ranges <node>:<name>=<min>..<max>[,...]  ranges of a Split by Metadata (selected image)
@@ -255,7 +244,6 @@ Usage: rawgraph-app [options]
   --scopes bottom|right|window|hidden  where the scopes live
   --bench-tools                timing run of the paint and curve tools, then exit
   --no-gpu-preload             do not upload the neighbour images to the GPU in the background
-  --actual-size                show the viewer at 100 %
   --bench                      timing run over all images, then exit
   --bench-first-frame <folder> selection -> first visible picture / final frame per image
                                (reads the folder only; use a fresh --data-dir), then exit
@@ -415,12 +403,16 @@ pub fn parse_kind(name: &str) -> Option<rawgraph_core::NodeKind> {
         "huesat" | "hsl" => return Some(NodeKind::HueSaturation),
         "bw" | "blackandwhite" => return Some(NodeKind::BlackWhite),
         "lens" => return Some(NodeKind::LensManual),
-        "tone" | "tonecurve" => return Some(NodeKind::ToneCurve),
+        "tone" | "tonecurve" | "parametric" => return Some(NodeKind::ToneCurve),
+        "develop" | "rawwb" => return Some(NodeKind::Develop),
         "curve" | "pointcurve" => return Some(NodeKind::PointCurve),
         "draw" => return Some(NodeKind::Draw),
         "split" | "metadatasplit" => return Some(NodeKind::MetadataSplit),
         "wheels" | "colorwheels" | "lgg" | "liftgammagain" => return Some(NodeKind::ColorWheels),
+        "colorrange" | "colourrange" | "mask" => return Some(NodeKind::ColourRange),
         "clarity" | "texture" | "claritytexture" => return Some(NodeKind::Clarity),
+        "saturation" | "vibrance" | "presence" => return Some(NodeKind::Saturation),
+        "lights" | "shadows" | "highlights" | "developtone" => return Some(NodeKind::DevelopTone),
         _ => {}
     }
     let hits: Vec<_> = rawgraph_core::NodeKind::ALL.into_iter().filter(|k| norm(k.label()).starts_with(&want)).collect();
@@ -546,8 +538,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
             "--set" => cli.set.push(parse_set(it.next())?),
             "--disconnect" => cli.disconnect.push(parse_disconnect(it.next())?),
             "--open-folder" => cli.open_folder = Some(PathBuf::from(it.next().ok_or("--open-folder needs a path")?)),
-            "--project" => cli.project = Some(PathBuf::from(it.next().ok_or("--project needs a path")?)),
-            "--save-project" => cli.save_project = Some(PathBuf::from(it.next().ok_or("--save-project needs a path")?)),
+            "--project" => return Err("Standalone project files are no longer supported; use Project Manager".into()),
+            "--save-project" => return Err("Standalone project files are no longer supported; use Project Manager".into()),
             "--rate" => cli.rate.push(parse_rate(it.next())?),
             "--keyword" => cli.keyword.push(parse_keyword(it.next())?),
             "--filter-keyword" => {
@@ -595,7 +587,6 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
                 cli.gpu_fail = Some(crate::gpu_path::GpuFailure::parse(&v).ok_or_else(|| format!("--gpu-fail: \"{v}\" is not oom, lost or other"))?);
             }
             "--no-recursive" => cli.no_recursive = true,
-            "--actual-size" => cli.actual_size = true,
             "--add-node" => cli.add_node.push(parse_add_node(it.next())?),
             "--connect" => {
                 let (from, out, to, port, explicit) = parse_connect(it.next())?;
@@ -710,7 +701,6 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
             }
             "--open-export-dialog" => cli.open_export_dialog = true,
             "--open-history" => cli.open_history = true,
-            "--simulate-conflict" => cli.simulate_conflict = true,
             "--select-revision" => {
                 let v = it.next().ok_or("--select-revision needs a revision number")?;
                 cli.select_revision = Some(v.parse::<u64>().map_err(|_| format!("--select-revision: \"{v}\" is not a revision number"))?);
@@ -834,10 +824,8 @@ mod tests {
 
     #[test]
     fn wave_two_flags() {
-        let cli = parse("--open-folder C:/x/y --project a.rawgraph --save-project b.rawgraph --rate 2:5 --rate 0:1 --filter-iso 100:800 --preview-size 1920 --bench").unwrap();
+        let cli = parse("--open-folder C:/x/y --rate 2:5 --rate 0:1 --filter-iso 100:800 --preview-size 1920 --bench").unwrap();
         assert_eq!(cli.open_folder, Some(PathBuf::from("C:/x/y")));
-        assert_eq!(cli.project, Some(PathBuf::from("a.rawgraph")));
-        assert_eq!(cli.save_project, Some(PathBuf::from("b.rawgraph")));
         assert_eq!(cli.rate, vec![(2, 5), (0, 1)]);
         assert_eq!(cli.filter_iso, Some((Some(100.0), Some(800.0))));
         assert_eq!(cli.preview_size, Some(1920));
@@ -875,7 +863,8 @@ mod tests {
     fn node_kinds_by_loose_name() {
         use rawgraph_core::NodeKind;
         assert_eq!(parse_kind("Contrast"), Some(NodeKind::Contrast));
-        assert_eq!(parse_kind("highlights"), Some(NodeKind::HighlightsShadows));
+        assert_eq!(parse_kind("highlights"), Some(NodeKind::DevelopTone));
+        assert_eq!(parse_kind("vibrance"), Some(NodeKind::Saturation));
         assert_eq!(parse_kind("Noise"), Some(NodeKind::NoiseReduction));
         assert_eq!(parse_kind("metadatafilter"), Some(NodeKind::MetadataFilter));
         assert_eq!(parse_kind("merge"), Some(NodeKind::Merge));
@@ -900,10 +889,10 @@ mod tests {
     #[test]
     fn export_flags() {
         use crate::export::{Fmt, Scope};
-        let cli = parse("--export C:/out --export-format tif --export-long-edge 1600 --export-scope filtered --open-export-dialog --export-folder C:/e --actual-size").unwrap();
+        let cli = parse("--export C:/out --export-format tif --export-long-edge 1600 --export-scope filtered --open-export-dialog --export-folder C:/e").unwrap();
         assert_eq!(cli.export, Some(PathBuf::from("C:/out")));
         assert_eq!((cli.export_format, cli.export_long_edge, cli.export_scope), (Some(Fmt::Tiff), Some(1600), Some(Scope::Filtered)));
-        assert!(cli.open_export_dialog && cli.actual_size);
+        assert!(cli.open_export_dialog);
         assert_eq!(cli.export_folder, Some(PathBuf::from("C:/e")));
         for bad in ["--export-format bmp", "--export-scope some", "--export-long-edge 0", "--export-long-edge x", "--export"] {
             assert!(parse(bad).is_err(), "{bad}");

@@ -29,8 +29,6 @@ use crate::graph::{GraphError, GRAPH_FORMAT_VERSION, SUBGRAPH_FORMAT_VERSION};
 const MASK_FREE_GRAPH_FORMAT: u64 = 3;
 const MASK_FREE_SUBGRAPH_FORMAT: u64 = 2;
 /// First graph / sub-graph format whose absent Develop tone toggle means "local" (older ones assume Legacy).
-const TONE_TOGGLE_GRAPH_FORMAT: u64 = 4;
-const TONE_TOGGLE_SUBGRAPH_FORMAT: u64 = 3;
 /// First graph / sub-graph format with the Export "Keywords" toggle (`meta_keywords`).
 const KEYWORD_GRAPH_FORMAT: u64 = 5;
 const KEYWORD_SUBGRAPH_FORMAT: u64 = 4;
@@ -114,12 +112,20 @@ fn old_input_len(kind: &str) -> u64 {
     }
 }
 
+/// A Layer node starts with two layers (identities 1 and 2); the migrated Layer nodes use only the second.
+fn set_layers(node: &mut Obj, kind: &str) {
+    if kind == "Layer" {
+        node.insert("layers".into(), json!([1, 2]));
+        node.insert("next_layer".into(), json!(3));
+    }
+}
+
 /// Input ports of a kind in format 3 (exposed control inputs come after them).
 fn new_input_len(kind: &str) -> u64 {
     match kind {
         "Source" => 0,
         "Merge" => 4,
-        "Layer" => 8,
+        "Layer" => 2,
         _ => 1,
     }
 }
@@ -370,6 +376,7 @@ impl Work {
         o.insert("all".into(), json!({}));
         o.insert("individual".into(), json!({}));
         o.insert("pos".into(), json!(pos));
+        set_layers(&mut o, kind);
         self.nodes.insert(id, o);
         self.chain.insert(id);
         id
@@ -405,6 +412,7 @@ impl Work {
             Value::Object(p.iter().map(|(k, v)| ((*k).to_owned(), json!(*v))).collect())
         };
         node.insert("kind".into(), json!(new_kind));
+        set_layers(node, new_kind);
         node.insert("all".into(), to_obj(&all.params));
         // An image keeps only what differs from All.
         let mut individual = Obj::new();
@@ -1042,16 +1050,14 @@ fn convert_radial(p: Param) -> Conv {
     let angle = p("angle", 0.0);
     let invert = p("invert", 0.0) >= 0.5;
     let mut notes = Vec::new();
-    let r = if (rx - ry).abs() <= 0.01 * rx.max(ry).max(1e-6) {
-        rx
-    } else {
-        notes.push(format!(
-            "Radius X ({rx:.2}) and Y ({ry:.2}) differ; the Generator radial gradient is a circle in image proportions, so the geometric mean is used{}",
-            if angle != 0.0 { " and the angle is dropped" } else { "" }
-        ));
-        (rx.max(0.0) * ry.max(0.0)).sqrt()
-    };
-    if r <= 0.0 {
+    // The old radii were fractions of the image width / height, so the shape stretched with the
+    // image. The Generator's `gradient_frame_axes` keeps exactly that: X / Y scales are the
+    // diameters as fractions of width / height. The old angle turned the ellipse in pixel space;
+    // it has no frame-relative counterpart and is dropped (rotation 0).
+    if angle != 0.0 {
+        notes.push("the angle is dropped; the Generator radial gradient keeps the radii but is not rotated".to_owned());
+    }
+    if rx <= 0.0 || ry <= 0.0 {
         notes.push("a zero radius gives an empty mask; a 1 % radius is used".to_owned());
     }
     // Plateau up to d = 1 - feather, then a smoothstep to 0 at d = 1.
@@ -1070,7 +1076,10 @@ fn convert_radial(p: Param) -> Conv {
     Conv {
         params: vec![
             ("gradient_style", 1.0),
-            ("gradient_scale", (2.0 * r * 100.0).clamp(1.0, 400.0)),
+            ("gradient_scale", (2.0 * rx * 100.0).clamp(1.0, 400.0)),
+            ("gradient_scale_y", (2.0 * ry * 100.0).clamp(1.0, 400.0)),
+            ("gradient_angle", 0.0),
+            ("gradient_frame_axes", 1.0),
             ("gradient_center_x", (cx * 100.0).clamp(-100.0, 200.0)),
             ("gradient_center_y", (cy * 100.0).clamp(-100.0, 200.0)),
             ("ramp_interpolation", 1.0),
@@ -1158,71 +1167,6 @@ fn run(nodes: BTreeMap<u64, Obj>, edges: Vec<E>, next_id: u64) -> Result<Work, G
     Ok(w)
 }
 
-/// Develop's "Tone processing" choice (Legacy / Local v1, `tone_version`) became the Legacy tone toggle
-/// (`legacy_tone`, off = local). Files up to graph format 3 / sub-graph format 2 without the choice meant
-/// Legacy (the default was stored sparsely), so those get the toggle on; an explicit Local v1 keeps the
-/// default (off). Graph format 4 / sub-graph format 3 mark files written with the toggle.
-/// `Tone` says what an absent choice means: Legacy for sure (files before format 3), Legacy by
-/// assumption (an ambiguous format-3 file: reported), or local (written with the toggle).
-#[derive(Clone, Copy, PartialEq)]
-enum AbsentTone {
-    Legacy,
-    AssumedLegacy,
-    Local,
-}
-
-/// True if any Develop node of the document already stores the Legacy toggle: then it was written by
-/// a build with the toggle, where an absent toggle means local tone.
-fn has_legacy_toggle<'a>(mut nodes: impl Iterator<Item = &'a Obj>) -> bool {
-    nodes.any(|n| {
-        n.get("kind").and_then(Value::as_str) == Some("Develop")
-            && (n.get("all").and_then(Value::as_object).is_some_and(|a| a.contains_key("legacy_tone"))
-                || n.get("individual").and_then(Value::as_object).is_some_and(|ind| {
-                    ind.values().any(|v| v.as_object().is_some_and(|p| p.contains_key("legacy_tone")))
-                }))
-    })
-}
-
-fn tone_step<'a>(nodes: impl Iterator<Item = (u64, &'a mut Obj)>, absent: AbsentTone, notes: &mut Vec<String>) {
-    for (id, n) in nodes {
-        if n.get("kind").and_then(Value::as_str) != Some("Develop") {
-            continue;
-        }
-        let mut local_v1 = false;
-        if let Some(Value::Object(all)) = n.get_mut("all") {
-            let tv = all.remove("tone_version").and_then(|v| num(&v));
-            local_v1 |= tv.is_some_and(|v| v >= 0.5);
-            let legacy = tv.map_or(absent != AbsentTone::Local, |v| v < 0.5);
-            if legacy && !all.contains_key("legacy_tone") {
-                all.insert("legacy_tone".into(), json!(1.0));
-                if tv.is_none() && absent == AbsentTone::AssumedLegacy {
-                    let text = format!(
-                        "Develop (node {id}): assumed Legacy tone (the file does not say which tone it used); switch Legacy tone off if it was made with the local tone"
-                    );
-                    if !notes.contains(&text) {
-                        notes.push(text);
-                    }
-                }
-            }
-        }
-        if let Some(Value::Object(ind)) = n.get_mut("individual") {
-            for v in ind.values_mut() {
-                if let Value::Object(p) = v {
-                    if let Some(tv) = p.remove("tone_version").and_then(|v| num(&v)) {
-                        local_v1 |= tv >= 0.5;
-                        p.entry("legacy_tone").or_insert_with(|| json!(if tv < 0.5 { 1.0 } else { 0.0 }));
-                    }
-                }
-            }
-        }
-        if local_v1 {
-            let text = format!("Develop (node {id}): Local tone v1 now uses the improved local tone operator; the look can differ slightly");
-            if !notes.contains(&text) {
-                notes.push(text);
-            }
-        }
-    }
-}
 
 /// Export toggles that decided before format 5 whether an export copied any metadata, with their defaults.
 const OLD_META_TOGGLES: [(&str, bool); 6] = [
@@ -1286,21 +1230,6 @@ pub(crate) fn migrate_graph(root: &mut Value) -> Result<Vec<String>, GraphError>
             keyword_step(nodes.values_mut().filter_map(Value::as_object_mut));
         }
     }
-    if version < TONE_TOGGLE_GRAPH_FORMAT {
-        if let Some(Value::Object(nodes)) = obj.get_mut("nodes") {
-            // Format 3 was written both before the Legacy toggle (absent = Legacy, release 2611.002)
-            // and by builds with it (absent = local): a stored toggle anywhere marks the latter.
-            let absent = if version < MASK_FREE_GRAPH_FORMAT {
-                AbsentTone::Legacy
-            } else if has_legacy_toggle(nodes.values().filter_map(Value::as_object)) {
-                AbsentTone::Local
-            } else {
-                AbsentTone::AssumedLegacy
-            };
-            let it = nodes.iter_mut().filter_map(|(k, v)| Some((k.parse::<u64>().ok()?, v.as_object_mut()?)));
-            tone_step(it, absent, &mut tone_notes);
-        }
-    }
     if version >= MASK_FREE_GRAPH_FORMAT {
         groups_step(obj, version, GROUPS_GRAPH_FORMAT, GRAPH_FORMAT_VERSION);
         return Ok(tone_notes);
@@ -1337,19 +1266,6 @@ pub(crate) fn migrate_subgraph(root: &mut Value) -> Result<Vec<String>, GraphErr
     if version < KEYWORD_SUBGRAPH_FORMAT {
         if let Some(Value::Array(nodes)) = obj.get_mut("nodes") {
             keyword_step(nodes.iter_mut().filter_map(Value::as_object_mut));
-        }
-    }
-    if version < TONE_TOGGLE_SUBGRAPH_FORMAT {
-        if let Some(Value::Array(nodes)) = obj.get_mut("nodes") {
-            let absent = if version < MASK_FREE_SUBGRAPH_FORMAT {
-                AbsentTone::Legacy
-            } else if has_legacy_toggle(nodes.iter().filter_map(Value::as_object)) {
-                AbsentTone::Local
-            } else {
-                AbsentTone::AssumedLegacy
-            };
-            let it = nodes.iter_mut().enumerate().filter_map(|(i, v)| Some((i as u64 + 1, v.as_object_mut()?)));
-            tone_step(it, absent, &mut tone_notes);
         }
     }
     if version >= MASK_FREE_SUBGRAPH_FORMAT {

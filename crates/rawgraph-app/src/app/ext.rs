@@ -19,16 +19,21 @@ type MembershipKey = (rawgraph_core::Graph, u64, usize, ImageId, NodeId);
 
 #[derive(Default)]
 pub(super) struct PaneRender {
-    renderer: Option<Renderer>,
+    pub(super) renderer: Option<Renderer>,
     pub(super) viewer: Viewer,
-    key: Option<RequestKey>,
+    pub(super) key: Option<RequestKey>,
     scopes: Option<rawgraph_scope_views::PrepareSettings>,
     image: Option<ImageId>,
     error: Option<String>,
     compatible: Option<(ImageId, NodeId)>,
     resolved: Option<NodeId>,
     membership_key: Option<MembershipKey>,
+    display_size: [u32; 2],
+    detail_coverage: f32,
+    detail_size: Option<u32>,
+    detail_generation: Option<u64>,
 }
+
 
 impl App {
     // ------------------------------------------------------------ missing files
@@ -96,15 +101,15 @@ impl App {
         match rawgraph_project::load_recovery(file) {
             Ok((project, info)) => {
                 self.cancel_scan();
-                let keyed_by_path = info.project_path.is_some();
-                self.session.replace_project(project, info.project_path.clone());
+                // A recovered copy is unsaved work: it is saved into the library under a name of
+                // the user's choice. Its recovery file is removed once a newer copy exists.
+                self.library_active = None;
+                self.session.replace_project(project, None);
                 self.session.touch();
                 self.after_document_change();
                 self.start_capture_refresh(ctx);
                 self.start_missing_check(ctx);
-                // A copy keyed by the project path is replaced by the next autosave; an unsaved one is
-                // removed once a newer copy exists (or the project is saved).
-                self.pending_old_recovery = (!keyed_by_path).then(|| file.to_path_buf());
+                self.pending_old_recovery = Some(file.to_path_buf());
                 let name = dialogs::recovery_title(&info);
                 self.status.info(format!("Recovered \"{name}\" ({} images, copy of {}); unsaved", info.image_count, local_stamp(info.saved_unix_ms)));
             }
@@ -221,6 +226,10 @@ impl App {
             job.cancel();
             let _ = job.rx.recv_timeout(Duration::from_secs(60));
         }
+        // Forced close: whatever Live Save has not written yet goes into the library first.
+        if self.session.dirty {
+            self.flush_live();
+        }
         if let Some(job) = self.autosave_job.take() {
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(5) {
@@ -316,13 +325,16 @@ impl App {
         self.resolve_compare_pins();
         for index in 0..2 {
             let target = self.primary_target();
-            if index == 1 && target.image.is_some() && !target.image_pinned && Self::gallery_members(self.gallery_result.as_ref(), target).is_none() { continue; }
+            if index == 1 && !self.session.scanning && target.image.is_some() && !target.image_pinned && Self::gallery_members(self.gallery_result.as_ref(), target).is_none() { continue; }
             let scopes = (index == 1 && self.scopes_pos != ScopesPos::Hidden).then(|| self.scope_panel.prepare_settings());
             let key = self.pane_key(index);
             let pane = &mut self.cmp_panes[index];
             let key = match key {
                 Some(key) => key,
                 None => {
+                    if let Some(renderer) = pane.renderer.as_mut() { renderer.cancel_pending(); }
+                    pane.detail_generation = None;
+                    pane.detail_size = None;
                     if index == 1 && pane.key.is_some() {
                         self.scope_panel.clear();
                         self.scopes_stale = false;
@@ -340,6 +352,11 @@ impl App {
                 pane.renderer = Some(Renderer::new(ctx.clone(), provider));
             }
             if pane.key.as_ref() != Some(&key) || pane.scopes != scopes {
+                pane.detail_generation = None;
+                pane.detail_size = None;
+                if let Some(scan) = &self.scan {
+                    if pane.renderer.as_ref().unwrap().is_alive() { scan.set_viewer_pending(true); }
+                }
                 pane.renderer.as_mut().unwrap().submit(self.session.project.graph.clone(), key.node, key.port, key.image, self.session.view, scopes.clone(), None);
                 pane.viewer.rendering();
                 pane.scopes = scopes;
@@ -350,6 +367,9 @@ impl App {
             if let Some(reply) = pane.renderer.as_mut().and_then(|r| r.poll()) {
                 match reply {
                     Reply::Frame(f) => {
+                        if pane.detail_generation != Some(f.generation) {
+                            pane.display_size = [f.width, f.height];
+                        }
                         pane.viewer.set_frame(ctx, &f);
                         pane.image = Some(f.image);
                         pane.error = None;
@@ -379,9 +399,40 @@ impl App {
                 }
             }
         }
+        self.submit_split_detail(ctx);
         if !self.compare_reported && self.cmp_ready() {
             if let Some(t) = self.compare_started { eprintln!("COMPARE both halves shown {:.0} ms after switching it on", t.elapsed().as_secs_f32() * 1000.0); }
             self.compare_reported = true;
+        }
+    }
+
+    fn submit_split_detail(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.pointer.any_down()) || ctx.dragged_id().is_some() { return; }
+        for pane in &mut self.cmp_panes {
+            let Some(key) = pane.key.as_ref() else { continue };
+            if pane.image != Some(key.image) || pane.error.is_some() { continue; }
+            let Some(renderer) = pane.renderer.as_mut() else { continue };
+            let Some((w, h)) = self.session.provider.full_size_of(key.image) else { continue };
+            let max = w.max(h).min(ctx.input(|i| i.max_texture_side) as u32);
+            let wanted = pane.detail_coverage;
+            if wanted <= key.preview as f32 * 1.1 || max <= key.preview {
+                if pane.detail_generation.take().is_some() && renderer.pending() {
+                    renderer.cancel_pending();
+                    pane.viewer.stop_rendering();
+                    pane.detail_size = None;
+                }
+                continue;
+            }
+            let mut size = key.preview;
+            while (size as f32) < wanted / 1.1 && size < max {
+                size = size.saturating_mul(2).min(max);
+            }
+            if pane.detail_size == Some(size) || (renderer.pending() && pane.detail_generation.is_none()) { continue; }
+            let provider = Arc::new(crate::provider::SizedProvider::new(self.session.provider.clone(), size));
+            let hints = GpuHints { cpu_reason: Some("zoom detail".into()), preview: size, ..GpuHints::default() };
+            pane.detail_generation = Some(renderer.submit_request(key.graph.clone(), key.node, key.port, key.image, key.view, None, key.overlay, hints, Some(provider)));
+            pane.detail_size = Some(size);
+            pane.viewer.rendering();
         }
     }
 
@@ -415,24 +466,29 @@ impl App {
             }
         });
         self.resolve_compare_pins();
-        let session = &self.session;
+        let entries = [self.pane_target(0).image.and_then(|id| self.session.entry(id)).cloned(), self.pane_target(1).image.and_then(|id| self.session.entry(id)).cloned()];
         let ctx = ui.ctx().clone();
         let panes = &self.cmp_panes;
         let make_half = |i: usize| {
             let pane = &panes[i];
             let ViewerTarget { image, node, .. } = self.pane_target(i);
-            let entry = image.and_then(|id| session.entry(id));
+            let entry = entries[i].as_ref();
             let image_label = entry.map(display_name).unwrap_or_else(|| image.map(|id| format!("Image #{}", id.0)).unwrap_or_else(|| "No image".into()));
-            let node_label = node.map(|id| session.project.graph.node(id).map(|n| format!("{} #{}", n.kind.label(), id.0)).unwrap_or_else(|| format!("Missing node #{}", id.0))).unwrap_or_else(|| "No node".into());
+            let node_label = node.map(|id| self.session.project.graph.node(id).map(|n| format!("{} #{}", n.kind.label(), id.0)).unwrap_or_else(|| format!("Missing node #{}", id.0))).unwrap_or_else(|| "No node".into());
             let desired = self.pane_key(i);
             let valid = desired.as_ref().is_some_and(|key| pane.key.as_ref() == Some(key) && pane.image == Some(key.image) && pane.renderer.as_ref().is_some_and(|r| !r.pending()));
             let texture = if (i == 0 || desired.as_ref().map(|k| k.image) == pane.viewer.preview_image) && desired.is_some() && (!valid || pane.error.is_none()) { pane.viewer.texture_id() } else { None };
             let note = if desired.is_none() { Some(if node.is_none() { "No node selected" } else { "No image selected" }.into()) } else if valid { pane.error.clone() } else if i == 0 { Some("Rendering…".into()) } else { None };
-            Half { texture, size: pane.viewer.frame_size, uv: pane.viewer.preview_uv, badge: (i == 1 && desired.is_some()).then(|| pane.viewer.badge(&ctx, Instant::now())).flatten(), label: format!("{} — {}{}", image_label, node_label, if pane.resolved == node && node.is_some() { " (last compatible; selected node excludes image)" } else { "" }), entry, note, tag: if i == 0 { "LEFT" } else { "RIGHT" } }
+            Half { texture, size: if pane.display_size == [0, 0] { pane.viewer.frame_size } else { pane.display_size }, uv: pane.viewer.preview_uv, badge: (i == 1 && desired.is_some()).then(|| pane.viewer.badge(&ctx, Instant::now())).flatten(), label: format!("{} — {}{}", image_label, node_label, if pane.resolved == node && node.is_some() { " (last compatible; selected node excludes image)" } else { "" }), entry, note, tag: if i == 0 { "LEFT" } else { "RIGHT" } }
         };
         let left = make_half(0);
         let right = make_half(1);
-        let scale = compare::show(ui, &mut self.cmp_view, &mut self.viewer, &left, &right);
+        let targets = [self.pane_target(0), self.pane_target(1)];
+        let (scale, message) = compare::show_with_handles(ui, &mut self.cmp_view, &mut self.viewer, [&left, &right], &mut self.cmp_handles, &mut self.session, targets, self.ws.layout.show_inspector);
+        for pane in &mut self.cmp_panes {
+            pane.detail_coverage = pane.display_size[0].max(pane.display_size[1]) as f32 * scale * ctx.pixels_per_point();
+        }
+        if let Some(message) = message { self.status.info(message); }
         self.viewer.last_scale = scale;
         let step = std::mem::take(&mut self.viewer.navigation_step);
         if step != 0 {
@@ -780,8 +836,6 @@ impl App {
 
 /// What to do again once an interrupted save has been rolled back.
 pub(super) enum Retry {
-    Open(PathBuf),
-    Save { target: PathBuf, then: Option<Pending> },
     Recovery(PathBuf),
 }
 
@@ -811,41 +865,62 @@ impl App {
                     let Some(state) = self.unfinished.take() else { return };
                     self.status.info(format!("Recovered an interrupted save of {}", state.file.display()));
                     match state.retry {
-                        Retry::Open(path) => self.open_project_path(&path, ctx),
-                        Retry::Save { target, then } => self.save_project(Some(target), then, ctx),
                         Retry::Recovery(file) => self.recover(&file, ctx),
                     }
                 }
             },
         }
     }
+}
+#[cfg(test)]
+mod split_detail_tests {
+    use super::*;
 
-    /// Opens a project file in the window: the current project stays open if that fails. Asks when an
-    /// interrupted save beside the file needs the user's word.
-    pub(super) fn open_project_path(&mut self, path: &std::path::Path, ctx: &egui::Context) {
-        if self.rename_job.is_some() {
-            self.status.error("A rename is running: wait until it has finished (or cancel it in the Rename window)");
-            return;
+    #[test]
+    fn split_detail_is_independent_and_superseded_work_cannot_replace_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), Cli { demo: true, data_dir: Some(dir.path().to_owned()), ..Default::default() });
+        app.session.provider.set_preview_size(256);
+        app.session.selected_node = app.session.node_by_index(0);
+        app.session.begin_scan();
+        app.frames = SETTLE_FRAMES;
+        app.toggle_compare();
+        let input = || egui::RawInput { max_texture_side: Some(8192), ..Default::default() };
+        let step = |app: &mut App| ctx.run_ui(input(), |_| app.compare_step(&ctx)).drop_without_applying_deltas();
+        let until = Instant::now() + std::time::Duration::from_secs(60);
+        step(&mut app);
+        while !app.cmp_ready() {
+            step(&mut app);
+            assert!(Instant::now() < until, "split previews timed out");
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        match crate::revisions::open_project_ex(path) {
-            Ok(opened) => {
-                self.cancel_scan();
-                self.discard_own_recovery();
-                self.session.replace_project(opened.project, Some(path.to_path_buf()));
-                self.after_document_change();
-                self.start_capture_refresh(ctx);
-                self.start_missing_check(ctx);
-                self.status.clear_notes();
-                match opened.note {
-                    Some(n) if opened.recovered => self.status.info(format!("{n}; opened {}", path.display())),
-                    Some(n) => self.status.info(n),
-                    None => self.status.info(format!("Opened {}", path.display())),
-                }
-                self.status.migration("Project", self.session.project.migration_notes().to_vec());
-                self.check_rename_log_on_open();
-            }
-            Err(crate::revisions::OpenError::Unfinished(file)) => self.ask_unfinished(file, Retry::Open(path.to_path_buf())),
-            Err(e) => self.status.error(format!("Cannot open {}: {e}", path.display())),
+        let preview = app.cmp_panes[0].viewer.frame_size;
+        app.cmp_panes[0].detail_coverage = 900.0;
+        step(&mut app);
+        assert!(app.cmp_panes[0].detail_generation.is_some());
+        assert!(app.cmp_panes[1].detail_generation.is_none());
+        while app.cmp_panes[0].renderer.as_ref().unwrap().pending() {
+            step(&mut app);
+            assert!(Instant::now() < until, "split detail timed out");
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        assert!(app.cmp_panes[0].viewer.frame_size[0] > preview[0]);
+        assert_eq!(app.cmp_panes[0].display_size, preview, "detail must not change fit geometry");
+        assert_eq!(app.cmp_panes[1].viewer.frame_size, preview);
+        // Force a new preview while detail demand remains. The old texture stays
+        // visible, and detail must not supersede the pending preview.
+        app.cmp_panes[0].key = None;
+        step(&mut app);
+        assert!(app.cmp_panes[0].renderer.as_ref().unwrap().pending());
+        assert!(app.cmp_panes[0].detail_generation.is_none());
+        app.cmp_panes[0].detail_coverage = 0.0;
+        while app.cmp_panes[0].renderer.as_ref().unwrap().pending() {
+            step(&mut app);
+            assert!(Instant::now() < until, "replacement preview timed out");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(app.cmp_panes[0].viewer.frame_size, preview);
+        app.shutdown();
     }
 }

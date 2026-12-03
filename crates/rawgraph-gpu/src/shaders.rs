@@ -209,7 +209,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let lights = sstep(0.0, 5.0, base);
         let darks = sstep(0.0, -5.0, base) * (1.0 - sstep(-5.0, -9.0, base));
         let e = 0.5 * (l + fine);
-        let ev = 2.0 * (hi * lights + sh * darks) + wh * sstep(1.0, 5.0, e) + bl * sstep(-1.0, -5.0, e);
+        let ev = 2.0 * (hi * lights + sh * darks) + wh * sstep(0.0, 5.0, e) + bl * sstep(0.0, -5.0, e);
         if (ev != 0.0) {
             let gain = exp2(ev);
             c = c * gain;

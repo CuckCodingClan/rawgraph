@@ -18,15 +18,16 @@ mod panel;
 pub mod prepare;
 pub mod readout;
 pub mod render;
+pub mod two_line_slider;
 mod style;
 #[cfg(test)]
 mod tests_colour;
 mod views;
 
 pub use layout::{PanelLayout, ScopeKind};
-pub use panel::ScopePanel;
+pub use panel::{PanePreferences, PanelPreferences, ScopePanel};
 pub use prepare::{
-    prepare, PrepareSettings, PreparedHistogram, PreparedScopes, PreparedTrace, HISTOGRAM_BINS,
+    analyze_panes, prepare, PrepareSettings, PreparedHistogram, PreparedScopes, PreparedTrace, HISTOGRAM_BINS,
     PARADE_COLUMNS, PARADE_LEVELS, VECTORSCOPE_SIZE, WAVEFORM_COLUMNS, WAVEFORM_LEVELS,
 };
 pub use rawgraph_scopes::{ClipStats, ParadeMode};

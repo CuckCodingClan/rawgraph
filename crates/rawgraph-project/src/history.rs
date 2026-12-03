@@ -8,7 +8,7 @@ pub(crate) const MAX_HISTORY_ENTRIES: usize = 100;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 
 /// One committed revision of a project.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryEntry {
     /// Revision this entry created (1 for the first commit).
     pub revision: u64,

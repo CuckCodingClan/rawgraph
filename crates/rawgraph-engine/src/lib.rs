@@ -7,6 +7,8 @@
 //! touch the cache entries of another.
 
 pub mod depth;
+pub mod normals;
+pub mod onnx;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -16,9 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rawgraph_core::{
-    cdl_params, color, curve_set, develop_settings, develop_tone, group_exposure_evs, group_kind, iso_noise_scale, layer_settings, ops, CaptureInfo, Catalog, CdlParams, QueryMemo,
-    DevelopSettings, DevelopTone, Graph, ImageBuf, ImageId, LayerSettings, LensProfile, MaskBuf, NodeData, NodeId, NodeKind, PortType,
-    MAX_LAYERS,
+    cdl_params, color, curve_set, develop_settings, group_exposure_evs, group_kind, iso_noise_scale, layer_settings, ops, CaptureInfo, Catalog, CdlParams, QueryMemo,
+    DevelopSettings, Graph, ImageBuf, ImageId, LayerSettings, LensProfile, MaskBuf, NodeData, NodeId, NodeKind, PortType,
 };
 use rawgraph_fx as fx;
 use rawgraph_scopes::{InverseDisplayTransform, ToneMap};
@@ -383,7 +384,7 @@ impl Evaluator {
         let mut groups: Vec<Vec<TailOp>> = Vec::new();
         let mut visited: Vec<NodeId> = Vec::new();
         let (mut cur, mut cur_port) = (node, 0usize);
-        let mut base_before_tone = false;
+        let base_before_tone = false;
         loop {
             let n = graph.node(cur).ok_or(EvalError::UnknownNode(cur))?;
             if output_channel(n, cur_port).is_some() { break; }
@@ -394,11 +395,6 @@ impl Evaluator {
             match tail_step(graph, n, image, provider, gpu) {
                 TailStep::Base => break,
                 TailStep::Through(ops) => groups.push(ops),
-                TailStep::Tone(ops) => {
-                    groups.push(ops);
-                    base_before_tone = true;
-                    break;
-                }
             }
             let port = if n.kind == NodeKind::Merge {
                 env.cat(|c| graph.merge_source_in(cur, image, c)).ok_or(EvalError::NotInCollection { node: cur })?
@@ -748,6 +744,11 @@ impl Evaluator {
         let provider = env.provider;
         // Pure function of graph, image and provider metadata; memoised for this evaluation.
         let fingerprint = node_fingerprint(graph, id, image, env, memo, &mut Vec::new())?;
+        if node.is_bypassed() {
+            let (up, port) = env.input_edge(graph, id, 0, image).ok_or(EvalError::MissingInput { node: id, port: 0 })?;
+            let (_, value) = self.eval_node(graph, up, image, env, cancel, visiting, memo)?;
+            return Ok((fingerprint, output_value(graph, up, port, value)));
+        }
         if node.kind == NodeKind::Layer {
             return self.eval_layer(graph, node, image, fingerprint, env, cancel, visiting);
         }
@@ -811,58 +812,18 @@ impl Evaluator {
         Ok((fingerprint, value))
     }
 
-    /// Develop: the base part (white balance, baseline, brightness) comes from the
-    /// pre-tone cache whenever a tone part follows, then the tone operations are applied.
+    /// Develop: white balance and the RAW baseline only (tone and colour are separate nodes).
     fn compute_develop(
         &mut self,
-        graph: &Graph,
+        _graph: &Graph,
         node: &rawgraph_core::Node,
         image: ImageId,
         inputs: &[Option<Value>],
         env: &Env,
-        memo: &mut FingerprintMemo,
+        _memo: &mut FingerprintMemo,
     ) -> Result<Value, EvalError> {
         let src = input_image(inputs, 0, node.id)?;
-        let values = develop_tone(node, image);
-        let local = !node.toggle("legacy_tone", image);
-        let tone = tone_ops(&values);
-        let mapped: HashMap<_, _> = Graph::supported_parameter_inputs(node.kind).iter()
-            .filter_map(|&key| parameter_values(node, image, inputs, key, &src).map(|values| (key, values)))
-            .collect();
-        if !mapped.is_empty() {
-            let fp_pre = pre_tone_fingerprint(graph, node, image, env, memo)?;
-            let pre = self.develop_pre_from(node, image, src, fp_pre, env.provider, env.control);
-            let get = |name| mapped.get(name).map(Vec::as_slice);
-            let maps = ops::DevelopControlMaps { exposure: get("exposure"), contrast: get("contrast"), highlights: get("highlights"), shadows: get("shadows"), whites: get("whites"), blacks: get("blacks") };
-            return Ok(modified(&pre, |img| {
-                if local {
-                    let mut exposure = DevelopTone::default(); exposure.exposure = values.exposure;
-                    ops::develop_legacy_mapped(img, exposure, &ops::DevelopControlMaps { exposure: maps.exposure, ..Default::default() });
-                    ops::develop_local_tone_mapped(img, values.highlights, values.shadows, values.whites, values.blacks, &maps);
-                    let mut contrast = DevelopTone::default(); contrast.contrast = values.contrast;
-                    ops::develop_legacy_mapped(img, contrast, &ops::DevelopControlMaps { contrast: maps.contrast, ..Default::default() });
-                } else { ops::develop_legacy_mapped(img, values, &maps); }
-                let mut rest = values;
-                rest.exposure = 0.0; rest.whites = 0.0; rest.blacks = 0.0; rest.highlights = 0.0; rest.shadows = 0.0; rest.contrast = 0.0;
-                for op in tone_ops(&rest) { apply_op(img, &op); }
-            }));
-        }
-        if tone.is_empty() {
-            return Ok(Value::Images(develop_base(node, image, src, env.provider)));
-        }
-        let fp_pre = pre_tone_fingerprint(graph, node, image, env, memo)?;
-        let pre = self.develop_pre_from(node, image, src, fp_pre, env.provider, env.control);
-        Ok(modified(&pre, |img| {
-            if local {
-                if values.exposure != 0.0 { ops::apply_gain(img, 2f32.powf(values.exposure)); }
-                ops::develop_local_tone(img, values.highlights, values.shadows, values.whites, values.blacks);
-                let mut rest = values;
-                rest.exposure = 0.0; rest.whites = 0.0; rest.blacks = 0.0; rest.highlights = 0.0; rest.shadows = 0.0;
-                for op in tone_ops(&rest) { apply_op(img, &op); }
-            } else {
-                for op in &tone { apply_op(img, op); }
-            }
-        }))
+        Ok(Value::Images(develop_base(node, image, src, env.provider)))
     }
 
     /// The Develop base part for an already evaluated input, through the pre-tone cache.
@@ -1141,7 +1102,7 @@ impl Evaluator {
 /// Layers of a Layer node for one output image.
 struct LayerPlan {
     /// Source image per layer (`None`: not connected, empty input).
-    srcs: [Option<ImageId>; MAX_LAYERS],
+    srcs: Vec<Option<ImageId>>,
     settings: Vec<LayerSettings>,
     /// Switched-on layers with a source, bottom first. The first one is the canvas.
     active: Vec<usize>,
@@ -1151,10 +1112,11 @@ struct LayerPlan {
 
 fn layer_plan(node: &rawgraph_core::Node, image: ImageId, env: &Env, graph: &Graph) -> Result<LayerPlan, EvalError> {
     let srcs = env.cat(|c| graph.layer_sources(node.id, image, c)).ok_or(EvalError::NotInCollection { node: node.id })?;
-    let settings: Vec<LayerSettings> = (0..MAX_LAYERS).map(|i| layer_settings(node, i, image)).collect();
+    let count = srcs.len();
+    let settings: Vec<LayerSettings> = (0..count).map(|i| layer_settings(node, i, image)).collect();
     let connected = |i: usize| srcs[i].is_some() && graph.input_edge(node.id, i).is_some();
-    let lowest = (0..MAX_LAYERS).find(|&i| connected(i));
-    let active = (0..MAX_LAYERS).filter(|&i| connected(i) && settings[i].on).collect();
+    let lowest = (0..count).find(|&i| connected(i));
+    let active = (0..count).filter(|&i| connected(i) && settings[i].on).collect();
     Ok(LayerPlan { srcs, settings, active, lowest })
 }
 
@@ -1607,6 +1569,14 @@ fn node_fingerprint_inner(
     let provider = env.provider;
     let mut hasher = DefaultHasher::new();
     node.kind.hash(&mut hasher);
+    node.is_bypassed().hash(&mut hasher);
+    if node.is_bypassed() {
+        let (up, port) = env.input_edge(graph, id, 0, image).ok_or(EvalError::MissingInput { node: id, port: 0 })?;
+        port.hash(&mut hasher);
+        output_channel(graph.node(up).unwrap(), port).hash(&mut hasher);
+        node_fingerprint(graph, up, image, env, memo, visiting)?.hash(&mut hasher);
+        return Ok(hasher.finish());
+    }
     env.control.hash(&mut hasher);
     if node.kind == NodeKind::Generator && node.choice("output", image) == 0 && !env.control {
         (env.view_tone as u8).hash(&mut hasher);
@@ -1625,13 +1595,15 @@ fn node_fingerprint_inner(
         }
     }
     if node.kind == NodeKind::DepthMap {
-        std::env::var_os("RAWGRAPH_DEPTH_WORKER").hash(&mut hasher);
-        std::env::var_os("RAWGRAPH_DEPTH_SCRIPT").hash(&mut hasher);
-        std::env::var_os("RAWGRAPH_DEPTH_MODEL").hash(&mut hasher);
+        // The pinned model is part of the result: a different model must not reuse cached depth.
+        depth::MODEL.sha256.hash(&mut hasher);
+    }
+    if node.kind == NodeKind::NormalMap && node.choice("source", image) == 0 {
+        normals::MODEL.sha256.hash(&mut hasher);
     }
     image.hash(&mut hasher);
     provider.revision(image).hash(&mut hasher);
-    for spec in node.kind.params() {
+    for spec in node.param_specs() {
         if skip_tone && node.kind == NodeKind::Develop && TONE_PARAMS.contains(&spec.name) {
             continue;
         }
@@ -1871,9 +1843,6 @@ enum TailStep {
     Base,
     /// Pass through, contributing these operations (upstream-first order, possibly none).
     Through(Vec<TailOp>),
-    /// A Develop node with a tone part: the node ends the walk as the pre-tone base and
-    /// contributes the tone operations.
-    Tone(Vec<TailOp>),
 }
 
 fn gain_op(ev: f32) -> Vec<TailOp> {
@@ -1885,32 +1854,6 @@ fn gain_op(ev: f32) -> Vec<TailOp> {
     }
 }
 
-/// The tone part of a Develop node as tail operations, in the order the evaluator applies
-/// them (exposure gain, whites/blacks, highlights/shadows, contrast, vibrance, saturation).
-/// Neutral steps are left out, so a neutral tone part gives no operations at all.
-fn tone_ops(tone: &DevelopTone) -> Vec<TailOp> {
-    let mut ops = gain_op(tone.exposure);
-    if tone.whites != 0.0 || tone.blacks != 0.0 {
-        ops.push(TailOp::WhitesBlacks { whites: tone.whites, blacks: tone.blacks });
-    }
-    if tone.highlights != 0.0 || tone.shadows != 0.0 {
-        ops.push(TailOp::HighlightsShadows { highlights: tone.highlights, shadows: tone.shadows });
-    }
-    if tone.contrast != 0.0 {
-        ops.push(TailOp::Contrast { amount: tone.contrast, pivot: DEVELOP_CONTRAST_PIVOT });
-    }
-    if tone.vibrance != 0.0 {
-        ops.push(TailOp::Vibrance(tone.vibrance));
-    }
-    let saturation = 1.0 + tone.saturation;
-    if saturation != 1.0 {
-        ops.push(TailOp::Saturation(saturation));
-    }
-    ops
-}
-
-/// Pivot of the Develop contrast (scene-linear mid grey).
-const DEVELOP_CONTRAST_PIVOT: f32 = 0.18;
 
 /// One tail operation per non-neutral curve of a Curves node, in application order.
 fn curve_ops(node: &rawgraph_core::Node, image: ImageId) -> Vec<TailOp> {
@@ -1956,43 +1899,28 @@ fn develop_base_is_neutral(settings: &DevelopSettings) -> bool {
 /// Classifies `node` for the tail walk. The neutral cases are exactly the evaluator's
 /// identity short-circuits in `compute`.
 fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider: &dyn ImageProvider, gpu: bool) -> TailStep {
+    if node.is_bypassed() { return TailStep::Through(Vec::new()); }
     let id = node.id;
     let param = |name: &str| node.param(name, image);
     let images = provider.images();
     let env = Env { provider, images: &images, view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() }; // membership only
-    let masked = (0..node.kind.inputs().len() + node.exposed_inputs().len()).any(|port| node.is_control_input(port) && env.control_edge(graph, id, port, image).is_some());
+    let masked = (0..node.input_len()).any(|port| node.is_control_input(port) && env.control_edge(graph, id, port, image).is_some());
     match node.kind {
         NodeKind::Output | NodeKind::Export | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge => {
             TailStep::Through(Vec::new())
         }
         NodeKind::CaptureEv => TailStep::Through(gain_op(param("delta"))),
         NodeKind::Exposure if !masked => TailStep::Through(gain_op(param("ev"))),
-        NodeKind::Develop => {
+        NodeKind::DevelopTone => {
             if masked { return TailStep::Base; }
-            // Local Lights/Shadows/White/Black need a neighbourhood: a CPU boundary.
-            // Exposure, Contrast and colour alone are the same pointwise ops in both modes.
-            let t = develop_tone(node, image);
-            if !node.toggle("legacy_tone", image) && (t.highlights != 0.0 || t.shadows != 0.0 || t.whites != 0.0 || t.blacks != 0.0) {
-                if !gpu {
-                    return TailStep::Base;
-                }
-                // The evaluator's order for the local tone: exposure gain, the local part, then
-                // contrast, vibrance and saturation (`compute_develop`).
-                let mut rest = t;
-                rest.exposure = 0.0;
-                rest.whites = 0.0;
-                rest.blacks = 0.0;
-                rest.highlights = 0.0;
-                rest.shadows = 0.0;
-                let mut ops = gain_op(t.exposure);
-                ops.push(TailOp::LocalTone { highlights: t.highlights, shadows: t.shadows, whites: t.whites, blacks: t.blacks, grid: 0 });
-                ops.extend(tone_ops(&rest));
-                return TailStep::Tone(ops);
-            }
-            let tone = tone_ops(&develop_tone(node, image));
-            if !tone.is_empty() {
-                return TailStep::Tone(tone);
-            }
+            let (highlights, shadows, whites, blacks) = (param("highlights"), param("shadows"), param("whites"), param("blacks"));
+            if highlights == 0.0 && shadows == 0.0 && whites == 0.0 && blacks == 0.0 {
+                TailStep::Through(Vec::new())
+            } else if gpu {
+                TailStep::Through(vec![TailOp::LocalTone { highlights, shadows, whites, blacks, grid: 0 }])
+            } else { TailStep::Base }
+        }
+        NodeKind::Develop => {
             let capture = provider.capture(image);
             let settings = develop_settings(node, image, capture.as_ref());
             let g = develop_gain(&settings);
@@ -2014,20 +1942,15 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
             }
         }
         NodeKind::Saturation if !masked => {
-            let amount = param("amount");
-            TailStep::Through(if amount == 1.0 { Vec::new() } else { vec![TailOp::Saturation(amount)] })
+            let (vibrance, amount) = (param("vibrance"), param("amount"));
+            let mut ops = Vec::new();
+            if vibrance != 0.0 { ops.push(TailOp::Vibrance(vibrance)); }
+            if amount != 1.0 { ops.push(TailOp::Saturation(amount)); }
+            TailStep::Through(ops)
         }
         NodeKind::Contrast if !masked => {
             let amount = param("amount");
             TailStep::Through(if amount == 0.0 { Vec::new() } else { vec![TailOp::Contrast { amount, pivot: param("pivot") }] })
-        }
-        NodeKind::HighlightsShadows => {
-            let (h, s) = (param("highlights"), param("shadows"));
-            TailStep::Through(if h == 0.0 && s == 0.0 {
-                Vec::new()
-            } else {
-                vec![TailOp::HighlightsShadows { highlights: h, shadows: s }]
-            })
         }
         NodeKind::ColorWheels => {
             let cdl = cdl_params(node, image);
@@ -2195,9 +2118,9 @@ fn missing_input(graph: &Graph, id: NodeId, seen: &mut Vec<NodeId>) -> Option<(N
     }
     seen.push(id);
     let node = graph.node(id)?;
-    for (port, spec) in node.kind.inputs().iter().enumerate() {
+    for port in 0..node.builtin_input_len() {
         match graph.input_edge(id, port).map(|(up, _)| up) {
-            None if spec.required => return Some((id, port)),
+            None if node.kind.inputs().get(port).is_some_and(|s| s.required) => return Some((id, port)),
             None => {}
             Some(up) => {
                 if let Some(m) = missing_input(graph, up, seen) {
@@ -2223,13 +2146,23 @@ fn output_value(graph: &Graph, node: NodeId, port: usize, value: Value) -> Value
     }}) }
 }
 
+fn colour_range_params(node: &rawgraph_core::Node, image: ImageId) -> fx::ColourRange {
+    let p = |name: &str| node.param(name, image);
+    fx::ColourRange {
+        hue_center: p("hue_center"), hue_width: p("hue_width"), hue_soft: p("hue_soft"),
+        sat_min: p("sat_min"), sat_max: p("sat_max"), sat_soft: p("sat_soft"),
+        luma_min: p("luma_min"), luma_max: p("luma_max"), luma_soft: p("luma_soft"),
+        invert: node.toggle("invert", image),
+    }
+}
+
 fn luma(p: &[f32; 4]) -> f32 {
     color::AP1_LUMA[0] * p[0] + color::AP1_LUMA[1] * p[1] + color::AP1_LUMA[2] * p[2]
 }
 
 fn control_image<'a>(node: &rawgraph_core::Node, inputs: &'a [Option<Value>], key: &str) -> Option<&'a ImageBuf> {
     let i = node.exposed_inputs().iter().position(|port| port.as_ref().is_some_and(|p| p.parameter == key))?;
-    let Value::Images(img) = inputs.get(node.kind.inputs().len() + i)?.as_ref()?;
+    let Value::Images(img) = inputs.get(node.builtin_input_len() + i)?.as_ref()?;
     Some(img)
 }
 
@@ -2291,19 +2224,13 @@ fn long_edge(img: &ImageBuf) -> f32 {
 }
 
 
-/// Runs the persistent Depth Map worker (see [`depth`]); cancelling kills the worker process.
-fn depth_worker(image: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError> {
-    let config = depth::DepthConfig::from_env().map_err(EvalError::Provider)?;
-    match depth::estimate(&config, image.width(), image.height(), image.data(), cancel) {
+/// Runs the bundled in-process depth model (see [`depth`]); cancelling stops the inference.
+fn depth_map(image: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError> {
+    match depth::estimate(image.width(), image.height(), image.data(), cancel) {
         Ok(data) => Ok(grayscale_rgba(MaskBuf { width: image.width(), height: image.height(), data })),
-        Err(depth::DepthError::Cancelled) => Err(EvalError::Cancelled),
-        Err(depth::DepthError::Failed(e)) => Err(EvalError::Provider(e)),
+        Err(onnx::ModelError::Cancelled) => Err(EvalError::Cancelled),
+        Err(onnx::ModelError::Failed(e)) => Err(EvalError::Provider(e)),
     }
-}
-
-#[cfg(test)]
-fn decode_depth_reply(width: u32, height: u32, bytes: &[u8]) -> Result<Value, String> {
-    depth::decode_reply(width, height, bytes).map(|data| grayscale_rgba(MaskBuf { width, height, data }))
 }
 
 /// Render a Generator independently of any source image or provider. Callers are
@@ -2314,6 +2241,7 @@ fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, heig
     let pattern = match node.choice("type", image) {
         1 => Pattern::Noise { seed: param("seed").round() as u32 },
         2 => Pattern::Checker { cell_size: (param("cell_size").round() as u32).max(1), invert: node.toggle("invert", image) },
+        3 => Pattern::Solid { color: [param("solid_r"), param("solid_g"), param("solid_b")] },
         _ => Pattern::StyledGradient {
             ramp: rawgraph_core::generator::Ramp {
                 color_middle: node.toggle("ramp_middle_color", image).then(|| (param("ramp_color_position") / 100.0, [param("ramp_color_r"), param("ramp_color_g"), param("ramp_color_b")])),
@@ -2327,11 +2255,13 @@ fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, heig
             style: node.choice("gradient_style", image) as u32,
             angle: param("gradient_angle"),
             scale: param("gradient_scale") / 100.0,
+            scale_y: param("gradient_scale_y") / 100.0,
             center: [param("gradient_center_x") / 100.0, param("gradient_center_y") / 100.0],
             reverse: node.toggle("gradient_reverse", image),
             start: [param("start_r"), param("start_g"), param("start_b")],
             end: [param("end_r"), param("end_g"), param("end_b")],
             vertical: node.toggle("vertical", image),
+            frame_axes: node.toggle("gradient_frame_axes", image),
         },
     };
     let ramp = match node.data(image) { Some(NodeData::GradientRamp(r)) => Some(r), _ => None };
@@ -2416,15 +2346,30 @@ fn compute(
                 None => lut_display(img, &lut, strength, env.view_tone),
             }))
         }
+        NodeKind::ColourRange => {
+            // Evaluated on the stored values (no display transform), so data maps select by their encoded channels.
+            let src = input_image(inputs, 0, id)?;
+            Ok(grayscale_rgba(fx::colour_range_mask(&src, &colour_range_params(node, image))))
+        }
         NodeKind::NormalMap => {
             let src = input_image(inputs, 0, id)?;
+            if node.choice("source", image) == 0 {
+                let tokens = [1200, 2500, 3600][node.choice("detail", image).min(2)];
+                return match normals::estimate(src.width(), src.height(), src.data(), tokens, cancel) {
+                    Ok(data) => ImageBuf::from_rgba(src.width(), src.height(), data)
+                        .map(|img| Value::Images(Arc::new(img)))
+                        .ok_or_else(|| EvalError::Provider("Normal Map: invalid output size".into())),
+                    Err(onnx::ModelError::Cancelled) => Err(EvalError::Cancelled),
+                    Err(onnx::ModelError::Failed(e)) => Err(EvalError::Provider(e)),
+                };
+            }
             let values = src.data().as_chunks::<4>().0.iter().map(luma).collect();
             Ok(Value::Images(Arc::new(normals_map(src.width(), src.height(), values, param("strength"), param("smoothing"), node.toggle("flip_y", image)))))
         }
         NodeKind::Source => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
         NodeKind::DepthMap => {
             let src = input_image(inputs, 0, id)?;
-            depth_worker(&src, cancel)
+            depth_map(&src, cancel)
         }
         NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
@@ -2439,6 +2384,15 @@ fn compute(
         }
         // Develop is computed by `Evaluator::compute_develop` (pre-tone cache), Layer by `Evaluator::eval_layer`.
         NodeKind::Develop | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => Err(EvalError::MissingInput { node: id, port: 0 }),
+        NodeKind::DevelopTone => {
+            let src = input_image(inputs, 0, id)?;
+            let h = parameter_values(node, image, inputs, "highlights", &src);
+            let s = parameter_values(node, image, inputs, "shadows", &src);
+            let w = parameter_values(node, image, inputs, "whites", &src);
+            let b = parameter_values(node, image, inputs, "blacks", &src);
+            let maps = ops::DevelopControlMaps { highlights: h.as_deref(), shadows: s.as_deref(), whites: w.as_deref(), blacks: b.as_deref(), ..Default::default() };
+            Ok(modified(&src, |img| ops::develop_local_tone_mapped(img, param("highlights"), param("shadows"), param("whites"), param("blacks"), &maps)))
+        }
         NodeKind::WhiteBalance => {
             let src = input_image(inputs, 0, id)?;
             let (temp, tint) = (param("temp"), param("tint"));
@@ -2449,12 +2403,24 @@ fn compute(
             Ok(modified(&src, |img| ops::apply_matrix(img, m)))
         }
         NodeKind::Saturation => {
+            // Presence: vibrance, then saturation (each optionally per pixel).
             let src = input_image(inputs, 0, id)?;
-            if let Some(values) = parameter_values(node, image, inputs, "amount", &src) {
-                return Ok(modified(&src, |img| ops::saturation_mapped(img, &values)));
+            let vib_map = parameter_values(node, image, inputs, "vibrance", &src);
+            let sat_map = parameter_values(node, image, inputs, "amount", &src);
+            let (vibrance, amount) = (param("vibrance"), param("amount"));
+            if vib_map.is_none() && sat_map.is_none() && vibrance == 0.0 && amount == 1.0 {
+                return Ok(Value::Images(src));
             }
-            let amount = param("amount");
-            Ok(if amount == 1.0 { Value::Images(src) } else { modified(&src, |img| ops::saturation(img, amount)) })
+            Ok(modified(&src, |img| {
+                match &vib_map {
+                    Some(v) => fx::vibrance_mapped(img, v),
+                    None => fx::vibrance(img, vibrance),
+                }
+                match &sat_map {
+                    Some(v) => ops::saturation_mapped(img, v),
+                    None => if amount != 1.0 { ops::saturation(img, amount) },
+                }
+            }))
         }
         NodeKind::PixelSort => {
             let src = input_image(inputs, 0, id)?;
@@ -2492,14 +2458,6 @@ fn compute(
             }
             let amount = param("amount");
             Ok(if amount == 0.0 { Value::Images(src) } else { modified(&src, |img| ops::contrast(img, amount, param("pivot"))) })
-        }
-        NodeKind::HighlightsShadows => {
-            let src = input_image(inputs, 0, id)?;
-            let (h, s) = (param("highlights"), param("shadows"));
-            if h == 0.0 && s == 0.0 {
-                return Ok(Value::Images(src));
-            }
-            Ok(modified(&src, |img| ops::highlights_shadows(img, h, s)))
         }
         NodeKind::NoiseReduction => {
             let src = input_image(inputs, 0, id)?;
@@ -2744,6 +2702,7 @@ mod tests {
         let normals = graph.add_node(NodeKind::NormalMap, [0.0; 2]);
         graph.connect(generator, normals, 0).unwrap();
         let image = ImageId(u64::MAX - generator.0);
+        set(&mut graph, normals, "source", image, 1.0);
         let provider = TestProvider::default();
         let mut eval = Evaluator::new();
         set(&mut graph, generator, "output", image, 1.0);
@@ -2871,6 +2830,39 @@ mod tests {
     }
 
     #[test]
+    fn published_intensity_uses_slider_relative_exposure_and_invalidates_cache() {
+        let (mut g, [src, exp, con, _], _) = chain_for_groups();
+        let group = g.group_nodes(&[exp, con], "Tone").unwrap();
+        let published = g.publish_param(group, exp, "ev", Some("Exposure intensity")).unwrap();
+        let port = g.expose_published_intensity(group, published).unwrap();
+        let map = add(&mut g, NodeKind::Generator);
+        let map_id = ImageId(u64::MAX - map.0);
+        g.connect_ports(map, 0, group, port).unwrap();
+        g.node_mut(exp).unwrap().set_param("ev", A, 4.0);
+        let p = TestProvider::default();
+        *p.catalog.lock().unwrap() = vec![A];
+        *p.dims.lock().unwrap() = Some((4, 3));
+        p.flat.lock().unwrap().insert(A.0, [0.02, 0.02, 0.02]);
+        let mut ev = Evaluator::new();
+        let baseline = run(&g, src, A, &p, &mut ev).pixel(0, 0)[0];
+        let mut previous = None;
+        for (t, factor) in [(0.0, 1.0), (0.25, 2.0), (1.0, 16.0)] {
+            let n = g.node_mut(map).unwrap();
+            for (name, value) in [("type", 3.0), ("output", 1.0), ("width", 4.0), ("height", 3.0), ("solid_r", t), ("solid_g", t), ("solid_b", t)] {
+                assert!(n.set_param(name, map_id, value));
+            }
+            assert_eq!(ev.members(&g, group, 0, &p), vec![A]);
+            let fingerprint = ev.fingerprint(&g, group, A, &p).unwrap();
+            assert_ne!(previous, Some(fingerprint));
+            previous = Some(fingerprint);
+            let out = run(&g, group, A, &p, &mut ev);
+            assert!((out.pixel(0, 0)[0] - baseline * factor).abs() < 1e-5, "map {t}: {:?}", out.pixel(0, 0));
+        }
+        let reopened = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(*run(&g, group, A, &p, &mut ev), *run(&reopened, group, A, &p, &mut ev));
+    }
+
+    #[test]
     fn viewing_a_group_follows_the_port_behind_its_first_output() {
         // Source -> Split by Metadata; only range "mid" (port 1) is wired on to Saturation.
         let mut g = Graph::new();
@@ -2938,64 +2930,29 @@ mod tests {
     }
 
     #[test]
-    fn develop_mapped_controls_match_scalar_and_invalidate_tail() {
-        for legacy in [1.0, 0.0] {
-            for name in ["exposure", "contrast", "highlights", "shadows", "whites", "blacks"] {
-                let mut g = Graph::new();
-                let src = g.add_node(NodeKind::Source, [0.0; 2]);
-                let dev = g.add_node(NodeKind::Develop, [0.0; 2]);
-                let out = g.add_node(NodeKind::Output, [0.0; 2]);
-                g.connect(src, dev, 0).unwrap(); g.connect(dev, out, 0).unwrap();
-                set(&mut g, dev, "legacy_tone", A, legacy);
-                let spec = NodeKind::Develop.param_spec(name).unwrap();
-                // The map scales the slider's effect: green 0.75 means 75 % of the slider value.
-                let slider = spec.default + 0.8 * (spec.max - spec.default);
-                set(&mut g, dev, name, A, slider);
-                let port = g.expose_parameter(dev, name, PortType::Images).unwrap();
-                let red = g.expose_output(src, 0, "R").unwrap();
-                let green = g.expose_output(src, 0, "G").unwrap();
-                g.connect_ports(src, red, dev, port).unwrap();
-                let p = TestProvider::default(); *p.catalog.lock().unwrap() = vec![A]; *p.dims.lock().unwrap() = Some((2, 1));
-                p.flat.lock().unwrap().insert(A.0, [0.25, 0.75, 0.5]);
-                let mut ev = Evaluator::new();
-                let mapped = run(&g, out, A, &p, &mut ev);
-                let plan = ev.plan_tail(&g, out, A, &p).unwrap(); assert_eq!(plan.base, dev);
-                let base = ev.eval_base(&g, &plan, A, &p, &CancelToken::new()).unwrap(); assert_eq!(apply_tail_cpu(&base, &plan.ops), *mapped);
-                let restored = Graph::from_json(&g.to_json()).unwrap(); assert_eq!(*mapped, *run(&restored, out, A, &p, &mut ev));
-                g.connect_ports(src, green, dev, port).unwrap(); let changed = run(&g, out, A, &p, &mut ev);
-                if name == "exposure" || name == "contrast" { assert_ne!(*mapped, *changed, "{name} legacy={legacy}"); }
-                g.remove_exposed_input(dev, port);
-                set(&mut g, dev, name, A, spec.default + 0.75 * (slider - spec.default));
-                let scalar = run(&g, out, A, &p, &mut ev);
-                for (a,b) in changed.data().iter().zip(scalar.data()) { assert!((a-b).abs() < 1e-5, "{name} legacy={legacy}: {a} {b}"); }
-            }
+    fn develop_tone_standalone_maps_match_scalar_and_roundtrip() {
+        for name in ["highlights", "shadows", "whites", "blacks"] {
+            let mut g = Graph::new();
+            let src = g.add_node(NodeKind::Source, [0.0; 2]);
+            let tone = g.add_node(NodeKind::DevelopTone, [0.0; 2]);
+            let out = g.add_node(NodeKind::Output, [0.0; 2]);
+            g.connect(src, tone, 0).unwrap(); g.connect(tone, out, 0).unwrap();
+            set(&mut g, tone, name, A, 0.8);
+            let port = g.expose_parameter(tone, name, PortType::Images).unwrap();
+            let green = g.expose_output(src, 0, "G").unwrap();
+            g.connect_ports(src, green, tone, port).unwrap();
+            let p = TestProvider::default(); *p.catalog.lock().unwrap() = vec![A]; *p.dims.lock().unwrap() = Some((2, 1));
+            p.flat.lock().unwrap().insert(A.0, [0.25, 0.75, 0.5]);
+            let mut ev = Evaluator::new();
+            let mapped = run(&g, out, A, &p, &mut ev);
+            let plan = ev.plan_tail_gpu(&g, out, A, &p).unwrap(); assert_eq!(plan.base, tone);
+            let restored = Graph::from_json(&g.to_json()).unwrap();
+            assert_eq!(*mapped, *run(&restored, out, A, &p, &mut ev));
+            g.remove_exposed_input(tone, port);
+            set(&mut g, tone, name, A, 0.6);
+            let scalar = run(&g, out, A, &p, &mut ev);
+            for (a, b) in mapped.data().iter().zip(scalar.data()) { assert!((a-b).abs() < 1e-5, "{name}: {a} {b}"); }
         }
-    }
-
-    #[test]
-    fn standalone_generator_controls_develop_exposure() {
-        let mut g = Graph::new();
-        let src = g.add_node(NodeKind::Source, [0.0; 2]);
-        let generator = g.add_node(NodeKind::Generator, [0.0; 2]);
-        let dev = g.add_node(NodeKind::Develop, [0.0; 2]);
-        g.connect(src, dev, 0).unwrap();
-        let p = TestProvider::default();
-        *p.catalog.lock().unwrap() = vec![A];
-        *p.dims.lock().unwrap() = Some((5, 1));
-        let mut ev = Evaluator::new();
-        set(&mut g, dev, "exposure", A, 2.0);
-        let plain = run(&g, dev, A, &p, &mut ev);
-        let port = g.expose_parameter(dev, "exposure", PortType::Images).unwrap();
-        g.connect(generator, dev, port).unwrap();
-        let mapped = run(&g, dev, A, &p, &mut ev);
-        assert_ne!(*plain, *mapped);
-        assert_ne!(mapped.pixel(0, 0), mapped.pixel(4, 0));
-        assert!(matches!(tail_step(&g, g.node(dev).unwrap(), A, &p, false), TailStep::Base));
-        let misses = ev.misses();
-        set(&mut g, generator, "gradient_reverse", A, 1.0);
-        let changed = run(&g, dev, A, &p, &mut ev);
-        assert_ne!(*mapped, *changed);
-        assert!(ev.misses() > misses);
     }
 
     #[test]
@@ -3025,7 +2982,7 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let maps = g.add_node(NodeKind::Source, [0.0; 2]);
-        let dev = g.add_node(NodeKind::Develop, [0.0; 2]);
+        let dev = g.add_node(NodeKind::Exposure, [0.0; 2]);
         set_data(&mut g, maps, A, Some(NodeData::Folder("/maps".into())));
         g.connect(src, dev, 0).unwrap();
         let p = TestProvider::default();
@@ -3036,54 +2993,12 @@ mod tests {
         p.paths.lock().unwrap().insert(c.0, "/maps/c.jpg".into());
         let mut ev = Evaluator::new();
         let plain = run(&g, dev, A, &p, &mut ev);
-        let port = g.expose_parameter(dev, "exposure", PortType::Images).unwrap();
+        let port = g.expose_parameter(dev, "ev", PortType::Images).unwrap();
         g.connect(maps, dev, port).unwrap();
         assert_eq!(*plain, *run(&g, dev, A, &p, &mut ev));
         let env = Env { provider: &p, images: &[A, B, c], view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() };
         assert!(env.control_edge(&g, dev, port, A).is_none());
         assert_eq!(env.cat(|catalog| g.members(dev, 0, catalog)), vec![A, B, c]);
-    }
-
-    #[test]
-    fn develop_spatial_intensity_matches_full_frame_scalar_reference() {
-        for legacy in [1.0, 0.0] {
-            for name in ["exposure", "contrast", "highlights", "shadows", "whites", "blacks"] {
-                let mut g = Graph::new();
-                let src = g.add_node(NodeKind::Source, [0.0; 2]);
-                let generator = g.add_node(NodeKind::Generator, [0.0; 2]);
-                let dev = g.add_node(NodeKind::Develop, [0.0; 2]);
-                let out = g.add_node(NodeKind::Output, [0.0; 2]);
-                g.connect(src, generator, 0).unwrap();
-                g.connect(src, dev, 0).unwrap();
-                g.connect(dev, out, 0).unwrap();
-                set(&mut g, dev, "legacy_tone", A, legacy);
-                let spec = NodeKind::Develop.param_spec(name).unwrap();
-                let slider = spec.default + 0.8 * (spec.max - spec.default);
-                set(&mut g, dev, name, A, slider);
-                let port = g.expose_parameter(dev, name, PortType::Images).unwrap();
-                g.connect(generator, dev, port).unwrap();
-                let p = TestProvider::default();
-                *p.catalog.lock().unwrap() = vec![A];
-                *p.dims.lock().unwrap() = Some((5, 1));
-                let mut ev = Evaluator::new();
-                let mapped = run(&g, out, A, &p, &mut ev);
-                let restored = Graph::from_json(&g.to_json()).unwrap();
-                assert_eq!(*mapped, *run(&restored, out, A, &p, &mut ev));
-                let plan = ev.plan_tail(&g, out, A, &p).unwrap();
-                let base = ev.eval_base(&g, &plan, A, &p, &CancelToken::new()).unwrap();
-                assert_eq!(apply_tail_cpu(&base, &plan.ops), *mapped);
-                g.remove_exposed_input(dev, port);
-                for x in 0..5 {
-                    // Black = no effect (default), white = the slider value.
-                    let value = spec.default + (x as f32 / 4.0) * (slider - spec.default);
-                    set(&mut g, dev, name, A, value);
-                    let scalar = run(&g, out, A, &p, &mut ev);
-                    for (a, b) in mapped.pixel(x, 0).iter().zip(scalar.pixel(x, 0)) {
-                        assert!((a-b).abs() < 1e-5, "{name} legacy={legacy} x={x}: {a} {b}");
-                    }
-                }
-            }
-        }
     }
 
     #[test]
@@ -3230,6 +3145,26 @@ mod tests {
     }
 
     #[test]
+    fn radial_engine_pixels_are_circular_rotatable_and_resolution_relative() {
+        let mut graph = Graph::new();
+        let node = graph.add_node(NodeKind::Generator, [0.0; 2]);
+        set(&mut graph, node, "gradient_style", A, 1.0);
+        for (w, h) in [(101, 101), (201, 101), (101, 201)] {
+            let image = render_generator(graph.node(node).unwrap(), A, w, h).unwrap();
+            let (x, y) = (w / 2, h / 2);
+            assert!((image.pixel(x + 20, y)[0] - image.pixel(x, y + 20)[0]).abs() < 1e-6);
+        }
+        set(&mut graph, node, "gradient_scale", A, 50.0);
+        set(&mut graph, node, "gradient_scale_y", A, 100.0);
+        set(&mut graph, node, "gradient_angle", A, 90.0);
+        let image = render_generator(graph.node(node).unwrap(), A, 201, 101).unwrap();
+        assert!((image.pixel(120, 50)[0] - 40.0 / 101.0).abs() < 1e-5);
+        assert!((image.pixel(100, 70)[0] - 80.0 / 101.0).abs() < 1e-5);
+        let bigger = render_generator(graph.node(node).unwrap(), A, 603, 303).unwrap();
+        assert!((image.pixel(120, 50)[0] - bigger.pixel(361, 151)[0]).abs() < 1e-6);
+    }
+
+    #[test]
     fn generator_styles_angle_scale_reverse_roundtrip_and_cache() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0; 2]);
@@ -3267,20 +3202,17 @@ mod tests {
     }
 
     #[test]
-    fn depth_reply_becomes_opaque_grayscale_image() {
-        let reply = [*b"RGD1", 2_u32.to_le_bytes(), 1_u32.to_le_bytes(), 0.25_f32.to_le_bytes(), 0.75_f32.to_le_bytes()].concat();
-        let Value::Images(image) = decode_depth_reply(2, 1, &reply).unwrap();
+    fn depth_samples_become_opaque_grayscale_image() {
+        let Value::Images(image) = grayscale_rgba(MaskBuf { width: 2, height: 1, data: vec![0.25, 0.75] });
         assert_eq!(image.pixel(0, 0), [0.25, 0.25, 0.25, 1.0]);
         assert_eq!(image.pixel(1, 0), [0.75, 0.75, 0.75, 1.0]);
-        assert!(decode_depth_reply(1, 2, &reply).is_err());
-        assert!(decode_depth_reply(2, 1, &reply[..reply.len() - 1]).is_err());
     }
 
     #[test]
-    fn depth_missing_worker_is_actionable() {
-        if std::env::var_os("RAWGRAPH_DEPTH_WORKER").is_some() { return; }
-        let err = depth_worker(&ImageBuf::new(1, 1), &CancelToken::new()).unwrap_err().to_string();
-        assert!(err.contains("RAWGRAPH_DEPTH_WORKER"), "{err}");
+    fn depth_cancel_is_reported_as_cancelled() {
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(matches!(depth_map(&ImageBuf::new(1, 1), &cancel), Err(EvalError::Cancelled)));
     }
 
     #[test]
@@ -3304,48 +3236,6 @@ mod tests {
         assert_eq!(env.cat(|c| g.members(depth, 0, c)), vec![A]);
         assert!(env.contains_output(&g, depth, 0, A));
         assert!(!env.contains_output(&g, depth, 0, B));
-    }
-
-    #[test]
-    #[ignore = "requires configured ONNX worker and RAWGRAPH_DEPTH_FIXTURE RGD1 float fixture"]
-    fn depth_real_fixture_graph() {
-        let bytes = std::fs::read(std::env::var("RAWGRAPH_DEPTH_FIXTURE").unwrap()).unwrap();
-        assert_eq!(&bytes[..4], b"RGD1");
-        let w = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-        let h = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-        let pixels = bytes[12..].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-        struct Fixture(Arc<ImageBuf>);
-        impl ImageProvider for Fixture {
-            fn image(&self, _: ImageId) -> Result<Arc<ImageBuf>, String> { Ok(self.0.clone()) }
-        }
-        let p = Fixture(Arc::new(ImageBuf::from_rgba(w, h, pixels).unwrap()));
-        let mut g = Graph::new();
-        let src = g.add_node(NodeKind::Source, [0.0; 2]);
-        let depth = g.add_node(NodeKind::DepthMap, [0.0; 2]);
-        let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
-        g.connect(src, depth, 0).unwrap();
-        g.connect(src, exp, 0).unwrap();
-        let ev = g.expose_parameter(exp, "ev", PortType::Images).unwrap();
-        g.connect(depth, exp, ev).unwrap();
-        set(&mut g, exp, "ev", A, 1.0);
-        let g = Graph::from_json(&g.to_json()).unwrap();
-        let mut ev = Evaluator::new();
-        let depth = ev.eval_image(&g, depth, A, &p, &CancelToken::new()).unwrap();
-        assert_eq!((depth.width(), depth.height()), (w, h));
-        let mut lo = f32::INFINITY;
-        let mut hi = f32::NEG_INFINITY;
-        for &[r, g, b, alpha] in depth.data().as_chunks::<4>().0 {
-            assert_eq!([g, b, alpha], [r, r, 1.0]);
-            lo = lo.min(r);
-            hi = hi.max(r);
-        }
-        assert!(lo >= 0.0 && hi <= 1.0 && hi - lo > 0.9, "range {lo}..{hi}");
-        let rendered = ev.eval_image(&g, exp, A, &p, &CancelToken::new()).unwrap();
-        assert!(rendered.data().iter().zip(p.0.data()).any(|(a,b)| (a-b).abs() > 0.01));
-        let hits = ev.hits();
-        ev.eval_image(&g, exp, A, &p, &CancelToken::new()).unwrap();
-        assert!(ev.hits() > hits);
-        println!("fixture {w}x{h} depth range {lo}..{hi}");
     }
 
     #[test]
@@ -3592,6 +3482,17 @@ mod tests {
     }
 
     #[test]
+    fn solid_generator_renders_selected_colour() {
+        let mut g = Graph::new();
+        let id = g.add_node(NodeKind::Generator, [0.0; 2]);
+        for (name, value) in [("type", 3.0), ("solid_r", 0.2), ("solid_g", 0.4), ("solid_b", 0.8)] {
+            set(&mut g, id, name, A, value);
+        }
+        let out = render_generator(g.node(id).unwrap(), A, 3, 2).unwrap();
+        for pixel in out.data().as_chunks::<4>().0 { assert_eq!(pixel, &[0.2, 0.4, 0.8, 1.0]); }
+    }
+
+    #[test]
     fn motion_direction_map_is_auxiliary_and_invalidates_cache() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0; 2]);
@@ -3605,22 +3506,26 @@ mod tests {
         let base = p.image(A).unwrap();
         let port = g.expose_parameter(filter, "direction", PortType::Images).unwrap();
         g.connect(map, filter, port).unwrap();
-        set(&mut g, map, "output", A, 1.0);
+        set(&mut g, map, "output", A, 0.0);
         set(&mut g, map, "start_r", A, 1.0);
         set(&mut g, map, "end_r", A, 1.0);
         set(&mut g, map, "start_g", A, 0.5);
         set(&mut g, map, "end_g", A, 0.5);
-        let direction = ev.eval_image(&g, map, A, &p, &c).unwrap();
+        let direction = render_generator(g.node(map).unwrap(), A, 64, 64).unwrap();
         let horizontal = ev.eval_image(&g, filter, A, &p, &c).unwrap();
         assert_eq!(*horizontal, ops::filter_sampled_direction(&base, 3.84, 3, 0.0, None, Some(&direction)));
+        set(&mut g, filter, "angle", A, 45.0);
+        let angled = ev.eval_image(&g, filter, A, &p, &c).unwrap();
+        assert_eq!(*angled, ops::filter_sampled_direction(&base, 3.84, 3, 45.0, None, Some(&direction)));
+        assert_ne!(*horizontal, *angled);
         set(&mut g, map, "start_r", A, 0.5);
         set(&mut g, map, "end_r", A, 0.5);
         set(&mut g, map, "start_g", A, 1.0);
         set(&mut g, map, "end_g", A, 1.0);
-        let vertical = ev.eval_image(&g, filter, A, &p, &c).unwrap();
-        assert_ne!(*horizontal, *vertical);
-        let direction = ev.eval_image(&g, map, A, &p, &c).unwrap();
-        assert_eq!(*vertical, ops::filter_sampled_direction(&base, 3.84, 3, 0.0, None, Some(&direction)));
+        let changed = ev.eval_image(&g, filter, A, &p, &c).unwrap();
+        assert_ne!(*angled, *changed);
+        let direction = render_generator(g.node(map).unwrap(), A, 64, 64).unwrap();
+        assert_eq!(*changed, ops::filter_sampled_direction(&base, 3.84, 3, 45.0, None, Some(&direction)));
     }
 
     #[test]
@@ -3734,11 +3639,9 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let con = g.add_node(NodeKind::Contrast, [0.0; 2]);
-        let hs = g.add_node(NodeKind::HighlightsShadows, [0.0; 2]);
         let nr = g.add_node(NodeKind::NoiseReduction, [0.0; 2]);
         g.connect(src, con, 0).unwrap();
-        g.connect(con, hs, 0).unwrap();
-        g.connect(hs, nr, 0).unwrap();
+        g.connect(con, nr, 0).unwrap();
         let (p, mut ev) = (TestProvider::default(), Evaluator::new());
         let base = run(&g, src, A, &p, &mut ev);
         assert!(Arc::ptr_eq(&base, &run(&g, nr, A, &p, &mut ev)));
@@ -3747,10 +3650,6 @@ mod tests {
         let mut m = (*base).clone();
         ops::contrast(&mut m, 0.5, g.node(con).unwrap().param("pivot", A));
         assert_eq!(*run(&g, con, A, &p, &mut ev), m);
-        set(&mut g, hs, "highlights", A, -0.5);
-        set(&mut g, hs, "shadows", A, 0.4);
-        ops::highlights_shadows(&mut m, -0.5, 0.4);
-        assert_eq!(*run(&g, hs, A, &p, &mut ev), m);
         set(&mut g, nr, "luma", A, 0.7);
         set(&mut g, nr, "chroma", A, 0.5);
         set(&mut g, nr, "radius", A, 2.0);
@@ -4510,7 +4409,7 @@ mod tests {
         tp
     }
 
-    /// Source -> Develop -> Exposure -> Contrast -> HighlightsShadows -> Saturation -> Output.
+    /// Source -> Develop -> Exposure -> Contrast -> Presence (vibrance) -> Presence -> Output.
     fn default_graph() -> (Graph, [NodeId; 7]) {
         let mut g = Graph::new();
         let ids = [
@@ -4518,7 +4417,7 @@ mod tests {
             add(&mut g, NodeKind::Develop),
             add(&mut g, NodeKind::Exposure),
             add(&mut g, NodeKind::Contrast),
-            add(&mut g, NodeKind::HighlightsShadows),
+            add(&mut g, NodeKind::Saturation),
             add(&mut g, NodeKind::Saturation),
             add(&mut g, NodeKind::Output),
         ];
@@ -4526,6 +4425,51 @@ mod tests {
             g.connect(w[0], w[1], 0).unwrap();
         }
         (g, ids)
+    }
+
+    #[test]
+    fn bypass_reuses_pixels_and_invalidates_downstream_cache() {
+        let (mut g, [src, _, dev, _, _, _, out]) = default_graph();
+        let p = TestProvider::default();
+        set(&mut g, dev, "ev", A, 1.0);
+        let mut ev = Evaluator::new();
+        let active = run(&g, out, A, &p, &mut ev);
+        let source = run(&g, src, A, &p, &mut Evaluator::new());
+        assert_ne!(*active, *source);
+        let before = ev.fingerprint(&g, out, A, &p).unwrap();
+        g.node_mut(dev).unwrap().bypassed = true;
+        assert_ne!(before, ev.fingerprint(&g, out, A, &p).unwrap());
+        assert_eq!(*run(&g, out, A, &p, &mut ev), *source);
+        for gpu in [false, true] {
+            let tp = if gpu { ev.plan_tail_gpu(&g, out, A, &p) } else { ev.plan_tail(&g, out, A, &p) }.unwrap();
+            let base = ev.eval_base(&g, &tp, A, &p, &CancelToken::new()).unwrap();
+            assert_eq!(apply_tail_cpu(&base, &tp.ops), *source);
+        }
+        g.node_mut(dev).unwrap().bypassed = false;
+        assert_eq!(*run(&g, out, A, &p, &mut ev), *active);
+    }
+
+    #[test]
+    fn bypass_state_round_trips_and_unsupported_nodes_are_guarded() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let dev = g.add_node(NodeKind::Develop, [0.0; 2]);
+        let export = g.add_node(NodeKind::Export, [0.0; 2]);
+        assert!(!g.node(dev).unwrap().is_bypassed());
+        g.node_mut(dev).unwrap().bypassed = true;
+        g.node_mut(src).unwrap().bypassed = true;
+        assert!(!g.node(src).unwrap().is_bypassed());
+        assert!(!g.node(export).unwrap().supports_bypass());
+        for kind in [NodeKind::Source, NodeKind::Output, NodeKind::Export, NodeKind::Merge, NodeKind::Layer, NodeKind::MetadataSplit, NodeKind::Transform, NodeKind::LensManual, NodeKind::CaptureEv] {
+            let id = g.add_node(kind, [0.0; 2]);
+            g.node_mut(id).unwrap().bypassed = true;
+            assert!(!g.node(id).unwrap().is_bypassed(), "{kind:?}");
+        }
+        let restored = Graph::from_json(&g.to_json()).unwrap();
+        assert!(restored.node(dev).unwrap().is_bypassed());
+        assert!(!restored.node(src).unwrap().is_bypassed());
+        let old = g.to_json().replace("\"bypassed\": true,", "").replace("\"bypassed\": false,", "");
+        assert!(!Graph::from_json(&old).unwrap().node(dev).unwrap().is_bypassed());
     }
 
     #[test]
@@ -4542,7 +4486,7 @@ mod tests {
         assert!(tp.ops.is_empty());
         set(&mut g, exp, "ev", A, 1.0);
         set(&mut g, con, "amount", A, 0.4);
-        set(&mut g, hs, "shadows", A, 0.3);
+        set(&mut g, hs, "vibrance", A, 0.3);
         set(&mut g, sat, "amount", A, 0.7);
         set(&mut g, dev, "wb", A, 1.0);
         set(&mut g, dev, "temperature", A, 3200.0);
@@ -4555,7 +4499,7 @@ mod tests {
                 TailOp::Matrix(m),
                 TailOp::Gain(2.0),
                 TailOp::Contrast { amount: 0.4, pivot },
-                TailOp::HighlightsShadows { highlights: 0.0, shadows: 0.3 },
+                TailOp::Vibrance(0.3),
                 TailOp::Saturation(0.7),
             ]
         );
@@ -4676,7 +4620,7 @@ mod tests {
     fn all_ops_graph(g: &mut Graph) -> NodeId {
         let kinds = [
             NodeKind::Source,
-            NodeKind::HighlightsShadows,
+            NodeKind::Saturation,
             NodeKind::WhiteBalance,
             NodeKind::CaptureEv,
             NodeKind::Saturation,
@@ -4689,8 +4633,7 @@ mod tests {
         for w in ids.windows(2) {
             g.connect(w[0], w[1], 0).unwrap();
         }
-        set(g, ids[1], "highlights", A, -0.6);
-        set(g, ids[1], "shadows", A, 0.4);
+        set(g, ids[1], "vibrance", A, -0.6);
         set(g, ids[2], "temp", A, 40.0);
         set(g, ids[2], "tint", A, -10.0);
         set(g, ids[3], "delta", A, -0.7);
@@ -4709,7 +4652,7 @@ mod tests {
         let mut g = Graph::new();
         let out = all_ops_graph(&mut g);
         let tp = check_invariant(&g, out, A, &p);
-        // HS, WB matrix, CaptureEv gain, Saturation, Develop matrix, Contrast, Exposure gain.
+        // Vibrance, WB matrix, CaptureEv gain, Saturation, Develop matrix, Contrast, Exposure gain.
         assert_eq!(tp.ops.len(), 7, "{:?}", tp.ops);
         for kind in ["gain", "matrix", "sat", "contrast", "hs"] {
             let found = tp.ops.iter().any(|o| match o {
@@ -4717,7 +4660,7 @@ mod tests {
                 TailOp::Matrix(_) => kind == "matrix",
                 TailOp::Saturation(_) => kind == "sat",
                 TailOp::Contrast { .. } => kind == "contrast",
-                TailOp::HighlightsShadows { .. } => kind == "hs",
+                TailOp::Vibrance(_) => kind == "hs",
                 _ => false,
             });
             assert!(found, "{kind} missing");
@@ -4793,7 +4736,7 @@ mod tests {
         let s = add(&mut g, NodeKind::Source);
         let gm = add(&mut g, NodeKind::Generator);
         let blur = add(&mut g, NodeKind::Blur);
-        let hs = add(&mut g, NodeKind::HighlightsShadows);
+        let hs = add(&mut g, NodeKind::Saturation);
         let con = add(&mut g, NodeKind::Contrast);
         let exp = add(&mut g, NodeKind::Exposure);
         g.connect(s, blur, 0).unwrap();
@@ -4805,7 +4748,7 @@ mod tests {
         g.connect(hs, con, amount).unwrap();
         g.connect(con, exp, 0).unwrap();
         set(&mut g, blur, "radius", A, 20.0);
-        set(&mut g, hs, "highlights", A, -0.5);
+        set(&mut g, hs, "vibrance", A, -0.5);
         set(&mut g, con, "amount", A, 0.6);
         set(&mut g, exp, "ev", A, 0.5);
         let tp = check_invariant(&g, exp, A, &p);
@@ -5322,7 +5265,7 @@ mod tests {
                 (NodeKind::ColorWheels, WHEELS),
                 (NodeKind::HueSaturation, &all_bands),
                 (NodeKind::Contrast, &[("amount", 0.3)]),
-                (NodeKind::HighlightsShadows, &[("highlights", -0.3), ("shadows", 0.2)]),
+                (NodeKind::Saturation, &[("vibrance", -0.3)]),
                 (NodeKind::BlackWhite, &[("red", 0.2), ("green", 0.7), ("blue", 0.1)]),
             ],
             // 7: clarity as base, then tail
@@ -5557,6 +5500,7 @@ mod tests {
     fn layer_three_layers_in_ascending_order() {
         let (mut g, layer, out, _) = layer_graph();
         let c_src = folder_source(&mut g, "C:/photos/c");
+        g.add_layer(layer).unwrap();
         g.connect(c_src, layer, 2).unwrap();
         let p = layer_provider();
         let mut ev = Evaluator::new();
@@ -5587,6 +5531,7 @@ mod tests {
         let (mut g, layer, out, [_, b]) = layer_graph();
         let c_src = folder_source(&mut g, "C:/photos/c");
         g.disconnect(layer, 1);
+        g.add_layer(layer).unwrap();
         g.connect(c_src, layer, 2).unwrap();
         let p = layer_provider();
         let mut ev = Evaluator::new();
@@ -5776,85 +5721,7 @@ mod tests {
         assert!(all.iter().all(|&i| ok(&mut ev, &g, i)));
     }
 
-    const TONE: [(&str, f32); 8] = [
-        ("exposure", 0.6),
-        ("contrast", 0.3),
-        ("highlights", -0.4),
-        ("shadows", 0.5),
-        ("whites", 0.35),
-        ("blacks", -0.25),
-        ("vibrance", 0.45),
-        ("saturation", -0.2),
-    ];
-
     /// The Develop tone part written out by hand, in the contract's order.
-    fn hand_tone(base: &ImageBuf, t: &[(&str, f32)]) -> ImageBuf {
-        let v = |name: &str| t.iter().find(|(n, _)| *n == name).map_or(0.0, |(_, x)| *x);
-        let mut m = base.clone();
-        // Neutral steps are skipped, like the evaluator does.
-        if v("exposure") != 0.0 {
-            ops::apply_gain(&mut m, 2f32.powf(v("exposure")));
-        }
-        if v("whites") != 0.0 || v("blacks") != 0.0 {
-            fx::whites_blacks(&mut m, v("whites"), v("blacks"));
-        }
-        if v("highlights") != 0.0 || v("shadows") != 0.0 {
-            ops::highlights_shadows(&mut m, v("highlights"), v("shadows"));
-        }
-        if v("contrast") != 0.0 {
-            ops::contrast(&mut m, v("contrast"), 0.18);
-        }
-        if v("vibrance") != 0.0 {
-            fx::vibrance(&mut m, v("vibrance"));
-        }
-        if v("saturation") != 0.0 {
-            ops::saturation(&mut m, 1.0 + v("saturation"));
-        }
-        m
-    }
-
-    #[test]
-    fn develop_tone_order_and_neutral_identity() {
-        let p = TestProvider::default();
-        let mut ev = Evaluator::new();
-        let (mut g, src, dev) = one(NodeKind::Develop);
-        set(&mut g, dev, "legacy_tone", A, 1.0);
-        let base = run(&g, src, A, &p, &mut ev);
-        // Untouched: bit-identical to the old result (the same Arc for a rendered file).
-        assert!(Arc::ptr_eq(&base, &run(&g, dev, A, &p, &mut ev)));
-        // RAW: the provider already applied input gain.
-        p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.5)));
-        assert_eq!(*run(&g, dev, A, &p, &mut ev), *base);
-
-        // Every tone slider, RAW and rendered (JPEG-like) alike, against the hand-written sequence.
-        for caps in [CaptureInfo { raw: Some(false), ..Default::default() }, raw_capture(Some(5200.0), Some(0.5))] {
-            let is_raw = caps.raw == Some(true);
-            p.caps.lock().unwrap().insert(A.0, caps);
-            for (name, v) in TONE {
-                set(&mut g, dev, name, A, v);
-            }
-            let pre = (*base).clone();
-            let got = run(&g, dev, A, &p, &mut ev);
-            assert_eq!(*got, hand_tone(&pre, &TONE), "raw {is_raw}");
-            assert!(*got != pre);
-            // One slider at a time.
-            for (name, v) in TONE {
-                for (n, _) in TONE {
-                    set(&mut g, dev, n, A, 0.0);
-                }
-                set(&mut g, dev, name, A, v);
-                let got = run(&g, dev, A, &p, &mut ev);
-                assert_eq!(*got, hand_tone(&pre, &[(name, v)]), "{name} alone, raw {is_raw}");
-            }
-            for (n, _) in TONE {
-                set(&mut g, dev, n, A, 0.0);
-            }
-        }
-        // Non-finite tone values read as 0.
-        set(&mut g, dev, "exposure", A, f32::NAN);
-        let _ = run(&g, dev, A, &p, &mut ev);
-    }
-
     #[test]
     fn curve_sets_apply_in_the_contract_order() {
         let p = TestProvider::default();
@@ -5971,157 +5838,6 @@ mod tests {
 
     fn src_of(g: &Graph, n: NodeId) -> NodeId {
         g.input_edge(n, 0).unwrap().0
-    }
-
-    #[test]
-    fn tail_invariant_for_whites_blacks_vibrance_and_every_tone_op() {
-        let p = TestProvider::default();
-        // A Develop node with one tone slider after another, then all of them.
-        for caps in [None, Some(CaptureInfo { raw: Some(false), ..Default::default() }), Some(raw_capture(Some(5200.0), Some(0.5)))] {
-            match caps {
-                Some(c) => p.caps.lock().unwrap().insert(A.0, c),
-                None => p.caps.lock().unwrap().remove(&A.0),
-            };
-            let mut variants: Vec<Vec<(&str, f32)>> = TONE.iter().map(|t| vec![*t]).collect();
-            variants.push(TONE.to_vec());
-            for v in variants {
-                let (mut g, src, dev) = one(NodeKind::Develop);
-                set(&mut g, dev, "legacy_tone", A, 1.0);
-                let out = add(&mut g, NodeKind::Output);
-                g.connect(dev, out, 0).unwrap();
-                for (n, x) in &v {
-                    set(&mut g, dev, n, A, *x);
-                }
-                let tp = check_invariant(&g, out, A, &p);
-                assert!(tp.base_before_tone, "{v:?}");
-                assert_eq!((tp.base, tp.base_port), (dev, 0));
-                assert!(!tp.ops.is_empty());
-                let _ = src;
-            }
-        }
-        // The op shapes of the full tone part.
-        let (mut g, _, dev) = one(NodeKind::Develop);
-        set(&mut g, dev, "legacy_tone", A, 1.0);
-        for (n, x) in TONE {
-            set(&mut g, dev, n, A, x);
-        }
-        let tp = plan(&g, dev, A, &p);
-        assert_eq!(
-            tp.ops,
-            vec![
-                TailOp::Gain(2f32.powf(0.6)),
-                TailOp::WhitesBlacks { whites: 0.35, blacks: -0.25 },
-                TailOp::HighlightsShadows { highlights: -0.4, shadows: 0.5 },
-                TailOp::Contrast { amount: 0.3, pivot: 0.18 },
-                TailOp::Vibrance(0.45),
-                TailOp::Saturation(1.0 + -0.2),
-            ]
-        );
-    }
-
-    #[test]
-    fn tail_with_develop_tone_and_further_tail_nodes() {
-        let p = TestProvider::default();
-        p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.5)));
-        // Source -> Blur -> Develop(tone) -> Exposure -> Curves -> Saturation -> Output.
-        let (mut g, ids, out) = build(&[
-            (NodeKind::Blur, &[("radius", 4.0)]),
-            (NodeKind::Develop, &[("exposure", 0.4), ("whites", 0.3), ("vibrance", -0.5), ("legacy_tone", 1.0)]),
-            (NodeKind::Exposure, &[("ev", 0.5)]),
-            (NodeKind::PointCurve, &[]),
-            (NodeKind::Saturation, &[("amount", 1.3)]),
-        ]);
-        set_data(&mut g, ids[4], A, Some(NodeData::CurveSet(vec![CurveEntry { channel: 3, points: vec![[0.0, 0.0], [0.5, 0.4], [1.0, 1.0]] }])));
-        let tp = check_invariant(&g, out, A, &p);
-        assert!(tp.base_before_tone);
-        assert_eq!(tp.base, ids[2]);
-        assert_eq!(tp.ops.len(), 3 + 1 + 1 + 1);
-        assert!(tp.ops.iter().any(|o| matches!(o, TailOp::Vibrance(_))));
-        // The base is the Develop output before its tone part: white balance of the RAW base, no tone.
-        let mut ev = Evaluator::new();
-        let blurred = ev.eval_image(&g, ids[1], A, &p, &CancelToken::new()).unwrap();
-        let base = ev.eval_base(&g, &tp, A, &p, &CancelToken::new()).unwrap();
-        assert_eq!(*base, *blurred);
-
-        // Develop behind a non-pointwise node: the walk ends at the blur, nothing special.
-        let (mut g, ids, out) = build(&[
-            (NodeKind::Develop, &[("contrast", 0.4)]),
-            (NodeKind::Blur, &[("radius", 3.0)]),
-            (NodeKind::Exposure, &[("ev", 0.5)]),
-        ]);
-        let tp = check_invariant(&g, out, A, &p);
-        assert_eq!((tp.base, tp.base_before_tone), (ids[2], false));
-        set(&mut g, ids[1], "saturation", A, 0.3);
-        check_invariant(&g, out, A, &p);
-    }
-
-    #[test]
-    fn local_develop_is_a_cpu_tail_boundary() {
-        let p = TestProvider::default();
-        let (g, ids, out) = build(&[(NodeKind::Develop, &[("highlights", -0.5)]), (NodeKind::Exposure, &[("ev", 0.5)])]);
-        let tp = check_invariant(&g, out, A, &p);
-        assert_eq!((tp.base, tp.base_before_tone), (ids[1], false));
-        assert_eq!(tp.ops, vec![TailOp::Gain(2f32.powf(0.5))]);
-        // Exposure, Contrast and colour alone stay on the GPU tail in local mode too.
-        let (g, ids, out) = build(&[(NodeKind::Develop, &[("exposure", 0.4), ("contrast", 0.3), ("saturation", 0.2)]), (NodeKind::Exposure, &[("ev", 0.5)])]);
-        let tp = check_invariant(&g, out, A, &p);
-        assert_eq!((tp.base, tp.base_before_tone), (ids[1], true));
-    }
-
-    #[test]
-    fn neutral_develop_tone_keeps_the_old_plan() {
-        let p = TestProvider::default();
-        p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.5)));
-        let (g, ids, out) = build(&[(NodeKind::Develop, &[])]);
-        let tp = check_invariant(&g, out, A, &p);
-        assert_eq!((tp.base, tp.base_before_tone), (ids[0], false));
-        assert!(tp.ops.is_empty());
-    }
-
-    #[test]
-    fn develop_pre_tone_base_is_cached_separately() {
-        let p = TestProvider::default();
-        p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.5)));
-        let (mut g, ids, out) = build(&[(NodeKind::Develop, &[("exposure", 0.4), ("legacy_tone", 1.0)])]);
-        let dev = ids[1];
-        let mut ev = Evaluator::new();
-        let c = CancelToken::new();
-
-        let tp = ev.plan_tail(&g, out, A, &p).unwrap();
-        assert!(tp.base_before_tone);
-        assert_eq!((tp.base, tp.ops.clone()), (dev, vec![TailOp::Gain(2f32.powf(0.4))]));
-        let base1 = ev.eval_base(&g, &tp, A, &p, &c).unwrap();
-        let src = p.image(A).unwrap();
-        assert_eq!(*base1, *src, "base = Develop before the tone part");
-        let (calls, misses, hits) = (p.calls(), ev.misses(), ev.hits());
-        assert_eq!(ev.eval_base(&g, &tp, A, &p, &c).unwrap().as_ref() as *const _, base1.as_ref() as *const _);
-        assert_eq!(ev.hits(), hits + 1);
-
-        // Dragging tone sliders: same base fingerprint, same base image, no provider call, no recompute of the base.
-        for (name, v) in [("exposure", 0.8), ("contrast", 0.3), ("saturation", -0.4), ("whites", 0.2)] {
-            set(&mut g, dev, name, A, v);
-            let tp2 = ev.plan_tail(&g, out, A, &p).unwrap();
-            assert_eq!(tp2.base_fingerprint, tp.base_fingerprint, "{name}");
-            let base2 = ev.eval_base(&g, &tp2, A, &p, &c).unwrap();
-            assert!(Arc::ptr_eq(&base1, &base2), "{name}");
-            assert_eq!(apply_tail_cpu(&base2, &tp2.ops), *ev.eval_image(&g, out, A, &p, &c).unwrap());
-        }
-        assert_eq!(p.calls(), calls, "the image is loaded once");
-        assert_eq!(ev.misses() - misses, 4 * 2, "only Develop and Output are recomputed per slider move");
-
-        // A base parameter does change it.
-        set(&mut g, dev, "wb", A, 1.0);
-        set(&mut g, dev, "temperature", A, 3200.0);
-        let tp3 = ev.plan_tail(&g, out, A, &p).unwrap();
-        assert_ne!(tp3.base_fingerprint, tp.base_fingerprint);
-        let base3 = ev.eval_base(&g, &tp3, A, &p, &c).unwrap();
-        assert!(!Arc::ptr_eq(&base1, &base3));
-        assert_eq!(p.calls(), calls);
-        // Capture metadata the base reads, and the provider revision.
-        p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(1.5)));
-        assert_ne!(ev.plan_tail(&g, out, A, &p).unwrap().base_fingerprint, tp3.base_fingerprint);
-        // eval_base without a plan from this evaluator state still validates membership.
-        assert!(ev.eval_base(&g, &tp3, ImageId(77), &p, &c).is_ok());
     }
 
     // ---- GPU plans: neighbourhood operations in the tail ----
@@ -6261,119 +5977,13 @@ mod tests {
         assert_ne!(plan_gpu(&g, out, A, &p).base_fingerprint, a.base_fingerprint);
     }
 
-    fn develop_local_graph(extra: &[(&str, f32)]) -> (Graph, Vec<NodeId>, NodeId) {
-        let mut params = vec![("highlights", -0.5), ("shadows", 0.4), ("whites", 0.2), ("exposure", 0.3), ("contrast", 0.2), ("saturation", 0.1)];
-        params.extend_from_slice(extra);
-        build(&[(NodeKind::Develop, params.as_slice()), (NodeKind::Exposure, &[("ev", 0.5)])])
-    }
-
     #[test]
-    fn gpu_plan_runs_the_local_develop_tone_as_a_neighbourhood_operation() {
+    fn develop_tone_standalone_gpu_plan_matches_cpu() {
         let p = TestProvider::default();
-        p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.5)));
-        let (g, ids, out) = develop_local_graph(&[]);
+        let (g, ids, out) = build(&[(NodeKind::DevelopTone, &[("highlights", -0.5), ("shadows", 0.4), ("whites", 0.2), ("blacks", -0.3)])]);
         let tp = check_invariant_gpu(&g, out, A, &p);
-        assert_eq!((tp.base, tp.base_before_tone), (ids[1], true));
-        // Exposure gain, the local part, then contrast and saturation; the Exposure node follows.
-        assert!(matches!(tp.ops[0], TailOp::Gain(_)));
-        assert!(matches!(tp.ops[1], TailOp::LocalTone { highlights, shadows, whites, blacks, grid } if highlights == -0.5 && shadows == 0.4 && whites == 0.2 && blacks == 0.0 && grid != 0));
-        assert!(matches!(tp.ops[2], TailOp::Contrast { .. }) && matches!(tp.ops[3], TailOp::Saturation(_)) && matches!(tp.ops[4], TailOp::Gain(_)));
-        assert_eq!(tp.ops.len(), 5);
-        // The pointwise planner and Legacy mode keep their plans.
-        assert_eq!(plan(&g, out, A, &p).base, ids[1]);
-        assert!(!plan(&g, out, A, &p).base_before_tone);
-        let (g2, _, out2) = develop_local_graph(&[("legacy_tone", 1.0)]);
-        let legacy = check_invariant_gpu(&g2, out2, A, &p);
-        assert!(legacy.ops.iter().all(|o| !o.is_neighbourhood()) && legacy.base_before_tone);
-        // Lights / Shadows / White / Black neutral: no neighbourhood operation at all.
-        let (g3, _, out3) = develop_local_graph(&[("highlights", 0.0), ("shadows", 0.0), ("whites", 0.0)]);
-        assert!(check_invariant_gpu(&g3, out3, A, &p).ops.iter().all(|o| !o.is_neighbourhood()));
-    }
-
-    #[test]
-    fn local_tone_grid_ids_follow_the_picture_the_grid_is_estimated_from() {
-        let p = TestProvider::default();
-        p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.5)));
-        let (mut g, ids, out) = develop_local_graph(&[]);
-        let grid_of = |g: &Graph, p: &TestProvider, image: ImageId| match plan_gpu(g, out, image, p).ops[1] {
-            TailOp::LocalTone { grid, .. } => grid,
-            ref other => panic!("{other:?}"),
-        };
-        let first = grid_of(&g, &p, A);
-        // The four sliders (and everything after the operation) are not part of the id: dragging them reuses the grid.
-        for (name, v) in [("highlights", 0.3), ("shadows", -0.2), ("whites", -0.6), ("blacks", 0.4), ("contrast", -0.3), ("saturation", 0.5)] {
-            set(&mut g, ids[1], name, A, v);
-            assert_eq!(grid_of(&g, &p, A), first, "{name}");
-        }
-        // The exposure gain changes the picture the grid is estimated from, a base change does too.
-        set(&mut g, ids[1], "exposure", A, 0.9);
-        let after_exposure = grid_of(&g, &p, A);
-        assert_ne!(after_exposure, first);
-        p.revision.store(3, Ordering::Relaxed);
-        assert_ne!(grid_of(&g, &p, A), after_exposure);
-        // Another image never shares it.
-        assert_ne!(grid_of(&g, &p, B), grid_of(&g, &p, A));
-    }
-
-    #[test]
-    fn tail_grid_is_estimated_once_and_matches_the_cpu() {
-        let p = TestProvider::default();
-        p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.5)));
-        let (mut g, ids, out) = develop_local_graph(&[]);
-        let mut ev = Evaluator::new();
-        let c = CancelToken::new();
-        let tp = ev.plan_tail_gpu(&g, out, A, &p).unwrap();
-        // Only a local tone operation has a grid.
-        assert!(ev.tail_grid(&g, &tp, 0, A, &p, &c).is_err());
-        let grid = ev.tail_grid(&g, &tp, 1, A, &p, &c).unwrap();
-        let base = ev.eval_base(&g, &tp, A, &p, &c).unwrap();
-        let expected = ops::local_tone_grid(&apply_tail_cpu(&base, &tp.ops[..1])).unwrap();
-        assert_eq!(*grid, expected, "estimated on the base with the exposure gain applied");
-        let (calls, misses) = (p.calls(), ev.misses());
-        // Slider drags: same grid, no provider call, nothing recomputed.
-        for v in [0.1, 0.2, 0.3] {
-            set(&mut g, ids[1], "shadows", A, v);
-            let tp2 = ev.plan_tail_gpu(&g, out, A, &p).unwrap();
-            let again = ev.tail_grid(&g, &tp2, 1, A, &p, &c).unwrap();
-            assert!(Arc::ptr_eq(&grid, &again));
-        }
-        assert_eq!((p.calls(), ev.misses()), (calls, misses));
-        // A new exposure is a new grid; a cancelled request returns Cancelled, not a half result.
-        set(&mut g, ids[1], "exposure", A, 1.0);
-        let tp3 = ev.plan_tail_gpu(&g, out, A, &p).unwrap();
-        let cancelled = CancelToken::new();
-        cancelled.cancel();
-        assert!(ev.tail_grid(&g, &tp3, 1, A, &p, &cancelled).is_err());
-        let moved = ev.tail_grid(&g, &tp3, 1, A, &p, &c).unwrap();
-        assert!(!Arc::ptr_eq(&grid, &moved));
-        assert_ne!(*grid, *moved);
-        // Stepping to another image and back keeps the grid: no CPU evaluation for it.
-        ev.retain_image(B);
-        ev.retain_image(A);
-        let calls_before = p.calls();
-        let again = ev.tail_grid(&g, &tp3, 1, A, &p, &c).unwrap();
-        assert!(Arc::ptr_eq(&moved, &again), "the grid survives retain_image");
-        assert_eq!(p.calls(), calls_before, "and costs no provider call or base evaluation");
-    }
-
-    #[test]
-    fn local_tone_after_a_neighbourhood_operation_estimates_on_the_filtered_picture() {
-        let p = big_provider();
-        p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.5)));
-        // Source -> Blur -> Develop (local): the Develop output is the base-before-tone, the Blur lives in the base.
-        let (g, ids, out) = build(&[(NodeKind::Blur, &[("radius", 20.0)]), (NodeKind::Develop, &[("highlights", -0.5), ("shadows", 0.5)])]);
-        let tp = check_invariant_gpu(&g, out, A, &p);
-        assert_eq!((tp.base, tp.base_before_tone), (ids[2], true));
-        // Develop -> Blur: the blur is part of the tail and the grid belongs to the Develop output.
-        let (g, ids, out) = build(&[(NodeKind::Develop, &[("highlights", -0.5), ("shadows", 0.5)]), (NodeKind::Blur, &[("radius", 20.0)])]);
-        let tp = check_invariant_gpu(&g, out, A, &p);
-        assert_eq!(tp.base, ids[1]);
-        assert!(matches!(tp.ops[0], TailOp::LocalTone { .. }) && matches!(tp.ops[1], TailOp::Filter { .. }));
-        // A local tone behind a filter that is in the tail: the grid id covers the filter.
-        let a = tp.clone();
-        let (g, _, out) = build(&[(NodeKind::Develop, &[("highlights", -0.5), ("shadows", 0.5)]), (NodeKind::Blur, &[("radius", 40.0)])]);
-        let b = plan_gpu(&g, out, A, &p);
-        assert_eq!(a.ops[0], b.ops[0], "the filter comes after the local tone, so it is not part of its id");
+        assert_eq!(tp.base, ids[0]);
+        assert!(matches!(tp.ops.as_slice(), [TailOp::LocalTone { highlights, shadows, whites, blacks, grid }] if *highlights == -0.5 && *shadows == 0.4 && *whites == 0.2 && *blacks == -0.3 && *grid != 0));
     }
 
     #[test]
@@ -6666,8 +6276,6 @@ mod tests {
         g.connect(src, dev, 0).unwrap();
         g.connect(dev, hdr, 0).unwrap();
         g.connect(hdr, out, 0).unwrap();
-        set(&mut g, dev, "exposure", A, 0.4);
-        set(&mut g, dev, "legacy_tone", A, 1.0);
         set(&mut g, dev, "wb", A, 1.0);
         set(&mut g, dev, "temperature", A, 3200.0);
         (g, dev, out)
@@ -7124,3 +6732,128 @@ mod lut_tests {
 
 #[cfg(test)]
 mod pano_tests;
+
+#[cfg(test)]
+mod colour_range_tests {
+    use super::*;
+
+    const A: ImageId = ImageId(1);
+
+    fn set(g: &mut Graph, n: NodeId, name: &str, v: f32) {
+        assert!(g.node_mut(n).unwrap().set_param(name, A, v));
+    }
+
+    /// Data-output solid colour generator (stored values, no display transform).
+    fn solid(g: &mut Graph, rgb: [f32; 3]) -> NodeId {
+        let n = g.add_node(NodeKind::Generator, [0.0; 2]);
+        for (k, v) in [("output", 1.0), ("type", 3.0), ("width", 4.0), ("height", 2.0), ("solid_r", rgb[0]), ("solid_g", rgb[1]), ("solid_b", rgb[2])] {
+            set(g, n, k, v);
+        }
+        n
+    }
+
+    /// Evaluates for the photo when the graph has a Source, otherwise for the Generator's own image.
+    fn eval(g: &Graph, n: NodeId, ev: &mut Evaluator, p: &TestProviderLite) -> Arc<ImageBuf> {
+        let image = if g.nodes().any(|x| x.kind == NodeKind::Source) {
+            A
+        } else {
+            let gen = g.nodes().find(|x| x.kind == NodeKind::Generator).expect("a generator").id;
+            ImageId(u64::MAX - gen.0)
+        };
+        ev.eval_image(g, n, image, p, &CancelToken::new()).unwrap()
+    }
+
+    struct TestProviderLite;
+    impl ImageProvider for TestProviderLite {
+        fn image(&self, _: ImageId) -> Result<Arc<ImageBuf>, String> {
+            let mut img = ImageBuf::new(4, 2);
+            for y in 0..2 { for x in 0..4 { img.set_pixel(x, y, [0.1 + 0.1 * x as f32, 0.2, 0.3 + 0.1 * y as f32, 1.0]); } }
+            Ok(Arc::new(img))
+        }
+    }
+
+    #[test]
+    fn selects_stored_values_of_data_maps_independent_of_view_tone() {
+        // A flat Normal Map is stored as (0.5, 0.5, 1.0): hue 240, saturation 0.5.
+        for tone in [ToneMap::AcesFit, ToneMap::Clip] {
+            let mut g = Graph::new();
+            let gen = solid(&mut g, [0.5, 0.5, 0.5]);
+            let normals = g.add_node(NodeKind::NormalMap, [0.0; 2]);
+            set(&mut g, normals, "source", 1.0);
+            let range = g.add_node(NodeKind::ColourRange, [0.0; 2]);
+            g.connect(gen, normals, 0).unwrap();
+            g.connect(normals, range, 0).unwrap();
+            for (k, v) in [("hue_center", 240.0), ("hue_width", 20.0), ("sat_min", 0.45), ("sat_max", 0.55)] { set(&mut g, range, k, v); }
+            let (mut ev, p) = (Evaluator::new(), TestProviderLite);
+            ev.set_view_tone(tone);
+            let out = eval(&g, range, &mut ev, &p);
+            for px in out.data().as_chunks::<4>().0 { assert_eq!(px, &[1.0, 1.0, 1.0, 1.0], "{tone:?}"); }
+            set(&mut g, range, "invert", 1.0);
+            let out = eval(&g, range, &mut ev, &p);
+            for px in out.data().as_chunks::<4>().0 { assert_eq!(px, &[0.0, 0.0, 0.0, 1.0], "{tone:?}"); }
+        }
+    }
+
+    #[test]
+    fn map_drives_exposure_intensity_slider_relative() {
+        let (mut ev, p) = (Evaluator::new(), TestProviderLite);
+        let base = p.image(A).unwrap();
+        let mut results = Vec::new();
+        for (rgb, white) in [([1.0, 0.0, 0.0], true), ([0.0, 0.0, 1.0], false)] {
+            let mut g = Graph::new();
+            let src = g.add_node(NodeKind::Source, [0.0; 2]);
+            let gen = solid(&mut g, rgb);
+            let range = g.add_node(NodeKind::ColourRange, [0.0; 2]);
+            let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
+            g.connect(gen, range, 0).unwrap();
+            g.connect(src, exp, 0).unwrap();
+            set(&mut g, exp, "ev", 1.5);
+            set(&mut g, range, "hue_center", 0.0);
+            set(&mut g, range, "hue_width", 40.0);
+            let port = g.expose_parameter(exp, "ev", PortType::Images).unwrap();
+            g.connect(range, exp, port).unwrap();
+            let out = eval(&g, exp, &mut ev, &p);
+            let n = (base.width() * base.height()) as usize;
+            let expected = if white { modified_arc(&base, |i| ops::exposure_mapped(i, &vec![1.5; n])) } else { base.clone() };
+            // White = full slider value, black = neutral (0 EV, picture unchanged).
+            assert_eq!(*out, *expected, "white={white}");
+            results.push(out);
+        }
+        assert_ne!(*results[0], *results[1]);
+    }
+
+    #[test]
+    fn param_changes_invalidate_the_cache() {
+        let mut g = Graph::new();
+        let gen = solid(&mut g, [1.0, 0.0, 0.0]);
+        let range = g.add_node(NodeKind::ColourRange, [0.0; 2]);
+        g.connect(gen, range, 0).unwrap();
+        set(&mut g, range, "hue_width", 40.0);
+        let (mut ev, p) = (Evaluator::new(), TestProviderLite);
+        let first = eval(&g, range, &mut ev, &p);
+        let again = eval(&g, range, &mut ev, &p);
+        assert!(Arc::ptr_eq(&first, &again), "unchanged settings hit the cache");
+        for (name, value) in [("hue_center", 180.0), ("hue_soft", 20.0), ("sat_min", 0.2), ("sat_max", 0.5), ("sat_soft", 0.1), ("luma_min", 0.1), ("luma_max", 0.9), ("luma_soft", 0.2), ("invert", 1.0)] {
+            let before = ev.misses();
+            let _ = eval(&g, range, &mut ev, &p);
+            set(&mut g, range, name, value);
+            let _ = eval(&g, range, &mut ev, &p);
+            assert!(ev.misses() > before, "{name} must invalidate");
+        }
+        // A selected red pixel turns black once the band moves away.
+        set(&mut g, range, "invert", 0.0);
+        set(&mut g, range, "hue_center", 0.0);
+        set(&mut g, range, "sat_min", 0.0);
+        set(&mut g, range, "sat_max", 1.0);
+        set(&mut g, range, "luma_min", 0.0);
+        set(&mut g, range, "luma_max", 1.0);
+        let on = eval(&g, range, &mut ev, &p);
+        set(&mut g, range, "hue_center", 180.0);
+        let off = eval(&g, range, &mut ev, &p);
+        assert_eq!((on.pixel(0, 0)[0], off.pixel(0, 0)[0]), (1.0, 0.0));
+        // Serialization keeps every setting.
+        let restored = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(restored, g);
+        assert_eq!(*eval(&restored, range, &mut Evaluator::new(), &p), *off);
+    }
+}

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, ViewportId};
 use rawgraph_core::{Graph, ImageId, Mode, NodeId, NodeKind};
-use rawgraph_project::{ColorLabel, Flag, Project, ScanReport};
+use rawgraph_project::{ColorLabel, Flag, ScanReport};
 use rawgraph_scope_views::ScopePanel;
 use rawgraph_scope_views::PrepareSettings;
 use serde::{Deserialize, Serialize};
@@ -49,11 +49,14 @@ use crate::windows::{self, AuxState, AuxWindow, MonitorInfo};
 use crate::workspace::{MainLayout, Preset, WindowRole, WorkspaceStore};
 
 mod ext;
+mod library;
 mod ff_driver;
 mod nodes;
 mod rename;
 mod revs;
 mod workspaces;
+#[cfg(test)]
+mod panel_toggle_tests;
 #[cfg(test)]
 mod workspaces_tests;
 
@@ -65,7 +68,6 @@ const SETTINGS_KEY: &str = "rawgraph.settings.v2";
 /// never reset the other settings.
 const WORKSPACES_KEY: &str = "rawgraph.workspaces.v1";
 const GRAPH_EXT: &str = ".rawgraph.json";
-const PROJECT_EXT: &str = ".rawgraph";
 const MIN_FRAMES_BEFORE_SHOT: u64 = 30;
 const SHOT_TIMEOUT: Duration = Duration::from_secs(150);
 /// Frames to wait before the first render request, so the panels (and with
@@ -106,6 +108,7 @@ impl ScopesPos {
 #[serde(default)]
 struct Settings {
     scopes_pos: ScopesPos,
+    scope_panel: rawgraph_scope_views::PanelPreferences,
     workspace: Workspace,
     viewer: AuxState,
     clean: AuxState,
@@ -113,16 +116,18 @@ struct Settings {
     preview_size: u32,
     renderer: RendererMode,
     click_zoom: f32,
-    wheel_navigates: bool,
     editable_thumb_gib: u32,
     /// Always write the whole project file instead of updating it in place.
     always_rewrite: bool,
+    /// Live Save: write the open library project automatically after edits.
+    live_save: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             scopes_pos: ScopesPos::BottomRight,
+            scope_panel: Default::default(),
             workspace: Workspace::Single,
             viewer: AuxState::default(),
             clean: AuxState::default(),
@@ -130,20 +135,29 @@ impl Default for Settings {
             preview_size: DEFAULT_PREVIEW,
             renderer: RendererMode::Auto,
             click_zoom: 2.0,
-            wheel_navigates: false,
             editable_thumb_gib: crate::live_thumbs::DEFAULT_GIB,
             always_rewrite: false,
+            live_save: true,
         }
     }
 }
 
+/// The panels of the top-right toggle buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelToggle {
+    Gallery,
+    Scopes,
+    Metadata,
+    Controls,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
+    TogglePanel(PanelToggle),
     NewProject,
-    OpenProject,
+    ProjectManager,
     OpenFolder,
     Save,
-    SaveAs,
     History,
     ImportGraph,
     ExportGraph,
@@ -157,7 +171,6 @@ enum Command {
     ViewNode,
     FrameAll,
     Fit,
-    Actual,
     SetWorkspace(Workspace),
     Preset(Preset),
     ToggleClean,
@@ -170,7 +183,6 @@ enum Command {
     Copy,
     Cut,
     Paste,
-    Duplicate,
     SelectAll,
     SaveRecipe,
     ManageRecipes,
@@ -190,17 +202,23 @@ enum Command {
 /// Actions that replace the document and therefore ask about unsaved changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {
-    NewProject,
-    OpenProject,
     OpenDemo,
     Quit,
+    LibraryAction,
+}
+
+enum LibraryAction {
+    Create(String),
+    Open(String),
 }
 
 enum DialogKind {
     ExportFolder,
-    OpenProject,
     OpenFolder,
-    SaveAs(Option<Pending>),
+    /// Pick a project package to import into the library.
+    ImportProject,
+    /// Pick where a copy of the library project with this id is written.
+    ExportProject(String),
     ImportGraph,
     ExportGraph,
     /// Pick the new place of a missing image's file.
@@ -231,11 +249,9 @@ fn shortcut_of(cmd: Command) -> Option<KeyboardShortcut> {
     let cs = Modifiers::COMMAND | Modifiers::SHIFT;
     Some(match cmd {
         Command::NewProject => sc(c, Key::N),
-        Command::OpenProject => sc(c, Key::O),
         Command::OpenFolder => sc(cs, Key::O),
         Command::Save => sc(c, Key::S),
         Command::Export => sc(c, Key::E),
-        Command::SaveAs => sc(cs, Key::S),
         Command::Quit => sc(c, Key::Q),
         Command::Undo => sc(c, Key::Z),
         Command::Redo => sc(c, Key::Y),
@@ -243,7 +259,6 @@ fn shortcut_of(cmd: Command) -> Option<KeyboardShortcut> {
         Command::ViewNode => sc(Modifiers::NONE, Key::V),
         Command::FrameAll => sc(Modifiers::NONE, Key::F),
         Command::Fit => sc(c, Key::Num0),
-        Command::Actual => sc(c, Key::Num1),
         Command::SetWorkspace(Workspace::Dual) => sc(cs, Key::D),
         Command::Preset(p) => workspaces::preset_shortcut(p),
         Command::ToggleClean => sc(cs, Key::C),
@@ -252,7 +267,6 @@ fn shortcut_of(cmd: Command) -> Option<KeyboardShortcut> {
         Command::Copy => sc(c, Key::C),
         Command::Cut => sc(c, Key::X),
         Command::Paste => sc(c, Key::V),
-        Command::Duplicate => sc(c, Key::D),
         Command::SelectAll => sc(c, Key::A),
         Command::Compare => sc(Modifiers::NONE, Key::C),
         _ => return None,
@@ -260,27 +274,23 @@ fn shortcut_of(cmd: Command) -> Option<KeyboardShortcut> {
 }
 
 /// Commands bound to a key, most specific modifier combination first.
-const SHORTCUT_ORDER: [Command; 23] = [
-    // Ctrl+Alt+1..5 first: Ctrl+1 (100 %) would also match them, extra Alt is ignored by egui.
+const SHORTCUT_ORDER: [Command; 20] = [
     Command::Preset(Preset::Single),
     Command::Preset(Preset::Dual),
     Command::Preset(Preset::DualScopes),
     Command::Preset(Preset::DualScopesClean),
     Command::Preset(Preset::CleanOnly),
-    Command::SaveAs,
     Command::OpenFolder,
     Command::SetWorkspace(Workspace::Dual),
     Command::ToggleClean,
     Command::ToggleScopes,
     Command::NewProject,
-    Command::OpenProject,
     Command::Save,
     Command::Export,
     Command::Quit,
     Command::Undo,
     Command::Redo,
     Command::Fit,
-    Command::Actual,
     Command::ViewNode,
     Command::FrameAll,
     Command::ScanReport,
@@ -515,6 +525,9 @@ pub struct App {
     clean_win: AuxWindow,
     scopes_win: AuxWindow,
     scopes_pos: ScopesPos,
+    /// Where the scopes were before the top-bar toggle hid them.
+    scopes_restore: ScopesPos,
+    metadata_panel: crate::metadata_panel::MetadataPanel,
     /// Workspace presets, saved workspaces, intended window displays and panel sizes.
     ws: workspaces::Workspaces,
     monitors: Vec<MonitorInfo>,
@@ -524,9 +537,15 @@ pub struct App {
     cli: Cli,
     cli_applied: bool,
     last_key: Option<RequestKey>,
+    detail_size: Option<u32>,
+    detail_generation: Option<u64>,
+    preview_generation: Option<u64>,
+    shown_preview_generation: Option<u64>,
     frame_info: Option<FrameInfo>,
     last_error: Option<String>,
     show_shortcuts: bool,
+    show_settings: bool,
+    settings_project: bool,
     layout_epoch: u32,
     late_disconnect_done: bool,
     frames: u64,
@@ -567,6 +586,14 @@ pub struct App {
     tool_bench: Option<ToolBench>,
     // ---- library and safety net
     dirs: DataDirs,
+    library: Option<rawgraph_project::library::Library>,
+    library_active: Option<String>,
+    library_window: bool,
+    library_input: String,
+    library_selected: Option<String>,
+    library_delete: Option<String>,
+    library_rename: Option<String>,
+    library_pending: Option<LibraryAction>,
     thumb_cache: Option<Arc<rawgraph_project::ThumbCache>>,
     session_key: String,
     lock: Option<SessionLock>,
@@ -582,6 +609,7 @@ pub struct App {
     crash_done: bool,
     compare: Compare,
     cmp_view: SharedView,
+    cmp_handles: [crate::handles::Handles; 2],
     cmp_panes: [ext::PaneRender; 2],
     compare_started: Option<Instant>,
     compare_reported: bool,
@@ -621,11 +649,12 @@ pub struct App {
     /// `--run-export-node` has printed its report.
     cli_run_reported: bool,
     /// An open question about a save (conflict, foreign project).
-    save_flow: crate::save_flow::SaveFlow<Pending>,
     /// The History window.
     history_ui: revs::HistoryUi,
-    /// File name offered by the next "Save as" dialog (after a conflict).
-    save_as_name: Option<String>,
+    library_save_name: Option<(String, Option<Pending>)>,
+    library_new_name: Option<String>,
+    live: crate::live_save::LiveSave,
+    live_bumps: u64,
 }
 
 /// `--bench-tools`: synthetic paint and curve drags through the real render path.
@@ -685,30 +714,7 @@ impl App {
             Session::new(crate::session::fresh_project(), provider.clone())
         };
         let mut status = Status::default();
-        let mut startup_unfinished: Option<PathBuf> = None;
-        if let Some(path) = &cli.project {
-            crate::splash::stage(crate::splash::Stage::OpeningProject);
-            match session.load_project(path) {
-                Ok(note) => {
-                    if let Some(n) = note {
-                        status.info(n);
-                    }
-                    status.migration("Project", session.project.migration_notes().to_vec());
-                }
-                Err(crate::revisions::OpenError::Unfinished(_)) => {
-                    // The dialog opens with the first frame.
-                    startup_unfinished = Some(path.clone());
-                    eprintln!("--project: {} has an unfinished save beside it", path.display());
-                }
-                Err(e) => {
-                    status.error(format!("Cannot open {}: {e}", path.display()));
-                    eprintln!("--project: {e}");
-                }
-            }
-        }
-
         crate::splash::stage(crate::splash::Stage::PreparingEditor);
-        let history = History::new(&session.project.graph);
         let renderer_mode = cli.renderer.unwrap_or(settings.renderer);
         let renderer = Renderer::with_gpu(
             cc.egui_ctx.clone(),
@@ -724,6 +730,34 @@ impl App {
         );
         rawgraph_project::set_always_rewrite(settings.always_rewrite);
         let dirs = DataDirs::from_option(cli.data_dir.as_deref());
+        // Models (Depth Map) are downloaded below the data directory; their progress repaints the status bar.
+        rawgraph_engine::onnx::set_model_dir(dirs.models());
+        {
+            let ctx = cc.egui_ctx.clone();
+            rawgraph_engine::onnx::set_status_notifier(move || ctx.request_repaint());
+        }
+        let mut library = match rawgraph_project::library::Library::open(&dirs.library()) {
+            Ok(library) => Some(library),
+            Err(e) => { status.error(format!("Project library unavailable: {e}")); None }
+        };
+        let mut library_active = None;
+        if !screenshot_mode && !cli.demo && cli.open_folder.is_none() {
+            if let Some(lib) = library.as_mut() {
+                match lib.last_opened().and_then(|id| match id {
+                    Some(id) => Ok(Some((lib.load(&id)?, id))), None => Ok(None),
+                }) {
+                    Ok(Some((project, id))) => {
+                        let name = lib.list().ok().and_then(|list| list.into_iter().find(|p| p.id == id)).map(|p| p.name);
+                        session.replace_project(project, None);
+                        session.library_label = name;
+                        library_active = Some(id);
+                    }
+                    Ok(None) => {},
+                    Err(e) => status.error(format!("Cannot reopen last library project: {e}")),
+                }
+            }
+        }
+        let history = History::new(&session.project.graph);
         let thumb_cache = rawgraph_project::ThumbCache::new(&dirs.thumbs(), CACHE_BUDGET).map_err(|e| eprintln!("thumbnail cache: {e}")).ok().map(Arc::new);
         let mut live = crate::live_thumbs::LiveThumbs::new(cc.egui_ctx.clone(), provider.clone(), dirs.thumbs().join("linear"), settings.editable_thumb_gib);
         live.allow_gpu(cc.wgpu_render_state.is_some());
@@ -811,7 +845,7 @@ impl App {
             last_cpu_pixels: None,
             bench_refined: Vec::new(),
             last_frame_at: None,
-            viewer: Viewer::with_preferences(settings.click_zoom, settings.wheel_navigates),
+            viewer: Viewer::with_preferences(settings.click_zoom),
             filmstrip,
             quick_preview: crate::quick_preview::QuickPreview::new(cc.egui_ctx.clone(), thumb_cache.clone()),
             quick_generation: 0,
@@ -819,7 +853,7 @@ impl App {
             placeholder_src: "",
             first_frame: cli_first_frame,
             editor,
-            scope_panel: ScopePanel::new(),
+            scope_panel: { let mut panel = ScopePanel::new(); panel.apply_preferences(&settings.scope_panel); panel },
             scope_ms: 0.0,
             scope_worker_ms: 0.0,
             prefetch,
@@ -828,6 +862,8 @@ impl App {
             clean_win: AuxWindow::from_state(clean_state),
             scopes_win: AuxWindow::from_state(scopes_state),
             scopes_pos,
+            scopes_restore: ScopesPos::BottomRight,
+            metadata_panel: Default::default(),
             ws,
             monitors: Vec::new(),
             monitors_at: None,
@@ -836,9 +872,15 @@ impl App {
             cli,
             cli_applied: false,
             last_key: None,
+            detail_size: None,
+            detail_generation: None,
+            preview_generation: None,
+            shown_preview_generation: None,
             frame_info: None,
             last_error: None,
             show_shortcuts: false,
+            show_settings: false,
+            settings_project: false,
             layout_epoch: 0,
             late_disconnect_done: false,
             frames: 0,
@@ -870,6 +912,14 @@ impl App {
             tools: Tools::default(),
             tool_bench: None,
             dirs,
+            library,
+            library_active,
+            library_window: false,
+            library_input: String::new(),
+            library_selected: None,
+            library_delete: None,
+            library_rename: None,
+            library_pending: None,
             thumb_cache,
             session_key,
             lock,
@@ -884,6 +934,7 @@ impl App {
             crash_done: false,
             compare: Compare::default(),
             cmp_view: SharedView::default(),
+            cmp_handles: Default::default(),
             cmp_panes: [ext::PaneRender::default(), ext::PaneRender::default()],
             compare_started: None,
             compare_reported: false,
@@ -910,9 +961,11 @@ impl App {
             export_queue: std::collections::VecDeque::new(),
             cli_run_started: false,
             cli_run_reported: false,
-            save_flow: crate::save_flow::SaveFlow::default(),
             history_ui: revs::HistoryUi::default(),
-            save_as_name: None,
+            library_save_name: None,
+            library_new_name: None,
+            live: crate::live_save::LiveSave::with_enabled(settings.live_save),
+            live_bumps: 0,
         };
         app.source_seen = node_ui::source_states(&app.session.project.graph);
         app.tool_bench = app.cli.bench_tools.then(|| ToolBench {
@@ -930,9 +983,6 @@ impl App {
         });
         app.start_capture_refresh(&cc.egui_ctx);
         app.start_missing_check(&cc.egui_ctx);
-        if let Some(path) = startup_unfinished {
-            app.ask_unfinished(path.clone(), ext::Retry::Open(path));
-        }
         if let Some(folder) = app.cli.open_folder.clone() {
             app.start_scan(&cc.egui_ctx, folder);
         }
@@ -943,15 +993,14 @@ impl App {
 
     fn run(&mut self, cmd: Command, ctx: &egui::Context) {
         match cmd {
-            Command::NewProject => self.guard(Pending::NewProject, ctx),
-            Command::OpenProject => self.guard(Pending::OpenProject, ctx),
+            Command::ProjectManager => self.library_window = true,
+            Command::NewProject => self.library_new_name = Some(String::new()),
             Command::OpenDemo => self.guard(Pending::OpenDemo, ctx),
             Command::OpenFolder => self.open_dialog(DialogKind::OpenFolder),
-            Command::Save => self.save_project(None, None, ctx),
+            Command::Save => self.save_project(None, ctx),
             Command::History => self.history_ui.open = !self.history_ui.open,
             Command::Export => self.show_export = !self.show_export,
             Command::RunExportNodes => self.open_run_nodes(),
-            Command::SaveAs => self.open_dialog(DialogKind::SaveAs(None)),
             Command::ImportGraph => self.open_dialog(DialogKind::ImportGraph),
             Command::ExportGraph => self.open_dialog(DialogKind::ExportGraph),
             Command::Quit => self.guard(Pending::Quit, ctx),
@@ -979,7 +1028,6 @@ impl App {
             Command::Copy => self.editor.request(EditOp::Copy),
             Command::Cut => self.editor.request(EditOp::Cut),
             Command::Paste => self.editor.request(EditOp::Paste),
-            Command::Duplicate => self.editor.request(EditOp::Duplicate),
             Command::SelectAll => self.editor.request(EditOp::SelectAll),
             Command::SaveRecipe => self.editor.request(EditOp::SaveRecipe),
             Command::ManageRecipes => self.editor.request(EditOp::ManageRecipes),
@@ -1005,7 +1053,6 @@ impl App {
             }
             Command::FrameAll => self.editor.request_frame_all(),
             Command::Fit => { if self.compare.active() { self.cmp_view = SharedView::default(); } else { self.viewer.fit(); } },
-            Command::Actual => { if self.compare.active() { self.cmp_view.mode = crate::viewer::ZoomMode::Custom(1.0 / ctx.pixels_per_point().max(0.1)); self.cmp_view.pan = egui::Vec2::ZERO; } else { self.viewer.actual_size(ctx.pixels_per_point()); } },
             Command::SetWorkspace(w) => self.set_workspace(w),
             Command::Preset(p) => self.apply_key(p.slug()),
             Command::ToggleClean => self.toggle_role(WindowRole::CleanFeed),
@@ -1014,6 +1061,15 @@ impl App {
                 self.set_scopes_pos(next);
             }
             Command::SetScopesPos(p) => self.set_scopes_pos(p),
+            Command::TogglePanel(panel) => match panel {
+                PanelToggle::Gallery => self.ws.layout.show_filmstrip = !self.ws.layout.show_filmstrip,
+                PanelToggle::Metadata => self.ws.layout.show_metadata = !self.ws.layout.show_metadata,
+                PanelToggle::Controls => self.ws.layout.show_inspector = !self.ws.layout.show_inspector,
+                PanelToggle::Scopes => {
+                    let next = if self.scopes_pos == ScopesPos::Hidden { self.scopes_restore } else { ScopesPos::Hidden };
+                    self.set_scopes_pos(next);
+                }
+            },
             Command::ResetLayout => {
                 let defaults = if self.workspace == Workspace::Dual { MainLayout::dual() } else { MainLayout::default() };
                 self.ws.layout = MainLayout { scopes_pos: self.ws.layout.scopes_pos, ..defaults };
@@ -1030,7 +1086,7 @@ impl App {
 
     /// Asks about unsaved changes before an action that replaces the document.
     fn guard(&mut self, p: Pending, ctx: &egui::Context) {
-        if self.session.dirty && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() {
+        if self.session.dirty && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() && !self.flush_live() {
             self.prompt = Some(p);
         } else {
             self.execute(p, ctx);
@@ -1048,16 +1104,9 @@ impl App {
             return;
         }
         match p {
-            Pending::NewProject => {
-                self.cancel_scan();
-                self.discard_own_recovery();
-                self.session.new_project();
-                self.after_document_change();
-                self.status.clear_notes();
-                self.status.info("New project");
-            }
-            Pending::OpenProject => self.open_dialog(DialogKind::OpenProject),
+            Pending::LibraryAction => self.execute_library_action(ctx),
             Pending::OpenDemo => {
+                self.library_active = None;
                 self.cancel_scan();
                 self.discard_own_recovery();
                 self.session.enter_demo();
@@ -1073,6 +1122,7 @@ impl App {
 
     /// Resets everything derived from the previous document.
     fn after_document_change(&mut self) {
+        self.live.reset();
         self.history.reset(&self.session.project.graph);
         self.filmstrip.thumbs.clear();
         self.filmstrip.live.reset();
@@ -1081,7 +1131,7 @@ impl App {
         self.frame_info = None;
         self.last_error = None;
         self.scope_panel.clear();
-        self.viewer = Viewer::with_preferences(self.viewer.click_zoom, self.viewer.wheel_navigates);
+        self.viewer = Viewer::with_preferences(self.viewer.click_zoom);
         self.scan_report = None;
         self.capture_job = None;
         self.scopes_stale = false;
@@ -1134,9 +1184,9 @@ impl App {
         let (title, start) = (
             match &kind {
                 DialogKind::ExportFolder => "Choose the export folder",
-                DialogKind::OpenProject => "Open project",
                 DialogKind::OpenFolder => "Open folder",
-                DialogKind::SaveAs(_) => "Save project",
+                DialogKind::ImportProject => "Import project package",
+                DialogKind::ExportProject(_) => "Export a copy of the project",
                 DialogKind::ImportGraph => "Import graph",
                 DialogKind::ExportGraph => "Export graph",
                 DialogKind::LocateFile(_) => "Locate the file",
@@ -1149,9 +1199,7 @@ impl App {
             self.session.project_path.as_ref().and_then(|p| p.parent()).map(std::path::Path::to_path_buf),
         );
         let which = match &kind {
-            DialogKind::OpenProject => 0,
             DialogKind::OpenFolder => 1,
-            DialogKind::SaveAs(_) => 2,
             DialogKind::ImportGraph => 3,
             DialogKind::ExportGraph => 4,
             DialogKind::ExportFolder => 5,
@@ -1160,20 +1208,25 @@ impl App {
             DialogKind::SourceFolder(_) | DialogKind::NodeExportFolder(_) => 8,
             DialogKind::LutFile(_) => 9,
             DialogKind::CaptionSheet => 10,
+            DialogKind::ImportProject => 11,
+            DialogKind::ExportProject(_) => 12,
         };
-        let name = self.save_as_name.take().unwrap_or_else(|| format!("{}{PROJECT_EXT}", self.session.project_name().replace("Untitled project", "untitled")));
+        let export_name = match &kind {
+            DialogKind::ExportProject(id) => self.library.as_ref().and_then(|l| l.list().ok()).and_then(|l| l.into_iter().find(|p| &p.id == id)).map(|p| p.name),
+            _ => None,
+        }.unwrap_or_else(|| "project".to_owned());
         let _ = std::thread::Builder::new().name("rawgraph-dialog".into()).spawn(move || {
             let mut d = rfd::FileDialog::new().set_title(title);
             if let Some(s) = start {
                 d = d.set_directory(s);
             }
             let picked = match which {
-                0 => d.add_filter("RawGraph project (*.rawgraph)", &["rawgraph"]).pick_file(),
                 1 | 5 | 7 | 8 => d.pick_folder(),
                 6 => d.pick_file(),
                 9 => d.add_filter("Cube LUT (*.cube)", &["cube", "CUBE", "Cube"]).pick_file(),
                 10 => d.add_filter("Caption sheet (*.xlsx, *.csv)", &["xlsx", "xlsm", "xls", "ods", "csv", "tsv"]).pick_file(),
-                2 => d.set_file_name(name).add_filter("RawGraph project (*.rawgraph)", &["rawgraph"]).save_file(),
+                11 => d.add_filter("RawGraph project package (*.rawgraph)", &["rawgraph"]).pick_file(),
+                12 => d.set_file_name(format!("{export_name}.rawgraph")).add_filter("RawGraph project package (*.rawgraph)", &["rawgraph"]).save_file(),
                 3 => d.add_filter("RawGraph graph (*.rawgraph.json)", &["json"]).pick_file(),
                 _ => d.set_file_name(format!("graph{GRAPH_EXT}")).add_filter("RawGraph graph (*.rawgraph.json)", &["json"]).save_file(),
             };
@@ -1192,12 +1245,12 @@ impl App {
         let Some(d) = self.dialog.take() else { return };
         let Some(path) = result else { return };
         match d.kind {
-            // The current project stays open if that fails.
-            DialogKind::OpenProject => self.open_project_path(&path, ctx),
             DialogKind::OpenFolder => self.start_scan(ctx, path),
             DialogKind::ExportFolder => self.export_ui.out_dir = path.to_string_lossy().into_owned(),
             DialogKind::LocateFile(id) => self.locate_file(id, path),
             DialogKind::CaptionSheet => self.caption_sheet_picked(path),
+            DialogKind::ImportProject => self.library_import_package(&path),
+            DialogKind::ExportProject(id) => self.library_export_package(&id, path),
             DialogKind::SourceFolder(node) => {
                 let folder = path.to_string_lossy().into_owned();
                 if !node_ui::set_source_folder(&mut self.session.project.graph, node, Some(folder)) {
@@ -1222,7 +1275,6 @@ impl App {
                     self.check_relink_folder();
                 }
             }
-            DialogKind::SaveAs(then) => self.save_project(Some(ensure_extension(path, PROJECT_EXT, Some(".json"))), then, ctx),
             DialogKind::ImportGraph => match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| Graph::from_json_repaired(&t).map_err(|e| e.to_string())) {
                 Ok((g, notes)) => {
                     self.session.set_graph(g);
@@ -1243,20 +1295,52 @@ impl App {
         }
     }
 
-    /// Saves to `path` or the project's own path as a new revision; opens "Save as" if there is
-    /// none. `then` is carried out only once the save has really been written (a conflict or
-    /// a failure keeps the project open and changed).
-    fn save_project(&mut self, path: Option<PathBuf>, then: Option<Pending>, ctx: &egui::Context) {
+    /// Saves the open project into the library. Untitled work asks for a project name first
+    /// (never for a file). `then` runs only once the save has really been written; a failure
+    /// or conflict keeps the project open and changed.
+    fn save_project(&mut self, then: Option<Pending>, ctx: &egui::Context) {
         if self.session.demo {
             self.status.error("The demo images are not a project; open a folder first");
             return;
         }
-        let Some(target) = path.or_else(|| self.session.project_path.clone()) else {
-            self.open_dialog(DialogKind::SaveAs(then));
+        if self.library_active.is_some() {
+            if self.write_library_revision() {
+                if let Some(next) = then { self.execute(next, ctx); }
+            }
             return;
-        };
-        let outcome = self.save_flow.save(&mut self.session, &target, then);
-        self.after_save(outcome, ctx);
+        }
+        if self.library.is_none() {
+            self.status.error("Project library unavailable; changes remain open");
+            return;
+        }
+        self.library_save_name = Some((String::new(), then));
+    }
+
+    /// One library write of the active project. Returns false (and keeps the dirty state) on failure.
+    fn write_library_revision(&mut self) -> bool {
+        let started = Instant::now();
+        let mut project = self.session.saveable_project();
+        let snapshot = started.elapsed();
+        let summary = self.session.save_summary();
+        let result = self.library.as_mut().ok_or_else(|| "Project library unavailable".to_owned())
+            .and_then(|lib| lib.save(&mut project, &summary).map_err(|e| e.to_string()));
+        if std::env::var_os("RAWGRAPH_LOG_SAVE_TIMING").is_some() {
+            eprintln!("library save: snapshot={snapshot:?} total={:?} success={}", started.elapsed(), result.is_ok());
+        }
+        match result {
+            Ok(revision) => {
+                self.session.library_saved(project);
+                self.discard_own_recovery();
+                self.live.saved();
+                self.status.info(format!("Saved {} (revision {revision})", self.session.project_name()));
+                true
+            }
+            Err(e) => {
+                self.live.failed(self.live_token(), e.clone());
+                self.status.error(format!("Save failed; changes remain open. Fix the problem and choose Retry save (or press Ctrl+S). For a revision conflict, export a project copy first: {e}"));
+                false
+            }
+        }
     }
 
     // ----------------------------------------------------------------- export
@@ -1420,7 +1504,7 @@ impl App {
         let absolute = std::path::absolute(&folder).unwrap_or_else(|_| folder.clone());
         self.session.scan_count = Some((crate::session::folder_key(&absolute.to_string_lossy()), recursive, 0));
         self.session.scan_folder = Some((absolute.clone(), recursive));
-        self.scan = Some(ScanJob::start(ctx.clone(), self.session.project.clone(), folder.clone(), recursive));
+        self.scan = Some(ScanJob::start(ctx.clone(), self.session.project.clone(), folder.clone(), recursive, self.viewer_render_pending()));
         self.status.info(format!("Scanning {}", folder.display()));
     }
 
@@ -1518,9 +1602,6 @@ impl App {
         apply_cli_state(&mut self.session, &cli);
         self.history.reset(&self.session.project.graph);
         self.editor.request_frame_all();
-        if let Some(path) = &cli.save_project {
-            self.cli_save_project(path, cli.simulate_conflict);
-        }
         if cli.open_history || cli.select_revision.is_some() {
             self.history_ui.open = true;
             self.history_ui.selected = cli.select_revision;
@@ -1543,8 +1624,21 @@ impl App {
         self.start_export(ctx);
     }
 
+    fn viewer_render_pending(&self) -> bool {
+        (self.last_key.is_some() && self.renderer.pending() && self.renderer.is_alive())
+            || (self.compare.active() && self.cmp_panes.iter().enumerate().any(|(i, pane)| {
+                self.pane_key(i).is_some() && pane.key.is_some()
+                    && pane.renderer.as_ref().is_some_and(|r| r.pending() && r.is_alive())
+            }))
+    }
+
+    fn update_scan_viewer_priority(&self) {
+        if let Some(scan) = &self.scan { scan.set_viewer_pending(self.viewer_render_pending()); }
+    }
+
     fn poll_renderer(&mut self, ctx: &egui::Context) {
         let reply = self.renderer.poll();
+        self.update_scan_viewer_priority();
         if self.last_key.is_none() {
             self.renderer.take_refined();
             self.renderer.take_histogram();
@@ -1572,6 +1666,9 @@ impl App {
             }
             match reply {
                 Reply::Frame(f) => {
+                    if Some(f.generation) == self.preview_generation {
+                        self.shown_preview_generation = Some(f.generation);
+                    }
                     if !self.compare.active() { self.scopes_stale = false; }
                     self.apply_frame(ctx, &f);
                 }
@@ -1696,7 +1793,11 @@ impl App {
         let node = self.primary_target().node;
         let key = (self.neutral_graph(), node, self.session.images_gen, self.session.scan_found());
         if self.gallery_key.as_ref() != Some(&key) {
-            if !self.session.scanning || self.gallery_key.as_ref().is_none_or(|old| old.0 != key.0 || old.1 != key.1) {
+            // Keep the last collection for this node while the latest graph and
+            // metadata are evaluated. Pixel edits must not tear down the filmstrip;
+            // real membership changes replace this snapshot when the worker replies.
+            // A different target must never inherit another node's collection.
+            if self.gallery_result.as_ref().is_some_and(|result| result.view_node != node) {
                 self.gallery_result = None;
             }
             if node.is_some() {
@@ -1729,7 +1830,7 @@ impl App {
         };
         let viewer = if self.compare.active() { &mut self.cmp_panes[1].viewer } else { &mut self.viewer };
         let Some((image, node)) = target else {
-            if viewer.preview_image.is_some() { *viewer = Viewer::with_preferences(viewer.click_zoom, viewer.wheel_navigates); }
+            if viewer.preview_image.is_some() { *viewer = Viewer::with_preferences(viewer.click_zoom); }
             return;
         };
         // The gallery already renders the Primary viewer's node for every photo, so its
@@ -1790,7 +1891,7 @@ impl App {
     fn submit_if_needed(&mut self) {
         let Some((image, node, port)) = self.single_viewer_request() else {
             if self.last_key.take().is_some() {
-                self.viewer = Viewer::with_preferences(self.viewer.click_zoom, self.viewer.wheel_navigates);
+                self.viewer = Viewer::with_preferences(self.viewer.click_zoom);
                 self.frame_info = None;
                 self.last_error = None;
                 if !self.compare.active() {
@@ -1798,11 +1899,14 @@ impl App {
                     self.scopes_stale = false;
                 }
             }
+            self.update_scan_viewer_priority();
             return;
         };
         // The panels need a few frames to settle; asking before that would use
         // default scope settings and cost a second render.
-        if self.frames < SETTLE_FRAMES || (!self.compare.active() && Self::gallery_members(self.gallery_result.as_ref(), self.primary_target()).is_none()) {
+        // During a scan, the renderer can validate the selected image on its own. Do not
+        // queue it behind the gallery's whole-collection membership calculation.
+        if self.frames < SETTLE_FRAMES || (!self.session.scanning && !self.compare.active() && Self::gallery_members(self.gallery_result.as_ref(), self.primary_target()).is_none()) {
             return;
         }
         let scopes = (!self.compare.active() && self.scopes_pos != ScopesPos::Hidden).then(|| self.scope_panel.prepare_settings());
@@ -1818,12 +1922,20 @@ impl App {
             .map(|n| n.id)
             .filter(|_| port.is_none());
         let mut key = RequestKey::for_image(&self.session, image, node, port, scopes, overlay);
+        if let Some(preview) = self.tools.handles.preview_graph(&self.session, image).filter(|_| self.ws.layout.show_inspector && !self.compare.active()) {
+            key.graph = preview;
+        }
         key.overlay_frame = overlay_frame.clone();
         key.histogram = histogram;
         key.mode = self.renderer_mode;
         key.compare = self.compare.active();
         key.timing = self.timing_debug;
         if self.last_key.as_ref() != Some(&key) {
+            self.detail_size = None;
+            self.detail_generation = None;
+            if let Some(scan) = &self.scan {
+                scan.set_viewer_pending(self.renderer.is_alive() || self.viewer_render_pending());
+            }
             if self.last_key.as_ref().is_some_and(|k| k.preview != key.preview) {
                 self.prefetch.forget();
             }
@@ -1840,14 +1952,44 @@ impl App {
             self.viewer.excluded = None;
             self.viewer.error = None;
             self.viewer.rendering();
-            self.renderer.submit_with(self.session.project.graph.clone(), node, port, key.image, self.session.view, key.scopes.clone(), key.overlay, hints);
+            self.preview_generation = Some(self.renderer.submit_with(key.graph.clone(), node, port, key.image, self.session.view, key.scopes.clone(), key.overlay, hints));
             self.submits += 1;
             self.submitted_at = Some(Instant::now());
             self.last_key = Some(key);
         }
     }
 
+    fn submit_detail_if_needed(&mut self, ctx: &egui::Context, gesture: bool) {
+        if self.compare.active() || gesture || self.viewer.awaiting_final() { return; }
+        if self.preview_generation.is_none() || self.preview_generation != self.shown_preview_generation { return; }
+        let Some(key) = self.last_key.as_ref() else { return };
+        let Some((w, h)) = self.session.provider.full_size_of(key.image) else { return };
+        let max = w.max(h).min(ctx.input(|i| i.max_texture_side) as u32);
+        let wanted = self.viewer.detail_coverage;
+        if wanted <= key.preview as f32 * 1.1 || max <= key.preview {
+            if self.detail_generation.take().is_some() && self.renderer.pending() {
+                self.renderer.cancel_pending();
+                self.viewer.stop_rendering();
+                self.detail_size = None;
+            }
+            return;
+        }
+        let mut size = key.preview;
+        while (size as f32) < wanted / 1.1 && size < max {
+            size = size.saturating_mul(2).min(max);
+        }
+        if self.detail_size == Some(size) { return; }
+        if self.renderer.pending() && self.detail_generation.is_none() { return; }
+        let provider = Arc::new(crate::provider::SizedProvider::new(self.session.provider.clone(), size));
+        let hints = GpuHints { cpu_reason: Some("zoom detail".into()), preview: size, ..GpuHints::default() };
+        let generation = self.renderer.submit_request(key.graph.clone(), key.node, key.port, key.image, key.view, None, key.overlay, hints, Some(provider));
+        self.detail_size = Some(size);
+        self.detail_generation = Some(generation);
+        self.viewer.rendering();
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) -> Vec<Command> {
+        if self.library_window || crate::dropdown::menu_has_keyboard(ctx) { return Vec::new(); }
         let typing = ctx.egui_wants_keyboard_input();
         let mut cmds = Vec::new();
         // Alternative redo binding; must be checked before Ctrl+Z.
@@ -1868,7 +2010,7 @@ impl App {
 
     /// 0-5 rating, P/X/U flags, 6-9 colour labels, K for the keyword field (when no text field has focus).
     fn handle_culling(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.session.demo {
+        if ctx.egui_wants_keyboard_input() || crate::dropdown::menu_has_keyboard(ctx) || self.session.demo {
             return;
         }
         let pressed = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
@@ -2597,6 +2739,27 @@ impl App {
 
     // ---------------------------------------------------------------------- UI
 
+    /// The panel toggles at the right end of the menu bar. Every button has the width of its label,
+    /// so nothing moves when a panel opens or closes.
+    fn panel_toggles(&self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
+        use crate::icons::{panel_toggle, Icon};
+        let layout = &self.ws.layout;
+        let panels = [
+            (PanelToggle::Gallery, Icon::Gallery, "Gallery", layout.show_filmstrip),
+            (PanelToggle::Scopes, Icon::Scopes, "Scopes", self.scopes_pos != ScopesPos::Hidden),
+            (PanelToggle::Metadata, Icon::Metadata, "Metadata", layout.show_metadata),
+            (PanelToggle::Controls, Icon::Controls, "Controls", layout.show_inspector),
+        ];
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (panel, icon, label, open) in panels.into_iter().rev() {
+                if panel_toggle(ui, crate::icons::toggle_id(label), icon, label, open).clicked() {
+                    cmds.push(Command::TogglePanel(panel));
+                }
+            }
+        });
+    }
+
     fn menu_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
         let ctx = ui.ctx().clone();
         let can_undo = self.history.can_undo();
@@ -2604,13 +2767,8 @@ impl App {
         let has_sel = self.session.selected_node.is_some();
         let clean_open = self.clean_win.is_open();
         let scopes_pos = self.scopes_pos;
-        let preview = self.session.provider.preview_size();
         let has_report = self.scan_report.is_some();
         let show_overlay = self.show_mask_overlay;
-        let mut new_preview = None;
-        let mut thumb_budget = self.filmstrip.live.budget();
-        let renderer_mode = self.renderer_mode;
-        let mut new_renderer = None;
         let item_tip = |ui: &mut egui::Ui, cmds: &mut Vec<Command>, label: &str, cmd: Command, enabled: bool, tip: &str| {
             let mut button = egui::Button::new(label);
             if let Some(s) = shortcut_of(cmd) {
@@ -2632,13 +2790,14 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 item(ui, cmds, "New project", Command::NewProject, true);
-                item(ui, cmds, "Open project...", Command::OpenProject, true);
+                item_tip(ui, cmds, "Project library...", Command::ProjectManager, true, "Create, open, rename, duplicate and delete the projects kept in the local library");
+
                 item(ui, cmds, "Open folder...", Command::OpenFolder, true);
                 item(ui, cmds, "Import ratings and keywords from XMP...", Command::ImportXmp, true);
                 ui.separator();
                 item(ui, cmds, "Save", Command::Save, true);
-                item(ui, cmds, "Save as...", Command::SaveAs, true);
-                item_tip(ui, cmds, "History...", Command::History, true, "The revisions saved in this project file; an older graph can be restored");
+
+                item_tip(ui, cmds, "History...", Command::History, true, "The revisions saved in this project; an older graph can be restored");
                 ui.separator();
                 item(ui, cmds, "Export...", Command::Export, true);
                 item_tip(ui, cmds, "Run Export nodes...", Command::RunExportNodes, true, "Runs the Export nodes of the graph one after another");
@@ -2657,7 +2816,6 @@ impl App {
                 item_tip(ui, cmds, "Copy", Command::Copy, has_nodes, note);
                 item_tip(ui, cmds, "Cut", Command::Cut, has_nodes, note);
                 item_tip(ui, cmds, "Paste", Command::Paste, true, note);
-                item_tip(ui, cmds, "Duplicate", Command::Duplicate, has_nodes, note);
                 item(ui, cmds, "Select all nodes", Command::SelectAll, true);
                 ui.separator();
                 item_tip(ui, cmds, "Save selection as recipe...", Command::SaveRecipe, has_nodes, note);
@@ -2684,40 +2842,15 @@ impl App {
                     self.timing_gpu_tail = false;
                 }
             });
-            ui.menu_button("View", |ui| {
+            let view_menu = ui.menu_button("View", |ui| {
                 ui.menu_button("Workspace", |ui| self.workspace_menu(ui));
                 ui.separator();
-                ui.label(RichText::new("Viewer click zoom (relative to fit)").weak());
-                ui.radio_value(&mut self.viewer.click_zoom, 2.0, "2× fit");
-                ui.radio_value(&mut self.viewer.click_zoom, 3.0, "3× fit");
-                ui.label(RichText::new("Viewer wheel / swipe").weak());
-                ui.radio_value(&mut self.viewer.wheel_navigates, false, "Zoom");
-                ui.radio_value(&mut self.viewer.wheel_navigates, true, "Navigate images");
-                ui.separator();
-                let mut rewrite = rawgraph_project::always_rewrite();
-                if ui.checkbox(&mut rewrite, "Always rewrite the whole project file").on_hover_text("Saves by writing a complete new file instead of updating the project file in place. Used automatically on network drives and in sync folders (Nextcloud, Dropbox, OneDrive).").changed() {
-                    rawgraph_project::set_always_rewrite(rewrite);
-                }
-                ui.separator();
-                ui.label(RichText::new("Preview size (long edge)").weak());
-                for n in PREVIEW_SIZES {
-                    if ui.radio(preview == n, format!("{n} px")).clicked() {
-                        new_preview = Some(n);
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                ui.menu_button("Editable thumbnail cache", |ui| {
-                    ui.add(egui::DragValue::new(&mut thumb_budget).range(0..=128).suffix(" GiB"));
-                    ui.label("0 keeps editable bases in memory only.");
-                });
-                ui.label(RichText::new("Renderer").weak());
-                let tip = "Automatic runs the last pointwise nodes and the display transform on the GPU and falls back to the CPU when that is not possible.\nExport, collection counts and the compare view's reference image always use the CPU.";
-                for m in [RendererMode::Auto, RendererMode::Cpu] {
-                    if ui.radio(renderer_mode == m, m.label()).on_hover_text(tip).clicked() {
-                        new_renderer = Some(m);
-                        ui.close();
-                    }
+                let settings_button = ui.button("Settings...");
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-settings-menu"), settings_button.rect));
+                if settings_button.clicked() {
+                    self.show_settings = true;
+                    ui.close();
                 }
                 ui.separator();
                 let clean_label = if clean_open { "Close clean feed" } else { "Clean feed" };
@@ -2756,31 +2889,128 @@ impl App {
                 }
                 ui.separator();
                 item(ui, cmds, "Fit", Command::Fit, true);
-                item(ui, cmds, "100 %", Command::Actual, true);
                 item(ui, cmds, "Last scan report", Command::ScanReport, has_report);
                 ui.separator();
                 item(ui, cmds, "Reset layout", Command::ResetLayout, true);
                 ui.separator();
                 item(ui, cmds, "Clear thumbnail cache...", Command::ClearThumbCache, true);
             });
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-view-menu"), view_menu.response.rect));
+            #[cfg(not(test))]
+            let _ = view_menu;
             ui.menu_button("Help", |ui| {
                 item(ui, cmds, "Shortcuts", Command::Shortcuts, true);
                 item(ui, cmds, "Open demo images", Command::OpenDemo, true);
             });
+            self.panel_toggles(ui, cmds);
         });
-        if thumb_budget != self.filmstrip.live.budget() { self.filmstrip.live.set_budget(thumb_budget); }
-        if let Some(n) = new_preview {
-            self.session.provider.set_preview_size(n);
-        }
-        if let Some(m) = new_renderer {
-            self.renderer_mode = m;
-        }
+
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings { return; }
+        let mut open = self.show_settings;
+        let area = self.window_area;
+        egui::Window::new("Settings").open(&mut open).default_width(470.0).constrain_to(area).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.settings_project, false, "Program");
+                ui.selectable_value(&mut self.settings_project, true, "Project");
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().max_height((area.height() * 0.7).max(100.0)).show(ui, |ui| {
+                if self.settings_project {
+                    ui.heading("Project");
+                    ui.label("Project-specific settings are edited in the Source, Develop and Export node controls and saved with the project.");
+                    ui.label("View tone is a session setting under Program, not saved in the project.");
+                } else {
+                    ui.heading("Viewer");
+                    ui.horizontal(|ui| {
+                        ui.label("View tone (session only)");
+                        for t in crate::session::ViewTone::ALL {
+                            let response = ui.selectable_value(&mut self.session.view.tone, t, t.label());
+                            if t == crate::session::ViewTone::Aces { response.on_hover_text("Approximation of ACES 1.x SDR, not the reference transform."); }
+                        }
+                    });
+                    ui.label(RichText::new("Affects preview and scopes; exports can optionally apply it (EXR stays linear).").weak());
+                    ui.separator();
+                    ui.heading("Performance");
+                    let mut preview = self.session.provider.preview_size();
+                    egui::ComboBox::from_id_salt("settings-preview").selected_text(format!("{preview} px")).show_ui(ui, |ui| {
+                        for n in PREVIEW_SIZES { ui.selectable_value(&mut preview, n, format!("{n} px")); }
+                    });
+                    if preview != self.session.provider.preview_size() { self.session.provider.set_preview_size(preview); }
+                    ui.label("Preview size (long edge)");
+                    ui.horizontal(|ui| {
+                        ui.label("Renderer");
+                        for m in [RendererMode::Auto, RendererMode::Cpu] {
+                            ui.radio_value(&mut self.renderer_mode, m, m.label()).on_hover_text("Automatic uses the GPU where possible and falls back to CPU. Export, collection counts and the compare reference always use CPU.");
+                        }
+                    });
+                    let mut budget = self.filmstrip.live.budget();
+                    ui.horizontal(|ui| {
+                        ui.label("Editable thumbnail cache");
+                        ui.add(egui::DragValue::new(&mut budget).range(0..=128).suffix(" GiB"));
+                    });
+                    if budget != self.filmstrip.live.budget() { self.filmstrip.live.set_budget(budget); }
+                    ui.label(RichText::new("0 keeps editable bases in memory only.").weak());
+                    ui.separator();
+                    ui.heading("Saving");
+                    ui.checkbox(&mut self.live.enabled, "Live Save").on_hover_text("Save the open project into the library a moment after you stop editing. Switching projects and closing always save first.");
+                    let mut rewrite = rawgraph_project::always_rewrite();
+                    if ui.checkbox(&mut rewrite, "Always rewrite the whole project file").on_hover_text("Write a complete new file instead of updating in place. Used automatically on network drives and in sync folders.").changed() {
+                        rawgraph_project::set_always_rewrite(rewrite);
+                    }
+                }
+            });
+        });
+        self.show_settings = open;
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let ppp = ui.ctx().pixels_per_point();
+        let row = ui.available_rect_before_wrap();
+        let mut button = ui.new_child(egui::UiBuilder::new().id_salt("project-manager-button").max_rect(row)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let response = crate::icons::button(&mut button, crate::icons::Icon::Home, "Project Manager", true);
+        if response.clicked() {
+            self.library_window = true;
+        }
+        // Lay out status content independently so it cannot cover or displace the button.
+        let mut details = row;
+        details.max.x = (response.rect.left() - ui.spacing().item_spacing.x).max(row.left());
+        let mut status = ui.new_child(egui::UiBuilder::new().id_salt("status-details").max_rect(details));
+        status.set_clip_rect(details.intersect(ui.clip_rect()));
+        self.status_details(&mut status);
+        let mut used = row;
+        used.max.y = response.rect.bottom().max(status.min_rect().bottom());
+        ui.allocate_rect(used, egui::Sense::hover());
+    }
+
+    /// Download / load progress of a bundled model (Depth Map); a failure stays visible until the next attempt.
+    fn model_status(&self, ui: &mut egui::Ui) {
+        use rawgraph_engine::onnx::{model_status, ModelStatus};
+        let status = model_status();
+        match &status {
+            ModelStatus::Idle | ModelStatus::Ready { .. } => return,
+            ModelStatus::Failed { .. } => {
+                ui.label(RichText::new(status.to_string()).color(egui::Color32::from_rgb(255, 120, 100)));
+            }
+            _ => {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(RichText::new(status.to_string()).color(egui::Color32::from_rgb(255, 190, 90)));
+            }
+        }
+        ui.separator();
+    }
+
+    fn status_details(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
+            // Place the recovery indicator before variable-width status and job content.
+            let last = self.last_recovery_ms.map_or_else(|| "No recovery copy has been written yet.".to_owned(), |ms| format!("Last recovery copy: {}", crate::clock::local_stamp(ms)));
+            ui.label(RichText::new("autosave").weak().small()).on_hover_text(format!("{last}\nWhile there are unsaved changes a copy is kept every minute so a crash loses little."));
+            ui.separator();
             self.project_status(ui);
+            self.model_status(ui);
             if let Some(e) = self.session.current_entry() {
                 ui.label(RichText::new(display_name(e)).strong());
             }
@@ -2815,15 +3045,13 @@ impl App {
             }
             if self.viewer.texture_id().is_some() {
                 ui.separator();
-                ui.label(format!("zoom {:.0} %", self.viewer.zoom_percent(ppp)));
+                let mode = if self.compare.active() { self.cmp_view.mode } else { self.viewer.mode };
+                ui.label(format!("zoom {}", crate::viewer::zoom_label(mode)));
             }
             if let Some(note) = self.display_note() {
                 ui.separator();
                 ui.label(RichText::new("display missing").color(egui::Color32::from_rgb(255, 190, 90))).on_hover_text(format!("{note}. The windows return to their displays when these are connected again."));
             }
-            ui.separator();
-            let last = self.last_recovery_ms.map_or_else(|| "No recovery copy has been written yet.".to_owned(), |ms| format!("Last recovery copy: {}", crate::clock::local_stamp(ms)));
-            ui.label(RichText::new("autosave").weak().small()).on_hover_text(format!("{last}\nWhile there are unsaved changes a copy is kept every minute so a crash loses little."));
             let mut cancel_xmp = false;
             if let Some(job) = &self.xmp_job {
                 ui.separator();
@@ -2872,6 +3100,8 @@ impl App {
             // Right side: transient notice, else the first problem.
             let mut dismiss_notes = false;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Notices are lower priority than the controls already laid out on the left.
+                ui.set_clip_rect(ui.clip_rect().intersect(ui.available_rect_before_wrap()));
                 if let Some((text, is_error)) = self.status.current() {
                     let color = if is_error { egui::Color32::from_rgb(255, 150, 120) } else { egui::Color32::from_gray(210) };
                     ui.label(RichText::new(text).color(color));
@@ -2948,7 +3178,7 @@ Click to dismiss")).clicked();
                 ("Shift/Ctrl+click, drag on empty space", "Add to the node selection, rubber band"),
                 ("Ctrl+A", "Select all nodes"),
                 ("Ctrl+C / X / V", "Copy / cut / paste nodes (as text)"),
-                ("Ctrl+D", "Duplicate the selected nodes"),
+                ("Ctrl+D", "Bypass the selected nodes (on/off)"),
                 ("C", "Compare view (Esc or C leaves)"),
                 ("Ctrl+N / O / S", "New / open project, save"),
                 ("Ctrl+Shift+O / S", "Open folder / save as"),
@@ -2969,9 +3199,10 @@ Click to dismiss")).clicked();
                 ("Scroll / Ctrl+scroll", "Pan / zoom the graph"),
                 ("Drag from a port", "Connect; drag off an input to disconnect"),
                 ("Double-click slider", "Reset to default"),
-                ("Viewer: click, wheel, drag", "Toggle fit zoom, zoom/navigate, pan"),
-                ("Viewer: double-click", "Toggle fit / 100 %"),
-                ("Ctrl+0 / Ctrl+1", "Fit / 100 %"),
+                ("Viewer: click, scroll, drag", "Toggle fit zoom, navigate images, pan"),
+                ("Ctrl+scroll (viewer)", "Zoom around the pointer"),
+                ("Ctrl+0", "Fit"),
+                ("Top-right buttons", "Show or hide Gallery, Scopes, Metadata and Controls"),
                 ("Ctrl+Alt+1 ... 5", "Workspace presets: Single, Dual, Dual + Scopes, + Clean Feed, Clean Feed only"),
                 ("Ctrl+Shift+D", "Dual workspace"),
                 ("Ctrl+Shift+C", "Clean feed window"),
@@ -3038,7 +3269,7 @@ Click to dismiss")).clicked();
                 self.prompt = None;
                 // Carried out by `after_save` once the revision is written; a conflict keeps the
                 // action (and the application) waiting for the user's decision.
-                self.save_project(None, Some(pending), ctx);
+                self.save_project(Some(pending), ctx);
             }
             Some(1) => {
                 self.prompt = None;
@@ -3049,11 +3280,28 @@ Click to dismiss")).clicked();
         }
     }
 
+    fn click_zoom_control(&mut self, ui: &mut egui::Ui) {
+        let response = ui.button(format!("Click: {:.0}× Fit", self.viewer.click_zoom))
+            .on_hover_text("Click zoom target: switch between 2× and 3× Fit. Does not change the current zoom.");
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-click-zoom"), response.rect));
+        if response.clicked() {
+            self.viewer.click_zoom = if self.viewer.click_zoom == 2.0 { 3.0 } else { 2.0 };
+        }
+    }
+
+    fn exposure_slider(ui: &mut egui::Ui, exposure_ev: &mut f32) {
+        ui.allocate_ui_with_layout(egui::vec2(180.0, 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(180.0);
+            crate::fine_slider::two_line(ui, exposure_ev, -6.0..=6.0, 0.0, false, "Display exposure (EV)", 2).on_hover_text("Preview and scopes only. Double-click the slider or label to reset.");
+        });
+    }
+
     fn viewer_area(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
         ui.horizontal(|ui| {
             if ui.selectable_label(self.compare.active(), "Split").on_hover_text("Toggle split viewer (C)").clicked() { cmds.push(Command::Compare); }
             if ui.button("Fit").clicked() { cmds.push(Command::Fit); }
-            if ui.button("100%").clicked() { cmds.push(Command::Actual); }
+            self.click_zoom_control(ui);
             ui.separator();
             let pinned = self.session.viewed_node.is_some();
             if crate::icons::button(ui, if pinned { crate::icons::Icon::Unpin } else { crate::icons::Icon::Pin }, if pinned { "Unpin viewer" } else { "Pin viewer" }, pinned || self.session.target_node().is_some()).clicked() {
@@ -3061,8 +3309,7 @@ Click to dismiss")).clicked();
             }
             ui.label(if pinned { "Pinned" } else { "Following selection" });
             ui.separator();
-            let label = ui.add(egui::Label::new("Display exposure (EV)").sense(egui::Sense::click())).on_hover_text("Preview and scopes only. Double-click the slider or label to reset.");
-            crate::fine_slider::show(ui, &mut self.session.view.exposure_ev, -6.0..=6.0, 0.0, false, &label, 100.0, 2);
+            Self::exposure_slider(ui, &mut self.session.view.exposure_ev);
         });
         if self.compare.active() {
             self.compare_area(ui);
@@ -3077,7 +3324,7 @@ Click to dismiss")).clicked();
             return;
         }
         if self.primary_target().image.is_none() { return; }
-        if let Some(message) = show_viewer(&mut self.viewer, &mut self.tools, &mut self.session, ui) {
+        if let Some(message) = show_viewer(&mut self.viewer, &mut self.tools, &mut self.session, ui, self.ws.layout.show_inspector) {
             self.status.error(message);
         }
     }
@@ -3117,17 +3364,23 @@ Click to dismiss")).clicked();
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.graph_area(ui, epoch + 2000));
     }
 
-    /// The inspector (always scrollable), plus the scopes in "Right column" mode.
+    /// The Metadata panel of the primary image.
+    fn metadata_ui(&mut self, ui: &mut egui::Ui) {
+        let image = self.primary_target().image;
+        self.metadata_panel.show(ui, &self.session, image);
+    }
+
+    /// The Controls panel (always scrollable), the Metadata panel and, in "Right column" mode, the scopes.
     fn right_column(&mut self, ui: &mut egui::Ui, epoch: u32, _width: f32) {
         let height = ui.available_height();
         let layout = self.ws.layout.clone();
         let scopes_column = self.scopes_pos == ScopesPos::RightColumn;
-        if !layout.show_inspector && !scopes_column {
+        if !layout.show_inspector && !layout.show_metadata && !scopes_column {
             return;
         }
         self.reset_panel(ui, "right", epoch);
         let panel = egui::Panel::right(("right", epoch)).resizable(true).default_size(layout.inspector_w).size_range(300.0..=900.0).show(ui, |ui| {
-            if scopes_column && layout.show_inspector {
+            if scopes_column && (layout.show_inspector || layout.show_metadata) {
                 self.reset_panel(ui, "scopes-col", epoch);
                 let scopes = egui::Panel::bottom(("scopes-col", epoch)).resizable(true).default_size((height * layout.scopes_frac).max(220.0)).size_range(120.0..=(height * 0.8).max(200.0)).show(ui, |ui| self.scopes_ui(ui));
                 if height > 1.0 {
@@ -3135,6 +3388,20 @@ Click to dismiss")).clicked();
                 }
             } else if scopes_column {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.scopes_ui(ui));
+            }
+            if layout.show_metadata && layout.show_inspector {
+                self.reset_panel(ui, "metadata-col", epoch);
+                let available = ui.available_height();
+                let panel = egui::Panel::bottom(("metadata-col", epoch)).resizable(true).default_size(available * 0.5).size_range((available * 0.15)..=(available * 0.85)).show(ui, |ui| {
+                    ui.set_min_height(ui.available_height());
+                    self.metadata_ui(ui);
+                });
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-metadata-rect"), panel.response.rect));
+                #[cfg(not(test))]
+                let _ = panel;
+            } else if layout.show_metadata {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.metadata_ui(ui));
             }
             if layout.show_inspector {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| inspector::show(ui, &mut self.session));
@@ -3195,9 +3462,10 @@ Click to dismiss")).clicked();
         let mut viewer_win = std::mem::take(&mut self.viewer_win);
         let out = viewer_win.show(ctx, viewer_id, "RawGraph - Viewer", false, &monitors, Some(true), |ui| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                ui.horizontal(|ui| self.click_zoom_control(ui));
                 if self.compare.active() {
                     self.compare_area(ui);
-                } else if let Some(message) = self.single_viewer_request().and_then(|_| show_viewer(&mut self.viewer, &mut self.tools, &mut self.session, ui)) {
+                } else if let Some(message) = self.single_viewer_request().and_then(|_| show_viewer(&mut self.viewer, &mut self.tools, &mut self.session, ui, self.ws.layout.show_inspector)) {
                     self.status.error(message);
                 }
             });
@@ -3305,7 +3573,7 @@ impl eframe::App for App {
             // Never leave a rename half done: stop it (it is put back), then the window can close.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.cancel_rename_for_close();
-        } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.session.dirty && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() {
+        } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.session.dirty && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() && !self.flush_live() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.prompt = Some(Pending::Quit);
         }
@@ -3324,9 +3592,6 @@ impl eframe::App for App {
         }
         if !self.cli_applied && self.scan.is_none() && self.missing_job.is_none() {
             self.apply_cli();
-            if self.cli.actual_size {
-                self.viewer.actual_size(ctx.pixels_per_point());
-            }
             self.cli_extras(&ctx);
             self.cli_export(&ctx);
             self.cli_open_node_dialogs();
@@ -3337,7 +3602,7 @@ impl eframe::App for App {
 
         self.session.reconcile_image_selection();
         let mut cmds = self.handle_shortcuts(&ctx);
-        if self.prompt.is_none() && !self.save_flow.is_open() {
+        if self.prompt.is_none() && !self.library_window {
             // A K request of the last frame for a keyword panel that was not drawn is dropped.
             self.filmstrip.end_frame();
             self.handle_culling(&ctx);
@@ -3365,9 +3630,10 @@ impl eframe::App for App {
         self.handle_ui_requests(&ctx);
         self.update_selection_preview(&ctx);
         self.shortcuts_window(&ctx);
+        self.settings_window(&ctx);
         self.report_window(&ctx);
         self.prompt_window(&ctx);
-        self.save_flow_window(&ctx);
+        self.library_windows(&ctx);
         self.history_window(&ctx);
         self.export_windows(&ctx);
         self.node_export_windows(&ctx);
@@ -3391,15 +3657,19 @@ impl eframe::App for App {
         let gesture = ctx.input(|i| i.pointer.any_down()) || ctx.dragged_id().is_some();
         if self.history.commit_if_changed(&self.session.project.graph, gesture) {
             self.session.dirty = true;
+            self.live_bumps += 1;
         }
         self.session.sanitize();
         self.autosave_step(&ctx);
+        self.live_save_step(Instant::now(), gesture, &ctx);
         self.refresh_collection();
         self.tool_bench_step(&ctx);
         self.first_frame_drive(&ctx);
         self.update_selection_preview(&ctx);
         self.compare_step(&ctx);
         self.submit_if_needed();
+        self.submit_detail_if_needed(&ctx, gesture);
+        self.update_scan_viewer_priority();
         let target = self.primary_target();
         self.filmstrip.request_live(&ctx, &mut self.session, target, self.renderer_mode != RendererMode::Cpu && !self.cli.capture());
         self.filmstrip.poll(&ctx);
@@ -3430,7 +3700,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         // A clean quit: the recovery copies of this session are not needed any more.
-        rawgraph_engine::depth::shutdown_depth_workers();
+        rawgraph_engine::onnx::unload_models();
         self.shutdown();
     }
 
@@ -3470,11 +3740,12 @@ impl eframe::App for App {
             clean: self.clean_win.state.clone(),
             scopes: self.scopes_win.state.clone(),
             scopes_pos: self.scopes_pos,
+            scope_panel: self.scope_panel.preferences(),
             preview_size: self.session.provider.preview_size(),
             click_zoom: self.viewer.click_zoom,
-            wheel_navigates: self.viewer.wheel_navigates,
             editable_thumb_gib: self.filmstrip.live.budget(),
             always_rewrite: rawgraph_project::always_rewrite(),
+            live_save: self.live.enabled,
             // GPU-only is a test setting from the command line, never saved.
             renderer: if self.renderer_mode == RendererMode::Gpu { RendererMode::Auto } else { self.renderer_mode },
         };
@@ -3779,14 +4050,15 @@ pub fn apply_cli_state(session: &mut Session, cli: &Cli) {
 }
 
 /// Shows the viewer and lets the tool of the selected node work on top of it.
-pub fn show_viewer(viewer: &mut Viewer, tools: &mut Tools, session: &mut Session, ui: &mut egui::Ui) -> Option<String> {
+pub fn show_viewer(viewer: &mut Viewer, tools: &mut Tools, session: &mut Session, ui: &mut egui::Ui, controls_open: bool) -> Option<String> {
+    if !controls_open { tools.handles.clear_interaction(); }
     crate::tools::prepare_viewer(viewer, session);
     if tools.handles.claims_pointer(session) {
         // A handle under the pointer owns the primary button: no pan, no click zoom.
         viewer.tool_active = true;
     }
     let geom = viewer.show(ui);
-    let result = if viewer.awaiting_final() { None } else { geom.as_ref().and_then(|geom| tools.show(ui, geom, session, viewer.frame_size)) };
+    let result = if viewer.awaiting_final() { None } else { geom.as_ref().and_then(|geom| tools.show(ui, geom, session, viewer.frame_size, controls_open)) };
     let step = std::mem::take(&mut viewer.navigation_step);
     if step != 0 { session.step_viewer_image(step); }
     result
@@ -3909,6 +4181,75 @@ mod tests {
         App::new(&eframe::CreationContext::_new_kittest(ctx), Cli { demo: true, data_dir: Some(dir.to_owned()), ..Default::default() })
     }
 
+    #[test]
+    fn viewer_exposure_slider_is_two_line_and_drags_and_resets() {
+        use crate::fine_slider::testing::{assert_drag_and_label_reset, Rig};
+        let mut ev = 1.5_f32;
+        assert_drag_and_label_reset(600.0, "Display exposure (EV)", 0.0, |ui| { App::exposure_slider(ui, &mut ev); ev });
+        let mut ev = 0.0_f32;
+        let mut ui_fn = |ui: &mut egui::Ui| App::exposure_slider(ui, &mut ev);
+        let rig = Rig::new(600.0, "Display exposure (EV)", &mut ui_fn);
+        assert!(rig.track_len() > 150.0, "track must fill the 180 px toolbar cell, got {}", rig.track_len());
+        assert!(rig.track(0.5).y > rig.label.center().y, "track sits on its own line below the label");
+    }
+
+    #[test]
+    fn status_bar_autosave_visible_with_long_notice_at_narrow_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        app.status.info("Long status message ".repeat(100));
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 100.0))), ..Default::default() };
+        let out = ctx.run_ui(input, |ui| {
+            egui::Panel::bottom("test-status").show(ui, |ui| app.status_bar(ui));
+        });
+        let mut indicator = None;
+        let mut notice_clips = Vec::new();
+        fn walk(shape: &egui::Shape, clip: egui::Rect, indicator: &mut Option<egui::Rect>, notice_clips: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == "autosave" => {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    assert!(clip.contains_rect(rect), "autosave clipped: {rect:?} by {clip:?}");
+                    *indicator = Some(rect);
+                }
+                egui::Shape::Text(t) if t.galley.text().contains("Long status message") => notice_clips.push(clip),
+                egui::Shape::Vec(shapes) => for s in shapes { walk(s, clip, indicator, notice_clips); },
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes { walk(&clipped.shape, clipped.clip_rect, &mut indicator, &mut notice_clips); }
+        let indicator = indicator.expect("autosave was not painted");
+        assert!(indicator.right() <= 300.0);
+        assert!(!notice_clips.is_empty(), "notice was not painted");
+        assert!(notice_clips.iter().all(|clip| !clip.intersects(indicator)), "notice can obscure autosave");
+        out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn status_bar_project_manager_button_stays_at_right_and_opens_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        app.status.info("Long status message ".repeat(100));
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 100.0));
+        let frame = |app: &mut App, events| {
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                egui::Panel::bottom("test-status").show(ui, |ui| app.status_bar(ui));
+            }).drop_without_applying_deltas();
+        };
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        assert!(!app.library_window);
+        let rect: egui::Rect = ctx.data(|d| d.get_temp(egui::Id::unique(("test-icon", "Project Manager")))).unwrap();
+        assert!(screen.contains_rect(rect) && rect.right() > 285.0 && rect.bottom() > 85.0, "{rect:?}");
+        let pos = rect.center();
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(&mut app, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        assert!(app.library_window);
+    }
+
     fn load_gallery(app: &mut App) {
         let until = Instant::now() + Duration::from_secs(5);
         loop {
@@ -3917,6 +4258,227 @@ mod tests {
             assert!(Instant::now() < until, "gallery worker did not finish");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn gallery_slider_keeps_tiles_and_updates_real_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        let develop = app.session.project.graph.nodes().find(|n| n.kind == NodeKind::Exposure).expect("an Exposure node").id;
+        app.session.selected_node = Some(develop);
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        let selected = app.primary_target().image.unwrap();
+        let original = App::gallery_members(app.gallery_result.as_ref(), app.primary_target()).unwrap().clone();
+        assert!(!original.is_empty());
+        let draw = |app: &mut App| {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.filmstrip_panel(ui, 0)).drop_without_applying_deltas();
+            let target = app.primary_target();
+            app.filmstrip.request_live(&ctx, &mut app.session, target, false);
+        };
+        draw(&mut app);
+        let wanted = app.filmstrip.scan_wanted().to_vec();
+        assert!(!wanted.is_empty());
+        let until = Instant::now() + Duration::from_secs(15);
+        while app.filmstrip.live.texture(selected).is_none() {
+            app.filmstrip.live.poll(&ctx);
+            assert!(Instant::now() < until, "live thumbnail did not arrive");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let texture = app.filmstrip.live.texture(selected).unwrap().id();
+        for step in 1..=5 {
+            assert!(app.session.project.graph.node_mut(develop).unwrap().set_param("ev", selected, step as f32 * 0.2));
+            app.refresh_gallery();
+            assert_eq!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()), Some(&original));
+            draw(&mut app);
+            assert_eq!(app.filmstrip.scan_wanted(), wanted);
+            assert_eq!(app.primary_target().image, Some(selected));
+            assert_eq!(app.filmstrip.live.texture(selected).unwrap().id(), texture);
+        }
+        // The retained snapshot is only temporary: disconnecting the input
+        // changes membership, which must arrive on the same target.
+        app.session.project.graph.disconnect(develop, 0);
+        app.refresh_gallery();
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.refresh_gallery();
+            if !app.gallery_collection.pending() { break; }
+            assert!(Instant::now() < until, "updated collection did not arrive");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()).unwrap().is_empty());
+        let other = app.session.project.graph.add_node(NodeKind::Generator, [0.0; 2]);
+        app.session.selected_node = Some(other);
+        assert!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()).is_none());
+        app.refresh_gallery();
+        assert!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()).is_none());
+        app.shutdown();
+    }
+
+    #[test]
+    fn layer_popup_typeahead_real_controls() {
+        use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect};
+        type MenuLabels = Vec<(String, Rect)>;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let source = app.session.node_by_index(0).unwrap();
+        let second = app.session.project.graph.add_node(NodeKind::Generator, [0.0; 2]);
+        let layer = app.session.project.graph.add_node(NodeKind::Layer, [360.0, 0.0]);
+        app.session.project.graph.connect(source, layer, 0).unwrap();
+        app.session.project.graph.connect(second, layer, 1).unwrap();
+        let group = app.session.project.graph.group_nodes(&[layer], "Blend test").unwrap();
+        app.editor.groups.path.push(group);
+        app.session.set_node_selection(crate::selection::NodeSelection::single(layer));
+        let image = app.session.current_image();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500.0, 1800.0))), time: Some(time), events, ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                let menu_open = crate::dropdown::menu_has_keyboard(&ctx);
+                if menu_open {
+                    assert!(app.handle_shortcuts(&ctx).is_empty(), "the open popup owns its keys");
+                }
+                egui::Panel::right("layer-popup-controls").exact_size(300.0).show(ui, |ui| crate::inspector::show(ui, &mut app.session));
+                egui::CentralPanel::default().show(ui, |ui| app.editor.show(ui, &mut app.session, &mut app.status));
+            });
+            assert_eq!(app.editor.groups.path, vec![group], "Escape must not close the graph group");
+            fn collect(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(t) => texts.push((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.size()))),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts)),
+                    _ => {}
+                }
+            }
+            let mut texts = Vec::new();
+            for shape in &out.shapes { collect(&shape.shape, &mut texts); }
+            out.drop_without_applying_deltas();
+            texts
+        };
+        frame(&mut app, vec![]);
+        let click_label = |app: &mut App, label: &str, frame: &mut dyn FnMut(&mut App, Vec<Event>) -> MenuLabels| {
+            let texts = frame(app, vec![]);
+            let pos = texts.iter().rfind(|(s, _)| s == label).unwrap_or_else(|| panic!("missing {label}: {texts:?}")).1.center();
+            frame(app, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            frame(app, vec![])
+        };
+        // Layer 2 (top) is listed first; the bottom layer has nothing to blend with.
+        let texts = frame(&mut app, vec![]);
+        let pos = texts.iter().find(|(s, _)| s == "Normal").expect("Layer 2 blend mode").1.center();
+        frame(&mut app, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(&mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        let texts = frame(&mut app, vec![]);
+        assert!(texts.iter().any(|(s, _)| s == "Multiply"), "popup not visible: {texts:?}");
+        let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let blend = |app: &App| app.session.project.graph.node(layer).unwrap().choice("l2_blend", image);
+        frame(&mut app, vec![key(Key::M), Event::Text("m".into())]);
+        assert_eq!(blend(&app), 0);
+        frame(&mut app, vec![key(Key::Enter)]);
+        assert_eq!(blend(&app), 3);
+        let texts = click_label(&mut app, "Multiply", &mut frame);
+        assert!(texts.iter().any(|(s, _)| s == "Screen"));
+        frame(&mut app, vec![key(Key::ArrowDown)]);
+        frame(&mut app, vec![key(Key::Escape)]);
+        assert_eq!(blend(&app), 3);
+        assert!(!crate::dropdown::menu_has_keyboard(&ctx));
+        click_label(&mut app, "Multiply", &mut frame);
+        frame(&mut app, vec![key(Key::ArrowDown)]);
+        frame(&mut app, vec![key(Key::Enter)]);
+        assert_eq!(blend(&app), 4);
+        click_label(&mut app, "Screen", &mut frame);
+        click_label(&mut app, "Overlay", &mut frame);
+        assert_eq!(blend(&app), 5);
+        app.shutdown();
+    }
+
+    #[test]
+    fn export_long_edge_real_text_edits_with_viewed_worker() {
+        use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let source = app.session.node_by_index(0).unwrap();
+        let export = app.session.project.graph.add_node(NodeKind::Export, [0.0; 2]);
+        app.session.project.graph.connect(source, export, 0).unwrap();
+        app.session.selected_node = Some(export);
+        let image = app.session.current_image();
+        app.session.set_param_selected(export, image, "size", 1.0);
+        app.scopes_pos = ScopesPos::Hidden;
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        let mut editor = Rect::NOTHING;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 1800.0))), time: Some(time), events, max_texture_side: Some(8192), ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| crate::inspector::show(ui, &mut app.session));
+                app.submit_if_needed();
+                app.poll_renderer(&ctx);
+            });
+            fn text(shape: &egui::Shape, found: &mut Option<Rect>) {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Long edge" => *found = Some(Rect::from_min_size(t.pos, t.galley.size())),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| text(s, found)),
+                    _ => {}
+                }
+            }
+            let mut label = None;
+            for shape in &out.shapes { text(&shape.shape, &mut label); }
+            if let (Some(label), Some(update)) = (label, &out.platform_output.accesskit_update) {
+                let mut candidates: Vec<Rect> = update.nodes.iter().filter_map(|(_, n)| {
+                    if n.role() != egui::accesskit::Role::SpinButton { return None; }
+                    let b = n.bounds()?;
+                    Some(Rect::from_min_max(Pos2::new(b.x0 as f32, b.y0 as f32), Pos2::new(b.x1 as f32, b.y1 as f32)))
+                }).filter(|r| r.center().y >= label.center().y - 4.0).collect();
+                candidates.sort_by(|a, b| a.center().y.total_cmp(&b.center().y));
+                if let Some(r) = candidates.first() { editor = *r; }
+            }
+            out.drop_without_applying_deltas();
+            editor
+        };
+        frame(&mut app, vec![]);
+        let r = frame(&mut app, vec![]);
+        assert!(r.is_positive(), "long edge editor not found");
+        let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        for (input, expected) in [("16", Some(16.0)), ("15", Some(16.0)), ("32000", Some(32000.0)), ("999999", Some(32000.0)), ("garbage", None), ("NaN", None), ("inf", None), ("-inf", None), ("17", Some(17.0)), ("31", Some(31.0)), ("16", Some(16.0))] {
+            for _ in 0..2 {
+                frame(&mut app, vec![Event::PointerMoved(r.center())]);
+                for pressed in [true, false] {
+                    frame(&mut app, vec![Event::PointerButton { pos: r.center(), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+                }
+            }
+            frame(&mut app, vec![key(Key::A, Modifiers::COMMAND)]);
+            frame(&mut app, vec![Event::Text(input.to_owned())]);
+            frame(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+            frame(&mut app, vec![]);
+            let stored = app.session.project.graph.node(export).unwrap().param("long_edge", image);
+            assert!(stored.is_finite() && (16.0..=32000.0).contains(&stored), "{input}: {stored}");
+            if let Some(expected) = expected { assert_eq!(stored, expected, "{input}"); }
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.renderer.pending() {
+            frame(&mut app, vec![]);
+            assert!(Instant::now() < deadline, "worker did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        frame(&mut app, vec![]);
+        assert!(app.viewer.error.is_none(), "worker: {:?}", app.viewer.error);
+        assert_eq!(app.single_viewer_request().unwrap().1, export);
+        let [w, h] = app.viewer.frame_size;
+        assert_eq!(w.max(h), 16);
+        let id = app.viewer.texture_id().expect("preview texture");
+        let size = ctx.tex_manager().read().meta(id).unwrap().size;
+        assert_eq!(size, [w as usize, h as usize]);
+        app.shutdown();
     }
 
     #[test]
@@ -3948,6 +4510,188 @@ mod tests {
         assert_ne!(app.viewer.texture_id().unwrap(), placeholder);
         assert_eq!(app.viewer.badge(&ctx, Instant::now()), None);
         assert!(!app.scopes_stale);
+        app.shutdown();
+    }
+
+    #[test]
+    fn zoom_detail_replaces_preview_and_fit_does_not_request_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        app.session.provider.set_preview_size(256);
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        ctx.run_ui(egui::RawInput::default(), |_| app.update_selection_preview(&ctx)).drop_without_applying_deltas();
+        app.submit_if_needed();
+        let until = Instant::now() + Duration::from_secs(60);
+        while app.viewer.awaiting_final() {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "preview did not arrive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let preview = app.viewer.frame_size;
+        app.viewer.detail_coverage = 200.0;
+        ctx.run_ui(egui::RawInput::default(), |_| app.submit_detail_if_needed(&ctx, false)).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_none());
+        app.viewer.mode = crate::viewer::ZoomMode::Relative(3.0);
+        app.viewer.detail_coverage = 900.0;
+        ctx.run_ui(egui::RawInput::default(), |_| app.submit_detail_if_needed(&ctx, false)).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_some());
+        while app.renderer.pending() {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "detail did not arrive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.viewer.frame_size[0] > preview[0]);
+        assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(3.0));
+        // A new edit retains the old texture while its preview is pending. Detail
+        // must not cancel that preview, even though a final frame was shown before.
+        app.last_key = None;
+        app.submit_if_needed();
+        let new_preview = app.preview_generation.unwrap();
+        assert_ne!(app.shown_preview_generation, Some(new_preview));
+        ctx.run_ui(egui::RawInput::default(), |_| app.submit_detail_if_needed(&ctx, false)).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_none());
+        while app.shown_preview_generation != Some(new_preview) {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "updated preview did not arrive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ctx.run_ui(egui::RawInput::default(), |_| app.submit_detail_if_needed(&ctx, false)).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_some());
+        app.shutdown();
+    }
+
+    #[test]
+    #[ignore = "requires RAWGRAPH_ZOOM_RAW_DIR containing one licensed RAW fixture"]
+    fn zoom_detail_real_raw_reaches_native() {
+        let fixture = std::env::var_os("RAWGRAPH_ZOOM_RAW_DIR").expect("set RAWGRAPH_ZOOM_RAW_DIR");
+        let fixture = std::path::Path::new(&fixture);
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()),
+            Cli { data_dir: Some(dir.path().to_owned()), renderer: Some(RendererMode::Cpu), ..Default::default() });
+        bind_open_folder(&mut app.session, fixture, false);
+        let report = app.session.project.scan_folder(fixture, false, &rawgraph_io::is_supported, &|p| rawgraph_io::read_capture_info(p).ok());
+        assert_eq!(report.added.len(), 1);
+        app.session = Session::new(app.session.project.clone(), app.session.provider.clone());
+        app.session.provider.set_preview_size(DEFAULT_PREVIEW);
+        app.session.selected_node = app.session.node_by_index(1);
+        app.session.select_index(0);
+        app.scopes_pos = ScopesPos::Hidden;
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1200.0))), max_texture_side: Some(8192), ..Default::default() };
+        let wait = |app: &mut App| {
+            let start = Instant::now();
+            while app.renderer.pending() {
+                ctx.run_ui(input(), |ui| { app.poll_renderer(&ctx); app.viewer.show(ui); }).drop_without_applying_deltas();
+                assert!(app.viewer.error.is_none(), "{:?}", app.viewer.error);
+                assert!(start.elapsed() < Duration::from_secs(180), "render timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        app.submit_if_needed();
+        wait(&mut app);
+        let preview = app.viewer.frame_size;
+        let native = app.session.provider.full_size_of(app.session.current_image()).unwrap();
+        ctx.run_ui(input(), |ui| {
+            app.viewer.mode = crate::viewer::ZoomMode::Relative(3.0);
+            app.viewer.show(ui);
+            app.submit_detail_if_needed(&ctx, false);
+        }).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_some());
+        wait(&mut app);
+        let detail = app.viewer.frame_size;
+        eprintln!("RAW preview {preview:?}, detail {detail:?}, source {native:?}");
+        assert!(detail[0] > preview[0] && detail[1] > preview[1]);
+        assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(3.0));
+        // More demand must reach native when the texture limit permits it. Bayer
+        // decoding uses integer reduction, so the first refinement can be half-size.
+        ctx.run_ui(input(), |ui| {
+            app.viewer.mode = crate::viewer::ZoomMode::Relative(6.0);
+            app.viewer.show(ui);
+            app.submit_detail_if_needed(&ctx, false);
+        }).drop_without_applying_deltas();
+        assert!(app.detail_generation.is_some());
+        wait(&mut app);
+        eprintln!("RAW higher zoom detail {:?}", app.viewer.frame_size);
+        assert_eq!(app.viewer.frame_size, [native.0, native.1]);
+        assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(6.0));
+        app.shutdown();
+    }
+
+    #[test]
+    fn viewer_submits_during_scan_without_a_gallery_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        assert!(app.gallery_result.is_none());
+        app.submit_if_needed();
+        assert!(app.last_key.is_none(), "outside a scan the normal gallery gate still applies");
+        app.session.begin_scan();
+        let (_, node, _) = app.single_viewer_request().expect("a viewable image is selected");
+        app.submit_if_needed();
+        assert_eq!(app.last_key.as_ref().map(|key| key.node), Some(node));
+        app.shutdown();
+    }
+
+    #[test]
+    fn split_scan_renders_without_gallery_and_prioritizes_each_live_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        app.toggle_compare();
+        app.compare_step(&ctx);
+        assert!(app.cmp_panes[0].key.is_some());
+        assert!(app.cmp_panes[1].key.is_none(), "outside a scan the gallery gate remains");
+        app.session.begin_scan();
+        app.scan = Some(ScanJob::start(ctx.clone(), app.session.project.clone(), dir.path().to_owned(), true, false));
+        app.compare_step(&ctx);
+        assert!(app.cmp_panes[1].key.is_some(), "primary pane must not wait for gallery membership");
+        assert!(app.scan.as_ref().unwrap().viewer_pending(), "pause is set on compare submit");
+        app.poll_renderer(&ctx);
+        assert!(app.scan.as_ref().unwrap().viewer_pending(), "main renderer cannot unpause pending compare panes");
+        app.cmp_panes[0].key = None;
+        app.update_scan_viewer_priority();
+        assert!(app.scan.as_ref().unwrap().viewer_pending(), "right pane alone retains priority");
+        app.cmp_panes[1].key = None;
+        app.update_scan_viewer_priority();
+        assert!(!app.scan.as_ref().unwrap().viewer_pending(), "cleared panes cannot hold the scanner");
+        app.cmp_panes[0].key = app.pane_key(0);
+        app.update_scan_viewer_priority();
+        assert!(app.scan.as_ref().unwrap().viewer_pending(), "left pane alone retains priority");
+        app.toggle_compare();
+        app.update_scan_viewer_priority();
+        assert!(!app.scan.as_ref().unwrap().viewer_pending(), "inactive panes cannot hold the scanner");
+        app.shutdown();
+    }
+
+    #[test]
+    fn split_scan_resumes_after_both_renderers_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        app.toggle_compare();
+        app.session.begin_scan();
+        app.scan = Some(ScanJob::start(ctx.clone(), app.session.project.clone(), dir.path().to_owned(), true, false));
+        app.compare_step(&ctx);
+        assert!(app.scan.as_ref().unwrap().viewer_pending());
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            ctx.run_ui(egui::RawInput::default(), |_| app.compare_step(&ctx)).drop_without_applying_deltas();
+            app.update_scan_viewer_priority();
+            if !app.scan.as_ref().unwrap().viewer_pending() { break; }
+            assert!(Instant::now() < until, "scanner remained paused after compare renders");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(app.cmp_ready());
         app.shutdown();
     }
 
@@ -4049,8 +4793,47 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = headless_app(dir.path());
         app.filmstrip.live.set_budget(23);
+        let mut prefs = app.scope_panel.preferences();
+        prefs.layout = rawgraph_scope_views::PanelLayout::Single(rawgraph_scope_views::ScopeKind::Waveform);
+        prefs.panes[0].kind = rawgraph_scope_views::ScopeKind::Histogram;
+        prefs.panes[8].kind = rawgraph_scope_views::ScopeKind::Histogram;
+        prefs.panes[8].style.gain = 2.5;
+        prefs.panes[8].style.histogram_log = true;
+        app.scope_panel.apply_preferences(&prefs);
         eframe::App::save(&mut app, &mut storage);
-        assert_eq!(eframe::get_value::<Settings>(&storage, SETTINGS_KEY).unwrap().editable_thumb_gib, 23);
+        let saved = eframe::get_value::<Settings>(&storage, SETTINGS_KEY).unwrap();
+        assert_eq!(saved.editable_thumb_gib, 23);
+        let mut restored = ScopePanel::new();
+        restored.apply_preferences(&saved.scope_panel);
+        assert_eq!(restored.preferences(), prefs);
+        let encoded = storage.0.get(SETTINGS_KEY).unwrap();
+        assert!(!encoded.contains("texture") && !encoded.contains("prepared"));
+        app.shutdown();
+    }
+
+    #[test]
+    fn bypass_invalidates_pinned_downstream_viewer_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let source = app.session.project.graph.add_node(NodeKind::Source, [0.0; 2]);
+        let develop = app.session.project.graph.add_node(NodeKind::Develop, [0.0; 2]);
+        let downstream = app.session.project.graph.add_node(NodeKind::Exposure, [0.0; 2]);
+        app.session.project.graph.connect(source, develop, 0).unwrap();
+        app.session.project.graph.connect(develop, downstream, 0).unwrap();
+        app.session.set_node_selection(crate::selection::NodeSelection::single(develop));
+        app.session.viewed_node = Some(downstream);
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        app.submit_if_needed();
+        let before = app.last_key.clone().expect("pinned frame requested");
+        let submits = app.submits;
+        app.session.project.graph.node_mut(develop).unwrap().bypassed = true;
+        app.submit_if_needed();
+        let after = app.last_key.as_ref().expect("bypass frame requested");
+        assert!(before != *after);
+        assert_eq!(app.submits, submits + 1);
+        assert_eq!(after.node, downstream);
+        assert_eq!(app.session.viewed_node, Some(downstream));
         app.shutdown();
     }
 
@@ -4095,7 +4878,6 @@ mod tests {
         assert_eq!(ensure_extension(PathBuf::from("a/b"), GRAPH_EXT, Some(".json")), PathBuf::from("a/b.rawgraph.json"));
         assert_eq!(ensure_extension(PathBuf::from("a/b.json"), GRAPH_EXT, Some(".json")), PathBuf::from("a/b.rawgraph.json"));
         assert_eq!(ensure_extension(PathBuf::from("a/b.rawgraph.json"), GRAPH_EXT, Some(".json")), PathBuf::from("a/b.rawgraph.json"));
-        assert_eq!(ensure_extension(PathBuf::from("a/p"), PROJECT_EXT, None), PathBuf::from("a/p.rawgraph"));
     }
 
     #[test]
@@ -4197,7 +4979,7 @@ mod tests {
     fn the_new_commands_have_shortcuts_that_do_not_clash() {
         assert_eq!(shortcut_of(Command::Copy), Some(sc(Modifiers::COMMAND, Key::C)));
         assert_eq!(shortcut_of(Command::Compare), Some(sc(Modifiers::NONE, Key::C)));
-        for c in [Command::Copy, Command::Cut, Command::Paste, Command::Duplicate, Command::SelectAll, Command::Compare] {
+        for c in [Command::Copy, Command::Cut, Command::Paste, Command::SelectAll, Command::Compare] {
             assert!(!SHORTCUT_ORDER.contains(&c), "{c:?} is handled by the editor or its own key handler, not by the global list");
         }
         // Ctrl+Shift+D (dual workspace) is checked before the editor sees Ctrl+D.

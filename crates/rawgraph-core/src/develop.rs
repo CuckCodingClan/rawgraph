@@ -66,55 +66,6 @@ pub fn develop_settings(node: &Node, image: ImageId, capture: Option<&CaptureInf
     DevelopSettings { matrix, gain_ev, baseline_ev, brightness_ev, as_shot, effective, baseline_source }
 }
 
-/// The tone part of a Develop node, applied after the base part (white balance,
-/// baseline, brightness) in this order: exposure (gain 2^ev), whites/blacks,
-/// highlights/shadows, contrast (pivot 0.18), vibrance, saturation (`1 + saturation`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct DevelopTone {
-    /// Stops, -5..=5.
-    pub exposure: f32,
-    pub contrast: f32,
-    pub highlights: f32,
-    pub shadows: f32,
-    pub whites: f32,
-    pub blacks: f32,
-    pub vibrance: f32,
-    pub saturation: f32,
-}
-
-impl DevelopTone {
-    /// True if every value is exactly 0 (the tone part changes nothing).
-    pub fn is_identity(&self) -> bool {
-        *self == DevelopTone::default()
-    }
-}
-
-/// Tone values of a Develop node for `image`; non-finite values read as 0.
-/// Other node kinds give the identity.
-pub fn develop_tone(node: &Node, image: ImageId) -> DevelopTone {
-    if node.kind != crate::graph::NodeKind::Develop {
-        return DevelopTone::default();
-    }
-    let get = |name: &str| {
-        let v = node.param(name, image);
-        if v.is_finite() {
-            v
-        } else {
-            0.0
-        }
-    };
-    DevelopTone {
-        exposure: get("exposure"),
-        contrast: get("contrast"),
-        highlights: get("highlights"),
-        shadows: get("shadows"),
-        whites: get("whites"),
-        blacks: get("blacks"),
-        vibrance: get("vibrance"),
-        saturation: get("saturation"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

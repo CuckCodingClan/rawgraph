@@ -1,91 +1,125 @@
-//! Fine slider: an explicit click-and-drag target, independent of the value editor.
-use eframe::egui::{self, Pos2, Sense, Stroke, Vec2};
+#[cfg(test)]
+use rawgraph_scope_views::two_line_slider::show;
+pub use rawgraph_scope_views::two_line_slider::two_line;
 
-// Scope the gesture to one control: egui's pointer click count is shared
-// across widgets, so a click on another control can continue that sequence.
-fn double_click(ui: &egui::Ui, response: &egui::Response) -> bool {
-    if !response.clicked() { return false; }
-    let Some(pos) = response.interact_pointer_pos() else { return false; };
-    let time = ui.input(|i| i.time);
-    let id = response.id.with("reset-click");
-    ui.data_mut(|data| {
-        let previous = data.get_temp::<(f64, Pos2)>(id);
-        let reset = previous.is_some_and(|(t, p)| time - t <= 0.35 && p.distance(pos) <= 6.0);
-        if reset { data.remove::<(f64, Pos2)>(id); } else { data.insert_temp(id, (time, pos)); }
-        reset
-    })
-}
+/// Drives a two-line slider found by its label text through real pointer events.
+#[cfg(test)]
+pub(crate) mod testing {
+    use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Rect, Vec2};
 
-fn position(value: f32, min: f32, max: f32, log: bool) -> f32 {
-    let v = value.clamp(min, max);
-    if log && min > 0.0 { (v / min).ln() / (max / min).ln() }
-    else if log && min == 0.0 { (v / max).cbrt() }
-    else { (v - min) / (max - min) }
-}
+    fn find_text(out: &egui::FullOutput, text: &str) -> Option<Rect> {
+        fn visit(shape: &egui::Shape, text: &str, found: &mut Option<Rect>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.job.text == text => *found = Some(Rect::from_min_size(t.pos, t.galley.size())),
+                egui::Shape::Vec(shapes) => for s in shapes { visit(s, text, found); },
+                _ => {}
+            }
+        }
+        let mut found = None;
+        for s in &out.shapes { visit(&s.shape, text, &mut found); }
+        found
+    }
 
-fn value_at(t: f32, min: f32, max: f32, log: bool) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    if log && min > 0.0 { min * (max / min).powf(t) }
-    else if log && min == 0.0 { max * t.powi(3) }
-    else { min + t * (max - min) }
-}
+    /// Horizontal extent `(left, right, y)` of the 4 px track line painted closest below `label`.
+    fn find_track(out: &egui::FullOutput, label: Rect) -> Option<(f32, f32, f32)> {
+        fn visit(shape: &egui::Shape, label: Rect, best: &mut Option<(f32, f32, f32)>) {
+            match shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.width == 4.0 && points[0].y > label.center().y && (points[0].x - label.left()).abs() < 40.0 => {
+                    if best.is_none_or(|b| points[0].y < b.2) { *best = Some((points[0].x, points[1].x, points[0].y)); }
+                }
+                egui::Shape::Vec(shapes) => for s in shapes { visit(s, label, best); },
+                _ => {}
+            }
+        }
+        let mut best = None;
+        for s in &out.shapes { visit(&s.shape, label, &mut best); }
+        best
+    }
 
-/// Draw a slider and an independently editable numeric field. The caller draws the label.
-#[allow(clippy::too_many_arguments)]
-pub fn show(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, default: f32, log: bool, label: &egui::Response, width: f32, decimals: usize) -> egui::Response {
-    ui.horizontal(|ui| {
-    let (min, max) = (*range.start(), *range.end());
-    let original = *value;
-    let mut track_response = ui.allocate_response(Vec2::new(width.max(20.0), ui.spacing().interact_size.y), Sense::click_and_drag());
-    ui.ctx().data_mut(|d| d.insert_temp(track_response.id.with("fine-slider"), true));
-    let rect = track_response.rect;
-    let left = rect.left() + 6.0;
-    let right = rect.right() - 6.0;
-    let reset_track = double_click(ui, &track_response);
-    let reset_label = double_click(ui, label);
-    if reset_track || reset_label {
-        *value = default.clamp(min, max);
-    } else if track_response.clicked() || track_response.dragged() {
-        if let Some(p) = track_response.interact_pointer_pos() {
-            *value = value_at((p.x - left) / (right - left), min, max, log);
+    pub struct Rig { ctx: egui::Context, time: f64, pub width: f32, pub label: Rect, track: (f32, f32, f32) }
+
+    impl Rig {
+        /// Warms up four frames, then locates `label` and the track line below it.
+        pub fn new(width: f32, label: &str, ui_fn: impl FnMut(&mut egui::Ui)) -> Self { Self::with_setup(width, label, |_| {}, ui_fn) }
+
+        /// Like `new`, with `setup` run on the fresh context before the first frame.
+        pub fn with_setup(width: f32, label: &str, setup: impl FnOnce(&egui::Context), mut ui_fn: impl FnMut(&mut egui::Ui)) -> Self {
+            let mut rig = Self { ctx: egui::Context::default(), time: 0.0, width, label: Rect::NOTHING, track: (0.0, 0.0, 0.0) };
+            setup(&rig.ctx);
+            for _ in 0..3 { rig.frame(vec![], &mut ui_fn); }
+            let out = rig.frame(vec![], &mut ui_fn);
+            rig.label = find_text(&out, label).unwrap_or_else(|| panic!("label {label:?} was not painted"));
+            rig.track = find_track(&out, rig.label).unwrap_or_else(|| panic!("no track below {label:?}"));
+            rig
+        }
+
+        pub fn frame(&mut self, events: Vec<Event>, ui_fn: &mut impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+            self.time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, 900.0))), time: Some(self.time), events, ..Default::default() };
+            let mut out = self.ctx.run_ui(input, |ui| { egui::CentralPanel::default().show(ui, |ui| ui_fn(ui)); });
+            out.textures_delta.clear();
+            out
+        }
+
+        /// Point on the painted track at `fraction` of its length.
+        pub fn track(&self, fraction: f32) -> Pos2 {
+            let (l, r, y) = self.track;
+            Pos2::new(l + (r - l) * fraction, y)
+        }
+
+        /// Track length in points, to assert the track spans the available width.
+        pub fn track_len(&self) -> f32 { self.track.1 - self.track.0 }
+
+        fn button(p: Pos2, pressed: bool) -> Event { Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE } }
+
+        pub fn click(&mut self, p: Pos2, ui_fn: &mut impl FnMut(&mut egui::Ui)) {
+            self.frame(vec![Event::PointerMoved(p)], ui_fn);
+            self.frame(vec![Self::button(p, true)], ui_fn);
+            self.frame(vec![Self::button(p, false)], ui_fn);
+        }
+
+        pub fn drag(&mut self, from: Pos2, to: Pos2, ui_fn: &mut impl FnMut(&mut egui::Ui)) {
+            self.frame(vec![Event::PointerMoved(from)], ui_fn);
+            self.frame(vec![Self::button(from, true)], ui_fn);
+            self.frame(vec![Event::PointerMoved(to)], ui_fn);
+            self.frame(vec![Self::button(to, false)], ui_fn);
         }
     }
-    if track_response.has_focus() {
-        // Arrow keys adjust this slider rather than navigating to another widget.
-        ui.memory_mut(|m| m.set_focus_lock_filter(track_response.id, egui::EventFilter {
-            horizontal_arrows: true,
-            vertical_arrows: true,
-            ..Default::default()
-        }));
-        let delta = ui.input(|i| {
-            (i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp)) as i32
-                - (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown)) as i32
-        });
-        if delta != 0 { *value = value_at(position(*value, min, max, log) + delta as f32 * 0.01, min, max, log); }
-        if ui.input(|i| i.key_pressed(egui::Key::Home)) { *value = min; }
-        if ui.input(|i| i.key_pressed(egui::Key::End)) { *value = max; }
+
+    /// Real-pointer check shared by every surface: dragging the track edits the value (both
+    /// directions), and a double-click on the label resets it to `default`.
+    pub fn assert_drag_and_label_reset(width: f32, label: &str, default: f32, draw: impl FnMut(&mut egui::Ui) -> f32) {
+        assert_drag_and_label_reset_with(width, label, default, |_| {}, draw);
     }
-    let y = rect.center().y;
-    let x = left + (right - left) * position(*value, min, max, log);
-    let base = left + (right - left) * position(default, min, max, log);
-    let painter = ui.painter();
-    if track_response.has_focus() {
-        painter.rect_stroke(rect.shrink(1.0), 3.0, Stroke::new(2.0, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
+
+    pub fn assert_drag_and_label_reset_with(width: f32, label: &str, default: f32, setup: impl FnOnce(&egui::Context), mut draw: impl FnMut(&mut egui::Ui) -> f32) {
+        let last = std::cell::Cell::new(f32::NAN);
+        let mut ui_fn = |ui: &mut egui::Ui| last.set(draw(ui));
+        let mut rig = Rig::with_setup(width, label, setup, &mut ui_fn);
+        let read = || last.get();
+        let start = read();
+        rig.drag(rig.track(0.15), rig.track(0.9), &mut ui_fn);
+        rig.frame(vec![], &mut ui_fn);
+        let high = read();
+        assert_ne!(high, start, "{label}: dragging the track did not edit the value");
+        rig.drag(rig.track(0.5), rig.track(0.1), &mut ui_fn);
+        rig.frame(vec![], &mut ui_fn);
+        let low = read();
+        assert!(low < high, "{label}: dragging left must lower the value ({low} vs {high})");
+        assert!((low - default).abs() > 1e-3, "{label}: fixture must leave the default");
+        let p = rig.label.center();
+        rig.click(p, &mut ui_fn);
+        rig.click(p, &mut ui_fn);
+        rig.frame(vec![], &mut ui_fn);
+        assert!((read() - default).abs() < 1e-3, "{label}: label double-click must reset to {default}, got {}", read());
     }
-    painter.line_segment([Pos2::new(left, y), Pos2::new(right, y)], Stroke::new(4.0, ui.visuals().widgets.inactive.bg_fill));
-    painter.line_segment([Pos2::new(base, y), Pos2::new(x, y)], Stroke::new(4.0, ui.visuals().selection.bg_fill));
-    painter.circle_filled(Pos2::new(x, y), 6.0, ui.visuals().widgets.active.fg_stroke.color);
-    track_response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), *value as f64, ""));
-    track_response = track_response.labelled_by(label.id);
-    let edit = ui.add(egui::DragValue::new(value).range(min..=max).speed((max - min) as f64 / 500.0).max_decimals(decimals)).labelled_by(label.id);
-    if *value != original { track_response.mark_changed(); }
-    track_response.on_hover_text("Drag or use arrow keys; double-click to reset") | edit
-    }).inner
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rawgraph_scope_views::two_line_slider::{position, value_at};
+    use eframe::egui::{self, Pos2, Sense, Vec2};
     use egui::{Event, Modifiers, PointerButton, Rect};
     struct Harness { ctx: egui::Context, value: f32, t: f64, track: Rect, label: Rect, id: egui::Id }
     impl Harness {
@@ -100,6 +134,80 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         fn click(&mut self, p: Pos2) { self.frame(vec![Event::PointerMoved(p)]); for pressed in [true, false] { self.frame(vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]); } }
+    }
+    #[test]
+    fn two_line_uses_full_width_at_narrow_and_wide_sizes() {
+        for width in [180.0, 420.0] {
+            let ctx = egui::Context::default();
+            let mut value = 0.5;
+            for _ in 0..2 {
+                let output = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 200.0))), ..Default::default() }, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let available = ui.available_width();
+                        let bounds = two_line(ui, &mut value, 0.0..=1.0, 0.25, false, "Exposure", 3).rect;
+                        assert!((bounds.width() - available).abs() < 1.0, "{bounds:?} vs {available}");
+                        assert!(bounds.height() >= 2.0 * ui.spacing().interact_size.y);
+                    });
+                });
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+    #[test]
+    fn paired_two_line_tracks_are_full_width_and_distinct() {
+        let ctx = egui::Context::default();
+        let mut values = [0.2, 0.8];
+        for width in [180.0, 420.0] {
+            for _ in 0..2 {
+                let output = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 240.0))), ..Default::default() }, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let available = ui.available_width();
+                        let a = two_line(ui, &mut values[0], 0.0..=1.0, 0.5, false, "X", 3);
+                        let b = two_line(ui, &mut values[1], 0.0..=1.0, 0.5, false, "Y", 3);
+                        assert!((a.rect.width() - available).abs() < 1.0);
+                        assert!((b.rect.width() - available).abs() < 1.0);
+                        assert!(a.rect.bottom() <= b.rect.top());
+                        assert_ne!(a.id, b.id);
+                    });
+                });
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+    #[test]
+    fn two_line_keyboard_reset_and_numeric_entry() {
+        let ctx = egui::Context::default();
+        let mut value = 0.5;
+        let mut time = 0.0;
+        let mut rect = Rect::NOTHING;
+        let mut id = egui::Id::NULL;
+        let mut frame = |value: &mut f32, events: Vec<Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))), time: Some(time), events, ..Default::default() };
+            let output = ctx.run_ui(input, |ui| { egui::CentralPanel::default().show(ui, |ui| {
+                let response = two_line(ui, value, 0.0..=1.0, 0.25, false, "Exposure", 3);
+                rect = response.rect;
+                id = response.id;
+            }); });
+            output.drop_without_applying_deltas();
+            (rect, id)
+        };
+        frame(&mut value, vec![]);
+        let (r, track_id) = frame(&mut value, vec![]);
+        ctx.memory_mut(|m| m.request_focus(track_id));
+        frame(&mut value, vec![Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert!(value > 0.5);
+        let p = Pos2::new(r.left() + 40.0, r.bottom() - 9.0);
+        for _ in 0..2 {
+            frame(&mut value, vec![Event::PointerMoved(p)]);
+            for pressed in [true, false] { frame(&mut value, vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]); }
+        }
+        assert!((value - 0.25).abs() < 0.001);
+        let p = Pos2::new(r.right() - 30.0, r.top() + 9.0);
+        frame(&mut value, vec![Event::PointerMoved(p)]);
+        for pressed in [true, false] { frame(&mut value, vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]); }
+        frame(&mut value, vec![Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }, Event::Text("0.75".into()), Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert!((value - 0.75).abs() < 0.001, "numeric entry: {value}");
     }
     #[test]
     fn track_and_label_double_click_reset() {

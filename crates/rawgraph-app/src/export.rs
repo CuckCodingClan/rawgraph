@@ -446,21 +446,15 @@ pub fn node_plan(session: &mut Session, node: NodeId, scope: Scope) -> (Vec<Expo
     (items, NodeRun { catalog, display, members, culling, sheet: session.caption_sheet.clone() })
 }
 
-/// Whether `out_dir` is the folder of any source photo of `catalog`: an export never writes there.
-pub fn writes_into_sources(catalog: &[ExportItem], out_dir: &str) -> bool {
-    let out = crate::session::folder_key(out_dir);
-    !out.is_empty() && catalog.iter().any(|i| i.source.parent().is_some_and(|p| crate::session::folder_key(&p.to_string_lossy()) == out))
-}
-
-/// The reason an export through `node` cannot start, if there is one: no output folder, or an output
-/// folder that holds source photos.
+/// The reason an export through `node` cannot start, if there is one.
+/// Destination collisions with source files are checked by the batch exporter.
 pub fn node_blocker(session: &Session, node: NodeId) -> Option<String> {
     let n = session.project.graph.node(node)?;
     let spec = rawgraph_core::export_spec(n, session.current_image());
     if spec.text.out_dir.trim().is_empty() {
         return Some("The Export node has no output folder".to_owned());
     }
-    writes_into_sources(&catalog_items(session), spec.text.out_dir.trim()).then(|| "The output folder holds source photos; an export never writes there. Choose another folder.".to_owned())
+    None
 }
 
 /// State of the export dialog in node mode.
@@ -500,7 +494,7 @@ pub fn show_node_dialog(ctx: &egui::Context, area: egui::Rect, st: &mut NodeExpo
     let window = egui::Window::new("Export through the Export node").open(&mut open).collapsible(false).resizable(false).default_width(480.0);
     let window = if area.is_positive() { window.constrain_to(area).default_pos(area.center() - egui::vec2(240.0, 200.0)) } else { window };
     window.show(ctx, |ui| {
-        ui.label(RichText::new("The settings come from the node (change them in its inspector):").weak());
+        ui.label(RichText::new("The settings come from the node (change them in its Controls):").weak());
         egui::Grid::new("node_export_grid").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
             for (k, v) in lines {
                 ui.label(k.as_str());
@@ -666,9 +660,6 @@ pub fn show_dialog(ctx: &egui::Context, area: egui::Rect, st: &mut ExportState, 
                         }
                     });
                 }
-                if matches!(st.format, Fmt::Jpeg | Fmt::Heic) || (st.format == Fmt::Webp && !st.webp_lossless) {
-                    ui.add(egui::Slider::new(&mut st.quality, 1..=100).text("quality"));
-                }
                 if matches!(st.format, Fmt::Png16 | Fmt::Tiff16) {
                     ui.label(RichText::new("16 bits per channel, sRGB.").weak());
                 }
@@ -723,6 +714,12 @@ pub fn show_dialog(ctx: &egui::Context, area: egui::Rect, st: &mut ExportState, 
             });
             ui.end_row();
         });
+        if matches!(st.format, Fmt::Jpeg | Fmt::Heic) || (st.format == Fmt::Webp && !st.webp_lossless) {
+            let mut quality = f32::from(st.quality);
+            if crate::fine_slider::two_line(ui, &mut quality, 1.0..=100.0, 92.0, false, "quality", 0).changed() {
+                st.quality = quality.round() as _;
+            }
+        }
         ui.add_space(6.0);
         match st.preview(view, items) {
             Ok(name) => {
@@ -1055,5 +1052,15 @@ mod tests {
         );
         let items: Vec<ExportItem> = (1..=6).map(|i| ExportItem { id: ImageId(i), source: format!("{i}.arw").into(), keywords: Vec::new() }).collect();
         assert_eq!(report.retry_items(&items).len(), 2);
+    }
+
+    #[test]
+    fn quick_export_quality_is_two_line_and_drags_and_resets() {
+        use crate::fine_slider::testing::assert_drag_and_label_reset;
+        let mut st = ExportState::default();
+        assert_eq!(st.quality, 92);
+        let view = ViewSettings::default();
+        let info = DialogInfo { counts: (1, 1, 1), node_text: "Output", items: &[], busy: false, demo: false };
+        assert_drag_and_label_reset(700.0, "quality", 92.0, |ui| { show_dialog(ui.ctx(), egui::Rect::NOTHING, &mut st, &view, &info); f32::from(st.quality) });
     }
 }

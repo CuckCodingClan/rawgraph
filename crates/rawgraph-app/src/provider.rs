@@ -403,6 +403,51 @@ impl FileProvider {
     }
 }
 
+/// Request-scoped source resolution. Unlike the preview LRU, this holds at most one
+/// decoded source; replacing it releases the previous detail source.
+struct DetailSource {
+    key: (ImageId, u64),
+    image: Arc<ImageBuf>,
+}
+
+pub(crate) struct SizedProvider {
+    base: Arc<FileProvider>,
+    size: u32,
+    source: Mutex<Option<DetailSource>>,
+}
+
+impl SizedProvider {
+    pub(crate) fn new(base: Arc<FileProvider>, size: u32) -> Self {
+        Self { base, size, source: Mutex::new(None) }
+    }
+}
+
+impl ImageProvider for SizedProvider {
+    fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        let revision = self.base.revision(id);
+        let mut source = self.source.lock().map_err(|_| "detail cache is unavailable".to_owned())?;
+        if let Some(hit) = source.as_ref().filter(|s| s.key == (id, revision)) {
+            return Ok(hit.image.clone());
+        }
+        *source = None;
+        let path = self.base.path_of(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        let image = self.base.decode(id, &path, self.size)?;
+        *source = Some(DetailSource { key: (id, revision), image: image.clone() });
+        Ok(image)
+    }
+
+    fn revision(&self, id: ImageId) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (self.base.revision(id), self.size).hash(&mut hash);
+        hash.finish()
+    }
+    fn capture(&self, id: ImageId) -> Option<CaptureInfo> { self.base.capture(id) }
+    fn images(&self) -> Vec<ImageId> { self.base.images() }
+    fn full_size(&self, id: ImageId) -> Option<(u32, u32)> { self.base.full_size(id) }
+    fn lens_profile(&self, id: ImageId) -> Option<LensProfile> { self.base.lens_profile(id) }
+}
+
 impl ImageProvider for FileProvider {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
         let path = self.path_of(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
@@ -589,6 +634,48 @@ mod tests {
         assert_eq!(p.profile_of(ImageId(1)), Some(rawgraph_io::InputProfile::Untagged), "a plain PNG has no profile");
         p.reset_paths();
         assert_eq!(p.profile_of(ImageId(1)), None, "forgotten with the paths");
+    }
+
+    #[test]
+    fn sized_detail_blur_and_sharpen_match_full_source_evaluation() {
+        use rawgraph_core::{Graph, NodeKind};
+        use rawgraph_engine::{CancelToken, Evaluator, Value};
+        let base = Arc::new(FileProvider::new(32 << 20));
+        base.set_paths([(ImageId(1), PathBuf::from("demo:1"))]);
+        let sized = SizedProvider::new(base.clone(), testimages::WIDTH);
+        struct Full(Arc<FileProvider>);
+        impl ImageProvider for Full {
+            fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> { self.0.demo.image(id) }
+            fn images(&self) -> Vec<ImageId> { self.0.images() }
+            fn full_size(&self, id: ImageId) -> Option<(u32, u32)> { self.0.full_size(id) }
+        }
+        let mut graph = Graph::new();
+        let source = graph.add_node(NodeKind::Source, [0.0; 2]);
+        let blur = graph.add_node(NodeKind::Blur, [0.0; 2]);
+        let sharpen = graph.add_node(NodeKind::Sharpen, [0.0; 2]);
+        graph.connect(source, blur, 0).unwrap();
+        graph.connect(blur, sharpen, 0).unwrap();
+        graph.node_mut(blur).unwrap().set_param("radius", ImageId(1), 4.0);
+        graph.node_mut(sharpen).unwrap().set_param("amount", ImageId(1), 0.8);
+        graph.node_mut(sharpen).unwrap().set_param("radius", ImageId(1), 2.0);
+        let eval = |p: &dyn ImageProvider| {
+            let Value::Images(image) = Evaluator::new().eval(&graph, sharpen, ImageId(1), p, &CancelToken::new()).unwrap();
+            image
+        };
+        assert_eq!(*eval(&sized), *eval(&Full(base)));
+    }
+
+    #[test]
+    fn sized_provider_replaces_its_only_detail_source() {
+        let base = Arc::new(FileProvider::new(32 << 20));
+        base.set_paths([(ImageId(1), PathBuf::from("demo:1")), (ImageId(2), PathBuf::from("demo:2"))]);
+        let provider = SizedProvider::new(base, 512);
+        let first = provider.image(ImageId(1)).unwrap();
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        provider.image(ImageId(2)).unwrap();
+        assert!(weak.upgrade().is_none(), "switching photos releases the old source");
+        assert_eq!(provider.source.lock().unwrap().as_ref().unwrap().key.0, ImageId(2));
     }
 
     #[test]

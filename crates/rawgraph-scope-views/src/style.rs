@@ -3,7 +3,7 @@
 use egui::Color32;
 
 /// Unit of the vertical axis of waveform / parade scales.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ScaleKind {
     /// 10-bit code values: 0, 128, 256, ... 896, 1023.
     #[default]
@@ -22,7 +22,7 @@ impl ScaleKind {
 }
 
 /// What the waveform shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum WaveformMode {
     /// Luma (Y') trace.
     #[default]
@@ -67,7 +67,7 @@ impl WaveformMode {
 }
 
 /// How the histogram is drawn (same data in every mode).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum HistogramMode {
     /// R, G, B and luma over each other.
     #[default]
@@ -101,7 +101,8 @@ pub fn parade_mode_label(mode: rawgraph_scopes::ParadeMode) -> &'static str {
 }
 
 /// Appearance and behaviour switches for the scope views.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScopeStyle {
     /// Trace brightness multiplier (1.0 = neutral). Also scales histogram height.
     pub gain: f32,
@@ -144,14 +145,24 @@ pub struct ScopeStyle {
     /// contain clipped pixels.
     pub clip_markers: bool,
     /// Replaces the real pointer position (screen coordinates); for tests and screenshots.
+    #[serde(skip)]
     pub pointer_override: Option<egui::Pos2>,
+    #[serde(skip, default = "default_background")]
     pub background: Color32,
+    #[serde(skip, default = "default_graticule_color")]
     pub graticule_color: Color32,
     /// Slightly brighter graticule colour used for outer rings, targets, 0 / 100 lines.
+    #[serde(skip, default = "default_graticule_strong")]
     pub graticule_strong: Color32,
+    #[serde(skip, default = "default_label_color")]
     pub label_color: Color32,
     pub label_size: f32,
 }
+
+fn default_background() -> Color32 { ScopeStyle::default().background }
+fn default_graticule_color() -> Color32 { ScopeStyle::default().graticule_color }
+fn default_graticule_strong() -> Color32 { ScopeStyle::default().graticule_strong }
+fn default_label_color() -> Color32 { ScopeStyle::default().label_color }
 
 impl Default for ScopeStyle {
     fn default() -> Self {

@@ -189,7 +189,7 @@ pub fn compute(graph: &Graph, ids: &[ImageId], captures: &Captures, view_node: O
                 let kept: HashSet<ImageId> = own.iter().copied().collect();
                 let mut supplier: HashMap<ImageId, usize> = HashMap::new();
                 let mut seen_in: HashMap<ImageId, usize> = HashMap::new();
-                for port in 0..node.kind.inputs().len() {
+                for port in 0..node.builtin_input_len() {
                     for id in input_members(graph, &catalog, node.id, port) {
                         *seen_in.entry(id).or_insert(0) += 1;
                         supplier.entry(id).or_insert(port);
@@ -215,7 +215,7 @@ pub fn compute(graph: &Graph, ids: &[ImageId], captures: &Captures, view_node: O
                 r.splits.insert(node.id, s);
             }
             NodeKind::Layer => {
-                let lists: Vec<Option<Arc<Vec<ImageId>>>> = (0..node.kind.inputs().len())
+                let lists: Vec<Option<Arc<Vec<ImageId>>>> = (0..node.builtin_input_len())
                     .map(|port| graph.input_edge(node.id, port).map(|(up, up_port)| Arc::new(graph.members(up, up_port, &catalog))))
                     .collect();
                 // The connected layer with the most images drives; a tie goes to the lowest number.
@@ -505,7 +505,7 @@ pub mod tests {
         for img in g.members(layer, 0, &catalog) {
             let expected = g.layer_sources(layer, img, &catalog).unwrap();
             let got = l.sources(img).unwrap();
-            assert_eq!(got.len(), MAX_LAYERS_FOR_TEST);
+            assert_eq!(got.len(), rawgraph_core::DEFAULT_LAYERS);
             for (i, e) in expected.iter().enumerate() {
                 assert_eq!(got[i], *e, "layer {}", i + 1);
             }
@@ -587,8 +587,6 @@ pub mod tests {
         assert_eq!(stack_tooltip(1, None), None);
     }
 
-    const MAX_LAYERS_FOR_TEST: usize = rawgraph_core::MAX_LAYERS;
-
     #[test]
     fn the_layer_driver_is_the_connected_layer_with_the_most_images() {
         let (ids, caps) = path_catalog(4);
@@ -596,6 +594,7 @@ pub mod tests {
         let small = folder_source(&mut g, "D:/photos/c", true);
         let big = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+        g.add_layer(layer).unwrap();
         g.connect(small, layer, 0).unwrap();
         g.connect(big, layer, 2).unwrap();
         let r = compute(&g, &ids, &caps, None);

@@ -24,19 +24,20 @@ struct View {
     t: f64,
     pos: Pos2,
     steps: usize,
+    controls_open: bool,
 }
 
 impl View {
     /// A node of `kind` fed by the demo Source, selected; the viewer shows `viewed` (the node
     /// itself when `None`).
     fn new(kind: NodeKind) -> Self {
-        let mut s = crate::session::tests::demo_session();
+        let mut s = crate::session::tests::demo_session_four();
         let src = s.node_by_index(0).unwrap();
         let node = s.project.graph.add_node(kind, [0.0, 0.0]);
         s.project.graph.connect(src, node, 0).unwrap();
         s.selected = Some(IMG);
         s.selected_node = Some(node);
-        let mut v = Self { ctx: egui::Context::default(), viewer: Viewer::default(), tools: Tools::default(), history: History::new(&s.project.graph), s, node, t: 0.0, pos: Pos2::new(5.0, 5.0), steps: 0 };
+        let mut v = Self { ctx: egui::Context::default(), viewer: Viewer::default(), tools: Tools::default(), history: History::new(&s.project.graph), s, node, t: 0.0, pos: Pos2::new(5.0, 5.0), steps: 0, controls_open: true };
         v.set_frame(node);
         v.frame(vec![]);
         v.frame(vec![]);
@@ -77,7 +78,7 @@ impl View {
         let (viewer, tools, s) = (&mut self.viewer, &mut self.tools, &mut self.s);
         let out = self.ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-                crate::app::show_viewer(viewer, tools, s, ui);
+                crate::app::show_viewer(viewer, tools, s, ui, self.controls_open);
             });
         });
         out.drop_without_applying_deltas();
@@ -181,15 +182,36 @@ fn dragging_the_centre_moves_a_radial_gradient_and_double_click_resets_it() {
     assert!((v.param("gradient_center_x") - 30.0).abs() < 1.0, "{}", v.param("gradient_center_x"));
     assert!((v.param("gradient_center_y") - 70.0).abs() < 1.0);
     assert_eq!(v.param("gradient_scale"), 100.0, "moving keeps the radius");
-    // Radius: the edge knob.
-    let edge = v.at(gradient(&v).position(Part::Edge));
-    v.drag_screen(edge, v.at([0.3, 0.95]));
-    assert!((v.param("gradient_scale") - 50.0).abs() < 2.0, "radius 0.25 = scale 50 %: {}", v.param("gradient_scale"));
+    // X axis length is relative to the short edge.
+    let edge = v.at(gradient(&v).position(Part::RadialX));
+    v.drag_screen(edge, v.at([0.3 + 1.0 / 6.0, 0.7]));
+    assert!((v.param("gradient_scale") - 50.0).abs() < 2.0, "{}", v.param("gradient_scale"));
     let steps = v.steps;
     v.double_click(v.at([0.3, 0.7]));
     assert_eq!((v.param("gradient_center_x"), v.param("gradient_center_y")), (50.0, 50.0), "double-click resets the centre");
     assert!((v.param("gradient_scale") - 50.0).abs() < 2.0, "and only the centre");
     assert_eq!(v.steps, steps + 1);
+}
+
+#[test]
+fn radial_axis_and_rotation_drags_are_independent_and_undoable() {
+    let mut v = View::new(NodeKind::Generator);
+    v.set("gradient_style", 1.0);
+    let original_steps = v.steps;
+    let x = v.at(gradient(&v).position(Part::RadialX));
+    v.drag_screen(x, v.at([0.7, 0.5]));
+    assert!((v.param("gradient_scale") - 60.0).abs() < 2.0);
+    assert_eq!(v.param("gradient_scale_y"), 100.0);
+    assert_eq!(v.steps, original_steps + 1);
+    let y = v.at(gradient(&v).position(Part::RadialY));
+    v.drag_screen(y, v.at([0.5, 0.8]));
+    assert!((v.param("gradient_scale_y") - 60.0).abs() < 2.0);
+    let r = v.at(gradient(&v).position(Part::RadialRotate));
+    v.drag_screen(r, v.at([0.5, 0.9]));
+    assert!((v.param("gradient_angle") - 90.0).abs() < 2.0);
+    assert_eq!(v.steps, original_steps + 3);
+    let before_rotation = v.history.undo().unwrap();
+    assert_eq!(before_rotation.node(v.node).unwrap().param("gradient_angle", IMG), 0.0);
 }
 
 #[test]
@@ -251,16 +273,99 @@ fn handles_hide_when_the_pointer_leaves_the_viewer() {
 }
 
 #[test]
-fn individual_mode_writes_only_the_current_image() {
+fn standalone_gradient_controls_pinned_develop_and_hiding_controls_cancels_drag() {
+    let mut v = View::new(NodeKind::Generator);
+    v.s.project.graph.disconnect(v.node, 0);
+    let src = v.s.node_by_index(0).unwrap();
+    let develop = v.s.project.graph.add_node(NodeKind::Exposure, [0.0; 2]);
+    v.s.project.graph.connect(src, develop, 0).unwrap();
+    let port = v.s.project.graph.expose_parameter(develop, "ev", rawgraph_core::PortType::Images).unwrap();
+    v.s.project.graph.connect(v.node, develop, port).unwrap();
+    v.s.project.graph.node_mut(develop).unwrap().set_param("ev", IMG, 1.0);
+    v.s.viewed_node = Some(develop);
+    v.set_frame(develop);
+    v.history = History::new(&v.s.project.graph);
+    v.frame(vec![]);
+    let evaluate = |v: &View| {
+        let Value::Images(img) = Evaluator::new().eval(&v.s.project.graph, develop, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
+        img.data().to_vec()
+    };
+    let before = evaluate(&v);
+    v.drag_screen(v.at([0.5, 0.5]), v.at([0.7, 0.7]));
+    assert_ne!(evaluate(&v), before, "the actual Develop pixels change");
+    assert_eq!(v.s.viewed_node, Some(develop));
+    assert_eq!(v.s.selected, Some(IMG));
+    assert_eq!(v.steps, 1);
+    assert!(v.history.undo().is_some());
+    let c = v.at([0.7, 0.7]);
+    v.move_to(c);
+    v.button(true);
+    assert!(v.tools.handles.drag.is_some());
+    v.controls_open = false;
+    v.frame(vec![]);
+    assert!(!v.tools.handles.hot && v.tools.handles.drag.is_none());
+    let graph = v.s.project.graph.clone();
+    v.move_to(v.at([0.8, 0.8]));
+    v.button(false);
+    assert_eq!(v.s.project.graph, graph);
+}
+
+#[test]
+fn a_gradient_feeding_two_controls_edits_on_a_node_pinned_further_down() {
+    let mut v = View::new(NodeKind::Generator);
+    v.s.project.graph.disconnect(v.node, 0);
+    let src = v.s.node_by_index(0).unwrap();
+    let g = &mut v.s.project.graph;
+    let develop = g.add_node(NodeKind::Exposure, [0.0; 2]);
+    g.connect(src, develop, 0).unwrap();
+    let unrelated = g.add_node(NodeKind::Exposure, [0.0; 2]);
+    g.connect(src, unrelated, 0).unwrap();
+    let after = g.add_node(NodeKind::Vignette, [0.0; 2]);
+    g.connect(develop, after, 0).unwrap();
+    let a = g.expose_parameter(unrelated, "ev", rawgraph_core::PortType::Images).unwrap();
+    g.connect(v.node, unrelated, a).unwrap();
+    let b = g.expose_parameter(develop, "ev", rawgraph_core::PortType::Images).unwrap();
+    g.connect(v.node, develop, b).unwrap();
+    v.s.viewed_node = Some(after);
+    v.set_frame(after);
+    v.history = History::new(&v.s.project.graph);
+    v.frame(vec![]);
+    let before = gradient(&v);
+    let centre = v.at(before.position(Part::Center));
+    v.drag_screen(centre, centre + Vec2::new(60.0, 40.0));
+    assert_ne!(gradient(&v).center, before.center, "the centre handle moved the gradient");
+    assert_eq!(v.s.viewed_node, Some(after));
+}
+
+#[test]
+fn individual_mode_writes_every_selected_image_and_no_other() {
     let mut v = View::new(NodeKind::Vignette);
     v.s.set_mode(v.node, Mode::Individual);
+    v.s.refresh_visible();
+    let ids = v.s.visible().to_vec();
+    let (a, b, c, other) = (IMG, ids[1], ids[2], ids[3]);
+    assert_eq!(a, ids[0]);
+    v.s.click_image(c, false, false, &ids);
+    v.s.click_image(b, true, false, &ids);
+    v.s.click_image(a, true, false, &ids);
+    assert_eq!(v.s.selected, Some(a));
     v.set("amount", -0.5);
+    v.history = History::new(&v.s.project.graph);
+    v.steps = 0;
     let knob = v.at(logic::vignette_knob(0.5, [FRAME_W as f32, FRAME_H as f32], true));
     v.drag_screen(knob, v.at(logic::vignette_knob(0.7, [FRAME_W as f32, FRAME_H as f32], true)));
     let n = v.s.project.graph.node(v.node).unwrap();
-    assert!((n.param("midpoint", IMG) - 0.7).abs() < 0.02, "midpoint follows the ring: {}", n.param("midpoint", IMG));
-    assert_eq!(n.param("midpoint", ImageId(2)), 0.5, "another image keeps its value");
-    assert_eq!(n.param("feather", IMG), 0.5, "the midpoint ring leaves the feather alone");
+    let mid = n.param("midpoint", a);
+    assert!((mid - 0.7).abs() < 0.02, "midpoint follows the ring: {mid}");
+    assert_eq!(n.param("midpoint", b), mid, "a selected image follows");
+    assert_eq!(n.param("midpoint", c), mid, "a selected image follows");
+    assert_eq!(n.param("midpoint", other), 0.5, "an unselected image keeps its value");
+    assert_eq!(n.param("feather", a), 0.5, "the midpoint ring leaves the feather alone");
+    assert_eq!(v.steps, 1, "one undo step for the drag");
+    // A double-click on the ring resets it for the same images.
+    v.double_click(v.at(logic::vignette_knob(mid, [FRAME_W as f32, FRAME_H as f32], true)));
+    let n = v.s.project.graph.node(v.node).unwrap();
+    assert_eq!((n.param("midpoint", a), n.param("midpoint", b), n.param("midpoint", c)), (0.5, 0.5, 0.5));
 }
 
 #[test]
@@ -287,11 +392,13 @@ fn the_motion_arrow_appears_only_for_motion_blur_and_sets_the_angle() {
     assert!((v.param("angle") - 90.0).abs() < 1.0, "pointing down is 90 degrees: {}", v.param("angle"));
     v.double_click(c + Vec2::new(0.0, ARROW));
     assert_eq!(v.param("angle"), 0.0);
-    // A connected Direction (RGB) map overrides the angle: no arrow.
+    // A connected hue map adds to the base direction; the arrow remains editable.
     let port = v.s.project.graph.expose_parameter(v.node, "direction", rawgraph_core::PortType::Images).unwrap();
     let map = v.s.project.graph.add_node(NodeKind::Generator, [0.0, 0.0]);
     v.s.project.graph.connect(map, v.node, port).unwrap();
-    assert!(v.model().is_none());
+    assert!(matches!(v.model(), Some(Model::Motion { .. })));
+    v.drag_screen(tip, c + Vec2::new(0.0, ARROW));
+    assert!((v.param("angle") - 90.0).abs() < 1.0);
 }
 
 #[test]
@@ -371,7 +478,19 @@ fn the_picker_click_applies_one_undo_step_and_disarms() {
     v.set_frame(v.node);
     v.s.wb_pick = Some(v.node);
     v.frame(vec![]);
+    let before = v.s.project.graph.clone();
     v.move_to(v.at(GREY));
+    for _ in 0..300 {
+        if v.tools.handles.preview_graph(&v.s, IMG).is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        v.frame(vec![]);
+    }
+    let preview = v.tools.handles.preview_graph(&v.s, IMG).expect("hover produces a transient graph");
+    assert_eq!(v.s.project.graph, before, "hover does not dirty the project");
+    assert_eq!(v.steps, 0);
+    let Value::Images(hover_pixels) = Evaluator::new().eval(&preview, v.node, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
+    let hover_colour = sample_patch(&hover_pixels, GREY);
+    assert!(neutral(hover_colour, 0.02), "hover pixels: {hover_colour:?}");
     v.button(true);
     v.button(false);
     for _ in 0..300 {
@@ -386,4 +505,97 @@ fn the_picker_click_applies_one_undo_step_and_disarms() {
     assert!(v.s.wb_pick.is_none(), "one pick, then the picker is off");
     assert!((v.param("temp") + 40.0).abs() < 8.0, "undoes the warm shift: {}", v.param("temp"));
     assert_eq!(v.steps, 1);
+    let Value::Images(committed) = Evaluator::new().eval(&v.s.project.graph, v.node, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
+    assert_eq!(hover_colour, sample_patch(&committed, GREY));
+    assert_eq!(v.history.undo().unwrap(), before);
+}
+
+#[test]
+fn picker_hover_leave_and_escape_revert_without_history() {
+    let mut v = View::new(NodeKind::Develop);
+    v.s.project.graph.remove_node(v.node);
+    v.node = tinted_input(&mut v.s.project.graph, NodeKind::Develop);
+    v.s.selected_node = Some(v.node);
+    v.history = History::new(&v.s.project.graph);
+    v.set_frame(v.node);
+    v.s.wb_pick = Some(v.node);
+    let before = v.s.project.graph.clone();
+    v.move_to(v.at(GREY));
+    for _ in 0..300 {
+        if v.tools.handles.preview_graph(&v.s, IMG).is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        v.frame(vec![]);
+    }
+    assert!(v.tools.handles.preview_graph(&v.s, IMG).is_some());
+    let (tx, rx) = channel();
+    let stale = v.s.project.graph.clone();
+    tx.send(Pick { node: v.node, image: IMG, graph: stale, result: Ok(Arc::new(ImageBuf::new(1, 1))) }).unwrap();
+    v.tools.handles.sample = None;
+    v.tools.handles.pick = Some(rx);
+    v.s.project.graph.node_mut(v.node).unwrap().set_param("tint", IMG, 3.0);
+    assert!(v.tools.handles.preview_graph(&v.s, IMG).is_none());
+    v.frame(vec![]);
+    assert!(v.tools.handles.sample.is_none(), "stale sample was discarded");
+    v.s.project.graph = before.clone();
+    v.history = History::new(&before);
+    v.steps = 0;
+    v.frame(vec![Event::PointerGone]);
+    assert!(v.tools.handles.preview_graph(&v.s, IMG).is_none());
+    v.move_to(v.at(GREY));
+    v.frame(vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+    assert!(v.s.wb_pick.is_none());
+    assert!(v.tools.handles.preview_graph(&v.s, IMG).is_none());
+    assert_eq!(v.s.project.graph, before);
+    assert_eq!(v.steps, 0);
+}
+
+#[test]
+fn rectangle_sampling_clamps_and_averages() {
+    let mut img = ImageBuf::new(4, 2);
+    for y in 0..2 { for x in 0..4 {
+        img.set_pixel(x, y, if x < 2 { [1.0, 0.5, 0.25, 1.0] } else { [0.25, 0.5, 1.0, 1.0] });
+    }}
+    assert_eq!(sample_rect(&img, ([-1.0, -1.0], [1.0, 1.0])), [0.625, 0.5, 0.625]);
+    assert_eq!(sample_rect(&img, ([0.0, 0.0], [0.5, 1.0])), [1.0, 0.5, 0.25]);
+    assert_eq!(sample_rect(&img, ([f32::NAN, 0.0], [1.0, 1.0])), [0.0; 3]);
+}
+
+#[test]
+fn picker_box_shrinks_in_image_coordinates_when_zoomed_and_drag_commits() {
+    let mut v = View::new(NodeKind::Develop);
+    v.s.project.graph.remove_node(v.node);
+    v.node = tinted_input(&mut v.s.project.graph, NodeKind::Develop);
+    v.s.selected_node = Some(v.node);
+    v.history = History::new(&v.s.project.graph);
+    v.set_frame(v.node);
+    v.s.wb_pick = Some(v.node);
+    v.move_to(v.at(GREY));
+    let fit = v.tools.handles.last_sample_rect.unwrap().width();
+    v.viewer.mode = crate::viewer::ZoomMode::Relative(2.0);
+    v.frame(vec![]);
+    v.move_to(v.at(GREY));
+    let zoomed = v.tools.handles.last_sample_rect.unwrap().width();
+    assert!((zoomed / fit - 0.5).abs() < 0.01, "fit={fit} zoomed={zoomed}");
+    for _ in 0..300 {
+        if v.tools.handles.preview_graph(&v.s, IMG).is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        v.frame(vec![]);
+    }
+    let start = v.at([GREY[0] - 0.03, GREY[1] - 0.03]);
+    let end = v.at([GREY[0] + 0.03, GREY[1] + 0.03]);
+    let original = v.s.project.graph.clone();
+    v.move_to(start);
+    v.button(true);
+    v.move_to(end);
+    let rect = v.tools.handles.last_sample_rect.unwrap();
+    assert!((rect.width() - 0.06).abs() < 0.01);
+    assert_eq!(v.s.project.graph, original);
+    let preview = v.tools.handles.preview_graph(&v.s, IMG).unwrap();
+    v.button(false);
+    assert!(v.s.wb_pick.is_none());
+    assert_eq!(v.steps, 1);
+    let Value::Images(a) = Evaluator::new().eval(&preview, v.node, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
+    let Value::Images(b) = Evaluator::new().eval(&v.s.project.graph, v.node, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
+    assert_eq!(sample_patch(&a, GREY), sample_patch(&b, GREY));
+    assert_eq!(v.history.undo().unwrap(), original);
 }

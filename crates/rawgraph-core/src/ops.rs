@@ -520,9 +520,8 @@ pub fn filter_sampled(img: &ImageBuf, radius: f32, kernel: usize, angle: f32, ma
     filter_sampled_direction(img, radius, kernel, angle, mask, None)
 }
 
-/// Motion directions use linear normal-map R/G decoded as XY in [-1, 1].
-/// Neutral (0.5, 0.5), non-finite, and near-zero vectors leave that pixel unchanged.
-/// The map is nearest-neighbour scaled to the image; its blue and alpha are ignored.
+/// Motion direction adds the RGB map's hue to the base angle. Grey and
+/// non-finite colours add zero. The map is nearest-neighbour scaled; alpha is ignored.
 pub fn filter_sampled_direction(img: &ImageBuf, radius: f32, kernel: usize, angle: f32, mask: Option<&MaskBuf>, direction: Option<&ImageBuf>) -> ImageBuf {
     let (w, h) = (img.width() as usize, img.height() as usize);
     if w == 0 || h == 0 || !radius.is_finite() || radius <= 0.0 { return img.clone(); }
@@ -556,10 +555,18 @@ pub fn filter_sampled_direction(img: &ImageBuf, radius: f32, kernel: usize, angl
             let (cos, sin) = if kernel == 3 {
                 if let Some(map) = direction.filter(|map| map.width() > 0 && map.height() > 0) {
                     let p = map.pixel((x * map.width() as usize / w) as u32, (y * map.height() as usize / h) as u32);
-                    let (vx, vy) = (p[0] * 2.0 - 1.0, p[1] * 2.0 - 1.0);
-                    let len = vx.hypot(vy);
-                    if !len.is_finite() || len <= 1e-6 { continue; }
-                    (vx / len, vy / len)
+                    let (r, g, b) = (p[0], p[1], p[2]);
+                    let hue = if r.is_finite() && g.is_finite() && b.is_finite() {
+                        let max = r.max(g).max(b);
+                        let min = r.min(g).min(b);
+                        let delta = max - min;
+                        if delta <= 0.0 || !delta.is_finite() { 0.0 }
+                        else if max == r { ((g - b) / delta).rem_euclid(6.0) }
+                        else if max == g { (b - r) / delta + 2.0 }
+                        else { (r - g) / delta + 4.0 }
+                    } else { 0.0 };
+                    let a = angle + hue * std::f32::consts::PI / 3.0;
+                    (a.cos(), a.sin())
                 } else { (angle.cos(), angle.sin()) }
             } else { (angle.cos(), angle.sin()) };
             let center = [src[(y * w + x) * 4], src[(y * w + x) * 4 + 1], src[(y * w + x) * 4 + 2], src[(y * w + x) * 4 + 3]];
@@ -622,23 +629,20 @@ mod sampled_filter_tests {
     }
 
     #[test]
-    fn normal_direction_vectors_and_neutral_preserve_alpha() {
+    fn hue_direction_adds_to_angle_and_preserves_alpha() {
         let mut img = ImageBuf::from_rgba(17, 17, [0.0, 0.0, 0.0, 0.25].repeat(17 * 17)).unwrap();
         img.set_pixel(8, 8, [1.0, 1.0, 1.0, 0.75]);
-        let map = |r, g| ImageBuf::from_rgba(1, 1, vec![r, g, 1.0, 0.0]).unwrap();
-        let run = |r, g| filter_sampled_direction(&img, 4.0, 3, 90.0, None, Some(&map(r, g)));
-        let horizontal = run(1.0, 0.5);
-        let vertical = run(0.5, 1.0);
-        let diagonal = run(1.0, 1.0);
-        assert!(horizontal.pixel(10, 8)[0] > 0.0);
-        assert_eq!(horizontal.pixel(8, 10)[0], 0.0);
-        assert!(vertical.pixel(8, 10)[0] > 0.0);
-        assert_eq!(vertical.pixel(10, 8)[0], 0.0);
-        assert!(diagonal.pixel(10, 10)[0] > 0.0);
-        assert_eq!(run(0.5, 0.5), img);
-        assert_eq!(run(f32::NAN, 0.5), img);
-        for (a, b) in horizontal.data().chunks_exact(4).zip(img.data().chunks_exact(4)) { assert_eq!(a[3], b[3]); }
-        assert_eq!(filter_sampled_direction(&img, 4.0, 3, 90.0, None, None), vertical);
+        let run = |rgb: [f32; 3], angle| {
+            let map = ImageBuf::from_rgba(1, 1, vec![rgb[0], rgb[1], rgb[2], 0.0]).unwrap();
+            filter_sampled_direction(&img, 4.0, 3, angle, None, Some(&map))
+        };
+        let red = run([1.0, 0.0, 0.0], 30.0);
+        for (rgb, degrees) in [([1.0, 0.0, 0.0], 0.0), ([0.0, 1.0, 0.0], 120.0), ([0.0, 0.0, 1.0], 240.0), ([0.5, 0.5, 0.5], 0.0), ([f32::NAN, 0.0, 0.0], 0.0)] {
+            assert_eq!(run(rgb, 30.0), filter_sampled(&img, 4.0, 3, 30.0 + degrees, None));
+        }
+        assert_eq!(red, run([0.5, 0.25, 0.25], 30.0));
+        assert_ne!(red, run([1.0, 0.0, 0.0], 90.0));
+        for (a, b) in red.data().chunks_exact(4).zip(img.data().chunks_exact(4)) { assert_eq!(a[3], b[3]); }
     }
 
     #[test]
@@ -717,27 +721,6 @@ impl DevelopControlMaps<'_> {
     pub fn validate(&self, n: usize) { for m in [self.exposure, self.contrast, self.highlights, self.shadows, self.whites, self.blacks].into_iter().flatten() { assert_eq!(m.len(), n); } }
 }
 
-/// Apply mapped exposure, Legacy endpoint/recovery and contrast in Develop order.
-pub fn develop_legacy_mapped(img: &mut ImageBuf, values: crate::DevelopTone, maps: &DevelopControlMaps<'_>) {
-    maps.validate(img.width() as usize * img.height() as usize);
-    img.data_mut().par_chunks_exact_mut(4).enumerate().for_each(|(i, px)| {
-        let get = |m, v| DevelopControlMaps::at(m, i, v);
-        let ev = get(maps.exposure, values.exposure);
-        if ev != 0.0 { let g = ev.exp2(); for v in &mut px[..3] { *v *= g; } }
-        let whites = get(maps.whites, values.whites); let blacks = get(maps.blacks, values.blacks);
-        if whites != 0.0 || blacks != 0.0 {
-            let y = AP1_LUMA[0]*px[0].max(0.0) + AP1_LUMA[1]*px[1].max(0.0) + AP1_LUMA[2]*px[2].max(0.0);
-            if y.is_finite() { let t = y/(y+0.18); let gain = (whites*smoothstep(0.35,0.95,t)).exp2(); let add = blacks*0.03*(1.0-smoothstep(0.0,0.45,t));
-                for v in &mut px[..3] { let mut o = *v*gain+add; if blacks < 0.0 { o=o.max(v.min(0.0)); } *v=o; }
-            }
-        }
-        let hi=get(maps.highlights,values.highlights); let sh=get(maps.shadows,values.shadows);
-        if hi != 0.0 || sh != 0.0 { let y=(AP1_LUMA[0]*px[0]+AP1_LUMA[1]*px[1]+AP1_LUMA[2]*px[2]).max(0.0); let t=y/(y+0.18); let g=(2.0*hi*smoothstep(0.5,1.0,t)+2.0*sh*(1.0-smoothstep(0.0,0.5,t))).exp2(); for v in &mut px[..3] { *v *= g; } }
-        let c=get(maps.contrast,values.contrast);
-        if c != 0.0 { let y=AP1_LUMA[0]*px[0]+AP1_LUMA[1]*px[1]+AP1_LUMA[2]*px[2]; if y>0.0 { let g=0.18*(y/0.18).powf(c.exp2())/y; for v in &mut px[..3] { *v *= g; } } }
-    });
-}
-
 /// Local Develop tone: Lights, Shadows, White and Black with an edge-aware base.
 ///
 /// Luminance is taken in log2 stops around mid grey (`L = log2(Y / 0.18)`). A
@@ -750,7 +733,7 @@ pub fn develop_legacy_mapped(img: &mut ImageBuf, values: crate::DevelopTone, map
 /// - Lights: `smoothstep(0, 5, base)` stops above grey (midtones stay put);
 /// - Shadows: `smoothstep(0, -5, base)`, faded out again between -5 and -9 stops
 ///   so lifted shadows do not grey true blacks;
-/// - White / Black: `smoothstep(±1, ±5, e)` on `e` = mean of the pixel and the
+/// - White / Black: `smoothstep(0, ±5, e)` on `e` = mean of the pixel and the
 ///   fine base, so the endpoints act mostly pointwise but keep some local texture.
 ///
 /// Gains are applied to RGB equally (hue and ratios kept); where the result is
@@ -919,7 +902,7 @@ pub fn develop_local_tone_mapped(img: &mut ImageBuf, highlights: f32, shadows: f
             let lights = smoothstep(0.0, 5.0, base);
             let darks = smoothstep(0.0, -5.0, base) * (1.0 - smoothstep(-5.0, -9.0, base));
             let e = 0.5 * (l + fine);
-            let ev = 2.0 * (hi * lights + sh * darks) + wh * smoothstep(1.0, 5.0, e) + bl * smoothstep(-1.0, -5.0, e);
+            let ev = 2.0 * (hi * lights + sh * darks) + wh * smoothstep(0.0, 5.0, e) + bl * smoothstep(0.0, -5.0, e);
             if ev == 0.0 { continue; }
             let gain = ev.exp2();
             for v in &mut px[..3] { *v *= gain; }
@@ -1526,6 +1509,24 @@ mod tests {
 #[cfg(test)]
 mod local_develop_tests {
     use super::*;
+    #[test]
+    fn endpoint_moderate_moves_visible_on_linear_ramp() {
+        let input = grey(1025, 1, |x, _| x as f32 / 1024.0 * 2.0);
+        let srgb = |x: f32| if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+        for (white, sign) in [(true, 0.5), (true, -0.5), (false, 0.5), (false, -0.5)] {
+            let mut out = input.clone();
+            develop_local_tone(&mut out, 0.0, 0.0, if white { sign } else { 0.0 }, if white { 0.0 } else { sign });
+            let x = if white { 384 } else { 16 }; // 0.75 and 0.03125 linear
+            let before = input.pixel(x, 0)[0];
+            let after = out.pixel(x, 0)[0];
+            let codes = (srgb(after) - srgb(before)) * 255.0;
+            println!("white={white} amount={sign}: linear {before:.6}->{after:.6}, display delta {codes:.2} codes");
+            assert!(codes * sign.signum() > 3.0);
+            let opposite = if white { 16 } else { 384 };
+            assert!((out.pixel(opposite, 0)[0] - input.pixel(opposite, 0)[0]).abs() < 1e-6);
+            for x in 1..1025 { assert!(out.pixel(x, 0)[0] >= out.pixel(x - 1, 0)[0], "white={white} sign={sign} x={x}"); }
+        }
+    }
     #[test]
     fn local_context_identity_hdr_and_endpoints() {
         let mut a = ImageBuf::new(9, 1);

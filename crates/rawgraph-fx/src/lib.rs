@@ -9,6 +9,7 @@
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
 mod brush;
+mod colour_range;
 mod color;
 mod curve;
 mod geometry;
@@ -26,6 +27,7 @@ mod util;
 
 pub use brush::stroke_mask;
 pub use color::color_wheels;
+pub use colour_range::{colour_range_mask, ColourRange};
 pub use curve::{curve_eval, point_curve, CurveChannel};
 pub use geometry::{
     lens_manual, transform, transform_input_to_output, transform_output_to_input, transform_size, TransformParams,
@@ -38,7 +40,7 @@ pub use lut::{lut_apply, lut_apply_encoded};
 pub use masks::resize_mask;
 pub use pixel_sort::{pixel_sort, SortMetric};
 pub use sharpen::sharpen;
-pub use tone::{black_white, hue_saturation, tone_curve, vignette, vibrance, whites_blacks};
+pub use tone::{black_white, hue_saturation, tone_curve, vignette, vibrance, vibrance_mapped, whites_blacks};
 
 #[cfg(test)]
 mod tests;

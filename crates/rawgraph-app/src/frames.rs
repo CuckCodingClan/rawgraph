@@ -10,7 +10,7 @@
 //! * `ShowConsumer`: anything else (Lens (manual) in between, consumers in different frames, an
 //!   unrelated viewed node): the picture as it leaves the consumer is shown while painting.
 
-use rawgraph_core::{Graph, ImageBuf, ImageId, MaskBuf, NodeData, NodeId, NodeKind, PortType};
+use rawgraph_core::{Graph, ImageBuf, ImageId, MaskBuf, NodeData, NodeId, NodeKind};
 use rawgraph_fx::{transform_output_to_input, transform_size, TransformParams};
 
 use crate::tools::transform_params;
@@ -18,7 +18,7 @@ use crate::tools::transform_params;
 /// The node feeding the first connected image input of `id`.
 pub fn image_parent(graph: &Graph, id: NodeId) -> Option<NodeId> {
     let node = graph.node(id)?;
-    node.kind.inputs().iter().enumerate().filter(|(_, s)| s.ty == PortType::Images).find_map(|(port, _)| graph.input_edge(id, port).map(|(up, _)| up))
+    (0..node.builtin_input_len()).find_map(|port| graph.input_edge(id, port).map(|(up, _)| up))
 }
 
 /// Nodes upstream of `id` along the image input, nearest first (never loops).

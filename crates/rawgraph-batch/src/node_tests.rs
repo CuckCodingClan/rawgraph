@@ -135,6 +135,30 @@ fn rgb8_of(path: &Path) -> (u32, u32, Vec<u8>) {
 // ------------------------------------------------------------------------------ spec mapping
 
 #[test]
+fn bypass_export_matches_direct_source_and_restores_effect() {
+    let mut r = Rig::one(8, 8, [50, 80, 120]);
+    r.p("format", 1.0); // PNG
+    let direct = rgb8_of(&r.first_path());
+    let dev = r.g.add_node(NodeKind::Exposure, [0.0; 2]);
+    r.g.disconnect(r.exp, 0);
+    r.g.connect(r.src, dev, 0).unwrap();
+    r.g.connect(dev, r.exp, 0).unwrap();
+    assert!(r.g.node_mut(dev).unwrap().set_param("ev", A, 1.0));
+    let dir = r.t.path("effect").to_string_lossy().into_owned();
+    r.text(|x| x.out_dir = dir);
+    let active = rgb8_of(&r.first_path());
+    assert_ne!(direct, active);
+    r.g.node_mut(dev).unwrap().bypassed = true;
+    let dir = r.t.path("bypass").to_string_lossy().into_owned();
+    r.text(|x| x.out_dir = dir);
+    assert_eq!(direct, rgb8_of(&r.first_path()));
+    r.g.node_mut(dev).unwrap().bypassed = false;
+    let dir = r.t.path("restored").to_string_lossy().into_owned();
+    r.text(|x| x.out_dir = dir);
+    assert_eq!(active, rgb8_of(&r.first_path()));
+}
+
+#[test]
 fn settings_from_spec_maps_every_field() {
     let mut r = Rig::one(8, 8, [10, 20, 30]);
     r.p("format", 6.0); // AVIF
@@ -461,6 +485,13 @@ fn sources_are_never_overwritten_by_an_export_node() {
         }
         assert_eq!(files_in(&r.t.path("src")), vec!["a.png", "b.png"]);
     }
+    r.text(|x| x.name_template = "{name}-export".into());
+    let rep = r.run();
+    assert_eq!(rep.written(), 2, "{rep:?}");
+    assert_eq!(files_in(&r.t.path("src")), vec!["a-export.png", "a.png", "b-export.png", "b.png"]);
+    for (i, item) in r.catalog.iter().enumerate() {
+        assert_eq!(fs::read(&item.source).expect("read"), before[i]);
+    }
 }
 
 // ------------------------------------------------------------------------------ metadata
@@ -732,6 +763,7 @@ fn standalone_generator_normals_exports_without_source() {
     assert!(g.node_mut(generator).unwrap().set_param("width", id, 7.0));
     assert!(g.node_mut(generator).unwrap().set_param("height", id, 5.0));
     let normals = g.add_node(NodeKind::NormalMap, [0.0; 2]);
+    assert!(g.node_mut(normals).unwrap().set_param("source", id, 1.0));
     assert!(g.node_mut(generator).unwrap().set_param("output", id, 1.0));
     let e = export_node_to(&mut g, &t.path("out"), 1.0);
     g.connect(generator, normals, 0).unwrap();
@@ -761,6 +793,38 @@ fn standalone_generator_exports_without_source() {
 fn run_node(g: &Graph, e: NodeId, f: &Folders) -> ExportReport {
     let ids: Vec<ImageId> = f.catalog.iter().map(|i| i.id).collect();
     export_node(g, e, &f.catalog, &ids, DisplayTransform::default(), &CancelToken::new(), &mut |_| {}).expect("export_node")
+}
+
+#[test]
+fn published_intensity_export_matches_direct_wiring() {
+    let f = folders(&[("photo", &[("base.png", [40, 50, 60])])]);
+    let mut g = Graph::new();
+    let src = source_for(&mut g, &f.t.path("photo"));
+    let exp = g.add_node(NodeKind::Exposure, [240.0, 0.0]);
+    let e = export_node_to(&mut g, &f.t.path("grouped"), 1.0);
+    g.connect(src, exp, 0).unwrap();
+    g.connect(exp, e, 0).unwrap();
+    g.node_mut(exp).unwrap().set_param("ev", A, 4.0);
+    let group = g.group_nodes(&[exp], "Exposure").unwrap();
+    let published = g.publish_param(group, exp, "ev", Some("Brightness")).unwrap();
+    let port = g.expose_published_intensity(group, published).unwrap();
+    let map = g.add_node(NodeKind::Generator, [0.0, 240.0]);
+    let map_id = ImageId(u64::MAX - map.0);
+    for (name, value) in [("type", 3.0), ("output", 1.0), ("width", 6.0), ("height", 4.0), ("solid_r", 0.25), ("solid_g", 0.25), ("solid_b", 0.25)] {
+        assert!(g.node_mut(map).unwrap().set_param(name, map_id, value));
+    }
+    g.connect_ports(map, 0, group, port).unwrap();
+    let grouped = run_node(&g, e, &f);
+    assert_eq!((grouped.written(), grouped.failed()), (1, 0), "{grouped:?}");
+    let edited = image::open(written_of(&grouped.items[0].1)).unwrap().to_rgb8();
+
+    g.ungroup(group).unwrap();
+    assert!(g.node_mut(e).unwrap().set_data(A, Some(NodeData::Export(ExportText {
+        out_dir: f.t.path("direct").to_string_lossy().into_owned(), ..Default::default()
+    }))));
+    let direct = run_node(&g, e, &f);
+    assert_eq!((direct.written(), direct.failed()), (1, 0), "{direct:?}");
+    assert_eq!(edited, image::open(written_of(&direct.items[0].1)).unwrap().to_rgb8());
 }
 
 #[test]

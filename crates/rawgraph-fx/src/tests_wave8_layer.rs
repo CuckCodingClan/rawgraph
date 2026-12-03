@@ -5,7 +5,7 @@ use rawgraph_core::{BlendMode, FitMode, ImageBuf, ResampleFilter, VignetteRadial
 use crate::*;
 
 const FILTERS: [ResampleFilter; 3] = [ResampleFilter::Linear, ResampleFilter::Bicubic, ResampleFilter::Nearest];
-const MODES: [BlendMode; 9] = [
+const MODES: [BlendMode; 14] = [
     BlendMode::Normal,
     BlendMode::Add,
     BlendMode::Subtract,
@@ -15,7 +15,36 @@ const MODES: [BlendMode; 9] = [
     BlendMode::Darken,
     BlendMode::Lighten,
     BlendMode::Difference,
+    BlendMode::SoftLight,
+    BlendMode::HardLight,
+    BlendMode::ColorDodge,
+    BlendMode::ColorBurn,
+    BlendMode::Exclusion,
 ];
+
+#[test]
+fn new_blend_modes_reference_values_hdr_and_alpha() {
+    let cases = [
+        (BlendMode::SoftLight, 0.4),
+        (BlendMode::HardLight, 0.4),
+        (BlendMode::ColorDodge, 0.8),
+        (BlendMode::ColorBurn, 0.0),
+        (BlendMode::Exclusion, 0.5),
+    ];
+    for (mode, expected) in cases {
+        let mut canvas = filled(1, 1, [0.4, 0.4, 0.4, 0.37]);
+        let layer = filled(1, 1, [0.5, 0.5, 0.5, 1.0]);
+        blend_layer(&mut canvas, &layer, mode, 1.0);
+        let px = canvas.data();
+        assert!((px[0] - expected).abs() < 1e-6, "{mode:?}: {}", px[0]);
+        assert_eq!(px[3], 0.37);
+        let mut hdr = filled(1, 1, [10.0, -5.0, 0.5, 0.37]);
+        let source = filled(1, 1, [4.0, -2.0, 1.0, 0.5]);
+        blend_layer(&mut hdr, &source, mode, 0.7);
+        assert!(hdr.data().iter().all(|v| v.is_finite()));
+        assert_eq!(hdr.data()[3], 0.37);
+    }
+}
 
 fn filled(w: u32, h: u32, v: [f32; 4]) -> ImageBuf {
     let mut i = ImageBuf::new(w, h);

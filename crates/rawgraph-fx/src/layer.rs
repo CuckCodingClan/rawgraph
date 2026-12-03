@@ -278,6 +278,33 @@ fn blend_channel(mode: BlendMode, b: f32, l: f32) -> f32 {
         BlendMode::Darken => b.min(l),
         BlendMode::Lighten => b.max(l),
         BlendMode::Difference => (b - l).abs(),
+        // These bounded blend functions use the standard display-range definitions.
+        // Clamp HDR inputs for these modes rather than allowing singularities.
+        BlendMode::SoftLight => {
+            let (b, l) = (m(b), m(l));
+            if l <= 0.5 {
+                b - (1.0 - 2.0 * l) * b * (1.0 - b)
+            } else {
+                let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+                b + (2.0 * l - 1.0) * (d - b)
+            }
+        }
+        BlendMode::HardLight => {
+            let (b, l) = (m(b), m(l));
+            if l <= 0.5 { 2.0 * b * l } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - l) }
+        }
+        BlendMode::ColorDodge => {
+            let (b, l) = (m(b), m(l));
+            if b <= 0.0 { 0.0 } else if l >= 1.0 { 1.0 } else { (b / (1.0 - l)).min(1.0) }
+        }
+        BlendMode::ColorBurn => {
+            let (b, l) = (m(b), m(l));
+            if b >= 1.0 { 1.0 } else if l <= 0.0 { 0.0 } else { 1.0 - ((1.0 - b) / l).min(1.0) }
+        }
+        BlendMode::Exclusion => {
+            let (b, l) = (m(b), m(l));
+            b + l - 2.0 * b * l
+        }
     }
 }
 

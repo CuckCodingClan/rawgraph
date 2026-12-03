@@ -1,5 +1,7 @@
 # RawGraph project file format (schema 3)
 
+This document describes the on-disk SQLite format used for internal crash-recovery copies and the project packages of Project Manager > Import / Export project (an import creates an independent library entry; a package is never edited directly). The editor itself stores projects only in the local project library; `.rawgraph` files are not opened, saved or dropped as an editing workflow.
+
 Implemented by the crate `rawgraph-project`. A project is one SQLite database
 (extension `.rawgraph`, rusqlite with bundled SQLite). Source images are never
 part of it.

@@ -17,6 +17,41 @@ use crate::icc::icc_profile;
 use crate::meta::{exif_blob, tiff_add_exif, ExportMetadata};
 use crate::IoError;
 
+#[cfg(test)]
+mod dimension_probe {
+    #[test]
+    fn codec_extreme_dimensions() {
+        let options = super::SaveOptions::default();
+        for (w, h) in [(1, 1), (17, 1), (16383, 1), (16384, 1), (32000, 1), (1, 32000)] {
+            let rgb = vec![128; w * h * 3];
+            let rgba = vec![128; w * h * 4];
+            assert!(super::encode_rgb(w as u32, h as u32, &rgb, image::ExtendedColorType::Rgb8, "jpg", &options).is_ok());
+            let result = super::encode_webp8(w as u32, h as u32, &rgba, false, &options);
+            if w > 16383 || h > 16383 {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("16383") && error.contains(&format!("{w}x{h}")), "{error}");
+            } else {
+                assert!(result.is_ok());
+            }
+        }
+        assert!(super::encode_webp8(1, 1, &[], false, &options).unwrap_err().to_string().contains("buffer length"));
+    }
+
+    #[test]
+    fn webp_small_dimensions() {
+        for w in 1..=35 {
+            for h in 1..=35 {
+                for lossless in [false, true] {
+                    let rgba = vec![128; w * h * 4];
+                    let result = std::panic::catch_unwind(|| super::encode_webp8(w as u32, h as u32, &rgba, lossless, &Default::default()));
+                    assert!(result.is_ok(), "panic at {w}x{h}, lossless={lossless}");
+                    assert!(result.unwrap().is_ok(), "error at {w}x{h}, lossless={lossless}");
+                }
+            }
+        }
+    }
+}
+
 fn io_err(path: &Path, e: impl std::fmt::Display) -> IoError {
     IoError::Io(format!("{}: {e}", path.display()))
 }
@@ -269,9 +304,14 @@ pub fn save_webp8(path: &Path, width: u32, height: u32, rgba: &[u8], lossless: b
 /// The bytes [`save_webp8`] writes, in memory (Export preview, tests).
 pub fn encode_webp8(width: u32, height: u32, rgba: &[u8], lossless: bool, options: &SaveOptions) -> Result<Vec<u8>, IoError> {
     let path = Path::new("(memory).webp");
-    if width == 0 || height == 0 || width > 16383 || height > 16383 ||
-        (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) != Some(rgba.len()) {
-        return Err(IoError::Io("invalid WebP dimensions or RGBA buffer".into()));
+    if width == 0 || height == 0 {
+        return Err(IoError::Io("WebP image has zero size".into()));
+    }
+    if width > 16383 || height > 16383 {
+        return Err(IoError::Unsupported(format!("WebP supports at most 16383 pixels on each side; this image is {width}x{height}")));
+    }
+    if (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) != Some(rgba.len()) {
+        return Err(IoError::Io("invalid WebP RGBA buffer length".into()));
     }
     let img = webp_rust::ImageBuffer { width: width as usize, height: height as usize, rgba: rgba.to_vec() };
     let exif = options.metadata.as_ref().map(|m| exif_blob(m, options.space == OutputSpace::Srgb));

@@ -18,6 +18,9 @@ pub enum Part {
     End,
     /// Radial / Reflected / Diamond extent (t = 1), also sets the angle.
     Edge,
+    RadialX,
+    RadialY,
+    RadialRotate,
     /// Angle-style gradient direction (angle only).
     Direction,
     /// Vignette midpoint ring.
@@ -41,6 +44,8 @@ pub struct Gradient {
     pub angle: f32,
     /// Fraction (the `gradient_scale` parameter / 100).
     pub scale: f32,
+    pub scale_y: f32,
+    pub size: [f32; 2],
     /// Normalised origin (the `gradient_center_*` parameters / 100).
     pub center: [f32; 2],
     /// The legacy vertical toggle adds 90 degrees.
@@ -79,6 +84,7 @@ impl Gradient {
     pub fn parts(&self) -> &'static [Part] {
         match self.style {
             0 => &[Part::Start, Part::End, Part::Center],
+            1 => &[Part::RadialX, Part::RadialY, Part::RadialRotate, Part::Center],
             2 => &[Part::Direction, Part::Center],
             _ => &[Part::Edge, Part::Center],
         }
@@ -90,6 +96,16 @@ impl Gradient {
             Part::Start => self.at(-self.scale * 0.5),
             Part::End | Part::Edge => self.at(self.scale * 0.5),
             Part::Direction => self.at(ANGLE_HANDLE_LEN),
+            Part::RadialX | Part::RadialY | Part::RadialRotate => {
+                let (s, c) = self.radians().sin_cos();
+                let short = self.size[0].min(self.size[1]);
+                let (x, y) = match part {
+                    Part::RadialX => (c * self.scale * 0.5, s * self.scale * 0.5),
+                    Part::RadialY => (-s * self.scale_y * 0.5, c * self.scale_y * 0.5),
+                    _ => (c * (self.scale * 0.5 + 0.12), s * (self.scale * 0.5 + 0.12)),
+                };
+                [self.center[0] + x * short / self.size[0], self.center[1] + y * short / self.size[1]]
+            },
             _ => self.center,
         }
     }
@@ -122,6 +138,16 @@ impl Gradient {
                 self.scale = (2.0 * v[0].hypot(v[1])).clamp(SCALE_MIN, SCALE_MAX);
             }
             Part::Direction => self.set_angle_from([p[0] - self.center[0], p[1] - self.center[1]]),
+            Part::RadialX | Part::RadialY | Part::RadialRotate => {
+                let short = self.size[0].min(self.size[1]);
+                let v = [(p[0] - self.center[0]) * self.size[0] / short, (p[1] - self.center[1]) * self.size[1] / short];
+                let (s, c) = self.radians().sin_cos();
+                match part {
+                    Part::RadialX => self.scale = (2.0 * (v[0] * c + v[1] * s)).clamp(SCALE_MIN, SCALE_MAX),
+                    Part::RadialY => self.scale_y = (2.0 * (-v[0] * s + v[1] * c)).clamp(SCALE_MIN, SCALE_MAX),
+                    _ => self.set_angle_from(v),
+                }
+            },
             _ => {}
         }
         self
@@ -135,7 +161,10 @@ impl Gradient {
         match self.style {
             1 => (0..n).map(|i| {
                 let a = i as f32 / n as f32 * std::f32::consts::TAU;
-                [self.center[0] + r * a.cos(), self.center[1] + r * a.sin()]
+                let x = r * a.cos();
+                let y = self.scale_y * 0.5 * a.sin();
+                let short = self.size[0].min(self.size[1]);
+                [self.center[0] + (x * c - y * s) * short / self.size[0], self.center[1] + (x * s + y * c) * short / self.size[1]]
             }).collect(),
             4 => [[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]].iter().map(|[x, y]| [self.center[0] + x * c - y * s, self.center[1] + x * s + y * c]).collect(),
             _ => Vec::new(),
@@ -296,7 +325,7 @@ mod tests {
     }
 
     fn g(style: u32) -> Gradient {
-        Gradient { style, angle: 30.0, scale: 0.8, center: [0.4, 0.55], vertical: false }
+        Gradient { style, angle: 30.0, scale: 0.8, scale_y: 0.8, size: [1.0, 1.0], center: [0.4, 0.55], vertical: false }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Image viewer: fit / 100 % / wheel zoom around the cursor / drag to pan.
+//! Image viewer: fit-relative click and wheel zoom around the cursor / drag to pan.
 
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2};
 
@@ -7,10 +7,20 @@ use crate::render::Frame;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ZoomMode {
     Fit,
-    /// Screen points per image pixel.
-    Custom(f32),
     /// Magnification relative to the current aspect fit.
     Relative(f32),
+}
+
+pub fn zoom_label(mode: ZoomMode) -> String {
+    match mode {
+        ZoomMode::Fit => "Fit".into(),
+        ZoomMode::Relative(m) => format!("{m:.2}× Fit"),
+    }
+}
+
+/// Bound zoom in fit multiples, independent of resolution and display density.
+pub fn relative_zoom(scale: f32, fit: f32, factor: f32) -> f32 {
+    fit * (scale / fit * factor).clamp(1.0, 64.0)
 }
 
 /// Pure zoom/pan maths, unit-testable without a window.
@@ -55,7 +65,6 @@ pub struct Viewer {
     gpu_tex: Option<egui::TextureId>,
     pub frame_size: [u32; 2],
     pub click_zoom: f32,
-    pub wheel_navigates: bool,
     pub navigation_step: i32,
     scroll_accum: f32,
     pub mode: ZoomMode,
@@ -71,6 +80,8 @@ pub struct Viewer {
     pub excluded: Option<String>,
     /// Zoom in points per image pixel as last painted, for the status bar.
     pub last_scale: f32,
+    /// Physical display pixels per image pixel at the last paint.
+    pub detail_coverage: f32,
     /// Red mask overlay painted above the image (view only).
     overlay: Option<TextureHandle>,
     /// A tool owns the primary button: the picture pans only with Space+drag or the middle button.
@@ -90,7 +101,6 @@ impl Default for Viewer {
             gpu_tex: None,
             frame_size: [0, 0],
             click_zoom: 2.0,
-            wheel_navigates: false,
             navigation_step: 0,
             scroll_accum: 0.0,
             mode: ZoomMode::Fit,
@@ -102,6 +112,7 @@ impl Default for Viewer {
             rendering: None,
             excluded: None,
             last_scale: 1.0,
+            detail_coverage: 0.0,
             overlay: None,
             tool_active: false,
             pinch_to_tool: false,
@@ -112,8 +123,8 @@ impl Default for Viewer {
 }
 
 impl Viewer {
-    pub fn with_preferences(click_zoom: f32, wheel_navigates: bool) -> Self {
-        Self { click_zoom: if click_zoom == 3.0 { 3.0 } else { 2.0 }, wheel_navigates, ..Self::default() }
+    pub fn with_preferences(click_zoom: f32) -> Self {
+        Self { click_zoom: if click_zoom == 3.0 { 3.0 } else { 2.0 }, ..Self::default() }
     }
 
     /// The texture that shows the current picture (GPU or CPU frame).
@@ -145,6 +156,8 @@ impl Viewer {
     pub fn rendering(&mut self) {
         self.rendering.get_or_insert_with(std::time::Instant::now);
     }
+
+    pub fn stop_rendering(&mut self) { self.rendering = None; }
 
     pub fn awaiting_final(&self) -> bool { self.preview_generation.is_some() }
 
@@ -241,16 +254,6 @@ impl Viewer {
         self.pan = Vec2::ZERO;
     }
 
-    /// 100 %: one image pixel per physical screen pixel.
-    pub fn actual_size(&mut self, pixels_per_point: f32) {
-        self.mode = ZoomMode::Custom(1.0 / pixels_per_point.max(0.1));
-        self.pan = Vec2::ZERO;
-    }
-
-    pub fn zoom_percent(&self, pixels_per_point: f32) -> f32 {
-        self.last_scale * pixels_per_point * 100.0
-    }
-
     pub fn accumulate_navigation(&mut self, scroll: Vec2) {
         let delta = if scroll.x.abs() > scroll.y.abs() { scroll.x } else { scroll.y };
         if self.scroll_accum.signum() != delta.signum() && delta != 0.0 { self.scroll_accum = 0.0; }
@@ -267,7 +270,7 @@ impl Viewer {
         painter.rect_filled(rect, 0.0, Color32::from_gray(14));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Image viewer"));
 
-        if response.hovered() && self.wheel_navigates && !self.tool_active {
+        if response.hovered() && !self.tool_active && !ui.input(|i| i.modifiers.ctrl) {
             let scroll = ui.input(|i| i.smooth_scroll_delta);
             self.accumulate_navigation(scroll);
         }
@@ -284,11 +287,9 @@ impl Viewer {
         if self.preview_uv.is_none() && self.orient.is_some_and(|o| o.quarter_turns % 2 == 1) {
             image_size = Vec2::new(image_size.y, image_size.x);
         }
-        let ppp = ui.ctx().pixels_per_point();
         let fit = fit_scale(rect.size(), image_size);
         let mut scale = match self.mode {
             ZoomMode::Fit => fit,
-            ZoomMode::Custom(s) => s.max(fit),
             ZoomMode::Relative(m) => fit * m,
         };
 
@@ -306,16 +307,15 @@ impl Viewer {
         }
 
         if response.hovered() {
-            let (scroll, pinch, cursor) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.pointer.hover_pos()));
-            let scroll = if self.wheel_navigates { 0.0 } else { scroll };
-            let pinch = if self.pinch_to_tool { 1.0 } else { pinch };
-            let factor = pinch * (scroll * 0.0025).exp();
+            let (zoom, cursor) = ui.input(|i| (i.zoom_delta(), i.pointer.hover_pos()));
+            // egui converts Ctrl+wheel and pinch into zoom_delta, separate from navigation.
+            let factor = if self.pinch_to_tool { 1.0 } else { zoom };
             if (factor - 1.0).abs() > 1e-4 {
-                let new = (scale * factor).clamp(fit, (64.0 / ppp).max(fit));
+                let new = relative_zoom(scale, fit, factor);
                 let from_centre = cursor.map_or(Vec2::ZERO, |c| c - rect.center());
                 self.pan = zoom_around(self.pan, from_centre, scale, new);
                 scale = new;
-                if new <= fit { self.fit(); } else { self.mode = ZoomMode::Custom(scale); }
+                if new <= fit { self.fit(); } else { self.mode = ZoomMode::Relative(scale / fit); }
             }
         }
         let pan_delta = if self.tool_active {
@@ -329,13 +329,14 @@ impl Viewer {
         if let Some(delta) = pan_delta {
             self.pan += delta;
             if matches!(self.mode, ZoomMode::Fit) {
-                self.mode = ZoomMode::Custom(scale);
+                self.mode = ZoomMode::Relative(scale / fit);
             }
         }
         if matches!(self.mode, ZoomMode::Fit) {
             self.pan = Vec2::ZERO;
         }
         self.last_scale = scale;
+        self.detail_coverage = image_size.x.max(image_size.y) * scale * ui.ctx().pixels_per_point();
 
         let size = image_size * scale;
         let image_rect = Rect::from_center_size(rect.center() + self.pan, size);
@@ -488,9 +489,27 @@ mod tests {
             assert!(size.x <= viewport.x + 0.01 && size.y <= viewport.y + 0.01);
             for m in [2.0, 3.0] { assert!(((fit * m) / fit - m).abs() < 1e-5); }
         }
-        let v = Viewer::with_preferences(3.0, true);
+        let v = Viewer::with_preferences(3.0);
         assert_eq!(v.click_zoom, 3.0);
-        assert!(v.wheel_navigates);
+    }
+
+    #[test]
+    fn relative_zoom_preserves_normalized_point_when_texture_changes() {
+        let viewport = Vec2::new(800.0, 600.0);
+        let pan = Vec2::new(80.0, -40.0);
+        let cursor = Vec2::new(120.0, 70.0);
+        let proxy = Vec2::new(100.0, 50.0);
+        let full = proxy * 20.0;
+        let fit = fit_scale(viewport, proxy);
+        let zoom = relative_zoom(fit, fit, 2.7);
+        let pan = zoom_around(pan, cursor, fit, zoom);
+        let point_before = (cursor - pan) / (proxy * zoom);
+        let zoom_full = fit_scale(viewport, full) * (zoom / fit);
+        let point_after = (cursor - pan) / (full * zoom_full);
+        assert!((point_before - point_after).length() < 1e-6);
+        assert!(relative_zoom(fit, fit, 1.1) > fit);
+        assert_eq!(zoom_label(ZoomMode::Fit), "Fit");
+        assert_eq!(zoom_label(ZoomMode::Relative(2.7)), "2.70× Fit");
     }
 
     #[test]

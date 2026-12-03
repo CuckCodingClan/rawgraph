@@ -37,6 +37,120 @@ fn open_roles(app: &App) -> Vec<WindowRole> {
 }
 
 #[test]
+fn settings_menu_interaction_and_saved_zoom() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = headless_app(dir.path());
+    let ctx = egui::Context::default();
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+    app.window_area = area;
+    let mut time = 0.0;
+    let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(area), time: Some(time), events, ..Default::default() };
+        time += 0.1;
+        let out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| app.menu_bar(ui, &mut Vec::new()));
+            app.settings_window(ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+    };
+    fn click(frame: &mut impl FnMut(&mut App, Vec<egui::Event>), app: &mut App, p: egui::Pos2) {
+        use egui::{Event, Modifiers, PointerButton};
+        frame(app, vec![Event::PointerMoved(p)]);
+        frame(app, vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        frame(app, vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+    }
+    frame(&mut app, vec![]);
+    let rect = |id| ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(id)).unwrap());
+    click(&mut frame, &mut app, rect("test-view-menu").center());
+    click(&mut frame, &mut app, rect("test-settings-menu").center());
+    assert!(app.show_settings);
+    app.show_settings = false;
+    app.viewer.select(rawgraph_core::ImageId(1), 1);
+    let texture = ctx.load_texture("zoom-test", egui::ColorImage::filled([2, 2], egui::Color32::WHITE), egui::TextureOptions::NEAREST);
+    app.viewer.set_placeholder(1, texture, crate::quick_preview::Geometry {
+        size: [2, 2], uv: [egui::pos2(0.0, 0.0), egui::pos2(1.0, 0.0), egui::pos2(1.0, 1.0), egui::pos2(0.0, 1.0)],
+    });
+    let mut viewer_frame = |app: &mut App, events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(area), events, ..Default::default() };
+        let out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                app.click_zoom_control(ui);
+                app.viewer.show(ui);
+            });
+        });
+        out.drop_without_applying_deltas();
+    };
+    viewer_frame(&mut app, vec![]);
+    click(&mut viewer_frame, &mut app, rect("test-click-zoom").center());
+    assert_eq!(app.viewer.click_zoom, 3.0);
+    assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Fit);
+    assert_eq!(app.viewer.navigation_step, 0);
+    click(&mut viewer_frame, &mut app, egui::pos2(500.0, 350.0));
+    assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(3.0));
+    click(&mut viewer_frame, &mut app, rect("test-click-zoom").center());
+    assert_eq!(app.viewer.click_zoom, 2.0);
+    assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(3.0));
+    click(&mut viewer_frame, &mut app, egui::pos2(500.0, 350.0));
+    assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Fit);
+    click(&mut viewer_frame, &mut app, egui::pos2(500.0, 350.0));
+    assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(2.0));
+    click(&mut viewer_frame, &mut app, rect("test-click-zoom").center());
+    assert_eq!(app.viewer.click_zoom, 3.0);
+    assert_eq!(app.viewer.mode, crate::viewer::ZoomMode::Relative(2.0));
+    let mut storage = Mem::default();
+    eframe::App::save(&mut app, &mut storage);
+    let settings: Settings = eframe::get_value(&storage, SETTINGS_KEY).unwrap();
+    assert_eq!(settings.click_zoom, 3.0);
+    app.shutdown();
+    let mut cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    cc.storage = Some(&storage);
+    let mut reloaded = App::new(&cc, Cli { demo: true, data_dir: Some(dir.path().to_owned()), ..Default::default() });
+    assert_eq!(reloaded.viewer.click_zoom, 3.0);
+    reloaded.shutdown();
+}
+
+#[test]
+fn split_click_zoom_control_does_not_change_view_and_sets_next_click_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = headless_app(dir.path());
+    let ctx = egui::Context::default();
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+    let mut view = crate::compare::SharedView::default();
+    let half = crate::compare::Half { texture: Some(egui::TextureId::Managed(0)), size: [400, 200], uv: None, badge: None, label: String::new(), entry: None, note: None, tag: "" };
+    let mut time = 0.0;
+    let mut frame = |app: &mut App, view: &mut crate::compare::SharedView, events| {
+        let input = egui::RawInput { screen_rect: Some(area), time: Some(time), events, ..Default::default() };
+        time += 0.1;
+        ctx.run_ui(input, |ui| { egui::CentralPanel::default().show(ui, |ui| {
+            app.click_zoom_control(ui);
+            crate::compare::show(ui, view, &mut app.viewer, &half, &half, false);
+        }); }).drop_without_applying_deltas();
+    };
+    fn click(frame: &mut impl FnMut(&mut App, &mut crate::compare::SharedView, Vec<egui::Event>), app: &mut App, view: &mut crate::compare::SharedView, p: egui::Pos2) {
+        use egui::{Event, Modifiers, PointerButton};
+        frame(app, view, vec![Event::PointerMoved(p)]);
+        for pressed in [true, false] {
+            frame(app, view, vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+    }
+    frame(&mut app, &mut view, vec![]);
+    let button = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("test-click-zoom")).unwrap().center());
+    click(&mut frame, &mut app, &mut view, button);
+    assert_eq!(app.viewer.click_zoom, 3.0);
+    assert_eq!(view.mode, crate::viewer::ZoomMode::Fit);
+    click(&mut frame, &mut app, &mut view, egui::pos2(250.0, 350.0));
+    assert_eq!(view.mode, crate::viewer::ZoomMode::Relative(3.0));
+    click(&mut frame, &mut app, &mut view, button);
+    assert_eq!(app.viewer.click_zoom, 2.0);
+    assert_eq!(view.mode, crate::viewer::ZoomMode::Relative(3.0));
+    click(&mut frame, &mut app, &mut view, egui::pos2(250.0, 350.0));
+    assert_eq!(view.mode, crate::viewer::ZoomMode::Fit);
+    click(&mut frame, &mut app, &mut view, egui::pos2(250.0, 350.0));
+    assert_eq!(view.mode, crate::viewer::ZoomMode::Relative(2.0));
+    app.shutdown();
+}
+
+#[test]
 fn presets_open_and_close_the_right_windows() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = headless_app(dir.path());
@@ -283,10 +397,6 @@ fn preset_shortcuts_are_unique_and_win_over_ctrl_digits() {
             }
         }
     }
-    let pos = |c: Command| SHORTCUT_ORDER.iter().position(|x| *x == c).unwrap();
-    for p in Preset::ALL {
-        assert!(pos(Command::Preset(p)) < pos(Command::Actual), "egui ignores an extra Alt, so Ctrl+1 would match Ctrl+Alt+1 first");
-    }
     let dir = tempfile::tempdir().unwrap();
     let mut app = headless_app(dir.path());
     let ctx = egui::Context::default();
@@ -299,14 +409,14 @@ fn preset_shortcuts_are_unique_and_win_over_ctrl_digits() {
         ctx.run_ui(raw, |_| got = app.handle_shortcuts(&ctx)).drop_without_applying_deltas();
         assert_eq!(got, vec![expect], "Ctrl+Alt+digit selects the preset only");
     }
-    // Plain Ctrl+1 is still 100 %.
+    // Plain Ctrl+1 no longer selects a pixel-sized view.
     let mut plain = Modifiers::CTRL;
     plain.command = true;
     let event = egui::Event::Key { key: Key::Num1, physical_key: Some(Key::Num1), pressed: true, repeat: false, modifiers: plain };
     let raw = egui::RawInput { events: vec![event], ..Default::default() };
     let mut got = Vec::new();
     ctx.run_ui(raw, |_| got = app.handle_shortcuts(&ctx)).drop_without_applying_deltas();
-    assert_eq!(got, vec![Command::Actual]);
+    assert!(got.is_empty());
     app.shutdown();
 }
 

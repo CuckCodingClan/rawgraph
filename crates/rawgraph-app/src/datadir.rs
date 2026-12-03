@@ -36,12 +36,21 @@ impl DataDirs {
         &self.root
     }
 
+    pub fn library(&self) -> PathBuf {
+        self.root.join("projects.sqlite3")
+    }
+
     pub fn recovery(&self) -> PathBuf {
         self.root.join("recovery")
     }
 
     pub fn thumbs(&self) -> PathBuf {
         self.root.join("cache").join("thumbs")
+    }
+
+    /// Downloaded ONNX models (Depth Map), verified by SHA-256 before use.
+    pub fn models(&self) -> PathBuf {
+        self.root.join("models")
     }
 
     pub fn recipes(&self) -> PathBuf {
@@ -63,6 +72,7 @@ mod tests {
         let d = DataDirs::new("X:/data");
         assert_eq!(d.recovery(), PathBuf::from("X:/data/recovery"));
         assert_eq!(d.thumbs(), PathBuf::from("X:/data/cache/thumbs"));
+        assert_eq!(d.models(), PathBuf::from("X:/data/models"));
         assert_eq!(d.recipes(), PathBuf::from("X:/data/recipes"));
         assert_eq!(d.rename_log(), PathBuf::from("X:/data/rename/unsaved-project.rename-log.json"));
         assert_eq!(DataDirs::from_option(Some(Path::new("Y:/z"))).root(), Path::new("Y:/z"));

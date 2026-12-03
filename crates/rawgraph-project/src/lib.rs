@@ -18,6 +18,7 @@
 //! or renamed file, not to prove two files are byte-identical.
 
 mod history;
+pub mod library;
 mod ids;
 mod keywords;
 mod maintain;
@@ -29,6 +30,8 @@ mod util;
 mod writemode;
 mod xmp;
 
+#[cfg(test)]
+mod library_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -81,7 +84,7 @@ pub enum ColorLabel {
     Purple,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageEntry {
     /// Stable for the life of the project, never reused. Do not change it.
     pub id: ImageId,
@@ -118,7 +121,7 @@ impl ImageEntry {
 }
 
 /// A folder that was scanned into the project.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceFolder {
     /// Absolute folder path.
     pub path: PathBuf,
@@ -400,6 +403,8 @@ impl Project {
     /// would make the next save conflict with the file the user saved
     /// themselves. Call this before swapping.
     pub fn inherit_versioning(&mut self, from: &Project) {
+        // The library gives an untitled project its identity at the first save, possibly mid-scan.
+        self.uuid.clone_from(&from.uuid);
         self.revision = from.revision;
         self.history = from.history.clone();
         self.migrated_from = from.migrated_from;

@@ -23,6 +23,7 @@ struct Priority {
     wanted: Option<Vec<ImageId>>,
     queue: Option<HashQueue>,
     thumbs_ready: bool,
+    viewer_pending: bool,
 }
 
 #[derive(Default)]
@@ -30,6 +31,15 @@ struct Shared {
     cancel: AtomicBool,
     priority: Mutex<Priority>,
     wake: Condvar,
+}
+
+impl Shared {
+    /// Wait between reads, never while holding a lock across file I/O.
+    fn before_read(&self) -> Option<std::sync::MutexGuard<'_, Priority>> {
+        let cancelled = || self.cancel.load(Ordering::Relaxed);
+        let priority = self.wake.wait_while(self.priority.lock().unwrap(), |p| p.viewer_pending && !cancelled()).unwrap();
+        (!cancelled()).then_some(priority)
+    }
 }
 
 pub struct ScanJob {
@@ -42,9 +52,9 @@ pub struct ScanJob {
 }
 
 impl ScanJob {
-    pub fn start(ctx: egui::Context, mut project: Project, folder: PathBuf, recursive: bool) -> Self {
+    pub fn start(ctx: egui::Context, mut project: Project, folder: PathBuf, recursive: bool, viewer_pending: bool) -> Self {
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared { priority: Mutex::new(Priority { viewer_pending, ..Priority::default() }), ..Shared::default() });
         let s = shared.clone();
         let _ = std::thread::Builder::new().name("rawgraph-scan".into()).spawn(move || {
             let cancelled = || s.cancel.load(Ordering::Relaxed);
@@ -67,8 +77,7 @@ impl ScanJob {
                     for _ in 0..workers {
                         let (s, paths, tx) = (&s, &paths, result_tx.clone());
                         scope.spawn(move || {
-                            while !s.cancel.load(Ordering::Relaxed) {
-                                let Some(i) = s.priority.lock().unwrap().queue.as_mut().and_then(HashQueue::take) else { break };
+                            while let Some(i) = s.before_read().and_then(|mut p| p.queue.as_mut().and_then(HashQueue::take)) {
                                 if tx.send((i, rawgraph_project::content_hash(&paths[i]))).is_err() { break; }
                             }
                         });
@@ -102,7 +111,7 @@ impl ScanJob {
                     // Separate lane: never occupy the thumbnail workers, and yield to them between reads.
                     let (priority, _) = s.wake.wait_timeout_while(s.priority.lock().unwrap(), Duration::from_millis(2), |p| !p.thumbs_ready && !cancelled()).unwrap();
                     drop(priority);
-                    if cancelled() { break; }
+                    if s.before_read().is_none() { break; }
                     let path = &project.image(id).expect("catalog id").path;
                     let result = rawgraph_io::read_capture_info(path);
                     if let Some(entry) = project.finish_capture(id, result.ok()) { batch.push(entry); }
@@ -129,7 +138,22 @@ impl ScanJob {
         self.shared.wake.notify_all();
     }
 
+    pub fn set_viewer_pending(&self, pending: bool) {
+        let mut priority = self.shared.priority.lock().unwrap();
+        if priority.viewer_pending != pending {
+            priority.viewer_pending = pending;
+            self.shared.wake.notify_all();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn viewer_pending(&self) -> bool {
+        self.shared.priority.lock().unwrap().viewer_pending
+    }
+
     pub fn cancel(&self) {
+        // Hold the predicate lock so a waiting reader cannot miss the wakeup.
+        let _priority = self.shared.priority.lock().unwrap();
         self.shared.cancel.store(true, Ordering::Relaxed);
         self.shared.wake.notify_all();
     }
@@ -163,7 +187,7 @@ mod tests {
         }
         let mut project = Project::new();
         project.set_scan_threads(1);
-        let job = ScanJob::start(egui::Context::default(), project, dir.path().to_owned(), true);
+        let job = ScanJob::start(egui::Context::default(), project, dir.path().to_owned(), true, true);
         let next = || job.rx.recv_timeout(Duration::from_secs(30)).unwrap();
         assert!(matches!(next(), ScanMsg::Listing(Listing::Counting(0))));
         assert!(matches!(next(), ScanMsg::Listing(Listing::Count(3))));
@@ -171,6 +195,8 @@ mod tests {
         assert_eq!(entries.iter().map(ImageEntry::file_name).collect::<Vec<_>>(), ["p1.png", "p2.png", "p10.png"]);
         assert!(entries.iter().all(|e| e.content_hash.is_empty() && e.capture.scan_pending));
         job.prioritize(&[entries[2].id], true);
+        assert!(matches!(job.rx.recv_timeout(Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)), "listing stays available but hashing waits for the viewer");
+        job.set_viewer_pending(false);
         for index in [2, 0, 1] {
             assert!(matches!(next(), ScanMsg::Hashed(e) if e.len() == 1 && e[0].id == entries[index].id));
         }
@@ -184,10 +210,11 @@ mod tests {
     fn scan_cancellation_after_catalog_keeps_pending_entries() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("p.png"), b"tiny").unwrap();
-        let job = ScanJob::start(egui::Context::default(), Project::new(), dir.path().to_owned(), true);
+        let job = ScanJob::start(egui::Context::default(), Project::new(), dir.path().to_owned(), true, true);
         loop {
             if matches!(job.rx.recv_timeout(Duration::from_secs(30)).unwrap(), ScanMsg::Catalog(_)) { break; }
         }
+        job.prioritize(&[], true);
         job.cancel();
         let ScanMsg::Done { project, report } = job.rx.recv_timeout(Duration::from_secs(30)).unwrap() else { panic!("cancelled project expected") };
         assert!(report.cancelled);

@@ -9,6 +9,7 @@ chrono = { version = "0.4", default-features = false }
 exr = "1.74.3"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tiff", "exr"] }
 kamadak-exif = "0.6.2"
+quick-xml = "0.41"
 rawgraph-core.workspace = true
 avif-serialize = "0.8.9"
 ravif = { version = "0.13.0", default-features = false, features = ["threading"] }

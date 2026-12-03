@@ -39,6 +39,8 @@ const TAB_OUTPUT: Color32 = Color32::from_rgb(180, 70, 74);
 pub const COLOR_IMAGES: Color32 = Color32::from_rgb(92, 165, 240);
 const COLOR_SELECTED: Color32 = Color32::from_rgb(255, 210, 90);
 const COLOR_WARN: Color32 = Color32::from_rgb(255, 176, 40);
+const COLOR_INSERT: Color32 = Color32::from_rgb(120, 230, 140);
+const INSERT_SNAP_POINTS: f32 = 6.0;
 
 pub fn port_color(ty: PortType) -> Color32 {
     match ty {
@@ -212,7 +214,7 @@ fn node_port_rows(node: &rawgraph_core::Node) -> usize {
     if let Some(g) = node.group() {
         return g.inputs.len().max(g.outputs.len()).max(1);
     }
-    node.kind.inputs().len().max(node.kind.outputs().len() + node.exposed_outputs().len()).max(1)
+    node.builtin_input_len().max(node.kind.outputs().len() + node.exposed_outputs().len()).max(1)
 }
 
 #[cfg(test)]
@@ -292,7 +294,7 @@ fn input_port(node: &Node, port: usize) -> Pos2 {
     if node.group().is_some() {
         return builtin_input_port(node.pos, port);
     }
-    if let Some(i) = port.checked_sub(node.kind.inputs().len()) {
+    if let Some(i) = port.checked_sub(node.builtin_input_len()) {
         // Removed inputs leave holes in their port indices, not in the layout.
         let row = node.exposed_inputs()[..i].iter().flatten().count();
         Pos2::new(node.pos[0], node.pos[1] + parameter_row_y(node, row))
@@ -317,7 +319,7 @@ struct TitleBar {
 }
 
 impl TitleBar {
-    fn new(node: &Node, node_rect: Rect, zoom: f32, has_warning: bool) -> Self {
+    fn new(node: &Node, node_rect: Rect, zoom: f32, has_warning: bool, inside_group: bool) -> Self {
         let rect = Rect::from_min_size(node_rect.min, Vec2::new(node_rect.width(), TITLE_H * zoom));
         let cy = rect.center().y;
         let side = TAB_SIZE * zoom;
@@ -332,7 +334,7 @@ impl TitleBar {
             badge
         };
         let output = has_output_tab(node.kind).then(|| reserve(side));
-        let show_mode = zoom >= 0.5 && !node.kind.params().is_empty();
+        let show_mode = !inside_group && zoom >= 0.5 && !node.kind.params().is_empty();
         let mode = show_mode.then(|| reserve(side));
         let count = (show_mode && node.mode == Mode::Individual).then(|| {
             let digits = node.individual_count().to_string().len() as f32;
@@ -387,6 +389,7 @@ struct Search {
     selected: usize,
 
     connection: Option<ConnDrag>,
+    splice: Option<rawgraph_core::graph::Edge>,
 }
 
 pub struct GraphEditor {
@@ -401,6 +404,8 @@ pub struct GraphEditor {
     framed_size: Vec2,
     conn: Option<ConnDrag>,
     search: Option<Search>,
+    selected_wire: Option<rawgraph_core::graph::Edge>,
+    wire_pos: Pos2,
     menu_graph_pos: [f32; 2],
     /// True while the pointer is over the editor (the app uses it for Tab).
     pub hovered: bool,
@@ -461,13 +466,15 @@ impl Default for GraphEditor {
     fn default() -> Self {
         Self {
             pan: Vec2::ZERO,
-            zoom: 1.0,
+            zoom: DEFAULT_GRAPH_ZOOM,
             frame_all_pending: true,
             frame_all_delay: 2,
             auto_framed: false,
             framed_size: Vec2::ZERO,
             conn: None,
             search: None,
+            selected_wire: None,
+            wire_pos: Pos2::ZERO,
             menu_graph_pos: [0.0, 0.0],
             hovered: false,
             open_search: false,
@@ -497,10 +504,10 @@ pub fn bounds_in(graph: &Graph, level: Option<NodeId>) -> Option<Rect> {
     rect
 }
 
-/// Smallest zoom the automatic framing uses: the smallest node text (10.5
-/// graph units) then still measures about 9 points on screen.
-pub const MIN_READABLE_ZOOM: f32 = 0.86;
-const MAX_FIT_ZOOM: f32 = 1.4;
+/// The normal canvas scale, matching the old graph at roughly 77% zoom.
+const DEFAULT_GRAPH_ZOOM: f32 = 0.77;
+/// Automatic framing stops here on crowded canvases instead of shrinking without limit.
+const MIN_READABLE_ZOOM: f32 = 0.72;
 const FRAME_MARGIN: f32 = 36.0;
 
 /// Pan and zoom that show `content` in `viewport` (pan is relative to the
@@ -511,7 +518,7 @@ const FRAME_MARGIN: f32 = 36.0;
 pub fn fit_view(content: Rect, viewport: Rect, focus: Option<Rect>) -> (Vec2, f32) {
     let avail = (viewport.size() - Vec2::splat(2.0 * FRAME_MARGIN)).max(Vec2::splat(40.0));
     let fit = (avail.x / content.width().max(1.0)).min(avail.y / content.height().max(1.0));
-    let zoom = fit.clamp(MIN_READABLE_ZOOM, MAX_FIT_ZOOM);
+    let zoom = fit.clamp(MIN_READABLE_ZOOM, DEFAULT_GRAPH_ZOOM);
     let vp = viewport.size();
     let axis = |vp: f32, c_min: f32, c_max: f32, f: Option<(f32, f32)>| -> f32 {
         let size = (c_max - c_min) * zoom;
@@ -550,7 +557,13 @@ fn screen_to_canvas(screen_px: [i32; 2], pixels_per_point: f32, inner: Rect, can
     canvas.contains(local).then_some(local)
 }
 
-#[cfg(windows)]
+// Tests drive the hover with egui's pointer, not the OS cursor.
+#[cfg(test)]
+fn native_drop_pos(ctx: &egui::Context, canvas: Rect) -> Option<Pos2> {
+    ctx.input(|i| i.pointer.hover_pos()).filter(|p| canvas.contains(*p))
+}
+
+#[cfg(all(windows, not(test)))]
 fn native_drop_pos(ctx: &egui::Context, canvas: Rect) -> Option<Pos2> {
     use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
     let mut point = POINT { x: 0, y: 0 };
@@ -562,15 +575,38 @@ fn native_drop_pos(ctx: &egui::Context, canvas: Rect) -> Option<Pos2> {
     screen_to_canvas([point.x, point.y], ctx.pixels_per_point(), inner, canvas)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(test)))]
 fn native_drop_pos(ctx: &egui::Context, canvas: Rect) -> Option<Pos2> {
     ctx.input(|i| i.pointer.hover_pos()).filter(|p| canvas.contains(*p))
 }
 
-fn add_dropped_folders(session: &mut Session, pos: Pos2, paths: &[std::path::PathBuf]) {
+// Reach of the folder-drop autoconnect, in graph units (~0.6 of a card width, 2.5x the old 48),
+// measured from the ghost's output. Graph units scale with zoom like the cards do, so the reach
+// stays the same fraction of a card at every zoom. Group inputs are resolved by input_edge.
+const FOLDER_SNAP_UNITS: f32 = 120.0;
+fn folder_target(graph: &Graph, level: Option<NodeId>, pos: Pos2, xf: Xform) -> Option<(NodeId, usize)> {
+    let source = xf.to_screen(output_port([pos.x, pos.y], 0));
+    let reach = FOLDER_SNAP_UNITS * xf.zoom;
+    graph.children(level).into_iter().filter_map(|id| graph.node(id)).flat_map(|node| {
+        (0..node.input_len())
+            .filter(move |&port| node.input_type(port) == Some(PortType::Images)
+                && (graph.input_edge(node.id, port).is_none() || graph.input_accepts_multiple(node.id, port)))
+            .map(move |port| ((node.id, port), source.distance(xf.to_screen(input_port(node, port)))))
+    }).filter(|(_, distance)| *distance <= reach)
+        .min_by(|a, b| a.1.total_cmp(&b.1)).map(|(target, _)| target)
+}
+
+fn add_dropped_folders(session: &mut Session, pos: Pos2, paths: &[std::path::PathBuf], level: Option<NodeId>, xf: Xform) {
+    let target = folder_target(&session.project.graph, level, pos, xf);
     for (i, path) in paths.iter().enumerate() {
         let id = session.project.graph.add_node(NodeKind::Source, [pos.x, pos.y + i as f32 * 160.0]);
         crate::node_ui::set_source_folder(&mut session.project.graph, id, Some(path.to_string_lossy().into_owned()));
+        if let Some(group) = level { let _ = session.project.graph.adopt(group, &[id]); }
+        if i == 0 {
+            if let Some((node, port)) = target {
+                let _ = session.project.graph.connect_ports(id, 0, node, port);
+            }
+        }
         session.set_node_selection(NodeSelection::single(id));
     }
     session.dirty = true;
@@ -630,14 +666,7 @@ impl GraphEditor {
                 } else {
                     let xf = Xform { origin: rect.min, pan: self.pan, zoom: self.zoom };
                     let graph_pos = xf.to_graph(pos);
-                    let known: std::collections::HashSet<NodeId> = session.project.graph.nodes().map(|n| n.id).collect();
-                    add_dropped_folders(session, graph_pos, &paths);
-                    if let Some(open) = level {
-                        let fresh: Vec<NodeId> = session.project.graph.nodes().map(|n| n.id).filter(|id| !known.contains(id)).collect();
-                        if let Err(e) = session.project.graph.adopt(open, &fresh) {
-                            status.error(e.to_string());
-                        }
-                    }
+                    add_dropped_folders(session, graph_pos, &paths, level, xf);
                     status.info(format!("Added {} Source node(s)", paths.len()));
                 }
             }
@@ -678,7 +707,7 @@ impl GraphEditor {
                 if let Some(c) = pointer {
                     let x = Xform { origin: rect.min, pan: self.pan, zoom: self.zoom };
                     let g = x.to_graph(c);
-                    self.search = Some(Search { graph_pos: [g.x, g.y], screen_pos: c, query: String::new(), selected: 0, connection: None });
+                    self.search = Some(Search { graph_pos: [g.x, g.y], screen_pos: c, query: String::new(), selected: 0, connection: None, splice: None });
                 }
             }
         }
@@ -688,11 +717,11 @@ impl GraphEditor {
         // Buttons and the canvas may take egui keyboard focus too; that is not
         // text editing. Only accept clipboard events for this graph or no focus.
         let focused = ctx.memory(|m| m.focused());
-        let graph_focus = focused.is_none() || focused == Some(bg.id) || session.project.graph.nodes().any(|n| {
+        let graph_focus = !crate::dropdown::menu_has_keyboard(&ctx) && (focused.is_none() || focused == Some(bg.id) || session.project.graph.nodes().any(|n| {
             focused == Some(ui.scope_id().with(("node", n.id.0)))
                 || (0..n.input_len()).any(|i| focused == Some(ui.scope_id().with(("in", n.id.0, i))))
                 || (0..n.output_len()).any(|i| focused == Some(ui.scope_id().with(("out", n.id.0, i))))
-        });
+        }));
         if graph_focus && self.search.is_none() && !session.node_sel.is_empty()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace))
         {
@@ -703,6 +732,25 @@ impl GraphEditor {
         let additive = mods.shift || mods.command;
 
         self.paint_grid(&painter, rect, &xf);
+        // HoveredFile provides paths but not positions; on Windows DragOver
+        // itself emits no winit event, so continuous preview depends on frames
+        // actually being delivered during the native OLE drag.
+        let folder_hover = ctx.input(|i| i.raw.hovered_files.iter().any(|f| f.path.as_ref().is_some_and(|p| p.is_dir())));
+        if folder_hover && !session.demo {
+            ctx.request_repaint();
+            if let Some(screen) = native_drop_pos(&ctx, rect) {
+                let pos = xf.to_graph(screen);
+                let ghost = Rect::from_min_size(screen, node_size(NodeKind::Source) * self.zoom);
+                painter.rect_filled(ghost, 4.0, Color32::from_rgba_unmultiplied(52, 104, 70, 120));
+                painter.rect_stroke(ghost, 4.0, Stroke::new(1.5, COLOR_IMAGES), StrokeKind::Inside);
+                painter.text(ghost.min + Vec2::new(8.0, 6.0), Align2::LEFT_TOP, "Source", FontId::proportional(14.0 * self.zoom), Color32::WHITE);
+                if let Some((id, port)) = folder_target(&session.project.graph, level, pos, xf) {
+                    if let Some(node) = session.project.graph.node(id) {
+                        draw_wire(&painter, xf.to_screen(output_port([pos.x, pos.y], 0)), xf.to_screen(input_port(node, port)), COLOR_IMAGES, self.zoom);
+                    }
+                }
+            }
+        }
 
         // Rubber band: dragging on empty space selects the nodes it touches.
         if bg.drag_started_by(egui::PointerButton::Primary) && !space && self.conn.is_none() && self.search.is_none() {
@@ -757,6 +805,7 @@ impl GraphEditor {
 
         // Wires sit behind the nodes: the stored wires as this level shows them.
         let level_edges = session.project.graph.level_edges(level);
+        if self.selected_wire.is_some_and(|e| !level_edges.iter().any(|le| le.edge == e)) { self.selected_wire = None; }
         let mut remove_boundary: Vec<(bool, usize)> = Vec::new();
         if let (Some(open), Some(st)) = (level, stubs) {
             let (mut edges_in, mut edges_out) = (Vec::new(), Vec::new());
@@ -769,20 +818,20 @@ impl GraphEditor {
         }
         for le in &level_edges {
             let graph = &session.project.graph;
-            let pos_of = |end: End, output: bool| -> Option<Pos2> {
-                match end {
-                    End::Node { node, port } => graph.node(node).map(|n| if output { output_port(n.pos, port) } else { input_port(n, port) }),
-                    End::Boundary { port } => stubs.map(|s| if output { s.in_port(port) } else { s.out_port(port) }),
-                }
-            };
-            let (Some(a), Some(b)) = (pos_of(le.from, true), pos_of(le.to, false)) else { continue };
+            let Some([a, b]) = wire_endpoints(graph, le, stubs, &xf) else { continue };
             let color = match le.from {
                 End::Node { node, port } => graph.node(node).and_then(|n| n.output_type(port)).map_or(Color32::GRAY, port_color),
                 End::Boundary { .. } => port_color(PortType::Images),
             };
-            draw_wire(&painter, xf.to_screen(a), xf.to_screen(b), color, self.zoom);
+            if self.selected_wire == Some(le.edge) {
+                let pts = wire_points(a, b, self.zoom);
+                painter.add(CubicBezierShape::from_points_stroke(pts, false, Color32::TRANSPARENT, Stroke::new(6.0, Color32::WHITE)));
+            }
+            draw_wire(&painter, a, b, color, self.zoom);
         }
 
+        // Reserve a paint slot behind the cards for a node-drag target highlight.
+        let splice_highlight = painter.add(egui::Shape::Noop);
         // Port screen positions for the drop test, filled while drawing.
         let mut inputs: Vec<(NodeId, usize, Pos2, PortType)> = Vec::new();
         let mut outputs: Vec<(NodeId, usize, Pos2, PortType)> = Vec::new();
@@ -812,7 +861,7 @@ impl GraphEditor {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Node {}", kind.label())));
 
             let issue = issues.get(&id).map(String::as_str);
-            let title = TitleBar::new(&node, node_rect, self.zoom, issue.is_some());
+            let title = TitleBar::new(&node, node_rect, self.zoom, issue.is_some(), session.project.graph.parent_of(node.id).is_some());
             self.paint_node(&painter, session, id, node_rect, &title, image);
             self.badges(ui, &painter, &node, &title, issue);
 
@@ -845,13 +894,14 @@ impl GraphEditor {
             if self.zoom > 0.0 {
                 for i in 0..node.input_len() {
                     let Some(ty) = node.input_type(i) else { continue };
-                    let builtin = kind.inputs().get(i);
+                    let builtin = node.builtin_input_label(i).filter(|_| node.group().is_none());
+                    let required = kind.inputs().get(i).is_some_and(|s| s.required);
                     let label: String = if let Some(p) = node.group().and_then(|g| g.inputs.get(i)) {
                         p.label.clone()
-                    } else if let Some(s) = builtin {
-                        s.label.to_owned()
+                    } else if let Some(s) = &builtin {
+                        s.clone()
                     } else {
-                        node.exposed_inputs().get(i - kind.inputs().len()).and_then(Option::as_ref)
+                        node.exposed_inputs().get(i - node.builtin_input_len()).and_then(Option::as_ref)
                             .and_then(|p| Graph::parameter_input_label(kind, &p.parameter)).unwrap_or("Input").to_owned()
                     };
                     let c = xf.to_screen(input_port(&node, i));
@@ -868,7 +918,7 @@ impl GraphEditor {
                         "{} input ({:?}{})",
                         label,
                         ty,
-                        if builtin.is_some_and(|s| s.required) { ", required" } else { ", optional" }
+                        if required { ", required" } else { ", optional" }
                     ));
                     let is_group = node.group().is_some();
                     if builtin.is_none() || level.is_some() {
@@ -938,6 +988,7 @@ impl GraphEditor {
                     }
                     session.set_node_selection(sel);
                 } else if resp.clicked() {
+                    self.selected_wire = None;
                     let mut sel = session.node_sel.clone();
                     if additive {
                         sel.toggle(id);
@@ -948,9 +999,23 @@ impl GraphEditor {
                 } else if resp.secondary_clicked() && !session.node_sel.contains(id) {
                     session.set_node_selection(NodeSelection::single(id));
                 }
-                if resp.dragged_by(egui::PointerButton::Primary) {
-                    let d = resp.drag_delta() / self.zoom;
-                    actions.push(Action::Move(id, d));
+                let dragging = resp.dragged_by(egui::PointerButton::Primary);
+                let dropped = resp.drag_stopped_by(egui::PointerButton::Primary);
+                let delta = if dragging { resp.drag_delta() } else if dropped { ctx.input(|i| i.pointer.delta()) } else { Vec2::ZERO };
+                if delta != Vec2::ZERO {
+                    actions.push(Action::Move(id, delta / self.zoom));
+                }
+                if (dragging || dropped) && session.node_sel.len() == 1 && session.node_sel.contains(id) {
+                    let target = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
+                        node_drop_splice(&session.project.graph, id, &level_edges, &xf, node_rect.translate(delta), p)
+                    });
+                    if let Some((splice, points)) = target {
+                        if dropped {
+                            actions.push(Action::Splice(splice));
+                        } else {
+                            painter.set(splice_highlight, CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, Stroke::new(4.0, COLOR_INSERT)));
+                        }
+                    }
                 }
                 if resp.double_clicked() && node.group().is_some() {
                     actions.push(Action::Edit(EditOp::OpenGroup(id)));
@@ -971,12 +1036,19 @@ impl GraphEditor {
                     exposed_port_menus(ui, &node, id, &mut actions);
                     ui.menu_button("Remove exposed port", |ui| {
                         for (i, port) in node.exposed_inputs().iter().enumerate() {
-                            if let Some(port) = port { if ui.button(format!("Input {}", port.parameter)).clicked() { actions.push(Action::RemoveInput(id, kind.inputs().len() + i)); ui.close(); } }
+                            if let Some(port) = port { if ui.button(format!("Input {}", port.parameter)).clicked() { actions.push(Action::RemoveInput(id, node.builtin_input_len() + i)); ui.close(); } }
                         }
                         for (i, port) in node.exposed_outputs().iter().enumerate() {
                             if let Some(port) = port { if ui.button(format!("Output {}", port.label)).clicked() { actions.push(Action::RemoveOutput(id, kind.outputs().len() + i)); ui.close(); } }
                         }
                     });
+                }
+                let bypass_label = if node.is_bypassed() { "Enable (Bypass)  (Ctrl+D)" } else { "Disable (Bypass)  (Ctrl+D)" };
+                let bypass_response = ui.add_enabled(node.supports_bypass(), egui::Button::new(bypass_label)).on_hover_text(if node.supports_bypass() { "Pass the image through without processing" } else { "Bypass is unavailable for this node: its pass-through semantics are not supported" });
+                #[cfg(test)] record_port_control(&bypass_response, id, "bypass");
+                if bypass_response.clicked() {
+                    actions.push(Action::Edit(EditOp::SetBypass(id, !node.is_bypassed())));
+                    ui.close();
                 }
                 if ui.button("Group selection  (Ctrl+G)").clicked() { actions.push(Action::Edit(EditOp::GroupSelection)); ui.close(); }
                 ui.separator();
@@ -988,12 +1060,12 @@ impl GraphEditor {
                     actions.push(Action::Edit(EditOp::Cut));
                     ui.close();
                 }
-                if ui.button("Duplicate  (Ctrl+D)").on_hover_text(PER_IMAGE_NOTE).clicked() {
-                    actions.push(Action::Edit(EditOp::Duplicate));
-                    ui.close();
-                }
                 if ui.button("Save selection as recipe...").on_hover_text(PER_IMAGE_NOTE).clicked() {
                     actions.push(Action::Edit(EditOp::SaveRecipe));
+                    ui.close();
+                }
+                if node.group().is_none() && ui.button("Reset settings").on_hover_text("Every setting back to its default, for all images. Wires and the node's folder or file stay.").clicked() {
+                    actions.push(Action::Reset(id));
                     ui.close();
                 }
                 ui.separator();
@@ -1040,6 +1112,10 @@ impl GraphEditor {
             ui.label(egui::RichText::new("Add node").weak());
             for (group, kinds) in node_groups() {
                 ui.menu_button(group, |ui| {
+                    if group == "Develop" && ui.button("Develop preset group").clicked() {
+                        actions.push(Action::AddDevelopPreset(menu_pos));
+                        ui.close();
+                    }
                     for kind in kinds {
                         if ui.button(kind.label()).clicked() {
                             actions.push(Action::Add(kind, menu_pos));
@@ -1108,6 +1184,20 @@ impl GraphEditor {
         });
         self.edit.list = list_slot;
         self.groups.macro_list = macro_slot;
+        if graph_focus && !typing && self.search.is_none() && self.selected_wire.is_some()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
+            let p = self.wire_pos;
+            let g = xf.to_graph(p);
+            self.search = Some(Search { graph_pos: [g.x, g.y], screen_pos: p, query: String::new(), selected: 0, connection: None, splice: self.selected_wire });
+        }
+        if bg.clicked() && !space && self.conn.is_none() && self.search.is_none() {
+            if let Some(p) = pointer {
+                let over_port = nearest_input(&inputs, p, self.zoom, None).is_some() || nearest_output(&outputs, p, self.zoom, None).is_some();
+                let over_node = visible.iter().filter_map(|id| session.project.graph.node(*id)).any(|n| Rect::from_min_size(xf.to_screen(Pos2::new(n.pos[0], n.pos[1])), actual_node_size(n) * self.zoom).contains(p));
+                self.selected_wire = if over_port || over_node { None } else { nearest_wire(&session.project.graph, &level_edges, stubs, &xf, p) };
+                self.wire_pos = p;
+            }
+        }
         if bg.double_clicked() && !space && self.conn.is_none() && self.search.is_none() {
             if let Some(p) = pointer {
                 if let Some(edge) = nearest_wire(&session.project.graph, &level_edges, stubs, &xf, p) {
@@ -1155,7 +1245,7 @@ impl GraphEditor {
                     let over_node = visible.iter().filter_map(|id| session.project.graph.node(*id)).any(|n| Rect::from_min_size(xf.to_screen(Pos2::new(n.pos[0], n.pos[1])), actual_node_size(n) * self.zoom).contains(p));
                     if rect.contains(p) && !over_port && !over_node {
                         let g = xf.to_graph(p);
-                        self.search = Some(Search { graph_pos: [g.x, g.y], screen_pos: p, query: String::new(), selected: 0, connection: Some(conn) });
+                        self.search = Some(Search { graph_pos: [g.x, g.y], screen_pos: p, query: String::new(), selected: 0, connection: Some(conn), splice: None });
                     } else { match conn {
                         ConnDrag::FromOutput(src, from_port, old) => {
                             if let Some((to, port, _, _)) = nearest_input(&inputs, p, self.zoom, None) {
@@ -1255,6 +1345,7 @@ impl GraphEditor {
             Some(g) => g.color.map_or(groups_ui::GROUP_COLOR, |c| Color32::from_rgb(c[0], c[1], c[2])),
             None => title_color(node.kind),
         };
+        let head = if node.is_bypassed() { head.gamma_multiply(0.65) } else { head };
         painter.rect_filled(title.rect, CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, head);
 
         if z < 0.35 {
@@ -1274,9 +1365,10 @@ impl GraphEditor {
         }
         let label_font = FontId::proportional(11.5 * z);
         let label_color = Color32::from_gray(176);
-        for (i, spec) in node.kind.inputs().iter().enumerate() {
+        for i in 0..node.builtin_input_len() {
+            let label = node.builtin_input_label(i).unwrap_or_default();
             let p = node_rect.min + (builtin_input_port([0.0, 0.0], i).to_vec2()) * z;
-            painter.text(p + Vec2::new(11.0 * z, 0.0), Align2::LEFT_CENTER, spec.label, label_font.clone(), label_color);
+            painter.text(p + Vec2::new(11.0 * z, 0.0), Align2::LEFT_CENTER, label, label_font.clone(), label_color);
         }
         if let Some(g) = node.group() {
             for (i, p) in g.inputs.iter().enumerate() {
@@ -1404,6 +1496,16 @@ impl GraphEditor {
                         }
                     }
                 }
+                Action::Splice(splice) => {
+                    match session.project.graph.splice_edge(splice.edge, splice.node, splice.input, splice.output) {
+                        Ok(()) => {
+                            make_room_after_splice(&mut session.project.graph, self.groups.level(), splice.node);
+                            self.selected_wire = None;
+                            status.info("Inserted node into connection");
+                        }
+                        Err(e) => status.error(format!("Cannot insert node: {e}")),
+                    }
+                }
                 Action::RemoveGroupPort(id, input, k) => {
                     if let Err(e) = session.project.graph.remove_group_port(id, input, k) { status.error(e.to_string()); }
                 }
@@ -1413,6 +1515,10 @@ impl GraphEditor {
                     }
                 }
                 Action::GroupColor(id, color) => { let _ = session.project.graph.set_group_color(id, color); }
+                Action::Reset(id) => {
+                    if let Some(n) = session.project.graph.node_mut(id) { n.reset_settings(); }
+                    if let Some(n) = session.project.graph.node(id) { status.info(format!("Reset {}", n.kind.label())); }
+                }
                 Action::Connect { from, from_port, to, port, old } => {
                     let mut graph = session.project.graph.clone();
                     if let Some(edge) = old { graph.disconnect_edge(edge); }
@@ -1428,6 +1534,20 @@ impl GraphEditor {
                         if let Err(e) = session.project.graph.adopt(open, &[id]) { status.error(e.to_string()); }
                     }
                     session.set_node_selection(NodeSelection::single(id));
+                }
+                Action::AddDevelopPreset(pos) => {
+                    let mut graph = session.project.graph.clone();
+                    let result = rawgraph_core::graph::develop_preset().and_then(|preset| graph.insert_macro(&preset, pos));
+                    match result {
+                        Ok(id) => {
+                            let adopted = if let Some(open) = self.groups.level() { graph.adopt(open, &[id]) } else { Ok(()) };
+                            match adopted {
+                                Ok(()) => { session.project.graph = graph; session.set_node_selection(NodeSelection::single(id)); }
+                                Err(e) => status.error(e.to_string()),
+                            }
+                        }
+                        Err(e) => status.error(e.to_string()),
+                    }
                 }
                 Action::AddHdrPanorama(pos) => {
                     let (hdr, pano) = insert_hdr_panorama(&mut session.project.graph, pos);
@@ -1454,13 +1574,13 @@ impl GraphEditor {
         let mut add_macro: Option<String> = None;
         let q = search.query.to_lowercase();
         let macro_matches: Vec<crate::macros::MacroInfo> = match (&self.recipes_dir, search.connection) {
-            (Some(dir), None) => groups_ui::cached_macro_list(&mut self.groups.macro_list, dir)
+            (Some(dir), None) if search.splice.is_none() => groups_ui::cached_macro_list(&mut self.groups.macro_list, dir)
                 .into_iter()
                 .filter(|m| m.usable && (m.stem.to_lowercase().contains(&q) || "macros".contains(&q) && !q.is_empty() || q.is_empty()))
                 .collect(),
             _ => Vec::new(),
         };
-        let matches: Vec<NodeKind> = node_groups().into_iter().flat_map(|(_, kinds)| kinds).filter(|k| (k.label().to_lowercase().contains(&q) || group_of(*k).to_lowercase().contains(&q)) && search.connection.is_none_or(|c| compatible_port(&session.project.graph, c, *k).is_some())).collect();
+        let matches: Vec<NodeKind> = node_groups().into_iter().flat_map(|(_, kinds)| kinds).filter(|k| (k.label().to_lowercase().contains(&q) || group_of(*k).to_lowercase().contains(&q)) && search.connection.is_none_or(|c| compatible_port(&session.project.graph, c, *k).is_some()) && search.splice.is_none_or(|e| splice_ports(&session.project.graph, e, *k, self.groups.level()).is_some())).collect();
         let total = matches.len() + macro_matches.len();
         search.selected = search.selected.min(total.saturating_sub(1));
 
@@ -1533,9 +1653,11 @@ impl GraphEditor {
             let id = graph.add_node(kind, pos);
             if kind == NodeKind::Source { crate::node_ui::set_source_folder(&mut graph, id, None); }
             if let Some(open) = self.groups.level() {
-                if let Err(e) = graph.adopt(open, &[id]) { status.error(e.to_string()); }
+                if let Err(e) = graph.adopt(open, &[id]) { status.error(e.to_string()); self.search = None; return; }
             }
-            let result = match (search.connection, port) {
+            let result = if let Some(edge) = search.splice {
+                if let Some((input, output)) = splice_ports(&session.project.graph, edge, kind, self.groups.level()) { graph.splice_edge(edge, id, input, output) } else { self.search = None; return; }
+            } else { match (search.connection, port) {
                 (Some(ConnDrag::FromOutput(src, src_port, old)), Some(port)) => {
                     if let Some(edge) = old { graph.disconnect_edge(edge); }
                     graph.connect_ports(src, src_port, id, port)
@@ -1543,13 +1665,14 @@ impl GraphEditor {
                 (Some(ConnDrag::FromInput { node, port }), Some(from_port)) => graph.connect_ports(id, from_port, node, port),
                 (None, _) => Ok(()),
                 _ => { self.search = None; return; }
-            };
+            }};
             match result {
-                Ok(()) => { session.project.graph = graph; session.set_node_selection(NodeSelection::single(id)); status.info(format!("Added {}", kind.label())); }
+                Ok(()) => { if search.splice.is_some() { make_room_after_splice(&mut graph, self.groups.level(), id); } self.selected_wire = None; session.project.graph = graph; session.set_node_selection(NodeSelection::single(id)); status.info(format!("Added {}", kind.label())); }
                 Err(e) => status.error(format!("Cannot connect: {e}")),
             }
         }
         if close {
+            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("rawgraph_node_search_text")));
             self.search = None;
         }
     }
@@ -1562,14 +1685,18 @@ enum Action {
     RemoveInput(NodeId, usize),
     RemoveOutput(NodeId, usize),
     Move(NodeId, Vec2),
+    Splice(NodeSplice),
     Connect { from: NodeId, from_port: usize, to: NodeId, port: usize, old: Option<rawgraph_core::graph::Edge> },
     RemoveGroupPort(NodeId, bool, usize),
     ExposeGroupPort(NodeId, bool, usize),
     GroupColor(NodeId, Option<[u8; 3]>),
     Add(NodeKind, [f32; 2]),
+    AddDevelopPreset([f32; 2]),
     /// HDR Merge followed by Panorama, connected.
     AddHdrPanorama([f32; 2]),
     View(NodeId),
+    /// Every setting of the node back to its default (see `Node::reset_settings`).
+    Reset(NodeId),
     Delete(NodeId),
     /// An editing command that runs at the start of the next frame.
     Edit(EditOp),
@@ -1585,6 +1712,18 @@ fn insert_hdr_panorama(graph: &mut Graph, pos: [f32; 2]) -> (NodeId, NodeId) {
     // Both are image nodes with one image input and output: this connection cannot fail.
     let _ = graph.connect(hdr, pano, 0);
     (hdr, pano)
+}
+
+fn splice_ports(graph: &Graph, edge: rawgraph_core::graph::Edge, kind: NodeKind, level: Option<NodeId>) -> Option<(usize, usize)> {
+    for input in 0..kind.inputs().len() {
+        for output in 0..kind.outputs().len() {
+            let mut trial = graph.clone();
+            let id = trial.add_node(kind, [0.0, 0.0]);
+            if let Some(group) = level { if trial.adopt(group, &[id]).is_err() { continue; } }
+            if trial.splice_edge(edge, id, input, output).is_ok() { return Some((input, output)); }
+        }
+    }
+    None
 }
 
 fn compatible_port(graph: &Graph, conn: ConnDrag, kind: NodeKind) -> Option<usize> {
@@ -1632,29 +1771,157 @@ fn wire_points(from: Pos2, to: Pos2, zoom: f32) -> [Pos2; 4] {
     [from, from + Vec2::new(dx, 0.0), to - Vec2::new(dx, 0.0), to]
 }
 
+fn wire_endpoints(graph: &Graph, edge: &rawgraph_core::LevelEdge, stubs: Option<groups_ui::Stubs>, xf: &Xform) -> Option<[Pos2; 2]> {
+    let from = match edge.from {
+        End::Node { node, port } => output_port(graph.node(node)?.pos, port),
+        End::Boundary { port } => stubs?.in_port(port),
+    };
+    let to = match edge.to {
+        End::Node { node, port } => input_port(graph.node(node)?, port),
+        End::Boundary { port } => stubs?.out_port(port),
+    };
+    Some([xf.to_screen(from), xf.to_screen(to)])
+}
+
+/// Horizontal gap kept between an inserted node and the downstream node it feeds.
+const ROOM_GAP: f32 = 40.0;
+/// Gap kept to a shifted node by an unrelated node that it would otherwise overlap.
+const ROOM_CLEARANCE: f32 = 16.0;
+
+/// Make room after `inserted` was spliced into a wire. Rule: the nodes the inserted node now feeds
+/// must start at least `ROOM_GAP` right of its right edge; if not, they and everything reachable
+/// downstream of them on this level move right by the same amount (each node once). Upstream nodes
+/// never move. An unrelated node moves only if the shift made it newly overlap a moved node: it is
+/// pushed right to clear it (and may push further nodes the same way). Nothing moves when it fits.
+fn make_room_after_splice(graph: &mut Graph, level: Option<NodeId>, inserted: NodeId) {
+    let Some(ins) = graph.node(inserted) else { return };
+    let need = ins.pos[0] + NODE_W + ROOM_GAP;
+    let wires: Vec<(NodeId, NodeId)> = graph.level_edges(level).iter().filter_map(|le| match (le.from, le.to) {
+        (End::Node { node: a, .. }, End::Node { node: b, .. }) => Some((a, b)),
+        _ => None,
+    }).collect();
+    let seeds: Vec<NodeId> = wires.iter().filter(|w| w.0 == inserted).map(|w| w.1).collect();
+    let Some(left) = seeds.iter().filter_map(|id| graph.node(*id)).map(|n| n.pos[0]).reduce(f32::min) else { return };
+    let dx = need - left;
+    if dx <= 0.0 { return; }
+    let walk = |starts: &[NodeId], forward: bool| {
+        let mut seen: Vec<NodeId> = Vec::new();
+        let mut stack = starts.to_vec();
+        while let Some(id) = stack.pop() {
+            if seen.contains(&id) { continue; }
+            seen.push(id);
+            stack.extend(wires.iter().filter(|w| if forward { w.0 == id } else { w.1 == id }).map(|w| if forward { w.1 } else { w.0 }));
+        }
+        seen
+    };
+    let chain = walk(&seeds, true);
+    let mut fixed = walk(&[inserted], false);
+    let rect = |graph: &Graph, id: NodeId| graph.node(id).map(|n| Rect::from_min_size(Pos2::new(n.pos[0], n.pos[1]), actual_node_size(n)));
+    // (old rect, new rect) of every node that moved.
+    let mut moved: Vec<(Rect, Rect)> = Vec::new();
+    for id in &chain {
+        let Some(old) = rect(graph, *id) else { continue };
+        if let Some(n) = graph.node_mut(*id) { n.pos[0] += dx; }
+        moved.push((old, old.translate(Vec2::new(dx, 0.0))));
+        fixed.push(*id);
+    }
+    let others = graph.children(level);
+    while let Some((id, push_to)) = others.iter().filter(|id| !fixed.contains(id)).find_map(|&id| {
+        let r = rect(graph, id)?;
+        moved.iter().find(|(old, new)| r.intersects(*new) && !r.intersects(*old)).map(|(_, new)| (id, new.max.x + ROOM_CLEARANCE))
+    }) {
+        let Some(old) = rect(graph, id) else { break };
+        if let Some(n) = graph.node_mut(id) { n.pos[0] = push_to; }
+        moved.push((old, old.translate(Vec2::new(push_to - old.min.x, 0.0))));
+        fixed.push(id);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NodeSplice { edge: rawgraph_core::graph::Edge, node: NodeId, input: usize, output: usize }
+
+/// Pick a wire crossed by the moving card. The cursor wins when it is on a wire;
+/// otherwise prefer the curve nearest the middle of the card. Only use unambiguous
+/// main image ports, never overwrite a wire, and don't consider group boundary stubs.
+fn node_drop_splice(graph: &Graph, node: NodeId, edges: &[rawgraph_core::LevelEdge], xf: &Xform, card: Rect, pointer: Pos2) -> Option<(NodeSplice, [Pos2; 4])> {
+    let n = graph.node(node)?;
+    let mut main_inputs = (0..n.input_len()).filter(|&port| {
+        let (leaf, port) = graph.resolve_input(node, port);
+        graph.node(leaf).is_some_and(|n| n.is_collection_input(port) && n.input_type(port) == Some(PortType::Images))
+    });
+    let input = main_inputs.next()?;
+    if main_inputs.next().is_some() || graph.input_edge(node, input).is_some() { return None; }
+    let outputs = n.group().map_or(n.kind.outputs().len(), |g| g.outputs.len());
+    if outputs != 1 || n.output_type(0) != Some(PortType::Images) { return None; }
+    let upstream = graph.resolve_input(node, input).0;
+    let downstream = graph.resolve_output(node, 0);
+    if !graph.depends_on(downstream.0, upstream) { return None; }
+
+    let area = card.expand(INSERT_SNAP_POINTS);
+    edges.iter().filter_map(|le| {
+        let (End::Node { node: from, .. }, End::Node { node: to, .. }) = (le.from, le.to) else { return None };
+        if node == from || node == to { return None; }
+        let [a, b] = wire_endpoints(graph, le, None, xf)?;
+        let points = wire_points(a, b, xf.zoom);
+        let curve = CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, Stroke::NONE);
+        if !area.intersects(curve.logical_bounding_rect()) { return None; }
+        let mut cursor_distance = f32::INFINITY;
+        let mut center_distance = f32::INFINITY;
+        let mut crosses = false;
+        for seg in curve.flatten(Some(0.5)).windows(2) {
+            let (a, b) = (seg[0], seg[1]);
+            cursor_distance = cursor_distance.min(segment_distance(pointer, a, b));
+            center_distance = center_distance.min(segment_distance(card.center(), a, b));
+            crosses |= segment_crosses(area, a, b);
+        }
+        if !crosses { return None; }
+        let e = le.edge;
+        if graph.depends_on(e.from, upstream) || graph.depends_on(downstream.0, e.to)
+            || graph.input_edges(e.to, e.to_port).any(|s| (s.from, s.from_port) == downstream)
+        {
+            return None;
+        }
+        let score = if cursor_distance <= INSERT_SNAP_POINTS { (false, cursor_distance) } else { (true, center_distance) };
+        Some((score, NodeSplice { edge: e, node, input, output: 0 }, points))
+    }).min_by(|a, b| a.0.0.cmp(&b.0.0).then_with(|| a.0.1.total_cmp(&b.0.1)))
+        .map(|(_, splice, points)| (splice, points))
+}
+
+fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let d = b - a;
+    let len = d.length_sq();
+    let t = if len > 0.0 { ((p - a).dot(d) / len).clamp(0.0, 1.0) } else { 0.0 };
+    p.distance(a + d * t)
+}
+
+fn segment_crosses(rect: Rect, a: Pos2, b: Pos2) -> bool {
+    let (mut enter, mut exit) = (0.0_f32, 1.0_f32);
+    for (a, b, min, max) in [(a.x, b.x, rect.left(), rect.right()), (a.y, b.y, rect.top(), rect.bottom())] {
+        let d = b - a;
+        if d == 0.0 {
+            if a < min || a > max { return false; }
+        } else {
+            let (lo, hi) = ((min - a) / d, (max - a) / d);
+            enter = enter.max(lo.min(hi));
+            exit = exit.min(lo.max(hi));
+        }
+    }
+    enter <= exit
+}
+
 fn nearest_wire(graph: &Graph, edges: &[rawgraph_core::LevelEdge], stubs: Option<groups_ui::Stubs>, xf: &Xform, p: Pos2) -> Option<rawgraph_core::graph::Edge> {
     let mut best = 8.0_f32;
     let mut hit = None;
     for le in edges {
         let edge = &le.edge;
-        let start = match le.from {
-            End::Node { node, port } => graph.node(node).map(|n| output_port(n.pos, port)),
-            End::Boundary { port } => stubs.map(|s| s.in_port(port)),
-        };
-        let end = match le.to {
-            End::Node { node, port } => graph.node(node).map(|n| input_port(n, port)),
-            End::Boundary { port } => stubs.map(|s| s.out_port(port)),
-        };
-        let (Some(start), Some(end)) = (start, end) else { continue };
-        let pts = wire_points(xf.to_screen(start), xf.to_screen(end), xf.zoom);
+        let Some([start, end]) = wire_endpoints(graph, le, stubs, xf) else { continue };
+        let pts = wire_points(start, end, xf.zoom);
         let mut prev = pts[0];
         for i in 1..=64 {
             let t = i as f32 / 64.0;
             let u = 1.0 - t;
             let q = (pts[0].to_vec2() * (u*u*u) + pts[1].to_vec2() * (3.0*u*u*t) + pts[2].to_vec2() * (3.0*u*t*t) + pts[3].to_vec2() * (t*t*t)).to_pos2();
-            let d = q - prev;
-            let fraction = if d.length_sq() > 0.0 { ((p - prev).dot(d) / d.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-            let distance = p.distance(prev + d * fraction);
+            let distance = segment_distance(p, prev, q);
             if distance < best { best = distance; hit = Some(*edge); }
             prev = q;
         }
@@ -1700,7 +1967,7 @@ mod tests {
         session.new_project();
         let before = crate::node_ui::source_states(&session.project.graph);
         let paths = vec![std::path::PathBuf::from("/test/a"), std::path::PathBuf::from("/test/b")];
-        add_dropped_folders(&mut session, Pos2::new(40.0, 60.0), &paths);
+        add_dropped_folders(&mut session, Pos2::new(40.0, 60.0), &paths, None, Xform { origin: Pos2::ZERO, pan: Vec2::ZERO, zoom: 1.0 });
         let after = crate::node_ui::source_states(&session.project.graph);
         let scans = crate::node_ui::scans_needed(&before, &after, &|_, _| false);
         assert_eq!(scans.len(), 2);
@@ -1710,6 +1977,195 @@ mod tests {
         assert_eq!(created[0].pos, [40.0, 60.0]);
         assert_eq!(created[1].pos, [40.0, 220.0]);
         assert!(session.dirty);
+    }
+
+    #[test]
+    fn folder_snap_adds_to_occupied_collection_and_undoes_atomically() {
+        let mut g = Graph::new();
+        let occupied = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
+        let free = g.add_node(NodeKind::Contrast, [300.0, 30.0]);
+        let old = g.add_node(NodeKind::Source, [-400.0, 0.0]);
+        g.connect_ports(old, 0, occupied, 0).unwrap();
+        let mut h = Harness::new(g);
+        let original = h.s.project.graph.clone();
+        let xf = Xform { origin: Pos2::ZERO, pan: Vec2::ZERO, zoom: 1.0 };
+        let pos = Pos2::new(104.0, 0.0);
+        assert_eq!(folder_target(&h.s.project.graph, None, pos, xf), Some((occupied, 0)));
+        add_dropped_folders(&mut h.s, pos, &["/test/new".into()], None, xf);
+        h.hist.commit_if_changed(&h.s.project.graph, false);
+        let added = h.s.selected_node.unwrap();
+        assert_eq!(h.s.project.graph.input_of(free, 0), None);
+        assert_eq!(h.s.project.graph.input_edges(occupied, 0).map(|edge| edge.from).collect::<Vec<_>>(), vec![old, added]);
+        assert!(h.s.project.graph.node(old).is_some());
+        assert_eq!(h.hist.undo().unwrap(), original);
+        assert_eq!(folder_target(&original, None, Pos2::new(-1000.0, -1000.0), xf), None);
+        let mut s = crate::session::tests::demo_session();
+        s.new_project();
+        let before = s.project.graph.edges().len();
+        add_dropped_folders(&mut s, Pos2::new(-1000.0, -1000.0), &["/test/free".into()], None, xf);
+        assert_eq!(s.project.graph.edges().len(), before);
+    }
+
+    #[derive(Debug)]
+    struct TestDroppedFile(std::path::PathBuf);
+
+    impl egui::DroppedFile for TestDroppedFile {
+        fn path(&self) -> &std::path::Path { &self.0 }
+        fn bytes(&self) -> Result<Vec<u8>, String> { std::fs::read(&self.0).map_err(|e| e.to_string()) }
+    }
+
+    #[test]
+    fn folder_hover_and_drop_choose_same_non_destructive_target() {
+        let mut g = Graph::new();
+        let single = g.add_node(NodeKind::Merge, [400.0, 100.0]);
+        let collection = g.add_node(NodeKind::Exposure, [400.0, 120.0]);
+        let free = g.add_node(NodeKind::Contrast, [400.0, 150.0]);
+        let old = g.add_node(NodeKind::Source, [20.0, 300.0]);
+        g.connect_ports(old, 0, single, 0).unwrap();
+        g.connect_ports(old, 0, collection, 0).unwrap();
+        let mut h = Harness::new(g);
+        h.ed.pan = Vec2::ZERO;
+        h.ed.zoom = 1.0;
+        h.ed.auto_framed = false;
+        let before = h.s.project.graph.clone();
+        let dest = input_port(before.node(collection).unwrap(), 0);
+        let blocked = input_port(before.node(single).unwrap(), 0);
+        let position = blocked - output_port([0.0, 0.0], 0).to_vec2();
+        assert_eq!(folder_target(&before, None, position, h.xf()), Some((collection, 0)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let steps = h.hist.undo_len();
+        let shapes = h.frame_files(vec![Event::PointerMoved(position)], vec![egui::HoveredFile { path: Some(path.clone()), ..Default::default() }], vec![]);
+        let expected = wire_points(output_port([position.x, position.y], 0), dest, 1.0);
+        // Compare with a tolerance: egui rounds positions to physical pixels, which differs by platform.
+        let close = |a: &[Pos2; 4]| a.iter().zip(expected.iter()).all(|(p, q)| (*p - *q).length() < 1.0);
+        let beziers: Vec<[Pos2; 4]> = shapes.iter().filter_map(|s| match &s.shape { egui::Shape::CubicBezier(b) => Some(b.points), _ => None }).collect();
+        assert!(beziers.iter().any(close), "preview must paint the selected wire {expected:?}; painted {beziers:?}");
+        assert_eq!(h.s.project.graph, before);
+        h.frame_files(vec![], vec![], vec![std::sync::Arc::new(TestDroppedFile(path))]);
+        let added = h.s.selected_node.unwrap();
+        assert_eq!(h.s.project.graph.input_edges(collection, 0).map(|e| e.from).collect::<Vec<_>>(), vec![old, added]);
+        assert_eq!(h.s.project.graph.input_of(single, 0), Some(old));
+        assert_eq!(h.s.project.graph.input_of(free, 0), None);
+        assert_eq!(h.hist.undo_len(), steps + 1);
+        assert_eq!(h.hist.undo().unwrap(), before);
+    }
+
+    #[test]
+    fn folder_reach_is_in_graph_units_at_every_zoom() {
+        let mut g = Graph::new();
+        let target = g.add_node(NodeKind::Contrast, [500.0, 300.0]);
+        let port = input_port(g.node(target).unwrap(), 0);
+        let ghost_at = |d: f32| port - Vec2::new(d, 0.0) - output_port([0.0, 0.0], 0).to_vec2();
+        for zoom in [0.5_f32, 1.0, 2.0] {
+            let xf = Xform { origin: Pos2::new(30.0, 20.0), pan: Vec2::new(-10.0, 5.0), zoom };
+            // The old reach was 48 points; the new one is FOLDER_SNAP_UNITS graph units.
+            assert_eq!(folder_target(&g, None, ghost_at(FOLDER_SNAP_UNITS - 2.0), xf), Some((target, 0)), "inside at zoom {zoom}");
+            assert_eq!(folder_target(&g, None, ghost_at(100.0), xf), Some((target, 0)), "100 units at zoom {zoom}");
+            assert_eq!(folder_target(&g, None, ghost_at(FOLDER_SNAP_UNITS + 2.0), xf), None, "beyond at zoom {zoom}");
+        }
+        const { assert!(FOLDER_SNAP_UNITS >= 2.0 * 48.0) };
+    }
+
+    #[test]
+    fn folder_drop_at_extended_reach_connects_additively_and_beyond_does_not() {
+        let mut g = Graph::new();
+        let target = g.add_node(NodeKind::Exposure, [600.0, 0.0]);
+        let old = g.add_node(NodeKind::Source, [0.0, 300.0]);
+        g.connect_ports(old, 0, target, 0).unwrap();
+        let port = input_port(g.node(target).unwrap(), 0);
+        let xf = Xform { origin: Pos2::ZERO, pan: Vec2::ZERO, zoom: 1.0 };
+        let near = port - Vec2::new(110.0, 0.0) - output_port([0.0, 0.0], 0).to_vec2();
+        let far = port - Vec2::new(130.0, 0.0) - output_port([0.0, 0.0], 0).to_vec2();
+        let mut s = crate::session::tests::demo_session();
+        s.new_project();
+        s.project.graph = g;
+        add_dropped_folders(&mut s, near, &["/test/near".into()], None, xf);
+        let added = s.selected_node.unwrap();
+        assert_eq!(s.project.graph.input_edges(target, 0).map(|e| e.from).collect::<Vec<_>>(), vec![old, added]);
+        let edges = s.project.graph.edges().len();
+        add_dropped_folders(&mut s, far, &["/test/far".into()], None, xf);
+        assert_eq!(s.project.graph.edges().len(), edges, "beyond the reach nothing connects");
+    }
+
+    fn room_graph(insert_x: f32) -> (Graph, NodeId, NodeId, NodeId, NodeId, NodeId) {
+        // src -> exp -> {a, b} -> c (diamond), plus an upstream-only node.
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        let exp = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
+        let a = g.add_node(NodeKind::Contrast, [600.0, -100.0]);
+        let b = g.add_node(NodeKind::Contrast, [600.0, 100.0]);
+        let c = g.add_node(NodeKind::Merge, [900.0, 0.0]);
+        g.connect(src, exp, 0).unwrap();
+        g.connect(exp, a, 0).unwrap();
+        g.connect(exp, b, 0).unwrap();
+        g.connect(a, c, 0).unwrap();
+        g.connect(b, c, 1).unwrap();
+        let ins = g.add_node(NodeKind::Saturation, [insert_x, 400.0]);
+        (g, src, exp, a, c, ins)
+    }
+
+    #[test]
+    fn splice_into_tight_gap_shifts_downstream_chain_once() {
+        let (mut g, src, exp, a, c, ins) = room_graph(230.0);
+        let before = g.clone();
+        let edge = *g.input_edges(exp, 0).next().unwrap();
+        g.splice_edge(edge, ins, 0, 0).unwrap();
+        make_room_after_splice(&mut g, None, ins);
+        let dx = 230.0 + NODE_W + ROOM_GAP - 300.0;
+        for id in [exp, a, c] {
+            assert_eq!(g.node(id).unwrap().pos[0], before.node(id).unwrap().pos[0] + dx);
+            assert_eq!(g.node(id).unwrap().pos[1], before.node(id).unwrap().pos[1]);
+        }
+        let b = g.nodes().find(|n| n.pos[1] == 100.0).unwrap();
+        assert_eq!(b.pos[0], 600.0 + dx, "branch shifted exactly once");
+        assert_eq!(g.node(src).unwrap().pos, before.node(src).unwrap().pos, "upstream stays");
+        assert_eq!(g.node(ins).unwrap().pos, [230.0, 400.0]);
+    }
+
+    #[test]
+    fn splice_with_enough_gap_moves_nothing() {
+        let (mut g, _, exp, _, _, ins) = room_graph(40.0);
+        let edge = *g.input_edges(exp, 0).next().unwrap();
+        g.splice_edge(edge, ins, 0, 0).unwrap();
+        let spliced = g.clone();
+        make_room_after_splice(&mut g, None, ins);
+        assert_eq!(g, spliced);
+    }
+
+    #[test]
+    fn unrelated_node_is_pushed_only_when_the_shift_would_overlap_it() {
+        let (mut g, _, exp, _, _, ins) = room_graph(230.0);
+        let clear = g.add_node(NodeKind::Source, [300.0, 900.0]); // far below: untouched
+        let blocker = g.add_node(NodeKind::Source, [500.0, 0.0]); // sits where exp moves to
+        let edge = *g.input_edges(exp, 0).next().unwrap();
+        g.splice_edge(edge, ins, 0, 0).unwrap();
+        make_room_after_splice(&mut g, None, ins);
+        assert_eq!(g.node(clear).unwrap().pos, [300.0, 900.0]);
+        assert!(g.node(blocker).unwrap().pos[0] > 500.0);
+        let (e, k) = (g.node(exp).unwrap(), g.node(blocker).unwrap());
+        assert!(!Rect::from_min_size(Pos2::new(e.pos[0], e.pos[1]), actual_node_size(e)).intersects(Rect::from_min_size(Pos2::new(k.pos[0], k.pos[1]), actual_node_size(k))));
+    }
+
+    #[test]
+    fn dropping_a_node_on_a_tight_wire_makes_room_as_one_undo_step() {
+        let (mut g, src, exp, ..) = loose_graph();
+        let insert = g.add_node(NodeKind::Contrast, [230.0, 170.0]);
+        g.connect(src, exp, 0).unwrap();
+        let out = g.nodes().find(|n| n.kind == NodeKind::Output).unwrap().id;
+        g.connect(exp, out, 0).unwrap();
+        let original = g.clone();
+        let mut h = Harness::new(g);
+        let from = h.node_title_pos(insert);
+        let wire = h.out_port(src).lerp(h.in_port(exp, 0), 0.5);
+        h.drag(from, wire - Vec2::new(0.0, 20.0) * h.xf().zoom);
+        let graph = &h.s.project.graph;
+        assert_eq!(graph.input_of(insert, 0), Some(src));
+        let (i, e, o) = (graph.node(insert).unwrap(), graph.node(exp).unwrap(), graph.node(out).unwrap());
+        assert!(e.pos[0] >= i.pos[0] + NODE_W + ROOM_GAP - 0.01, "gap to the inserted node");
+        assert_eq!(o.pos[0] - e.pos[0], 300.0, "chain keeps its spacing");
+        assert_eq!(graph.node(src).unwrap().pos, [0.0, 0.0]);
+        assert_eq!(h.hist.undo().unwrap(), original, "one undo restores positions and wire");
     }
 
     #[test]
@@ -1844,20 +2300,19 @@ mod tests {
     #[test]
     fn all_exposed_develop_parameters_fit_and_removed_slots_leave_no_gap() {
         let mut graph = Graph::new();
-        let id = graph.add_node(NodeKind::Develop, [0.0, 0.0]);
-        let keys = Graph::supported_parameter_inputs(NodeKind::Develop);
+        // Presence: both parameters exposed; Tone: four. Use the four-slider Tone node.
+        let id = graph.add_node(NodeKind::DevelopTone, [0.0, 0.0]);
+        let keys = Graph::supported_parameter_inputs(NodeKind::DevelopTone);
         let ports: Vec<_> = keys.iter().map(|key| graph.expose_parameter(id, key, PortType::Images).unwrap()).collect();
         let image = ImageId(1);
         let node = graph.node_mut(id).unwrap();
-        node.set_param("saturation", image, 0.25);
         let rows = summary_rows(node, image);
-        assert_eq!(rows.len(), 7); // Six exposed parameters and the overflow note.
-        assert!(rows[6].0.contains("+1"));
+        assert_eq!(rows.len(), 4); // Four exposed parameters, nothing left over.
         for (i, (&port, key)) in ports.iter().zip(keys).enumerate() {
             assert_eq!(rows[i].0, node.kind.param_spec(key).unwrap().label);
             assert_eq!(input_port(node, port).y, parameter_row_y(node, i));
         }
-        assert!(parameter_row_y(node, 6) < actual_node_size(node).y - COUNT_H);
+        assert!(parameter_row_y(node, 3) < actual_node_size(node).y);
         assert!(graph.remove_exposed_input(id, ports[0]));
         let node = graph.node(id).unwrap();
         assert_eq!(input_port(node, ports[1]).y, parameter_row_y(node, 0));
@@ -1889,7 +2344,8 @@ mod tests {
         let content = bounds(&g).unwrap();
         let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 400.0));
         let (pan, zoom) = fit_view(content, viewport, None);
-        assert!(zoom >= MIN_READABLE_ZOOM);
+        assert_eq!(zoom, 0.77, "automatic framing must not enlarge a graph past the default scale");
+        assert_eq!(GraphEditor::default().zoom, zoom);
         let tl = content.min.to_vec2() * zoom + pan;
         let br = content.max.to_vec2() * zoom + pan;
         assert!(tl.x >= 0.0 && tl.y >= 0.0, "{tl:?}");
@@ -1906,9 +2362,7 @@ mod tests {
             let (_, zoom) = fit_view(content, viewport, None);
             assert!(zoom >= MIN_READABLE_ZOOM - 1e-6, "{zoom} in {size:?}");
         }
-        // The smallest node text is then still about 9 points.
-        let smallest_text_pt = 10.5 * std::hint::black_box(MIN_READABLE_ZOOM);
-        assert!(smallest_text_pt >= 8.9, "{smallest_text_pt}");
+
         // With a focus, the focused node stays on screen after panning.
         let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 300.0));
         let target = g.nodes().nth(5).unwrap();
@@ -1968,7 +2422,11 @@ mod tests {
             h
         }
 
-        fn frame(&mut self, mut events: Vec<Event>) {
+        fn frame(&mut self, events: Vec<Event>) {
+            self.frame_files(events, Vec::new(), Vec::new());
+        }
+
+        fn frame_files(&mut self, mut events: Vec<Event>, hovered_files: Vec<egui::HoveredFile>, dropped_files: Vec<egui::DroppedFileHandle>) -> Vec<egui::epaint::ClippedShape> {
             if self.mods != self.last_mods {
                 events.insert(0, Event::ModifiersChanged(self.mods));
                 self.last_mods = self.mods;
@@ -1977,6 +2435,8 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
                 time: Some(self.t),
                 events,
+                hovered_files,
+                dropped_files,
                 ..Default::default()
             };
             self.t += 0.04;
@@ -1989,6 +2449,7 @@ mod tests {
                     ed.show(ui, s, st);
                 });
             });
+            let shapes = out.shapes.clone();
             out.drop_without_applying_deltas();
             let gesture = self.ctx.input(|i| i.pointer.any_down());
             self.hist.commit_if_changed(&self.s.project.graph, gesture);
@@ -2002,6 +2463,7 @@ mod tests {
                     panic!("the graph the editor left cannot be opened again: {e}");
                 }
             }
+            shapes
         }
 
         fn settle(&mut self) {
@@ -2062,6 +2524,99 @@ mod tests {
         fn in_port(&self, id: NodeId, port: usize) -> Pos2 {
             self.xf().to_screen(input_port(self.s.project.graph.node(id).unwrap(), port))
         }
+    }
+
+    #[test]
+    fn wire_click_ctrl_space_cancel_and_insert_undo() {
+        let (mut g, src, exp, _) = loose_graph();
+        g.connect(src, exp, 0).unwrap();
+        let original = g.clone();
+        let edge = g.edges()[0];
+        let mut h = Harness::new(g);
+        let p = h.out_port(src).lerp(h.in_port(exp, 0), 0.5);
+        h.click(p);
+        assert_eq!(h.ed.selected_wire, Some(edge));
+        h.mods = Modifiers::CTRL;
+        h.frame(vec![Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: true, repeat: false, modifiers: Modifiers::CTRL }]);
+        assert!(h.ed.search.is_some());
+        assert_eq!(splice_ports(&h.s.project.graph, edge, NodeKind::Exposure, None), Some((0, 0)));
+        assert_eq!(splice_ports(&h.s.project.graph, edge, NodeKind::Source, None), None);
+        assert_eq!(splice_ports(&h.s.project.graph, edge, NodeKind::Output, None), None);
+        h.mods = Modifiers::NONE;
+        h.key(Key::Escape);
+        assert_eq!(h.s.project.graph, original);
+        h.mods = Modifiers::CTRL;
+        h.frame(vec![Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: true, repeat: false, modifiers: Modifiers::CTRL }]);
+        h.mods = Modifiers::NONE;
+        h.frame(vec![Event::Text("exposure".to_owned())]);
+        h.key(Key::Enter);
+        let added = h.s.selected_node.unwrap();
+        assert_eq!(h.s.project.graph.node(added).unwrap().kind, NodeKind::Exposure);
+        assert_eq!(h.s.project.graph.edges().len(), 2);
+        assert!(h.s.project.graph.edges().contains(&rawgraph_core::graph::Edge { from: src, from_port: 0, to: added, to_port: 0 }));
+        assert!(h.s.project.graph.edges().contains(&rawgraph_core::graph::Edge { from: added, from_port: 0, to: exp, to_port: 0 }));
+        assert_eq!(h.hist.undo().unwrap(), original);
+    }
+
+    fn node_splice_highlight(shapes: &[egui::epaint::ClippedShape]) -> bool {
+        shapes.iter().any(|s| matches!(&s.shape, egui::Shape::CubicBezier(curve)
+            if curve.stroke == egui::epaint::PathStroke::new(4.0, COLOR_INSERT)))
+    }
+
+    #[test]
+    fn node_splice_highlights_exact_wire_and_undoes_move_and_insert() {
+        let (mut g, src, exp, _) = loose_graph();
+        let insert = g.add_node(NodeKind::Contrast, [230.0, 170.0]);
+        let other = g.add_node(NodeKind::Source, [0.0, 280.0]);
+        g.node_mut(exp).unwrap().pos = [620.0, 0.0];
+        g.connect(src, exp, 0).unwrap();
+        g.connect(other, exp, 0).unwrap();
+        let original = g.clone();
+        let mut h = Harness::new(g);
+        let from = h.node_title_pos(insert);
+        let wire = h.out_port(src).lerp(h.in_port(exp, 0), 0.5);
+        // Grab by the title, not at the wire: the body itself crosses the wire.
+        let to = wire - Vec2::new(0.0, 20.0) * h.xf().zoom;
+        h.move_to(from);
+        h.button(true);
+        h.move_to(from.lerp(to, 0.5));
+        h.pos = to;
+        let shapes = h.frame_files(vec![Event::PointerMoved(to)], vec![], vec![]);
+        assert!(node_splice_highlight(&shapes));
+        assert_eq!(h.s.project.graph.edges(), original.edges(), "preview does not edit wires");
+        h.button(false);
+        h.settle();
+        let graph = &h.s.project.graph;
+        assert_eq!(graph.input_of(insert, 0), Some(src));
+        assert_eq!(graph.input_edges(exp, 0).map(|e| e.from).collect::<Vec<_>>(), vec![insert, other]);
+        assert_ne!(graph.node(insert).unwrap().pos, original.node(insert).unwrap().pos);
+        assert_eq!(h.hist.undo().unwrap(), original);
+    }
+
+    #[test]
+    fn node_splice_declines_occupied_inputs_and_cycles() {
+        let (mut g, src, exp, _) = loose_graph();
+        let insert = g.add_node(NodeKind::Contrast, [230.0, 170.0]);
+        let other = g.add_node(NodeKind::Source, [0.0, 280.0]);
+        g.node_mut(exp).unwrap().pos = [620.0, 0.0];
+        g.connect(src, exp, 0).unwrap();
+        g.connect(other, insert, 0).unwrap();
+        let mut h = Harness::new(g);
+        let edges = h.s.project.graph.edges().to_vec();
+        let wire = h.out_port(src).lerp(h.in_port(exp, 0), 0.5);
+        h.drag(h.node_title_pos(insert), wire);
+        assert_eq!(h.s.project.graph.edges(), edges);
+
+        let mut g = h.s.project.graph.clone();
+        g.disconnect(insert, 0);
+        let head = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        g.disconnect(exp, 0);
+        g.connect(insert, head, 0).unwrap();
+        g.connect(head, exp, 0).unwrap();
+        let e = *g.input_edges(exp, 0).next().unwrap();
+        let old = g.clone();
+        assert!(matches!(g.splice_edge(e, insert, 0, 0), Err(rawgraph_core::graph::GraphError::WouldCycle)));
+        assert_eq!(g, old);
     }
 
     #[test]
@@ -2200,12 +2755,12 @@ mod tests {
             assert!(kinds.iter().all(|k| k.category() == *cat));
         }
         let develop = groups.iter().find(|(g, _)| *g == "Develop").unwrap();
-        assert_eq!(develop.1, vec![NodeKind::CaptureEv, NodeKind::Develop]);
+        assert_eq!(develop.1, vec![NodeKind::CaptureEv, NodeKind::Develop, NodeKind::DevelopTone]);
         let tone: Vec<NodeKind> = groups.iter().find(|(g, _)| *g == "Tone").unwrap().1.clone();
         assert!(tone.contains(&NodeKind::Exposure) && tone.contains(&NodeKind::ToneCurve));
         let generators = &groups.iter().find(|(g, _)| *g == "Generators").unwrap().1;
-        assert_eq!(generators.len(), 4);
-        for kind in [NodeKind::Generator, NodeKind::Draw, NodeKind::DepthMap, NodeKind::NormalMap] {
+        assert_eq!(generators.len(), 5);
+        for kind in [NodeKind::Generator, NodeKind::Draw, NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange] {
             assert!(generators.contains(&kind));
         }
     }
@@ -2526,6 +3081,60 @@ mod tests {
     }
 
     #[test]
+    fn bypass_menu_clicks_are_atomic_and_unsupported_source_is_disabled() {
+        let (g, src, effect, _) = row_graph();
+        let mut h = Harness::new(g);
+        let open = |h: &mut Harness, id| {
+            let p = h.node_title_pos(id);
+            h.move_to(p);
+            for pressed in [true, false] {
+                h.frame(vec![Event::PointerButton { pos: p, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            h.frame(vec![]);
+        };
+        let before = h.s.project.graph.clone();
+        let steps = h.undo_steps();
+        open(&mut h, effect);
+        h.click(port_control(&h, effect, "bypass").center());
+        h.settle();
+        assert!(h.s.project.graph.node(effect).unwrap().is_bypassed());
+        assert_eq!(h.undo_steps(), steps + 1);
+        assert_eq!(h.hist.undo().unwrap(), before);
+        assert!(h.hist.redo().unwrap().node(effect).unwrap().is_bypassed());
+        open(&mut h, effect);
+        h.click(port_control(&h, effect, "bypass").center());
+        h.settle();
+        assert!(!h.s.project.graph.node(effect).unwrap().is_bypassed());
+        let before = h.s.project.graph.clone();
+        open(&mut h, src);
+        h.click(port_control(&h, src, "bypass").center());
+        h.settle();
+        assert_eq!(h.s.project.graph, before);
+    }
+
+    #[test]
+    fn bypass_shortcut_is_undoable_and_respects_text_focus() {
+        let (g, a, b, _) = row_graph();
+        let mut h = Harness::new(g);
+        h.click(h.node_title_pos(b));
+        let before = h.s.project.graph.clone();
+        let steps = h.undo_steps();
+        h.key(Key::D);
+        assert!(!h.s.project.graph.node(b).unwrap().is_bypassed(), "plain D is left to tools");
+        h.key_with(Key::D, Modifiers::COMMAND);
+        assert!(h.s.project.graph.node(b).unwrap().is_bypassed());
+        assert_eq!(h.undo_steps(), steps + 1);
+        assert_eq!(h.hist.undo().unwrap(), before);
+        assert!(h.hist.redo().unwrap().node(b).unwrap().is_bypassed());
+        h.other_input = Some("abc".into());
+        h.frame(vec![]);
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test_other_input")));
+        h.key_with(Key::D, Modifiers::COMMAND);
+        assert!(h.s.project.graph.node(b).unwrap().is_bypassed());
+        assert!(!h.s.project.graph.node(a).unwrap().is_bypassed());
+    }
+
+    #[test]
     fn delete_respects_graph_focus_and_can_be_undone() {
         let (g, _, b, _) = row_graph();
         let mut h = Harness::new(g);
@@ -2613,16 +3222,13 @@ mod tests {
     }
 
     #[test]
-    fn cut_removes_the_nodes_and_duplicate_adds_offset_copies() {
+    fn cut_removes_the_nodes_and_paste_brings_them_back() {
         let (g, a, b, c) = row_graph();
         let mut h = Harness::new(g);
         h.click(h.node_title_pos(b));
         h.key_with(Key::D, Modifiers::COMMAND);
-        assert_eq!(h.s.project.graph.nodes().count(), 4, "duplicate");
-        let dup = h.sel()[0];
-        assert_ne!(dup, b);
-        assert_eq!(h.s.project.graph.node(dup).unwrap().kind, NodeKind::Exposure);
-        assert!(h.ed.last_copy().is_none(), "duplicate does not touch the clipboard");
+        assert_eq!(h.s.project.graph.nodes().count(), 3, "Ctrl+D bypasses, it does not duplicate");
+        assert!(h.s.project.graph.node(b).unwrap().is_bypassed());
         h.click(h.node_title_pos(c));
         h.frame(vec![Event::Cut]);
         assert!(h.s.project.graph.node(c).is_none(), "cut removes the node");
@@ -2827,9 +3433,6 @@ mod tests {
         assert_ne!(pasted[0], group);
         let copy = h.s.project.graph.node(pasted[0]).unwrap().group().unwrap();
         assert!(copy.members.iter().all(|m| *m != exp && *m != con));
-        // Ctrl+D duplicates the selected group too.
-        h.key_with(Key::D, Modifiers::COMMAND);
-        assert_eq!(h.s.project.graph.nodes().count(), nodes + 6);
         h.s.project.graph.check_group_structure().unwrap();
         // Delete removes the group and what is inside it, one undo step.
         let steps = h.undo_steps();

@@ -486,6 +486,7 @@ fn contains_and_members_agree_across_a_busy_graph() {
     g.connect(all, m, 1).unwrap();
     set_collision(&mut g, m, 1.0);
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+    g.add_layer(layer).unwrap();
     g.connect(sp, layer, 0).unwrap();
     g.connect(m, layer, 2).unwrap();
     let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
@@ -518,6 +519,9 @@ fn layer_lib(a: u64, b: u64) -> Lib {
 fn layer_graph(folders: &[(usize, &str)]) -> (Graph, NodeId) {
     let mut g = Graph::new();
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+    for _ in DEFAULT_LAYERS..folders.iter().map(|(port, _)| port + 1).max().unwrap_or(0) {
+        g.add_layer(layer).unwrap();
+    }
     for (port, folder) in folders {
         let s = source_in(&mut g, Some(folder), false);
         g.connect(s, layer, *port).unwrap();
@@ -531,24 +535,32 @@ fn sources_of(lib: &Lib, g: &Graph, layer: NodeId, image: u64) -> Option<Vec<Opt
 
 #[test]
 fn layer_node_shape() {
-    assert_eq!(MAX_LAYERS, 8);
     let k = NodeKind::Layer;
     assert_eq!((k.label(), k.category()), ("Layer", "Collection"));
-    assert_eq!(k.inputs().len(), 8);
-    for (i, input) in k.inputs().iter().enumerate() {
-        assert_eq!((input.label.to_owned(), input.ty, input.required), (format!("Layer {}", i + 1), PortType::Images, false));
+    assert_eq!(DEFAULT_LAYERS, 2);
+    let mut g = Graph::new();
+    let one = g.add_node(k, [0.0, 0.0]);
+    let n = g.node(one).unwrap();
+    assert_eq!(n.builtin_input_len(), DEFAULT_LAYERS);
+    for i in 0..n.builtin_input_len() {
+        assert_eq!((n.builtin_input_label(i), n.input_type(i)), (Some(format!("Layer {}", i + 1)), Some(PortType::Images)));
     }
+    assert!(!k.inputs()[0].required);
     assert_eq!(k.outputs().len(), 1);
-    assert_eq!(k.params().len(), 1 + 5 * 8);
+    assert_eq!(k.params().len(), 1);
+    assert_eq!(n.param_specs().len(), 1 + 5 * 2);
     let mode = k.param_spec("mode").unwrap();
     assert_eq!(mode.kind, ParamKind::Choice(&["Match", "All combinations"]));
-    for i in 1..=8 {
+    for i in 1..=2 {
         let on = k.param_spec(&format!("l{i}_on")).unwrap();
         assert_eq!((on.kind, on.default), (ParamKind::Toggle, 1.0));
         let blend = k.param_spec(&format!("l{i}_blend")).unwrap();
         assert_eq!(
             blend.kind,
-            ParamKind::Choice(&["Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference"])
+            ParamKind::Choice(&[
+                "Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference",
+                "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion",
+            ])
         );
         let op = k.param_spec(&format!("l{i}_opacity")).unwrap();
         assert_eq!((op.kind, op.min, op.max, op.default), (ParamKind::Continuous, 0.0, 1.0, 1.0));
@@ -558,14 +570,15 @@ fn layer_node_shape() {
             ParamKind::Choice(&["Linear", "Bicubic", "Nearest"])
         );
     }
-    assert!(k.param_spec("l9_on").is_none());
+    assert!(g.node(one).unwrap().param_spec("l3_on").is_none(), "only the layers a node has");
+    assert!(k.param_spec("l_on").is_none() && k.param_spec("l01_on").is_none() && k.param_spec("l1_bogus").is_none());
     assert!(k.data_kinds().is_empty());
     // A layer's inputs take image collections only.
     let mut g = Graph::new();
     let mask = g.add_node(NodeKind::Generator, [0.0, 0.0]);
     let layer = g.add_node(k, [0.0, 0.0]);
     assert!(g.connect(mask, layer, 0).is_ok());
-    assert!(matches!(g.connect(mask, layer, 8), Err(GraphError::NoSuchPort { .. })));
+    assert!(matches!(g.connect(mask, layer, 2), Err(GraphError::NoSuchPort { .. })));
 }
 
 #[test]
@@ -628,6 +641,7 @@ fn layer_with_three_layers_an_empty_input_and_a_gap() {
     let lib = layer_lib(4, 8);
     let mut g = Graph::new();
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+    g.add_layer(layer).unwrap();
     for (port, folder) in [(0, "/x"), (1, "/y"), (2, "/x")] {
         let s = source_in(&mut g, Some(folder), false);
         g.connect(s, layer, port).unwrap();
@@ -673,6 +687,9 @@ fn layer_with_an_empty_catalog() {
 fn layer_settings_read_the_node() {
     let mut g = Graph::new();
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+    for _ in 0..6 {
+        g.add_layer(layer).unwrap();
+    }
     let n = g.node_mut(layer).unwrap();
     assert_eq!(layer_settings(n, 0, id(1)), LayerSettings::default());
     let d = LayerSettings::default();
@@ -779,6 +796,8 @@ fn capture_ev_delta_follows_layers_and_exports() {
     g.node_mut(low).unwrap().set_param("delta", id(1), 1.5);
     g.node_mut(high).unwrap().set_param("delta", id(1), -2.0);
     assert_eq!(g.capture_ev_delta(layer, id(1)), 0.0, "nothing connected");
+    g.add_layer(layer).unwrap();
+    g.add_layer(layer).unwrap();
     g.connect(high, layer, 3).unwrap();
     assert_eq!(g.capture_ev_delta(layer, id(1)), -2.0);
     g.connect(low, layer, 1).unwrap();
@@ -792,111 +811,13 @@ fn capture_ev_delta_follows_layers_and_exports() {
 // Develop tone
 
 #[test]
-fn develop_tone_table_and_defaults() {
+fn develop_is_raw_stage_only() {
     let d = NodeKind::Develop;
     let names: Vec<&str> = d.params().iter().map(|s| s.name).collect();
-    assert_eq!(
-        names,
-        [
-            "exposure",
-            "contrast",
-            "highlights",
-            "shadows",
-            "whites",
-            "blacks",
-            "wb",
-            "temperature",
-            "tint",
-            "vibrance",
-            "saturation",
-            "baseline",
-            "baseline_default",
-            "brightness",
-            "legacy_tone"
-        ]
-    );
-    let labels: Vec<&str> = d.params().iter().take(11).map(|s| s.label).collect();
-    assert_eq!(
-        labels,
-        ["Exposure", "Contrast", "Lights", "Shadows", "White", "Black", "White balance", "Temperature", "Tint", "Dynamic", "Saturation"]
-    );
-    let ex = d.param_spec("exposure").unwrap();
-    assert_eq!((ex.min, ex.max, ex.default, ex.unit), (-5.0, 5.0, 0.0, "EV"));
-    for name in ["contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"] {
-        let s = d.param_spec(name).unwrap();
-        assert_eq!((s.min, s.max, s.default, s.kind), (-1.0, 1.0, 0.0, ParamKind::Continuous), "{name}");
-    }
-    let mut g = Graph::new();
-    let n = g.add_node(d, [0.0, 0.0]);
-    let node = g.node(n).unwrap();
-    let t = develop_tone(node, id(1));
-    assert!(t.is_identity());
-    assert_eq!(t, DevelopTone::default());
-}
-
-#[test]
-fn develop_tone_reads_every_value_and_follows_individual_mode() {
-    let mut g = Graph::new();
-    let n = g.add_node(NodeKind::Develop, [0.0, 0.0]);
-    let node = g.node_mut(n).unwrap();
-    for (name, v) in [
-        ("exposure", 1.5),
-        ("contrast", 0.1),
-        ("highlights", -0.2),
-        ("shadows", 0.3),
-        ("whites", 0.4),
-        ("blacks", -0.5),
-        ("vibrance", 0.6),
-        ("saturation", -0.7),
-    ] {
-        assert!(node.set_param(name, id(1), v));
-    }
-    let t = develop_tone(node, id(1));
-    assert_eq!(
-        t,
-        DevelopTone {
-            exposure: 1.5,
-            contrast: 0.1,
-            highlights: -0.2,
-            shadows: 0.3,
-            whites: 0.4,
-            blacks: -0.5,
-            vibrance: 0.6,
-            saturation: -0.7
-        }
-    );
-    assert!(!t.is_identity());
-    // Each value alone breaks the identity.
-    for name in ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"] {
-        let mut g = Graph::new();
-        let n = g.add_node(NodeKind::Develop, [0.0, 0.0]);
-        g.node_mut(n).unwrap().set_param(name, id(1), 0.25);
-        assert!(!develop_tone(g.node(n).unwrap(), id(1)).is_identity(), "{name}");
-    }
-    node.mode = Mode::Individual;
-    node.set_param("exposure", id(2), -1.0);
-    assert_eq!(develop_tone(node, id(2)).exposure, -1.0);
-    assert_eq!(develop_tone(node, id(3)).exposure, 1.5);
-    // The base part is untouched by the tone values.
-    let s = develop_settings(node, id(3), None);
-    assert_eq!(s.gain_ev, 0.0);
-    // Other kinds.
-    let e = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
-    assert!(develop_tone(g.node(e).unwrap(), id(1)).is_identity());
-}
-
-#[test]
-fn develop_tone_reads_non_finite_values_as_zero() {
-    let mut g = Graph::new();
-    let n = g.add_node(NodeKind::Develop, [0.0, 0.0]);
-    let node = g.node_mut(n).unwrap();
-    node.set_raw("exposure", f32::NAN);
-    node.set_raw("whites", f32::INFINITY);
-    node.set_raw("saturation", f32::NEG_INFINITY);
-    node.set_raw("contrast", 0.5);
-    let t = develop_tone(node, id(1));
-    assert_eq!((t.exposure, t.whites, t.saturation, t.contrast), (0.0, 0.0, 0.0, 0.5));
-    assert!(!t.is_identity());
+    assert_eq!(names, ["wb", "temperature", "tint", "baseline", "baseline_default", "brightness"]);
+    let presence: Vec<&str> = NodeKind::Saturation.params().iter().map(|s| s.name).collect();
+    assert_eq!(presence, ["vibrance", "amount"]);
+    assert_eq!(NodeKind::Saturation.label(), "Presence");
 }
 
 // ---------------------------------------------------------------------------
@@ -1416,7 +1337,7 @@ fn validate_reports_a_layer_without_input_and_a_merge_like_before() {
     assert_eq!(issues.len(), 1);
     assert_eq!((issues[0].node, issues[0].message.as_str()), (layer, "Layer: no input is connected"));
     let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-    g.connect(src, layer, 5).unwrap();
+    g.connect(src, layer, 1).unwrap();
     assert!(g.validate().is_empty(), "one connected layer is enough, wherever it sits");
 }
 
@@ -1571,7 +1492,6 @@ fn version_3_fixture_round_trips_and_routes_images() {
     let dev = find(NodeKind::Develop);
     assert_eq!((dev.choice("wb", a), dev.param("temperature", a)), (1, 5200.0));
     assert_eq!(dev.param("brightness", a), 1.6);
-    assert!(develop_tone(dev, a).is_identity(), "tone values are new and default to neutral");
     assert_eq!(find(NodeKind::LensManual).param("distortion", a), 0.1);
     assert_eq!(find(NodeKind::LensManual).choice("mode", a), 0, "old lens nodes stay manual");
     // Data.
@@ -1733,7 +1653,7 @@ fn new_kinds_are_in_every_list_and_round_trip() {
     for kind in [NodeKind::Layer, NodeKind::Export] {
         assert!(NodeKind::ALL.contains(&kind));
     }
-    assert_eq!(NodeKind::ALL.len(), 34);
+    assert_eq!(NodeKind::ALL.len(), 35);
     let mut seen = std::collections::HashSet::new();
     for kind in NodeKind::ALL {
         assert!(seen.insert(kind), "{kind:?} listed twice");
