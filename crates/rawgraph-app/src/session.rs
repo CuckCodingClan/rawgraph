@@ -896,7 +896,16 @@ impl Session {
             let found: Vec<ImageEntry> = self.scan_map.values().cloned().collect();
             project.merge_found(&found);
         }
+        project.resume_node = self.selected_node.filter(|id| project.graph.node(*id).is_some());
+        project.resume_image = self.selected.filter(|id| project.image(*id).is_some());
         project
+    }
+
+    /// Selection changes are saved without making an undoable document edit.
+    pub fn resume_changed(&self) -> bool {
+        let node = self.selected_node.filter(|id| self.project.graph.node(*id).is_some());
+        let image = self.selected.filter(|id| self.entry(*id).is_some());
+        node != self.project.resume_node || image != self.project.resume_image
     }
 
     pub fn count_for(&self, node: &rawgraph_core::Node) -> Option<usize> {
@@ -965,6 +974,8 @@ impl Session {
         // The scan worked on a copy: carry over the commit state (revision, history) of the
         // project the user may have saved meanwhile, or the next save would conflict with it.
         finished.inherit_versioning(&self.project);
+        finished.resume_node = self.project.resume_node;
+        finished.resume_image = self.project.resume_image;
         finished.graph = self.project.graph.clone();
         for (id, (r, f, l, k)) in std::mem::take(&mut self.scan_edits) {
             if let Some(e) = finished.image_mut(id) {
@@ -1040,10 +1051,11 @@ impl Session {
         self.scan_folder = None;
         self.scan_map.clear();
         self.scan_edits.clear();
-        self.selected_node = None;
+        self.selected_node = self.project.resume_node.filter(|id| self.project.graph.node(*id).is_some());
         self.node_sel.clear();
+        if let Some(id) = self.selected_node { self.node_sel.set_single(id); }
         self.viewed_node = None;
-        self.selected = None;
+        self.selected = self.project.resume_image.filter(|id| self.project.image(*id).is_some());
         self.gallery_memory.clear();
 
         self.clear_image_sel();

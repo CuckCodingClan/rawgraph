@@ -675,6 +675,8 @@ fn read_current(conn: &Connection) -> Result<Project, ProjectError> {
 
     Ok(Project {
         graph,
+        resume_node: None,
+        resume_image: None,
         uuid,
         images,
         next_image_id,

@@ -1086,7 +1086,7 @@ impl App {
 
     /// Asks about unsaved changes before an action that replaces the document.
     fn guard(&mut self, p: Pending, ctx: &egui::Context) {
-        if self.session.dirty && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() && !self.flush_live() {
+        if (self.session.dirty || (self.library_active.is_some() && self.session.resume_changed())) && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() && !self.flush_live() {
             self.prompt = Some(p);
         } else {
             self.execute(p, ctx);

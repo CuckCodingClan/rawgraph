@@ -175,25 +175,28 @@ impl App {
     }
 
     pub(super) fn live_token(&self) -> u64 {
-        self.session.edit_gen + self.live_bumps
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (self.session.edit_gen, self.live_bumps, self.session.selected_node, self.session.selected).hash(&mut hash);
+        hash.finish()
     }
 
     /// Writes pending edits of the open library project now (project switch, close). True when
     /// nothing is left unsaved; on failure the edits stay and the error is shown.
     pub(super) fn flush_live(&mut self) -> bool {
-        if !self.live.enabled || self.session.demo || self.library_active.is_none() || self.rename_job.is_some() {
+        if (!self.live.enabled && self.session.dirty) || self.session.demo || self.library_active.is_none() || self.rename_job.is_some() {
             return !self.session.dirty;
         }
-        if self.session.dirty {
-            self.write_library_revision();
+        if self.session.dirty || self.session.resume_changed() {
+            return self.write_library_revision();
         }
-        !self.session.dirty
+        true
     }
 
     /// Live Save, once per frame: debounced, never during a gesture, never twice for one failure.
     pub(super) fn live_save_step(&mut self, now: Instant, gesture: bool, ctx: &egui::Context) {
         let eligible = !self.session.demo && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() && self.rename_job.is_none();
-        let dirty = self.session.dirty && eligible;
+        let dirty = (self.session.dirty || (self.library_active.is_some() && self.session.resume_changed())) && eligible;
         if !self.live.due(now, dirty, self.live_token(), gesture) {
             if let (true, Some(wait)) = (dirty, self.live.wake_in(now)) {
                 ctx.request_repaint_after(wait);
@@ -663,6 +666,79 @@ mod tests {
     fn edit(app: &mut App) {
         app.session.project.graph.add_node(NodeKind::Contrast, [1.0, 2.0]);
         app.session.touch();
+    }
+
+    fn image(id: u64) -> rawgraph_project::ImageEntry {
+        rawgraph_project::ImageEntry {
+            id: rawgraph_core::ImageId(id), uuid: format!("image-{id}"),
+            path: PathBuf::from(format!("/photos/{id}.raw")), content_hash: id.to_string(),
+            file_size: 1, modified_unix_ms: None, capture: Default::default(), rating: 0,
+            flag: rawgraph_project::Flag::None, color_label: None, keywords: vec![], missing: false,
+        }
+    }
+
+    #[test]
+    fn resume_selection_survives_live_save_switch_close_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let a = active_project(&mut app, &ctx, "A");
+        app.session.project.merge_found(&[image(1), image(2)]);
+        let node = app.session.project.graph.add_node(NodeKind::Contrast, [1.0, 2.0]);
+        let pin = app.session.project.graph.nodes().next().unwrap().id;
+        app.session.touch();
+        app.save_project(None, &ctx);
+        app.session.refresh_visible();
+        app.session.selected_node = Some(node);
+        app.session.selected = Some(rawgraph_core::ImageId(2));
+        app.session.viewed_node = Some(pin);
+        let t = Instant::now();
+        app.live_save_step(t, false, &ctx);
+        app.live_save_step(t + Duration::from_secs(2), false, &ctx);
+        assert!(!app.session.dirty);
+        let saved = app.library.as_ref().unwrap().load(&a).unwrap();
+        assert_eq!((saved.resume_node, saved.resume_image), (Some(node), Some(rawgraph_core::ImageId(2))));
+        assert_eq!(app.session.viewed_node, Some(pin));
+        let b = active_project(&mut app, &ctx, "B");
+        let bnode = app.session.project.graph.nodes().last().unwrap().id;
+        app.session.selected_node = Some(bnode);
+        app.request_library_action(LibraryAction::Open(a.clone()), &ctx);
+        assert_eq!((app.session.selected_node, app.session.selected), (Some(node), Some(rawgraph_core::ImageId(2))));
+        assert_eq!(app.session.viewed_node, None);
+        app.session.selected = Some(rawgraph_core::ImageId(1));
+        app.run(Command::Quit, &ctx);
+        assert!(app.allow_close);
+        drop(app);
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), Cli { data_dir: Some(dir.path().to_owned()), ..Default::default() });
+        assert_eq!((app.session.selected_node, app.session.selected), (Some(node), Some(rawgraph_core::ImageId(1))));
+        app.request_library_action(LibraryAction::Open(b), &ctx);
+        assert_eq!(app.session.selected_node, Some(bnode));
+    }
+
+    #[test]
+    fn resume_selection_rejects_stale_ids_and_survives_scan_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let id = active_project(&mut app, &ctx, "Scan");
+        let mut stale = app.library.as_ref().unwrap().load(&id).unwrap();
+        stale.resume_node = Some(rawgraph_core::NodeId(u64::MAX));
+        stale.resume_image = Some(rawgraph_core::ImageId(u64::MAX));
+        app.library.as_mut().unwrap().save(&mut stale, "stale").unwrap();
+        app.request_library_action(LibraryAction::Open(id.clone()), &ctx);
+        assert_eq!(app.session.selected_node, None);
+        assert_eq!(app.session.selected, None);
+        app.session.begin_scan();
+        let mut finished = app.session.project.clone();
+        finished.merge_found(&[image(1), image(2)]);
+        app.session.scan_catalog(vec![image(1), image(2)]);
+        app.session.selected = Some(rawgraph_core::ImageId(2));
+        app.save_project(None, &ctx);
+        app.session.finish_scan(finished, false);
+        assert_eq!(app.session.selected, Some(rawgraph_core::ImageId(2)));
+        app.request_library_action(LibraryAction::Create("Other".into()), &ctx);
+        app.request_library_action(LibraryAction::Open(id), &ctx);
+        assert_eq!(app.session.selected, Some(rawgraph_core::ImageId(2)));
     }
 
     #[test]

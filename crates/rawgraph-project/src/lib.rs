@@ -49,7 +49,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
-use rawgraph_core::{CaptureInfo, Graph, ImageId, NodeKind};
+use rawgraph_core::{CaptureInfo, Graph, ImageId, NodeId, NodeKind};
 use serde::{Deserialize, Serialize};
 
 pub use history::HistoryEntry;
@@ -291,6 +291,9 @@ struct Hashed {
 #[derive(Clone, Debug)]
 pub struct Project {
     pub graph: Graph,
+    /// Last primary selections, independent of the viewer pin and undo history.
+    pub resume_node: Option<NodeId>,
+    pub resume_image: Option<ImageId>,
     /// Stable id of the project (32 hex chars), created once and kept by
     /// every save, "save as" and recovery copy.
     uuid: String,
@@ -342,6 +345,8 @@ impl Project {
         let _ = graph.connect(source, output, 0);
         Self {
             graph,
+            resume_node: None,
+            resume_image: None,
             uuid: ids::new_uuid(),
             images: Vec::new(),
             next_image_id: 1,
