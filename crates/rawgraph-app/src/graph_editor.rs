@@ -2031,7 +2031,10 @@ mod tests {
         let steps = h.hist.undo_len();
         let shapes = h.frame_files(vec![Event::PointerMoved(position)], vec![egui::HoveredFile { path: Some(path.clone()), ..Default::default() }], vec![]);
         let expected = wire_points(output_port([position.x, position.y], 0), dest, 1.0);
-        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::CubicBezier(b) if b.points == expected)), "preview must paint the selected wire");
+        // Compare with a tolerance: egui rounds positions to physical pixels, which differs by platform.
+        let close = |a: &[Pos2; 4]| a.iter().zip(expected.iter()).all(|(p, q)| (*p - *q).length() < 1.0);
+        let beziers: Vec<[Pos2; 4]> = shapes.iter().filter_map(|s| match &s.shape { egui::Shape::CubicBezier(b) => Some(b.points), _ => None }).collect();
+        assert!(beziers.iter().any(close), "preview must paint the selected wire {expected:?}; painted {beziers:?}");
         assert_eq!(h.s.project.graph, before);
         h.frame_files(vec![], vec![], vec![std::sync::Arc::new(TestDroppedFile(path))]);
         let added = h.s.selected_node.unwrap();
