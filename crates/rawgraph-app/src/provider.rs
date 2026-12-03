@@ -117,6 +117,9 @@ pub struct FileProvider {
     /// Speculative (prefetch) decodes running right now.
     speculative: AtomicUsize,
     demo: crate::session::TestImages,
+    /// Newest frame of every running Live Capture node (memory only, never saved or sent anywhere).
+    live: RwLock<HashMap<ImageId, Arc<ImageBuf>>>,
+    live_rev: AtomicU64,
 }
 
 impl FileProvider {
@@ -136,7 +139,25 @@ impl FileProvider {
             foreground: AtomicUsize::new(0),
             speculative: AtomicUsize::new(0),
             demo: crate::session::TestImages::new(),
+            live: RwLock::new(HashMap::new()),
+            live_rev: AtomicU64::new(0),
         }
+    }
+
+    /// Publishes the newest live frame of `id`; bumps that image's revision.
+    pub fn set_live(&self, id: ImageId, frame: Arc<ImageBuf>) {
+        self.live_rev.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut m) = self.live.write() { m.insert(id, frame); }
+    }
+
+    /// Drops the live frame of `id` (Stop, project switch, node removal).
+    pub fn clear_live(&self, id: ImageId) {
+        self.live_rev.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut m) = self.live.write() { m.remove(&id); }
+    }
+
+    pub fn live_frame(&self, id: ImageId) -> Option<Arc<ImageBuf>> {
+        self.live.read().ok()?.get(&id).cloned()
     }
 
     pub fn preview_size(&self) -> u32 {
@@ -189,6 +210,7 @@ impl FileProvider {
 
     /// Pixel size of the file at full resolution (orientation applied), once it was decoded.
     pub fn full_size_of(&self, id: ImageId) -> Option<(u32, u32)> {
+        if let Some(f) = self.live_frame(id) { return Some((f.width(), f.height())); }
         self.full_sizes.read().ok()?.get(&id).copied()
     }
 
@@ -336,6 +358,7 @@ impl FileProvider {
 
     /// True if a proxy for `id` at the current preview size is in memory.
     pub fn is_cached(&self, id: ImageId) -> bool {
+        if self.live_frame(id).is_some() { return true; }
         let key = (id, self.preview_size());
         self.cache.lock().is_ok_and(|c| c.lru.contains(&key))
     }
@@ -450,6 +473,8 @@ impl ImageProvider for SizedProvider {
 
 impl ImageProvider for FileProvider {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        if let Some(frame) = self.live_frame(id) { return Ok(frame); }
+        if id.0 > u64::MAX / 2 && self.path_of(id).is_none() { return Err("no live frame yet: press Start in the Live Capture node".to_owned()); }
         let path = self.path_of(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
         let preview = self.preview_size();
         let key = (id, preview);
@@ -505,12 +530,14 @@ impl ImageProvider for FileProvider {
 
     /// Size of the cached proxy (never decodes); `None` when it is not in the cache.
     fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        if let Some(f) = self.live_frame(id) { return Some((f.width(), f.height())); }
         let key = (id, self.preview_size());
         let mut c = self.cache.lock().ok()?;
         c.lru.get(&key).map(|img| (img.width(), img.height()))
     }
 
-    fn revision(&self, _id: ImageId) -> u64 {
+    fn revision(&self, id: ImageId) -> u64 {
+        if self.live_frame(id).is_some() { return (1 << 63) | self.live_rev.load(Ordering::Relaxed); }
         u64::from(self.preview_size()) | (self.epoch.load(Ordering::Relaxed) << 16)
     }
 }

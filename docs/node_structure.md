@@ -531,6 +531,16 @@ Choose a source folder; a new Source is empty until it is bound. Include subfold
 | --- | --- | --- | --- |
 | Include subfolders | `subfolders` | On | Off / On |
 
+### Live Capture (`LiveCapture`)
+
+Inputless Images source for one explicitly chosen local webcam or monitor (Windows only; other systems report that capture is unsupported). In Controls pick Webcam or Monitor, press **Find devices**, choose a device, then **Start**; **Stop** releases the device. Nothing starts automatically, and nothing is saved, recorded or sent: frames, device and region exist in memory for the open session only and are cleared on Stop, project switch and node removal. The node has one stable image identity; each new frame replaces its pixels and bumps its revision, so the ordinary viewer and graph show the newest frame (about 15 frames/s at most). The graph is not rendered speculatively while a stream runs. Bypass mutes the node (no image output) and pauses the stream's reads.
+
+For a Monitor, drag a rectangle over the fitted full-screen preview to crop; the region is stored as fractions of the screen (clamped to it, so it is resolution independent). **Clear crop** returns to the whole screen. The preview is never cropped, so the region can be redrawn. Known limits: GDI cannot see protected or some exclusive-fullscreen content (black); OS camera privacy settings may deny access; the preview region UI exists only in the Controls panel (no on-viewer drag handles yet).
+
+- **Inputs:** None
+- **Outputs:** Images: Images
+- **Structured settings:** None (device and region are session-only)
+
 ### Output (`Output`)
 
 Legacy compatibility only: hidden from the add-node UI and no longer part of new graphs.

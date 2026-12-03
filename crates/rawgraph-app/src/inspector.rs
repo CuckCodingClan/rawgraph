@@ -128,7 +128,9 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
     let Some(kind) = session.project.graph.node(id).map(|n| n.kind) else { return };
     let image = if kind == NodeKind::Draw { session.draw_image(id, session.current_image()) } else { session.current_image() };
     let specs = kind.params();
-    if specs.is_empty() {
+    if kind == NodeKind::LiveCapture {
+        crate::live_capture::section(ui, session, id);
+    } else if specs.is_empty() {
         if !in_group { ui.label(RichText::new("This node has no parameters.").weak()); }
     } else {
         // All | Individual toggle. Switching only changes the mode; the core keeps all values.

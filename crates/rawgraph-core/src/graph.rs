@@ -124,6 +124,9 @@ pub enum NodeKind {
     Panorama,
     /// Selects pixels by hue, saturation and luminance range; outputs a grayscale map (white = selected).
     ColourRange,
+    /// Inputless Images source fed by an explicitly started local webcam or monitor capture.
+    /// Device, region and frames are session-only (never saved).
+    LiveCapture,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -671,8 +674,11 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
     entries
 }
 
+/// Stable identity of the picture a generated or live source node (no photo behind it) produces.
+pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
+
 impl NodeKind {
-    pub const ALL: [NodeKind; 35] = [
+    pub const ALL: [NodeKind; 36] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
@@ -710,12 +716,13 @@ impl NodeKind {
         NodeKind::HdrMerge,
         NodeKind::Panorama,
         NodeKind::ColourRange,
+        NodeKind::LiveCapture,
     ];
 
     /// Menu group of this kind.
     pub fn category(self) -> &'static str {
         match self {
-            NodeKind::Source | NodeKind::Output | NodeKind::Export => "Input/Output",
+            NodeKind::Source | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export => "Input/Output",
             NodeKind::Develop | NodeKind::DevelopTone | NodeKind::CaptureEv => "Develop",
             NodeKind::Exposure
             | NodeKind::Contrast
@@ -772,6 +779,7 @@ impl NodeKind {
             NodeKind::Group => "Group",
             NodeKind::Panorama => "Panorama",
             NodeKind::ColourRange => "Colour Range",
+            NodeKind::LiveCapture => "Live Capture",
         }
     }
 
@@ -808,7 +816,7 @@ impl NodeKind {
             NodeKind::Clarity => CLARITY_PARAMS,
             NodeKind::PixelSort => PIXEL_SORT_PARAMS,
             NodeKind::NormalMap => NORMALS_PARAMS,
-            NodeKind::DepthMap | NodeKind::Group => &[],
+            NodeKind::DepthMap | NodeKind::Group | NodeKind::LiveCapture => &[],
             NodeKind::Generator => GENERATOR_PARAMS,
             NodeKind::Lut => LUT_PARAMS,
             NodeKind::HdrMerge => HDR_MERGE_PARAMS,
@@ -819,7 +827,7 @@ impl NodeKind {
 
     pub fn inputs(self) -> &'static [InputSpec] {
         match self {
-            NodeKind::Source | NodeKind::Group => &[],
+            NodeKind::Source | NodeKind::Group | NodeKind::LiveCapture => &[],
             NodeKind::Generator | NodeKind::Draw => OPTIONAL_IMAGE_INPUTS,
             NodeKind::Merge => MERGE_INPUTS,
             NodeKind::Layer => LAYER_INPUTS,
@@ -2181,6 +2189,7 @@ impl Graph {
         let result = match n.kind {
             _ if n.is_bypassed() => self.bypass_input(node).is_some_and(|p| self.input_contains_ctx(ctx, node, p, image)),
             NodeKind::Generator | NodeKind::Draw if self.input_edges(node, 0).next().is_none() => image == ImageId(u64::MAX - node.0) && !ctx.catalog.images.contains(&image),
+            NodeKind::LiveCapture => image == generated_image(node) && !ctx.catalog.images.contains(&image),
             NodeKind::Source => match source_folder(n) {
                 None => true,
                 Some((folder, recursive)) => !folder.is_empty() && ctx
@@ -2255,6 +2264,10 @@ impl Graph {
             port
         };
         match n.kind {
+            NodeKind::LiveCapture if port == 0 => {
+                let image = generated_image(node);
+                if ctx.catalog.images.contains(&image) { none() } else { Rc::new(vec![image]) }
+            }
             NodeKind::Generator | NodeKind::Draw if port == 0 && self.input_edges(node, 0).next().is_none() => {
                 let image = ImageId(u64::MAX - node.0);
                 if ctx.catalog.images.contains(&image) { none() } else { Rc::new(vec![image]) }
@@ -3553,6 +3566,7 @@ mod tests {
             (NodeKind::HdrMerge, "HDR Merge", "Collection"),
             (NodeKind::Panorama, "Panorama", "Collection"),
             (NodeKind::ColourRange, "Colour Range", "Generators"),
+            (NodeKind::LiveCapture, "Live Capture", "Input/Output"),
             (NodeKind::DevelopTone, "Tone", "Develop"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
@@ -4074,7 +4088,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 35);
+        assert_eq!(NodeKind::ALL.len(), 36);
     }
 
     #[test]

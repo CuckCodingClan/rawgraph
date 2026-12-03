@@ -1757,7 +1757,8 @@ impl App {
             || self.first_frame.as_ref().is_some_and(ff_driver::Driver::cold);
         if f.image == self.session.current_image() && !cold_bench {
             self.prefetch.request(self.session.neighbours());
-            if self.bench.is_none() && self.first_frame.is_none() && !self.compare.active() && !self.session.scanning {
+            // A live graph changes by itself: never render it speculatively.
+            if self.bench.is_none() && self.first_frame.is_none() && !self.compare.active() && !self.session.scanning && !self.session.live.any_running() {
                 if let Some((image, node, port)) = self.single_viewer_request() {
                     let mut images = self.session.neighbours();
                     for &id in self.session.visible() {
@@ -3610,6 +3611,7 @@ impl eframe::App for App {
         self.poll_renderer(&ctx);
         self.poll_scan(&ctx);
         self.poll_capture_refresh();
+        self.session.live.sync(&self.session.project.graph, &self.session.provider);
         self.poll_export();
         self.advance_export_queue(&ctx);
         self.poll_dialog(&ctx);

@@ -2370,7 +2370,7 @@ fn compute(
             let values = src.data().as_chunks::<4>().0.iter().map(luma).collect();
             Ok(Value::Images(Arc::new(normals_map(src.width(), src.height(), values, param("strength"), param("smoothing"), node.toggle("flip_y", image)))))
         }
-        NodeKind::Source => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
+        NodeKind::Source | NodeKind::LiveCapture => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
         NodeKind::DepthMap => {
             let src = input_image(inputs, 0, id)?;
             depth_map(&src, cancel)

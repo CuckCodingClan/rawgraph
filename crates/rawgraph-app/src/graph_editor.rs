@@ -51,7 +51,7 @@ pub fn port_color(ty: PortType) -> Color32 {
 /// Title colour of a node box, by category (Source and Output stand out).
 fn title_color(kind: NodeKind) -> Color32 {
     match kind {
-        NodeKind::Source => return Color32::from_rgb(52, 104, 70),
+        NodeKind::Source | NodeKind::LiveCapture => return Color32::from_rgb(52, 104, 70),
         NodeKind::Output => return Color32::from_rgb(130, 56, 56),
         NodeKind::Export => return Color32::from_rgb(120, 62, 96),
         NodeKind::Layer => return Color32::from_rgb(36, 112, 126),
