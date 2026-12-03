@@ -129,7 +129,7 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
         // A Source and a Merge only have collection-level settings, which cannot differ per image.
         let mut mode = session.project.graph.node(id).map_or(Mode::All, |n| n.mode);
         let before = mode;
-        if !matches!(kind, NodeKind::Source | NodeKind::Merge) {
+        if session.project.graph.parent_of(id).is_none() && !matches!(kind, NodeKind::Source | NodeKind::Merge) {
             ui.horizontal(|ui| {
                 ui.label("Mode");
                 ui.selectable_value(&mut mode, Mode::All, "All").on_hover_text("One set of values for every image");
@@ -774,6 +774,16 @@ fn group_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::No
         ui.label(RichText::new(format!("Inserted from the macro \"{origin}\". This group is a copy: editing the macro file does not change it.")).weak());
     }
     ui.add_space(4.0);
+    if session.project.graph.parent_of(id).is_none() {
+        let mut mode = session.project.graph.node(id).map_or(Mode::All, |n| n.mode);
+        let before = mode;
+        ui.horizontal(|ui| {
+            ui.label("Mode");
+            ui.selectable_value(&mut mode, Mode::All, "All");
+            ui.selectable_value(&mut mode, Mode::Individual, "Individual");
+        });
+        if mode != before { session.set_mode(id, mode); }
+    }
     ui.label("Name");
     if let Some(name) = crate::node_ui::text_field(ui, ui.make_persistent_id(("group_name", id.0)), &def.label, 220.0, "Group name") {
         let _ = session.project.graph.set_group_label(id, &name);

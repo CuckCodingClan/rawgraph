@@ -4,6 +4,27 @@ use crate::graph::{ImageId, Mode, PortType, GRAPH_FORMAT_VERSION, SUBGRAPH_FORMA
 const A: ImageId = ImageId(1);
 const B: ImageId = ImageId(2);
 
+#[test]
+fn outer_group_mode_rejects_child_switch_and_adopts_without_losing_values() {
+    let mut g = Graph::new();
+    let first = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    let inner = g.group_nodes(&[first], "inner").unwrap();
+    let outer = g.group_nodes(&[inner], "outer").unwrap();
+    g.set_group_mode(outer, Mode::Individual);
+    assert_eq!(g.node(first).unwrap().mode, Mode::Individual);
+    g.node_mut(first).unwrap().set_param("ev", B, -1.25);
+    g.set_group_mode(inner, Mode::All);
+    assert_eq!(g.node(outer).unwrap().mode, Mode::Individual);
+    assert_eq!(g.node(first).unwrap().mode, Mode::Individual);
+    let added = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    g.adopt(inner, &[added]).unwrap();
+    assert_eq!(g.node(added).unwrap().mode, Mode::Individual);
+    g.set_group_mode(outer, Mode::All);
+    assert_eq!(g.node(first).unwrap().mode, Mode::All);
+    g.set_group_mode(outer, Mode::Individual);
+    assert_eq!(g.node(first).unwrap().param("ev", B), -1.25);
+}
+
 /// Source -> Develop -> Exposure -> Contrast -> Saturation -> Output, with distinct values and an
 /// Individual value on Exposure and Contrast.
 #[allow(dead_code)]
@@ -40,6 +61,18 @@ fn same_content(a: &Graph, b: &Graph) -> bool {
     a.nodes().filter(|n| n.kind != NodeKind::Group).eq(b.nodes().filter(|n| n.kind != NodeKind::Group)) && a.edges() == b.edges()
 }
 
+/// Equal apart from the mode, which grouping unifies (a group is All or Individual as a whole).
+fn same_but_mode(a: Option<&Node>, b: Option<&Node>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => { let mut a = a.clone(); a.mode = b.mode; a == *b }
+        (a, b) => a == b,
+    }
+}
+
+fn same_nodes_but_mode(a: &Graph, b: &Graph) -> bool {
+    a.nodes().count() == b.nodes().count() && a.nodes().zip(b.nodes()).all(|(x, y)| same_but_mode(Some(x), Some(y))) && a.edges() == b.edges()
+}
+
 fn group_of(g: &Graph, id: NodeId) -> &GroupDef {
     g.node(id).unwrap().group().unwrap()
 }
@@ -53,14 +86,16 @@ fn group_and_ungroup_restore_everything_exactly() {
     assert_ne!(g, before);
     assert_eq!(g.node(grp).unwrap().kind, NodeKind::Group);
     // Nothing of the inner nodes changed: ids, positions, values, Individual values, wires.
+    // Only the mode is unified: the mixed selection becomes one Individual group.
     for id in [c.exp, c.con] {
-        assert_eq!(g.node(id), before.node(id));
+        assert!(same_but_mode(g.node(id), before.node(id)));
+        assert_eq!(g.node(id).unwrap().mode, Mode::Individual);
     }
     assert_eq!(g.edges(), before.edges());
     let members = g.ungroup(grp).unwrap();
     assert_eq!(members, vec![c.exp, c.con]);
-    assert!(same_content(&g, &before), "a group followed by an ungroup is the identical graph");
-    assert!(g.nodes().eq(before.nodes()));
+    assert!(same_nodes_but_mode(&g, &before), "a group followed by an ungroup keeps nodes, values and wires");
+    assert_eq!(g.node(c.con).unwrap().mode, Mode::Individual, "ungrouping keeps the unified mode");
     assert_eq!(g.node(c.exp).unwrap().param("ev", B), -1.25, "Individual data is kept");
     assert!(!g.has_groups());
 }
@@ -219,14 +254,14 @@ fn nested_groups_ports_and_ungrouping_in_either_order() {
     assert_eq!(a.parent_of(inner), None);
     assert_eq!(a.parent_of(c.exp), Some(inner));
     a.ungroup(inner).unwrap();
-    assert!(a.nodes().eq(before.nodes()) && a.edges() == before.edges());
+    assert!(same_nodes_but_mode(&a, &before));
     // Ungroup the inner first, then the outer.
     let mut b = g.clone();
     b.ungroup(inner).unwrap();
     assert_eq!(b.parent_of(c.exp), Some(outer));
     b.check_groups().unwrap();
     b.ungroup(outer).unwrap();
-    assert!(b.nodes().eq(before.nodes()) && b.edges() == before.edges(), "same nodes and wires (only the id counter moved on)");
+    assert!(same_nodes_but_mode(&b, &before), "same nodes and wires (only the id counter moved on)");
     // Deleting the outer group removes everything inside it.
     g.remove_node(outer);
     assert_eq!(g.nodes().count(), 2);

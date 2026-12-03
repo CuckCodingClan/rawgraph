@@ -176,6 +176,22 @@ impl Graph {
         self.nodes.values().find(|n| n.group.as_ref().is_some_and(|g| g.members.contains(&node))).map(|n| n.id)
     }
 
+    /// Switch a top-level node and synchronize descendants without discarding values.
+    pub fn set_group_mode(&mut self, node: NodeId, mode: super::Mode) {
+        if self.parent_of(node).is_some() {
+            return;
+        }
+        self.synchronize_group_mode(node, mode);
+    }
+
+    fn synchronize_group_mode(&mut self, root: NodeId, mode: super::Mode) {
+        let mut ids = self.descendants(root);
+        ids.push(root);
+        for id in ids {
+            if let Some(n) = self.nodes.get_mut(&id).map(Arc::make_mut) { n.mode = mode; }
+        }
+    }
+
     /// The groups around `node`, innermost first.
     pub fn ancestors(&self, node: NodeId) -> Vec<NodeId> {
         if !self.has_groups() {
@@ -450,6 +466,13 @@ impl Graph {
                 pg.members.insert(at.min(pg.members.len()), gid);
             }
         }
+        // Siblings already agree, or inherit their enclosing group's mode.
+        let mode = parent.and_then(|p| self.node(p).map(|n| n.mode)).unwrap_or_else(|| {
+            if sel.iter().any(|id| self.node(*id).is_some_and(|n| n.mode == super::Mode::Individual)) {
+                super::Mode::Individual
+            } else { super::Mode::All }
+        });
+        self.synchronize_group_mode(gid, mode);
         debug_assert!(self.check_groups().is_ok(), "grouping broke the group rules: {:?}", self.check_groups());
         Ok(gid)
     }
@@ -507,6 +530,9 @@ impl Graph {
         if around.len() + 1 + inner > MAX_GROUP_DEPTH {
             return Err(bad_group("Groups are nested too deeply"));
         }
+        let root = around.last().copied().unwrap_or(group);
+        let mode = self.nodes[&root].mode;
+
         if let Some(g) = self.nodes.get_mut(&group).map(Arc::make_mut).and_then(|n| n.group.as_mut()) {
             for id in &fresh {
                 if !g.members.contains(id) {
@@ -514,6 +540,7 @@ impl Graph {
                 }
             }
         }
+        self.synchronize_group_mode(root, mode);
         // Wires between the adopted nodes and the rest now cross the boundary.
         let moved: HashSet<NodeId> = fresh.iter().flat_map(|id| self.leaves_of(*id)).collect();
         let crossing: Vec<Edge> = self.edges.iter().copied().filter(|e| moved.contains(&e.from) || moved.contains(&e.to)).collect();
