@@ -1967,6 +1967,15 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
         }
         NodeKind::CaptureEv => TailStep::Through(gain_op(param("delta"))),
         NodeKind::Exposure if !masked => TailStep::Through(gain_op(param("ev"))),
+        NodeKind::DevelopTone => {
+            if masked { return TailStep::Base; }
+            let (highlights, shadows, whites, blacks) = (param("highlights"), param("shadows"), param("whites"), param("blacks"));
+            if highlights == 0.0 && shadows == 0.0 && whites == 0.0 && blacks == 0.0 {
+                TailStep::Through(Vec::new())
+            } else if gpu {
+                TailStep::Through(vec![TailOp::LocalTone { highlights, shadows, whites, blacks, grid: 0 }])
+            } else { TailStep::Base }
+        }
         NodeKind::Develop => {
             if masked { return TailStep::Base; }
             // Local Lights/Shadows/White/Black need a neighbourhood: a CPU boundary.
@@ -2442,6 +2451,15 @@ fn compute(
         }
         // Develop is computed by `Evaluator::compute_develop` (pre-tone cache), Layer by `Evaluator::eval_layer`.
         NodeKind::Develop | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => Err(EvalError::MissingInput { node: id, port: 0 }),
+        NodeKind::DevelopTone => {
+            let src = input_image(inputs, 0, id)?;
+            let h = parameter_values(node, image, inputs, "highlights", &src);
+            let s = parameter_values(node, image, inputs, "shadows", &src);
+            let w = parameter_values(node, image, inputs, "whites", &src);
+            let b = parameter_values(node, image, inputs, "blacks", &src);
+            let maps = ops::DevelopControlMaps { highlights: h.as_deref(), shadows: s.as_deref(), whites: w.as_deref(), blacks: b.as_deref(), ..Default::default() };
+            Ok(modified(&src, |img| ops::develop_local_tone_mapped(img, param("highlights"), param("shadows"), param("whites"), param("blacks"), &maps)))
+        }
         NodeKind::WhiteBalance => {
             let src = input_image(inputs, 0, id)?;
             let (temp, tint) = (param("temp"), param("tint"));
@@ -3005,6 +3023,32 @@ mod tests {
                 let scalar = run(&g, out, A, &p, &mut ev);
                 for (a,b) in changed.data().iter().zip(scalar.data()) { assert!((a-b).abs() < 1e-5, "{name} legacy={legacy}: {a} {b}"); }
             }
+        }
+    }
+
+    #[test]
+    fn develop_tone_standalone_maps_match_scalar_and_roundtrip() {
+        for name in ["highlights", "shadows", "whites", "blacks"] {
+            let mut g = Graph::new();
+            let src = g.add_node(NodeKind::Source, [0.0; 2]);
+            let tone = g.add_node(NodeKind::DevelopTone, [0.0; 2]);
+            let out = g.add_node(NodeKind::Output, [0.0; 2]);
+            g.connect(src, tone, 0).unwrap(); g.connect(tone, out, 0).unwrap();
+            set(&mut g, tone, name, A, 0.8);
+            let port = g.expose_parameter(tone, name, PortType::Images).unwrap();
+            let green = g.expose_output(src, 0, "G").unwrap();
+            g.connect_ports(src, green, tone, port).unwrap();
+            let p = TestProvider::default(); *p.catalog.lock().unwrap() = vec![A]; *p.dims.lock().unwrap() = Some((2, 1));
+            p.flat.lock().unwrap().insert(A.0, [0.25, 0.75, 0.5]);
+            let mut ev = Evaluator::new();
+            let mapped = run(&g, out, A, &p, &mut ev);
+            let plan = ev.plan_tail_gpu(&g, out, A, &p).unwrap(); assert_eq!(plan.base, tone);
+            let restored = Graph::from_json(&g.to_json()).unwrap();
+            assert_eq!(*mapped, *run(&restored, out, A, &p, &mut ev));
+            g.remove_exposed_input(tone, port);
+            set(&mut g, tone, name, A, 0.6);
+            let scalar = run(&g, out, A, &p, &mut ev);
+            for (a, b) in mapped.data().iter().zip(scalar.data()) { assert!((a-b).abs() < 1e-5, "{name}: {a} {b}"); }
         }
     }
 
@@ -6336,6 +6380,15 @@ mod tests {
         let mut params = vec![("highlights", -0.5), ("shadows", 0.4), ("whites", 0.2), ("exposure", 0.3), ("contrast", 0.2), ("saturation", 0.1)];
         params.extend_from_slice(extra);
         build(&[(NodeKind::Develop, params.as_slice()), (NodeKind::Exposure, &[("ev", 0.5)])])
+    }
+
+    #[test]
+    fn develop_tone_standalone_gpu_plan_matches_cpu() {
+        let p = TestProvider::default();
+        let (g, ids, out) = build(&[(NodeKind::DevelopTone, &[("highlights", -0.5), ("shadows", 0.4), ("whites", 0.2), ("blacks", -0.3)])]);
+        let tp = check_invariant_gpu(&g, out, A, &p);
+        assert_eq!(tp.base, ids[0]);
+        assert!(matches!(tp.ops.as_slice(), [TailOp::LocalTone { highlights, shadows, whites, blacks, grid }] if *highlights == -0.5 && *shadows == 0.4 && *whites == 0.2 && *blacks == -0.3 && *grid != 0));
     }
 
     #[test]

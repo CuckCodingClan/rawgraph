@@ -77,6 +77,8 @@ pub enum NodeKind {
     Merge,
     /// Absolute white balance (as shot / custom) plus baseline exposure.
     Develop,
+    /// Coupled scene-linear local tone controls.
+    DevelopTone,
     ToneCurve,
     HueSaturation,
     Sharpen,
@@ -391,6 +393,12 @@ const MERGE_INPUTS: &[InputSpec] = &[
 ];
 
 const WB_OPTIONS: &[&str] = &["As shot", "Custom"];
+const DEVELOP_TONE_PARAMS: &[ParamSpec] = &[
+    p("highlights", "Lights", "", -1.0, 1.0, 0.0),
+    p("shadows", "Shadows", "", -1.0, 1.0, 0.0),
+    p("whites", "White", "", -1.0, 1.0, 0.0),
+    p("blacks", "Black", "", -1.0, 1.0, 0.0),
+];
 const DEVELOP_PARAMS: &[ParamSpec] = &[
     p("exposure", "Exposure", "EV", -5.0, 5.0, 0.0),
     p("contrast", "Contrast", "", -1.0, 1.0, 0.0),
@@ -682,7 +690,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 34] = [
+    pub const ALL: [NodeKind; 35] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
@@ -697,6 +705,7 @@ impl NodeKind {
         NodeKind::MetadataFilter,
         NodeKind::Merge,
         NodeKind::Develop,
+        NodeKind::DevelopTone,
         NodeKind::ToneCurve,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
@@ -725,7 +734,7 @@ impl NodeKind {
     pub fn category(self) -> &'static str {
         match self {
             NodeKind::Source | NodeKind::Output | NodeKind::Export => "Input/Output",
-            NodeKind::Develop | NodeKind::CaptureEv => "Develop",
+            NodeKind::Develop | NodeKind::DevelopTone | NodeKind::CaptureEv => "Develop",
             NodeKind::Exposure
             | NodeKind::Contrast
             | NodeKind::HighlightsShadows
@@ -758,6 +767,7 @@ impl NodeKind {
             NodeKind::MetadataFilter => "Metadata Filter",
             NodeKind::Merge => "Merge",
             NodeKind::Develop => "Develop",
+            NodeKind::DevelopTone => "Tone",
             NodeKind::ToneCurve => "Tone Curve",
             NodeKind::HueSaturation => "Hue / Saturation",
             NodeKind::Sharpen => "Sharpen",
@@ -802,6 +812,7 @@ impl NodeKind {
             NodeKind::NoiseReduction => NOISE_REDUCTION_PARAMS,
             NodeKind::MetadataFilter => METADATA_FILTER_PARAMS,
             NodeKind::Develop => DEVELOP_PARAMS,
+            NodeKind::DevelopTone => DEVELOP_TONE_PARAMS,
             NodeKind::ToneCurve => TONE_CURVE_PARAMS,
             NodeKind::HueSaturation => HUE_SATURATION_PARAMS,
             NodeKind::Sharpen => SHARPEN_PARAMS,
@@ -1572,6 +1583,7 @@ impl Graph {
     pub fn supported_parameter_inputs(kind: NodeKind) -> &'static [&'static str] {
         match kind {
             NodeKind::Develop => &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"],
+            NodeKind::DevelopTone => &["highlights", "shadows", "whites", "blacks"],
             NodeKind::Exposure => &["ev"],
             NodeKind::Contrast | NodeKind::Saturation | NodeKind::Sharpen => &["amount"],
             NodeKind::Blur => &["radius", "direction"],

@@ -323,6 +323,10 @@ GPU preview: runs in the GPU tail unless an Amount map is connected (then the no
 | --- | --- | --- | --- |
 | EV change | `delta` | 0 | -6 to 6 EV |
 
+### Tone (`DevelopTone`)
+
+A standalone scene-linear, coupled local tone stage using the same modern algorithm as Develop. Lights, Shadows, White and Black each range from -1 to 1 and default to zero; all four support exposed intensity-map inputs. Mapped controls use the same per-pixel intensity semantics as Develop. The legacy Develop tone mode is not part of this node.
+
 ### Develop (`Develop`)
 
 - **Inputs:** Images: Images (required)
