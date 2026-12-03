@@ -1078,6 +1078,9 @@ pub struct Node {
     pub id: NodeId,
     pub kind: NodeKind,
     pub mode: Mode,
+    /// Whether this processing node passes its image input through unchanged.
+    #[serde(default)]
+    pub bypassed: bool,
     /// Values used in All mode and inherited by images without their own value.
     all: BTreeMap<String, f32>,
     /// Values keyed by image identity. Kept when the node is switched back to
@@ -1112,6 +1115,11 @@ fn is_zero_layer(v: &LayerId) -> bool {
 }
 
 impl Node {
+    /// A bypass is only defined for processing nodes with one image stream.
+    pub fn supports_bypass(&self) -> bool {
+        matches!(self.kind, NodeKind::Exposure | NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::Blur | NodeKind::Contrast | NodeKind::HighlightsShadows | NodeKind::NoiseReduction | NodeKind::Develop | NodeKind::ToneCurve | NodeKind::HueSaturation | NodeKind::Sharpen | NodeKind::Vignette | NodeKind::BlackWhite | NodeKind::PointCurve | NodeKind::ColorWheels | NodeKind::Clarity | NodeKind::PixelSort | NodeKind::Lut)
+    }
+    pub fn is_bypassed(&self) -> bool { self.bypassed && self.supports_bypass() }
     /// The group definition of a Group node.
     pub fn group(&self) -> Option<&GroupDef> { self.group.as_ref() }
     /// Number of input ports of the box (built-in, exposed and group ports).
@@ -1585,6 +1593,7 @@ impl Graph {
                 id,
                 kind,
                 mode,
+                bypassed: false,
                 all: BTreeMap::new(),
                 individual: BTreeMap::new(),
                 data: None,
@@ -2663,6 +2672,8 @@ pub const SUBGRAPH_FORMAT_VERSION: u32 = 5;
 struct SubNode {
     kind: NodeKind,
     mode: Mode,
+    #[serde(default)]
+    bypassed: bool,
     /// The All values only; per-image values never leave their image.
     all: BTreeMap<String, f32>,
     /// The All data only.
@@ -2835,6 +2846,7 @@ impl Subgraph {
                 id,
                 kind: n.kind,
                 mode: n.mode,
+                bypassed: n.bypassed,
                 all: n.all.clone(),
                 individual: BTreeMap::new(),
                 data: n.data.clone(),
@@ -2913,7 +2925,7 @@ impl Graph {
             .iter()
             .map(|id| {
                 let n = &self.nodes[id];
-                SubNode { kind: n.kind, mode: n.mode, all: n.all.clone(), data: n.data.clone(), exposed_inputs: n.exposed_inputs.clone(), exposed_outputs: n.exposed_outputs.clone(), layers: n.layers.clone(), next_layer: n.next_layer, pos: n.pos, group: n.group.as_ref().and_then(|g| SubGroup::from_def(g, &index)) }
+                SubNode { kind: n.kind, mode: n.mode, bypassed: n.bypassed, all: n.all.clone(), data: n.data.clone(), exposed_inputs: n.exposed_inputs.clone(), exposed_outputs: n.exposed_outputs.clone(), layers: n.layers.clone(), next_layer: n.next_layer, pos: n.pos, group: n.group.as_ref().and_then(|g| SubGroup::from_def(g, &index)) }
             })
             .collect();
         let sub_edges = self
@@ -2941,6 +2953,7 @@ impl Graph {
                 node.layers = n.layers.clone();
                 node.next_layer = n.next_layer;
                 node.mode = n.mode;
+                node.bypassed = n.bypassed && node.supports_bypass();
                 node.all = n.all.iter().filter(|(k, _)| n.kind.param_spec(k).is_some()).map(|(k, v)| (k.clone(), *v)).collect();
                 node.data = n.data.clone().filter(|d| validate_data(n.kind, d).is_ok());
                 id

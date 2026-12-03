@@ -4816,6 +4816,32 @@ mod tests {
     }
 
     #[test]
+    fn bypass_invalidates_pinned_downstream_viewer_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let source = app.session.project.graph.add_node(NodeKind::Source, [0.0; 2]);
+        let develop = app.session.project.graph.add_node(NodeKind::Develop, [0.0; 2]);
+        let downstream = app.session.project.graph.add_node(NodeKind::Exposure, [0.0; 2]);
+        app.session.project.graph.connect(source, develop, 0).unwrap();
+        app.session.project.graph.connect(develop, downstream, 0).unwrap();
+        app.session.set_node_selection(crate::selection::NodeSelection::single(develop));
+        app.session.viewed_node = Some(downstream);
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        app.submit_if_needed();
+        let before = app.last_key.clone().expect("pinned frame requested");
+        let submits = app.submits;
+        app.session.project.graph.node_mut(develop).unwrap().bypassed = true;
+        app.submit_if_needed();
+        let after = app.last_key.as_ref().expect("bypass frame requested");
+        assert!(before != *after);
+        assert_eq!(app.submits, submits + 1);
+        assert_eq!(after.node, downstream);
+        assert_eq!(app.session.viewed_node, Some(downstream));
+        app.shutdown();
+    }
+
+    #[test]
     fn deleting_last_source_blanks_viewer_and_gallery_and_undo_restores_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = headless_app(dir.path());
