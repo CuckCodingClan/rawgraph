@@ -4248,7 +4248,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = headless_app(dir.path());
         let ctx = egui::Context::default();
-        let develop = app.session.node_by_index(1).unwrap();
+        let develop = app.session.project.graph.nodes().find(|n| n.kind == NodeKind::Exposure).expect("an Exposure node").id;
         app.session.selected_node = Some(develop);
         app.frames = SETTLE_FRAMES;
         load_gallery(&mut app);
@@ -4271,7 +4271,7 @@ mod tests {
         }
         let texture = app.filmstrip.live.texture(selected).unwrap().id();
         for step in 1..=5 {
-            assert!(app.session.project.graph.node_mut(develop).unwrap().set_param("exposure", selected, step as f32 * 0.2));
+            assert!(app.session.project.graph.node_mut(develop).unwrap().set_param("ev", selected, step as f32 * 0.2));
             app.refresh_gallery();
             assert_eq!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()), Some(&original));
             draw(&mut app);

@@ -262,22 +262,25 @@ fn rig() -> Option<(Rig, std::sync::MutexGuard<'static, ()>)> {
 #[test]
 fn develop_local_tone_runs_on_the_gpu_and_sliders_do_not_touch_the_base() {
     let Some((mut rig, _lock)) = rig() else { return };
-    let (mut g, ids, out) = graph(&[(
-        NodeKind::Develop,
-        &[("exposure", 0.4), ("highlights", -0.6), ("shadows", 0.5), ("whites", 0.3), ("blacks", -0.25), ("contrast", 0.2), ("saturation", 0.2)],
-    )]);
+    // Exposure (ids[1]) -> Tone (ids[2]) -> Contrast -> Presence.
+    let (mut g, ids, out) = graph(&[
+        (NodeKind::Exposure, &[("ev", 0.4)]),
+        (NodeKind::DevelopTone, &[("highlights", -0.6), ("shadows", 0.5), ("whites", 0.3), ("blacks", -0.25)]),
+        (NodeKind::Contrast, &[("amount", 0.2)]),
+        (NodeKind::Saturation, &[("amount", 1.2)]),
+    ]);
     let (worst, plan) = rig.frame(&g, out);
-    assert!(plan.base_before_tone && plan.ops.iter().any(|o| matches!(o, TailOp::LocalTone { .. })), "{:?}", plan.ops);
+    assert!(plan.ops.iter().any(|o| matches!(o, TailOp::LocalTone { .. })), "{:?}", plan.ops);
     assert!(worst <= 1, "local tone: largest difference {worst} code values");
     // Drag Lights and Shadows: the same base and grid, nothing is uploaded again, still the CPU picture.
     for (name, v) in [("highlights", -0.2), ("shadows", 0.9), ("highlights", 0.5), ("blacks", 0.6)] {
-        assert!(g.node_mut(ids[1]).unwrap().set_param(name, IMG, v));
+        assert!(g.node_mut(ids[2]).unwrap().set_param(name, IMG, v));
         let (worst, _) = rig.frame(&g, out);
         assert!(worst <= 1, "{name} {v}: largest difference {worst}");
     }
     assert_eq!(rig.session.stats.uploads, 1, "the base was uploaded once");
     // Exposure changes what the grid is estimated from: a new grid, the base is still the same.
-    assert!(g.node_mut(ids[1]).unwrap().set_param("exposure", IMG, -0.5));
+    assert!(g.node_mut(ids[1]).unwrap().set_param("ev", IMG, -0.5));
     let (worst, _) = rig.frame(&g, out);
     assert!(worst <= 1, "after an exposure change: {worst}");
     assert_eq!(rig.session.stats.uploads, 1);
@@ -292,7 +295,7 @@ fn develop_local_tone_runs_on_the_gpu_and_sliders_do_not_touch_the_base() {
 fn filter_and_sharpen_after_a_local_tone_match_the_cpu() {
     let Some((mut rig, _lock)) = rig() else { return };
     let (g, _, out) = graph(&[
-        (NodeKind::Develop, &[("highlights", -0.5), ("shadows", 0.4)]),
+        (NodeKind::DevelopTone, &[("highlights", -0.5), ("shadows", 0.4)]),
         (NodeKind::Blur, &[("radius", 40.0)]),
         (NodeKind::Sharpen, &[("amount", 0.8), ("radius", 2.0), ("threshold", 0.1)]),
         (NodeKind::Exposure, &[("ev", 0.3)]),
@@ -319,7 +322,7 @@ fn an_unsupported_node_ends_the_chain_and_the_frame_still_matches() {
     let Some((mut rig, _lock)) = rig() else { return };
     // Clarity is a CPU base; the Filter and Sharpen above it are the GPU tail.
     let (g, ids, out) = graph(&[
-        (NodeKind::Develop, &[("highlights", -0.5), ("shadows", 0.4)]),
+        (NodeKind::DevelopTone, &[("highlights", -0.5), ("shadows", 0.4)]),
         (NodeKind::Clarity, &[("clarity", 0.5)]),
         (NodeKind::Blur, &[("radius", 30.0)]),
         (NodeKind::Sharpen, &[("amount", 0.5), ("radius", 2.0)]),
@@ -347,7 +350,7 @@ fn slider_to_frame_cpu_against_gpu() {
     };
     type Spec<'a> = (&'a str, Vec<(NodeKind, &'a [(&'a str, f32)])>, usize, &'a str, [f32; 2]);
     let cases: Vec<Spec> = vec![
-        ("Develop Lights", vec![(NodeKind::Develop, &[("shadows", 0.3)])], 1, "highlights", [-0.8, 0.8]),
+        ("Tone Lights", vec![(NodeKind::DevelopTone, &[("shadows", 0.3)])], 1, "highlights", [-0.8, 0.8]),
         ("Filter radius", vec![(NodeKind::Blur, &[("radius", 8.0)])], 1, "radius", [6.0, 24.0]),
         ("Sharpen amount", vec![(NodeKind::Sharpen, &[("amount", 0.3), ("radius", 1.0)])], 1, "amount", [0.2, 1.0]),
     ];
@@ -407,7 +410,7 @@ fn an_idle_display_class_gives_its_scratch_textures_back_and_the_backend_is_warm
 #[test]
 fn stepping_a_b_a_and_changing_the_preview_size_keep_the_local_tone_right() {
     let Some((mut rig, _lock)) = rig() else { return };
-    let (g, _, out) = graph(&[(NodeKind::Develop, &[("highlights", -0.6), ("shadows", 0.5), ("exposure", 0.3)])]);
+    let (g, _, out) = graph(&[(NodeKind::Exposure, &[("ev", 0.3)]), (NodeKind::DevelopTone, &[("highlights", -0.6), ("shadows", 0.5)])]);
     let (a, b) = (Arc::new(synthetic(200, 120)), Arc::new(synthetic(160, 96)));
     let set = |rig: &Rig, img: &Arc<ImageBuf>, rev: u64| {
         *rig.provider.image.lock().unwrap() = img.clone();

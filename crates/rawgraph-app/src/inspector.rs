@@ -454,8 +454,8 @@ fn develop_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: 
     let kind = NodeKind::Develop;
 
     for group in groups_ {
-        match group.title.as_str() {
-            "White balance" => group_frame(ui, session, id, image, group, |ui, session| {
+        if group.title == "White balance" {
+            group_frame(ui, session, id, image, group, |ui, session| {
                 if let Some(spec) = kind.param_spec("wb") {
                     ui.label("White balance");
                     param_widget_opts(ui, session, id, spec, image, false);
@@ -480,8 +480,7 @@ fn develop_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: 
                     ui.label(RichText::new(note).color(Color32::from_rgb(235, 190, 120)));
                     profile_line(ui, session);
                 }
-            }),
-            _ => {},
+            });
         }
     }
     // Ungrouped Develop settings sit at the very bottom.
@@ -1053,7 +1052,7 @@ mod tests {
     #[test]
     fn develop_params_form_the_two_blocks() {
         let (groups, _) = groups::param_groups(NodeKind::Develop);
-        assert_eq!(groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), vec!["Tone", "Colour"]);
+        assert_eq!(groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), vec!["White balance"]);
         assert_eq!(widget_for(&NodeKind::Develop.param_spec("brightness").copied().unwrap()), WidgetKind::Slider);
         let spec = |n: &str| *NodeKind::Develop.param_spec(n).unwrap();
         assert_eq!(widget_for(&spec("wb")), WidgetKind::Combo);

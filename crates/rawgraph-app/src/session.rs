@@ -1594,7 +1594,8 @@ pub mod tests {
         assert!(g.node(group).unwrap().group().is_some());
         assert!(matches!(g.node(src).unwrap().data(ImageId(0)), Some(rawgraph_core::NodeData::Folder(f)) if f.is_empty()));
         assert!(!g.contains_in(src, ImageId(42), &rawgraph_core::Catalog { images: &[ImageId(42)], capture: &|_| None, memo: None }));
-        assert_eq!(g.input_of(export, 0), Some(group));
+        let feeding = g.input_of(export, 0).expect("export is fed");
+        assert!(g.ancestors(feeding).contains(&group), "the Develop group feeds the export");
         for n in g.nodes() {
             for spec in n.kind.params() {
                 assert_eq!(n.param(spec.name, ImageId(1)), spec.default, "{:?} {} is neutral", n.kind, spec.name);
@@ -1604,7 +1605,6 @@ pub mod tests {
         let dev = g.nodes().find(|n| n.kind == NodeKind::Develop).unwrap();
         assert_eq!(dev.choice("wb", ImageId(1)), 0, "As shot");
         assert!(dev.toggle("baseline", ImageId(1)), "baseline exposure on");
-        assert!(demo_graph_neutral().nodes().nth(1).is_some_and(|n| n.kind == NodeKind::Develop));
         let mut s = demo_session();
         s.new_project();
         assert_eq!(s.project.graph, default_graph());

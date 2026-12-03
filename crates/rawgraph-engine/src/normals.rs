@@ -26,7 +26,7 @@ fn preprocess(width: u32, height: u32, rgba: &[f32], tokens: usize) -> Result<(V
         return Err(failed("invalid image or non-finite pixels"));
     }
     let mut rgb = Vec::with_capacity(pixels / 4 * 3);
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         for row in ACESCG_TO_SRGB {
             rgb.push(srgb_encode((row[0] * px[0] + row[1] * px[1] + row[2] * px[2]).clamp(0.0, 1.0)));
         }
@@ -34,7 +34,7 @@ fn preprocess(width: u32, height: u32, rgba: &[f32], tokens: usize) -> Result<(V
     let (nw, nh) = model_input_size(width, height, tokens);
     let resized = resize_bicubic(&rgb, w, h, 3, nw, nh);
     let mut input = vec![0.0; nw * nh * 3];
-    for (i, px) in resized.chunks_exact(3).enumerate() {
+    for (i, px) in resized.as_chunks::<3>().0.iter().enumerate() {
         for c in 0..3 { input[c * nw * nh + i] = px[c].clamp(0.0, 1.0); }
     }
     Ok((input, nw, nh))
@@ -96,7 +96,7 @@ pub fn estimate(width: u32, height: u32, rgba: &[f32], tokens: usize, cancel: &C
         };
         let (normal_shape, normal) = outputs.get("normal").ok_or_else(|| failed("model has no normal output"))?.try_extract_tensor::<f32>().map_err(|e| failed(format!("normal output: {e}")))?;
         let (mask_shape, mask) = outputs.get("mask").ok_or_else(|| failed("model has no mask output"))?.try_extract_tensor::<f32>().map_err(|e| failed(format!("mask output: {e}")))?;
-        if &normal_shape[..] != [1, nh as i64, nw as i64, 3] || &mask_shape[..] != [1, nh as i64, nw as i64] {
+        if normal_shape[..] != [1, nh as i64, nw as i64, 3] || mask_shape[..] != [1, nh as i64, nw as i64] {
             return Err(failed(format!("unexpected output shapes: normal {normal_shape:?}, mask {mask_shape:?}")));
         }
         Ok((normal.to_vec(), mask.to_vec()))

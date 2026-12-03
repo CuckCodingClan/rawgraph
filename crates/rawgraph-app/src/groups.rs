@@ -128,12 +128,9 @@ pub fn param_groups(kind: NodeKind) -> (Vec<ParamGroup>, Vec<&'static str>) {
         }
         NodeKind::Develop => {
             let pick = |names: &[&str]| -> Vec<&'static str> { names.iter().filter_map(|n| all.iter().copied().find(|a| a == n)).collect() };
-            for (title, names) in [
-                ("White balance", pick(&["wb", "temperature", "tint"])),
-            ] {
-                if !names.is_empty() {
-                    groups.push(ParamGroup { title: title.to_owned(), names, swatch: None });
-                }
+            let names = pick(&["wb", "temperature", "tint"]);
+            if !names.is_empty() {
+                groups.push(ParamGroup { title: "White balance".to_owned(), names, swatch: None });
             }
         }
         _ => {}
@@ -366,12 +363,10 @@ mod tests {
     #[test]
     fn develop_groups_and_plain_kinds() {
         let (groups, rest) = param_groups(NodeKind::Develop);
-        assert_eq!(groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), vec!["Tone", "Colour"]);
-        assert_eq!(groups[0].names, vec!["exposure", "contrast", "highlights", "shadows", "whites", "blacks"]);
-        assert_eq!(groups[1].names, vec!["wb", "temperature", "tint", "vibrance", "saturation"]);
-        assert_eq!(rest, vec!["legacy_tone"], "only the Legacy toggle sits below the groups");
-        let total: usize = groups.iter().map(|g| g.names.len()).sum();
-        assert_eq!(total + 3 + 1, NodeKind::Develop.params().len());
+        assert_eq!(groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), vec!["White balance"]);
+        assert_eq!(groups[0].names, vec!["wb", "temperature", "tint"]);
+        assert!(rest.is_empty(), "the baseline settings are hidden: {rest:?}");
+        assert_eq!(groups[0].names.len() + 3, NodeKind::Develop.params().len());
         let (g, r) = param_groups(NodeKind::Exposure);
         assert!(g.is_empty());
         assert_eq!(r, vec!["ev"]);

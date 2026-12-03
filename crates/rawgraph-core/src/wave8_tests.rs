@@ -811,111 +811,13 @@ fn capture_ev_delta_follows_layers_and_exports() {
 // Develop tone
 
 #[test]
-fn develop_tone_table_and_defaults() {
+fn develop_is_raw_stage_only() {
     let d = NodeKind::Develop;
     let names: Vec<&str> = d.params().iter().map(|s| s.name).collect();
-    assert_eq!(
-        names,
-        [
-            "exposure",
-            "contrast",
-            "highlights",
-            "shadows",
-            "whites",
-            "blacks",
-            "wb",
-            "temperature",
-            "tint",
-            "vibrance",
-            "saturation",
-            "baseline",
-            "baseline_default",
-            "brightness",
-            "legacy_tone"
-        ]
-    );
-    let labels: Vec<&str> = d.params().iter().take(11).map(|s| s.label).collect();
-    assert_eq!(
-        labels,
-        ["Exposure", "Contrast", "Lights", "Shadows", "White", "Black", "White balance", "Temperature", "Tint", "Dynamic", "Saturation"]
-    );
-    let ex = d.param_spec("exposure").unwrap();
-    assert_eq!((ex.min, ex.max, ex.default, ex.unit), (-5.0, 5.0, 0.0, "EV"));
-    for name in ["contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"] {
-        let s = d.param_spec(name).unwrap();
-        assert_eq!((s.min, s.max, s.default, s.kind), (-1.0, 1.0, 0.0, ParamKind::Continuous), "{name}");
-    }
-    let mut g = Graph::new();
-    let n = g.add_node(d, [0.0, 0.0]);
-    let node = g.node(n).unwrap();
-    let t = develop_tone(node, id(1));
-    assert!(t.is_identity());
-    assert_eq!(t, DevelopTone::default());
-}
-
-#[test]
-fn develop_tone_reads_every_value_and_follows_individual_mode() {
-    let mut g = Graph::new();
-    let n = g.add_node(NodeKind::Develop, [0.0, 0.0]);
-    let node = g.node_mut(n).unwrap();
-    for (name, v) in [
-        ("exposure", 1.5),
-        ("contrast", 0.1),
-        ("highlights", -0.2),
-        ("shadows", 0.3),
-        ("whites", 0.4),
-        ("blacks", -0.5),
-        ("vibrance", 0.6),
-        ("saturation", -0.7),
-    ] {
-        assert!(node.set_param(name, id(1), v));
-    }
-    let t = develop_tone(node, id(1));
-    assert_eq!(
-        t,
-        DevelopTone {
-            exposure: 1.5,
-            contrast: 0.1,
-            highlights: -0.2,
-            shadows: 0.3,
-            whites: 0.4,
-            blacks: -0.5,
-            vibrance: 0.6,
-            saturation: -0.7
-        }
-    );
-    assert!(!t.is_identity());
-    // Each value alone breaks the identity.
-    for name in ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"] {
-        let mut g = Graph::new();
-        let n = g.add_node(NodeKind::Develop, [0.0, 0.0]);
-        g.node_mut(n).unwrap().set_param(name, id(1), 0.25);
-        assert!(!develop_tone(g.node(n).unwrap(), id(1)).is_identity(), "{name}");
-    }
-    node.mode = Mode::Individual;
-    node.set_param("exposure", id(2), -1.0);
-    assert_eq!(develop_tone(node, id(2)).exposure, -1.0);
-    assert_eq!(develop_tone(node, id(3)).exposure, 1.5);
-    // The base part is untouched by the tone values.
-    let s = develop_settings(node, id(3), None);
-    assert_eq!(s.gain_ev, 0.0);
-    // Other kinds.
-    let e = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
-    assert!(develop_tone(g.node(e).unwrap(), id(1)).is_identity());
-}
-
-#[test]
-fn develop_tone_reads_non_finite_values_as_zero() {
-    let mut g = Graph::new();
-    let n = g.add_node(NodeKind::Develop, [0.0, 0.0]);
-    let node = g.node_mut(n).unwrap();
-    node.set_raw("exposure", f32::NAN);
-    node.set_raw("whites", f32::INFINITY);
-    node.set_raw("saturation", f32::NEG_INFINITY);
-    node.set_raw("contrast", 0.5);
-    let t = develop_tone(node, id(1));
-    assert_eq!((t.exposure, t.whites, t.saturation, t.contrast), (0.0, 0.0, 0.0, 0.5));
-    assert!(!t.is_identity());
+    assert_eq!(names, ["wb", "temperature", "tint", "baseline", "baseline_default", "brightness"]);
+    let presence: Vec<&str> = NodeKind::Saturation.params().iter().map(|s| s.name).collect();
+    assert_eq!(presence, ["vibrance", "amount"]);
+    assert_eq!(NodeKind::Saturation.label(), "Presence");
 }
 
 // ---------------------------------------------------------------------------
@@ -1590,7 +1492,6 @@ fn version_3_fixture_round_trips_and_routes_images() {
     let dev = find(NodeKind::Develop);
     assert_eq!((dev.choice("wb", a), dev.param("temperature", a)), (1, 5200.0));
     assert_eq!(dev.param("brightness", a), 1.6);
-    assert!(develop_tone(dev, a).is_identity(), "tone values are new and default to neutral");
     assert_eq!(find(NodeKind::LensManual).param("distortion", a), 0.1);
     assert_eq!(find(NodeKind::LensManual).choice("mode", a), 0, "old lens nodes stay manual");
     // Data.
@@ -1752,7 +1653,7 @@ fn new_kinds_are_in_every_list_and_round_trip() {
     for kind in [NodeKind::Layer, NodeKind::Export] {
         assert!(NodeKind::ALL.contains(&kind));
     }
-    assert_eq!(NodeKind::ALL.len(), 36);
+    assert_eq!(NodeKind::ALL.len(), 35);
     let mut seen = std::collections::HashSet::new();
     for kind in NodeKind::ALL {
         assert!(seen.insert(kind), "{kind:?} listed twice");

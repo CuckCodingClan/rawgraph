@@ -592,41 +592,6 @@ fn with_data(mut n: Value, data: Value) -> Value {
 
 // ---- the tone choice of Develop --------------------------------------------------------------
 
-fn develop_doc(version: u32, all: Value) -> Graph {
-    let mut text: Value = serde_json::from_str(&doc(
-        vec![node(1, "Source", json!({})), node(2, "Develop", all), node(9, "Output", json!({}))],
-        &[(1, 0, 2, 0), (2, 0, 9, 0)],
-    ))
-    .unwrap();
-    text["format_version"] = json!(version);
-    load(&text.to_string())
-}
-
-#[test]
-fn old_develop_nodes_keep_the_legacy_tone_curves() {
-    let tone = json!({"highlights": -0.6, "shadows": 0.6, "whites": 0.3, "blacks": -0.3, "contrast": 0.3});
-    let with_choice = |extra: Value| {
-        let mut all = tone.clone();
-        for (k, v) in extra.as_object().unwrap() {
-            all[k] = v.clone();
-        }
-        all
-    };
-    let render = |g: &Graph| eval(g, 2);
-    // Format 2 without a tone choice, and with Legacy, is the Legacy pointwise tone.
-    let legacy_old = render(&develop_doc(2, tone.clone()));
-    let legacy_explicit = render(&develop_doc(2, with_choice(json!({"tone_version": 0.0}))));
-    let legacy_now = render(&develop_doc(3, with_choice(json!({"legacy_tone": 1.0}))));
-    let local_now = render(&develop_doc(4, tone.clone()));
-    assert_eq!(*legacy_old, *legacy_now);
-    assert_eq!(*legacy_explicit, *legacy_now);
-    assert!(max_diff(&legacy_now, &local_now) > 0.01, "the two tone modes differ visibly in this picture");
-    // Local v1 maps to the local tone, in a format-2 and in a format-3 file.
-    assert_eq!(*render(&develop_doc(2, with_choice(json!({"tone_version": 1.0})))), *local_now);
-    assert_eq!(*render(&develop_doc(3, with_choice(json!({"tone_version": 1.0})))), *local_now);
-    assert_eq!(*render(&develop_doc(3, with_choice(json!({"tone_version": 0.0})))), *legacy_now);
-}
-
 // ---- an exposed radius with a radius mask ------------------------------------------------------
 
 #[test]

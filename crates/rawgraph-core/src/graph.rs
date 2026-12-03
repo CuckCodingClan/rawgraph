@@ -3367,8 +3367,7 @@ mod tests {
         g.connect(id(NodeKind::MetadataFilter), id(NodeKind::Merge), 1).unwrap();
         g.connect(id(NodeKind::Source), id(NodeKind::Merge), 3).unwrap();
         g.connect(id(NodeKind::Merge), id(NodeKind::Contrast), 0).unwrap();
-        g.connect(id(NodeKind::Contrast), id(NodeKind::HighlightsShadows), 0).unwrap();
-        g.connect(id(NodeKind::HighlightsShadows), id(NodeKind::NoiseReduction), 0).unwrap();
+        g.connect(id(NodeKind::Contrast), id(NodeKind::NoiseReduction), 0).unwrap();
         g.connect(id(NodeKind::NoiseReduction), id(NodeKind::Output), 0).unwrap();
         for kind in NodeKind::ALL {
             let node = g.node_mut(id(kind)).unwrap();
@@ -3409,7 +3408,7 @@ mod tests {
         assert_eq!((wb.kind, wb.default), (ParamKind::Choice(&["As shot", "Custom"]), 0.0));
         let t = d.param_spec("temperature").unwrap();
         assert_eq!((t.min, t.max, t.default, t.unit, t.logarithmic), (2000.0, 25000.0, 6500.0, "K", true));
-        assert_eq!(table(d)[8], ("tint", -150.0, 150.0, 0.0));
+        assert_eq!(table(d)[2], ("tint", -150.0, 150.0, 0.0));
         assert_eq!(d.param_spec("baseline").unwrap().kind, ParamKind::Toggle);
         assert_eq!(d.param_spec("baseline").unwrap().default, 1.0);
         let b = d.param_spec("baseline_default").unwrap();
@@ -3501,9 +3500,8 @@ mod tests {
             (NodeKind::CaptureEv, "Capture EV", "Develop"),
             (NodeKind::Exposure, "Exposure", "Tone"),
             (NodeKind::Contrast, "Contrast", "Tone"),
-            (NodeKind::HighlightsShadows, "Highlights / Shadows", "Tone"),
             (NodeKind::WhiteBalance, "White Balance (relative)", "Colour"),
-            (NodeKind::Saturation, "Saturation", "Colour"),
+            (NodeKind::Saturation, "Presence", "Colour"),
             (NodeKind::NoiseReduction, "Noise Reduction", "Detail"),
             (NodeKind::Blur, "Filter", "Detail"),
             (NodeKind::PixelSort, "Pixel Sort", "Effects"),
@@ -3539,7 +3537,7 @@ mod tests {
             }
         }
         // Serialized names of existing kinds are unchanged.
-        assert_eq!(serde_json::to_string(&NodeKind::HighlightsShadows).unwrap(), "\"HighlightsShadows\"");
+        assert_eq!(serde_json::to_string(&NodeKind::Contrast).unwrap(), "\"Contrast\"");
         assert_eq!(serde_json::to_string(&NodeKind::Transform).unwrap(), "\"Transform\"");
     }
 
@@ -4044,7 +4042,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 36);
+        assert_eq!(NodeKind::ALL.len(), 35);
     }
 
     #[test]

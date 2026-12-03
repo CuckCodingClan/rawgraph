@@ -2287,20 +2287,19 @@ mod tests {
     #[test]
     fn all_exposed_develop_parameters_fit_and_removed_slots_leave_no_gap() {
         let mut graph = Graph::new();
-        let id = graph.add_node(NodeKind::Develop, [0.0, 0.0]);
-        let keys = Graph::supported_parameter_inputs(NodeKind::Develop);
+        // Presence: both parameters exposed; Tone: four. Use the four-slider Tone node.
+        let id = graph.add_node(NodeKind::DevelopTone, [0.0, 0.0]);
+        let keys = Graph::supported_parameter_inputs(NodeKind::DevelopTone);
         let ports: Vec<_> = keys.iter().map(|key| graph.expose_parameter(id, key, PortType::Images).unwrap()).collect();
         let image = ImageId(1);
         let node = graph.node_mut(id).unwrap();
-        node.set_param("saturation", image, 0.25);
         let rows = summary_rows(node, image);
-        assert_eq!(rows.len(), 7); // Six exposed parameters and the overflow note.
-        assert!(rows[6].0.contains("+1"));
+        assert_eq!(rows.len(), 4); // Four exposed parameters, nothing left over.
         for (i, (&port, key)) in ports.iter().zip(keys).enumerate() {
             assert_eq!(rows[i].0, node.kind.param_spec(key).unwrap().label);
             assert_eq!(input_port(node, port).y, parameter_row_y(node, i));
         }
-        assert!(parameter_row_y(node, 6) < actual_node_size(node).y - COUNT_H);
+        assert!(parameter_row_y(node, 3) < actual_node_size(node).y);
         assert!(graph.remove_exposed_input(id, ports[0]));
         let node = graph.node(id).unwrap();
         assert_eq!(input_port(node, ports[1]).y, parameter_row_y(node, 0));

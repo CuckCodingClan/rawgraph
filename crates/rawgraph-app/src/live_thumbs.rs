@@ -529,7 +529,7 @@ mod tests {
         }
         let mut graph = Graph::new();
         let input = graph.add_node(NodeKind::Source, [0.0; 2]);
-        let develop = graph.add_node(NodeKind::Develop, [0.0; 2]);
+        let develop = graph.add_node(NodeKind::Exposure, [0.0; 2]);
         graph.connect(input, develop, 0).unwrap();
         let stage = (develop, None);
         let ids: Vec<_> = (1..=n).map(ImageId).collect();
@@ -542,7 +542,7 @@ mod tests {
     fn set_ev(job: &mut Job, id: ImageId, ev: f32, mode: Mode) {
         let node = Arc::make_mut(&mut job.graph).node_mut(job.state.stage.0).unwrap();
         node.mode = mode;
-        assert!(node.set_param("exposure", id, ev));
+        assert!(node.set_param("ev", id, ev));
     }
 
     #[test]
@@ -639,7 +639,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut gallery = LiveThumbs::new(ctx.clone(), live, dir.path().to_owned(), 0);
         let wanted = session.visible().to_vec();
-        let develop = session.project.graph.nodes().find(|n| n.kind == NodeKind::Develop).unwrap().id;
+        let develop = session.project.graph.nodes().find(|n| n.kind == NodeKind::Exposure).unwrap().id;
         let target = ViewerTarget { node: Some(develop), image: Some(wanted[0]), image_pinned: true };
         let epoch = |gallery: &mut LiveThumbs, session: &mut Session| {
             gallery.request(&ctx, session, target, (&wanted, wanted.len()), false);
@@ -654,7 +654,7 @@ mod tests {
         let original = epoch(&mut gallery, &mut session);
         let node = session.project.graph.node_mut(develop).unwrap();
         node.mode = Mode::All;
-        assert!(node.set_param("exposure", wanted[0], 2.0));
+        assert!(node.set_param("ev", wanted[0], 2.0));
         let changed = epoch(&mut gallery, &mut session);
         for id in &wanted {
             assert_eq!(changed[id].key.1, (develop, None));
