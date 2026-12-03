@@ -1117,7 +1117,7 @@ fn is_zero_layer(v: &LayerId) -> bool {
 impl Node {
     /// A bypass is only defined for processing nodes with one image stream.
     pub fn supports_bypass(&self) -> bool {
-        matches!(self.kind, NodeKind::Exposure | NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::Blur | NodeKind::Contrast | NodeKind::DevelopTone | NodeKind::NoiseReduction | NodeKind::Develop | NodeKind::ToneCurve | NodeKind::HueSaturation | NodeKind::Sharpen | NodeKind::Vignette | NodeKind::BlackWhite | NodeKind::PointCurve | NodeKind::ColorWheels | NodeKind::Clarity | NodeKind::PixelSort | NodeKind::Lut)
+        matches!(self.kind, NodeKind::Exposure | NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::Blur | NodeKind::Contrast | NodeKind::DevelopTone | NodeKind::NoiseReduction | NodeKind::Develop | NodeKind::ToneCurve | NodeKind::HueSaturation | NodeKind::Sharpen | NodeKind::Vignette | NodeKind::BlackWhite | NodeKind::PointCurve | NodeKind::ColorWheels | NodeKind::Clarity | NodeKind::PixelSort | NodeKind::Lut | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::ColourRange)
     }
     pub fn is_bypassed(&self) -> bool { self.bypassed && self.supports_bypass() }
     /// The group definition of a Group node.

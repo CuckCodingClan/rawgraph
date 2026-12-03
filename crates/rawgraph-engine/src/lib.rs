@@ -4450,6 +4450,20 @@ mod tests {
     }
 
     #[test]
+    fn bypassed_maps_pass_their_input_through_without_running_a_model() {
+        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange] {
+            let mut g = Graph::new();
+            let src = g.add_node(NodeKind::Source, [0.0; 2]);
+            let map = g.add_node(kind, [0.0; 2]);
+            g.connect(src, map, 0).unwrap();
+            assert!(g.node(map).unwrap().supports_bypass(), "{kind:?}");
+            g.node_mut(map).unwrap().bypassed = true;
+            let p = TestProvider::default();
+            assert_eq!(*run(&g, map, A, &p, &mut Evaluator::new()), *run(&g, src, A, &p, &mut Evaluator::new()), "{kind:?}");
+        }
+    }
+
+    #[test]
     fn bypass_state_round_trips_and_unsupported_nodes_are_guarded() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0; 2]);
