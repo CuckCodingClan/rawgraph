@@ -119,7 +119,7 @@ the CPU for that frame; the status bar then says why.
 | Filter: Gaussian and Box, low and high pass | neighbourhood node | separable passes; radii from 16 px on use the same box-downscaled approximation as the CPU |
 | Sharpen | neighbourhood node | log-luminance guide, true Gaussian below 4 px, box blur above, soft limiter |
 | Filter with a connected radius map, Filter Lens/Motion/Radial/Diamond/Median/Bilateral, Sharpen with an amount map | CPU base | |
-| Clarity, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Pixel Sort, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
+| Clarity, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, Colour Range, Pixel Sort, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
 
 Measured on an RTX 3070 with the headless `slider_to_frame_cpu_against_gpu` test (1280 px
 picture, median of nine slider moves, evaluator time for the CPU, plan + chain + display for the
@@ -349,6 +349,12 @@ Choose **Adobe XMP** in an Export node to write ratings and colour labels for th
 ## Depth Map and Normal Map
 
 **Depth Map** outputs a grayscale relative-depth image (black near, white far; opaque alpha). It requires the opt-in CPU model and worker described in [Depth Map setup](depth-estimate.md). **Normal Map** interprets the linear luminance of its single image input as height and encodes normals as RGB, with strength, smoothing, and Flip Y. If you want near depth to represent higher terrain, invert luminance before the Normal Map. For predictable numeric heights from Generator, choose Data output. Export via **PNG 16-bit data map** at Original size to preserve the encoded channels without photo color transforms.
+
+## Colour Range
+
+**Colour Range** (Generators) turns colour ranges of its input into a grayscale intensity map: white where the pixel is selected, black where it is not. Set a Hue centre and width (the band wraps around 360, so centre 0 / width 20 selects 350 to 10), a Saturation range and a Luminance range, each with a Softness that feathers its edge, and optionally Invert. Add an input to an effect's slider (for example Exposure or Filter radius) and wire the Colour Range into it: white applies the full slider value, black leaves the pixel neutral.
+
+The selection reads the stored values, not the displayed picture, so it works on data maps. On a **Normal Map**, colour is the encoded direction (R = X, G = Y, B = Z, 0.5 = zero), so a hue band picks a facing direction and can drive an Exposure intensity for directional relighting. On a **Depth Map** (grey) use the Luminance range, for example to drive Filter radius for a depth blur. Grey pixels have no hue and are only selected when Hue width is 360. Colour Range runs on the CPU as the base of the GPU preview; preview and export use the same evaluation.
 
 ## Draw
 

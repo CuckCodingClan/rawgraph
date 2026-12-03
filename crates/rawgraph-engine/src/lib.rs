@@ -2223,6 +2223,16 @@ fn output_value(graph: &Graph, node: NodeId, port: usize, value: Value) -> Value
     }}) }
 }
 
+fn colour_range_params(node: &rawgraph_core::Node, image: ImageId) -> fx::ColourRange {
+    let p = |name: &str| node.param(name, image);
+    fx::ColourRange {
+        hue_center: p("hue_center"), hue_width: p("hue_width"), hue_soft: p("hue_soft"),
+        sat_min: p("sat_min"), sat_max: p("sat_max"), sat_soft: p("sat_soft"),
+        luma_min: p("luma_min"), luma_max: p("luma_max"), luma_soft: p("luma_soft"),
+        invert: node.toggle("invert", image),
+    }
+}
+
 fn luma(p: &[f32; 4]) -> f32 {
     color::AP1_LUMA[0] * p[0] + color::AP1_LUMA[1] * p[1] + color::AP1_LUMA[2] * p[2]
 }
@@ -2418,6 +2428,11 @@ fn compute(
                 Some(space) => fx::lut_apply(img, &lut, space, strength),
                 None => lut_display(img, &lut, strength, env.view_tone),
             }))
+        }
+        NodeKind::ColourRange => {
+            // Evaluated on the stored values (no display transform), so data maps select by their encoded channels.
+            let src = input_image(inputs, 0, id)?;
+            Ok(grayscale_rgba(fx::colour_range_mask(&src, &colour_range_params(node, image))))
         }
         NodeKind::NormalMap => {
             let src = input_image(inputs, 0, id)?;
@@ -7162,3 +7177,120 @@ mod lut_tests {
 
 #[cfg(test)]
 mod pano_tests;
+
+#[cfg(test)]
+mod colour_range_tests {
+    use super::*;
+
+    const A: ImageId = ImageId(1);
+
+    fn set(g: &mut Graph, n: NodeId, name: &str, v: f32) {
+        assert!(g.node_mut(n).unwrap().set_param(name, A, v));
+    }
+
+    /// Data-output solid colour generator (stored values, no display transform).
+    fn solid(g: &mut Graph, rgb: [f32; 3]) -> NodeId {
+        let n = g.add_node(NodeKind::Generator, [0.0; 2]);
+        for (k, v) in [("output", 1.0), ("type", 3.0), ("width", 4.0), ("height", 2.0), ("solid_r", rgb[0]), ("solid_g", rgb[1]), ("solid_b", rgb[2])] {
+            set(g, n, k, v);
+        }
+        n
+    }
+
+    fn eval(g: &Graph, n: NodeId, ev: &mut Evaluator, p: &TestProviderLite) -> Arc<ImageBuf> {
+        ev.eval_image(g, n, A, p, &CancelToken::new()).unwrap()
+    }
+
+    struct TestProviderLite;
+    impl ImageProvider for TestProviderLite {
+        fn image(&self, _: ImageId) -> Result<Arc<ImageBuf>, String> {
+            let mut img = ImageBuf::new(4, 2);
+            for y in 0..2 { for x in 0..4 { img.set_pixel(x, y, [0.1 + 0.1 * x as f32, 0.2, 0.3 + 0.1 * y as f32, 1.0]); } }
+            Ok(Arc::new(img))
+        }
+    }
+
+    #[test]
+    fn selects_stored_values_of_data_maps_independent_of_view_tone() {
+        // A flat Normal Map is stored as (0.5, 0.5, 1.0): hue 240, saturation 0.5.
+        for tone in [ToneMap::AcesFit, ToneMap::Clip] {
+            let mut g = Graph::new();
+            let gen = solid(&mut g, [0.5, 0.5, 0.5]);
+            let normals = g.add_node(NodeKind::NormalMap, [0.0; 2]);
+            let range = g.add_node(NodeKind::ColourRange, [0.0; 2]);
+            g.connect(gen, normals, 0).unwrap();
+            g.connect(normals, range, 0).unwrap();
+            for (k, v) in [("hue_center", 240.0), ("hue_width", 20.0), ("sat_min", 0.45), ("sat_max", 0.55)] { set(&mut g, range, k, v); }
+            let (mut ev, p) = (Evaluator::new(), TestProviderLite);
+            ev.set_view_tone(tone);
+            let out = eval(&g, range, &mut ev, &p);
+            for px in out.data().as_chunks::<4>().0 { assert_eq!(px, &[1.0, 1.0, 1.0, 1.0], "{tone:?}"); }
+            set(&mut g, range, "invert", 1.0);
+            let out = eval(&g, range, &mut ev, &p);
+            for px in out.data().as_chunks::<4>().0 { assert_eq!(px, &[0.0, 0.0, 0.0, 1.0], "{tone:?}"); }
+        }
+    }
+
+    #[test]
+    fn map_drives_exposure_intensity_slider_relative() {
+        let (mut ev, p) = (Evaluator::new(), TestProviderLite);
+        let base = p.image(A).unwrap();
+        let mut results = Vec::new();
+        for (rgb, white) in [([1.0, 0.0, 0.0], true), ([0.0, 0.0, 1.0], false)] {
+            let mut g = Graph::new();
+            let src = g.add_node(NodeKind::Source, [0.0; 2]);
+            let gen = solid(&mut g, rgb);
+            let range = g.add_node(NodeKind::ColourRange, [0.0; 2]);
+            let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
+            g.connect(gen, range, 0).unwrap();
+            g.connect(src, exp, 0).unwrap();
+            set(&mut g, exp, "ev", 1.5);
+            set(&mut g, range, "hue_center", 0.0);
+            set(&mut g, range, "hue_width", 40.0);
+            let port = g.expose_parameter(exp, "ev", PortType::Images).unwrap();
+            g.connect(range, exp, port).unwrap();
+            let out = eval(&g, exp, &mut ev, &p);
+            let n = (base.width() * base.height()) as usize;
+            let expected = if white { modified_arc(&base, |i| ops::exposure_mapped(i, &vec![1.5; n])) } else { base.clone() };
+            // White = full slider value, black = neutral (0 EV, picture unchanged).
+            assert_eq!(*out, *expected, "white={white}");
+            results.push(out);
+        }
+        assert_ne!(*results[0], *results[1]);
+    }
+
+    #[test]
+    fn param_changes_invalidate_the_cache() {
+        let mut g = Graph::new();
+        let gen = solid(&mut g, [1.0, 0.0, 0.0]);
+        let range = g.add_node(NodeKind::ColourRange, [0.0; 2]);
+        g.connect(gen, range, 0).unwrap();
+        set(&mut g, range, "hue_width", 40.0);
+        let (mut ev, p) = (Evaluator::new(), TestProviderLite);
+        let first = eval(&g, range, &mut ev, &p);
+        let again = eval(&g, range, &mut ev, &p);
+        assert!(Arc::ptr_eq(&first, &again), "unchanged settings hit the cache");
+        for (name, value) in [("hue_center", 180.0), ("hue_soft", 20.0), ("sat_min", 0.2), ("sat_max", 0.5), ("sat_soft", 0.1), ("luma_min", 0.1), ("luma_max", 0.9), ("luma_soft", 0.2), ("invert", 1.0)] {
+            let before = ev.misses();
+            let _ = eval(&g, range, &mut ev, &p);
+            set(&mut g, range, name, value);
+            let _ = eval(&g, range, &mut ev, &p);
+            assert!(ev.misses() > before, "{name} must invalidate");
+        }
+        // A selected red pixel turns black once the band moves away.
+        set(&mut g, range, "invert", 0.0);
+        set(&mut g, range, "hue_center", 0.0);
+        set(&mut g, range, "sat_min", 0.0);
+        set(&mut g, range, "sat_max", 1.0);
+        set(&mut g, range, "luma_min", 0.0);
+        set(&mut g, range, "luma_max", 1.0);
+        let on = eval(&g, range, &mut ev, &p);
+        set(&mut g, range, "hue_center", 180.0);
+        let off = eval(&g, range, &mut ev, &p);
+        assert_eq!((on.pixel(0, 0)[0], off.pixel(0, 0)[0]), (1.0, 0.0));
+        // Serialization keeps every setting.
+        let restored = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(restored, g);
+        assert_eq!(*eval(&restored, range, &mut Evaluator::new(), &p), *off);
+    }
+}

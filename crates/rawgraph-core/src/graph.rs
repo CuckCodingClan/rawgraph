@@ -121,6 +121,8 @@ pub enum NodeKind {
     Group,
     /// Stitches each panorama sequence (image group) into one wide image.
     Panorama,
+    /// Selects pixels by hue, saturation and luminance range; outputs a grayscale map (white = selected).
+    ColourRange,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -350,6 +352,20 @@ const COLOR_WHEELS_PARAMS: &[ParamSpec] = &[
     p("gain_r", "Gain red", "EV", -2.0, 2.0, 0.0),
     p("gain_g", "Gain green", "EV", -2.0, 2.0, 0.0),
     p("gain_b", "Gain blue", "EV", -2.0, 2.0, 0.0),
+];
+// Colour Range: hue band (centre + full width, degrees, wraps at 360), saturation and luminance
+// ranges (0..1 of the stored values) and a feather for each. Defaults select everything.
+const COLOUR_RANGE_PARAMS: &[ParamSpec] = &[
+    p("hue_center", "Hue centre", "deg", 0.0, 360.0, 0.0),
+    p("hue_width", "Hue width", "deg", 0.0, 360.0, 360.0),
+    p("hue_soft", "Hue softness", "deg", 0.0, 180.0, 0.0),
+    p("sat_min", "Saturation min", "", 0.0, 1.0, 0.0),
+    p("sat_max", "Saturation max", "", 0.0, 1.0, 1.0),
+    p("sat_soft", "Saturation softness", "", 0.0, 1.0, 0.0),
+    p("luma_min", "Luminance min", "", 0.0, 1.0, 0.0),
+    p("luma_max", "Luminance max", "", 0.0, 1.0, 1.0),
+    p("luma_soft", "Luminance softness", "", 0.0, 1.0, 0.0),
+    toggle("invert", "Invert", false),
 ];
 const CLARITY_PARAMS: &[ParamSpec] = &[
     p("clarity", "Clarity", "", -1.0, 1.0, 0.0),
@@ -682,7 +698,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 34] = [
+    pub const ALL: [NodeKind; 35] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
@@ -719,6 +735,7 @@ impl NodeKind {
         NodeKind::Lut,
         NodeKind::HdrMerge,
         NodeKind::Panorama,
+        NodeKind::ColourRange,
     ];
 
     /// Menu group of this kind.
@@ -737,7 +754,7 @@ impl NodeKind {
             NodeKind::Transform | NodeKind::LensManual => "Geometry",
             NodeKind::Vignette | NodeKind::PixelSort => "Effects",
             NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => "Collection",
-            NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator => "Generators",
+            NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange => "Generators",
             NodeKind::Group => "Structure",
         }
     }
@@ -781,6 +798,7 @@ impl NodeKind {
             NodeKind::HdrMerge => "HDR Merge",
             NodeKind::Group => "Group",
             NodeKind::Panorama => "Panorama",
+            NodeKind::ColourRange => "Colour Range",
         }
     }
 
@@ -822,6 +840,7 @@ impl NodeKind {
             NodeKind::Lut => LUT_PARAMS,
             NodeKind::HdrMerge => HDR_MERGE_PARAMS,
             NodeKind::Panorama => PANORAMA_PARAMS,
+            NodeKind::ColourRange => COLOUR_RANGE_PARAMS,
         }
     }
 
@@ -3443,6 +3462,7 @@ mod tests {
             (NodeKind::Clarity, "Clarity / Texture", "Detail"),
             (NodeKind::HdrMerge, "HDR Merge", "Collection"),
             (NodeKind::Panorama, "Panorama", "Collection"),
+            (NodeKind::ColourRange, "Colour Range", "Generators"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
         for (kind, label, category) in labels {

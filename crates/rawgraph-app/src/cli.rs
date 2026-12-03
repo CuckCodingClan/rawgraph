@@ -408,6 +408,7 @@ pub fn parse_kind(name: &str) -> Option<rawgraph_core::NodeKind> {
         "draw" => return Some(NodeKind::Draw),
         "split" | "metadatasplit" => return Some(NodeKind::MetadataSplit),
         "wheels" | "colorwheels" | "lgg" | "liftgammagain" => return Some(NodeKind::ColorWheels),
+        "colorrange" | "colourrange" | "mask" => return Some(NodeKind::ColourRange),
         "clarity" | "texture" | "claritytexture" => return Some(NodeKind::Clarity),
         _ => {}
     }
