@@ -382,14 +382,17 @@ impl ScopePanel {
                         egui::ComboBox::from_id_salt("kind").selected_text(pane.kind.short()).width(selector_width).show_ui(ui, |ui| {
                             for kind in ScopeKind::ALL { ui.selectable_value(&mut pane.kind, kind, kind.title()); }
                         });
-                        let (settings_response, _) = egui::containers::menu::MenuButton::from_button(egui::Button::new("").min_size(egui::vec2(22.0, 20.0))).ui(ui, |ui| {
+                        let (settings_response, _) = egui::containers::menu::MenuButton::from_button(egui::Button::new("").min_size(egui::vec2(22.0, 20.0)))
+                            // Stay open while sliders are dragged, clicked or double-click reset.
+                            .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+                            .ui(ui, |ui| {
                             ui.checkbox(&mut pane.style.graticule, "Graticule");
                             ui.checkbox(&mut pane.style.readout, "Hover readout");
                             match pane.kind {
                                 ScopeKind::Histogram => {
                                     for mode in HistogramMode::ALL { ui.selectable_value(&mut pane.style.histogram_mode, mode, mode.label()); }
                                     ui.checkbox(&mut pane.style.histogram_log, "Logarithmic");
-                                    ui.add(egui::Slider::new(&mut pane.style.gain, 0.25..=4.0).text("Gain"));
+                                    crate::two_line_slider::two_line(ui, &mut pane.style.gain, 0.25..=4.0, 1.0, false, "Gain", 3);
                                 }
                                 ScopeKind::Vectorscope => {
                                     ui.checkbox(&mut pane.style.zoom, "Zoom 2×");
@@ -412,7 +415,7 @@ impl ScopePanel {
                                 }
                             }
                             if pane.kind != ScopeKind::Histogram {
-                                ui.add(egui::Slider::new(&mut pane.style.gain, 0.25..=4.0).logarithmic(true).text("Gain"));
+                                crate::two_line_slider::two_line(ui, &mut pane.style.gain, 0.25..=4.0, 1.0, true, "Gain", 3);
                                 ui.checkbox(&mut pane.style.colourise, "Colorize");
                                 if matches!(pane.kind, ScopeKind::Waveform | ScopeKind::Parade) {
                                     ui.checkbox(&mut pane.style.glow, "Glow");
@@ -539,9 +542,13 @@ mod tests {
         assert!(panel.panes[0].style.zoom);
         assert_eq!(panel.panes[0].kind, ScopeKind::Vectorscope);
         frame(&mut panel, &ctx, vec![]);
-        let p = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("scope-settings-test", 0))).unwrap());
-        click(&mut panel, &ctx, p);
-        let out = frame(&mut panel, &ctx, vec![]);
+        // The menu stays open after an item click (sliders need that); reopen only if closed.
+        let mut out = frame(&mut panel, &ctx, vec![]);
+        if find_text(&out, "Reset pane settings").is_empty() {
+            let p = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("scope-settings-test", 0))).unwrap());
+            click(&mut panel, &ctx, p);
+            out = frame(&mut panel, &ctx, vec![]);
+        }
         let p = find_text(&out, "Reset pane settings")[0];
         click(&mut panel, &ctx, p);
         assert!(!panel.panes[0].style.zoom);
@@ -666,5 +673,46 @@ mod tests {
         assert_eq!(p.title(ScopeKind::Parade), "YCbCr Parade");
         assert_eq!(p.title(ScopeKind::Waveform), "Waveform (G)");
         assert_eq!(p.title(ScopeKind::Histogram), "Histogram");
+    }
+
+    #[test]
+    fn pane_gain_sliders_are_two_line_and_drag_and_reset_in_the_menu() {
+        for (kind, log) in [(ScopeKind::Histogram, false), (ScopeKind::Waveform, true)] {
+            let ctx = egui::Context::default();
+            let mut panel = ScopePanel::new();
+            panel.layout = PanelLayout::Single(kind);
+            frame(&mut panel, &ctx, vec![]);
+            frame(&mut panel, &ctx, vec![]);
+            let p = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("scope-settings-test", 0))).unwrap());
+            click(&mut panel, &ctx, p);
+            let out = frame(&mut panel, &ctx, vec![]);
+            let label = find_text(&out, "Gain")[0];
+            // The menu paints the track 4 px line under the label; locate it from the shapes.
+            fn track(shape: &egui::Shape, label: egui::Pos2, best: &mut Option<[egui::Pos2; 2]>) {
+                match shape {
+                    egui::Shape::LineSegment { points, stroke } if stroke.width == 4.0 && points[0].y > label.y && (points[0].x - label.x).abs() < 60.0 => {
+                        if best.is_none_or(|b| points[0].y < b[0].y) { *best = Some(*points); }
+                    }
+                    egui::Shape::Vec(v) => for s in v { track(s, label, best); },
+                    _ => {}
+                }
+            }
+            let mut best = None;
+            for s in &out.shapes { track(&s.shape, label, &mut best); }
+            let [l, r] = best.expect("gain track under its label");
+            assert!(r.x - l.x > 80.0, "gain track must be full width, was {}", r.x - l.x);
+            let at = |f: f32| egui::pos2(l.x + (r.x - l.x) * f, l.y);
+            let press = |p, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            frame(&mut panel, &ctx, vec![egui::Event::PointerMoved(at(0.9))]);
+            frame(&mut panel, &ctx, vec![press(at(0.9), true)]);
+            frame(&mut panel, &ctx, vec![egui::Event::PointerMoved(at(0.8))]);
+            frame(&mut panel, &ctx, vec![press(at(0.8), false)]);
+            let high = panel.panes[0].style.gain;
+            assert!(high > 1.2, "{kind:?}: drag should raise gain, got {high}");
+            assert_eq!(log, kind != ScopeKind::Histogram);
+            // Double-clicking the label resets to the default gain.
+            for _ in 0..2 { click(&mut panel, &ctx, label); }
+            assert!((panel.panes[0].style.gain - 1.0).abs() < 1e-3, "{kind:?}: reset gave {}", panel.panes[0].style.gain);
+        }
     }
 }

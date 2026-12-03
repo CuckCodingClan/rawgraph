@@ -409,11 +409,6 @@ fn combo(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, curren
     picked
 }
 
-fn slider(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, enabled: bool) -> egui::Response {
-    ui.spacing_mut().slider_width = (ui.available_width() - 76.0).max(80.0);
-    ui.add_enabled(enabled, egui::Slider::new(value, min..=max).clamping(egui::SliderClamping::Always).max_decimals(3))
-}
-
 // ------------------------------------------------------------------------------- Source UI
 
 pub fn source_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId) {
@@ -662,8 +657,7 @@ fn layer_row(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: ImageI
             if let Some(i) = combo(ui, (id.0, lid, "blend"), blend, &LAYER_BLEND_MODES, &|_| None, state.blend_enabled) {
                 blend = i;
             }
-            ui.label("Opacity");
-            slider(ui, &mut opacity, 0.0, 1.0, true);
+            crate::fine_slider::two_line(ui, &mut opacity, 0.0..=1.0, 1.0, false, "Opacity", 3);
             ui.label("Fit");
             if let Some(i) = combo(ui, (id.0, lid, "fit"), fit, &LAYER_FITS, &|_| None, state.fit_enabled) {
                 fit = i;
@@ -836,17 +830,6 @@ pub fn export_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, imag
                 ui.end_row();
             }
 
-            let q_ok = quality_applies(spec.format) && !(spec.format == ExportFileFormat::Webp && spec.webp_lossless);
-            ui.label("Quality").on_hover_text("Applies to JPEG, AVIF, HEIC and lossy WebP");
-            ui.vertical(|ui| {
-                ui.set_width(ctrl_w);
-                let mut q = f32::from(spec.quality);
-                if slider(ui, &mut q, 1.0, 100.0, q_ok).changed() {
-                    new_values.push(("quality", q.round()));
-                }
-            });
-            ui.end_row();
-
             if spec.format == ExportFileFormat::Webp {
                 ui.label("Compression");
                 let mut lossless = spec.webp_lossless;
@@ -865,28 +848,12 @@ pub fn export_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, imag
                 }
             });
             ui.end_row();
-            match size_i {
-                1 => {
-                    ui.label("Long edge");
-                    let mut v = node.param("long_edge", image);
-                    let r = ui.add(egui::DragValue::new(&mut v).range(16.0..=32000.0).speed(8.0).max_decimals(0).suffix(" px")).on_hover_text("Never enlarges the picture");
-                    if r.changed() {
-                        new_values.push(("long_edge", v.round()));
-                    }
-                    ui.end_row();
-                }
-                2 => {
-                    ui.label("Percent");
-                    let mut v = node.param("percent", image);
-                    ui.vertical(|ui| {
-                        ui.set_width(ctrl_w);
-                        if slider(ui, &mut v, 1.0, 100.0, true).changed() {
-                            new_values.push(("percent", v.round()));
-                        }
-                    });
-                    ui.end_row();
-                }
-                _ => {}
+            if size_i == 1 {
+                ui.label("Long edge");
+                let mut v = node.param("long_edge", image);
+                let r = ui.add(egui::DragValue::new(&mut v).range(16.0..=32000.0).speed(8.0).max_decimals(0).suffix(" px")).on_hover_text("Never enlarges the picture");
+                if r.changed() { new_values.push(("long_edge", v.round())); }
+                ui.end_row();
             }
 
             let space_ok = colour_space_applies(spec.format);
@@ -985,6 +952,16 @@ pub fn export_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, imag
                 ui.end_row();
             }
         });
+        let q_ok = quality_applies(spec.format) && !(spec.format == ExportFileFormat::Webp && spec.webp_lossless);
+        let mut q = f32::from(spec.quality);
+        let changed = ui.add_enabled_ui(q_ok, |ui| crate::fine_slider::two_line(ui, &mut q, 1.0..=100.0, 92.0, false, "Quality", 0)).inner.on_hover_text("Applies to JPEG, AVIF, HEIC and lossy WebP").changed();
+        if changed { new_values.push(("quality", q.round())); }
+        if node.choice("size", image) == 2 {
+            let mut percent = node.param("percent", image);
+            if crate::fine_slider::two_line(ui, &mut percent, 1.0..=100.0, 100.0, false, "Percent", 0).changed() {
+                new_values.push(("percent", percent.round()));
+            }
+        }
     });
 
     if spec.format == ExportFileFormat::Xmp {
@@ -1435,5 +1412,24 @@ mod lut_file_tests {
         let long = "a".repeat(rawgraph_core::export::MAX_EXPORT_TEXT_CHARS + 1);
         let e = set_lut_file(&mut g, lut, ImageId(1), Some(long)).unwrap_err();
         assert!(e.contains("too long") && e.contains("1024"), "{e}");
+    }
+
+    #[test]
+    fn layer_opacity_and_export_sliders_drag_and_reset_through_the_ui() {
+        use crate::fine_slider::testing::assert_drag_and_label_reset;
+        let image = ImageId(1);
+        let (mut s, layer) = { let mut s = crate::session::tests::demo_session(); let src = s.project.graph.add_node(NodeKind::Source, [0.0, 0.0]);
+            let layer = s.project.graph.add_node(NodeKind::Layer, [0.0, 0.0]); s.project.graph.connect(src, layer, 0).unwrap(); (s, layer) };
+        let image = if s.current_image() == ImageId(0) { image } else { s.current_image() };
+        assert_drag_and_label_reset(400.0, "Opacity", 1.0, |ui| { layer_row(ui, &mut s, layer, image, 0, true); rawgraph_core::layer_settings(s.project.graph.node(layer).unwrap(), 0, image).opacity });
+
+        for (label, size) in [("Quality", 0.0_f32), ("Percent", 2.0)] {
+            let mut s = crate::session::tests::demo_session();
+            let export = s.project.graph.add_node(NodeKind::Export, [0.0, 0.0]);
+            let image = s.current_image();
+            s.project.graph.node_mut(export).unwrap().set_param("size", image, size);
+            let (name, default) = if label == "Quality" { ("quality", 92.0) } else { ("percent", 100.0) };
+            assert_drag_and_label_reset(420.0, label, default, |ui| { export_section(ui, &mut s, export, image); s.project.graph.node(export).unwrap().param(name, image) });
+        }
     }
 }

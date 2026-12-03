@@ -3291,6 +3291,13 @@ Click to dismiss")).clicked();
         }
     }
 
+    fn exposure_slider(ui: &mut egui::Ui, exposure_ev: &mut f32) {
+        ui.allocate_ui_with_layout(egui::vec2(180.0, 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(180.0);
+            crate::fine_slider::two_line(ui, exposure_ev, -6.0..=6.0, 0.0, false, "Display exposure (EV)", 2).on_hover_text("Preview and scopes only. Double-click the slider or label to reset.");
+        });
+    }
+
     fn viewer_area(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
         ui.horizontal(|ui| {
             if ui.selectable_label(self.compare.active(), "Split").on_hover_text("Toggle split viewer (C)").clicked() { cmds.push(Command::Compare); }
@@ -3303,8 +3310,7 @@ Click to dismiss")).clicked();
             }
             ui.label(if pinned { "Pinned" } else { "Following selection" });
             ui.separator();
-            let label = ui.add(egui::Label::new("Display exposure (EV)").sense(egui::Sense::click())).on_hover_text("Preview and scopes only. Double-click the slider or label to reset.");
-            crate::fine_slider::show(ui, &mut self.session.view.exposure_ev, -6.0..=6.0, 0.0, false, &label, 100.0, 2);
+            Self::exposure_slider(ui, &mut self.session.view.exposure_ev);
         });
         if self.compare.active() {
             self.compare_area(ui);
@@ -4174,6 +4180,18 @@ mod tests {
     fn headless_app(dir: &std::path::Path) -> App {
         let ctx = egui::Context::default();
         App::new(&eframe::CreationContext::_new_kittest(ctx), Cli { demo: true, data_dir: Some(dir.to_owned()), ..Default::default() })
+    }
+
+    #[test]
+    fn viewer_exposure_slider_is_two_line_and_drags_and_resets() {
+        use crate::fine_slider::testing::{assert_drag_and_label_reset, Rig};
+        let mut ev = 1.5_f32;
+        assert_drag_and_label_reset(600.0, "Display exposure (EV)", 0.0, |ui| { App::exposure_slider(ui, &mut ev); ev });
+        let mut ev = 0.0_f32;
+        let mut ui_fn = |ui: &mut egui::Ui| App::exposure_slider(ui, &mut ev);
+        let rig = Rig::new(600.0, "Display exposure (EV)", &mut ui_fn);
+        assert!(rig.track_len() > 150.0, "track must fill the 180 px toolbar cell, got {}", rig.track_len());
+        assert!(rig.track(0.5).y > rig.label.center().y, "track sits on its own line below the label");
     }
 
     #[test]

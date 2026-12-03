@@ -634,7 +634,7 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
             menu_resp = Some(resp);
         }
         WidgetKind::Slider | WidgetKind::LogSlider => {
-            menu_resp = Some(slider_row(ui, spec, &mut value, &label, filter_radius, kind == WidgetKind::LogSlider, false, EDITOR_WIDTH));
+            menu_resp = Some(slider_row(ui, spec, &mut value, &label, filter_radius, kind == WidgetKind::LogSlider));
         }
     }
     if let Some(r) = menu_resp {
@@ -649,10 +649,6 @@ fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core
 const EDITOR_WIDTH: f32 = 64.0;
 /// Narrowest track that still reads as a slider.
 const MIN_TRACK: f32 = 48.0;
-/// The same for the two halves of a paired X / Y row.
-const PAIR_EDITOR_WIDTH: f32 = 56.0;
-const PAIR_MIN_TRACK: f32 = 32.0;
-
 fn label_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color()).size().x)
 }
@@ -662,58 +658,23 @@ fn fits_inline(ui: &egui::Ui, label: &str) -> bool {
     ui.available_width() >= label_width(ui, label) + MIN_TRACK + EDITOR_WIDTH + ui.spacing().item_spacing.x * 2.0
 }
 
-/// One slider: label, track and editable value on a single row when it fits, stacked otherwise.
-/// `force_inline` keeps the row horizontal (the caller has checked the width).
-#[allow(clippy::too_many_arguments)]
-fn slider_row(ui: &mut egui::Ui, spec: &rawgraph_core::graph::ParamSpec, value: &mut f32, label: &str, filter_radius: bool, log: bool, force_inline: bool, editor_width: f32) -> egui::Response {
-    let spacing = ui.spacing().item_spacing.x;
-    let inline = force_inline || fits_inline(ui, label);
-    let draw = |ui: &mut egui::Ui, value: &mut f32| {
-        let label_resp = ui.add(egui::Label::new(label.to_owned()).sense(egui::Sense::click())).on_hover_text("Double-click to reset to the default");
-        let width = (ui.available_width() - editor_width - spacing).max(20.0);
-        if filter_radius {
-            let mut percent = *value / 10.0;
-            if crate::fine_slider::show_with_editor_width(ui, &mut percent, 0.0..=100.0, spec.default / 10.0, true, &label_resp, width, 3, Some(editor_width)).changed() { *value = percent * 10.0; }
-        } else {
-            crate::fine_slider::show_with_editor_width(ui, value, spec.min..=spec.max, spec.default, log, &label_resp, width, 3, Some(editor_width));
-        }
-        label_resp
-    };
-    if inline { ui.horizontal(|ui| draw(ui, value)).inner } else { draw(ui, value) }
+/// One slider with its numeric value above the full-width track.
+fn slider_row(ui: &mut egui::Ui, spec: &rawgraph_core::graph::ParamSpec, value: &mut f32, label: &str, filter_radius: bool, log: bool) -> egui::Response {
+    if filter_radius {
+        let mut percent = *value / 10.0;
+        let response = crate::fine_slider::two_line(ui, &mut percent, 0.0..=100.0, spec.default / 10.0, true, label, 3);
+        if response.changed() { *value = percent * 10.0; }
+        response
+    } else {
+        crate::fine_slider::two_line(ui, value, spec.min..=spec.max, spec.default, log, label, 3)
+    }
 }
 
-/// Two related normalised sliders (such as a centre X / Y) side by side under one caption when
-/// both fit; two ordinary rows otherwise. Each keeps its own range, default and publish menu.
-fn param_pair(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::NodeId, names: [&str; 2], labels: [&str; 3], image: rawgraph_core::ImageId) {
-    let [caption, short_x, short_y] = labels;
-    let short = [short_x, short_y];
+/// Paired parameters are stacked so each track uses the whole panel width.
+fn param_pair(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::NodeId, names: [&str; 2], _labels: [&str; 3], image: rawgraph_core::ImageId) {
     let kind = session.project.graph.node(id).map_or(NodeKind::Source, |n| n.kind);
-    let (Some(sx), Some(sy)) = (kind.param_spec(names[0]), kind.param_spec(names[1])) else { return };
-    let specs = [sx, sy];
-    let spacing = ui.spacing().item_spacing.x;
-    let need = label_width(ui, caption) + spacing + 2.0 * (label_width(ui, short[0]).max(label_width(ui, short[1])) + PAIR_MIN_TRACK + PAIR_EDITOR_WIDTH + spacing * 2.0) + spacing;
-    if ui.available_width() < need {
-        for spec in specs { param_widget(ui, session, id, spec, image); }
-        return;
-    }
-    let mut values = specs.map(|s| session.project.graph.node(id).map_or(s.default, |n| n.param(s.name, image)));
-    let before = values;
-    let mut resps = Vec::new();
-    ui.horizontal(|ui| {
-        ui.label(caption);
-        let half = ((ui.available_width() - spacing) / 2.0).max(0.0);
-        for i in 0..2 {
-            ui.allocate_ui_with_layout(egui::vec2(half, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                resps.push(slider_row(ui, specs[i], &mut values[i], short[i], false, false, true, PAIR_EDITOR_WIDTH));
-            });
-        }
-    });
-    for i in 0..2 {
-        publish_menu(&resps[i], session, id, specs[i]);
-        if (values[i] - before[i]).abs() > f32::EPSILON {
-            // Like every other control: in Individual mode the edit reaches all selected photos.
-            session.set_param_selected(id, image, specs[i].name, values[i]);
-        }
+    for name in names {
+        if let Some(spec) = kind.param_spec(name) { param_widget(ui, session, id, spec, image); }
     }
 }
 
@@ -1162,7 +1123,7 @@ mod tests {
         s.project.graph.node_mut(id).unwrap().set_param("type", image, 0.0);
         s.project.graph.node_mut(id).unwrap().set_param("gradient_style", image, 1.0);
         let text = inspector_text(&mut s);
-        assert!(text.contains("Gradient angle") && text.contains("Scale (%)"), "radial axes and rotation: {text}");
+        assert!(text.contains("Gradient angle") && text.contains("Gradient scale (%)") && text.contains("Radial scale Y (%)"), "radial axes and rotation: {text}");
     }
 
     #[test]
@@ -1398,7 +1359,7 @@ mod tests {
         }
         m.history = crate::history::History::new(&m.s.project.graph);
         let label = m.label("Exposure (stops)");
-        m.click(egui::pos2(label.max.x + 90.0, label.center().y));
+        m.click(egui::pos2(label.max.x + 90.0, label.max.y + 13.0));
         let moved = m.param("ev", m.selected[2]);
         assert!(moved != 0.0 && moved != 0.25, "the slider moved: {moved}");
         for img in m.selected {
@@ -1416,7 +1377,7 @@ mod tests {
     fn all_mode_and_a_single_selection_are_unchanged() {
         let mut m = Multi::new(NodeKind::Exposure);
         let label = m.label("Exposure (stops)");
-        m.click(egui::pos2(label.max.x + 90.0, label.center().y));
+        m.click(egui::pos2(label.max.x + 90.0, label.max.y + 13.0));
         let n = m.s.project.graph.node(m.id).unwrap();
         assert_eq!(n.individual_count(), 0, "All mode writes the shared value");
         assert!(n.param("ev", m.other) != 0.0, "the shared value reaches every photo");
@@ -1426,7 +1387,7 @@ mod tests {
         m.s.click_image(ids[0], false, false, &ids);
         m.frame(vec![]);
         let label = m.label("Exposure (stops)");
-        m.click(egui::pos2(label.max.x + 90.0, label.center().y));
+        m.click(egui::pos2(label.max.x + 90.0, label.max.y + 13.0));
         assert!(m.param("ev", ids[0]) != 0.0);
         assert_eq!(m.param("ev", ids[1]), 0.0, "a single selection edits one photo");
         assert_eq!(m.s.project.graph.node(m.id).unwrap().individual_count(), 1);
