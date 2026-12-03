@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 mod group;
 
-pub use group::{GroupDef, GroupPort, MacroFile, Published, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
+pub use group::{develop_preset, GroupDef, GroupPort, MacroFile, Published, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
 pub use crate::capture::path_in_folder;
 use crate::capture::{name_key, CaptureInfo, Measure};
 use crate::color::OUTPUT_SPACES;
