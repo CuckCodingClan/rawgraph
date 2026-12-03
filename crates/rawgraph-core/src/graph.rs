@@ -69,7 +69,6 @@ pub enum NodeKind {
     Blur,
     Output,
     Contrast,
-    HighlightsShadows,
     NoiseReduction,
     /// Decides which images of the incoming collection stay in it; pixels pass through.
     MetadataFilter,
@@ -318,7 +317,10 @@ const WHITE_BALANCE_PARAMS: &[ParamSpec] = &[
     p("temp", "Temperature shift", "mired", -150.0, 150.0, 0.0),
     p("tint", "Tint shift", "", -100.0, 100.0, 0.0),
 ];
-const SATURATION_PARAMS: &[ParamSpec] = &[p("amount", "Saturation", "x", 0.0, 2.0, 1.0)];
+const SATURATION_PARAMS: &[ParamSpec] = &[
+    p("vibrance", "Vibrance", "", -1.0, 1.0, 0.0),
+    p("amount", "Saturation", "x", 0.0, 2.0, 1.0),
+];
 // Radius as per-mille of the long edge, so preview and export agree.
 const BLUR_PARAMS: &[ParamSpec] = &[
     plog("radius", "Radius", "\u{2030} of long edge", 0.0, 1000.0, 5.0),
@@ -329,10 +331,6 @@ const BLUR_PARAMS: &[ParamSpec] = &[
 const CONTRAST_PARAMS: &[ParamSpec] = &[
     p("amount", "Amount", "", -1.0, 1.0, 0.0),
     plog("pivot", "Pivot", "scene linear", 0.02, 1.0, 0.18),
-];
-const HIGHLIGHTS_SHADOWS_PARAMS: &[ParamSpec] = &[
-    p("highlights", "Highlights", "", -1.0, 1.0, 0.0),
-    p("shadows", "Shadows", "", -1.0, 1.0, 0.0),
 ];
 const NOISE_REDUCTION_PARAMS: &[ParamSpec] = &[
     p("luma", "Luma", "", 0.0, 1.0, 0.0),
@@ -415,25 +413,17 @@ const DEVELOP_TONE_PARAMS: &[ParamSpec] = &[
     p("whites", "White", "", -1.0, 1.0, 0.0),
     p("blacks", "Black", "", -1.0, 1.0, 0.0),
 ];
+// Raw stage only: white balance and the RAW baseline. Tone and colour live in their own
+// small nodes (Exposure, Contrast, Tone, Presence) composed by the Develop preset group.
 const DEVELOP_PARAMS: &[ParamSpec] = &[
-    p("exposure", "Exposure", "EV", -5.0, 5.0, 0.0),
-    p("contrast", "Contrast", "", -1.0, 1.0, 0.0),
-    p("highlights", "Lights", "", -1.0, 1.0, 0.0),
-    p("shadows", "Shadows", "", -1.0, 1.0, 0.0),
-    p("whites", "White", "", -1.0, 1.0, 0.0),
-    p("blacks", "Black", "", -1.0, 1.0, 0.0),
     choice("wb", "White balance", WB_OPTIONS, 0),
     plog("temperature", "Temperature", "K", 2000.0, 25000.0, 6500.0),
     p("tint", "Tint", "", -150.0, 150.0, 0.0),
-    p("vibrance", "Dynamic", "", -1.0, 1.0, 0.0),
-    p("saturation", "Saturation", "", -1.0, 1.0, 0.0),
     toggle("baseline", "Baseline exposure", true),
     p("baseline_default", "Default baseline", "EV", -2.0, 3.0, 0.35),
     // Rendering offset for RAW files, calibrated against embedded camera previews
     // (see examples/calibrate_brightness.rs).
     p("brightness", "Brightness", "EV", -3.0, 3.0, 1.6),
-    // Off: local Lights/Shadows/White/Black (the default). On: the older pointwise curves.
-    toggle("legacy_tone", "Legacy tone", false),
 ];
 const TONE_CURVE_PARAMS: &[ParamSpec] = &[
     p("shadows", "Shadows", "", -1.0, 1.0, 0.0),
@@ -680,7 +670,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 36] = [
+    pub const ALL: [NodeKind; 35] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
@@ -690,7 +680,6 @@ impl NodeKind {
         NodeKind::Blur,
         NodeKind::Output,
         NodeKind::Contrast,
-        NodeKind::HighlightsShadows,
         NodeKind::NoiseReduction,
         NodeKind::MetadataFilter,
         NodeKind::Merge,
@@ -728,7 +717,6 @@ impl NodeKind {
             NodeKind::Develop | NodeKind::DevelopTone | NodeKind::CaptureEv => "Develop",
             NodeKind::Exposure
             | NodeKind::Contrast
-            | NodeKind::HighlightsShadows
             | NodeKind::ToneCurve
             | NodeKind::PointCurve => "Tone",
             NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
@@ -748,12 +736,11 @@ impl NodeKind {
             NodeKind::CaptureEv => "Capture EV",
             NodeKind::Exposure => "Exposure",
             NodeKind::WhiteBalance => "White Balance (relative)",
-            NodeKind::Saturation => "Saturation",
+            NodeKind::Saturation => "Presence",
 
             NodeKind::Blur => "Filter",
             NodeKind::Output => "Output",
             NodeKind::Contrast => "Contrast",
-            NodeKind::HighlightsShadows => "Highlights / Shadows",
             NodeKind::NoiseReduction => "Noise Reduction",
             NodeKind::MetadataFilter => "Metadata Filter",
             NodeKind::Merge => "Merge",
@@ -800,7 +787,6 @@ impl NodeKind {
 
             NodeKind::Blur => BLUR_PARAMS,
             NodeKind::Contrast => CONTRAST_PARAMS,
-            NodeKind::HighlightsShadows => HIGHLIGHTS_SHADOWS_PARAMS,
             NodeKind::NoiseReduction => NOISE_REDUCTION_PARAMS,
             NodeKind::MetadataFilter => METADATA_FILTER_PARAMS,
             NodeKind::Develop => DEVELOP_PARAMS,
@@ -1645,10 +1631,10 @@ impl Graph {
     /// Parameters with implemented per-pixel evaluation.
     pub fn supported_parameter_inputs(kind: NodeKind) -> &'static [&'static str] {
         match kind {
-            NodeKind::Develop => &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"],
             NodeKind::DevelopTone => &["highlights", "shadows", "whites", "blacks"],
             NodeKind::Exposure => &["ev"],
-            NodeKind::Contrast | NodeKind::Saturation | NodeKind::Sharpen => &["amount"],
+            NodeKind::Contrast | NodeKind::Sharpen => &["amount"],
+            NodeKind::Saturation => &["vibrance", "amount"],
             NodeKind::Blur => &["radius", "direction"],
             _ => &[],
         }

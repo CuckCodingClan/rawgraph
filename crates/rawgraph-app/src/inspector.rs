@@ -451,14 +451,7 @@ fn develop_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: 
 
     for group in groups_ {
         match group.title.as_str() {
-            "Tone" => group_frame(ui, session, id, image, group, |ui, session| {
-                for name in &group.names {
-                    if let Some(spec) = kind.param_spec(name) {
-                        param_widget(ui, session, id, spec, image);
-                    }
-                }
-            }),
-            "Colour" => group_frame(ui, session, id, image, group, |ui, session| {
+            "White balance" => group_frame(ui, session, id, image, group, |ui, session| {
                 if let Some(spec) = kind.param_spec("wb") {
                     ui.label("White balance");
                     param_widget_opts(ui, session, id, spec, image, false);
@@ -483,16 +476,11 @@ fn develop_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: 
                     ui.label(RichText::new(note).color(Color32::from_rgb(235, 190, 120)));
                     profile_line(ui, session);
                 }
-                for name in ["vibrance", "saturation"] {
-                    if let Some(spec) = kind.param_spec(name) {
-                        param_widget(ui, session, id, spec, image);
-                    }
-                }
             }),
             _ => {},
         }
     }
-    // Ungrouped Develop settings (the Legacy tone toggle) sit at the very bottom.
+    // Ungrouped Develop settings sit at the very bottom.
     ui.add_space(4.0);
     for name in rest {
         if let Some(spec) = kind.param_spec(name) {

@@ -291,6 +291,28 @@ pub fn whites_blacks(img: &mut ImageBuf, whites: f32, blacks: f32) {
     });
 }
 
+/// [`vibrance`] with one amount per pixel (same formula and clamping).
+pub fn vibrance_mapped(img: &mut ImageBuf, amounts: &[f32]) {
+    img.data_mut().par_chunks_exact_mut(4).zip(amounts).for_each(|(px, &amount)| {
+        let amount = finite_or(amount, 0.0).clamp(-1.0, 1.0);
+        if amount == 0.0 {
+            return;
+        }
+        let (r, g, b) = (px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
+        let mx = r.max(g).max(b);
+        let mn = r.min(g).min(b);
+        let s = if mx > 1e-6 { (mx - mn) / mx } else { 0.0 };
+        let k = 1.0 + amount * (1.0 - s);
+        let y = luma(px[0], px[1], px[2]);
+        if !y.is_finite() || !k.is_finite() {
+            return;
+        }
+        for v in &mut px[..3] {
+            *v = y + (*v - y) * k;
+        }
+    });
+}
+
 /// Vibrance: saturation that acts more on weakly saturated pixels. Per pixel (alpha untouched):
 ///
 /// ```text

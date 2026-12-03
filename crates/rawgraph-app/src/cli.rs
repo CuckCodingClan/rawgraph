@@ -410,6 +410,8 @@ pub fn parse_kind(name: &str) -> Option<rawgraph_core::NodeKind> {
         "wheels" | "colorwheels" | "lgg" | "liftgammagain" => return Some(NodeKind::ColorWheels),
         "colorrange" | "colourrange" | "mask" => return Some(NodeKind::ColourRange),
         "clarity" | "texture" | "claritytexture" => return Some(NodeKind::Clarity),
+        "saturation" | "vibrance" | "presence" => return Some(NodeKind::Saturation),
+        "lights" | "shadows" | "highlights" | "developtone" => return Some(NodeKind::DevelopTone),
         _ => {}
     }
     let hits: Vec<_> = rawgraph_core::NodeKind::ALL.into_iter().filter(|k| norm(k.label()).starts_with(&want)).collect();
@@ -860,7 +862,8 @@ mod tests {
     fn node_kinds_by_loose_name() {
         use rawgraph_core::NodeKind;
         assert_eq!(parse_kind("Contrast"), Some(NodeKind::Contrast));
-        assert_eq!(parse_kind("highlights"), Some(NodeKind::HighlightsShadows));
+        assert_eq!(parse_kind("highlights"), Some(NodeKind::DevelopTone));
+        assert_eq!(parse_kind("vibrance"), Some(NodeKind::Saturation));
         assert_eq!(parse_kind("Noise"), Some(NodeKind::NoiseReduction));
         assert_eq!(parse_kind("metadatafilter"), Some(NodeKind::MetadataFilter));
         assert_eq!(parse_kind("merge"), Some(NodeKind::Merge));

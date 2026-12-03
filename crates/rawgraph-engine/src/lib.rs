@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rawgraph_core::{
-    cdl_params, color, curve_set, develop_settings, develop_tone, group_exposure_evs, group_kind, iso_noise_scale, layer_settings, ops, CaptureInfo, Catalog, CdlParams, QueryMemo,
-    DevelopSettings, DevelopTone, Graph, ImageBuf, ImageId, LayerSettings, LensProfile, MaskBuf, NodeData, NodeId, NodeKind, PortType,
+    cdl_params, color, curve_set, develop_settings, group_exposure_evs, group_kind, iso_noise_scale, layer_settings, ops, CaptureInfo, Catalog, CdlParams, QueryMemo,
+    DevelopSettings, Graph, ImageBuf, ImageId, LayerSettings, LensProfile, MaskBuf, NodeData, NodeId, NodeKind, PortType,
 };
 use rawgraph_fx as fx;
 use rawgraph_scopes::{InverseDisplayTransform, ToneMap};
@@ -383,7 +383,7 @@ impl Evaluator {
         let mut groups: Vec<Vec<TailOp>> = Vec::new();
         let mut visited: Vec<NodeId> = Vec::new();
         let (mut cur, mut cur_port) = (node, 0usize);
-        let mut base_before_tone = false;
+        let base_before_tone = false;
         loop {
             let n = graph.node(cur).ok_or(EvalError::UnknownNode(cur))?;
             if output_channel(n, cur_port).is_some() { break; }
@@ -394,11 +394,6 @@ impl Evaluator {
             match tail_step(graph, n, image, provider, gpu) {
                 TailStep::Base => break,
                 TailStep::Through(ops) => groups.push(ops),
-                TailStep::Tone(ops) => {
-                    groups.push(ops);
-                    base_before_tone = true;
-                    break;
-                }
             }
             let port = if n.kind == NodeKind::Merge {
                 env.cat(|c| graph.merge_source_in(cur, image, c)).ok_or(EvalError::NotInCollection { node: cur })?
@@ -811,58 +806,18 @@ impl Evaluator {
         Ok((fingerprint, value))
     }
 
-    /// Develop: the base part (white balance, baseline, brightness) comes from the
-    /// pre-tone cache whenever a tone part follows, then the tone operations are applied.
+    /// Develop: white balance and the RAW baseline only (tone and colour are separate nodes).
     fn compute_develop(
         &mut self,
-        graph: &Graph,
+        _graph: &Graph,
         node: &rawgraph_core::Node,
         image: ImageId,
         inputs: &[Option<Value>],
         env: &Env,
-        memo: &mut FingerprintMemo,
+        _memo: &mut FingerprintMemo,
     ) -> Result<Value, EvalError> {
         let src = input_image(inputs, 0, node.id)?;
-        let values = develop_tone(node, image);
-        let local = !node.toggle("legacy_tone", image);
-        let tone = tone_ops(&values);
-        let mapped: HashMap<_, _> = Graph::supported_parameter_inputs(node.kind).iter()
-            .filter_map(|&key| parameter_values(node, image, inputs, key, &src).map(|values| (key, values)))
-            .collect();
-        if !mapped.is_empty() {
-            let fp_pre = pre_tone_fingerprint(graph, node, image, env, memo)?;
-            let pre = self.develop_pre_from(node, image, src, fp_pre, env.provider, env.control);
-            let get = |name| mapped.get(name).map(Vec::as_slice);
-            let maps = ops::DevelopControlMaps { exposure: get("exposure"), contrast: get("contrast"), highlights: get("highlights"), shadows: get("shadows"), whites: get("whites"), blacks: get("blacks") };
-            return Ok(modified(&pre, |img| {
-                if local {
-                    let mut exposure = DevelopTone::default(); exposure.exposure = values.exposure;
-                    ops::develop_legacy_mapped(img, exposure, &ops::DevelopControlMaps { exposure: maps.exposure, ..Default::default() });
-                    ops::develop_local_tone_mapped(img, values.highlights, values.shadows, values.whites, values.blacks, &maps);
-                    let mut contrast = DevelopTone::default(); contrast.contrast = values.contrast;
-                    ops::develop_legacy_mapped(img, contrast, &ops::DevelopControlMaps { contrast: maps.contrast, ..Default::default() });
-                } else { ops::develop_legacy_mapped(img, values, &maps); }
-                let mut rest = values;
-                rest.exposure = 0.0; rest.whites = 0.0; rest.blacks = 0.0; rest.highlights = 0.0; rest.shadows = 0.0; rest.contrast = 0.0;
-                for op in tone_ops(&rest) { apply_op(img, &op); }
-            }));
-        }
-        if tone.is_empty() {
-            return Ok(Value::Images(develop_base(node, image, src, env.provider)));
-        }
-        let fp_pre = pre_tone_fingerprint(graph, node, image, env, memo)?;
-        let pre = self.develop_pre_from(node, image, src, fp_pre, env.provider, env.control);
-        Ok(modified(&pre, |img| {
-            if local {
-                if values.exposure != 0.0 { ops::apply_gain(img, 2f32.powf(values.exposure)); }
-                ops::develop_local_tone(img, values.highlights, values.shadows, values.whites, values.blacks);
-                let mut rest = values;
-                rest.exposure = 0.0; rest.whites = 0.0; rest.blacks = 0.0; rest.highlights = 0.0; rest.shadows = 0.0;
-                for op in tone_ops(&rest) { apply_op(img, &op); }
-            } else {
-                for op in &tone { apply_op(img, op); }
-            }
-        }))
+        Ok(Value::Images(develop_base(node, image, src, env.provider)))
     }
 
     /// The Develop base part for an already evaluated input, through the pre-tone cache.
@@ -1871,9 +1826,6 @@ enum TailStep {
     Base,
     /// Pass through, contributing these operations (upstream-first order, possibly none).
     Through(Vec<TailOp>),
-    /// A Develop node with a tone part: the node ends the walk as the pre-tone base and
-    /// contributes the tone operations.
-    Tone(Vec<TailOp>),
 }
 
 fn gain_op(ev: f32) -> Vec<TailOp> {
@@ -1885,32 +1837,6 @@ fn gain_op(ev: f32) -> Vec<TailOp> {
     }
 }
 
-/// The tone part of a Develop node as tail operations, in the order the evaluator applies
-/// them (exposure gain, whites/blacks, highlights/shadows, contrast, vibrance, saturation).
-/// Neutral steps are left out, so a neutral tone part gives no operations at all.
-fn tone_ops(tone: &DevelopTone) -> Vec<TailOp> {
-    let mut ops = gain_op(tone.exposure);
-    if tone.whites != 0.0 || tone.blacks != 0.0 {
-        ops.push(TailOp::WhitesBlacks { whites: tone.whites, blacks: tone.blacks });
-    }
-    if tone.highlights != 0.0 || tone.shadows != 0.0 {
-        ops.push(TailOp::HighlightsShadows { highlights: tone.highlights, shadows: tone.shadows });
-    }
-    if tone.contrast != 0.0 {
-        ops.push(TailOp::Contrast { amount: tone.contrast, pivot: DEVELOP_CONTRAST_PIVOT });
-    }
-    if tone.vibrance != 0.0 {
-        ops.push(TailOp::Vibrance(tone.vibrance));
-    }
-    let saturation = 1.0 + tone.saturation;
-    if saturation != 1.0 {
-        ops.push(TailOp::Saturation(saturation));
-    }
-    ops
-}
-
-/// Pivot of the Develop contrast (scene-linear mid grey).
-const DEVELOP_CONTRAST_PIVOT: f32 = 0.18;
 
 /// One tail operation per non-neutral curve of a Curves node, in application order.
 fn curve_ops(node: &rawgraph_core::Node, image: ImageId) -> Vec<TailOp> {
@@ -1977,31 +1903,6 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
             } else { TailStep::Base }
         }
         NodeKind::Develop => {
-            if masked { return TailStep::Base; }
-            // Local Lights/Shadows/White/Black need a neighbourhood: a CPU boundary.
-            // Exposure, Contrast and colour alone are the same pointwise ops in both modes.
-            let t = develop_tone(node, image);
-            if !node.toggle("legacy_tone", image) && (t.highlights != 0.0 || t.shadows != 0.0 || t.whites != 0.0 || t.blacks != 0.0) {
-                if !gpu {
-                    return TailStep::Base;
-                }
-                // The evaluator's order for the local tone: exposure gain, the local part, then
-                // contrast, vibrance and saturation (`compute_develop`).
-                let mut rest = t;
-                rest.exposure = 0.0;
-                rest.whites = 0.0;
-                rest.blacks = 0.0;
-                rest.highlights = 0.0;
-                rest.shadows = 0.0;
-                let mut ops = gain_op(t.exposure);
-                ops.push(TailOp::LocalTone { highlights: t.highlights, shadows: t.shadows, whites: t.whites, blacks: t.blacks, grid: 0 });
-                ops.extend(tone_ops(&rest));
-                return TailStep::Tone(ops);
-            }
-            let tone = tone_ops(&develop_tone(node, image));
-            if !tone.is_empty() {
-                return TailStep::Tone(tone);
-            }
             let capture = provider.capture(image);
             let settings = develop_settings(node, image, capture.as_ref());
             let g = develop_gain(&settings);
@@ -2023,20 +1924,15 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
             }
         }
         NodeKind::Saturation if !masked => {
-            let amount = param("amount");
-            TailStep::Through(if amount == 1.0 { Vec::new() } else { vec![TailOp::Saturation(amount)] })
+            let (vibrance, amount) = (param("vibrance"), param("amount"));
+            let mut ops = Vec::new();
+            if vibrance != 0.0 { ops.push(TailOp::Vibrance(vibrance)); }
+            if amount != 1.0 { ops.push(TailOp::Saturation(amount)); }
+            TailStep::Through(ops)
         }
         NodeKind::Contrast if !masked => {
             let amount = param("amount");
             TailStep::Through(if amount == 0.0 { Vec::new() } else { vec![TailOp::Contrast { amount, pivot: param("pivot") }] })
-        }
-        NodeKind::HighlightsShadows => {
-            let (h, s) = (param("highlights"), param("shadows"));
-            TailStep::Through(if h == 0.0 && s == 0.0 {
-                Vec::new()
-            } else {
-                vec![TailOp::HighlightsShadows { highlights: h, shadows: s }]
-            })
         }
         NodeKind::ColorWheels => {
             let cdl = cdl_params(node, image);
@@ -2479,12 +2375,24 @@ fn compute(
             Ok(modified(&src, |img| ops::apply_matrix(img, m)))
         }
         NodeKind::Saturation => {
+            // Presence: vibrance, then saturation (each optionally per pixel).
             let src = input_image(inputs, 0, id)?;
-            if let Some(values) = parameter_values(node, image, inputs, "amount", &src) {
-                return Ok(modified(&src, |img| ops::saturation_mapped(img, &values)));
+            let vib_map = parameter_values(node, image, inputs, "vibrance", &src);
+            let sat_map = parameter_values(node, image, inputs, "amount", &src);
+            let (vibrance, amount) = (param("vibrance"), param("amount"));
+            if vib_map.is_none() && sat_map.is_none() && vibrance == 0.0 && amount == 1.0 {
+                return Ok(Value::Images(src));
             }
-            let amount = param("amount");
-            Ok(if amount == 1.0 { Value::Images(src) } else { modified(&src, |img| ops::saturation(img, amount)) })
+            Ok(modified(&src, |img| {
+                match &vib_map {
+                    Some(v) => fx::vibrance_mapped(img, v),
+                    None => fx::vibrance(img, vibrance),
+                }
+                match &sat_map {
+                    Some(v) => ops::saturation_mapped(img, v),
+                    None => if amount != 1.0 { ops::saturation(img, amount) },
+                }
+            }))
         }
         NodeKind::PixelSort => {
             let src = input_image(inputs, 0, id)?;
@@ -2522,14 +2430,6 @@ fn compute(
             }
             let amount = param("amount");
             Ok(if amount == 0.0 { Value::Images(src) } else { modified(&src, |img| ops::contrast(img, amount, param("pivot"))) })
-        }
-        NodeKind::HighlightsShadows => {
-            let src = input_image(inputs, 0, id)?;
-            let (h, s) = (param("highlights"), param("shadows"));
-            if h == 0.0 && s == 0.0 {
-                return Ok(Value::Images(src));
-            }
-            Ok(modified(&src, |img| ops::highlights_shadows(img, h, s)))
         }
         NodeKind::NoiseReduction => {
             let src = input_image(inputs, 0, id)?;
