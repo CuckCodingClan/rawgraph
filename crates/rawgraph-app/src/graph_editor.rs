@@ -2391,7 +2391,7 @@ mod tests {
             assert!(kinds.iter().all(|k| k.category() == *cat));
         }
         let develop = groups.iter().find(|(g, _)| *g == "Develop").unwrap();
-        assert_eq!(develop.1, vec![NodeKind::CaptureEv, NodeKind::Develop]);
+        assert_eq!(develop.1, vec![NodeKind::CaptureEv, NodeKind::Develop, NodeKind::DevelopTone]);
         let tone: Vec<NodeKind> = groups.iter().find(|(g, _)| *g == "Tone").unwrap().1.clone();
         assert!(tone.contains(&NodeKind::Exposure) && tone.contains(&NodeKind::ToneCurve));
         let generators = &groups.iter().find(|(g, _)| *g == "Generators").unwrap().1;
