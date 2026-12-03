@@ -557,7 +557,13 @@ fn screen_to_canvas(screen_px: [i32; 2], pixels_per_point: f32, inner: Rect, can
     canvas.contains(local).then_some(local)
 }
 
-#[cfg(windows)]
+// Tests drive the hover with egui's pointer, not the OS cursor.
+#[cfg(test)]
+fn native_drop_pos(ctx: &egui::Context, canvas: Rect) -> Option<Pos2> {
+    ctx.input(|i| i.pointer.hover_pos()).filter(|p| canvas.contains(*p))
+}
+
+#[cfg(all(windows, not(test)))]
 fn native_drop_pos(ctx: &egui::Context, canvas: Rect) -> Option<Pos2> {
     use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
     let mut point = POINT { x: 0, y: 0 };
@@ -569,7 +575,7 @@ fn native_drop_pos(ctx: &egui::Context, canvas: Rect) -> Option<Pos2> {
     screen_to_canvas([point.x, point.y], ctx.pixels_per_point(), inner, canvas)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(test)))]
 fn native_drop_pos(ctx: &egui::Context, canvas: Rect) -> Option<Pos2> {
     ctx.input(|i| i.pointer.hover_pos()).filter(|p| canvas.contains(*p))
 }
