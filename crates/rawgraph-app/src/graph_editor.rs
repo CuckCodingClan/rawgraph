@@ -212,7 +212,7 @@ fn node_port_rows(node: &rawgraph_core::Node) -> usize {
     if let Some(g) = node.group() {
         return g.inputs.len().max(g.outputs.len()).max(1);
     }
-    node.kind.inputs().len().max(node.kind.outputs().len() + node.exposed_outputs().len()).max(1)
+    node.builtin_input_len().max(node.kind.outputs().len() + node.exposed_outputs().len()).max(1)
 }
 
 #[cfg(test)]
@@ -292,7 +292,7 @@ fn input_port(node: &Node, port: usize) -> Pos2 {
     if node.group().is_some() {
         return builtin_input_port(node.pos, port);
     }
-    if let Some(i) = port.checked_sub(node.kind.inputs().len()) {
+    if let Some(i) = port.checked_sub(node.builtin_input_len()) {
         // Removed inputs leave holes in their port indices, not in the layout.
         let row = node.exposed_inputs()[..i].iter().flatten().count();
         Pos2::new(node.pos[0], node.pos[1] + parameter_row_y(node, row))
@@ -888,13 +888,14 @@ impl GraphEditor {
             if self.zoom > 0.0 {
                 for i in 0..node.input_len() {
                     let Some(ty) = node.input_type(i) else { continue };
-                    let builtin = kind.inputs().get(i);
+                    let builtin = node.builtin_input_label(i).filter(|_| node.group().is_none());
+                    let required = kind.inputs().get(i).is_some_and(|s| s.required);
                     let label: String = if let Some(p) = node.group().and_then(|g| g.inputs.get(i)) {
                         p.label.clone()
-                    } else if let Some(s) = builtin {
-                        s.label.to_owned()
+                    } else if let Some(s) = &builtin {
+                        s.clone()
                     } else {
-                        node.exposed_inputs().get(i - kind.inputs().len()).and_then(Option::as_ref)
+                        node.exposed_inputs().get(i - node.builtin_input_len()).and_then(Option::as_ref)
                             .and_then(|p| Graph::parameter_input_label(kind, &p.parameter)).unwrap_or("Input").to_owned()
                     };
                     let c = xf.to_screen(input_port(&node, i));
@@ -911,7 +912,7 @@ impl GraphEditor {
                         "{} input ({:?}{})",
                         label,
                         ty,
-                        if builtin.is_some_and(|s| s.required) { ", required" } else { ", optional" }
+                        if required { ", required" } else { ", optional" }
                     ));
                     let is_group = node.group().is_some();
                     if builtin.is_none() || level.is_some() {
@@ -1015,7 +1016,7 @@ impl GraphEditor {
                     exposed_port_menus(ui, &node, id, &mut actions);
                     ui.menu_button("Remove exposed port", |ui| {
                         for (i, port) in node.exposed_inputs().iter().enumerate() {
-                            if let Some(port) = port { if ui.button(format!("Input {}", port.parameter)).clicked() { actions.push(Action::RemoveInput(id, kind.inputs().len() + i)); ui.close(); } }
+                            if let Some(port) = port { if ui.button(format!("Input {}", port.parameter)).clicked() { actions.push(Action::RemoveInput(id, node.builtin_input_len() + i)); ui.close(); } }
                         }
                         for (i, port) in node.exposed_outputs().iter().enumerate() {
                             if let Some(port) = port { if ui.button(format!("Output {}", port.label)).clicked() { actions.push(Action::RemoveOutput(id, kind.outputs().len() + i)); ui.close(); } }
@@ -1336,9 +1337,10 @@ impl GraphEditor {
         }
         let label_font = FontId::proportional(11.5 * z);
         let label_color = Color32::from_gray(176);
-        for (i, spec) in node.kind.inputs().iter().enumerate() {
+        for i in 0..node.builtin_input_len() {
+            let label = node.builtin_input_label(i).unwrap_or_default();
             let p = node_rect.min + (builtin_input_port([0.0, 0.0], i).to_vec2()) * z;
-            painter.text(p + Vec2::new(11.0 * z, 0.0), Align2::LEFT_CENTER, spec.label, label_font.clone(), label_color);
+            painter.text(p + Vec2::new(11.0 * z, 0.0), Align2::LEFT_CENTER, label, label_font.clone(), label_color);
         }
         if let Some(g) = node.group() {
             for (i, p) in g.inputs.iter().enumerate() {

@@ -518,6 +518,9 @@ fn layer_lib(a: u64, b: u64) -> Lib {
 fn layer_graph(folders: &[(usize, &str)]) -> (Graph, NodeId) {
     let mut g = Graph::new();
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+    for _ in DEFAULT_LAYERS..folders.iter().map(|(port, _)| port + 1).max().unwrap_or(0) {
+        g.add_layer(layer).unwrap();
+    }
     for (port, folder) in folders {
         let s = source_in(&mut g, Some(folder), false);
         g.connect(s, layer, *port).unwrap();
@@ -531,18 +534,23 @@ fn sources_of(lib: &Lib, g: &Graph, layer: NodeId, image: u64) -> Option<Vec<Opt
 
 #[test]
 fn layer_node_shape() {
-    assert_eq!(MAX_LAYERS, 8);
     let k = NodeKind::Layer;
     assert_eq!((k.label(), k.category()), ("Layer", "Collection"));
-    assert_eq!(k.inputs().len(), 8);
-    for (i, input) in k.inputs().iter().enumerate() {
-        assert_eq!((input.label.to_owned(), input.ty, input.required), (format!("Layer {}", i + 1), PortType::Images, false));
+    assert_eq!(DEFAULT_LAYERS, 2);
+    let mut g = Graph::new();
+    let one = g.add_node(k, [0.0, 0.0]);
+    let n = g.node(one).unwrap();
+    assert_eq!(n.builtin_input_len(), DEFAULT_LAYERS);
+    for i in 0..n.builtin_input_len() {
+        assert_eq!((n.builtin_input_label(i), n.input_type(i)), (Some(format!("Layer {}", i + 1)), Some(PortType::Images)));
     }
+    assert!(!k.inputs()[0].required);
     assert_eq!(k.outputs().len(), 1);
-    assert_eq!(k.params().len(), 1 + 5 * 8);
+    assert_eq!(k.params().len(), 1);
+    assert_eq!(n.param_specs().len(), 1 + 5 * 2);
     let mode = k.param_spec("mode").unwrap();
     assert_eq!(mode.kind, ParamKind::Choice(&["Match", "All combinations"]));
-    for i in 1..=8 {
+    for i in 1..=2 {
         let on = k.param_spec(&format!("l{i}_on")).unwrap();
         assert_eq!((on.kind, on.default), (ParamKind::Toggle, 1.0));
         let blend = k.param_spec(&format!("l{i}_blend")).unwrap();
@@ -561,14 +569,15 @@ fn layer_node_shape() {
             ParamKind::Choice(&["Linear", "Bicubic", "Nearest"])
         );
     }
-    assert!(k.param_spec("l9_on").is_none());
+    assert!(g.node(one).unwrap().param_spec("l3_on").is_none(), "only the layers a node has");
+    assert!(k.param_spec("l_on").is_none() && k.param_spec("l01_on").is_none() && k.param_spec("l1_bogus").is_none());
     assert!(k.data_kinds().is_empty());
     // A layer's inputs take image collections only.
     let mut g = Graph::new();
     let mask = g.add_node(NodeKind::Generator, [0.0, 0.0]);
     let layer = g.add_node(k, [0.0, 0.0]);
     assert!(g.connect(mask, layer, 0).is_ok());
-    assert!(matches!(g.connect(mask, layer, 8), Err(GraphError::NoSuchPort { .. })));
+    assert!(matches!(g.connect(mask, layer, 2), Err(GraphError::NoSuchPort { .. })));
 }
 
 #[test]
@@ -676,6 +685,9 @@ fn layer_with_an_empty_catalog() {
 fn layer_settings_read_the_node() {
     let mut g = Graph::new();
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+    for _ in 0..6 {
+        g.add_layer(layer).unwrap();
+    }
     let n = g.node_mut(layer).unwrap();
     assert_eq!(layer_settings(n, 0, id(1)), LayerSettings::default());
     let d = LayerSettings::default();

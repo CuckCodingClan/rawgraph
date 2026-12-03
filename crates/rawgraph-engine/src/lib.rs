@@ -18,7 +18,6 @@ use std::sync::Arc;
 use rawgraph_core::{
     cdl_params, color, curve_set, develop_settings, develop_tone, group_exposure_evs, group_kind, iso_noise_scale, layer_settings, ops, CaptureInfo, Catalog, CdlParams, QueryMemo,
     DevelopSettings, DevelopTone, Graph, ImageBuf, ImageId, LayerSettings, LensProfile, MaskBuf, NodeData, NodeId, NodeKind, PortType,
-    MAX_LAYERS,
 };
 use rawgraph_fx as fx;
 use rawgraph_scopes::{InverseDisplayTransform, ToneMap};
@@ -1141,7 +1140,7 @@ impl Evaluator {
 /// Layers of a Layer node for one output image.
 struct LayerPlan {
     /// Source image per layer (`None`: not connected, empty input).
-    srcs: [Option<ImageId>; MAX_LAYERS],
+    srcs: Vec<Option<ImageId>>,
     settings: Vec<LayerSettings>,
     /// Switched-on layers with a source, bottom first. The first one is the canvas.
     active: Vec<usize>,
@@ -1151,10 +1150,11 @@ struct LayerPlan {
 
 fn layer_plan(node: &rawgraph_core::Node, image: ImageId, env: &Env, graph: &Graph) -> Result<LayerPlan, EvalError> {
     let srcs = env.cat(|c| graph.layer_sources(node.id, image, c)).ok_or(EvalError::NotInCollection { node: node.id })?;
-    let settings: Vec<LayerSettings> = (0..MAX_LAYERS).map(|i| layer_settings(node, i, image)).collect();
+    let count = srcs.len();
+    let settings: Vec<LayerSettings> = (0..count).map(|i| layer_settings(node, i, image)).collect();
     let connected = |i: usize| srcs[i].is_some() && graph.input_edge(node.id, i).is_some();
-    let lowest = (0..MAX_LAYERS).find(|&i| connected(i));
-    let active = (0..MAX_LAYERS).filter(|&i| connected(i) && settings[i].on).collect();
+    let lowest = (0..count).find(|&i| connected(i));
+    let active = (0..count).filter(|&i| connected(i) && settings[i].on).collect();
     Ok(LayerPlan { srcs, settings, active, lowest })
 }
 
@@ -1631,7 +1631,7 @@ fn node_fingerprint_inner(
     }
     image.hash(&mut hasher);
     provider.revision(image).hash(&mut hasher);
-    for spec in node.kind.params() {
+    for spec in node.param_specs() {
         if skip_tone && node.kind == NodeKind::Develop && TONE_PARAMS.contains(&spec.name) {
             continue;
         }
@@ -1960,7 +1960,7 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
     let param = |name: &str| node.param(name, image);
     let images = provider.images();
     let env = Env { provider, images: &images, view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() }; // membership only
-    let masked = (0..node.kind.inputs().len() + node.exposed_inputs().len()).any(|port| node.is_control_input(port) && env.control_edge(graph, id, port, image).is_some());
+    let masked = (0..node.input_len()).any(|port| node.is_control_input(port) && env.control_edge(graph, id, port, image).is_some());
     match node.kind {
         NodeKind::Output | NodeKind::Export | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge => {
             TailStep::Through(Vec::new())
@@ -2195,9 +2195,9 @@ fn missing_input(graph: &Graph, id: NodeId, seen: &mut Vec<NodeId>) -> Option<(N
     }
     seen.push(id);
     let node = graph.node(id)?;
-    for (port, spec) in node.kind.inputs().iter().enumerate() {
+    for port in 0..node.builtin_input_len() {
         match graph.input_edge(id, port).map(|(up, _)| up) {
-            None if spec.required => return Some((id, port)),
+            None if node.kind.inputs().get(port).is_some_and(|s| s.required) => return Some((id, port)),
             None => {}
             Some(up) => {
                 if let Some(m) = missing_input(graph, up, seen) {
@@ -2229,7 +2229,7 @@ fn luma(p: &[f32; 4]) -> f32 {
 
 fn control_image<'a>(node: &rawgraph_core::Node, inputs: &'a [Option<Value>], key: &str) -> Option<&'a ImageBuf> {
     let i = node.exposed_inputs().iter().position(|port| port.as_ref().is_some_and(|p| p.parameter == key))?;
-    let Value::Images(img) = inputs.get(node.kind.inputs().len() + i)?.as_ref()?;
+    let Value::Images(img) = inputs.get(node.builtin_input_len() + i)?.as_ref()?;
     Some(img)
 }
 

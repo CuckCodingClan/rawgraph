@@ -999,7 +999,7 @@ fn run_cpu(evaluator: &mut Evaluator, req: &Request, provider: &dyn ImageProvide
         None => {
             let port = req.graph.node(req.node)?.exposed_inputs().iter().enumerate().find_map(|(i, input)| {
                 let input = input.as_ref()?;
-                let port = req.graph.node(req.node)?.kind.inputs().len() + i;
+                let port = req.graph.node(req.node)?.builtin_input_len() + i;
                 (input.parameter != "direction" && req.graph.input_of(req.node, port) == Some(n)).then_some(port)
             })?;
             let map = evaluator.eval_control_image(&req.graph, req.node, port, req.image, provider, &req.cancel).ok().flatten()?;
@@ -1158,8 +1158,8 @@ pub fn describe_error(graph: &Graph, e: &EvalError) -> String {
     let port_label = |node: NodeId, port: usize| {
         graph
             .node(node)
-            .and_then(|n| n.kind.inputs().get(port))
-            .map_or_else(|| format!("#{port}"), |s| s.label.to_owned())
+            .and_then(|n| n.builtin_input_label(port))
+            .unwrap_or_else(|| format!("#{port}"))
     };
     match e {
         EvalError::MissingInput { node, port } => {

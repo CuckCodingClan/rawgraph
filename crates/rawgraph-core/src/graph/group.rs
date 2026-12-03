@@ -112,10 +112,10 @@ fn tidy_label(text: &str, fallback: &str) -> String {
 
 /// Label of input `port` of `node` for a group port: "Exposure: Images".
 fn input_port_label(node: &Node, port: usize) -> String {
-    let own = match node.kind.inputs().get(port) {
-        Some(spec) => spec.label.to_owned(),
+    let own = match node.builtin_input_label(port) {
+        Some(label) => label,
         None => port
-            .checked_sub(node.kind.inputs().len())
+            .checked_sub(node.builtin_input_len())
             .and_then(|i| node.exposed_inputs().get(i))
             .and_then(Option::as_ref)
             .and_then(|p| Graph::parameter_input_label(node.kind, &p.parameter))
@@ -401,7 +401,7 @@ impl Graph {
                     continue;
                 }
                 let crossing = self.edges.iter().any(|e| e.to == *id && e.to_port == port && !inside.contains(&e.from));
-                let open_required = n.kind.inputs().get(port).is_some_and(|s| s.required)
+                let open_required = n.kind.inputs().get(port).filter(|_| port < n.builtin_input_len()).is_some_and(|s| s.required)
                     && !self.edges.iter().any(|e| e.to == *id && e.to_port == port);
                 if crossing || open_required {
                     inputs.push(GroupPort { label: input_port_label(n, port), node: *id, port });
@@ -548,6 +548,23 @@ impl Graph {
         }
     }
 
+    /// A layer of the Layer node `node` at port `pos` is gone: groups drop the published parameters
+    /// of that layer and the input port that stood for it, and the ports above move down one.
+    pub(super) fn forget_layer(&mut self, node: NodeId, layer: crate::layer::LayerId, pos: usize) {
+        if !self.has_groups() {
+            return;
+        }
+        let groups: Vec<NodeId> = self.nodes.values().filter(|n| n.group.is_some()).map(|n| n.id).collect();
+        for id in groups {
+            let Some(g) = self.nodes.get_mut(&id).map(Arc::make_mut).and_then(|n| n.group.as_mut()) else { continue };
+            g.published.retain(|p| !(p.node == node && crate::layer::layer_of_param(&p.param) == Some(layer)));
+            g.inputs.retain(|p| !(p.node == node && p.port == pos));
+            for p in g.inputs.iter_mut().filter(|p| p.node == node && p.port > pos) {
+                p.port -= 1;
+            }
+        }
+    }
+
     /// The nodes of `ids` that no other node of `ids` contains.
     pub fn top_level_of(&self, ids: &[NodeId]) -> Vec<NodeId> {
         let pmap = self.parent_map();
@@ -651,7 +668,7 @@ impl Graph {
             return Err(bad_group("The node is not inside this group"));
         }
         let n = self.node(node).ok_or(GraphError::UnknownNode(node))?;
-        let Some(spec) = n.kind.param_spec(param) else {
+        let Some(spec) = n.param_spec(param) else {
             return Err(bad_group(format!("{} has no parameter \"{param}\"", n.kind.label())));
         };
         let label = match label {
@@ -890,7 +907,7 @@ impl Graph {
                 .iter()
                 .filter(|p| {
                     inside.contains(&p.node)
-                        && self.nodes.get(&p.node).is_some_and(|t| t.kind.param_spec(&p.param).is_some())
+                        && self.nodes.get(&p.node).is_some_and(|t| t.param_spec(&p.param).is_some())
                         && seen.insert((p.node, p.param.clone()))
                 })
                 .cloned()
@@ -1061,7 +1078,7 @@ impl Graph {
                 let Some(target) = self.nodes.get(&p.node) else {
                     return Err(format!("group {}: published parameter \"{}\" points at a missing node", n.id.0, p.label));
                 };
-                if !inside.contains(&p.node) || target.kind.param_spec(&p.param).is_none() {
+                if !inside.contains(&p.node) || target.param_spec(&p.param).is_none() {
                     return Err(format!("group {}: published parameter \"{}\" does not name a parameter of a node inside the group", n.id.0, p.label));
                 }
                 if !seen.insert((p.node, p.param.clone())) {

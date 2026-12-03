@@ -3,10 +3,58 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::graph::{ImageId, Node, NodeKind};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
-/// Number of layer inputs of a Layer node. Layer 1 is the bottom.
-pub const MAX_LAYERS: usize = 8;
+use crate::graph::{ImageId, Node, NodeKind, ParamKind, ParamSpec};
+
+/// Stable identity of one layer of a Layer node. It never changes while the layer exists, whatever
+/// is added or removed around it, so parameters, published parameters and undo steps name a layer
+/// by this number while wires and the stacking order use its position (position 0 is the bottom).
+pub type LayerId = u32;
+
+/// Number of layers a new Layer node starts with.
+pub const DEFAULT_LAYERS: usize = 2;
+
+/// The settings every layer has, as the suffixes of its parameter names.
+pub const LAYER_FIELDS: [&str; 5] = ["on", "blend", "opacity", "fit", "filter"];
+
+/// Parameter name of `field` (one of [`LAYER_FIELDS`]) of layer `id`: `l3_blend`.
+pub fn layer_key(id: LayerId, field: &str) -> String {
+    format!("l{id}_{field}")
+}
+
+/// The layer a parameter name belongs to, `None` for every other name.
+pub fn layer_of_param(name: &str) -> Option<LayerId> {
+    let (id, field) = name.strip_prefix('l')?.split_once('_')?;
+    let id: LayerId = id.parse().ok()?;
+    (LAYER_FIELDS.contains(&field) && layer_key(id, field) == name).then_some(id)
+}
+
+/// Spec of a layer parameter. The names are open-ended, so each spec is built once and kept for
+/// the rest of the run (a few bytes per layer number ever used).
+pub(crate) fn layer_param_spec(name: &str) -> Option<&'static ParamSpec> {
+    static CACHE: OnceLock<Mutex<HashMap<String, &'static ParamSpec>>> = OnceLock::new();
+    let id = layer_of_param(name)?;
+    let field = name.split_once('_')?.1;
+    let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
+    if let Some(spec) = cache.get(name) {
+        return Some(spec);
+    }
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let label = leak(format!("Layer {id} {field}"));
+    let (min, max, default, kind): (f32, f32, f32, ParamKind) = match field {
+        "on" => (0.0, 1.0, 1.0, ParamKind::Toggle),
+        "blend" => (0.0, (LAYER_BLEND_MODES.len() - 1) as f32, 0.0, ParamKind::Choice(&LAYER_BLEND_MODES)),
+        "opacity" => (0.0, 1.0, 1.0, ParamKind::Continuous),
+        "fit" => (0.0, (LAYER_FITS.len() - 1) as f32, 0.0, ParamKind::Choice(&LAYER_FITS)),
+        _ => (0.0, (LAYER_FILTERS.len() - 1) as f32, 0.0, ParamKind::Choice(&LAYER_FILTERS)),
+    };
+    let spec: &'static ParamSpec =
+        Box::leak(Box::new(ParamSpec { name: leak(name.to_owned()), label, unit: "", min, max, default, kind, logarithmic: false }));
+    cache.insert(name.to_owned(), spec);
+    Some(spec)
+}
 
 pub const LAYER_BLEND_MODES: [&str; 14] = [
     "Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference",
@@ -133,20 +181,19 @@ impl Default for LayerSettings {
     }
 }
 
-/// Settings of layer `layer` (0-based; layer 1 is `0`) of a Layer node for the
-/// output image `image`. Anything that is not a Layer node, or a layer number
-/// of `MAX_LAYERS` or more, gives the defaults. A non-finite opacity reads as 1.
+/// Settings of the layer at position `layer` (0-based; `0` is the bottom) of a Layer node for the
+/// output image `image`. Anything that is not a Layer node, or a position past its last layer,
+/// gives the defaults. A non-finite opacity reads as 1.
 pub fn layer_settings(node: &Node, layer: usize, image: ImageId) -> LayerSettings {
-    if node.kind != NodeKind::Layer || layer >= MAX_LAYERS {
+    let Some(&id) = node.layers().get(layer).filter(|_| node.kind == NodeKind::Layer) else {
         return LayerSettings::default();
-    }
-    let n = layer + 1;
-    let opacity = node.param(&format!("l{n}_opacity"), image);
+    };
+    let opacity = node.param(&layer_key(id, "opacity"), image);
     LayerSettings {
-        on: node.toggle(&format!("l{n}_on"), image),
-        blend: BlendMode::from_index(node.choice(&format!("l{n}_blend"), image)),
+        on: node.toggle(&layer_key(id, "on"), image),
+        blend: BlendMode::from_index(node.choice(&layer_key(id, "blend"), image)),
         opacity: if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 },
-        fit: FitMode::from_index(node.choice(&format!("l{n}_fit"), image)),
-        filter: ResampleFilter::from_index(node.choice(&format!("l{n}_filter"), image)),
+        fit: FitMode::from_index(node.choice(&layer_key(id, "fit"), image)),
+        filter: ResampleFilter::from_index(node.choice(&layer_key(id, "filter"), image)),
     }
 }
