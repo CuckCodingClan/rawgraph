@@ -257,6 +257,8 @@ const IMAGE_INPUTS: &[InputSpec] = &[IMAGE_IN];
 
 const OPTIONAL_IMAGE_INPUTS: &[InputSpec] = &[InputSpec { required: false, ..IMAGE_IN }];
 const NORMALS_PARAMS: &[ParamSpec] = &[
+    choice("source", "Source", &["Model", "From height"], 0),
+    choice("detail", "Detail", &["Low", "Medium", "High"], 1),
     p("strength", "Strength", "", 0.0, 100.0, 1.0),
     p("smoothing", "Smoothing", "px", 0.0, 8.0, 0.0),
     toggle("flip_y", "Flip Y", false),

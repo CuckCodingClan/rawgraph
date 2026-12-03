@@ -393,16 +393,18 @@ Paint or erase in the viewer. Size, Hardness and Flow are brush-tool settings; t
 
 ### Normal Map (`NormalMap`)
 
-Interprets linear image luminance as height and encodes the resulting normals as RGB. Choose Data output on an upstream Generator to use its literal height values.
+Estimates photo surface normals with the MoGe-2 CPU model by default. From height instead interprets linear luminance as height; choose Data output on an upstream Generator for literal height values. Output is RGB-encoded XYZ with +X right, +Y up, +Z toward the viewer.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
-| Strength | `strength` | 1 | 0 to 100 |
-| Smoothing | `smoothing` | 0 | 0 to 8 px |
-| Flip Y | `flip_y` | Off | Off / On |
+| Source | `source` | Model | Model / From height |
+| Detail | `detail` | Medium | Low / Medium / High (model only) |
+| Strength | `strength` | 1 | 0 to 100 (height only) |
+| Smoothing | `smoothing` | 0 | 0 to 8 px (height only) |
+| Flip Y | `flip_y` | Off | Off / On (height only) |
 
 ### Colour Range (`ColourRange`)
 

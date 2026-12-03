@@ -352,7 +352,7 @@ fn heavy_graph(graph: &Graph, node: NodeId) -> bool {
     let mut seen = HashSet::new();
     while let Some(node) = stack.pop() {
         if !seen.insert(node) { continue; }
-        if graph.node(node).is_some_and(|n| matches!(n.kind, NodeKind::DepthMap | NodeKind::PixelSort)) { return true; }
+        if graph.node(node).is_some_and(|n| matches!(n.kind, NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::PixelSort)) { return true; }
         stack.extend(graph.edges().iter().filter(|e| e.to == node).map(|e| e.from));
     }
     false

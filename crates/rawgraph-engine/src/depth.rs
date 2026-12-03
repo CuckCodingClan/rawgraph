@@ -23,7 +23,7 @@ const MULTIPLE: f64 = 14.0;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
 /// Linear ACEScg -> linear Rec.709/sRGB (D60 -> D65), row-major.
-const ACESCG_TO_SRGB: [[f32; 3]; 3] = [[1.70505, -0.62179, -0.08326], [-0.13026, 1.14080, -0.01055], [-0.02400, -0.12897, 1.15297]];
+pub(crate) const ACESCG_TO_SRGB: [[f32; 3]; 3] = [[1.70505, -0.62179, -0.08326], [-0.13026, 1.14080, -0.01055], [-0.02400, -0.12897, 1.15297]];
 
 fn failed(msg: impl Into<String>) -> ModelError {
     ModelError::Failed(format!("Depth Map: {}", msg.into()))
@@ -38,7 +38,7 @@ pub fn model_input_size(width: u32, height: u32) -> (usize, usize) {
     (snap(width), snap(height))
 }
 
-fn srgb_encode(v: f32) -> f32 {
+pub(crate) fn srgb_encode(v: f32) -> f32 {
     if v <= 0.003_130_8 {
         12.92 * v
     } else {
@@ -79,7 +79,7 @@ fn bicubic_weights(input: usize, output: usize) -> Vec<(usize, Vec<f32>)> {
 }
 
 /// Bicubic resize of an interleaved `channels`-channel f32 image.
-fn resize_bicubic(src: &[f32], sw: usize, sh: usize, channels: usize, dw: usize, dh: usize) -> Vec<f32> {
+pub(crate) fn resize_bicubic(src: &[f32], sw: usize, sh: usize, channels: usize, dw: usize, dh: usize) -> Vec<f32> {
     if (sw, sh) == (dw, dh) {
         return src.to_vec();
     }

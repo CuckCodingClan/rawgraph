@@ -739,6 +739,7 @@ fn standalone_generator_normals_exports_without_source() {
     assert!(g.node_mut(generator).unwrap().set_param("width", id, 7.0));
     assert!(g.node_mut(generator).unwrap().set_param("height", id, 5.0));
     let normals = g.add_node(NodeKind::NormalMap, [0.0; 2]);
+    assert!(g.node_mut(normals).unwrap().set_param("source", id, 1.0));
     assert!(g.node_mut(generator).unwrap().set_param("output", id, 1.0));
     let e = export_node_to(&mut g, &t.path("out"), 1.0);
     g.connect(generator, normals, 0).unwrap();
