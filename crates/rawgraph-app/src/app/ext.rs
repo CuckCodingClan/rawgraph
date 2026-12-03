@@ -220,6 +220,7 @@ impl App {
 
     /// Clean shutdown: wait for a running write, remove this session's recovery files and its lock.
     pub(super) fn shutdown(&mut self) {
+        self.session.live.stop_all(&self.session.provider);
         // A rename still running (the window was closed by force): stop it and wait for the put-back, so no
         // file stays under a temporary name. The journal covers the rest if even that does not finish.
         if let Some(job) = self.rename_job.take() {

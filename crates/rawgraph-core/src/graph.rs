@@ -4980,7 +4980,7 @@ mod exposed_port_tests {
     #[test]
     fn fixed_ports_only_carry_images() {
         for kind in NodeKind::ALL {
-            let count = match kind { NodeKind::Source => 0, NodeKind::Merge => 4, NodeKind::Layer => 1, _ => 1 };
+            let count = match kind { NodeKind::Source | NodeKind::LiveCapture => 0, NodeKind::Merge => 4, NodeKind::Layer => 1, _ => 1 };
             assert_eq!(kind.inputs().len(), count, "{kind:?}");
             assert!(kind.inputs().iter().all(|p| p.ty == PortType::Images));
             assert!(kind.outputs().iter().all(|p| p.ty == PortType::Images));

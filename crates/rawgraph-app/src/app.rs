@@ -1961,6 +1961,16 @@ impl App {
         key.compare = self.compare.active();
         key.timing = self.timing_debug;
         if self.last_key.as_ref() != Some(&key) {
+            // Live capture overwrites its latest frame while the renderer works. Let a
+            // pending render complete if only that frame changed, or a slower graph may
+            // be cancelled on every tick and never show anything.
+            if key.revision >> 63 != 0 && self.renderer.pending() && self.last_key.as_ref().is_some_and(|last| {
+                let mut same = key.clone();
+                same.revision = last.revision;
+                *last == same
+            }) {
+                return;
+            }
             self.idle_preview.cancel();
             self.detail_size = None;
             self.detail_generation = None;

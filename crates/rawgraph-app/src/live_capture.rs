@@ -114,7 +114,7 @@ pub fn frame_to_image(frame: &Frame) -> Option<ImageBuf> {
     let lut: Vec<f32> = (0..256).map(|v| rawgraph_core::color::srgb_eotf(v as f32 / 255.0)).collect();
     let m = rawgraph_core::color::to_f32(&rawgraph_core::color::rec709_to_acescg());
     let mut data = Vec::with_capacity(frame.rgba.len());
-    for px in frame.rgba.chunks_exact(4) {
+    for px in frame.rgba.as_chunks::<4>().0 {
         let (r, g, b) = (lut[px[0] as usize], lut[px[1] as usize], lut[px[2] as usize]);
         data.push(m[0][0] * r + m[0][1] * g + m[0][2] * b);
         data.push(m[1][0] * r + m[1][1] * g + m[1][2] * b);
@@ -273,10 +273,6 @@ pub struct LiveCaptures {
 }
 
 impl LiveCaptures {
-    pub fn node(&self, id: NodeId) -> Option<&LiveNode> {
-        self.nodes.get(&id)
-    }
-
     pub fn any_running(&self) -> bool {
         self.nodes.values().any(LiveNode::is_running)
     }
@@ -376,6 +372,7 @@ pub fn section(ui: &mut egui::Ui, session: &mut crate::session::Session, id: Nod
             for mode in [Mode::Webcam, Mode::Monitor] {
                 if ui.selectable_label(node.mode == mode, mode_label(mode)).clicked() && node.mode != mode {
                     node.mode = mode;
+                    node.listing = None;
                     node.devices.clear();
                     node.selected = None;
                     node.error = None;
@@ -406,8 +403,8 @@ pub fn section(ui: &mut egui::Ui, session: &mut crate::session::Session, id: Nod
         });
     }
     ui.add_space(4.0);
+    let device = node.selected.and_then(|i| node.devices.get(i)).cloned();
     ui.horizontal(|ui| {
-        let device = node.selected.and_then(|i| node.devices.get(i)).cloned();
         if running {
             if ui.button("Stop").clicked() {
                 live.stop(id, &provider);
@@ -455,9 +452,9 @@ fn region_ui(ui: &mut egui::Ui, node: &mut LiveNode) {
     }
     let norm = |p: egui::Pos2| norm_point([p.x, p.y], [rect.min.x, rect.min.y], [rect.width(), rect.height()]);
     if resp.drag_started() {
-        node.drag_anchor = resp.interact_pointer_pos().map(norm);
+        node.drag_anchor = ui.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos()).map(norm);
     }
-    if let (Some(anchor), true) = (node.drag_anchor, resp.dragged()) {
+    if let Some(anchor) = node.drag_anchor.filter(|_| resp.dragged() || resp.drag_stopped()) {
         if let Some(pos) = resp.interact_pointer_pos() {
             if let Some(r) = Region::from_drag(anchor, norm(pos)) {
                 node.set_region(Some(r));

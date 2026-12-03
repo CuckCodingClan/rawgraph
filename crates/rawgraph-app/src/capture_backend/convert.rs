@@ -20,7 +20,7 @@ pub fn checked_rgba_len(width: u32, height: u32) -> Result<usize, String> {
 /// both be `4 * width`.
 pub fn bgrx_row_to_rgba(src: &[u8], dst: &mut [u8]) {
     debug_assert_eq!(src.len(), dst.len());
-    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+    for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
         d[0] = s[2];
         d[1] = s[1];
         d[2] = s[0];
