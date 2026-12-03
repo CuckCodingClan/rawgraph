@@ -396,7 +396,9 @@ impl Evaluator {
                 TailStep::Base => break,
                 TailStep::Through(ops) => groups.push(ops),
             }
-            let port = if n.kind == NodeKind::Merge {
+            let port = if n.is_bypassed() {
+                graph.bypass_input(cur).ok_or(EvalError::NotInCollection { node: cur })?
+            } else if n.kind == NodeKind::Merge {
                 env.cat(|c| graph.merge_source_in(cur, image, c)).ok_or(EvalError::NotInCollection { node: cur })?
             } else {
                 0
@@ -745,7 +747,8 @@ impl Evaluator {
         // Pure function of graph, image and provider metadata; memoised for this evaluation.
         let fingerprint = node_fingerprint(graph, id, image, env, memo, &mut Vec::new())?;
         if node.is_bypassed() {
-            let (up, port) = env.input_edge(graph, id, 0, image).ok_or(EvalError::MissingInput { node: id, port: 0 })?;
+            let through = graph.bypass_input(id).ok_or(EvalError::NotInCollection { node: id })?;
+            let (up, port) = env.input_edge(graph, id, through, image).ok_or(EvalError::NotInCollection { node: id })?;
             let (_, value) = self.eval_node(graph, up, image, env, cancel, visiting, memo)?;
             return Ok((fingerprint, output_value(graph, up, port, value)));
         }
@@ -1571,7 +1574,8 @@ fn node_fingerprint_inner(
     node.kind.hash(&mut hasher);
     node.is_bypassed().hash(&mut hasher);
     if node.is_bypassed() {
-        let (up, port) = env.input_edge(graph, id, 0, image).ok_or(EvalError::MissingInput { node: id, port: 0 })?;
+        let through = graph.bypass_input(id).ok_or(EvalError::NotInCollection { node: id })?;
+        let (up, port) = env.input_edge(graph, id, through, image).ok_or(EvalError::NotInCollection { node: id })?;
         port.hash(&mut hasher);
         output_channel(graph.node(up).unwrap(), port).hash(&mut hasher);
         node_fingerprint(graph, up, image, env, memo, visiting)?.hash(&mut hasher);
@@ -4451,39 +4455,83 @@ mod tests {
 
     #[test]
     fn bypassed_maps_pass_their_input_through_without_running_a_model() {
-        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange] {
+        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange, NodeKind::Transform, NodeKind::LensManual, NodeKind::CaptureEv] {
             let mut g = Graph::new();
             let src = g.add_node(NodeKind::Source, [0.0; 2]);
             let map = g.add_node(kind, [0.0; 2]);
             g.connect(src, map, 0).unwrap();
-            assert!(g.node(map).unwrap().supports_bypass(), "{kind:?}");
             g.node_mut(map).unwrap().bypassed = true;
+            assert!(g.is_bypassed(map), "{kind:?}");
             let p = TestProvider::default();
             assert_eq!(*run(&g, map, A, &p, &mut Evaluator::new()), *run(&g, src, A, &p, &mut Evaluator::new()), "{kind:?}");
         }
     }
 
     #[test]
-    fn bypass_state_round_trips_and_unsupported_nodes_are_guarded() {
+    fn every_node_bypasses_its_first_connected_input_and_inputless_nodes_are_muted() {
+        let p = TestProvider::default();
+        // Merge and Layer: the first connected image input goes through.
+        for kind in [NodeKind::Merge, NodeKind::Layer] {
+            let mut g = Graph::new();
+            let src = g.add_node(NodeKind::Source, [0.0; 2]);
+            let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
+            g.connect(src, exp, 0).unwrap();
+            set(&mut g, exp, "ev", A, 1.0);
+            let n = g.add_node(kind, [0.0; 2]);
+            g.connect(exp, n, 0).unwrap();
+            g.node_mut(n).unwrap().bypassed = true;
+            assert_eq!(*run(&g, n, A, &p, &mut Evaluator::new()), *run(&g, exp, A, &p, &mut Evaluator::new()), "{kind:?}");
+        }
+        // A Split passes everything through every output.
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0; 2]);
-        let dev = g.add_node(NodeKind::Develop, [0.0; 2]);
-        let export = g.add_node(NodeKind::Export, [0.0; 2]);
-        assert!(!g.node(dev).unwrap().is_bypassed());
-        g.node_mut(dev).unwrap().bypassed = true;
-        g.node_mut(src).unwrap().bypassed = true;
-        assert!(!g.node(src).unwrap().is_bypassed());
-        assert!(!g.node(export).unwrap().supports_bypass());
-        for kind in [NodeKind::Source, NodeKind::Output, NodeKind::Export, NodeKind::Merge, NodeKind::Layer, NodeKind::MetadataSplit, NodeKind::Transform, NodeKind::LensManual, NodeKind::CaptureEv] {
-            let id = g.add_node(kind, [0.0; 2]);
-            g.node_mut(id).unwrap().bypassed = true;
-            assert!(!g.node(id).unwrap().is_bypassed(), "{kind:?}");
+        let split = g.add_node(NodeKind::MetadataSplit, [0.0; 2]);
+        g.connect(src, split, 0).unwrap();
+        g.node_mut(split).unwrap().bypassed = true;
+        let ev = Evaluator::new();
+        for port in 0..NodeKind::MetadataSplit.outputs().len() {
+            assert!(ev.contains_output(&g, split, port, A, &p), "port {port}");
         }
+        // Source: muted, so nothing downstream has the image.
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
+        g.connect(src, exp, 0).unwrap();
+        g.node_mut(src).unwrap().bypassed = true;
+        assert!(!ev.contains_output(&g, exp, 0, A, &p));
+        assert!(Evaluator::new().eval(&g, exp, A, &p, &CancelToken::new()).is_err());
+        // Export: muted (it would write nothing).
+        let export = g.add_node(NodeKind::Export, [0.0; 2]);
+        g.node_mut(src).unwrap().bypassed = false;
+        g.connect(exp, export, 0).unwrap();
+        assert!(ev.contains_output(&g, export, 0, A, &p));
+        g.node_mut(export).unwrap().bypassed = true;
+        assert!(!ev.contains_output(&g, export, 0, A, &p));
+    }
+
+    #[test]
+    fn bypassing_a_group_bypasses_every_node_inside_and_round_trips() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
+        let con = g.add_node(NodeKind::Contrast, [0.0; 2]);
+        g.connect(src, exp, 0).unwrap();
+        g.connect(exp, con, 0).unwrap();
+        set(&mut g, exp, "ev", A, 1.0);
+        set(&mut g, con, "amount", A, 0.5);
+        let group = g.group_nodes(&[exp, con], "Look").unwrap();
+        let p = TestProvider::default();
+        let source = run(&g, src, A, &p, &mut Evaluator::new());
+        assert_ne!(*run(&g, con, A, &p, &mut Evaluator::new()), *source);
+        g.set_bypassed(group, true);
+        assert!(g.is_bypassed(group) && g.is_bypassed(exp) && g.is_bypassed(con));
+        assert_eq!(*run(&g, con, A, &p, &mut Evaluator::new()), *source);
         let restored = Graph::from_json(&g.to_json()).unwrap();
-        assert!(restored.node(dev).unwrap().is_bypassed());
-        assert!(!restored.node(src).unwrap().is_bypassed());
+        assert!(restored.is_bypassed(group));
+        g.set_bypassed(group, false);
+        assert!(!g.is_bypassed(exp));
         let old = g.to_json().replace("\"bypassed\": true,", "").replace("\"bypassed\": false,", "");
-        assert!(!Graph::from_json(&old).unwrap().node(dev).unwrap().is_bypassed());
+        assert!(!Graph::from_json(&old).unwrap().is_bypassed(exp));
     }
 
     #[test]

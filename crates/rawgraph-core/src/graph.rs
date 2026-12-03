@@ -1115,11 +1115,11 @@ fn is_zero_layer(v: &LayerId) -> bool {
 }
 
 impl Node {
-    /// A bypass is only defined for processing nodes with one image stream.
-    pub fn supports_bypass(&self) -> bool {
-        matches!(self.kind, NodeKind::Exposure | NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::Blur | NodeKind::Contrast | NodeKind::DevelopTone | NodeKind::NoiseReduction | NodeKind::Develop | NodeKind::ToneCurve | NodeKind::HueSaturation | NodeKind::Sharpen | NodeKind::Vignette | NodeKind::BlackWhite | NodeKind::PointCurve | NodeKind::ColorWheels | NodeKind::Clarity | NodeKind::PixelSort | NodeKind::Lut | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::ColourRange)
-    }
-    pub fn is_bypassed(&self) -> bool { self.bypassed && self.supports_bypass() }
+    /// Every node can be bypassed. A bypassed node passes its first image input to every output
+    /// unchanged; a node without an image input (Source, an unconnected generator) is muted and
+    /// outputs nothing, and so is a bypassed Export (it writes nothing). A Group is bypassed through
+    /// the nodes inside it.
+    pub fn is_bypassed(&self) -> bool { self.bypassed && self.kind != NodeKind::Group }
     /// The group definition of a Group node.
     pub fn group(&self) -> Option<&GroupDef> { self.group.as_ref() }
     /// Number of input ports of the box (built-in, exposed and group ports).
@@ -1725,6 +1725,17 @@ impl Graph {
         &self.edges
     }
 
+    /// The input port a bypassed `node` passes through: its first connected image input
+    /// (for a Layer the bottom connected layer). `None` mutes it: no image input (Source, an
+    /// unconnected generator) or an Export, which writes nothing while bypassed.
+    pub fn bypass_input(&self, node: NodeId) -> Option<usize> {
+        let n = self.node(node)?;
+        if matches!(n.kind, NodeKind::Export | NodeKind::Group) {
+            return None;
+        }
+        (0..n.builtin_input_len()).find(|&p| n.input_type(p) == Some(PortType::Images) && self.input_edge(node, p).is_some())
+    }
+
     /// The node feeding input `port` of `node`, if connected.
     pub fn input_of(&self, node: NodeId, port: usize) -> Option<NodeId> {
         let (node, port) = self.resolve_input(node, port);
@@ -2143,6 +2154,9 @@ impl Graph {
 
     fn contains_output_ctx(&self, ctx: &Ctx, node: NodeId, port: usize, image: ImageId) -> bool {
         let Some(n) = self.node(node) else { return false };
+        if n.is_bypassed() {
+            return self.bypass_input(node).is_some_and(|p| self.input_contains_ctx(ctx, node, p, image));
+        }
         let port = if n.kind.outputs().is_empty() && port == 0 { 0 } else { let Some(p) = n.resolve_output(port) else { return false }; p };
         if n.kind == NodeKind::MetadataSplit {
             return self.split_port_ctx(ctx, node, image) == Some(port);
@@ -2165,6 +2179,7 @@ impl Graph {
             return false;
         }
         let result = match n.kind {
+            _ if n.is_bypassed() => self.bypass_input(node).is_some_and(|p| self.input_contains_ctx(ctx, node, p, image)),
             NodeKind::Generator | NodeKind::Draw if self.input_edges(node, 0).next().is_none() => image == ImageId(u64::MAX - node.0) && !ctx.catalog.images.contains(&image),
             NodeKind::Source => match source_folder(n) {
                 None => true,
@@ -2232,6 +2247,9 @@ impl Graph {
     fn compute_members(&self, ctx: &Ctx, node: NodeId, port: usize) -> Rc<Vec<ImageId>> {
         let none = || Rc::new(Vec::new());
         let Some(n) = self.node(node) else { return none() };
+        if n.is_bypassed() {
+            return match self.bypass_input(node) { Some(p) => self.input_members(ctx, node, p), None => none() };
+        }
         let port = if n.kind.outputs().is_empty() && port == 0 { 0 } else {
             let Some(port) = n.resolve_output(port) else { return none() };
             port
@@ -2704,7 +2722,8 @@ struct SubPort {
 struct SubPublished {
     label: String,
     node: usize,
-    param: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    param: Option<String>,
 }
 
 /// [`GroupDef`] of a sub-graph: node references are indices into the sub-graph's node list.
@@ -2953,7 +2972,7 @@ impl Graph {
                 node.layers = n.layers.clone();
                 node.next_layer = n.next_layer;
                 node.mode = n.mode;
-                node.bypassed = n.bypassed && node.supports_bypass();
+                node.bypassed = n.bypassed;
                 node.all = n.all.iter().filter(|(k, _)| n.kind.param_spec(k).is_some()).map(|(k, v)| (k.clone(), *v)).collect();
                 node.data = n.data.clone().filter(|d| validate_data(n.kind, d).is_ok());
                 id

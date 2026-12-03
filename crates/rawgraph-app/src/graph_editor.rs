@@ -103,17 +103,23 @@ pub fn group_of(kind: NodeKind) -> &'static str {
 
 const COUNT_H: f32 = 15.0;
 
-/// Rows a group box shows for its published parameters: (published label, value of the inner parameter).
+/// Rows a group box shows: (label, value) of each published parameter, and of each setting of a
+/// published node that differs from its default.
 pub fn group_rows(graph: &Graph, node: &Node, image: ImageId) -> Vec<(String, String)> {
     let Some(g) = node.group() else { return Vec::new() };
     g.published
         .iter()
-        .take(MAX_BOX_ROWS)
-        .filter_map(|p| {
-            let inner = graph.node(p.node)?;
-            let spec = inner.kind.param_spec(&p.param)?;
-            Some((p.label.clone(), parameter_row(inner, image, spec).value))
+        .flat_map(|p| {
+            let Some(inner) = graph.node(p.node) else { return Vec::new() };
+            match &p.param {
+                Some(param) => inner.kind.param_spec(param).map(|spec| (p.label.clone(), parameter_row(inner, image, spec).value)).into_iter().collect(),
+                None => inner.kind.params().iter()
+                    .filter(|spec| (inner.param(spec.name, image) - spec.default).abs() > 1e-6)
+                    .map(|spec| (spec.label.to_owned(), parameter_row(inner, image, spec).value))
+                    .collect(),
+            }
         })
+        .take(MAX_BOX_ROWS)
         .collect()
 }
 
@@ -272,7 +278,7 @@ fn exposed_port_menus(ui: &mut egui::Ui, node: &rawgraph_core::Node, id: NodeId,
 
 fn actual_node_size(node: &Node) -> Vec2 {
     if let Some(g) = node.group() {
-        let rows = g.published.len().min(MAX_BOX_ROWS);
+        let rows = g.published.len().clamp(0, MAX_BOX_ROWS);
         let params = if rows > 0 { rows as f32 * PARAM_H + 4.0 } else { 0.0 };
         return Vec2::new(NODE_W, TITLE_H + 6.0 + node_port_rows(node) as f32 * ROW_H + params + COUNT_H + PAD);
     }
@@ -1043,11 +1049,12 @@ impl GraphEditor {
                         }
                     });
                 }
-                let bypass_label = if node.is_bypassed() { "Enable (Bypass)  (Ctrl+D)" } else { "Disable (Bypass)  (Ctrl+D)" };
-                let bypass_response = ui.add_enabled(node.supports_bypass(), egui::Button::new(bypass_label)).on_hover_text(if node.supports_bypass() { "Pass the image through without processing" } else { "Bypass is unavailable for this node: its pass-through semantics are not supported" });
+                let bypassed = session.project.graph.is_bypassed(id);
+                let bypass_label = if bypassed { "Enable (Bypass)  (Ctrl+D)" } else { "Disable (Bypass)  (Ctrl+D)" };
+                let bypass_response = ui.button(bypass_label).on_hover_text("Pass the first image input through unchanged; a node without one outputs nothing");
                 #[cfg(test)] record_port_control(&bypass_response, id, "bypass");
                 if bypass_response.clicked() {
-                    actions.push(Action::Edit(EditOp::SetBypass(id, !node.is_bypassed())));
+                    actions.push(Action::Edit(EditOp::SetBypass(id, !bypassed)));
                     ui.close();
                 }
                 if ui.button("Group selection  (Ctrl+G)").clicked() { actions.push(Action::Edit(EditOp::GroupSelection)); ui.close(); }
@@ -1345,7 +1352,7 @@ impl GraphEditor {
             Some(g) => g.color.map_or(groups_ui::GROUP_COLOR, |c| Color32::from_rgb(c[0], c[1], c[2])),
             None => title_color(node.kind),
         };
-        let head = if node.is_bypassed() { head.gamma_multiply(0.65) } else { head };
+        let head = if session.project.graph.is_bypassed(node.id) { head.gamma_multiply(0.65) } else { head };
         painter.rect_filled(title.rect, CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, head);
 
         if z < 0.35 {
@@ -3081,7 +3088,7 @@ mod tests {
     }
 
     #[test]
-    fn bypass_menu_clicks_are_atomic_and_unsupported_source_is_disabled() {
+    fn bypass_menu_clicks_are_atomic_and_a_source_is_muted() {
         let (g, src, effect, _) = row_graph();
         let mut h = Harness::new(g);
         let open = |h: &mut Harness, id| {
@@ -3105,11 +3112,11 @@ mod tests {
         h.click(port_control(&h, effect, "bypass").center());
         h.settle();
         assert!(!h.s.project.graph.node(effect).unwrap().is_bypassed());
-        let before = h.s.project.graph.clone();
+        // A Source can be bypassed too: it is muted.
         open(&mut h, src);
         h.click(port_control(&h, src, "bypass").center());
         h.settle();
-        assert_eq!(h.s.project.graph, before);
+        assert!(h.s.project.graph.is_bypassed(src));
     }
 
     #[test]
@@ -3535,8 +3542,8 @@ mod tests {
             }).collect::<Vec<_>>().join("\n")
         };
         let text = show(&mut h);
-        assert!(text.contains("Tone") && text.contains("Published parameters") && text.contains("Unpublish"), "{text}");
-        assert!(text.contains("Exposure (node") && text.contains("Inputs") && text.contains("Outputs"), "{text}");
+        assert!(text.contains("Tone") && text.contains("Brightness"), "{text}");
+        assert!(!text.contains("Unpublish") && !text.contains("(node"), "normal mode shows only the controls: {text}");
         // The published box row on the group shows the inner value.
         let rows = group_rows(&h.s.project.graph, h.s.project.graph.node(group).unwrap(), ImageId(0));
         assert_eq!(rows.len(), 1);

@@ -352,18 +352,12 @@ impl GraphEditor {
                 }
                 EditOp::ToggleBypass => {
                     let ids = session.node_sel.ids().to_vec();
-                    let disable = ids.iter().filter_map(|id| session.project.graph.node(*id)).any(|n| n.supports_bypass() && !n.is_bypassed());
+                    let disable = ids.iter().any(|id| !session.project.graph.is_bypassed(*id));
                     for id in ids {
-                        if let Some(n) = session.project.graph.node_mut(id) {
-                            if n.supports_bypass() { n.bypassed = disable; }
-                        }
+                        session.project.graph.set_bypassed(id, disable);
                     }
                 }
-                EditOp::SetBypass(id, bypassed) => {
-                    if let Some(n) = session.project.graph.node_mut(id) {
-                        if n.supports_bypass() { n.bypassed = bypassed; }
-                    }
-                }
+                EditOp::SetBypass(id, bypassed) => session.project.graph.set_bypassed(id, bypassed),
                 EditOp::SelectAll => {
                     let mut sel = session.node_sel.clone();
                     sel.select_level(&session.project.graph, self.groups.level());
