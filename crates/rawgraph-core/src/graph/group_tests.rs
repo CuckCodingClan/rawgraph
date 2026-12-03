@@ -276,6 +276,38 @@ fn publishing_and_unpublishing_parameters() {
 }
 
 #[test]
+fn published_intensity_routes_nested_leaf_and_preserves_existing_port() {
+    let c = chain();
+    let mut g = c.g;
+    let leaf = g.expose_parameter(c.exp, "ev", PortType::Images).unwrap();
+    let inner = g.group_nodes(&[c.exp, c.con], "Inner").unwrap();
+    let outer = g.group_nodes(&[inner], "Outer").unwrap();
+    let p = g.publish_param(outer, c.exp, "ev", Some("Brightness")).unwrap();
+    let boundary = g.expose_published_intensity(outer, p).unwrap();
+    assert_eq!(g.resolve_input(outer, boundary), (c.exp, leaf));
+    assert_eq!(group_of(&g, outer).inputs[boundary].label, "Brightness");
+    assert_eq!(g.published_intensity_port(outer, p), Some(boundary));
+    assert!(group_of(&g, inner).inputs.iter().any(|port| port.node == c.exp && port.port == leaf));
+    let map = g.add_node(NodeKind::Source, [0.0, 400.0]);
+    g.connect_ports(map, 0, outer, boundary).unwrap();
+    assert_eq!(g.input_of(c.exp, leaf), Some(map));
+    g.check_groups().unwrap();
+    let preset = g.extract_macro(outer, "Tone preset", "Contains a named map input").unwrap();
+    let copy = g.insert_macro(&preset, [500.0, 400.0]).unwrap();
+    let copied_port = g.published_intensity_port(copy, p).unwrap();
+    let copied_leaf = g.resolve_input(copy, copied_port);
+    assert_ne!(copied_leaf.0, c.exp);
+    assert_eq!(group_of(&g, copy).inputs[copied_port].label, "Brightness");
+    assert!(g.input_of(copy, copied_port).is_none(), "external wires do not follow the preset");
+    g.connect_ports(map, 0, copy, copied_port).unwrap();
+    g.remove_group_port(outer, true, boundary).unwrap();
+    assert_eq!(g.input_of(copy, copied_port), Some(map), "removing the original port does not affect its copy");
+    assert!(g.input_of(c.exp, leaf).is_none());
+    assert!(g.node(c.exp).unwrap().input_type(leaf).is_some());
+    g.check_groups().unwrap();
+}
+
+#[test]
 fn published_parameters_survive_grouping_and_ungrouping_around_them() {
     let c = chain();
     let mut g = c.g;

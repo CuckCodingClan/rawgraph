@@ -643,6 +643,50 @@ impl Graph {
         Ok(())
     }
 
+    /// Expose a published scalar's implemented intensity input through this boundary.
+    /// Existing leaf ports and wires are retained; an internally occupied input cannot
+    /// safely be presented as an available external input.
+    pub fn expose_published_intensity(&mut self, group: NodeId, index: usize) -> Result<usize, GraphError> {
+        let mut candidate = self.clone();
+        let port = candidate.expose_published_intensity_inner(group, index)?;
+        *self = candidate;
+        Ok(port)
+    }
+
+    fn expose_published_intensity_inner(&mut self, group: NodeId, index: usize) -> Result<usize, GraphError> {
+        let published = self.node(group).and_then(|n| n.group()).and_then(|g| g.published.get(index)).cloned()
+            .ok_or_else(|| bad_group("There is no such published parameter"))?;
+        let node = self.node(published.node).ok_or(GraphError::UnknownNode(published.node))?;
+        if node.kind.param_spec(&published.param).is_none() || !Self::supported_parameter_inputs(node.kind).contains(&published.param.as_str()) {
+            return Err(bad_group("This parameter has no intensity input"));
+        }
+        let existing = node.exposed_inputs().iter().position(|p| p.as_ref().is_some_and(|p| p.parameter == published.param))
+            .map(|i| node.kind.inputs().len() + i);
+        if let Some(port) = existing {
+            let inside: HashSet<_> = self.descendants(group).into_iter().collect();
+            if self.edges.iter().any(|e| e.to == published.node && e.to_port == port && inside.contains(&e.from)) {
+                return Err(bad_group("The intensity input is already wired inside this group"));
+            }
+        }
+        let port = match existing {
+            Some(port) => port,
+            None => self.expose_parameter(published.node, &published.param, super::PortType::Images)?,
+        };
+        let boundary = self.expose_group_port(group, true, published.node, port)?;
+        self.set_group_port_label(group, true, boundary, &published.label)?;
+        Ok(boundary)
+    }
+
+    /// Find a published control's existing boundary input, if any.
+    pub fn published_intensity_port(&self, group: NodeId, index: usize) -> Option<usize> {
+        let def = self.node(group)?.group()?;
+        let p = def.published.get(index)?;
+        let node = self.node(p.node)?;
+        let slot = node.exposed_inputs().iter().position(|input| input.as_ref().is_some_and(|input| input.parameter == p.param))?;
+        let port = node.kind.inputs().len() + slot;
+        def.inputs.iter().position(|input| input.node == p.node && input.port == port)
+    }
+
     // ------------------------------------------------------------ published parameters
 
     /// Publishes parameter `param` of the inner node `node` on `group`; returns its index.

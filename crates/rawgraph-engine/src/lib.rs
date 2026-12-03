@@ -2874,6 +2874,39 @@ mod tests {
     }
 
     #[test]
+    fn published_intensity_uses_slider_relative_exposure_and_invalidates_cache() {
+        let (mut g, [src, exp, con, _], _) = chain_for_groups();
+        let group = g.group_nodes(&[exp, con], "Tone").unwrap();
+        let published = g.publish_param(group, exp, "ev", Some("Exposure intensity")).unwrap();
+        let port = g.expose_published_intensity(group, published).unwrap();
+        let map = add(&mut g, NodeKind::Generator);
+        let map_id = ImageId(u64::MAX - map.0);
+        g.connect_ports(map, 0, group, port).unwrap();
+        g.node_mut(exp).unwrap().set_param("ev", A, 4.0);
+        let p = TestProvider::default();
+        *p.catalog.lock().unwrap() = vec![A];
+        *p.dims.lock().unwrap() = Some((4, 3));
+        p.flat.lock().unwrap().insert(A.0, [0.02, 0.02, 0.02]);
+        let mut ev = Evaluator::new();
+        let baseline = run(&g, src, A, &p, &mut ev).pixel(0, 0)[0];
+        let mut previous = None;
+        for (t, factor) in [(0.0, 1.0), (0.25, 2.0), (1.0, 16.0)] {
+            let n = g.node_mut(map).unwrap();
+            for (name, value) in [("type", 3.0), ("output", 1.0), ("width", 4.0), ("height", 3.0), ("solid_r", t), ("solid_g", t), ("solid_b", t)] {
+                assert!(n.set_param(name, map_id, value));
+            }
+            assert_eq!(ev.members(&g, group, 0, &p), vec![A]);
+            let fingerprint = ev.fingerprint(&g, group, A, &p).unwrap();
+            assert_ne!(previous, Some(fingerprint));
+            previous = Some(fingerprint);
+            let out = run(&g, group, A, &p, &mut ev);
+            assert!((out.pixel(0, 0)[0] - baseline * factor).abs() < 1e-5, "map {t}: {:?}", out.pixel(0, 0));
+        }
+        let reopened = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(*run(&g, group, A, &p, &mut ev), *run(&reopened, group, A, &p, &mut ev));
+    }
+
+    #[test]
     fn viewing_a_group_follows_the_port_behind_its_first_output() {
         // Source -> Split by Metadata; only range "mid" (port 1) is wired on to Saturation.
         let mut g = Graph::new();

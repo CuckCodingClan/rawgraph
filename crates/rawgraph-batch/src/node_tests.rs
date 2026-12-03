@@ -771,6 +771,38 @@ fn run_node(g: &Graph, e: NodeId, f: &Folders) -> ExportReport {
 }
 
 #[test]
+fn published_intensity_export_matches_direct_wiring() {
+    let f = folders(&[("photo", &[("base.png", [40, 50, 60])])]);
+    let mut g = Graph::new();
+    let src = source_for(&mut g, &f.t.path("photo"));
+    let exp = g.add_node(NodeKind::Exposure, [240.0, 0.0]);
+    let e = export_node_to(&mut g, &f.t.path("grouped"), 1.0);
+    g.connect(src, exp, 0).unwrap();
+    g.connect(exp, e, 0).unwrap();
+    g.node_mut(exp).unwrap().set_param("ev", A, 4.0);
+    let group = g.group_nodes(&[exp], "Exposure").unwrap();
+    let published = g.publish_param(group, exp, "ev", Some("Brightness")).unwrap();
+    let port = g.expose_published_intensity(group, published).unwrap();
+    let map = g.add_node(NodeKind::Generator, [0.0, 240.0]);
+    let map_id = ImageId(u64::MAX - map.0);
+    for (name, value) in [("type", 3.0), ("output", 1.0), ("width", 6.0), ("height", 4.0), ("solid_r", 0.25), ("solid_g", 0.25), ("solid_b", 0.25)] {
+        assert!(g.node_mut(map).unwrap().set_param(name, map_id, value));
+    }
+    g.connect_ports(map, 0, group, port).unwrap();
+    let grouped = run_node(&g, e, &f);
+    assert_eq!((grouped.written(), grouped.failed()), (1, 0), "{grouped:?}");
+    let edited = image::open(written_of(&grouped.items[0].1)).unwrap().to_rgb8();
+
+    g.ungroup(group).unwrap();
+    assert!(g.node_mut(e).unwrap().set_data(A, Some(NodeData::Export(ExportText {
+        out_dir: f.t.path("direct").to_string_lossy().into_owned(), ..Default::default()
+    }))));
+    let direct = run_node(&g, e, &f);
+    assert_eq!((direct.written(), direct.failed()), (1, 0), "{direct:?}");
+    assert_eq!(edited, image::open(written_of(&direct.items[0].1)).unwrap().to_rgb8());
+}
+
+#[test]
 fn source_folder_limits_the_export() {
     let f = folders(&[("a", &[("1.png", [10, 10, 10]), ("2.png", [20, 20, 20])]), ("b", &[("3.png", [30, 30, 30])])]);
     let mut g = Graph::new();
