@@ -404,6 +404,29 @@ Interprets linear image luminance as height and encodes the resulting normals as
 | Smoothing | `smoothing` | 0 | 0 to 8 px |
 | Flip Y | `flip_y` | Off | Off / On |
 
+### Colour Range (`ColourRange`)
+
+Selects pixels by hue, saturation and luminance range and outputs an opaque grayscale map (white = selected, black = not selected, soft edges in between). Wire it into any intensity input: white gives the consumer's full slider value, black its neutral value. Defaults select every pixel.
+
+The selection is evaluated on the **stored RGB values**, with no display transform, so data maps are selected by their encoded channels: a Normal Map stores tangent XYZ as `0.5 + 0.5 * n` in R/G/B, a Depth Map stores depth as grey, and Generator **Data** output stores literal values. Photos are evaluated as their linear working values. Hue is the HSV hue of those RGB values (0 red, 120 green, 240 blue) and wraps at 360 deg: centre 0 with width 20 selects 350 to 10. Saturation is `chroma / max` and luminance is the AP1 luma, both clamped to 0..1 (HDR values above 1 count as 1). Pixels without chroma (greys) have no hue and are selected only when Hue width is 360. Softness extends each range outward (smoothstep falloff; hue by degrees, saturation and luminance by value); 0 is a hard edge. The three tests multiply; Invert returns `1 - map`. Non-finite pixels select as 0 (1 when inverted).
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** Images: Images
+- **Placement:** CPU base (like Normal Map); preview and export use the same CPU evaluation.
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Hue centre | `hue_center` | 0 | 0 to 360 deg |
+| Hue width | `hue_width` | 360 | 0 to 360 deg |
+| Hue softness | `hue_soft` | 0 | 0 to 180 deg |
+| Saturation min | `sat_min` | 0 | 0 to 1 |
+| Saturation max | `sat_max` | 1 | 0 to 1 |
+| Saturation softness | `sat_soft` | 0 | 0 to 1 |
+| Luminance min | `luma_min` | 0 | 0 to 1 |
+| Luminance max | `luma_max` | 1 | 0 to 1 |
+| Luminance softness | `luma_soft` | 0 | 0 to 1 |
+| Invert | `invert` | Off | Off / On |
+
 ### Depth Map (`DepthMap`)
 
 Outputs opaque grayscale relative depth (black near, white far). Runs the bundled Depth Anything V2 Small model in-process; the model is downloaded on first use ([Depth Map](depth-estimate.md)).
