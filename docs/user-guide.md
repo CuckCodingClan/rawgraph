@@ -239,13 +239,13 @@ Choose a display under **View → Clean feed display**, before or while it is op
 (see Workspaces above for how a missing display is handled). Placement depends on the
 OS/window manager; verify it on your display setup, especially on Wayland.
 
-Drop a folder onto the graph to create a Source there and scan that folder. The ghost wire previews the nearest compatible input. If the input accepts multiple Sources, dropping adds a wire alongside the existing ones. Occupied single-connection inputs are skipped. One Undo restores the previous graph. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
+Drop a folder onto the graph to create a Source there and scan that folder. The ghost wire previews the nearest compatible input within about 0.6 of a card width of the ghost's output (the reach scales with zoom, like the cards). If the input accepts multiple Sources, dropping adds a wire alongside the existing ones. Occupied single-connection inputs are skipped. One Undo restores the previous graph. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
 
 ## Multiple image inputs
 
 Connect multiple Sources or edit branches to the same ordinary image input. The node processes their combined collection; if an image arrives more than once, the first connected branch carrying it supplies its pixels. Use Merge for explicit filename collision rules. Exposed control inputs and the individual Merge and Layer ports accept one wire each.
 
-Drag a node with a free main image input and a single main output over a wire. The target wire highlights green; release to insert the node into that exact connection. Other wires stay intact, and one Undo restores both the wire and the node's original position. A multi-node drag only moves the selection.
+Drag a node with a free main image input and a single main output over a wire. The target wire highlights green; release to insert the node into that exact connection. Other wires stay intact, and one Undo restores both the wire and the node's original position. A multi-node drag only moves the selection. If the inserted node does not fit with a normal gap before the node it now feeds, that node and everything downstream of it on the same level shift right together (each once); upstream nodes never move, and unrelated nodes move only to avoid overlapping the shifted ones. The same applies to inserting from **Ctrl+Space**. The shift is part of the same Undo step.
 
 To insert a new node instead, click a wire and press **Ctrl+Space** to search for a compatible node. Escape cancels the search without changing the graph. Double-click a wire to disconnect it.
 
