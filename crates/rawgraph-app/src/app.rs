@@ -183,7 +183,6 @@ enum Command {
     Copy,
     Cut,
     Paste,
-    Duplicate,
     SelectAll,
     SaveRecipe,
     ManageRecipes,
@@ -268,7 +267,6 @@ fn shortcut_of(cmd: Command) -> Option<KeyboardShortcut> {
         Command::Copy => sc(c, Key::C),
         Command::Cut => sc(c, Key::X),
         Command::Paste => sc(c, Key::V),
-        Command::Duplicate => sc(c, Key::D),
         Command::SelectAll => sc(c, Key::A),
         Command::Compare => sc(Modifiers::NONE, Key::C),
         _ => return None,
@@ -1030,7 +1028,6 @@ impl App {
             Command::Copy => self.editor.request(EditOp::Copy),
             Command::Cut => self.editor.request(EditOp::Cut),
             Command::Paste => self.editor.request(EditOp::Paste),
-            Command::Duplicate => self.editor.request(EditOp::Duplicate),
             Command::SelectAll => self.editor.request(EditOp::SelectAll),
             Command::SaveRecipe => self.editor.request(EditOp::SaveRecipe),
             Command::ManageRecipes => self.editor.request(EditOp::ManageRecipes),
@@ -2819,7 +2816,6 @@ impl App {
                 item_tip(ui, cmds, "Copy", Command::Copy, has_nodes, note);
                 item_tip(ui, cmds, "Cut", Command::Cut, has_nodes, note);
                 item_tip(ui, cmds, "Paste", Command::Paste, true, note);
-                item_tip(ui, cmds, "Duplicate", Command::Duplicate, has_nodes, note);
                 item(ui, cmds, "Select all nodes", Command::SelectAll, true);
                 ui.separator();
                 item_tip(ui, cmds, "Save selection as recipe...", Command::SaveRecipe, has_nodes, note);
@@ -3182,7 +3178,7 @@ Click to dismiss")).clicked();
                 ("Shift/Ctrl+click, drag on empty space", "Add to the node selection, rubber band"),
                 ("Ctrl+A", "Select all nodes"),
                 ("Ctrl+C / X / V", "Copy / cut / paste nodes (as text)"),
-                ("Ctrl+D", "Duplicate the selected nodes"),
+                ("Ctrl+D", "Bypass the selected nodes (on/off)"),
                 ("C", "Compare view (Esc or C leaves)"),
                 ("Ctrl+N / O / S", "New / open project, save"),
                 ("Ctrl+Shift+O / S", "Open folder / save as"),
@@ -4983,7 +4979,7 @@ mod tests {
     fn the_new_commands_have_shortcuts_that_do_not_clash() {
         assert_eq!(shortcut_of(Command::Copy), Some(sc(Modifiers::COMMAND, Key::C)));
         assert_eq!(shortcut_of(Command::Compare), Some(sc(Modifiers::NONE, Key::C)));
-        for c in [Command::Copy, Command::Cut, Command::Paste, Command::Duplicate, Command::SelectAll, Command::Compare] {
+        for c in [Command::Copy, Command::Cut, Command::Paste, Command::SelectAll, Command::Compare] {
             assert!(!SHORTCUT_ORDER.contains(&c), "{c:?} is handled by the editor or its own key handler, not by the global list");
         }
         // Ctrl+Shift+D (dual workspace) is checked before the editor sees Ctrl+D.

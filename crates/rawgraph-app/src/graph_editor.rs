@@ -1037,7 +1037,7 @@ impl GraphEditor {
                         }
                     });
                 }
-                let bypass_label = if node.is_bypassed() { "Enable (Bypass)  (D)" } else { "Disable (Bypass)  (D)" };
+                let bypass_label = if node.is_bypassed() { "Enable (Bypass)  (Ctrl+D)" } else { "Disable (Bypass)  (Ctrl+D)" };
                 let bypass_response = ui.add_enabled(node.supports_bypass(), egui::Button::new(bypass_label)).on_hover_text(if node.supports_bypass() { "Pass the image through without processing" } else { "Bypass is unavailable for this node: its pass-through semantics are not supported" });
                 #[cfg(test)] record_port_control(&bypass_response, id, "bypass");
                 if bypass_response.clicked() {
@@ -1052,10 +1052,6 @@ impl GraphEditor {
                 }
                 if ui.button("Cut  (Ctrl+X)").on_hover_text(PER_IMAGE_NOTE).clicked() {
                     actions.push(Action::Edit(EditOp::Cut));
-                    ui.close();
-                }
-                if ui.button("Duplicate  (Ctrl+D)").on_hover_text(PER_IMAGE_NOTE).clicked() {
-                    actions.push(Action::Edit(EditOp::Duplicate));
                     ui.close();
                 }
                 if ui.button("Save selection as recipe...").on_hover_text(PER_IMAGE_NOTE).clicked() {
@@ -3115,6 +3111,8 @@ mod tests {
         let before = h.s.project.graph.clone();
         let steps = h.undo_steps();
         h.key(Key::D);
+        assert!(!h.s.project.graph.node(b).unwrap().is_bypassed(), "plain D is left to tools");
+        h.key_with(Key::D, Modifiers::COMMAND);
         assert!(h.s.project.graph.node(b).unwrap().is_bypassed());
         assert_eq!(h.undo_steps(), steps + 1);
         assert_eq!(h.hist.undo().unwrap(), before);
@@ -3122,7 +3120,7 @@ mod tests {
         h.other_input = Some("abc".into());
         h.frame(vec![]);
         h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test_other_input")));
-        h.key(Key::D);
+        h.key_with(Key::D, Modifiers::COMMAND);
         assert!(h.s.project.graph.node(b).unwrap().is_bypassed());
         assert!(!h.s.project.graph.node(a).unwrap().is_bypassed());
     }
@@ -3215,16 +3213,13 @@ mod tests {
     }
 
     #[test]
-    fn cut_removes_the_nodes_and_duplicate_adds_offset_copies() {
+    fn cut_removes_the_nodes_and_paste_brings_them_back() {
         let (g, a, b, c) = row_graph();
         let mut h = Harness::new(g);
         h.click(h.node_title_pos(b));
         h.key_with(Key::D, Modifiers::COMMAND);
-        assert_eq!(h.s.project.graph.nodes().count(), 4, "duplicate");
-        let dup = h.sel()[0];
-        assert_ne!(dup, b);
-        assert_eq!(h.s.project.graph.node(dup).unwrap().kind, NodeKind::Exposure);
-        assert!(h.ed.last_copy().is_none(), "duplicate does not touch the clipboard");
+        assert_eq!(h.s.project.graph.nodes().count(), 3, "Ctrl+D bypasses, it does not duplicate");
+        assert!(h.s.project.graph.node(b).unwrap().is_bypassed());
         h.click(h.node_title_pos(c));
         h.frame(vec![Event::Cut]);
         assert!(h.s.project.graph.node(c).is_none(), "cut removes the node");
@@ -3429,9 +3424,6 @@ mod tests {
         assert_ne!(pasted[0], group);
         let copy = h.s.project.graph.node(pasted[0]).unwrap().group().unwrap();
         assert!(copy.members.iter().all(|m| *m != exp && *m != con));
-        // Ctrl+D duplicates the selected group too.
-        h.key_with(Key::D, Modifiers::COMMAND);
-        assert_eq!(h.s.project.graph.nodes().count(), nodes + 6);
         h.s.project.graph.check_group_structure().unwrap();
         // Delete removes the group and what is inside it, one undo step.
         let steps = h.undo_steps();

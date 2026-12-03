@@ -1292,7 +1292,7 @@ pub fn develop_preset() -> Result<MacroFile, GraphError> {
         NodeKind::DevelopTone,
         NodeKind::Clarity,
         NodeKind::Saturation,
-        NodeKind::ToneCurve,
+        NodeKind::PointCurve,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
         NodeKind::NoiseReduction,

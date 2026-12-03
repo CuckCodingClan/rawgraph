@@ -744,7 +744,15 @@ fn group_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::No
         ui.label(RichText::new("None yet. Open the group, right-click a parameter in the Controls of an inner node and choose \"Publish to group\".").weak());
     }
     let mut unpublish: Option<usize> = None;
+    let mut curves_shown: Vec<rawgraph_core::NodeId> = Vec::new();
     for (i, p) in def.published.iter().enumerate() {
+        if session.project.graph.node(p.node).is_some_and(|n| n.kind == NodeKind::PointCurve) && !curves_shown.contains(&p.node) {
+            curves_shown.push(p.node);
+            ui.group(|ui| {
+                ui.label(RichText::new(p.label.split(" · ").next().unwrap_or("Curves")).strong());
+                crate::curve_editor::show(ui, session, p.node);
+            });
+        }
         let Some(spec) = session.project.graph.node(p.node).and_then(|n| n.kind.param_spec(&p.param)) else { continue };
         let individual = session.project.graph.node(p.node).is_some_and(|n| n.mode == Mode::Individual);
         ui.group(|ui| {

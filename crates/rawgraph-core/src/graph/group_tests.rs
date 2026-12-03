@@ -11,7 +11,7 @@ fn develop_preset_copies_ordered_chain_and_publishes_all_parameters() {
     let group = graph.insert_macro(&preset, [10.0, 20.0]).unwrap();
     let def = graph.node(group).unwrap().group().unwrap();
     let kinds = [NodeKind::Develop, NodeKind::Exposure, NodeKind::Contrast, NodeKind::DevelopTone,
-        NodeKind::Clarity, NodeKind::Saturation, NodeKind::ToneCurve, NodeKind::HueSaturation,
+        NodeKind::Clarity, NodeKind::Saturation, NodeKind::PointCurve, NodeKind::HueSaturation,
         NodeKind::Sharpen, NodeKind::NoiseReduction, NodeKind::LensManual];
     assert_eq!(def.members.len(), kinds.len());
     for (id, kind) in def.members.iter().zip(kinds) {

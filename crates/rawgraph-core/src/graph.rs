@@ -737,7 +737,7 @@ impl NodeKind {
             NodeKind::Source => "Source",
             NodeKind::CaptureEv => "Capture EV",
             NodeKind::Exposure => "Exposure",
-            NodeKind::WhiteBalance => "White Balance (relative)",
+            NodeKind::WhiteBalance => "WB Shift (relative)",
             NodeKind::Saturation => "Presence",
 
             NodeKind::Blur => "Filter",
@@ -746,9 +746,9 @@ impl NodeKind {
             NodeKind::NoiseReduction => "Noise Reduction",
             NodeKind::MetadataFilter => "Metadata Filter",
             NodeKind::Merge => "Merge",
-            NodeKind::Develop => "Develop",
+            NodeKind::Develop => "White Balance",
             NodeKind::DevelopTone => "Tone",
-            NodeKind::ToneCurve => "Tone Curve",
+            NodeKind::ToneCurve => "Parametric Curve",
             NodeKind::HueSaturation => "Hue / Saturation",
             NodeKind::Sharpen => "Sharpen",
             NodeKind::Vignette => "Vignette",
@@ -1117,7 +1117,7 @@ fn is_zero_layer(v: &LayerId) -> bool {
 impl Node {
     /// A bypass is only defined for processing nodes with one image stream.
     pub fn supports_bypass(&self) -> bool {
-        matches!(self.kind, NodeKind::Exposure | NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::Blur | NodeKind::Contrast | NodeKind::HighlightsShadows | NodeKind::NoiseReduction | NodeKind::Develop | NodeKind::ToneCurve | NodeKind::HueSaturation | NodeKind::Sharpen | NodeKind::Vignette | NodeKind::BlackWhite | NodeKind::PointCurve | NodeKind::ColorWheels | NodeKind::Clarity | NodeKind::PixelSort | NodeKind::Lut)
+        matches!(self.kind, NodeKind::Exposure | NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::Blur | NodeKind::Contrast | NodeKind::DevelopTone | NodeKind::NoiseReduction | NodeKind::Develop | NodeKind::ToneCurve | NodeKind::HueSaturation | NodeKind::Sharpen | NodeKind::Vignette | NodeKind::BlackWhite | NodeKind::PointCurve | NodeKind::ColorWheels | NodeKind::Clarity | NodeKind::PixelSort | NodeKind::Lut)
     }
     pub fn is_bypassed(&self) -> bool { self.bypassed && self.supports_bypass() }
     /// The group definition of a Group node.
@@ -3416,7 +3416,7 @@ mod tests {
     #[test]
     fn develop_and_tone_parameter_tables() {
         let d = NodeKind::Develop;
-        assert_eq!(d.label(), "Develop");
+        assert_eq!(d.label(), "White Balance");
         let wb = d.param_spec("wb").unwrap();
         assert_eq!((wb.kind, wb.default), (ParamKind::Choice(&["As shot", "Custom"]), 0.0));
         let t = d.param_spec("temperature").unwrap();
@@ -3500,8 +3500,8 @@ mod tests {
     #[test]
     fn labels_defaults_and_categories_of_every_kind() {
         let labels = [
-            (NodeKind::Develop, "Develop", "Develop"),
-            (NodeKind::ToneCurve, "Tone Curve", "Tone"),
+            (NodeKind::Develop, "White Balance", "Develop"),
+            (NodeKind::ToneCurve, "Parametric Curve", "Tone"),
             (NodeKind::HueSaturation, "Hue / Saturation", "Colour"),
             (NodeKind::Sharpen, "Sharpen", "Detail"),
             (NodeKind::Vignette, "Vignette", "Effects"),
@@ -3513,7 +3513,7 @@ mod tests {
             (NodeKind::CaptureEv, "Capture EV", "Develop"),
             (NodeKind::Exposure, "Exposure", "Tone"),
             (NodeKind::Contrast, "Contrast", "Tone"),
-            (NodeKind::WhiteBalance, "White Balance (relative)", "Colour"),
+            (NodeKind::WhiteBalance, "WB Shift (relative)", "Colour"),
             (NodeKind::Saturation, "Presence", "Colour"),
             (NodeKind::NoiseReduction, "Noise Reduction", "Detail"),
             (NodeKind::Blur, "Filter", "Detail"),

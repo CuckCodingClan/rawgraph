@@ -262,7 +262,7 @@ fn rig() -> Option<(Rig, std::sync::MutexGuard<'static, ()>)> {
 #[test]
 fn bypass_gpu_frame_matches_cpu_when_toggled_and_reenabled() {
     let Some((mut rig, _lock)) = rig() else { return };
-    let (mut g, ids, out) = graph(&[(NodeKind::Develop, &[("exposure", 1.0), ("highlights", -0.5)]), (NodeKind::Exposure, &[("ev", 0.3)])]);
+    let (mut g, ids, out) = graph(&[(NodeKind::DevelopTone, &[("highlights", -0.5), ("shadows", 0.4)]), (NodeKind::Exposure, &[("ev", 0.3)])]);
     let (active, plan) = rig.frame(&g, out);
     assert!(active <= 1);
     assert!(plan.ops.iter().any(|op| matches!(op, TailOp::LocalTone { .. })));

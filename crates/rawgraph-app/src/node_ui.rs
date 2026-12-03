@@ -1421,7 +1421,7 @@ mod lut_file_tests {
         let (mut s, layer) = { let mut s = crate::session::tests::demo_session(); let src = s.project.graph.add_node(NodeKind::Source, [0.0, 0.0]);
             let layer = s.project.graph.add_node(NodeKind::Layer, [0.0, 0.0]); s.project.graph.connect(src, layer, 0).unwrap(); (s, layer) };
         let image = if s.current_image() == ImageId(0) { image } else { s.current_image() };
-        assert_drag_and_label_reset(400.0, "Opacity", 1.0, |ui| { layer_row(ui, &mut s, layer, image, 0, true); rawgraph_core::layer_settings(s.project.graph.node(layer).unwrap(), 0, image).opacity });
+        assert_drag_and_label_reset(400.0, "Opacity", 1.0, |ui| { let lid = s.project.graph.node(layer).unwrap().layers()[1]; layer_row(ui, &mut s, layer, image, (1, lid), (false, true), true); rawgraph_core::layer_settings(s.project.graph.node(layer).unwrap(), 1, image).opacity });
 
         for (label, size) in [("Quality", 0.0_f32), ("Percent", 2.0)] {
             let mut s = crate::session::tests::demo_session();

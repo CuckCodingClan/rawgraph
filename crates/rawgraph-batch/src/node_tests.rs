@@ -139,11 +139,11 @@ fn bypass_export_matches_direct_source_and_restores_effect() {
     let mut r = Rig::one(8, 8, [50, 80, 120]);
     r.p("format", 1.0); // PNG
     let direct = rgb8_of(&r.first_path());
-    let dev = r.g.add_node(NodeKind::Develop, [0.0; 2]);
+    let dev = r.g.add_node(NodeKind::Exposure, [0.0; 2]);
     r.g.disconnect(r.exp, 0);
     r.g.connect(r.src, dev, 0).unwrap();
     r.g.connect(dev, r.exp, 0).unwrap();
-    assert!(r.g.node_mut(dev).unwrap().set_param("exposure", A, 1.0));
+    assert!(r.g.node_mut(dev).unwrap().set_param("ev", A, 1.0));
     let dir = r.t.path("effect").to_string_lossy().into_owned();
     r.text(|x| x.out_dir = dir);
     let active = rgb8_of(&r.first_path());

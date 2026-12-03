@@ -4428,10 +4428,10 @@ mod tests {
     }
 
     #[test]
-    fn bypass_develop_reuses_pixels_and_invalidates_downstream_cache() {
-        let (mut g, [src, dev, _, _, _, _, out]) = default_graph();
+    fn bypass_reuses_pixels_and_invalidates_downstream_cache() {
+        let (mut g, [src, _, dev, _, _, _, out]) = default_graph();
         let p = TestProvider::default();
-        set(&mut g, dev, "exposure", A, 1.0);
+        set(&mut g, dev, "ev", A, 1.0);
         let mut ev = Evaluator::new();
         let active = run(&g, out, A, &p, &mut ev);
         let source = run(&g, src, A, &p, &mut Evaluator::new());
