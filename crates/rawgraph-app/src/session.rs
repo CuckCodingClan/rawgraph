@@ -1251,9 +1251,7 @@ impl Session {
 
     /// Switches a node's mode (used by the CLI and tests).
     pub fn set_mode(&mut self, id: NodeId, mode: Mode) {
-        if let Some(n) = self.project.graph.node_mut(id) {
-            n.mode = mode;
-        }
+        self.project.graph.set_group_mode(id, mode);
     }
 }
 

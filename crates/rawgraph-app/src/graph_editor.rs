@@ -317,7 +317,7 @@ struct TitleBar {
 }
 
 impl TitleBar {
-    fn new(node: &Node, node_rect: Rect, zoom: f32, has_warning: bool) -> Self {
+    fn new(node: &Node, node_rect: Rect, zoom: f32, has_warning: bool, inside_group: bool) -> Self {
         let rect = Rect::from_min_size(node_rect.min, Vec2::new(node_rect.width(), TITLE_H * zoom));
         let cy = rect.center().y;
         let side = TAB_SIZE * zoom;
@@ -332,7 +332,7 @@ impl TitleBar {
             badge
         };
         let output = has_output_tab(node.kind).then(|| reserve(side));
-        let show_mode = zoom >= 0.5 && !node.kind.params().is_empty();
+        let show_mode = !inside_group && zoom >= 0.5 && !node.kind.params().is_empty();
         let mode = show_mode.then(|| reserve(side));
         let count = (show_mode && node.mode == Mode::Individual).then(|| {
             let digits = node.individual_count().to_string().len() as f32;
@@ -855,7 +855,7 @@ impl GraphEditor {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Node {}", kind.label())));
 
             let issue = issues.get(&id).map(String::as_str);
-            let title = TitleBar::new(&node, node_rect, self.zoom, issue.is_some());
+            let title = TitleBar::new(&node, node_rect, self.zoom, issue.is_some(), session.project.graph.parent_of(node.id).is_some());
             self.paint_node(&painter, session, id, node_rect, &title, image);
             self.badges(ui, &painter, &node, &title, issue);
 
