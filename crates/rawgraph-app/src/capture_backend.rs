@@ -107,11 +107,10 @@ impl Stream {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
     #[test]
     fn non_windows_is_explicitly_unsupported() {
         assert!(devices(Mode::Monitor).unwrap_err().contains("Windows"));

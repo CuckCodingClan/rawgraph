@@ -49,10 +49,12 @@ fn wide_to_string(w: &[u16]) -> String {
 }
 
 unsafe extern "system" fn enum_cb(h: HMONITOR, _dc: HDC, _r: *mut RECT, data: LPARAM) -> i32 {
-    let list = &mut *(data as *mut Vec<Mon>);
-    let mut info: MONITORINFOEXW = core::mem::zeroed();
+    // EnumDisplayMonitors calls back synchronously with a pointer to the live list in monitors().
+    let list = unsafe { &mut *(data as *mut Vec<Mon>) };
+    let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = core::mem::size_of::<MONITORINFOEXW>() as u32;
-    if GetMonitorInfoW(h, &mut info as *mut MONITORINFOEXW as *mut _) != 0 {
+    // MONITORINFOEXW starts with MONITORINFO; cbSize tells Windows the full writable size.
+    if unsafe { GetMonitorInfoW(h, &mut info.monitorInfo) } != 0 {
         list.push(Mon {
             name: wide_to_string(&info.szDevice),
             rect: info.monitorInfo.rcMonitor,
