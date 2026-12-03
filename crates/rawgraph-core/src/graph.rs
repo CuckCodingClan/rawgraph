@@ -3535,6 +3535,7 @@ mod tests {
             (NodeKind::HdrMerge, "HDR Merge", "Collection"),
             (NodeKind::Panorama, "Panorama", "Collection"),
             (NodeKind::ColourRange, "Colour Range", "Generators"),
+            (NodeKind::DevelopTone, "Tone", "Develop"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
         for (kind, label, category) in labels {
@@ -4055,7 +4056,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 34);
+        assert_eq!(NodeKind::ALL.len(), 36);
     }
 
     #[test]

@@ -145,7 +145,8 @@ pub fn postprocess(output: &[f32], nw: usize, nh: usize, width: u32, height: u32
     }
     let mut depth = resize_bicubic(output, nw, nh, 1, width as usize, height as usize);
     let (lo, hi) = depth.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-    if hi > lo {
+    // A flat model output stays flat up to resampling noise.
+    if hi - lo > 1e-6 * hi.abs().max(lo.abs()).max(1.0) {
         for v in &mut depth {
             *v = 1.0 - ((*v - lo) / (hi - lo)).clamp(0.0, 1.0);
         }

@@ -20,6 +20,8 @@ pub fn choices(ui: &mut Ui, current: usize, options: &[&str], disabled: &dyn Fn(
         query.clear();
         ui.memory_mut(|m| m.request_focus(focus_id));
     }
+    // Arrow keys move the highlight instead of egui's focus navigation.
+    ui.memory_mut(|m| m.set_focus_lock_filter(focus_id, egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, tab: false, escape: false }));
     let now = ui.input(|i| i.time);
     let mut picked = None;
     let previous = active;

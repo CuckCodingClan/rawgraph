@@ -1135,6 +1135,8 @@ mod tests {
         let a = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let b = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+        g.add_layer(layer).unwrap();
+        g.add_layer(layer).unwrap();
         g.connect(a, layer, 1).unwrap();
         g.connect(b, layer, 3).unwrap();
         assert_eq!(connected_layers(&g, layer), vec![1, 3], "only connected layers get rows, bottom first");
@@ -1190,6 +1192,7 @@ mod tests {
         let export = g.add_node(NodeKind::Export, [0.0, 0.0]);
         let lens = g.add_node(NodeKind::LensManual, [0.0, 0.0]);
         g.connect(src, merge, 0).unwrap();
+        g.add_layer(layer).unwrap();
         g.connect(src, layer, 0).unwrap();
         g.connect(src, layer, 2).unwrap();
         g.connect(src, export, 0).unwrap();

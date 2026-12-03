@@ -486,6 +486,7 @@ fn contains_and_members_agree_across_a_busy_graph() {
     g.connect(all, m, 1).unwrap();
     set_collision(&mut g, m, 1.0);
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+    g.add_layer(layer).unwrap();
     g.connect(sp, layer, 0).unwrap();
     g.connect(m, layer, 2).unwrap();
     let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
@@ -640,6 +641,7 @@ fn layer_with_three_layers_an_empty_input_and_a_gap() {
     let lib = layer_lib(4, 8);
     let mut g = Graph::new();
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+    g.add_layer(layer).unwrap();
     for (port, folder) in [(0, "/x"), (1, "/y"), (2, "/x")] {
         let s = source_in(&mut g, Some(folder), false);
         g.connect(s, layer, port).unwrap();
@@ -794,6 +796,8 @@ fn capture_ev_delta_follows_layers_and_exports() {
     g.node_mut(low).unwrap().set_param("delta", id(1), 1.5);
     g.node_mut(high).unwrap().set_param("delta", id(1), -2.0);
     assert_eq!(g.capture_ev_delta(layer, id(1)), 0.0, "nothing connected");
+    g.add_layer(layer).unwrap();
+    g.add_layer(layer).unwrap();
     g.connect(high, layer, 3).unwrap();
     assert_eq!(g.capture_ev_delta(layer, id(1)), -2.0);
     g.connect(low, layer, 1).unwrap();
@@ -1431,7 +1435,7 @@ fn validate_reports_a_layer_without_input_and_a_merge_like_before() {
     assert_eq!(issues.len(), 1);
     assert_eq!((issues[0].node, issues[0].message.as_str()), (layer, "Layer: no input is connected"));
     let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-    g.connect(src, layer, 5).unwrap();
+    g.connect(src, layer, 1).unwrap();
     assert!(g.validate().is_empty(), "one connected layer is enough, wherever it sits");
 }
 
@@ -1748,7 +1752,7 @@ fn new_kinds_are_in_every_list_and_round_trip() {
     for kind in [NodeKind::Layer, NodeKind::Export] {
         assert!(NodeKind::ALL.contains(&kind));
     }
-    assert_eq!(NodeKind::ALL.len(), 34);
+    assert_eq!(NodeKind::ALL.len(), 36);
     let mut seen = std::collections::HashSet::new();
     for kind in NodeKind::ALL {
         assert!(seen.insert(kind), "{kind:?} listed twice");

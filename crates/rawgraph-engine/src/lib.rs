@@ -5636,6 +5636,7 @@ mod tests {
     fn layer_three_layers_in_ascending_order() {
         let (mut g, layer, out, _) = layer_graph();
         let c_src = folder_source(&mut g, "C:/photos/c");
+        g.add_layer(layer).unwrap();
         g.connect(c_src, layer, 2).unwrap();
         let p = layer_provider();
         let mut ev = Evaluator::new();
@@ -5666,6 +5667,7 @@ mod tests {
         let (mut g, layer, out, [_, b]) = layer_graph();
         let c_src = folder_source(&mut g, "C:/photos/c");
         g.disconnect(layer, 1);
+        g.add_layer(layer).unwrap();
         g.connect(c_src, layer, 2).unwrap();
         let p = layer_provider();
         let mut ev = Evaluator::new();
@@ -7232,8 +7234,15 @@ mod colour_range_tests {
         n
     }
 
+    /// Evaluates for the photo when the graph has a Source, otherwise for the Generator's own image.
     fn eval(g: &Graph, n: NodeId, ev: &mut Evaluator, p: &TestProviderLite) -> Arc<ImageBuf> {
-        ev.eval_image(g, n, A, p, &CancelToken::new()).unwrap()
+        let image = if g.nodes().any(|x| x.kind == NodeKind::Source) {
+            A
+        } else {
+            let gen = g.nodes().find(|x| x.kind == NodeKind::Generator).expect("a generator").id;
+            ImageId(u64::MAX - gen.0)
+        };
+        ev.eval_image(g, n, image, p, &CancelToken::new()).unwrap()
     }
 
     struct TestProviderLite;

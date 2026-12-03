@@ -4350,7 +4350,14 @@ mod tests {
             }
             frame(app, vec![])
         };
-        let texts = click_label(&mut app, "Normal", &mut frame);
+        // Layer 2 (top) is listed first; the bottom layer has nothing to blend with.
+        let texts = frame(&mut app, vec![]);
+        let pos = texts.iter().find(|(s, _)| s == "Normal").expect("Layer 2 blend mode").1.center();
+        frame(&mut app, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(&mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        let texts = frame(&mut app, vec![]);
         assert!(texts.iter().any(|(s, _)| s == "Multiply"), "popup not visible: {texts:?}");
         let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         let blend = |app: &App| app.session.project.graph.node(layer).unwrap().choice("l2_blend", image);
@@ -4364,10 +4371,8 @@ mod tests {
         frame(&mut app, vec![key(Key::Escape)]);
         assert_eq!(blend(&app), 3);
         assert!(!crate::dropdown::menu_has_keyboard(&ctx));
-        let texts = click_label(&mut app, "Multiply", &mut frame);
-        eprintln!("reopen open={} texts={:?}", crate::dropdown::menu_has_keyboard(&ctx), texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+        click_label(&mut app, "Multiply", &mut frame);
         frame(&mut app, vec![key(Key::ArrowDown)]);
-        eprintln!("after down open={} blend={}", crate::dropdown::menu_has_keyboard(&ctx), blend(&app));
         frame(&mut app, vec![key(Key::Enter)]);
         assert_eq!(blend(&app), 4);
         click_label(&mut app, "Screen", &mut frame);
