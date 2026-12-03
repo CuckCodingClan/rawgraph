@@ -1307,7 +1307,8 @@ pub fn develop_preset() -> Result<MacroFile, GraphError> {
     let group = graph.group_nodes(&nodes, "Develop")?;
     for (node, kind) in nodes.iter().zip(kinds) {
         for spec in kind.params() {
-            graph.publish_param(group, *node, spec.name, None)?;
+            let label = format!("{} · {}", kind.label(), spec.label);
+            graph.publish_param(group, *node, spec.name, Some(&label))?;
         }
     }
     graph.extract_macro(group, "Develop", "Develop controls composed from processing nodes")

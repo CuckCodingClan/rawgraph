@@ -1103,6 +1103,10 @@ impl GraphEditor {
             ui.label(egui::RichText::new("Add node").weak());
             for (group, kinds) in node_groups() {
                 ui.menu_button(group, |ui| {
+                    if group == "Develop" && ui.button("Develop preset group").clicked() {
+                        actions.push(Action::AddDevelopPreset(menu_pos));
+                        ui.close();
+                    }
                     for kind in kinds {
                         if ui.button(kind.label()).clicked() {
                             actions.push(Action::Add(kind, menu_pos));
@@ -1521,6 +1525,20 @@ impl GraphEditor {
                     }
                     session.set_node_selection(NodeSelection::single(id));
                 }
+                Action::AddDevelopPreset(pos) => {
+                    let mut graph = session.project.graph.clone();
+                    let result = rawgraph_core::graph::develop_preset().and_then(|preset| graph.insert_macro(&preset, pos));
+                    match result {
+                        Ok(id) => {
+                            let adopted = if let Some(open) = self.groups.level() { graph.adopt(open, &[id]) } else { Ok(()) };
+                            match adopted {
+                                Ok(()) => { session.project.graph = graph; session.set_node_selection(NodeSelection::single(id)); }
+                                Err(e) => status.error(e.to_string()),
+                            }
+                        }
+                        Err(e) => status.error(e.to_string()),
+                    }
+                }
                 Action::AddHdrPanorama(pos) => {
                     let (hdr, pano) = insert_hdr_panorama(&mut session.project.graph, pos);
                     let mut sel = NodeSelection::single(hdr);
@@ -1663,6 +1681,7 @@ enum Action {
     ExposeGroupPort(NodeId, bool, usize),
     GroupColor(NodeId, Option<[u8; 3]>),
     Add(NodeKind, [f32; 2]),
+    AddDevelopPreset([f32; 2]),
     /// HDR Merge followed by Panorama, connected.
     AddHdrPanorama([f32; 2]),
     View(NodeId),
