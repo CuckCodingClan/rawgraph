@@ -30,6 +30,7 @@ mod frames;
 mod gpu_path;
 mod gpu_real;
 mod gpu_session;
+mod group_controls;
 mod graph_clip;
 mod graph_editor;
 mod groups;

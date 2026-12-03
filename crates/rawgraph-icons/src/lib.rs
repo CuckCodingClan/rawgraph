@@ -32,7 +32,8 @@ icons! {
     Reset => "reset", Add => "add", Delete => "delete", Pin => "pin", Unpin => "unpin", Gallery => "gallery",
     Scopes => "scopes", Metadata => "metadata", Controls => "controls",
     SortAscending => "sort-ascending", SortDescending => "sort-descending", Home => "home",
-    Settings => "settings",
+    Settings => "settings", Edit => "edit", Power => "power", Info => "info", Drag => "drag", Input => "input",
+    Hide => "hide",
     LayoutSingle => "layout-single", LayoutSideBySide => "layout-side-by-side",
     Layout2x2 => "layout-2x2", LayoutFourStacked => "layout-four-stacked", Layout3x3 => "layout-3x3",
 }

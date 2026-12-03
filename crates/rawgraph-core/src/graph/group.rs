@@ -43,12 +43,19 @@ pub struct GroupPort {
     pub port: usize,
 }
 
-/// A parameter of an inner node that the group shows and edits.
+/// What a group shows of an inner node: the whole node (its own Controls, `param: None`) or one
+/// parameter of it. Entries are shown in list order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Published {
     pub label: String,
     pub node: NodeId,
-    pub param: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<String>,
+}
+
+impl Published {
+    /// True if this entry shows the whole node.
+    pub fn is_node(&self) -> bool { self.param.is_none() }
 }
 
 /// What a Group node is: members, ports and published parameters.
@@ -169,6 +176,30 @@ impl Graph {
             }
         }
         map
+    }
+
+    /// Whether `node` is bypassed; a group counts as bypassed when every node inside it is.
+    pub fn is_bypassed(&self, node: NodeId) -> bool {
+        match self.node(node) {
+            Some(n) if n.kind == NodeKind::Group => {
+                let leaves = self.leaves_of(node);
+                !leaves.is_empty() && leaves.iter().all(|l| self.node(*l).is_some_and(Node::is_bypassed))
+            }
+            Some(n) => n.is_bypassed(),
+            None => false,
+        }
+    }
+
+    /// Bypasses (or enables) `node`; for a group every node inside it.
+    pub fn set_bypassed(&mut self, node: NodeId, bypassed: bool) {
+        let targets = if self.node(node).is_some_and(|n| n.kind == NodeKind::Group) { self.leaves_of(node) } else { vec![node] };
+        for id in targets {
+            if let Some(n) = self.nodes.get_mut(&id) {
+                if n.bypassed != bypassed {
+                    Arc::make_mut(n).bypassed = bypassed;
+                }
+            }
+        }
     }
 
     /// The group `node` is directly inside (`None` at the top level).
@@ -584,7 +615,7 @@ impl Graph {
         let groups: Vec<NodeId> = self.nodes.values().filter(|n| n.group.is_some()).map(|n| n.id).collect();
         for id in groups {
             let Some(g) = self.nodes.get_mut(&id).map(Arc::make_mut).and_then(|n| n.group.as_mut()) else { continue };
-            g.published.retain(|p| !(p.node == node && crate::layer::layer_of_param(&p.param) == Some(layer)));
+            g.published.retain(|p| !(p.node == node && p.param.as_deref().and_then(crate::layer::layer_of_param) == Some(layer)));
             g.inputs.retain(|p| !(p.node == node && p.port == pos));
             for p in g.inputs.iter_mut().filter(|p| p.node == node && p.port > pos) {
                 p.port -= 1;
@@ -700,35 +731,57 @@ impl Graph {
     fn expose_published_intensity_inner(&mut self, group: NodeId, index: usize) -> Result<usize, GraphError> {
         let published = self.node(group).and_then(|n| n.group()).and_then(|g| g.published.get(index)).cloned()
             .ok_or_else(|| bad_group("There is no such published parameter"))?;
-        let node = self.node(published.node).ok_or(GraphError::UnknownNode(published.node))?;
-        if node.kind.param_spec(&published.param).is_none() || !Self::supported_parameter_inputs(node.kind).contains(&published.param.as_str()) {
+        let param = published.param.clone().ok_or_else(|| bad_group("Choose a parameter of the node"))?;
+        self.expose_intensity_of(group, published.node, &param, &published.label)
+    }
+
+    /// Expose the image input of parameter `param` of the inner node `node` as a group input
+    /// labelled `label` (black = neutral, white = the slider value).
+    pub fn expose_param_intensity(&mut self, group: NodeId, node: NodeId, param: &str, label: &str) -> Result<usize, GraphError> {
+        let mut candidate = self.clone();
+        let port = candidate.expose_intensity_of(group, node, param, label)?;
+        *self = candidate;
+        Ok(port)
+    }
+
+    fn expose_intensity_of(&mut self, group: NodeId, node_id: NodeId, param: &str, label: &str) -> Result<usize, GraphError> {
+        if !self.descendants(group).contains(&node_id) {
+            return Err(bad_group("The node is not inside this group"));
+        }
+        let node = self.node(node_id).ok_or(GraphError::UnknownNode(node_id))?;
+        if node.kind.param_spec(param).is_none() || !Self::supported_parameter_inputs(node.kind).contains(&param) {
             return Err(bad_group("This parameter has no intensity input"));
         }
-        let existing = node.exposed_inputs().iter().position(|p| p.as_ref().is_some_and(|p| p.parameter == published.param))
+        let existing = node.exposed_inputs().iter().position(|p| p.as_ref().is_some_and(|p| p.parameter == param))
             .map(|i| node.kind.inputs().len() + i);
         if let Some(port) = existing {
             let inside: HashSet<_> = self.descendants(group).into_iter().collect();
-            if self.edges.iter().any(|e| e.to == published.node && e.to_port == port && inside.contains(&e.from)) {
+            if self.edges.iter().any(|e| e.to == node_id && e.to_port == port && inside.contains(&e.from)) {
                 return Err(bad_group("The intensity input is already wired inside this group"));
             }
         }
         let port = match existing {
             Some(port) => port,
-            None => self.expose_parameter(published.node, &published.param, super::PortType::Images)?,
+            None => self.expose_parameter(node_id, param, super::PortType::Images)?,
         };
-        let boundary = self.expose_group_port(group, true, published.node, port)?;
-        self.set_group_port_label(group, true, boundary, &published.label)?;
+        let boundary = self.expose_group_port(group, true, node_id, port)?;
+        self.set_group_port_label(group, true, boundary, label)?;
         Ok(boundary)
     }
 
     /// Find a published control's existing boundary input, if any.
     pub fn published_intensity_port(&self, group: NodeId, index: usize) -> Option<usize> {
+        let p = self.node(group)?.group()?.published.get(index)?;
+        self.param_intensity_port(group, p.node, p.param.as_deref()?)
+    }
+
+    /// The group input that drives the image input of `param` of the inner node `node`, if any.
+    pub fn param_intensity_port(&self, group: NodeId, node: NodeId, param: &str) -> Option<usize> {
         let def = self.node(group)?.group()?;
-        let p = def.published.get(index)?;
-        let node = self.node(p.node)?;
-        let slot = node.exposed_inputs().iter().position(|input| input.as_ref().is_some_and(|input| input.parameter == p.param))?;
-        let port = node.kind.inputs().len() + slot;
-        def.inputs.iter().position(|input| input.node == p.node && input.port == port)
+        let n = self.node(node)?;
+        let slot = n.exposed_inputs().iter().position(|input| input.as_ref().is_some_and(|input| input.parameter == param))?;
+        let port = n.kind.inputs().len() + slot;
+        def.inputs.iter().position(|input| input.node == node && input.port == port)
     }
 
     // ------------------------------------------------------------ published parameters
@@ -747,11 +800,44 @@ impl Graph {
             None => spec.label.to_owned(),
         };
         let g = self.group_mut(group)?;
-        if g.published.iter().any(|p| p.node == node && p.param == param) {
+        if g.published.iter().any(|p| p.node == node && p.param.as_deref() == Some(param)) {
             return Err(bad_group("This parameter is already published"));
         }
-        g.published.push(Published { label, node, param: param.to_owned() });
+        g.published.push(Published { label, node, param: Some(param.to_owned()) });
         Ok(g.published.len() - 1)
+    }
+
+    /// Publishes the whole inner node `node` on `group`: the group shows the node's own Controls
+    /// as a section titled `label` (the node's name by default). Returns its index.
+    pub fn publish_node(&mut self, group: NodeId, node: NodeId, label: Option<&str>) -> Result<usize, GraphError> {
+        if !self.descendants(group).contains(&node) {
+            return Err(bad_group("The node is not inside this group"));
+        }
+        let n = self.node(node).ok_or(GraphError::UnknownNode(node))?;
+        if n.kind == NodeKind::Group {
+            return Err(bad_group("Publish the nodes inside the nested group"));
+        }
+        let label = match label {
+            Some(l) => clean_label(l, "section")?,
+            None => n.kind.label().to_owned(),
+        };
+        let g = self.group_mut(group)?;
+        if g.published.iter().any(|p| p.node == node && p.param.is_none()) {
+            return Err(bad_group("This node is already published"));
+        }
+        g.published.push(Published { label, node, param: None });
+        Ok(g.published.len() - 1)
+    }
+
+    /// Moves published entry `from` to position `to` (the order the group's Controls show).
+    pub fn move_published(&mut self, group: NodeId, from: usize, to: usize) -> Result<(), GraphError> {
+        let g = self.group_mut(group)?;
+        if from >= g.published.len() || to >= g.published.len() {
+            return Err(bad_group("There is no such published entry"));
+        }
+        let p = g.published.remove(from);
+        g.published.insert(to, p);
+        Ok(())
     }
 
     pub fn unpublish_param(&mut self, group: NodeId, index: usize) -> Result<(), GraphError> {
@@ -772,7 +858,7 @@ impl Graph {
 
     /// Index of the published entry for `node` / `param` on `group`.
     pub fn published_index(&self, group: NodeId, node: NodeId, param: &str) -> Option<usize> {
-        self.node(group)?.group()?.published.iter().position(|p| p.node == node && p.param == param)
+        self.node(group)?.group()?.published.iter().position(|p| p.node == node && p.param.as_deref() == Some(param))
     }
 
     // ------------------------------------------------------------ levels
@@ -978,7 +1064,7 @@ impl Graph {
                 .iter()
                 .filter(|p| {
                     inside.contains(&p.node)
-                        && self.nodes.get(&p.node).is_some_and(|t| t.param_spec(&p.param).is_some())
+                        && self.nodes.get(&p.node).is_some_and(|t| p.param.as_deref().is_none_or(|q| t.param_spec(q).is_some()) && (p.param.is_some() || t.kind != NodeKind::Group))
                         && seen.insert((p.node, p.param.clone()))
                 })
                 .cloned()
@@ -1149,11 +1235,12 @@ impl Graph {
                 let Some(target) = self.nodes.get(&p.node) else {
                     return Err(format!("group {}: published parameter \"{}\" points at a missing node", n.id.0, p.label));
                 };
-                if !inside.contains(&p.node) || target.param_spec(&p.param).is_none() {
+                let param_ok = match &p.param { Some(q) => target.param_spec(q).is_some(), None => target.kind != NodeKind::Group };
+                if !inside.contains(&p.node) || !param_ok {
                     return Err(format!("group {}: published parameter \"{}\" does not name a parameter of a node inside the group", n.id.0, p.label));
                 }
                 if !seen.insert((p.node, p.param.clone())) {
-                    return Err(format!("group {}: parameter \"{}\" is published twice", n.id.0, p.param));
+                    return Err(format!("group {}: \"{}\" is published twice", n.id.0, p.label));
                 }
             }
         }
@@ -1305,11 +1392,8 @@ pub fn develop_preset() -> Result<MacroFile, GraphError> {
         graph.connect(pair[0], pair[1], 0)?;
     }
     let group = graph.group_nodes(&nodes, "Develop")?;
-    for (node, kind) in nodes.iter().zip(kinds) {
-        for spec in kind.params() {
-            let label = format!("{} · {}", kind.label(), spec.label);
-            graph.publish_param(group, *node, spec.name, Some(&label))?;
-        }
+    for node in &nodes {
+        graph.publish_node(group, *node, None)?;
     }
     graph.extract_macro(group, "Develop", "Develop controls composed from processing nodes")
 }

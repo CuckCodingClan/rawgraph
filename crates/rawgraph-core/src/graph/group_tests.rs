@@ -16,10 +16,11 @@ fn develop_preset_copies_ordered_chain_and_publishes_all_parameters() {
     assert_eq!(def.members.len(), kinds.len());
     for (id, kind) in def.members.iter().zip(kinds) {
         assert_eq!(graph.node(*id).unwrap().kind, kind);
-        for spec in kind.params() {
-            assert!(graph.published_index(group, *id, spec.name).is_some());
-        }
     }
+    // Every node is published whole, in chain order, under its own name.
+    let published: Vec<_> = def.published.iter().map(|p| (p.node, p.param.clone(), p.label.clone())).collect();
+    let want: Vec<_> = def.members.iter().zip(kinds).map(|(id, k)| (*id, None, k.label().to_owned())).collect();
+    assert_eq!(published, want);
     for pair in def.members.windows(2) {
         assert!(graph.edges().iter().any(|e| e.from == pair[0] && e.to == pair[1] && e.to_port == 0));
     }
@@ -309,6 +310,36 @@ fn nodes_of_different_groups_and_deep_nesting_are_refused() {
 }
 
 #[test]
+fn publishing_whole_nodes_reordering_and_round_trip() {
+    let c = chain();
+    let mut g = c.g;
+    let grp = g.group_nodes(&[c.exp, c.con], "Tone").unwrap();
+    let a = g.publish_node(grp, c.exp, None).unwrap();
+    let b = g.publish_node(grp, c.con, Some("Punch")).unwrap();
+    assert!(g.publish_node(grp, c.exp, None).is_err(), "twice");
+    assert!(g.publish_node(grp, c.sat, None).is_err(), "not inside");
+    let p = g.publish_param(grp, c.exp, "ev", Some("Brightness")).unwrap();
+    assert_eq!((a, b, p), (0, 1, 2));
+    assert_eq!(group_of(&g, grp).published[0].label, "Exposure");
+    assert!(group_of(&g, grp).published[0].is_node() && !group_of(&g, grp).published[2].is_node());
+    g.move_published(grp, 2, 0).unwrap();
+    assert_eq!(group_of(&g, grp).published.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Brightness", "Exposure", "Punch"]);
+    assert!(g.move_published(grp, 0, 9).is_err());
+    assert_eq!(g.published_index(grp, c.exp, "ev"), Some(0));
+    g.check_groups().unwrap();
+    let back = Graph::from_json(&g.to_json()).unwrap();
+    assert_eq!(group_of(&back, grp).published, group_of(&g, grp).published);
+    let m = g.extract_macro(grp, "Tone", "").unwrap();
+    let copy = g.insert_macro(&m, [0.0, 500.0]).unwrap();
+    assert_eq!(group_of(&g, copy).published.len(), 3);
+    assert!(group_of(&g, copy).published[1].is_node());
+    // Intensity input of a slider of a published node.
+    let port = g.expose_param_intensity(grp, c.exp, "ev", "Exposure map").unwrap();
+    assert_eq!(g.param_intensity_port(grp, c.exp, "ev"), Some(port));
+    assert!(g.expose_param_intensity(grp, c.con, "nonsense", "x").is_err());
+}
+
+#[test]
 fn publishing_and_unpublishing_parameters() {
     let c = chain();
     let mut g = c.g;
@@ -528,7 +559,7 @@ fn invalid_group_structures_are_rejected_on_load() {
     rejects(|d, grp, _| gnode(d, grp)["group"]["label"] = "".into(), "name is empty");
     rejects(|d, grp, ids| gnode(d, grp)["group"]["published"] = serde_json::json!([{"label": "x", "node": ids.sat.0, "param": "amount"}]), "published parameter");
     rejects(|d, grp, ids| gnode(d, grp)["group"]["published"] = serde_json::json!([{"label": "x", "node": ids.exp.0, "param": "nope"}]), "published parameter");
-    rejects(|d, grp, ids| { let p = serde_json::json!({"label": "x", "node": ids.exp.0, "param": "ev"}); gnode(d, grp)["group"]["published"] = serde_json::json!([p.clone(), p]); }, "published twice");
+    rejects(|d, grp, ids| { let p = serde_json::json!({"label": "x", "node": ids.exp.0, "param": "ev"}); gnode(d, grp)["group"]["published"] = serde_json::json!([p.clone(), p]); }, "is published twice");
     rejects(|d, grp, _| { gnode(d, grp).as_object_mut().unwrap().remove("group"); }, "group definition");
     rejects(|d, _, ids| gnode(d, ids.sat)["group"] = serde_json::json!({"label": "x", "members": [], "inputs": [], "outputs": []}), "group definition");
     // A wire to a group node.

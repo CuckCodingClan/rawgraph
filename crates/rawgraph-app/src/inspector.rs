@@ -110,20 +110,26 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
     };
     let kind = session.project.graph.node(id).map_or(NodeKind::Source, |n| n.kind);
     if kind == NodeKind::Group {
-        group_section(ui, session, id);
+        crate::group_controls::show(ui, session, id);
         return;
     }
-    let image = if kind == NodeKind::Draw { session.draw_image(id, session.current_image()) } else { session.current_image() };
     ui.heading(kind.label());
     if session.node_sel.len() > 1 {
         ui.label(RichText::new(format!("{} nodes selected", session.node_sel.len())).color(Color32::from_rgb(255, 210, 90)));
     }
     ui.label(RichText::new(format!("Node {} | image: {}", id.0, image_name)).weak());
     ui.add_space(4.0);
+    node_body(ui, session, id, false);
+}
 
+/// The Controls of node `id` below its title: what the node shows on its own, and what a group
+/// shows in the node's section (`in_group`: no mode switch and no per-image box).
+pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in_group: bool) {
+    let Some(kind) = session.project.graph.node(id).map(|n| n.kind) else { return };
+    let image = if kind == NodeKind::Draw { session.draw_image(id, session.current_image()) } else { session.current_image() };
     let specs = kind.params();
     if specs.is_empty() {
-        ui.label(RichText::new("This node has no parameters.").weak());
+        if !in_group { ui.label(RichText::new("This node has no parameters.").weak()); }
     } else {
         // All | Individual toggle. Switching only changes the mode; the core keeps all values.
         // A Source and a Merge only have collection-level settings, which cannot differ per image.
@@ -255,7 +261,7 @@ fn node_section(ui: &mut egui::Ui, session: &mut Session) {
             ui.label(RichText::new("Sharpening may appear weaker in a reduced preview than in the full-size export. Zoom in to inspect detail, and check the export.").color(Color32::from_rgb(235, 190, 120)));
         }
 
-        let node = session.project.graph.node(id);
+        let node = session.project.graph.node(id).filter(|_| !in_group);
         if let (Some(node), Mode::Individual) = (node, mode) {
             ui.add_space(6.0);
             let has = node.has_individual(image);
@@ -543,18 +549,28 @@ pub fn widget_for(spec: &rawgraph_core::graph::ParamSpec) -> WidgetKind {
     }
 }
 
-fn param_widget(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::NodeId, spec: &rawgraph_core::graph::ParamSpec, image: rawgraph_core::ImageId) {
+pub(crate) fn param_widget(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::NodeId, spec: &rawgraph_core::graph::ParamSpec, image: rawgraph_core::ImageId) {
     param_widget_opts(ui, session, id, spec, image, true);
 }
 
 /// `show_label = false` leaves out the label above a combo box (the block title already says it).
 fn param_widget_opts(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::NodeId, spec: &rawgraph_core::graph::ParamSpec, image: rawgraph_core::ImageId, show_label: bool) {
+    param_widget_full(ui, session, id, spec, image, show_label, None);
+}
+
+/// [`param_widget`] with the label a group gave the parameter.
+pub(crate) fn param_widget_labeled(ui: &mut egui::Ui, session: &mut Session, id: NodeId, spec: &rawgraph_core::graph::ParamSpec, image: ImageId, label: &str) {
+    param_widget_full(ui, session, id, spec, image, true, Some(label));
+}
+
+fn param_widget_full(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::NodeId, spec: &rawgraph_core::graph::ParamSpec, image: rawgraph_core::ImageId, show_label: bool, label_override: Option<&str>) {
     let current = session.project.graph.node(id).map_or(spec.default, |n| n.param(spec.name, image));
     let mut value = current;
     // The persisted Filter radius stays in per-mille for compatibility.
     let filter_radius = spec.name == "radius" && session.project.graph.node(id).is_some_and(|n| n.kind == NodeKind::Blur);
-    let label = if filter_radius { "Radius (% of long edge)".to_owned() }
-        else if spec.unit.is_empty() { spec.label.to_owned() } else { format!("{} ({})", spec.label, spec.unit) };
+    let base = label_override.unwrap_or(spec.label);
+    let label = if filter_radius && label_override.is_none() { "Radius (% of long edge)".to_owned() }
+        else if spec.unit.is_empty() { base.to_owned() } else { format!("{base} ({})", spec.unit) };
     let kind = widget_for(spec);
     // Angles that go all the way round get a dial that carries on past the end of the range.
     let node_kind = session.project.graph.node(id).map(|n| n.kind);
@@ -697,6 +713,12 @@ fn publish_menu(resp: &egui::Response, session: &mut Session, id: rawgraph_core:
             }
             return;
         }
+        let node_published = session.project.graph.node(group).and_then(|n| n.group()).is_some_and(|g| g.published.iter().any(|p| p.node == id && p.param.is_none()));
+        if !node_published && ui.button(format!("Publish the whole node to \"{group_label}\"")).clicked() {
+            let _ = session.project.graph.publish_node(group, id, None);
+            ui.close();
+            return;
+        }
         let key = ui.make_persistent_id(("publish_label", id.0, spec.name));
         let mut text: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| spec.label.to_owned());
         ui.label("Label on the group");
@@ -708,103 +730,6 @@ fn publish_menu(resp: &egui::Response, session: &mut Session, id: rawgraph_core:
             ui.close();
         }
     });
-}
-
-/// Inspector of a Group node: name, ports and the published parameters, which edit the inner nodes directly.
-fn group_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::NodeId) {
-    let image = session.current_image();
-    let Some(def) = session.project.graph.node(id).and_then(|n| n.group()).cloned() else { return };
-    ui.heading(&def.label);
-    if session.node_sel.len() > 1 {
-        ui.label(RichText::new(format!("{} nodes selected", session.node_sel.len())).color(Color32::from_rgb(255, 210, 90)));
-    }
-    let inside = session.project.graph.leaves_of(id).len();
-    ui.label(RichText::new(format!("Group {} | {inside} node{} inside | double-click or Enter opens it", id.0, if inside == 1 { "" } else { "s" })).weak());
-    if let Some(origin) = &def.origin {
-        ui.label(RichText::new(format!("Inserted from the macro \"{origin}\". This group is a copy: editing the macro file does not change it.")).weak());
-    }
-    ui.add_space(4.0);
-    if session.project.graph.parent_of(id).is_none() {
-        let mut mode = session.project.graph.node(id).map_or(Mode::All, |n| n.mode);
-        let before = mode;
-        ui.horizontal(|ui| {
-            ui.label("Mode");
-            ui.selectable_value(&mut mode, Mode::All, "All");
-            ui.selectable_value(&mut mode, Mode::Individual, "Individual");
-        });
-        if mode != before { session.set_mode(id, mode); }
-    }
-    ui.label("Name");
-    if let Some(name) = crate::node_ui::text_field(ui, ui.make_persistent_id(("group_name", id.0)), &def.label, 220.0, "Group name") {
-        let _ = session.project.graph.set_group_label(id, &name);
-    }
-    ui.add_space(6.0);
-    ui.label(RichText::new("Published parameters").strong());
-    if def.published.is_empty() {
-        ui.label(RichText::new("None yet. Open the group, right-click a parameter in the Controls of an inner node and choose \"Publish to group\".").weak());
-    }
-    let mut unpublish: Option<usize> = None;
-    let mut curves_shown: Vec<rawgraph_core::NodeId> = Vec::new();
-    for (i, p) in def.published.iter().enumerate() {
-        if session.project.graph.node(p.node).is_some_and(|n| n.kind == NodeKind::PointCurve) && !curves_shown.contains(&p.node) {
-            curves_shown.push(p.node);
-            ui.group(|ui| {
-                ui.label(RichText::new(p.label.split(" · ").next().unwrap_or("Curves")).strong());
-                crate::curve_editor::show(ui, session, p.node);
-            });
-        }
-        let Some(spec) = session.project.graph.node(p.node).and_then(|n| n.kind.param_spec(&p.param)) else { continue };
-        let individual = session.project.graph.node(p.node).is_some_and(|n| n.mode == Mode::Individual);
-        ui.group(|ui| {
-            ui.horizontal(|ui| {
-                if let Some(label) = crate::node_ui::text_field(ui, ui.make_persistent_id(("published_label", id.0, i)), &p.label, 150.0, "Label") {
-                    let _ = session.project.graph.rename_published(id, i, &label);
-                }
-                if ui.small_button("Unpublish").clicked() {
-                    unpublish = Some(i);
-                }
-            });
-            let inner = session.project.graph.node(p.node).map_or("node", |n| n.kind.label());
-            ui.label(RichText::new(format!("{inner} (node {}) | {}", p.node.0, if individual { "Individual: moving the slider sets this image's own value" } else { "All" })).weak().small());
-            param_widget(ui, session, p.node, spec, image);
-            let supported = session.project.graph.node(p.node).is_some_and(|n| rawgraph_core::Graph::supported_parameter_inputs(n.kind).contains(&p.param.as_str()));
-            if supported {
-                if let Some(port) = session.project.graph.published_intensity_port(id, i) {
-                    let wired = session.project.graph.input_edge(id, port).is_some();
-                    let label = if wired { "Disconnect and remove intensity input" } else { "Remove intensity input" };
-                    if ui.small_button(label).on_hover_text("Removes this group input and any wire crossing this boundary").clicked() {
-                        let _ = session.project.graph.remove_group_port(id, true, port);
-                    }
-                } else {
-                    let expose = ui.small_button("Expose intensity input").on_hover_text("Add an image input: black is neutral, white is the slider value");
-                    let error_id = expose.id.with("intensity-error");
-                    if expose.clicked() {
-                        let error = session.project.graph.expose_published_intensity(id, i).err().map(|e| e.to_string());
-                        ui.ctx().data_mut(|d| d.insert_temp(error_id, error));
-                    }
-                    if let Some(Some(error)) = ui.ctx().data(|d| d.get_temp::<Option<String>>(error_id)) {
-                        ui.label(RichText::new(error).color(Color32::RED));
-                    }
-                    #[cfg(test)] ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("expose_intensity_test", id)), expose.rect));
-                }
-            }
-        });
-    }
-    if let Some(i) = unpublish {
-        let _ = session.project.graph.unpublish_param(id, i);
-    }
-    for (title, list, input) in [("Inputs", &def.inputs, true), ("Outputs", &def.outputs, false)] {
-        ui.add_space(6.0);
-        ui.label(RichText::new(title).strong());
-        if list.is_empty() {
-            ui.label(RichText::new("No ports").weak());
-        }
-        for (k, port) in list.iter().enumerate() {
-            if let Some(label) = crate::node_ui::text_field(ui, ui.make_persistent_id(("group_port", id.0, input, k)), &port.label, 220.0, "Port name") {
-                let _ = session.project.graph.set_group_port_label(id, input, k, &label);
-            }
-        }
-    }
 }
 
 fn filter_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::NodeId, image: rawgraph_core::ImageId) {
@@ -949,11 +874,12 @@ mod tests {
         let frame = |s: &mut Session, events| {
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 720.0))), events, ..Default::default() };
             ctx.run_ui(raw, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| group_section(ui, s, group));
+                egui::CentralPanel::default().show(ui, |ui| crate::group_controls::show(ui, s, group));
             }).drop_without_applying_deltas();
         };
+        ctx.data_mut(|d| d.insert_persisted(egui::Id::unique(("group-edit", group.0)), true));
         for _ in 0..3 { frame(&mut s, vec![]); }
-        let pos = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("expose_intensity_test", group)))).unwrap().center();
+        let pos = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("group-input-test", exposure.0, "ev".to_owned())))).unwrap().center();
         frame(&mut s, vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             frame(&mut s, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
