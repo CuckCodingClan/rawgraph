@@ -314,6 +314,24 @@ GPU preview: runs in the GPU tail unless an Amount map is connected (then the no
 
 ## Develop
 
+### Develop composition inventory
+
+| Lightroom section | RawGraph small node(s) | Current gap |
+| --- | --- | --- |
+| Basic: white balance and RAW exposure | Develop | Also still contains duplicate tone and colour controls. |
+| Basic: exposure and contrast | Exposure, Contrast | Contrast also has a pivot. |
+| Basic: highlights, shadows, whites, blacks | Tone (`DevelopTone`) | The older Highlights / Shadows node overlaps. |
+| Basic: presence | Clarity / Texture, Saturation | Vibrance currently exists only inside Develop. |
+| Tone Curve | Tone Curve, Curves | Separate existing nodes. |
+| Color Mixer | Hue / Saturation | Existing hue, saturation and luminance bands. |
+| Detail | Sharpen, Noise Reduction | Existing nodes. |
+| Lens Corrections | Lens Correction | Existing manual/automatic modes. |
+| Transform | Crop / Rotate | Existing node. |
+| Effects | Vignette | Existing node. |
+| Color Grading | Lift / Gamma / Gain | Related control; not necessarily equivalent. |
+
+This inventory is not a claim of Lightroom feature parity.
+
 ### Capture EV (`CaptureEv`)
 
 - **Inputs:** Images: Images (required)

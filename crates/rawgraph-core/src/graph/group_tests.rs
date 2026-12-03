@@ -5,6 +5,30 @@ const A: ImageId = ImageId(1);
 const B: ImageId = ImageId(2);
 
 #[test]
+fn develop_preset_copies_ordered_chain_and_publishes_all_parameters() {
+    let preset = develop_preset().unwrap();
+    let mut graph = Graph::new();
+    let group = graph.insert_macro(&preset, [10.0, 20.0]).unwrap();
+    let def = graph.node(group).unwrap().group().unwrap();
+    let kinds = [NodeKind::Develop, NodeKind::Exposure, NodeKind::Contrast, NodeKind::DevelopTone,
+        NodeKind::Clarity, NodeKind::Saturation, NodeKind::ToneCurve, NodeKind::HueSaturation,
+        NodeKind::Sharpen, NodeKind::NoiseReduction, NodeKind::LensManual];
+    assert_eq!(def.members.len(), kinds.len());
+    for (id, kind) in def.members.iter().zip(kinds) {
+        assert_eq!(graph.node(*id).unwrap().kind, kind);
+        for spec in kind.params() {
+            assert!(graph.published_index(group, *id, spec.name).is_some());
+        }
+    }
+    for pair in def.members.windows(2) {
+        assert!(graph.edges().iter().any(|e| e.from == pair[0] && e.to == pair[1] && e.to_port == 0));
+    }
+    let second = graph.insert_macro(&preset, [40.0, 50.0]).unwrap();
+    assert_ne!(group, second);
+    assert_ne!(graph.node(group).unwrap().group().unwrap().members[0], graph.node(second).unwrap().group().unwrap().members[0]);
+}
+
+#[test]
 fn outer_group_mode_rejects_child_switch_and_adopts_without_losing_values() {
     let mut g = Graph::new();
     let first = g.add_node(NodeKind::Exposure, [0.0, 0.0]);

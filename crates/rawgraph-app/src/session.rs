@@ -1259,9 +1259,12 @@ impl Session {
 /// defaults (as-shot white balance, baseline exposure on).
 pub fn default_graph() -> Graph {
     let mut g = Graph::new();
-    let kinds = [NodeKind::Source, NodeKind::Develop, NodeKind::Export];
-    let ids: Vec<NodeId> = kinds.iter().enumerate().map(|(i, k)| g.add_node(*k, [i as f32 * 240.0, 40.0])).collect();
-    crate::node_ui::set_source_folder(&mut g, ids[0], None);
+    let src = g.add_node(NodeKind::Source, [0.0, 40.0]);
+    let preset = rawgraph_core::graph::develop_preset().expect("built-in Develop preset is valid");
+    let develop = g.insert_macro(&preset, [240.0, 40.0]).expect("built-in Develop preset can be inserted");
+    let output = g.add_node(NodeKind::Export, [480.0, 40.0]);
+    let ids = [src, develop, output];
+    crate::node_ui::set_source_folder(&mut g, src, None);
     for pair in ids.windows(2) {
         g.connect(pair[0], pair[1], 0).expect("default chain is valid");
     }
@@ -1585,16 +1588,13 @@ pub mod tests {
         let g = default_graph();
         let issues: Vec<String> = g.validate().into_iter().map(|i| i.message).collect();
         assert_eq!(issues, ["Export: no output folder set"], "the only hint is to choose an export folder");
-        let kinds: Vec<NodeKind> = g.nodes().map(|n| n.kind).collect();
-        assert_eq!(kinds, [NodeKind::Source, NodeKind::Develop, NodeKind::Export]);
-        // A plain chain: every node is fed by the one before it.
-        let ids: Vec<NodeId> = g.nodes().map(|n| n.id).collect();
-        assert!(matches!(g.node(ids[0]).unwrap().data(ImageId(0)), Some(rawgraph_core::NodeData::Folder(f)) if f.is_empty()));
-        assert!(!g.contains_in(ids[0], ImageId(42), &rawgraph_core::Catalog { images: &[ImageId(42)], capture: &|_| None, memo: None }));
-        assert_eq!(g.edges().len(), ids.len() - 1);
-        for pair in ids.windows(2) {
-            assert_eq!(g.input_of(pair[1], 0), Some(pair[0]));
-        }
+        let src = g.nodes().find(|n| n.kind == NodeKind::Source).unwrap().id;
+        let group = g.nodes().find(|n| n.kind == NodeKind::Group).unwrap().id;
+        let export = g.nodes().find(|n| n.kind == NodeKind::Export).unwrap().id;
+        assert!(g.node(group).unwrap().group().is_some());
+        assert!(matches!(g.node(src).unwrap().data(ImageId(0)), Some(rawgraph_core::NodeData::Folder(f)) if f.is_empty()));
+        assert!(!g.contains_in(src, ImageId(42), &rawgraph_core::Catalog { images: &[ImageId(42)], capture: &|_| None, memo: None }));
+        assert_eq!(g.input_of(export, 0), Some(group));
         for n in g.nodes() {
             for spec in n.kind.params() {
                 assert_eq!(n.param(spec.name, ImageId(1)), spec.default, "{:?} {} is neutral", n.kind, spec.name);

@@ -40,7 +40,7 @@ pub use lut::{lut_apply, lut_apply_encoded};
 pub use masks::resize_mask;
 pub use pixel_sort::{pixel_sort, SortMetric};
 pub use sharpen::sharpen;
-pub use tone::{black_white, hue_saturation, tone_curve, vignette, vibrance, whites_blacks};
+pub use tone::{black_white, hue_saturation, tone_curve, vignette, vibrance, vibrance_mapped, whites_blacks};
 
 #[cfg(test)]
 mod tests;

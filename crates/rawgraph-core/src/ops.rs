@@ -721,27 +721,6 @@ impl DevelopControlMaps<'_> {
     pub fn validate(&self, n: usize) { for m in [self.exposure, self.contrast, self.highlights, self.shadows, self.whites, self.blacks].into_iter().flatten() { assert_eq!(m.len(), n); } }
 }
 
-/// Apply mapped exposure, Legacy endpoint/recovery and contrast in Develop order.
-pub fn develop_legacy_mapped(img: &mut ImageBuf, values: crate::DevelopTone, maps: &DevelopControlMaps<'_>) {
-    maps.validate(img.width() as usize * img.height() as usize);
-    img.data_mut().par_chunks_exact_mut(4).enumerate().for_each(|(i, px)| {
-        let get = |m, v| DevelopControlMaps::at(m, i, v);
-        let ev = get(maps.exposure, values.exposure);
-        if ev != 0.0 { let g = ev.exp2(); for v in &mut px[..3] { *v *= g; } }
-        let whites = get(maps.whites, values.whites); let blacks = get(maps.blacks, values.blacks);
-        if whites != 0.0 || blacks != 0.0 {
-            let y = AP1_LUMA[0]*px[0].max(0.0) + AP1_LUMA[1]*px[1].max(0.0) + AP1_LUMA[2]*px[2].max(0.0);
-            if y.is_finite() { let t = y/(y+0.18); let gain = (whites*smoothstep(0.35,0.95,t)).exp2(); let add = blacks*0.03*(1.0-smoothstep(0.0,0.45,t));
-                for v in &mut px[..3] { let mut o = *v*gain+add; if blacks < 0.0 { o=o.max(v.min(0.0)); } *v=o; }
-            }
-        }
-        let hi=get(maps.highlights,values.highlights); let sh=get(maps.shadows,values.shadows);
-        if hi != 0.0 || sh != 0.0 { let y=(AP1_LUMA[0]*px[0]+AP1_LUMA[1]*px[1]+AP1_LUMA[2]*px[2]).max(0.0); let t=y/(y+0.18); let g=(2.0*hi*smoothstep(0.5,1.0,t)+2.0*sh*(1.0-smoothstep(0.0,0.5,t))).exp2(); for v in &mut px[..3] { *v *= g; } }
-        let c=get(maps.contrast,values.contrast);
-        if c != 0.0 { let y=AP1_LUMA[0]*px[0]+AP1_LUMA[1]*px[1]+AP1_LUMA[2]*px[2]; if y>0.0 { let g=0.18*(y/0.18).powf(c.exp2())/y; for v in &mut px[..3] { *v *= g; } } }
-    });
-}
-
 /// Local Develop tone: Lights, Shadows, White and Black with an edge-aware base.
 ///
 /// Luminance is taken in log2 stops around mid grey (`L = log2(Y / 0.18)`). A

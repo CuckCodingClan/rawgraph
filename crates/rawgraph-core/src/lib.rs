@@ -32,7 +32,7 @@ mod pano_tests;
 
 pub use capture::{path_in_folder, CaptureInfo, Measure};
 pub use color::{OutputSpace, Transfer, OUTPUT_SPACES};
-pub use develop::{develop_settings, develop_tone, BaselineSource, DevelopSettings, DevelopTone};
+pub use develop::{develop_settings, BaselineSource, DevelopSettings};
 pub use export::{
     export_spec, ExportCollision, ExportFileFormat, ExportSize, ExportSpec, ExportText, MetaSelection, EXPORT_COLLISIONS,
     EXPORT_FORMATS, EXPORT_SIZES,

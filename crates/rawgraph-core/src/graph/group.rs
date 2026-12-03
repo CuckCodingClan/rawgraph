@@ -1281,6 +1281,39 @@ impl MacroFile {
     }
 }
 
+/// Construct the built-in Develop macro from the same reusable nodes users can add themselves.
+/// Each insertion through `insert_macro` is an independent copy.
+pub fn develop_preset() -> Result<MacroFile, GraphError> {
+    let mut graph = Graph::new();
+    let kinds = [
+        NodeKind::Develop,
+        NodeKind::Exposure,
+        NodeKind::Contrast,
+        NodeKind::DevelopTone,
+        NodeKind::Clarity,
+        NodeKind::Saturation,
+        NodeKind::ToneCurve,
+        NodeKind::HueSaturation,
+        NodeKind::Sharpen,
+        NodeKind::NoiseReduction,
+        NodeKind::LensManual,
+    ];
+    let nodes: Vec<_> = kinds.iter().enumerate()
+        .map(|(i, kind)| graph.add_node(*kind, [i as f32 * 240.0, 0.0]))
+        .collect();
+    for pair in nodes.windows(2) {
+        graph.connect(pair[0], pair[1], 0)?;
+    }
+    let group = graph.group_nodes(&nodes, "Develop")?;
+    for (node, kind) in nodes.iter().zip(kinds) {
+        for spec in kind.params() {
+            let label = format!("{} · {}", kind.label(), spec.label);
+            graph.publish_param(group, *node, spec.name, Some(&label))?;
+        }
+    }
+    graph.extract_macro(group, "Develop", "Develop controls composed from processing nodes")
+}
+
 impl Graph {
     /// Saves the group `id` with everything inside it as a macro.
     pub fn extract_macro(&self, id: NodeId, name: &str, description: &str) -> Result<MacroFile, GraphError> {

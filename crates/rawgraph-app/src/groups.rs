@@ -129,9 +129,7 @@ pub fn param_groups(kind: NodeKind) -> (Vec<ParamGroup>, Vec<&'static str>) {
         NodeKind::Develop => {
             let pick = |names: &[&str]| -> Vec<&'static str> { names.iter().filter_map(|n| all.iter().copied().find(|a| a == n)).collect() };
             for (title, names) in [
-                ("Tone", pick(&["exposure", "contrast", "highlights", "shadows", "whites", "blacks"])),
-                ("Colour", pick(&["wb", "temperature", "tint", "vibrance", "saturation"])),
-
+                ("White balance", pick(&["wb", "temperature", "tint"])),
             ] {
                 if !names.is_empty() {
                     groups.push(ParamGroup { title: title.to_owned(), names, swatch: None });
