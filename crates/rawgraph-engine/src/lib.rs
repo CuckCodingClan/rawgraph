@@ -7,6 +7,7 @@
 //! touch the cache entries of another.
 
 pub mod depth;
+pub mod onnx;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -1625,9 +1626,8 @@ fn node_fingerprint_inner(
         }
     }
     if node.kind == NodeKind::DepthMap {
-        std::env::var_os("RAWGRAPH_DEPTH_WORKER").hash(&mut hasher);
-        std::env::var_os("RAWGRAPH_DEPTH_SCRIPT").hash(&mut hasher);
-        std::env::var_os("RAWGRAPH_DEPTH_MODEL").hash(&mut hasher);
+        // The pinned model is part of the result: a different model must not reuse cached depth.
+        depth::MODEL.sha256.hash(&mut hasher);
     }
     image.hash(&mut hasher);
     provider.revision(image).hash(&mut hasher);
@@ -2291,19 +2291,13 @@ fn long_edge(img: &ImageBuf) -> f32 {
 }
 
 
-/// Runs the persistent Depth Map worker (see [`depth`]); cancelling kills the worker process.
-fn depth_worker(image: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError> {
-    let config = depth::DepthConfig::from_env().map_err(EvalError::Provider)?;
-    match depth::estimate(&config, image.width(), image.height(), image.data(), cancel) {
+/// Runs the bundled in-process depth model (see [`depth`]); cancelling stops the inference.
+fn depth_map(image: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError> {
+    match depth::estimate(image.width(), image.height(), image.data(), cancel) {
         Ok(data) => Ok(grayscale_rgba(MaskBuf { width: image.width(), height: image.height(), data })),
-        Err(depth::DepthError::Cancelled) => Err(EvalError::Cancelled),
-        Err(depth::DepthError::Failed(e)) => Err(EvalError::Provider(e)),
+        Err(onnx::ModelError::Cancelled) => Err(EvalError::Cancelled),
+        Err(onnx::ModelError::Failed(e)) => Err(EvalError::Provider(e)),
     }
-}
-
-#[cfg(test)]
-fn decode_depth_reply(width: u32, height: u32, bytes: &[u8]) -> Result<Value, String> {
-    depth::decode_reply(width, height, bytes).map(|data| grayscale_rgba(MaskBuf { width, height, data }))
 }
 
 /// Render a Generator independently of any source image or provider. Callers are
@@ -2427,7 +2421,7 @@ fn compute(
         NodeKind::Source => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
         NodeKind::DepthMap => {
             let src = input_image(inputs, 0, id)?;
-            depth_worker(&src, cancel)
+            depth_map(&src, cancel)
         }
         NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
@@ -3290,20 +3284,17 @@ mod tests {
     }
 
     #[test]
-    fn depth_reply_becomes_opaque_grayscale_image() {
-        let reply = [*b"RGD1", 2_u32.to_le_bytes(), 1_u32.to_le_bytes(), 0.25_f32.to_le_bytes(), 0.75_f32.to_le_bytes()].concat();
-        let Value::Images(image) = decode_depth_reply(2, 1, &reply).unwrap();
+    fn depth_samples_become_opaque_grayscale_image() {
+        let Value::Images(image) = grayscale_rgba(MaskBuf { width: 2, height: 1, data: vec![0.25, 0.75] });
         assert_eq!(image.pixel(0, 0), [0.25, 0.25, 0.25, 1.0]);
         assert_eq!(image.pixel(1, 0), [0.75, 0.75, 0.75, 1.0]);
-        assert!(decode_depth_reply(1, 2, &reply).is_err());
-        assert!(decode_depth_reply(2, 1, &reply[..reply.len() - 1]).is_err());
     }
 
     #[test]
-    fn depth_missing_worker_is_actionable() {
-        if std::env::var_os("RAWGRAPH_DEPTH_WORKER").is_some() { return; }
-        let err = depth_worker(&ImageBuf::new(1, 1), &CancelToken::new()).unwrap_err().to_string();
-        assert!(err.contains("RAWGRAPH_DEPTH_WORKER"), "{err}");
+    fn depth_cancel_is_reported_as_cancelled() {
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(matches!(depth_map(&ImageBuf::new(1, 1), &cancel), Err(EvalError::Cancelled)));
     }
 
     #[test]
@@ -3327,48 +3318,6 @@ mod tests {
         assert_eq!(env.cat(|c| g.members(depth, 0, c)), vec![A]);
         assert!(env.contains_output(&g, depth, 0, A));
         assert!(!env.contains_output(&g, depth, 0, B));
-    }
-
-    #[test]
-    #[ignore = "requires configured ONNX worker and RAWGRAPH_DEPTH_FIXTURE RGD1 float fixture"]
-    fn depth_real_fixture_graph() {
-        let bytes = std::fs::read(std::env::var("RAWGRAPH_DEPTH_FIXTURE").unwrap()).unwrap();
-        assert_eq!(&bytes[..4], b"RGD1");
-        let w = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-        let h = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-        let pixels = bytes[12..].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-        struct Fixture(Arc<ImageBuf>);
-        impl ImageProvider for Fixture {
-            fn image(&self, _: ImageId) -> Result<Arc<ImageBuf>, String> { Ok(self.0.clone()) }
-        }
-        let p = Fixture(Arc::new(ImageBuf::from_rgba(w, h, pixels).unwrap()));
-        let mut g = Graph::new();
-        let src = g.add_node(NodeKind::Source, [0.0; 2]);
-        let depth = g.add_node(NodeKind::DepthMap, [0.0; 2]);
-        let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
-        g.connect(src, depth, 0).unwrap();
-        g.connect(src, exp, 0).unwrap();
-        let ev = g.expose_parameter(exp, "ev", PortType::Images).unwrap();
-        g.connect(depth, exp, ev).unwrap();
-        set(&mut g, exp, "ev", A, 1.0);
-        let g = Graph::from_json(&g.to_json()).unwrap();
-        let mut ev = Evaluator::new();
-        let depth = ev.eval_image(&g, depth, A, &p, &CancelToken::new()).unwrap();
-        assert_eq!((depth.width(), depth.height()), (w, h));
-        let mut lo = f32::INFINITY;
-        let mut hi = f32::NEG_INFINITY;
-        for &[r, g, b, alpha] in depth.data().as_chunks::<4>().0 {
-            assert_eq!([g, b, alpha], [r, r, 1.0]);
-            lo = lo.min(r);
-            hi = hi.max(r);
-        }
-        assert!(lo >= 0.0 && hi <= 1.0 && hi - lo > 0.9, "range {lo}..{hi}");
-        let rendered = ev.eval_image(&g, exp, A, &p, &CancelToken::new()).unwrap();
-        assert!(rendered.data().iter().zip(p.0.data()).any(|(a,b)| (a-b).abs() > 0.01));
-        let hits = ev.hits();
-        ev.eval_image(&g, exp, A, &p, &CancelToken::new()).unwrap();
-        assert!(ev.hits() > hits);
-        println!("fixture {w}x{h} depth range {lo}..{hi}");
     }
 
     #[test]

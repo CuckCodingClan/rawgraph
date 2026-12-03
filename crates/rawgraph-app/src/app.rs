@@ -732,6 +732,12 @@ impl App {
         );
         rawgraph_project::set_always_rewrite(settings.always_rewrite);
         let dirs = DataDirs::from_option(cli.data_dir.as_deref());
+        // Models (Depth Map) are downloaded below the data directory; their progress repaints the status bar.
+        rawgraph_engine::onnx::set_model_dir(dirs.models());
+        {
+            let ctx = cc.egui_ctx.clone();
+            rawgraph_engine::onnx::set_status_notifier(move || ctx.request_repaint());
+        }
         let mut library = match rawgraph_project::library::Library::open(&dirs.library()) {
             Ok(library) => Some(library),
             Err(e) => { status.error(format!("Project library unavailable: {e}")); None }
@@ -2981,6 +2987,23 @@ impl App {
         ui.allocate_rect(used, egui::Sense::hover());
     }
 
+    /// Download / load progress of a bundled model (Depth Map); a failure stays visible until the next attempt.
+    fn model_status(&self, ui: &mut egui::Ui) {
+        use rawgraph_engine::onnx::{model_status, ModelStatus};
+        let status = model_status();
+        match &status {
+            ModelStatus::Idle | ModelStatus::Ready { .. } => return,
+            ModelStatus::Failed { .. } => {
+                ui.label(RichText::new(status.to_string()).color(egui::Color32::from_rgb(255, 120, 100)));
+            }
+            _ => {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(RichText::new(status.to_string()).color(egui::Color32::from_rgb(255, 190, 90)));
+            }
+        }
+        ui.separator();
+    }
+
     fn status_details(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             // Place the recovery indicator before variable-width status and job content.
@@ -2988,6 +3011,7 @@ impl App {
             ui.label(RichText::new("autosave").weak().small()).on_hover_text(format!("{last}\nWhile there are unsaved changes a copy is kept every minute so a crash loses little."));
             ui.separator();
             self.project_status(ui);
+            self.model_status(ui);
             if let Some(e) = self.session.current_entry() {
                 ui.label(RichText::new(display_name(e)).strong());
             }
@@ -3671,7 +3695,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         // A clean quit: the recovery copies of this session are not needed any more.
-        rawgraph_engine::depth::shutdown_depth_workers();
+        rawgraph_engine::onnx::unload_models();
         self.shutdown();
     }
 
