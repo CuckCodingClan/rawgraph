@@ -574,17 +574,19 @@ fn native_drop_pos(ctx: &egui::Context, canvas: Rect) -> Option<Pos2> {
     ctx.input(|i| i.pointer.hover_pos()).filter(|p| canvas.contains(*p))
 }
 
-// Measure from the ghost's output, in screen points, so zoom does not change
-// the physical snap radius. Group inputs are resolved by input_edge.
-const FOLDER_SNAP_POINTS: f32 = 48.0;
+// Reach of the folder-drop autoconnect, in graph units (~0.6 of a card width, 2.5x the old 48),
+// measured from the ghost's output. Graph units scale with zoom like the cards do, so the reach
+// stays the same fraction of a card at every zoom. Group inputs are resolved by input_edge.
+const FOLDER_SNAP_UNITS: f32 = 120.0;
 fn folder_target(graph: &Graph, level: Option<NodeId>, pos: Pos2, xf: Xform) -> Option<(NodeId, usize)> {
     let source = xf.to_screen(output_port([pos.x, pos.y], 0));
+    let reach = FOLDER_SNAP_UNITS * xf.zoom;
     graph.children(level).into_iter().filter_map(|id| graph.node(id)).flat_map(|node| {
         (0..node.input_len())
             .filter(move |&port| node.input_type(port) == Some(PortType::Images)
                 && (graph.input_edge(node.id, port).is_none() || graph.input_accepts_multiple(node.id, port)))
             .map(move |port| ((node.id, port), source.distance(xf.to_screen(input_port(node, port)))))
-    }).filter(|(_, distance)| *distance <= FOLDER_SNAP_POINTS)
+    }).filter(|(_, distance)| *distance <= reach)
         .min_by(|a, b| a.1.total_cmp(&b.1)).map(|(target, _)| target)
 }
 
@@ -1481,6 +1483,7 @@ impl GraphEditor {
                 Action::Splice(splice) => {
                     match session.project.graph.splice_edge(splice.edge, splice.node, splice.input, splice.output) {
                         Ok(()) => {
+                            make_room_after_splice(&mut session.project.graph, self.groups.level(), splice.node);
                             self.selected_wire = None;
                             status.info("Inserted node into connection");
                         }
@@ -1634,7 +1637,7 @@ impl GraphEditor {
                 _ => { self.search = None; return; }
             }};
             match result {
-                Ok(()) => { self.selected_wire = None; session.project.graph = graph; session.set_node_selection(NodeSelection::single(id)); status.info(format!("Added {}", kind.label())); }
+                Ok(()) => { if search.splice.is_some() { make_room_after_splice(&mut graph, self.groups.level(), id); } self.selected_wire = None; session.project.graph = graph; session.set_node_selection(NodeSelection::single(id)); status.info(format!("Added {}", kind.label())); }
                 Err(e) => status.error(format!("Cannot connect: {e}")),
             }
         }
@@ -1747,6 +1750,60 @@ fn wire_endpoints(graph: &Graph, edge: &rawgraph_core::LevelEdge, stubs: Option<
         End::Boundary { port } => stubs?.out_port(port),
     };
     Some([xf.to_screen(from), xf.to_screen(to)])
+}
+
+/// Horizontal gap kept between an inserted node and the downstream node it feeds.
+const ROOM_GAP: f32 = 40.0;
+/// Gap kept to a shifted node by an unrelated node that it would otherwise overlap.
+const ROOM_CLEARANCE: f32 = 16.0;
+
+/// Make room after `inserted` was spliced into a wire. Rule: the nodes the inserted node now feeds
+/// must start at least `ROOM_GAP` right of its right edge; if not, they and everything reachable
+/// downstream of them on this level move right by the same amount (each node once). Upstream nodes
+/// never move. An unrelated node moves only if the shift made it newly overlap a moved node: it is
+/// pushed right to clear it (and may push further nodes the same way). Nothing moves when it fits.
+fn make_room_after_splice(graph: &mut Graph, level: Option<NodeId>, inserted: NodeId) {
+    let Some(ins) = graph.node(inserted) else { return };
+    let need = ins.pos[0] + NODE_W + ROOM_GAP;
+    let wires: Vec<(NodeId, NodeId)> = graph.level_edges(level).iter().filter_map(|le| match (le.from, le.to) {
+        (End::Node { node: a, .. }, End::Node { node: b, .. }) => Some((a, b)),
+        _ => None,
+    }).collect();
+    let seeds: Vec<NodeId> = wires.iter().filter(|w| w.0 == inserted).map(|w| w.1).collect();
+    let Some(left) = seeds.iter().filter_map(|id| graph.node(*id)).map(|n| n.pos[0]).reduce(f32::min) else { return };
+    let dx = need - left;
+    if dx <= 0.0 { return; }
+    let walk = |starts: &[NodeId], forward: bool| {
+        let mut seen: Vec<NodeId> = Vec::new();
+        let mut stack = starts.to_vec();
+        while let Some(id) = stack.pop() {
+            if seen.contains(&id) { continue; }
+            seen.push(id);
+            stack.extend(wires.iter().filter(|w| if forward { w.0 == id } else { w.1 == id }).map(|w| if forward { w.1 } else { w.0 }));
+        }
+        seen
+    };
+    let chain = walk(&seeds, true);
+    let mut fixed = walk(&[inserted], false);
+    let rect = |graph: &Graph, id: NodeId| graph.node(id).map(|n| Rect::from_min_size(Pos2::new(n.pos[0], n.pos[1]), actual_node_size(n)));
+    // (old rect, new rect) of every node that moved.
+    let mut moved: Vec<(Rect, Rect)> = Vec::new();
+    for id in &chain {
+        let Some(old) = rect(graph, *id) else { continue };
+        if let Some(n) = graph.node_mut(*id) { n.pos[0] += dx; }
+        moved.push((old, old.translate(Vec2::new(dx, 0.0))));
+        fixed.push(*id);
+    }
+    let others = graph.children(level);
+    while let Some((id, push_to)) = others.iter().filter(|id| !fixed.contains(id)).find_map(|&id| {
+        let r = rect(graph, id)?;
+        moved.iter().find(|(old, new)| r.intersects(*new) && !r.intersects(*old)).map(|(_, new)| (id, new.max.x + ROOM_CLEARANCE))
+    }) {
+        let Some(old) = rect(graph, id) else { break };
+        if let Some(n) = graph.node_mut(id) { n.pos[0] = push_to; }
+        moved.push((old, old.translate(Vec2::new(push_to - old.min.x, 0.0))));
+        fixed.push(id);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1958,6 +2015,123 @@ mod tests {
         assert_eq!(h.s.project.graph.input_of(free, 0), None);
         assert_eq!(h.hist.undo_len(), steps + 1);
         assert_eq!(h.hist.undo().unwrap(), before);
+    }
+
+    #[test]
+    fn folder_reach_is_in_graph_units_at_every_zoom() {
+        let mut g = Graph::new();
+        let target = g.add_node(NodeKind::Contrast, [500.0, 300.0]);
+        let port = input_port(g.node(target).unwrap(), 0);
+        let ghost_at = |d: f32| port - Vec2::new(d, 0.0) - output_port([0.0, 0.0], 0).to_vec2();
+        for zoom in [0.5_f32, 1.0, 2.0] {
+            let xf = Xform { origin: Pos2::new(30.0, 20.0), pan: Vec2::new(-10.0, 5.0), zoom };
+            // The old reach was 48 points; the new one is FOLDER_SNAP_UNITS graph units.
+            assert_eq!(folder_target(&g, None, ghost_at(FOLDER_SNAP_UNITS - 2.0), xf), Some((target, 0)), "inside at zoom {zoom}");
+            assert_eq!(folder_target(&g, None, ghost_at(100.0), xf), Some((target, 0)), "100 units at zoom {zoom}");
+            assert_eq!(folder_target(&g, None, ghost_at(FOLDER_SNAP_UNITS + 2.0), xf), None, "beyond at zoom {zoom}");
+        }
+        assert!(FOLDER_SNAP_UNITS >= 2.0 * 48.0);
+    }
+
+    #[test]
+    fn folder_drop_at_extended_reach_connects_additively_and_beyond_does_not() {
+        let mut g = Graph::new();
+        let target = g.add_node(NodeKind::Exposure, [600.0, 0.0]);
+        let old = g.add_node(NodeKind::Source, [0.0, 300.0]);
+        g.connect_ports(old, 0, target, 0).unwrap();
+        let port = input_port(g.node(target).unwrap(), 0);
+        let xf = Xform { origin: Pos2::ZERO, pan: Vec2::ZERO, zoom: 1.0 };
+        let near = port - Vec2::new(110.0, 0.0) - output_port([0.0, 0.0], 0).to_vec2();
+        let far = port - Vec2::new(130.0, 0.0) - output_port([0.0, 0.0], 0).to_vec2();
+        let mut s = crate::session::tests::demo_session();
+        s.new_project();
+        s.project.graph = g;
+        add_dropped_folders(&mut s, near, &["/test/near".into()], None, xf);
+        let added = s.selected_node.unwrap();
+        assert_eq!(s.project.graph.input_edges(target, 0).map(|e| e.from).collect::<Vec<_>>(), vec![old, added]);
+        let edges = s.project.graph.edges().len();
+        add_dropped_folders(&mut s, far, &["/test/far".into()], None, xf);
+        assert_eq!(s.project.graph.edges().len(), edges, "beyond the reach nothing connects");
+    }
+
+    fn room_graph(insert_x: f32) -> (Graph, NodeId, NodeId, NodeId, NodeId, NodeId) {
+        // src -> exp -> {a, b} -> c (diamond), plus an upstream-only node.
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        let exp = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
+        let a = g.add_node(NodeKind::Contrast, [600.0, -100.0]);
+        let b = g.add_node(NodeKind::Contrast, [600.0, 100.0]);
+        let c = g.add_node(NodeKind::Merge, [900.0, 0.0]);
+        g.connect(src, exp, 0).unwrap();
+        g.connect(exp, a, 0).unwrap();
+        g.connect(exp, b, 0).unwrap();
+        g.connect(a, c, 0).unwrap();
+        g.connect(b, c, 1).unwrap();
+        let ins = g.add_node(NodeKind::Saturation, [insert_x, 400.0]);
+        (g, src, exp, a, c, ins)
+    }
+
+    #[test]
+    fn splice_into_tight_gap_shifts_downstream_chain_once() {
+        let (mut g, src, exp, a, c, ins) = room_graph(230.0);
+        let before = g.clone();
+        let edge = *g.input_edges(exp, 0).next().unwrap();
+        g.splice_edge(edge, ins, 0, 0).unwrap();
+        make_room_after_splice(&mut g, None, ins);
+        let dx = 230.0 + NODE_W + ROOM_GAP - 300.0;
+        for id in [exp, a, c] {
+            assert_eq!(g.node(id).unwrap().pos[0], before.node(id).unwrap().pos[0] + dx);
+            assert_eq!(g.node(id).unwrap().pos[1], before.node(id).unwrap().pos[1]);
+        }
+        let b = g.nodes().find(|n| n.pos[1] == 100.0).unwrap();
+        assert_eq!(b.pos[0], 600.0 + dx, "branch shifted exactly once");
+        assert_eq!(g.node(src).unwrap().pos, before.node(src).unwrap().pos, "upstream stays");
+        assert_eq!(g.node(ins).unwrap().pos, [230.0, 400.0]);
+    }
+
+    #[test]
+    fn splice_with_enough_gap_moves_nothing() {
+        let (mut g, _, exp, _, _, ins) = room_graph(40.0);
+        let edge = *g.input_edges(exp, 0).next().unwrap();
+        g.splice_edge(edge, ins, 0, 0).unwrap();
+        let spliced = g.clone();
+        make_room_after_splice(&mut g, None, ins);
+        assert_eq!(g, spliced);
+    }
+
+    #[test]
+    fn unrelated_node_is_pushed_only_when_the_shift_would_overlap_it() {
+        let (mut g, _, exp, _, _, ins) = room_graph(230.0);
+        let clear = g.add_node(NodeKind::Source, [300.0, 900.0]); // far below: untouched
+        let blocker = g.add_node(NodeKind::Source, [500.0, 0.0]); // sits where exp moves to
+        let edge = *g.input_edges(exp, 0).next().unwrap();
+        g.splice_edge(edge, ins, 0, 0).unwrap();
+        make_room_after_splice(&mut g, None, ins);
+        assert_eq!(g.node(clear).unwrap().pos, [300.0, 900.0]);
+        assert!(g.node(blocker).unwrap().pos[0] > 500.0);
+        let (e, k) = (g.node(exp).unwrap(), g.node(blocker).unwrap());
+        assert!(!Rect::from_min_size(Pos2::new(e.pos[0], e.pos[1]), actual_node_size(e)).intersects(Rect::from_min_size(Pos2::new(k.pos[0], k.pos[1]), actual_node_size(k))));
+    }
+
+    #[test]
+    fn dropping_a_node_on_a_tight_wire_makes_room_as_one_undo_step() {
+        let (mut g, src, exp, ..) = loose_graph();
+        let insert = g.add_node(NodeKind::Contrast, [230.0, 170.0]);
+        g.connect(src, exp, 0).unwrap();
+        let out = g.nodes().find(|n| n.kind == NodeKind::Output).unwrap().id;
+        g.connect(exp, out, 0).unwrap();
+        let original = g.clone();
+        let mut h = Harness::new(g);
+        let from = h.node_title_pos(insert);
+        let wire = h.out_port(src).lerp(h.in_port(exp, 0), 0.5);
+        h.drag(from, wire - Vec2::new(0.0, 20.0) * h.xf().zoom);
+        let graph = &h.s.project.graph;
+        assert_eq!(graph.input_of(insert, 0), Some(src));
+        let (i, e, o) = (graph.node(insert).unwrap(), graph.node(exp).unwrap(), graph.node(out).unwrap());
+        assert!(e.pos[0] >= i.pos[0] + NODE_W + ROOM_GAP - 0.01, "gap to the inserted node");
+        assert_eq!(o.pos[0] - e.pos[0], 300.0, "chain keeps its spacing");
+        assert_eq!(graph.node(src).unwrap().pos, [0.0, 0.0]);
+        assert_eq!(h.hist.undo().unwrap(), original, "one undo restores positions and wire");
     }
 
     #[test]
