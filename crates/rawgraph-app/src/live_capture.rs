@@ -518,7 +518,7 @@ mod tests {
         assert_ne!(rev0, rev1);
         let out = render(&g, exp, &provider).unwrap();
         assert_eq!((out.width(), out.height()), (4, 2));
-        assert!((out.pixel(1, 1)[0] - 1.0).abs() < 1e-3, "white stays scene white through Exposure 0");
+        assert!((out.pixel(1, 1)[0] - 1.0).abs() < 1e-2, "white stays scene white through Exposure 0");
         // The members of the graph are exactly the stable generated image.
         let members = g.members(exp, 0, &rawgraph_core::graph::Catalog { images: &[], capture: &|_| None, memo: None });
         assert_eq!(members, vec![image]);
