@@ -29,7 +29,7 @@ macro_rules! icons {
 }
 
 icons! {
-    Reset => "reset", Delete => "delete", Pin => "pin", Unpin => "unpin", Gallery => "gallery",
+    Reset => "reset", Add => "add", Delete => "delete", Pin => "pin", Unpin => "unpin", Gallery => "gallery",
     Scopes => "scopes", Metadata => "metadata", Controls => "controls",
     SortAscending => "sort-ascending", SortDescending => "sort-descending", Home => "home",
     Settings => "settings",

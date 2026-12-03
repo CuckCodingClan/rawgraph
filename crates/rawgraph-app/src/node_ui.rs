@@ -9,7 +9,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, RichText};
 use rawgraph_core::{
     export_spec, ExportFileFormat, ExportSpec, ExportText, Graph, ImageId, LensProfile, Mode, Node, NodeData, NodeId, NodeKind, OutputSpace, ParamKind,
-    LAYER_BLEND_MODES, LAYER_FILTERS, LAYER_FITS, MAX_LAYERS, OUTPUT_SPACES,
+    layer_key, LayerId, LAYER_BLEND_MODES, LAYER_FIELDS, LAYER_FILTERS, LAYER_FITS, OUTPUT_SPACES,
 };
 
 use crate::collection::{with_thousands as th, LayerStats, MergeStats};
@@ -133,7 +133,7 @@ pub fn cpu_stage(graph: &Graph, node: NodeId) -> Option<&'static str> {
         if label.is_some() {
             return label;
         }
-        cur = n.kind.inputs().iter().enumerate().filter(|(_, s)| s.ty == rawgraph_core::PortType::Images).find_map(|(p, _)| graph.input_of(cur, p))?;
+        cur = (0..n.builtin_input_len()).find_map(|p| graph.input_of(cur, p))?;
     }
     None
 }
@@ -142,7 +142,8 @@ pub fn cpu_stage(graph: &Graph, node: NodeId) -> Option<&'static str> {
 
 /// The connected layers of a Layer node (0-based), bottom layer first.
 pub fn connected_layers(graph: &Graph, id: NodeId) -> Vec<usize> {
-    (0..MAX_LAYERS).filter(|p| graph.input_of(id, *p).is_some()).collect()
+    let Some(node) = graph.node(id) else { return Vec::new() };
+    (0..node.layers().len()).filter(|p| graph.input_of(id, *p).is_some()).collect()
 }
 
 /// Box summary of a Layer node: "3 layers, Match".
@@ -600,22 +601,35 @@ pub fn layer_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image
     if connected.is_empty() {
         ui.add_space(4.0);
         ui.label(RichText::new("Connect collections to the Layer inputs. Layer 1 is the bottom layer.").color(WARN));
-        return;
     }
-    for (pos, layer) in connected.iter().copied().enumerate() {
-        layer_row(ui, session, id, image, layer, pos == 0);
+    let layers: Vec<LayerId> = session.project.graph.node(id).map(|n| n.layers().to_vec()).unwrap_or_default();
+    // The stack is listed like it is composed: the top layer first, the bottom (canvas) layer last.
+    let mut remove = None;
+    for (pos, layer) in layers.iter().copied().enumerate().rev() {
+        let bottom = connected.first() == Some(&pos);
+        if layer_row(ui, session, id, image, (pos, layer), (bottom, pos + 1 == layers.len()), layers.len() > 1) {
+            remove = Some(layer);
+        }
+    }
+    ui.add_space(4.0);
+    if crate::icons::button(ui, crate::icons::Icon::Add, "Add layer", true).clicked() {
+        session.project.graph.add_layer(id);
+    }
+    if let Some(layer) = remove {
+        session.project.graph.remove_layer(id, layer);
     }
 }
 
-fn layer_row(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: ImageId, layer: usize, bottom: bool) {
+/// One layer of the list; `true` when its remove button was clicked. `at` is the position (0 is the
+/// bottom) and identity of the layer, `bottom` whether it is the canvas layer.
+fn layer_row(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: ImageId, at: (usize, LayerId), (bottom, top): (bool, bool), removable: bool) -> bool {
+    let (layer, lid) = at;
     let n = layer + 1;
     let state = layer_row_state(bottom);
-    let Some(node) = session.project.graph.node(id) else { return };
+    let Some(node) = session.project.graph.node(id) else { return false };
     let settings = rawgraph_core::layer_settings(node, layer, image);
-    let changed = (0..5).any(|i| {
-        let name = ["on", "blend", "opacity", "fit", "filter"][i];
-        crate::groups::is_changed(node, image, &format!("l{n}_{name}"))
-    });
+    let changed = LAYER_FIELDS.iter().any(|name| crate::groups::is_changed(node, image, &layer_key(lid, name)));
+    let mut removed = false;
     let mut on = settings.on;
     let mut opacity = settings.opacity;
     let (mut blend, mut fit, mut filter) = (settings.blend as usize, settings.fit as usize, settings.filter as usize);
@@ -625,48 +639,60 @@ fn layer_row(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: ImageI
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.checkbox(&mut on, "");
-            ui.label(changed_color(changed, &if bottom { format!("Layer {n} (bottom)") } else { format!("Layer {n}") }));
+            let text = match (top, layer == 0) {
+                (true, false) => format!("Layer {n} (top)"),
+                (_, true) => format!("Layer {n} (bottom)"),
+                _ => format!("Layer {n}"),
+            };
+            let title = ui.label(changed_color(changed, &text)).interact(egui::Sense::click());
+            // Double-click resets the layer's settings; there is no reset button.
+            if title.on_hover_text("Double-click to reset this layer").double_clicked() {
+                let keys: Vec<String> = LAYER_FIELDS.iter().map(|name| layer_key(lid, name)).collect();
+                let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+                session.reset_params_selected(id, image, &names);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::icons::button(ui, crate::icons::Icon::Delete, "Remove layer", removable).clicked() {
+                    removed = true;
+                }
+            });
         });
         ui.add_enabled_ui(on, |ui| {
             ui.label("Blend mode");
-            if let Some(i) = combo(ui, (id.0, n, "blend"), blend, &LAYER_BLEND_MODES, &|_| None, state.blend_enabled) {
+            if let Some(i) = combo(ui, (id.0, lid, "blend"), blend, &LAYER_BLEND_MODES, &|_| None, state.blend_enabled) {
                 blend = i;
             }
             ui.label("Opacity");
             slider(ui, &mut opacity, 0.0, 1.0, true);
             ui.label("Fit");
-            if let Some(i) = combo(ui, (id.0, n, "fit"), fit, &LAYER_FITS, &|_| None, state.fit_enabled) {
+            if let Some(i) = combo(ui, (id.0, lid, "fit"), fit, &LAYER_FITS, &|_| None, state.fit_enabled) {
                 fit = i;
             }
             ui.label("Filter");
-            if let Some(i) = combo(ui, (id.0, n, "filter"), filter, &LAYER_FILTERS, &|_| None, state.filter_enabled) {
+            if let Some(i) = combo(ui, (id.0, lid, "filter"), filter, &LAYER_FILTERS, &|_| None, state.filter_enabled) {
                 filter = i;
             }
         });
         if bottom {
             ui.label(RichText::new(BOTTOM_LAYER_HINT).weak().small());
         }
-        if changed && crate::icons::button(ui, crate::icons::Icon::Reset, "Reset layer", true).clicked() {
-            let keys: Vec<String> = ["on", "blend", "opacity", "fit", "filter"].iter().map(|name| format!("l{n}_{name}")).collect();
-            let names: Vec<&str> = keys.iter().map(String::as_str).collect();
-            session.reset_params_selected(id, image, &names);
-        }
     });
     if on != settings.on {
-        session.set_param_selected(id, image, &format!("l{n}_on"), if on { 1.0 } else { 0.0 });
+        session.set_param_selected(id, image, &layer_key(lid, "on"), if on { 1.0 } else { 0.0 });
     }
     if (opacity - settings.opacity).abs() > f32::EPSILON {
-        session.set_param_selected(id, image, &format!("l{n}_opacity"), opacity);
+        session.set_param_selected(id, image, &layer_key(lid, "opacity"), opacity);
     }
     if blend != b0 {
-        session.set_param_selected(id, image, &format!("l{n}_blend"), blend as f32);
+        session.set_param_selected(id, image, &layer_key(lid, "blend"), blend as f32);
     }
     if fit != f0 {
-        session.set_param_selected(id, image, &format!("l{n}_fit"), fit as f32);
+        session.set_param_selected(id, image, &layer_key(lid, "fit"), fit as f32);
     }
     if filter != l0 {
-        session.set_param_selected(id, image, &format!("l{n}_filter"), filter as f32);
+        session.set_param_selected(id, image, &layer_key(lid, "filter"), filter as f32);
     }
+    removed
 }
 
 // ---------------------------------------------------------------------------------- Lens UI

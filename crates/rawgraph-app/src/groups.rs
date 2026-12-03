@@ -246,7 +246,7 @@ pub fn overlay_request(enabled: bool, graph: &Graph, selected: Option<NodeId>) -
     node.exposed_inputs().iter().enumerate().find_map(|(i, input)| {
         let input = input.as_ref()?;
         if input.parameter == "direction" { return None; }
-        graph.input_of(id, node.kind.inputs().len() + i)
+        graph.input_of(id, node.builtin_input_len() + i)
     })
 }
 

@@ -22,7 +22,7 @@ use crate::export::{
     ExportText, EXPORT_COLLISIONS, EXPORT_FORMATS, EXPORT_LONG_EDGE_MAX, EXPORT_LONG_EDGE_MIN, EXPORT_SIZES,
     MAX_EXPORT_TEXT_CHARS,
 };
-use crate::layer::{LAYER_BLEND_MODES, LAYER_FILTERS, LAYER_FITS, LAYER_MODES, MAX_LAYERS};
+use crate::layer::{layer_of_param, layer_param_spec, LayerId, DEFAULT_LAYERS, LAYER_MODES};
 use crate::lens::LENS_MODES;
 use crate::stack::{group_images, group_kind, GroupSettings, ImageGroup, GROUP_MAX_GAP_S, GROUP_MIN_SIZE};
 
@@ -100,8 +100,8 @@ pub enum NodeKind {
     ColorWheels,
     /// Local-contrast ("clarity") and fine-detail ("texture") control.
     Clarity,
-    /// Stacks up to [`MAX_LAYERS`] collections as layers; the layer with the
-    /// most images drives the output collection.
+    /// Stacks any number of collections as layers (two to start with, see [`Graph::add_layer`]);
+    /// the layer with the most images drives the output collection.
     Layer,
     /// Writes the incoming images to files; passes the collection through.
     Export,
@@ -529,39 +529,13 @@ const MERGE_COLLISION_OPTIONS: &[&str] = &["Keep both", "First input wins", "Las
 const MERGE_PARAMS: &[ParamSpec] = &[choice("collision", "Same file name", MERGE_COLLISION_OPTIONS, 0)];
 
 const LAYER_MODE_OPTIONS: &[&str] = &LAYER_MODES;
-const LAYER_BLEND_OPTIONS: &[&str] = &LAYER_BLEND_MODES;
-const LAYER_FIT_OPTIONS: &[&str] = &LAYER_FITS;
-const LAYER_FILTER_OPTIONS: &[&str] = &LAYER_FILTERS;
 
-macro_rules! layer_params {
-    ($($i:literal),*) => {
-        &[
-            choice("mode", "Mode", LAYER_MODE_OPTIONS, 0),
-            $(
-                toggle(concat!("l", $i, "_on"), concat!("Layer ", $i, " on"), true),
-                choice(concat!("l", $i, "_blend"), concat!("Layer ", $i, " blend"), LAYER_BLEND_OPTIONS, 0),
-                p(concat!("l", $i, "_opacity"), concat!("Layer ", $i, " opacity"), "", 0.0, 1.0, 1.0),
-                choice(concat!("l", $i, "_fit"), concat!("Layer ", $i, " fit"), LAYER_FIT_OPTIONS, 0),
-                choice(concat!("l", $i, "_filter"), concat!("Layer ", $i, " filter"), LAYER_FILTER_OPTIONS, 0),
-            )*
-        ]
-    };
-}
-const LAYER_PARAMS: &[ParamSpec] = layer_params!(1, 2, 3, 4, 5, 6, 7, 8);
+/// The settings of the node itself; every layer adds its own, see [`crate::layer::layer_key`].
+const LAYER_PARAMS: &[ParamSpec] = &[choice("mode", "Mode", LAYER_MODE_OPTIONS, 0)];
 
-const fn layer_in(label: &'static str) -> InputSpec {
-    InputSpec { label, ty: PortType::Images, required: false }
-}
-const LAYER_INPUTS: &[InputSpec] = &[
-    layer_in("Layer 1"),
-    layer_in("Layer 2"),
-    layer_in("Layer 3"),
-    layer_in("Layer 4"),
-    layer_in("Layer 5"),
-    layer_in("Layer 6"),
-    layer_in("Layer 7"),
-    layer_in("Layer 8"),
-];
+/// What every layer input is. A Layer node has one such input per layer: use
+/// [`Node::builtin_input_len`] for the count, not the length of this list.
+const LAYER_INPUTS: &[InputSpec] = &[InputSpec { label: "Layer", ty: PortType::Images, required: false }];
 
 const EXPORT_FORMAT_OPTIONS: &[&str] = &EXPORT_FORMATS;
 const EXPORT_SIZE_OPTIONS: &[&str] = &EXPORT_SIZES;
@@ -882,8 +856,10 @@ impl NodeKind {
         }
     }
 
+    /// Spec of a parameter of this kind. For a Layer that includes the parameters of any layer
+    /// number; use [`Node::param_spec`] to ask about the layers a node really has.
     pub fn param_spec(self, name: &str) -> Option<&'static ParamSpec> {
-        self.params().iter().find(|s| s.name == name)
+        self.params().iter().find(|s| s.name == name).or_else(|| if self == NodeKind::Layer { layer_param_spec(name) } else { None })
     }
 }
 
@@ -1115,6 +1091,17 @@ pub struct Node {
     /// The definition of a [`NodeKind::Group`] node; `None` for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<GroupDef>,
+    /// The layers of a [`NodeKind::Layer`] node, bottom first; the position in this list is the
+    /// input port. Empty for every other kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layers: Vec<LayerId>,
+    /// The identity the next added layer gets (identities are never reused).
+    #[serde(default, skip_serializing_if = "is_zero_layer")]
+    next_layer: LayerId,
+}
+
+fn is_zero_layer(v: &LayerId) -> bool {
+    *v == 0
 }
 
 impl Node {
@@ -1122,21 +1109,46 @@ impl Node {
     pub fn group(&self) -> Option<&GroupDef> { self.group.as_ref() }
     /// Number of input ports of the box (built-in, exposed and group ports).
     pub fn input_len(&self) -> usize {
-        match &self.group { Some(g) => g.inputs.len(), None => self.kind.inputs().len() + self.exposed_inputs.len() }
+        match &self.group { Some(g) => g.inputs.len(), None => self.builtin_input_len() + self.exposed_inputs.len() }
     }
     /// Number of output ports of the box (built-in, exposed and group ports).
     pub fn output_len(&self) -> usize {
         match &self.group { Some(g) => g.outputs.len(), None => self.kind.outputs().len() + self.exposed_outputs.len() }
     }
 
+    /// The layers of a Layer node, bottom first (empty for other nodes). Input port `i` belongs to
+    /// the layer at index `i`; the identity (not the index) names the layer's parameters.
+    pub fn layers(&self) -> &[LayerId] { &self.layers }
+    /// Number of input ports that come with the kind (one per layer for a Layer node).
+    pub fn builtin_input_len(&self) -> usize {
+        if self.kind == NodeKind::Layer { self.layers.len() } else { self.kind.inputs().len() }
+    }
+    /// Label of built-in input `port` (`None` past the last one): "Layer 2" counts from the bottom.
+    pub fn builtin_input_label(&self, port: usize) -> Option<String> {
+        if self.kind == NodeKind::Layer {
+            return (port < self.layers.len()).then(|| format!("Layer {}", port + 1));
+        }
+        self.kind.inputs().get(port).map(|s| s.label.to_owned())
+    }
+    /// Spec of a parameter this node has: like [`NodeKind::param_spec`], but a layer parameter must
+    /// belong to one of the node's layers.
+    pub fn param_spec(&self, name: &str) -> Option<&'static ParamSpec> {
+        let spec = self.kind.param_spec(name)?;
+        layer_of_param(name).is_none_or(|id| self.layers.contains(&id)).then_some(spec)
+    }
+    /// Every parameter spec of the node: the kind's and those of each layer.
+    pub fn param_specs(&self) -> Vec<&'static ParamSpec> {
+        let layer = self.layers.iter().flat_map(|id| crate::layer::LAYER_FIELDS.iter().filter_map(|f| layer_param_spec(&crate::layer::layer_key(*id, f))));
+        self.kind.params().iter().chain(layer).collect()
+    }
     pub fn exposed_inputs(&self) -> &[Option<ExposedInput>] { &self.exposed_inputs }
     pub fn exposed_outputs(&self) -> &[Option<ExposedOutput>] { &self.exposed_outputs }
 
     /// Resolves either a built-in or exposed input, preserving its collection role.
     pub fn input_type(&self, port: usize) -> Option<PortType> {
         if let Some(g) = &self.group { return g.inputs.get(port).map(|_| PortType::Images); }
-        if let Some(spec) = self.kind.inputs().get(port) { return Some(spec.ty); }
-        self.exposed_inputs.get(port.checked_sub(self.kind.inputs().len())?)?.as_ref().map(|p| p.ty)
+        if port < self.builtin_input_len() { return Some(PortType::Images); }
+        self.exposed_inputs.get(port.checked_sub(self.builtin_input_len())?)?.as_ref().map(|p| p.ty)
     }
     pub fn output_type(&self, port: usize) -> Option<PortType> {
         if let Some(g) = &self.group { return g.outputs.get(port).map(|_| PortType::Images); }
@@ -1149,11 +1161,11 @@ impl Node {
     }
     pub fn is_collection_input(&self, port: usize) -> bool {
         if let Some(g) = &self.group { return port < g.inputs.len(); }
-        port < self.kind.inputs().len()
+        port < self.builtin_input_len()
     }
     /// Whether this auxiliary input controls a parameter or direction per pixel.
     pub fn is_control_input(&self, port: usize) -> bool {
-        port.checked_sub(self.kind.inputs().len()).and_then(|i| self.exposed_inputs.get(i)).is_some_and(Option::is_some)
+        port.checked_sub(self.builtin_input_len()).and_then(|i| self.exposed_inputs.get(i)).is_some_and(Option::is_some)
     }
     /// Effective value of a parameter for one image.
     pub fn param(&self, name: &str, image: ImageId) -> f32 {
@@ -1165,14 +1177,14 @@ impl Node {
         self.all
             .get(name)
             .copied()
-            .unwrap_or_else(|| self.kind.param_spec(name).map_or(0.0, |s| s.default))
+            .unwrap_or_else(|| self.param_spec(name).map_or(0.0, |s| s.default))
     }
 
     /// Stores a value: for every image in All mode, for `image` only in
     /// Individual mode. The value is clamped to the parameter's range.
     /// Unknown parameter names are ignored and reported as `false`.
     pub fn set_param(&mut self, name: &str, image: ImageId, value: f32) -> bool {
-        let Some(spec) = self.kind.param_spec(name) else { return false };
+        let Some(spec) = self.param_spec(name) else { return false };
         let value = if !value.is_finite() {
             spec.default
         } else {
@@ -1215,7 +1227,7 @@ impl Node {
     /// settings (Source folder options, Merge collision, Layer mode) cannot
     /// differ per image. Non-finite values read as the default.
     pub(crate) fn all_value(&self, name: &str) -> f32 {
-        let default = self.kind.param_spec(name).map_or(0.0, |s| s.default);
+        let default = self.param_spec(name).map_or(0.0, |s| s.default);
         match self.all.get(name).copied() {
             Some(v) if v.is_finite() => v,
             _ => default,
@@ -1574,9 +1586,41 @@ impl Graph {
                 exposed_outputs: Vec::new(),
                 pos,
                 group: None,
+                layers: if kind == NodeKind::Layer { (1..=DEFAULT_LAYERS as LayerId).collect() } else { Vec::new() },
+                next_layer: if kind == NodeKind::Layer { DEFAULT_LAYERS as LayerId + 1 } else { 0 },
             }),
         );
         id
+    }
+
+    /// Adds a layer on top of a Layer node (a new, unconnected input port) and returns its identity.
+    pub fn add_layer(&mut self, id: NodeId) -> Option<LayerId> {
+        let node = self.nodes.get_mut(&id).filter(|n| n.kind == NodeKind::Layer).map(Arc::make_mut)?;
+        let layer = node.next_layer;
+        node.next_layer += 1;
+        node.layers.push(layer);
+        Some(layer)
+    }
+
+    /// Removes a layer from a Layer node together with its settings, its published parameters and
+    /// the wire on its port. The layers above move down one port with their wires and settings;
+    /// published parameters follow the layer's identity, so they keep working. The last layer
+    /// cannot be removed.
+    pub fn remove_layer(&mut self, id: NodeId, layer: LayerId) -> bool {
+        let Some(node) = self.nodes.get_mut(&id).filter(|n| n.kind == NodeKind::Layer).map(Arc::make_mut) else { return false };
+        let Some(pos) = node.layers.iter().position(|l| *l == layer).filter(|_| node.layers.len() > 1) else { return false };
+        node.layers.remove(pos);
+        node.all.retain(|k, _| layer_of_param(k) != Some(layer));
+        for values in node.individual.values_mut() {
+            values.retain(|k, _| layer_of_param(k) != Some(layer));
+        }
+        node.individual.retain(|_, values| !values.is_empty());
+        self.edges.retain(|e| !(e.to == id && e.to_port == pos));
+        for e in self.edges.iter_mut().filter(|e| e.to == id && e.to_port > pos) {
+            e.to_port -= 1;
+        }
+        self.forget_layer(id, layer, pos);
+        true
     }
 
     /// Parameters with implemented per-pixel evaluation.
@@ -1605,7 +1649,7 @@ impl Graph {
             || node.exposed_inputs.iter().flatten().any(|p| p.parameter == parameter) {
             return Err(GraphError::Parse(format!("invalid or already exposed parameter {parameter}")));
         }
-        let port = node.kind.inputs().len() + node.exposed_inputs.len();
+        let port = node.builtin_input_len() + node.exposed_inputs.len();
         node.exposed_inputs.push(Some(ExposedInput { parameter: parameter.to_owned(), ty }));
         Ok(port)
     }
@@ -1621,7 +1665,7 @@ impl Graph {
     }
     pub fn remove_exposed_input(&mut self, id: NodeId, port: usize) -> bool {
         let Some(node) = self.nodes.get_mut(&id).map(Arc::make_mut) else { return false };
-        let Some(slot) = port.checked_sub(node.kind.inputs().len()).and_then(|i| node.exposed_inputs.get_mut(i)) else { return false };
+        let Some(slot) = port.checked_sub(node.builtin_input_len()).and_then(|i| node.exposed_inputs.get_mut(i)) else { return false };
         if slot.take().is_none() { return false; }
         self.edges.retain(|e| e.to != id || e.to_port != port);
         self.drop_group_ports_of(id, true, port);
@@ -1812,7 +1856,7 @@ impl Graph {
                 };
             }
             if matches!(node.kind, NodeKind::Merge | NodeKind::Layer)
-                && (0..node.kind.inputs().len()).all(|p| self.input_of(node.id, p).is_none())
+                && (0..node.builtin_input_len()).all(|p| self.input_of(node.id, p).is_none())
             {
                 add!(format!("{label}: no input is connected"));
             }
@@ -1936,13 +1980,7 @@ impl Graph {
                 }
             }
             let next = match n.kind.inputs().first() {
-                Some(spec) if spec.ty == PortType::Images => n
-                    .kind
-                    .inputs()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.ty == PortType::Images)
-                    .find_map(|(port, _)| self.input_of(cur, port)),
+                Some(spec) if spec.ty == PortType::Images => (0..n.builtin_input_len()).find_map(|port| self.input_of(cur, port)),
                 _ => None,
             };
             match next {
@@ -2069,7 +2107,7 @@ impl Graph {
         node: NodeId,
         image: ImageId,
         catalog: &Catalog,
-    ) -> Option<[Option<ImageId>; MAX_LAYERS]> {
+    ) -> Option<Vec<Option<ImageId>>> {
         if catalog.images.is_empty() {
             return None;
         }
@@ -2077,13 +2115,7 @@ impl Graph {
         let ctx = Ctx::new(catalog);
         let (driver, lists) = self.layer_plan(&ctx, node)?;
         let k = driver.iter().position(|i| *i == image)?;
-        let mut out = [None; MAX_LAYERS];
-        for (slot, list) in out.iter_mut().zip(&lists) {
-            if let Some(list) = list.as_ref().filter(|l| !l.is_empty()) {
-                *slot = Some(list[k % list.len()]);
-            }
-        }
-        Some(out)
+        Some(lists.iter().map(|l| l.as_ref().filter(|l| !l.is_empty()).map(|l| l[k % l.len()])).collect())
     }
 
     // ---- collection queries -------------------------------------------------
@@ -2133,7 +2165,7 @@ impl Graph {
             }
             NodeKind::Layer => {
                 if ctx.catalog.images.is_empty() {
-                    (0..MAX_LAYERS).any(|port| self.input_contains_ctx(ctx, node, port, image))
+                    (0..n.builtin_input_len()).any(|port| self.input_contains_ctx(ctx, node, port, image))
                 } else {
                     self.members_ctx(ctx, node, 0).contains(&image)
                 }
@@ -2397,7 +2429,7 @@ impl Graph {
             if group_kind(n.kind).is_some() {
                 return Some(cur);
             }
-            cur = (0..n.kind.inputs().len()).find_map(|port| self.input_of(cur, port))?;
+            cur = (0..n.builtin_input_len()).find_map(|port| self.input_of(cur, port))?;
         }
         None
     }
@@ -2405,7 +2437,7 @@ impl Graph {
     /// The nearest group node strictly above `node` (the one feeding it).
     pub fn upstream_group_node_above(&self, node: NodeId) -> Option<NodeId> {
         let n = self.node(node)?;
-        let first = (0..n.kind.inputs().len()).find_map(|port| self.input_of(node, port))?;
+        let first = (0..n.builtin_input_len()).find_map(|port| self.input_of(node, port))?;
         self.upstream_group_node(first)
     }
 
@@ -2421,7 +2453,7 @@ impl Graph {
             if n.kind == kind {
                 return true;
             }
-            stack.extend((0..n.kind.inputs().len()).flat_map(|port| self.input_edges(cur, port).map(|e| e.from)));
+            stack.extend((0..n.builtin_input_len()).flat_map(|port| self.input_edges(cur, port).map(|e| e.from)));
         }
         false
     }
@@ -2429,9 +2461,10 @@ impl Graph {
     /// For a Layer: the driver's members and the members of every connected layer.
     #[allow(clippy::type_complexity)]
     fn layer_plan(&self, ctx: &Ctx, node: NodeId) -> Option<(Rc<Vec<ImageId>>, Vec<Option<Rc<Vec<ImageId>>>>)> {
-        let mut lists: Vec<Option<Rc<Vec<ImageId>>>> = Vec::with_capacity(MAX_LAYERS);
+        let ports = self.node(node).map_or(0, Node::builtin_input_len);
+        let mut lists: Vec<Option<Rc<Vec<ImageId>>>> = Vec::with_capacity(ports);
         let mut driver: Option<(usize, Rc<Vec<ImageId>>)> = None;
-        for port in 0..MAX_LAYERS {
+        for port in 0..ports {
             let list = self.input_edge(node, port).map(|(up, up_port)| self.members_ctx(ctx, up, up_port));
             if let Some(l) = &list {
                 if driver.as_ref().is_none_or(|(len, _)| l.len() > *len) {
@@ -2503,6 +2536,15 @@ impl Graph {
             if (node.kind == NodeKind::Group) != node.group.is_some() {
                 return bad(format!("node {}: a group definition belongs to Group nodes and only to them", node.id.0));
             }
+            let layers_ok = if node.kind == NodeKind::Layer {
+                let unique: BTreeSet<_> = node.layers.iter().collect();
+                !node.layers.is_empty() && unique.len() == node.layers.len() && node.layers.iter().all(|l| *l < node.next_layer)
+            } else {
+                node.layers.is_empty() && node.next_layer == 0
+            };
+            if !layers_ok {
+                return bad(format!("node {}: invalid layer list", node.id.0));
+            }
             let mut exposed = BTreeSet::new();
             for input in node.exposed_inputs.iter().flatten() {
                 if !Self::supported_parameter_inputs(node.kind).contains(&input.parameter.as_str()) || !exposed.insert(&input.parameter) {
@@ -2517,7 +2559,7 @@ impl Graph {
             let label = node.kind.label();
             let check_values = |values: &BTreeMap<String, f32>, scope: &str| -> Result<(), GraphError> {
                 for (name, value) in values {
-                    let Some(spec) = node.kind.param_spec(name) else {
+                    let Some(spec) = node.param_spec(name) else {
                         return bad(format!("node {} ({label}){scope}: unknown parameter \"{name}\"", node.id.0));
                     };
                     let discrete = !matches!(spec.kind, ParamKind::Continuous);
@@ -2623,6 +2665,10 @@ struct SubNode {
     exposed_inputs: Vec<Option<ExposedInput>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     exposed_outputs: Vec<Option<ExposedOutput>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layers: Vec<LayerId>,
+    #[serde(default, skip_serializing_if = "is_zero_layer")]
+    next_layer: LayerId,
     pos: [f32; 2],
     /// The definition of a Group node, with members and ports as indices into the node list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2790,6 +2836,8 @@ impl Subgraph {
                 exposed_outputs: n.exposed_outputs.clone(),
                 pos: n.pos,
                 group,
+                layers: n.layers.clone(),
+                next_layer: n.next_layer,
             };
             nodes.insert(id, Arc::new(node));
         }
@@ -2858,7 +2906,7 @@ impl Graph {
             .iter()
             .map(|id| {
                 let n = &self.nodes[id];
-                SubNode { kind: n.kind, mode: n.mode, all: n.all.clone(), data: n.data.clone(), exposed_inputs: n.exposed_inputs.clone(), exposed_outputs: n.exposed_outputs.clone(), pos: n.pos, group: n.group.as_ref().and_then(|g| SubGroup::from_def(g, &index)) }
+                SubNode { kind: n.kind, mode: n.mode, all: n.all.clone(), data: n.data.clone(), exposed_inputs: n.exposed_inputs.clone(), exposed_outputs: n.exposed_outputs.clone(), layers: n.layers.clone(), next_layer: n.next_layer, pos: n.pos, group: n.group.as_ref().and_then(|g| SubGroup::from_def(g, &index)) }
             })
             .collect();
         let sub_edges = self
@@ -2883,6 +2931,8 @@ impl Graph {
                 let node = self.nodes.get_mut(&id).map(Arc::make_mut).expect("node was just added");
                 node.exposed_inputs = n.exposed_inputs.clone();
                 node.exposed_outputs = n.exposed_outputs.clone();
+                node.layers = n.layers.clone();
+                node.next_layer = n.next_layer;
                 node.mode = n.mode;
                 node.all = n.all.iter().filter(|(k, _)| n.kind.param_spec(k).is_some()).map(|(k, v)| (k.clone(), *v)).collect();
                 node.data = n.data.clone().filter(|d| validate_data(n.kind, d).is_ok());
@@ -4877,7 +4927,7 @@ mod exposed_port_tests {
     #[test]
     fn fixed_ports_only_carry_images() {
         for kind in NodeKind::ALL {
-            let count = match kind { NodeKind::Source => 0, NodeKind::Merge => 4, NodeKind::Layer => MAX_LAYERS, _ => 1 };
+            let count = match kind { NodeKind::Source => 0, NodeKind::Merge => 4, NodeKind::Layer => 1, _ => 1 };
             assert_eq!(kind.inputs().len(), count, "{kind:?}");
             assert!(kind.inputs().iter().all(|p| p.ty == PortType::Images));
             assert!(kind.outputs().iter().all(|p| p.ty == PortType::Images));

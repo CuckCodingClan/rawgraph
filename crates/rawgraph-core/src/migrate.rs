@@ -114,12 +114,20 @@ fn old_input_len(kind: &str) -> u64 {
     }
 }
 
+/// A Layer node starts with two layers (identities 1 and 2); the migrated Layer nodes use only the second.
+fn set_layers(node: &mut Obj, kind: &str) {
+    if kind == "Layer" {
+        node.insert("layers".into(), json!([1, 2]));
+        node.insert("next_layer".into(), json!(3));
+    }
+}
+
 /// Input ports of a kind in format 3 (exposed control inputs come after them).
 fn new_input_len(kind: &str) -> u64 {
     match kind {
         "Source" => 0,
         "Merge" => 4,
-        "Layer" => 8,
+        "Layer" => 2,
         _ => 1,
     }
 }
@@ -370,6 +378,7 @@ impl Work {
         o.insert("all".into(), json!({}));
         o.insert("individual".into(), json!({}));
         o.insert("pos".into(), json!(pos));
+        set_layers(&mut o, kind);
         self.nodes.insert(id, o);
         self.chain.insert(id);
         id
@@ -405,6 +414,7 @@ impl Work {
             Value::Object(p.iter().map(|(k, v)| ((*k).to_owned(), json!(*v))).collect())
         };
         node.insert("kind".into(), json!(new_kind));
+        set_layers(node, new_kind);
         node.insert("all".into(), to_obj(&all.params));
         // An image keeps only what differs from All.
         let mut individual = Obj::new();
