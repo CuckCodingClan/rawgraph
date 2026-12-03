@@ -47,6 +47,7 @@ mod missing_check;
 mod metadata_panel;
 mod node_ui;
 mod prefetch;
+mod idle_preview;
 mod quick_preview;
 mod provider;
 mod ranges_logic;

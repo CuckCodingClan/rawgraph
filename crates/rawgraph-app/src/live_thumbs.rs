@@ -332,7 +332,7 @@ fn display_key(evaluator: &Evaluator, job: &Job, p: &dyn ImageProvider, id: Imag
     Some((id, stage, hash.finish()))
 }
 
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     #[cfg(windows)]
     // The pseudo-handle identifies only this background thread.
     unsafe {

@@ -520,6 +520,7 @@ pub struct App {
     /// Worker time of the last scope analysis in ms.
     scope_worker_ms: f32,
     prefetch: Prefetcher,
+    idle_preview: crate::idle_preview::IdlePreview,
     workspace: Workspace,
     viewer_win: AuxWindow,
     clean_win: AuxWindow,
@@ -769,7 +770,8 @@ impl App {
         editor.set_recipes_dir(Some(dirs.recipes()));
         // Screenshot and bench runs never touch the system clipboard.
         editor.use_system_clipboard = !screenshot_mode;
-        let prefetch = Prefetcher::new(provider);
+        let prefetch = Prefetcher::new(provider.clone());
+        let idle_preview = crate::idle_preview::IdlePreview::new(provider);
 
         let store = if screenshot_mode {
             WorkspaceStore::default()
@@ -857,6 +859,7 @@ impl App {
             scope_ms: 0.0,
             scope_worker_ms: 0.0,
             prefetch,
+            idle_preview,
             workspace,
             viewer_win: AuxWindow::from_state(viewer_state),
             clean_win: AuxWindow::from_state(clean_state),
@@ -1754,7 +1757,22 @@ impl App {
             || self.first_frame.as_ref().is_some_and(ff_driver::Driver::cold);
         if f.image == self.session.current_image() && !cold_bench {
             self.prefetch.request(self.session.neighbours());
+            if self.bench.is_none() && self.first_frame.is_none() && !self.compare.active() && !self.session.scanning {
+                if let Some((image, node, port)) = self.single_viewer_request() {
+                    let mut images = self.session.neighbours();
+                    for &id in self.session.visible() {
+                        if id != image && !images.contains(&id) { images.push(id); }
+                        if images.len() >= 24 { break; }
+                    }
+                    self.idle_preview.request(self.idle_key(image, node, port), images);
+                }
+            }
         }
+    }
+
+    fn idle_key(&self, image: ImageId, node: NodeId, port: Option<usize>) -> crate::idle_preview::Key {
+        let k = RequestKey::for_image(&self.session, image, node, port, None, None);
+        crate::idle_preview::Key { graph: k.graph, node, port, view: k.view, preview: k.preview, revision: k.revision, lut: k.lut_generation }
     }
 
     /// The graph with node positions zeroed: moving a node changes nothing that is computed.
@@ -1822,6 +1840,9 @@ impl App {
     }
 
     fn update_selection_preview(&mut self, ctx: &egui::Context) {
+        let warm = if self.compare.active() { None } else {
+            self.single_viewer_request().and_then(|(image, node, port)| self.idle_preview.get(&self.idle_key(image, node, port), image))
+        };
         let target = if self.compare.active() {
             let target = self.primary_target();
             target.image.zip(target.node)
@@ -1840,11 +1861,19 @@ impl App {
             self.quick_generation = self.quick_generation.wrapping_add(1);
             viewer.select(image, self.quick_generation);
             self.prefetch.forget();
+            self.idle_preview.cancel();
             self.scopes_stale = true;
             self.placeholder_edited = false;
             self.placeholder_src = "";
             let provider = &self.session.provider;
-            if let Some(tex) = edited.clone() {
+            if let Some(pixels) = warm {
+                let color = egui::ColorImage::from_rgba_unmultiplied([pixels.width as usize, pixels.height as usize], &pixels.rgba);
+                let tex = ctx.load_texture("idle viewer preview", color, egui::TextureOptions::LINEAR);
+                let geometry = crate::quick_preview::Geometry { size: [pixels.width, pixels.height], uv: [egui::pos2(0.0, 0.0), egui::pos2(1.0, 0.0), egui::pos2(1.0, 1.0), egui::pos2(0.0, 1.0)] };
+                viewer.set_placeholder(self.quick_generation, tex, geometry);
+                self.placeholder_edited = true;
+                self.placeholder_src = "idle viewer preview";
+            } else if let Some(tex) = edited.clone() {
                 viewer.set_placeholder(self.quick_generation, tex.clone(), edited_geometry(&self.session, node, image, &tex));
                 self.placeholder_edited = true;
                 self.placeholder_src = "edited thumbnail";
@@ -1931,6 +1960,7 @@ impl App {
         key.compare = self.compare.active();
         key.timing = self.timing_debug;
         if self.last_key.as_ref() != Some(&key) {
+            self.idle_preview.cancel();
             self.detail_size = None;
             self.detail_generation = None;
             if let Some(scan) = &self.scan {
@@ -4478,6 +4508,51 @@ mod tests {
         let id = app.viewer.texture_id().expect("preview texture");
         let size = ctx.tex_manager().read().meta(id).unwrap().size;
         assert_eq!(size, [w as usize, h as usize]);
+        app.shutdown();
+    }
+
+    #[test]
+    fn idle_preview_first_select_uses_full_frame_before_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        app.session.provider.set_preview_size(256);
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        assert!(app.session.visible().len() > 2);
+        ctx.run_ui(egui::RawInput::default(), |_| app.update_selection_preview(&ctx)).drop_without_applying_deltas();
+        app.submit_if_needed();
+        let until = Instant::now() + Duration::from_secs(60);
+        while app.viewer.awaiting_final() {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "initial render timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let image = app.session.visible()[2];
+        let (_, node, port) = app.single_viewer_request().unwrap();
+        let key = app.idle_key(image, node, port);
+        let pixels = loop {
+            if let Some(p) = app.idle_preview.get(&key, image) { break p; }
+            assert!(Instant::now() < until, "idle render timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        app.session.select_index(2);
+        ctx.run_ui(egui::RawInput::default(), |_| app.update_selection_preview(&ctx)).drop_without_applying_deltas();
+        assert_eq!(app.viewer.preview_image, Some(image));
+        assert_eq!(app.placeholder_src, "idle viewer preview");
+        assert_eq!(app.viewer.frame_size, [pixels.width, pixels.height]);
+        assert_eq!(ctx.tex_manager().read().meta(app.viewer.texture_id().unwrap()).unwrap().size, [pixels.width as usize, pixels.height as usize]);
+        let mut stale = key.clone();
+        stale.view.exposure_ev += 1.0;
+        assert!(app.idle_preview.get(&stale, image).is_none());
+        app.submit_if_needed();
+        while app.viewer.awaiting_final() {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "selected render timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.viewer.frame_size, [pixels.width, pixels.height]);
         app.shutdown();
     }
 
