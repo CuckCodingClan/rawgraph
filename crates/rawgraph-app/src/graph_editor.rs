@@ -707,11 +707,11 @@ impl GraphEditor {
         // Buttons and the canvas may take egui keyboard focus too; that is not
         // text editing. Only accept clipboard events for this graph or no focus.
         let focused = ctx.memory(|m| m.focused());
-        let graph_focus = focused.is_none() || focused == Some(bg.id) || session.project.graph.nodes().any(|n| {
+        let graph_focus = !crate::dropdown::menu_has_keyboard(&ctx) && (focused.is_none() || focused == Some(bg.id) || session.project.graph.nodes().any(|n| {
             focused == Some(ui.scope_id().with(("node", n.id.0)))
                 || (0..n.input_len()).any(|i| focused == Some(ui.scope_id().with(("in", n.id.0, i))))
                 || (0..n.output_len()).any(|i| focused == Some(ui.scope_id().with(("out", n.id.0, i))))
-        });
+        }));
         if graph_focus && self.search.is_none() && !session.node_sel.is_empty()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace))
         {

@@ -1983,7 +1983,7 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) -> Vec<Command> {
-        if self.library_window { return Vec::new(); }
+        if self.library_window || crate::dropdown::menu_has_keyboard(ctx) { return Vec::new(); }
         let typing = ctx.egui_wants_keyboard_input();
         let mut cmds = Vec::new();
         // Alternative redo binding; must be checked before Ctrl+Z.
@@ -2004,7 +2004,7 @@ impl App {
 
     /// 0-5 rating, P/X/U flags, 6-9 colour labels, K for the keyword field (when no text field has focus).
     fn handle_culling(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.session.demo {
+        if ctx.egui_wants_keyboard_input() || crate::dropdown::menu_has_keyboard(ctx) || self.session.demo {
             return;
         }
         let pressed = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
@@ -4272,6 +4272,83 @@ mod tests {
         assert!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()).is_none());
         app.refresh_gallery();
         assert!(App::gallery_members(app.gallery_result.as_ref(), app.primary_target()).is_none());
+        app.shutdown();
+    }
+
+    #[test]
+    fn layer_popup_typeahead_real_controls() {
+        use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect};
+        type MenuLabels = Vec<(String, Rect)>;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let source = app.session.node_by_index(0).unwrap();
+        let second = app.session.project.graph.add_node(NodeKind::Generator, [0.0; 2]);
+        let layer = app.session.project.graph.add_node(NodeKind::Layer, [360.0, 0.0]);
+        app.session.project.graph.connect(source, layer, 0).unwrap();
+        app.session.project.graph.connect(second, layer, 1).unwrap();
+        let group = app.session.project.graph.group_nodes(&[layer], "Blend test").unwrap();
+        app.editor.groups.path.push(group);
+        app.session.set_node_selection(crate::selection::NodeSelection::single(layer));
+        let image = app.session.current_image();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500.0, 1800.0))), time: Some(time), events, ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                let menu_open = crate::dropdown::menu_has_keyboard(&ctx);
+                if menu_open {
+                    assert!(app.handle_shortcuts(&ctx).is_empty(), "the open popup owns its keys");
+                }
+                egui::Panel::right("layer-popup-controls").exact_size(300.0).show(ui, |ui| crate::inspector::show(ui, &mut app.session));
+                egui::CentralPanel::default().show(ui, |ui| app.editor.show(ui, &mut app.session, &mut app.status));
+            });
+            assert_eq!(app.editor.groups.path, vec![group], "Escape must not close the graph group");
+            fn collect(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(t) => texts.push((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.size()))),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts)),
+                    _ => {}
+                }
+            }
+            let mut texts = Vec::new();
+            for shape in &out.shapes { collect(&shape.shape, &mut texts); }
+            out.drop_without_applying_deltas();
+            texts
+        };
+        frame(&mut app, vec![]);
+        let click_label = |app: &mut App, label: &str, frame: &mut dyn FnMut(&mut App, Vec<Event>) -> MenuLabels| {
+            let texts = frame(app, vec![]);
+            let pos = texts.iter().rfind(|(s, _)| s == label).unwrap_or_else(|| panic!("missing {label}: {texts:?}")).1.center();
+            frame(app, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            frame(app, vec![])
+        };
+        let texts = click_label(&mut app, "Normal", &mut frame);
+        assert!(texts.iter().any(|(s, _)| s == "Multiply"), "popup not visible: {texts:?}");
+        let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let blend = |app: &App| app.session.project.graph.node(layer).unwrap().choice("l2_blend", image);
+        frame(&mut app, vec![key(Key::M), Event::Text("m".into())]);
+        assert_eq!(blend(&app), 0);
+        frame(&mut app, vec![key(Key::Enter)]);
+        assert_eq!(blend(&app), 3);
+        let texts = click_label(&mut app, "Multiply", &mut frame);
+        assert!(texts.iter().any(|(s, _)| s == "Screen"));
+        frame(&mut app, vec![key(Key::ArrowDown)]);
+        frame(&mut app, vec![key(Key::Escape)]);
+        assert_eq!(blend(&app), 3);
+        assert!(!crate::dropdown::menu_has_keyboard(&ctx));
+        let texts = click_label(&mut app, "Multiply", &mut frame);
+        eprintln!("reopen open={} texts={:?}", crate::dropdown::menu_has_keyboard(&ctx), texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+        frame(&mut app, vec![key(Key::ArrowDown)]);
+        eprintln!("after down open={} blend={}", crate::dropdown::menu_has_keyboard(&ctx), blend(&app));
+        frame(&mut app, vec![key(Key::Enter)]);
+        assert_eq!(blend(&app), 4);
+        click_label(&mut app, "Screen", &mut frame);
+        click_label(&mut app, "Overlay", &mut frame);
+        assert_eq!(blend(&app), 5);
         app.shutdown();
     }
 

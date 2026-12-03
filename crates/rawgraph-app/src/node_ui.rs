@@ -402,18 +402,7 @@ fn combo(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, curren
             .selected_text(options.get(current).copied().unwrap_or(""))
             .width((ui.available_width() - 8.0).max(80.0))
             .show_ui(ui, |ui| {
-                for (i, o) in options.iter().enumerate() {
-                    match disabled(i) {
-                        Some(why) => {
-                            ui.add_enabled(false, egui::Button::selectable(i == current, *o)).on_disabled_hover_text(why.as_str());
-                        }
-                        None => {
-                            if ui.selectable_label(i == current, *o).clicked() && i != current {
-                                picked = Some(i);
-                            }
-                        }
-                    }
-                }
+                picked = crate::dropdown::choices(ui, current, options, disabled).filter(|i| *i != current);
             });
     });
     picked
