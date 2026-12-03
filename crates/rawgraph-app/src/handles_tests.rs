@@ -478,7 +478,19 @@ fn the_picker_click_applies_one_undo_step_and_disarms() {
     v.set_frame(v.node);
     v.s.wb_pick = Some(v.node);
     v.frame(vec![]);
+    let before = v.s.project.graph.clone();
     v.move_to(v.at(GREY));
+    for _ in 0..300 {
+        if v.tools.handles.preview_graph(&v.s, IMG).is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        v.frame(vec![]);
+    }
+    let preview = v.tools.handles.preview_graph(&v.s, IMG).expect("hover produces a transient graph");
+    assert_eq!(v.s.project.graph, before, "hover does not dirty the project");
+    assert_eq!(v.steps, 0);
+    let Value::Images(hover_pixels) = Evaluator::new().eval(&preview, v.node, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
+    let hover_colour = sample_patch(&hover_pixels, GREY);
+    assert!(neutral(hover_colour, 0.02), "hover pixels: {hover_colour:?}");
     v.button(true);
     v.button(false);
     for _ in 0..300 {
@@ -493,4 +505,97 @@ fn the_picker_click_applies_one_undo_step_and_disarms() {
     assert!(v.s.wb_pick.is_none(), "one pick, then the picker is off");
     assert!((v.param("temp") + 40.0).abs() < 8.0, "undoes the warm shift: {}", v.param("temp"));
     assert_eq!(v.steps, 1);
+    let Value::Images(committed) = Evaluator::new().eval(&v.s.project.graph, v.node, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
+    assert_eq!(hover_colour, sample_patch(&committed, GREY));
+    assert_eq!(v.history.undo().unwrap(), before);
+}
+
+#[test]
+fn picker_hover_leave_and_escape_revert_without_history() {
+    let mut v = View::new(NodeKind::Develop);
+    v.s.project.graph.remove_node(v.node);
+    v.node = tinted_input(&mut v.s.project.graph, NodeKind::Develop);
+    v.s.selected_node = Some(v.node);
+    v.history = History::new(&v.s.project.graph);
+    v.set_frame(v.node);
+    v.s.wb_pick = Some(v.node);
+    let before = v.s.project.graph.clone();
+    v.move_to(v.at(GREY));
+    for _ in 0..300 {
+        if v.tools.handles.preview_graph(&v.s, IMG).is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        v.frame(vec![]);
+    }
+    assert!(v.tools.handles.preview_graph(&v.s, IMG).is_some());
+    let (tx, rx) = channel();
+    let stale = v.s.project.graph.clone();
+    tx.send(Pick { node: v.node, image: IMG, graph: stale, result: Ok(Arc::new(ImageBuf::new(1, 1))) }).unwrap();
+    v.tools.handles.sample = None;
+    v.tools.handles.pick = Some(rx);
+    v.s.project.graph.node_mut(v.node).unwrap().set_param("tint", IMG, 3.0);
+    assert!(v.tools.handles.preview_graph(&v.s, IMG).is_none());
+    v.frame(vec![]);
+    assert!(v.tools.handles.sample.is_none(), "stale sample was discarded");
+    v.s.project.graph = before.clone();
+    v.history = History::new(&before);
+    v.steps = 0;
+    v.frame(vec![Event::PointerGone]);
+    assert!(v.tools.handles.preview_graph(&v.s, IMG).is_none());
+    v.move_to(v.at(GREY));
+    v.frame(vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+    assert!(v.s.wb_pick.is_none());
+    assert!(v.tools.handles.preview_graph(&v.s, IMG).is_none());
+    assert_eq!(v.s.project.graph, before);
+    assert_eq!(v.steps, 0);
+}
+
+#[test]
+fn rectangle_sampling_clamps_and_averages() {
+    let mut img = ImageBuf::new(4, 2);
+    for y in 0..2 { for x in 0..4 {
+        img.set_pixel(x, y, if x < 2 { [1.0, 0.5, 0.25, 1.0] } else { [0.25, 0.5, 1.0, 1.0] });
+    }}
+    assert_eq!(sample_rect(&img, ([-1.0, -1.0], [1.0, 1.0])), [0.625, 0.5, 0.625]);
+    assert_eq!(sample_rect(&img, ([0.0, 0.0], [0.5, 1.0])), [1.0, 0.5, 0.25]);
+    assert_eq!(sample_rect(&img, ([f32::NAN, 0.0], [1.0, 1.0])), [0.0; 3]);
+}
+
+#[test]
+fn picker_box_shrinks_in_image_coordinates_when_zoomed_and_drag_commits() {
+    let mut v = View::new(NodeKind::Develop);
+    v.s.project.graph.remove_node(v.node);
+    v.node = tinted_input(&mut v.s.project.graph, NodeKind::Develop);
+    v.s.selected_node = Some(v.node);
+    v.history = History::new(&v.s.project.graph);
+    v.set_frame(v.node);
+    v.s.wb_pick = Some(v.node);
+    v.move_to(v.at(GREY));
+    let fit = v.tools.handles.last_sample_rect.unwrap().width();
+    v.viewer.mode = crate::viewer::ZoomMode::Relative(2.0);
+    v.frame(vec![]);
+    v.move_to(v.at(GREY));
+    let zoomed = v.tools.handles.last_sample_rect.unwrap().width();
+    assert!((zoomed / fit - 0.5).abs() < 0.01, "fit={fit} zoomed={zoomed}");
+    for _ in 0..300 {
+        if v.tools.handles.preview_graph(&v.s, IMG).is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        v.frame(vec![]);
+    }
+    let start = v.at([GREY[0] - 0.03, GREY[1] - 0.03]);
+    let end = v.at([GREY[0] + 0.03, GREY[1] + 0.03]);
+    let original = v.s.project.graph.clone();
+    v.move_to(start);
+    v.button(true);
+    v.move_to(end);
+    let rect = v.tools.handles.last_sample_rect.unwrap();
+    assert!((rect.width() - 0.06).abs() < 0.01);
+    assert_eq!(v.s.project.graph, original);
+    let preview = v.tools.handles.preview_graph(&v.s, IMG).unwrap();
+    v.button(false);
+    assert!(v.s.wb_pick.is_none());
+    assert_eq!(v.steps, 1);
+    let Value::Images(a) = Evaluator::new().eval(&preview, v.node, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
+    let Value::Images(b) = Evaluator::new().eval(&v.s.project.graph, v.node, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
+    assert_eq!(sample_patch(&a, GREY), sample_patch(&b, GREY));
+    assert_eq!(v.history.undo().unwrap(), original);
 }

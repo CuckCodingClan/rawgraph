@@ -8,8 +8,8 @@
 //! mode only changes the image on screen; the application's history turns every finished
 //! gesture into one undo step. Double-clicking a handle resets what it controls.
 //!
-//! The white-balance picker (White Balance and Develop) is a click instead of a drag: it reads
-//! the node's input around the clicked point on a worker thread and makes it neutral.
+//! The white-balance picker previews an input-sampled neutral correction on a temporary graph;
+//! clicking or dragging commits the sampled box, while cancellation leaves the project unchanged.
 
 use std::sync::mpsc::{channel, Receiver};
 
@@ -235,7 +235,22 @@ pub type PickResult = Result<(Vec<(&'static str, f32)>, Option<String>), String>
 struct Pick {
     node: NodeId,
     image: ImageId,
-    result: PickResult,
+    graph: Graph,
+    result: Result<std::sync::Arc<rawgraph_core::ImageBuf>, String>,
+}
+
+struct Preview {
+    node: NodeId,
+    image: ImageId,
+    graph: Graph,
+    values: Vec<(&'static str, f32)>,
+}
+
+struct SampleInput {
+    node: NodeId,
+    image: ImageId,
+    graph: Graph,
+    pixels: std::sync::Arc<rawgraph_core::ImageBuf>,
 }
 
 /// Pointer state of the handles that lasts longer than a frame.
@@ -245,12 +260,43 @@ pub struct Handles {
     /// The pointer was over a handle last frame: the viewer leaves the primary button to us.
     hot: bool,
     pick: Option<Receiver<Pick>>,
+    sample: Option<SampleInput>,
+    preview: Option<Preview>,
+    pick_start: Option<Pos2>,
+    commit_when_ready: bool,
+    commit_rect: Option<Rect>,
+    #[cfg(test)]
+    last_sample_rect: Option<Rect>,
 }
 
 impl Handles {
     pub fn clear_interaction(&mut self) {
         self.hot = false;
         self.drag = None;
+        self.cancel_pick();
+    }
+
+    fn cancel_pick(&mut self) {
+        self.pick = None;
+        self.sample = None;
+        self.preview = None;
+        self.pick_start = None;
+        self.commit_when_ready = false;
+        self.commit_rect = None;
+    }
+
+    /// The transient correction is applied only to a cloned viewer request.
+    pub fn preview_graph(&self, session: &Session, image: ImageId) -> Option<Graph> {
+        let preview = self.preview.as_ref()?;
+        if preview.image != image || session.wb_pick != Some(preview.node)
+            || session.selected_node != Some(preview.node) || session.project.graph != preview.graph
+            || !matches!(session.tool_mode(), crate::session::ToolMode::None) { return None; }
+        let mut graph = preview.graph.clone();
+        let node = graph.node_mut(preview.node)?;
+        for (name, value) in &preview.values { node.set_param(name, image, *value); }
+        let ids: Vec<_> = graph.nodes().map(|n| n.id).collect();
+        for id in ids { if let Some(n) = graph.node_mut(id) { n.pos = [0.0, 0.0]; } }
+        Some(graph)
     }
     /// Whether the primary button belongs to the handles this frame (no pan / click zoom).
     pub fn claims_pointer(&self, session: &Session) -> bool {
@@ -276,10 +322,11 @@ impl Handles {
     }
 
     fn show_frame(&mut self, ui: &egui::Ui, geom: &Geometry, session: &mut Session, frame: Option<NodeFrame>) -> Option<String> {
-        let message = self.poll_pick(session);
+        let message = None;
         self.hot = false;
         let Some(node) = session.selected_node else {
             self.drag = None;
+            self.cancel_pick();
             session.wb_pick = None;
             return message;
         };
@@ -295,12 +342,14 @@ impl Handles {
         let inside = geom.response.hovered() && pos.is_some_and(|p| geom.viewport.contains(p));
         let Some(f) = frame else {
             self.drag = None;
+            self.cancel_pick();
             return message;
         };
 
         if picking(session) == Some(node) {
             return self.picker(ui, geom, session, node, &f, inside && !space && !middle).or(message);
         }
+        self.cancel_pick();
 
         let Some(model) = session.project.graph.node(node).and_then(|n| model_of(&session.project.graph, n, f.image, f.size)) else {
             self.drag = None;
@@ -358,66 +407,85 @@ impl Handles {
     fn picker(&mut self, ui: &egui::Ui, geom: &Geometry, session: &mut Session, node: NodeId, f: &NodeFrame, inside: bool) -> Option<String> {
         let ctx = ui.ctx();
         self.drag = None;
-        let (pos, clicked, escape) = ctx.input_mut(|i| (i.pointer.hover_pos(), i.pointer.primary_clicked(), i.consume_key(Modifiers::NONE, Key::Escape)));
+        let (pos, pressed, released, escape) = ctx.input_mut(|i| (i.pointer.hover_pos(), i.pointer.primary_pressed(), i.pointer.primary_released(), i.consume_key(Modifiers::NONE, Key::Escape)));
         if escape {
             session.wb_pick = None;
+            self.cancel_pick();
             return None;
         }
-        if !inside {
+        let Some(p) = pos.filter(|p| inside && geom.image_rect.contains(*p)) else {
+            self.cancel_pick();
             return None;
-        }
+        };
         self.hot = true;
         ctx.set_cursor_icon(CursorIcon::Crosshair);
-        if let Some(p) = pos {
-            let painter = ui.painter_at(geom.viewport);
-            painter.circle_stroke(p, 7.0, Stroke::new(2.5, Color32::from_black_alpha(150)));
-            painter.circle_stroke(p, 7.0, Stroke::new(1.2, Color32::WHITE));
-            if clicked && self.pick.is_none() {
-                let at = f.to_frame(p);
-                if !(0.0..=1.0).contains(&at[0]) || !(0.0..=1.0).contains(&at[1]) {
-                    return Some("Click on the picture to pick a neutral point".to_owned());
+        if pressed { self.pick_start = Some(p); }
+        let rect = self.pick_start.filter(|start| start.distance(p) > 3.0)
+            .map_or_else(|| Rect::from_center_size(p, Vec2::splat(18.0)), |start| Rect::from_two_pos(start, p));
+        let rect = rect.intersect(geom.image_rect).intersect(geom.viewport);
+        let painter = ui.painter_at(geom.viewport);
+        painter.rect_stroke(rect, 0.0, Stroke::new(2.5, Color32::BLACK), egui::StrokeKind::Inside);
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
+        if released { self.pick_start = None; self.commit_when_ready = true; self.commit_rect = Some(rect); }
+        let rect = self.commit_rect.unwrap_or(rect);
+        #[cfg(test)]
+        { self.last_sample_rect = Some(Rect::from_min_max(Pos2::from(f.to_frame(rect.min)), Pos2::from(f.to_frame(rect.max)))); }
+        if self.sample.as_ref().is_some_and(|s| s.node != node || s.image != f.image || s.graph != session.project.graph) {
+            self.cancel_pick();
+        }
+        if let Some(rx) = &self.pick {
+            match rx.try_recv() {
+                Ok(pick) => {
+                    self.pick = None;
+                    if pick.node == node && pick.image == f.image && pick.graph == session.project.graph {
+                        match pick.result {
+                            Ok(pixels) => self.sample = Some(SampleInput { node, image: f.image, graph: pick.graph, pixels }),
+                            Err(e) => { self.commit_when_ready = false; return Some(e); }
+                        }
+                    }
                 }
-                let (tx, rx) = channel();
-                let graph = session.project.graph.clone();
-                let provider = session.provider.clone();
-                let tone = session.view.tone.tone_map();
-                let image = f.image;
-                // The pick runs off the UI thread. It is not cancelled on a timer: cancelling a Depth Map
-                // upstream would kill the warm worker; the worker's own timeout bounds the wait.
-                let cancel = rawgraph_engine::CancelToken::new();
-                std::thread::spawn(move || {
-                    let result = pick_values(&graph, provider.as_ref(), tone, node, image, at, &cancel);
-                    let _ = tx.send(Pick { node, image, result });
-                });
-                self.pick = Some(rx);
-                session.wb_pick = None;
-                ctx.request_repaint();
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => { self.pick = None; self.commit_when_ready = false; return Some("The neutral point could not be read".into()); }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.sample.is_none() && self.pick.is_none() {
+            let (tx, rx) = channel();
+            let graph = session.project.graph.clone();
+            let provider = session.provider.clone();
+            let tone = session.view.tone.tone_map();
+            let image = f.image;
+            let repaint = ctx.clone();
+            std::thread::spawn(move || {
+                let result = sample_input(&graph, provider.as_ref(), tone, node, image, &CancelToken::new());
+                let _ = tx.send(Pick { node, image, graph, result });
+                repaint.request_repaint();
+            });
+            self.pick = Some(rx);
+        }
+        if let Some(sample) = &self.sample {
+            // Map all four screen corners, not just the centre. This keeps the default
+            // footprint fixed on screen and permits downstream Crop/Rotate mapping.
+            let corners = [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()].map(|p| f.to_frame(p));
+            let bounds = corners.iter().fold(([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]), |(mut lo, mut hi), p| {
+                for i in 0..2 { lo[i] = lo[i].min(p[i]); hi[i] = hi[i].max(p[i]); }
+                (lo, hi)
+            });
+            match values_for_sample(&sample.graph, session.provider.as_ref(), node, f.image, sample_rect(&sample.pixels, bounds)) {
+                Ok((values, note)) => {
+                    if self.commit_when_ready {
+                        set_params(session, node, f.image, &values);
+                        session.wb_pick = None;
+                        self.cancel_pick();
+                        return note;
+                    }
+                    self.preview = Some(Preview { node, image: f.image, graph: sample.graph.clone(), values });
+                }
+                Err(_) => { self.preview = None; self.commit_when_ready = false; }
             }
         }
         None
     }
 
-    /// Applies a finished white-balance pick (one undo step: no gesture is running).
-    fn poll_pick(&mut self, session: &mut Session) -> Option<String> {
-        let rx = self.pick.as_ref()?;
-        match rx.try_recv() {
-            Ok(pick) => {
-                self.pick = None;
-                match pick.result {
-                    Ok((values, note)) => {
-                        set_params(session, pick.node, pick.image, &values);
-                        note
-                    }
-                    Err(e) => Some(e),
-                }
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.pick = None;
-                Some("The neutral point could not be read".to_owned())
-            }
-        }
-    }
 }
 
 /// The node whose white-balance picker is armed (it must be the selected node).
@@ -426,6 +494,7 @@ pub fn picking(session: &Session) -> Option<NodeId> {
 }
 
 /// Average linear colour of `img` in a small square around normalised `at`.
+#[cfg(test)]
 pub fn sample_patch(img: &rawgraph_core::ImageBuf, at: [f32; 2]) -> [f32; 3] {
     let (w, h) = (img.width(), img.height());
     let r = (w.max(h) / 300).max(2) as i64;
@@ -447,13 +516,40 @@ pub fn sample_patch(img: &rawgraph_core::ImageBuf, at: [f32; 2]) -> [f32; 3] {
 }
 
 /// Parameter values that make the input of `node` neutral around `at` (normalised).
+#[cfg(test)]
 pub fn pick_values(graph: &Graph, provider: &dyn ImageProvider, tone: rawgraph_scopes::ToneMap, node: NodeId, image: ImageId, at: [f32; 2], cancel: &CancelToken) -> PickResult {
-    let n = graph.node(node).ok_or("The node no longer exists")?;
+    let img = sample_input(graph, provider, tone, node, image, cancel)?;
+    values_for_sample(graph, provider, node, image, sample_patch(&img, at))
+}
+
+fn sample_input(graph: &Graph, provider: &dyn ImageProvider, tone: rawgraph_scopes::ToneMap, node: NodeId, image: ImageId, cancel: &CancelToken) -> Result<std::sync::Arc<rawgraph_core::ImageBuf>, String> {
     let (up, port) = graph.input_edge(node, 0).ok_or("Connect an image to pick a neutral point")?;
     let mut evaluator = Evaluator::new();
     evaluator.set_view_tone(tone);
     let Value::Images(img) = evaluator.eval_output(graph, up, port, image, provider, cancel).map_err(|e| format!("The neutral point could not be read: {e}"))?;
-    let c = sample_patch(&img, at);
+    Ok(img)
+}
+
+fn sample_rect(img: &rawgraph_core::ImageBuf, bounds: ([f32; 2], [f32; 2])) -> [f32; 3] {
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 || bounds.0.iter().chain(bounds.1.iter()).any(|x| !x.is_finite()) { return [0.0; 3]; }
+    let x0 = (bounds.0[0].clamp(0.0, 1.0) * w as f32).floor() as u32;
+    let y0 = (bounds.0[1].clamp(0.0, 1.0) * h as f32).floor() as u32;
+    let x1 = (bounds.1[0].clamp(0.0, 1.0) * w as f32).ceil() as u32;
+    let y1 = (bounds.1[1].clamp(0.0, 1.0) * h as f32).ceil() as u32;
+    let (mut sum, mut count) = ([0.0f64; 3], 0u64);
+    for y in y0..y1.min(h) { for x in x0..x1.min(w) {
+        let p = img.pixel(x, y);
+        if p[..3].iter().all(|v| v.is_finite()) {
+            for i in 0..3 { sum[i] += f64::from(p[i]); }
+            count += 1;
+        }
+    }}
+    if count == 0 { [0.0; 3] } else { sum.map(|v| (v / count as f64) as f32) }
+}
+
+fn values_for_sample(graph: &Graph, provider: &dyn ImageProvider, node: NodeId, image: ImageId, c: [f32; 3]) -> PickResult {
+    let n = graph.node(node).ok_or("The node no longer exists")?;
     if c.iter().any(|v| !v.is_finite() || *v <= 1e-6) {
         return Err("Pick a grey area: every channel must be above black".to_owned());
     }

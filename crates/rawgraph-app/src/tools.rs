@@ -119,13 +119,14 @@ impl Tools {
             self.crop = None;
             self.straighten = None;
         }
+        if !matches!(mode, ToolMode::None) || !controls_open { self.handles.clear_interaction(); }
         match mode {
             ToolMode::Brush(node) => self.brush(ui, geom, session, node),
             ToolMode::Crop(node) => {
                 self.crop(ui, geom, session, node, frame);
                 None
             }
-            ToolMode::None if controls_open || crate::handles::picking(session).is_some() => self.handles.show(ui, geom, session, frame),
+            ToolMode::None if controls_open => self.handles.show(ui, geom, session, frame),
             ToolMode::None => None,
         }
     }

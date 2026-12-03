@@ -20,6 +20,8 @@ Projects live only in the local Project Manager library; there are no standalone
 
 In the viewer toolbar, **Click: 2× Fit / 3× Fit** switches the target for the next image click without changing the current zoom. The target is shared with Split View and saved on exit. Click the image again to return to Fit; plain scroll changes photos and Ctrl+scroll zooms continuously.
 
+In Single View, arm Develop's white-balance eyedropper and hover over the picture to preview a neutral correction. Click to commit the outlined sample, or drag a box to average a larger area. The cursor box has a fixed screen size, so zooming in samples a smaller part of the image. Moving out of the picture or pressing Escape discards the preview. Split View does not yet show the live correction.
+
 Open **View → Settings...** for program-wide viewer, preview, renderer, cache and save options. These preferences are saved on exit; view tone is an exception and lasts only for the current session. It affects the preview and scopes and can optionally be applied on export (EXR remains linear). The Project tab points to project-specific settings in the node Controls; those settings are saved in the project.
 
 Build and run with stable Rust (Windows also needs the MSVC build tools):
