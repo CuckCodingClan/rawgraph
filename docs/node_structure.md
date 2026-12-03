@@ -1,8 +1,6 @@
 # RawGraph node structure
 
-Current inventory for graph format 6 (sub-graph format 5; format 5 added the Keyword measure, `keyword_op` and the Export `meta_keywords` toggle, format 6 added node groups; older Export nodes that copied no metadata get `meta_keywords` off when they load, so they do not start embedding keywords), not a list of what shipped in `2611.1`. Node labels, stable keys, port types, choice order and defaults come from the core graph definitions. Tables describe stored settings; Controls may group settings or hide ones that do not apply.
-
-Graphs of format 1 and 2 (and sub-graphs of format 1) are rewritten to these nodes when loaded; see [Per-pixel image controls](user-guide.md#per-pixel-image-controls) for the mapping of the removed mask kinds and ports.
+Current inventory for graph format 6 (sub-graph format 5). Node labels, stable keys, port types, choice order and defaults come from the core graph definitions (`crates/rawgraph-core/src/graph.rs`). Tables list stored settings; Controls may group settings or hide ones that do not apply. There is no compatibility layer for older Develop tone settings: files written before the Develop split do not load.
 
 ## Propose changes here
 
@@ -15,6 +13,8 @@ The read-only [Metadata panel](user-guide.md#metadata-panel) follows the Primary
 - **All / Individual:** One shared setting set, or per-image overrides that inherit shared values when unset. These are distinct from a node’s own mode selector.
 - **Ports:** All fixed ports carry `Images` collections. Merge and Layer have multiple collection inputs; Split by Metadata has multiple collection outputs.
 - **Add Input:** Use the inset blue **+** tab at the left of the title bar. Each exposed input sits on the left edge beside its parameter name and value, which remain visible even at the default value. A scalar control reads clamped linear ACEScg luminance and scales the slider's effect per pixel (black = no effect / neutral value, white = the slider value). Filter Direction instead reads encoded XY in R/G. The matching image is used, otherwise a single-image output applies to every photo; a disjoint multi-image output is ignored. Controls do not join the main collection and a disconnected control leaves its slider in charge.
+- **Bypass (Ctrl+D or right-click → Disable):** a bypassed processing node passes its main input through unchanged; its settings are kept. Supported on Exposure, WB Shift, Presence, Filter, Contrast, Tone, Noise Reduction, White Balance, Parametric Curve, Hue / Saturation, Sharpen, Vignette, Black & White, Curves, Lift / Gamma / Gain, Clarity / Texture, Pixel Sort and LUT. Undoable.
+- **Image inputs (Add Input):** implemented on Exposure (`ev`), Contrast (`amount`), Tone (all four), Presence (`vibrance`, `amount`), Sharpen (`amount`) and Filter (`radius`, `direction`).
 - **Add Output:** Use the inset red **+** tab at the far right of the title bar, outside the A/I badge; image-producing nodes can expose Luma, R, G, B and A from the first built-in image output. These are additional labelled edge ports, not replacements for the original image output. Right-click an added port to remove it; additions and removals are undoable.
 
 ## Structure
@@ -24,7 +24,8 @@ A structural node, not part of the add-node menu: Ctrl+G turns selected nodes in
 
 - **Inputs / Outputs:** defined by the group, all `Images`. An input stands for an inner input port (a wire into the box is stored as a wire into that inner port), an output for an inner output port (a wire out of the box starts at that inner port). Labels are editable; they start as "<inner node>: <inner port>". Viewing a group shows the node behind its first output.
 - **Stored in the node:** `label`, optional `color` (RGB), optional `origin` (the macro it was inserted from; a note only, the group is a copy), `members` (direct children, nodes and nested groups), `inputs`, `outputs` (`label`, inner `node`, `port`), `published` (`label`, inner `node`, parameter key).
-- **Published parameters:** listed on the box and in the group's Controls; they read and write the inner node's own parameter, with its All / Individual mode.
+- **Published parameters:** listed on the box and in the group's Controls; they read and write the inner node's own parameter. A published parameter with an implemented image input can be turned into a group input ("Expose intensity input"): the wire goes to the inner node's control port, black = neutral, white = the slider value.
+- **All / Individual:** set on the outermost group only and applied to every node inside it; nodes inside a group show no A/I badge and cannot be switched on their own.
 - **Rules checked on load:** every group has members; a node is in at most one group; groups never contain themselves and nest at most 16 deep; ports and published entries are unique and point at real ports and parameters of nodes inside the group; every wire across a group boundary has a port on each group it crosses; wires never end at a group node.
 
 ## Collection
@@ -118,56 +119,27 @@ Group by, gap and size are read from the All values even in Individual mode. The
 
 ### Layer (`Layer`)
 
-- **Inputs:** Layer 1: Images (optional); Layer 2: Images (optional); Layer 3: Images (optional); Layer 4: Images (optional); Layer 5: Images (optional); Layer 6: Images (optional); Layer 7: Images (optional); Layer 8: Images (optional)
+Any number of layer inputs, listed bottom to top; Controls adds, removes and reorders layers. Each layer has a stable id `N`, used in its keys.
+
+- **Inputs:** Layer N: Images (optional), one per layer
 - **Outputs:** Images: Images
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Mode | `mode` | Match | Match / All combinations |
-| Layer 1 on | `l1_on` | On | Off / On |
-| Layer 1 blend | `l1_blend` | Normal | Normal / Add / Subtract / Multiply / Screen / Overlay / Darken / Lighten / Difference |
-| Layer 1 opacity | `l1_opacity` | 1 | 0 to 1 |
-| Layer 1 fit | `l1_fit` | Fit | Fit / Fill / Crop / Stretch |
-| Layer 1 filter | `l1_filter` | Linear | Linear / Bicubic / Nearest |
-| Layer 2 on | `l2_on` | On | Off / On |
-| Layer 2 blend | `l2_blend` | Normal | Normal / Add / Subtract / Multiply / Screen / Overlay / Darken / Lighten / Difference |
-| Layer 2 opacity | `l2_opacity` | 1 | 0 to 1 |
-| Layer 2 fit | `l2_fit` | Fit | Fit / Fill / Crop / Stretch |
-| Layer 2 filter | `l2_filter` | Linear | Linear / Bicubic / Nearest |
-| Layer 3 on | `l3_on` | On | Off / On |
-| Layer 3 blend | `l3_blend` | Normal | Normal / Add / Subtract / Multiply / Screen / Overlay / Darken / Lighten / Difference |
-| Layer 3 opacity | `l3_opacity` | 1 | 0 to 1 |
-| Layer 3 fit | `l3_fit` | Fit | Fit / Fill / Crop / Stretch |
-| Layer 3 filter | `l3_filter` | Linear | Linear / Bicubic / Nearest |
-| Layer 4 on | `l4_on` | On | Off / On |
-| Layer 4 blend | `l4_blend` | Normal | Normal / Add / Subtract / Multiply / Screen / Overlay / Darken / Lighten / Difference |
-| Layer 4 opacity | `l4_opacity` | 1 | 0 to 1 |
-| Layer 4 fit | `l4_fit` | Fit | Fit / Fill / Crop / Stretch |
-| Layer 4 filter | `l4_filter` | Linear | Linear / Bicubic / Nearest |
-| Layer 5 on | `l5_on` | On | Off / On |
-| Layer 5 blend | `l5_blend` | Normal | Normal / Add / Subtract / Multiply / Screen / Overlay / Darken / Lighten / Difference |
-| Layer 5 opacity | `l5_opacity` | 1 | 0 to 1 |
-| Layer 5 fit | `l5_fit` | Fit | Fit / Fill / Crop / Stretch |
-| Layer 5 filter | `l5_filter` | Linear | Linear / Bicubic / Nearest |
-| Layer 6 on | `l6_on` | On | Off / On |
-| Layer 6 blend | `l6_blend` | Normal | Normal / Add / Subtract / Multiply / Screen / Overlay / Darken / Lighten / Difference |
-| Layer 6 opacity | `l6_opacity` | 1 | 0 to 1 |
-| Layer 6 fit | `l6_fit` | Fit | Fit / Fill / Crop / Stretch |
-| Layer 6 filter | `l6_filter` | Linear | Linear / Bicubic / Nearest |
-| Layer 7 on | `l7_on` | On | Off / On |
-| Layer 7 blend | `l7_blend` | Normal | Normal / Add / Subtract / Multiply / Screen / Overlay / Darken / Lighten / Difference |
-| Layer 7 opacity | `l7_opacity` | 1 | 0 to 1 |
-| Layer 7 fit | `l7_fit` | Fit | Fit / Fill / Crop / Stretch |
-| Layer 7 filter | `l7_filter` | Linear | Linear / Bicubic / Nearest |
-| Layer 8 on | `l8_on` | On | Off / On |
-| Layer 8 blend | `l8_blend` | Normal | Normal / Add / Subtract / Multiply / Screen / Overlay / Darken / Lighten / Difference |
-| Layer 8 opacity | `l8_opacity` | 1 | 0 to 1 |
-| Layer 8 fit | `l8_fit` | Fit | Fit / Fill / Crop / Stretch |
-| Layer 8 filter | `l8_filter` | Linear | Linear / Bicubic / Nearest |
+| Layer on | `lN_on` | On | Off / On |
+| Blend | `lN_blend` | Normal | Normal / Add / Subtract / Multiply / Screen / Overlay / Darken / Lighten / Difference / Soft Light / Hard Light / Color Dodge / Color Burn / Exclusion |
+| Opacity | `lN_opacity` | 1 | 0 to 1 |
+| Fit | `lN_fit` | Fit | Fit / Fill / Crop / Stretch |
+| Filter | `lN_filter` | Linear | Linear / Bicubic / Nearest |
+
+The bottom layer has no blend, fit or filter. All combinations is not implemented yet; Match is used.
 
 ## Colour
 
-### White Balance (relative) (`WhiteBalance`)
+### WB Shift (relative) (`WhiteBalance`)
+
+Shifts the white balance of an already developed image. RAW white balance is the White Balance node.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
@@ -177,14 +149,15 @@ Group by, gap and size are read from the All values even in Individual mode. The
 | Temperature shift | `temp` | 0 | -150 to 150 mired |
 | Tint shift | `tint` | 0 | -100 to 100 |
 
-### Saturation (`Saturation`)
+### Presence (`Saturation`)
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
-- **Add Input:** Saturation (`amount`)
+- **Add Input:** Vibrance (`vibrance`), Saturation (`amount`)
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
+| Vibrance | `vibrance` | 0 | -1 to 1 (boosts low-saturation colours more) |
 | Saturation | `amount` | 1 | 0 to 2 x |
 
 ### Hue / Saturation (`HueSaturation`)
@@ -314,23 +287,60 @@ GPU preview: runs in the GPU tail unless an Amount map is connected (then the no
 
 ## Develop
 
-### Develop composition inventory
+### Develop preset group
 
-| Lightroom section | RawGraph small node(s) | Current gap |
+Add Node → Develop → Develop preset group; new projects start with it. It is a normal group (see Group) of the nodes below, in this order, with every setting published, so clicking the group shows all sliders in Controls (labelled "Node · Setting") and the Curves editor:
+
+| Step | Node | Lightroom section |
 | --- | --- | --- |
-| Basic: white balance and RAW exposure | Develop | Also still contains duplicate tone and colour controls. |
-| Basic: exposure and contrast | Exposure, Contrast | Contrast also has a pivot. |
-| Basic: highlights, shadows, whites, blacks | Tone (`DevelopTone`) | The older Highlights / Shadows node overlaps. |
-| Basic: presence | Clarity / Texture, Saturation | Vibrance currently exists only inside Develop. |
-| Tone Curve | Tone Curve, Curves | Separate existing nodes. |
-| Color Mixer | Hue / Saturation | Existing hue, saturation and luminance bands. |
-| Detail | Sharpen, Noise Reduction | Existing nodes. |
-| Lens Corrections | Lens Correction | Existing manual/automatic modes. |
-| Transform | Crop / Rotate | Existing node. |
-| Effects | Vignette | Existing node. |
-| Color Grading | Lift / Gamma / Gain | Related control; not necessarily equivalent. |
+| 1 | White Balance (`Develop`) | Basic: white balance, RAW baseline |
+| 2 | Exposure | Basic: exposure |
+| 3 | Contrast | Basic: contrast |
+| 4 | Tone (`DevelopTone`) | Basic: highlights, shadows, whites, blacks |
+| 5 | Clarity / Texture | Basic: presence (clarity, texture) |
+| 6 | Presence (`Saturation`) | Basic: presence (vibrance, saturation) |
+| 7 | Curves (`PointCurve`) | Tone Curve |
+| 8 | Hue / Saturation | Color Mixer |
+| 9 | Sharpen | Detail |
+| 10 | Noise Reduction | Detail |
+| 11 | Lens Correction | Lens Corrections |
 
-This inventory is not a claim of Lightroom feature parity.
+Each node also exists on its own; the group is a copy, editing it never changes the preset. Crop / Rotate, Vignette and Lift / Gamma / Gain are not part of the group.
+
+### White Balance (`Develop`)
+
+The RAW stage: demosaiced camera data to scene-linear ACEScg with white balance and baseline exposure. No tone controls.
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** Images: Images
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| White balance | `wb` | As shot | As shot / Custom |
+| Temperature | `temperature` | 6500 | 2000 to 25000 K (log scale) |
+| Tint | `tint` | 0 | -150 to 150 |
+| Baseline exposure | `baseline` | On | Off / On (hidden) |
+| Default baseline | `baseline_default` | 0.35 | -2 to 3 EV (hidden) |
+| Brightness | `brightness` | 1.6 | -3 to 3 EV (hidden; RAW rendering offset) |
+
+The viewer's white-balance picker sets Custom temperature and tint; in single view it previews live while hovering.
+
+### Tone (`DevelopTone`)
+
+Scene-linear, coupled local tone: a 512 px guided-filter grid separates base and detail, the four sliders act on the base.
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** Images: Images
+- **Add Input:** all four settings
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Lights | `highlights` | 0 | -1 to 1 |
+| Shadows | `shadows` | 0 | -1 to 1 |
+| White | `whites` | 0 | -1 to 1 |
+| Black | `blacks` | 0 | -1 to 1 |
+
+GPU preview: the grid is estimated on the CPU (cached) and the per-pixel part runs in the GPU tail. A connected control map keeps the node on the CPU.
 
 ### Capture EV (`CaptureEv`)
 
@@ -340,36 +350,6 @@ This inventory is not a claim of Lightroom feature parity.
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | EV change | `delta` | 0 | -6 to 6 EV |
-
-### Tone (`DevelopTone`)
-
-A standalone scene-linear, coupled local tone stage using the same modern algorithm as Develop. Lights, Shadows, White and Black each range from -1 to 1 and default to zero; all four support exposed intensity-map inputs. Mapped controls use the same per-pixel intensity semantics as Develop. The legacy Develop tone mode is not part of this node.
-
-### Develop (`Develop`)
-
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-- **Add Input:** Exposure (`exposure`), Contrast (`contrast`), Lights (`highlights`), Shadows (`shadows`), White (`whites`), Black (`blacks`)
-
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
-| Exposure | `exposure` | 0 | -5 to 5 EV |
-| Contrast | `contrast` | 0 | -1 to 1 |
-| Lights | `highlights` | 0 | -1 to 1 |
-| Shadows | `shadows` | 0 | -1 to 1 |
-| White | `whites` | 0 | -1 to 1 |
-| Black | `blacks` | 0 | -1 to 1 |
-| White balance | `wb` | As shot | As shot / Custom |
-| Temperature | `temperature` | 6500 | 2000 to 25000 K (log scale) |
-| Tint | `tint` | 0 | -150 to 150 |
-| Dynamic | `vibrance` | 0 | -1 to 1 |
-| Saturation | `saturation` | 0 | -1 to 1 |
-| Baseline exposure | `baseline` | On | Off / On |
-| Default baseline | `baseline_default` | 0.35 | -2 to 3 EV |
-| Brightness | `brightness` | 1.6 | -3 to 3 EV |
-| Legacy tone | `legacy_tone` | Off | Off / On |
-
-GPU preview: the base part (white balance, baseline, brightness) is the cached CPU base; all tone values run in the GPU tail. Without Legacy tone, Lights / Shadows / White / Black are a neighbourhood operation there: its 512 px guided-filter grid is estimated on the CPU from the base with the exposure gain applied (cached; it does not depend on the four values, Contrast, Dynamic or Saturation) and only the per-pixel part runs on the GPU. A connected control map keeps the node on the CPU.
 
 ## Effects
 
@@ -411,7 +391,7 @@ Paint or erase in the viewer. Size, Hardness and Flow are brush-tool settings; t
 
 ### Normal Map (`NormalMap`)
 
-Estimates photo surface normals with the MoGe-2 CPU model by default. From height instead interprets linear luminance as height; choose Data output on an upstream Generator for literal height values. Output is RGB-encoded XYZ with +X right, +Y up, +Z toward the viewer.
+Estimates photo surface normals with the MoGe-2 ViT-B model by default (in-process ONNX on the CPU; about 420 MB, downloaded on first use and checked by SHA-256). From height instead interprets linear luminance as height; choose Data output on an upstream Generator for literal height values. Output is RGB-encoded XYZ with +X right, +Y up, +Z toward the viewer.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
@@ -449,7 +429,7 @@ The selection is evaluated on the **stored RGB values**, with no display transfo
 
 ### Depth Map (`DepthMap`)
 
-Outputs opaque grayscale relative depth (black near, white far). Runs the bundled Depth Anything V2 Small model in-process; the model is downloaded on first use ([Depth Map](depth-estimate.md)).
+Outputs opaque grayscale relative depth (black near, white far). Runs the Depth Anything V2 Small model in-process (ONNX on the CPU); the model is downloaded on first use and checked by SHA-256 ([Depth Map](depth-estimate.md)).
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
@@ -609,17 +589,9 @@ Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`
 | Amount | `amount` | 0 | -1 to 1 |
 | Pivot | `pivot` | 0.18 | 0.02 to 1 scene linear (log scale) |
 
-### Highlights / Shadows (`HighlightsShadows`)
+### Parametric Curve (`ToneCurve`)
 
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
-| Highlights | `highlights` | 0 | -1 to 1 |
-| Shadows | `shadows` | 0 | -1 to 1 |
-
-### Tone Curve (`ToneCurve`)
+Four range sliders bending a fixed curve; for a point curve use Curves.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
