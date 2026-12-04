@@ -894,3 +894,69 @@ impl Aces2 {
         }
     }
 }
+
+impl Aces2 {
+    pub fn peak(&self) -> f32 {
+        self.peak
+    }
+
+    fn resolve(&self, h: f32) -> Resolved {
+        Resolved { limit_j_max: self.limit_j_max, model_gamma_inv: self.model_gamma_inv, reach_max_m: reach_m_from_table(h, &self.tables.reach) }
+    }
+
+    /// Core forward transform (`Renderer_ACES_OutputTransform20::fwd`): AP0 -> limiting RGB.
+    pub fn core_fwd(&self, ap0: F3) -> F3 {
+        let aab = rgb_to_aab(ap0, &self.p_in);
+        let jmh = aab_to_jmh(aab, &self.p_in);
+        let rp = self.resolve(jmh[2]);
+        let hr = PI * jmh[2] / 180.0;
+        let (c, s) = (hr.cos(), hr.sin());
+        let mnorm = chroma_compress_norm(c, s, self.chroma.scale);
+        let j_ts = tonescale_a_to_j_fwd(aab[0], &self.p_in, &self.ts);
+        let tm = chroma_compress_fwd(jmh, j_ts, mnorm, &rp, &self.chroma);
+        let gc = gamut_compress(tm, &rp, &self.tables, false);
+        aab_to_rgb(jmh_to_aab_cs(gc, c, s, &self.p_out), &self.p_out)
+    }
+
+    /// Core inverse (`Renderer_ACES_OutputTransform20::inv`): limiting RGB -> AP0.
+    pub fn core_inv(&self, rgb: F3) -> F3 {
+        let cj = rgb_to_jmh(rgb, &self.p_out);
+        let rp = self.resolve(cj[2]);
+        let hr = PI * cj[2] / 180.0;
+        let (c, s) = (hr.cos(), hr.sin());
+        let mnorm = chroma_compress_norm(c, s, self.chroma.scale);
+        let tm = gamut_compress(cj, &rp, &self.tables, true);
+        let j = tonescale_inv(tm[0], &self.p_in, &self.ts);
+        let jmh = chroma_compress_inv(tm, j, mnorm, &rp, &self.chroma);
+        aab_to_rgb(jmh_to_aab_cs(jmh, c, s, &self.p_in), &self.p_in)
+    }
+
+    /// Scene-linear ACEScg -> display-linear RGB of the limiting primaries, 0..peak/100
+    /// (1.0 = peak white). NaN counts as 0. Mirrors the built-in
+    /// "ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709_2.0" (AP1 clamp 0..8*r_hit, core, clamp).
+    pub fn forward(&self, acescg: F3) -> F3 {
+        let hi = self.ts.forward_limit;
+        let c = acescg.map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, hi) });
+        let out = self.core_fwd(mv(&self.ap1_to_ap0, c));
+        let top = self.peak / 100.0;
+        out.map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, top) })
+    }
+
+    /// Display-linear limiting RGB (clamped to 0..peak/100) -> scene-linear ACEScg.
+    pub fn inverse(&self, display: F3) -> F3 {
+        let top = self.peak / 100.0;
+        let d = display.map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, top) });
+        mv(&self.ap0_to_ap1, self.core_inv(d))
+    }
+
+    /// Display-linear limiting RGB -> linear Rec.709 (identity when limiting is Rec.709).
+    pub fn limiting_to_rec709(&self, rgb: F3) -> F3 {
+        mv(&self.limit_to_709, rgb)
+    }
+}
+
+/// The SDR 100 nit Rec.709-limited transform used by the viewer (built once).
+pub fn sdr_rec709() -> &'static Aces2 {
+    static T: std::sync::OnceLock<Aces2> = std::sync::OnceLock::new();
+    T.get_or_init(|| Aces2::new(100.0, &REC709))
+}
