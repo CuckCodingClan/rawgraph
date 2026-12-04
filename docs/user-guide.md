@@ -535,3 +535,7 @@ never part of the repository. Two environment variables point to them:
 
 Tests that need sample photos print `skipped: no sample folder (set RAWGRAPH_SAMPLES)` and pass
 when the folder does not exist or holds no supported file.
+
+## View transform (ACES 2.0)
+
+The viewer's "ACES 2.0" tone is the ACES 2.0 SDR Output Transform (100 nit, Rec.709 limited), ported from OpenColorIO (`crates/rawgraph-scopes/src/aces2.rs`). Viewer (CPU and GPU), scopes and display-referred export evaluate one baked 65x65x65 table (`aces2_lut.rs`): input axis ACEScg through ACEScct from 0 to 1024 (8 x r_hit, the clamp of the OCIO built-in), output sRGB-encoded Rec.709, tetrahedral interpolation. Expect about 1 % of the code range against the exact transform (tested bound 0.01). Generator Display, LUT Display and Live Capture use a second 65^3 table holding the inverse over the display code cube. For output spaces wider than Rec.709 the result stays Rec.709-limited and is converted. HDR/PQ output is not implemented.

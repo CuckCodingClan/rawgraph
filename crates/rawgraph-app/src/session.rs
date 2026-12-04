@@ -59,7 +59,7 @@ impl ImageProvider for TestImages {
 pub enum ViewTone {
     Clip,
     Soft,
-    /// Approximate ACES 1.x SDR rendering.
+    /// ACES 2.0 SDR Output Transform (100 nit, Rec.709).
     Aces,
 }
 

@@ -2996,7 +2996,7 @@ impl App {
                         ui.label("View tone (session only)");
                         for t in crate::session::ViewTone::ALL {
                             let response = ui.selectable_value(&mut self.session.view.tone, t, t.label());
-                            if t == crate::session::ViewTone::Aces { response.on_hover_text("Approximation of ACES 1.x SDR, not the reference transform."); }
+                            if t == crate::session::ViewTone::Aces { response.on_hover_text("ACES 2.0 SDR Output Transform (100 nit, Rec.709 limited), ported from OpenColorIO."); }
                         }
                     });
                     ui.label(RichText::new("Affects preview and scopes; exports can optionally apply it (EXR stays linear).").weak());

@@ -1693,7 +1693,7 @@ mod local_develop_tests {
     }
 
     /// Display saturation (max-min)/max of pixel (4, 4): ACEScg -> Rec.709, the
-    /// per-channel ACES fit curve of the viewer, sRGB encoding.
+    /// tone curve of the viewer (here per-channel), sRGB encoding.
     fn display_saturation(img: &ImageBuf) -> f32 {
         let m = crate::color::to_f32(&crate::color::acescg_to_rec709());
         let px = img.pixel(4, 4);
