@@ -1,0 +1,128 @@
+import { Theme } from "types.slint";
+import { EditorState } from "editor_types.slint";
+
+// One channel tab: short label, a dot when that channel's curve is not neutral.
+component CurveTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> current;
+    in property <bool> modified;
+    callback clicked;
+    border-radius: 0.2rem;
+    background: root.current ? Theme.line : transparent;
+    Text {
+        text: root.text;
+        color: root.current ? Theme.text : Theme.dim;
+        font-size: 0.8rem;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.modified: Rectangle {
+        width: 0.3rem;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: #ffc478;
+        x: parent.width - self.width - 0.15rem;
+        y: 0.15rem;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+// Point-curve editor of the Curves node. Click on empty space adds a point, drag moves it, drag it
+// far out of the plot or double-click it to delete it, double-click empty space resets the channel
+// (src/editors.rs decides everything; this component draws and forwards pointer events).
+export component CurveEditor inherits VerticalLayout {
+    property <color> line-color: EditorState.curve-channel == 1 ? #ff6e64
+        : EditorState.curve-channel == 2 ? #78e682
+        : EditorState.curve-channel == 3 ? #78a0ff : #ffd678;
+    spacing: 0.3rem;
+
+    HorizontalLayout {
+        height: 1.5rem;
+        spacing: 0.1rem;
+        for name[i] in ["L", "R", "G", "B", "S\u{2013}S", "H\u{2013}H", "H\u{2013}S"]: CurveTab {
+            text: name;
+            current: i == EditorState.curve-channel;
+            modified: EditorState.curve-modified[i];
+            clicked => { EditorState.curve-channel-picked(i); }
+        }
+    }
+    Rectangle {
+        width: min(root.width, 22rem);
+        height: min(root.width, 22rem);
+        background: #1e1f24;
+        border-radius: 0.25rem;
+        clip: true;
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: EditorState.curve-grid-path;
+            stroke: #2c2e35;
+            stroke-width: 1px;
+        }
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: EditorState.curve-ref-path;
+            stroke: #4a4d57;
+            stroke-width: 1px;
+        }
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: EditorState.curve-path;
+            stroke: root.line-color;
+            stroke-width: 2px;
+        }
+        for p in EditorState.curve-points: Rectangle {
+            width: p.selected ? 0.8rem : 0.65rem;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: p.selected ? Theme.accent : Theme.text;
+            border-width: 1px;
+            border-color: #000000;
+            x: p.x * parent.width - self.width / 2;
+            y: (1 - p.y) * parent.height - self.height / 2;
+        }
+        area := TouchArea {
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
+                    EditorState.curve-event(4, self.mouse-x / 1px, self.mouse-y / 1px, parent.width / 1px, parent.height / 1px);
+                } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                    EditorState.gesture(true);
+                    EditorState.curve-event(0, self.mouse-x / 1px, self.mouse-y / 1px, parent.width / 1px, parent.height / 1px);
+                } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    if (e.button == PointerEventButton.left) {
+                        EditorState.curve-event(2, self.mouse-x / 1px, self.mouse-y / 1px, parent.width / 1px, parent.height / 1px);
+                        EditorState.gesture(false);
+                    }
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    EditorState.curve-event(1, self.mouse-x / 1px, self.mouse-y / 1px, parent.width / 1px, parent.height / 1px);
+                }
+            }
+            double-clicked => {
+                EditorState.curve-event(3, self.mouse-x / 1px, self.mouse-y / 1px, parent.width / 1px, parent.height / 1px);
+            }
+        }
+    }
+    if EditorState.curve-hue-strip: Rectangle {
+        width: min(root.width, 22rem);
+        height: 0.5rem;
+        border-radius: 0.1rem;
+        background: @linear-gradient(90deg, #e64d4d 0%, #e6e64d 16.7%, #4de64d 33.3%, #4de6e6 50%, #4d4de6 66.7%, #e64de6 83.3%, #e64d4d 100%);
+    }
+    Text {
+        text: EditorState.curve-message != "" ? EditorState.curve-message : EditorState.curve-readout;
+        color: EditorState.curve-message != "" ? #ff9678 : Theme.dim;
+        font-size: 0.8rem;
+        overflow: elide;
+    }
+}

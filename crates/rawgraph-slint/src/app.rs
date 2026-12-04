@@ -238,11 +238,12 @@ impl App {
                 let scale = controls::display_scale(kind, s.name);
                 let value = n.param(s.name, image);
                 let (row_kind, choice, choices) = match s.kind {
-                    ParamKind::Continuous => (0, String::new(), Vec::new()),
+                    ParamKind::Continuous => (if controls::is_angle(kind, s.name) { 3 } else if kind == NodeKind::Generator && s.name == "solid_r" { 4 } else { 0 }, String::new(), Vec::new()),
                     ParamKind::Choice(labels) => (1, labels.get(value.round().max(0.0) as usize).copied().unwrap_or("").to_owned(), labels.iter().map(|l| (*l).to_owned()).collect()),
                     ParamKind::Toggle => (2, String::new(), Vec::new()),
                 };
                 let shown = value * scale;
+                // Row kind 3: angle dial (angles that go all the way round); 4: the solid colour.
                 ParamRow {
                     name: s.name,
                     label: controls::label(kind, s),

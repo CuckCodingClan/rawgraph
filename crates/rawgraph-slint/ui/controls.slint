@@ -2,6 +2,11 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, ParamItem } from "types.slint";
 import { RgParamSlider } from "slider.slint";
 import { RgDropdown } from "dropdown.slint";
+import { EditorState, EditorLogic } from "editor_types.slint";
+import { CurveEditor } from "curve_editor.slint";
+import { GradientEditor } from "gradient_editor.slint";
+import { RgColorPicker } from "color_picker.slint";
+import { RgAngleDial } from "angle_dial.slint";
 
 // Small on/off switch.
 component RgSwitch inherits Rectangle {
@@ -107,7 +112,40 @@ export component Controls inherits Rectangle {
                             toggled(on) => { root.set-param(i, on ? 1 : 0); }
                         }
                     }
+                    if p.kind == 3: HorizontalLayout {
+                        spacing: 0.4rem;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0;
+                            Text {
+                                width: parent.width;
+                                text: p.label;
+                                color: Theme.text;
+                                font-size: 0.95rem;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            TouchArea { double-clicked => { root.set-param(i, p.default-value); } }
+                        }
+                        Text { text: p.text + "\u{b0}"; color: Theme.dim; font-size: 0.95rem; vertical-alignment: center; }
+                        RgAngleDial {
+                            value: p.value;
+                            minimum: p.minimum;
+                            maximum: p.maximum;
+                            default-value: p.default-value;
+                            edited(v) => { root.set-param(i, v); }
+                            gesture(g) => { root.gesture(g); }
+                        }
+                    }
+                    if p.kind == 4: HorizontalLayout {
+                        spacing: 0.4rem;
+                        alignment: start;
+                        Text { text: p.label; color: Theme.text; font-size: 0.95rem; width: 30%; vertical-alignment: top; overflow: elide; }
+                        RgColorPicker { target: 0; picker: EditorState.solid; }
+                    }
                 }
+                if EditorState.kind == 1: CurveEditor { }
+                if EditorState.kind == 2: GradientEditor { }
             }
         }
         Text { text: root.save-state; color: Theme.dim; font-size: 0.8rem; }
