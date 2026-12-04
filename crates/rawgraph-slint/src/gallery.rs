@@ -118,7 +118,8 @@ pub fn initial_visible(len: usize) -> std::ops::Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rawgraph_project::{ImageEntry, ImageId, Project};
+    use rawgraph_core::ImageId;
+    use rawgraph_project::{ImageEntry, Project};
     use std::path::PathBuf;
 
     fn project_with(n: u64) -> Project {
