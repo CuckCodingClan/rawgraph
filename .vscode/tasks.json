@@ -10,6 +10,16 @@
       "group": { "kind": "build", "isDefault": true },
       "problemMatcher": "$rustc",
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+    },
+    {
+      "label": "RawGraph: Run Slint frontend",
+      "type": "process",
+      "command": "cmd.exe",
+      "args": ["/d", "/c", "${workspaceFolder}\\RawGraph Slint.cmd"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "build",
+      "problemMatcher": "$rustc",
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     }
   ]
 }
