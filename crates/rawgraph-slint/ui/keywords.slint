@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "types.slint";
+import { PanelHeader, Icons } from "widgets.slint";
 
 // depth: indent level; count: "3 of 5" (empty for one image); dim: only exists as a parent path.
 export struct KeywordRow { path: string, name: string, depth: int, count: string, dim: bool }
@@ -43,7 +44,7 @@ component SmallButton inherits Rectangle {
 // hierarchical list (Parent|Child) with remove (x) and rename in the whole project (pencil).
 export component KeywordsPanel inherits Rectangle {
     background: Theme.panel;
-    min-height: 110px;
+    min-height: 140px;
     property <bool> focus-req: KeywordsState.focus-request;
     changed focus-req => {
         if self.focus-req {
@@ -51,14 +52,14 @@ export component KeywordsPanel inherits Rectangle {
             KeywordsState.focus-request = false;
         }
     }
+    PanelHeader { x: 0px; width: parent.width; y: 0px; title: "Keywords"; icon: Icons.info; Text { text: KeywordsState.header; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; } }
     VerticalLayout {
+        x: 0px;
+        width: parent.width;
+        y: Theme.header-h;
+        height: max(0px, parent.height - Theme.header-h);
         padding: 8px;
         spacing: 5px;
-        HorizontalLayout {
-            spacing: 6px;
-            Text { text: "Keywords"; color: Theme.text; font-size: 13px; font-weight: 700; }
-            Text { text: KeywordsState.header; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
-        }
         Rectangle {
             height: 24px;
             background: Theme.bg;

@@ -10,6 +10,7 @@ export global Theme {
     out property <color> text: #d8dbe0;
     out property <color> dim: #868b95;
     out property <color> accent: #8fb4ff;
+    out property <color> warn: #e0b040;
     // Spacing scale
     out property <length> s1: 2px;
     out property <length> s2: 4px;
@@ -20,15 +21,17 @@ export global Theme {
     out property <length> radius-s: 3px;
     out property <length> radius-m: 5px;
     out property <length> radius-l: 8px;
-    // Font sizes
-    out property <length> font-xs: 10px;
-    out property <length> font-s: 11px;
-    out property <length> font-m: 12px;
-    out property <length> font-l: 13px;
-    out property <length> font-xl: 16px;
-    // Chrome sizes
-    out property <length> bar-h: 30px;
-    out property <length> header-h: 26px;
+    // Font sizes: rem follows the window's default font size (and so the OS text scale).
+    // At a 16 px rem: xs 11 (headers, small caps), s 12 (readouts), m 13.5 (body), l 14.5, xl 18.
+    out property <length> font-xs: 0.7rem;
+    out property <length> font-s: 0.75rem;
+    out property <length> font-m: 0.85rem;
+    out property <length> font-l: 0.9rem;
+    out property <length> font-xl: 1.1rem;
+    // Chrome sizes (from the font, so text never clips)
+    out property <length> bar-h: 2.2rem;
+    out property <length> header-h: 1.8rem;
+    out property <length> status-h: 1.9rem;
     out property <length> split-hit: 7px;
 }
 

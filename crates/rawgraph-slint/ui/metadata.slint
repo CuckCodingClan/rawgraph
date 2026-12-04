@@ -76,8 +76,10 @@ export component CaptureInfo inherits Rectangle {
 export component MetadataPanel inherits Rectangle {
     background: Theme.panel;
     min-height: 120px;
-    PanelHeader { y: 0px; title: "Metadata"; icon: @image-url("../../../assets/icons/metadata.svg"); }
+    PanelHeader { x: 0px; width: parent.width; y: 0px; title: "Metadata"; icon: @image-url("../../../assets/icons/metadata.svg"); }
     VerticalLayout {
+        x: 0px;
+        width: parent.width;
         y: Theme.header-h;
         height: max(0px, parent.height - Theme.header-h);
         padding: 8px;

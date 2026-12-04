@@ -7,8 +7,10 @@ import { KeywordsPanel } from "keywords.slint";
 export component GalleryInfo inherits Rectangle {
     background: Theme.panel;
     clip: true;
-    PanelHeader { y: 0px; title: "Info"; icon: @image-url("../../../assets/icons/info.svg"); }
+    PanelHeader { x: 0px; width: parent.width; y: 0px; title: "Info"; icon: @image-url("../../../assets/icons/info.svg"); }
     VerticalLayout {
+        x: 0px;
+        width: parent.width;
         y: Theme.header-h;
         height: max(0px, parent.height - Theme.header-h);
         spacing: 0px;

@@ -206,6 +206,7 @@ impl Renderer {
                         if gate.load(Ordering::SeqCst) != generation {
                             return;
                         }
+                        ui.set_status_warn(false);
                         match result {
                             Ok((Frame::Gpu { texture, width, height }, path)) => match Image::try_from(texture) {
                                 // Slint keeps this clone of the texture alive while it shows it.
@@ -221,7 +222,12 @@ impl Renderer {
                                 crate::capture::note_view();
                                 ui.set_status(status_line(width, height, path, ms, note.as_deref()).into());
                             }
-                            Err(e) => ui.set_status(e.into()),
+                            Err(e) => {
+                                // Engine wording ("not part of the collection at node N") is jargon: say what it means.
+                                let text = if e.to_string().contains("not part of the collection") { "This image is filtered out before this node, so there is nothing to show".to_string() } else { e.to_string() };
+                                ui.set_status_warn(true);
+                                ui.set_status(text.into());
+                            }
                         }
                     });
                 }

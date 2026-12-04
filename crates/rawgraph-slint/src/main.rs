@@ -23,6 +23,7 @@ mod panels;
 mod provider;
 mod render;
 mod scopes;
+mod shot;
 mod thumbs;
 
 use std::cell::RefCell;
@@ -331,10 +332,13 @@ fn select_backend() -> (Option<Arc<rawgraph_gpu::GpuContext>>, String) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut data_dir = None;
+    let mut screenshot = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
         if a == "--data-dir" {
             data_dir = Some(PathBuf::from(args.next().ok_or("--data-dir needs a folder")?));
+        } else if a == "--screenshot" {
+            screenshot = Some(PathBuf::from(args.next().ok_or("--screenshot needs a .png path")?));
         }
     }
     let path = app::library_path(data_dir);
@@ -396,28 +400,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Window layout (panel toggles, splitters); in memory only for now.
-    let layout = Rc::new(RefCell::new(LayoutState::default()));
+    // Window layout (panel toggles, splitters), saved as layout.json next to the library.
+    let layout_path = path.with_file_name("layout.json");
+    let layout = Rc::new(RefCell::new(LayoutState::load(&layout_path)));
     push_layout(&ui, &layout.borrow());
     ui.on_toggle_panel({
-        let (layout, weak) = (layout.clone(), ui.as_weak());
+        let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
         move |index| {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(panel) = Panel::from_index(index) {
                 let mut l = layout.borrow_mut();
                 l.toggle(panel);
                 push_layout(&ui, &l);
+                l.save(&layout_path);
             }
         }
     });
     ui.on_drag_split({
-        let (layout, weak) = (layout.clone(), ui.as_weak());
+        let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
         move |index, delta| {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(split) = Split::from_index(index) {
                 let mut l = layout.borrow_mut();
+                let before = *l;
                 l.drag(split, delta);
                 push_layout(&ui, &l);
+                // A drag fires many times: write only when the value moved (a few KB/s at most).
+                if *l != before {
+                    l.save(&layout_path);
+                }
             }
         }
     });
@@ -737,6 +748,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    let _shot_timer = screenshot.map(|p| shot::install(&ui, p));
     ui.run()?;
     Ok(())
 }

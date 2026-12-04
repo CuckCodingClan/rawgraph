@@ -44,12 +44,12 @@ component PanelToggle inherits Rectangle {
     in property <bool> on;
     callback clicked;
     border-radius: Theme.radius-s;
-    background: ta.has-hover ? Theme.hover : transparent;
+    background: root.on ? Theme.accent.with-alpha(0.12) : ta.has-hover ? Theme.hover : transparent;
     HorizontalLayout {
         padding-left: Theme.s3;
         padding-right: Theme.s3;
         spacing: Theme.s2;
-        RgIcon { source: root.icon; width: 14px; tint: root.on ? Theme.accent : Theme.dim; }
+        RgIcon { source: root.icon; width: 1rem; tint: root.on ? Theme.accent : Theme.dim; }
         Text {
             text: root.text;
             color: root.on ? Theme.text : Theme.dim;
@@ -57,6 +57,8 @@ component PanelToggle inherits Rectangle {
             vertical-alignment: center;
         }
     }
+    // Active underline
+    Rectangle { y: parent.height - 2px; x: Theme.s2; width: parent.width - 2 * Theme.s2; height: 2px; background: Theme.accent; visible: root.on; }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -74,6 +76,7 @@ export component MainWindow inherits Window {
     in property <[ParamItem]> params;
     in property <image> photo;
     in property <string> status;
+    in property <bool> status-warn;
     in property <string> save-state;
     in-out property <bool> picking: true;
     // Window layout (src/layout.rs `LayoutState` owns the values; this window only shows them).
@@ -119,19 +122,25 @@ export component MainWindow inherits Window {
 
     // Derived geometry (only from the body size, which the window layout gives; no dependency on the children).
     property <bool> right-visible: root.show-scopes || root.show-metadata || root.show-controls;
-    property <length> gallery-w: root.show-gallery ? round((body.width * root.gallery-frac) / 1px) * 1px : 0px;
-    property <length> right-w: root.right-visible ? round((body.width * root.right-frac) / 1px) * 1px : 0px;
-    property <length> centre-w: max(0px, body.width - root.gallery-w - root.right-w);
-    property <length> graph-h: round((body.height * root.graph-frac) / 1px) * 1px;
-    property <length> viewer-h: max(0px, body.height - root.graph-h);
-    property <length> scopes-h: !root.show-scopes ? 0px : (root.show-controls || root.show-metadata) ? round((body.height * root.scopes-frac) / 1px) * 1px : body.height;
-    property <length> meta-h: !root.show-metadata ? 0px : root.show-controls ? round((body.height * root.metadata-frac) / 1px) * 1px : max(0px, body.height - root.scopes-h);
-    property <length> controls-h: !root.show-controls ? 0px : max(0px, body.height - root.scopes-h - root.meta-h);
-    property <length> info-h: round((body.height * 0.26) / 1px) * 1px;
+    property <length> gallery-w: root.show-gallery ? round((root.width * root.gallery-frac) / 1px) * 1px : 0px;
+    property <length> right-w: root.right-visible ? round((root.width * root.right-frac) / 1px) * 1px : 0px;
+    property <length> centre-w: max(0px, root.width - root.gallery-w - root.right-w);
+    property <length> graph-h: round((root.body-h * root.graph-frac) / 1px) * 1px;
+    property <length> viewer-h: max(0px, root.body-h - root.graph-h);
+    property <length> scopes-h: !root.show-scopes ? 0px : (root.show-controls || root.show-metadata) ? round((root.body-h * root.scopes-frac) / 1px) * 1px : root.body-h;
+    property <length> meta-h: !root.show-metadata ? 0px : root.show-controls ? round((root.body-h * root.metadata-frac) / 1px) * 1px : max(0px, root.body-h - root.scopes-h);
+    property <length> controls-h: !root.show-controls ? 0px : max(0px, root.body-h - root.scopes-h - root.meta-h);
+    property <length> info-h: round((root.body-h * 0.26) / 1px) * 1px;
 
-    VerticalLayout {
+    // Top bar, body and status bar are placed explicitly from the window height (no stretch layout:
+    // a layout let leftover space leak in as blank bands above the columns).
+    property <length> body-h: max(0px, root.height - Theme.bar-h - Theme.status-h);
+
+    Rectangle {
         // Top bar
         Rectangle {
+            y: 0px;
+            width: root.width;
             height: Theme.bar-h;
             background: Theme.panel;
             HorizontalLayout {
@@ -139,7 +148,8 @@ export component MainWindow inherits Window {
                 padding-right: Theme.s3;
                 padding-top: 3px;
                 padding-bottom: 3px;
-                spacing: 2px;
+                spacing: Theme.s2;
+                RgIcon { source: Icons.home; width: 1rem; tint: Theme.dim; }
                 Text {
                     text: root.project-name == "" ? "RawGraph" : root.project-name;
                     color: Theme.text;
@@ -149,25 +159,30 @@ export component MainWindow inherits Window {
                     horizontal-stretch: 1;
                 }
                 PanelToggle { text: "Gallery"; icon: Icons.gallery; on: root.show-gallery; clicked => { root.toggle-panel(0); } }
-                PanelToggle { text: "Scopes"; icon: Icons.scopes; on: root.show-scopes; clicked => { root.toggle-panel(1); } }
-                PanelToggle { text: "Metadata"; icon: Icons.metadata; on: root.show-metadata; clicked => { root.toggle-panel(2); } }
                 PanelToggle { text: "Controls"; icon: Icons.controls; on: root.show-controls; clicked => { root.toggle-panel(3); } }
+                PanelToggle { text: "Metadata"; icon: Icons.metadata; on: root.show-metadata; clicked => { root.toggle-panel(2); } }
+                PanelToggle { text: "Scopes"; icon: Icons.scopes; on: root.show-scopes; clicked => { root.toggle-panel(1); } }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         }
 
         // Body: every panel is placed from the fractions above.
         body := Rectangle {
-            vertical-stretch: 1;
+            y: Theme.bar-h;
+            width: root.width;
+            height: root.body-h;
             clip: true;
 
             // Left: Gallery column (thumbnails top to bottom, info slot at the bottom)
             Rectangle {
                 x: 0px;
+                y: 0px;
                 width: root.gallery-w;
                 height: parent.height;
                 clip: true;
                 Gallery {
+                    x: 0px;
+                    y: 0px;
                     width: root.gallery-w;
                     height: max(0px, parent.height - root.info-h);
                     items: root.gallery;
@@ -180,25 +195,30 @@ export component MainWindow inherits Window {
                     filter-changed(rating, flag, label, sort, descending) => { root.gallery-filter(rating, flag, label, sort, descending); }
                 }
                 GalleryInfo {
+                    x: 0px;
                     y: parent.height - root.info-h;
                     width: root.gallery-w;
                     height: root.info-h;
                 }
-                Rectangle { y: parent.height - root.info-h; height: 1px; background: Theme.line; }
+                Rectangle { x: 0px; width: parent.width; y: parent.height - root.info-h; height: 1px; background: Theme.line; }
             }
 
             // Centre: viewer over the node graph
             Rectangle {
                 x: root.gallery-w;
+                y: 0px;
                 width: root.centre-w;
                 height: parent.height;
                 clip: true;
                 Viewer {
+                    x: 0px;
+                    y: 0px;
                     width: parent.width;
                     height: root.viewer-h;
                     photo: root.photo;
                 }
                 GraphPanel {
+                    x: 0px;
                     y: root.viewer-h;
                     width: parent.width;
                     height: root.graph-h;
@@ -208,17 +228,21 @@ export component MainWindow inherits Window {
             // Right: Controls, Metadata, Scopes (Scopes docked at the bottom)
             Rectangle {
                 x: parent.width - root.right-w;
+                y: 0px;
                 width: root.right-w;
                 height: parent.height;
                 background: Theme.panel;
                 clip: true;
                 Rectangle {
+                    x: 0px;
+                    y: 0px;
                     width: parent.width;
                     height: root.controls-h;
                     background: Theme.panel;
                     clip: true;
-                    PanelHeader { y: 0px; title: "Controls"; icon: Icons.controls; }
+                    PanelHeader { x: 0px; width: parent.width; y: 0px; title: "Controls"; icon: Icons.controls; }
                     Controls {
+                        x: 0px;
                         y: Theme.header-h;
                         width: parent.width;
                         height: max(0px, parent.height - Theme.header-h);
@@ -246,18 +270,20 @@ export component MainWindow inherits Window {
                     }
                 }
                 MetadataPanel {
+                    x: 0px;
                     y: root.controls-h;
                     width: parent.width;
                     height: root.meta-h;
                     clip: true;
                 }
                 Rectangle {
+                    x: 0px;
                     y: parent.height - root.scopes-h;
                     width: parent.width;
                     height: root.scopes-h;
                     background: Theme.panel;
                     clip: true;
-                    PanelHeader { y: 0px; title: "Scopes"; icon: Icons.scopes; }
+                    PanelHeader { x: 0px; width: parent.width; y: 0px; title: "Scopes"; icon: Icons.scopes; }
                     ScopesPanel {
                         x: Theme.s3;
                         y: Theme.header-h + Theme.s3;
@@ -272,52 +298,57 @@ export component MainWindow inherits Window {
                 x: root.gallery-w - Theme.split-hit / 2;
                 width: Theme.split-hit;
                 height: parent.height;
-                dragged(d) => { root.drag-split(0, d / max(1px, body.width)); }
+                dragged(d) => { root.drag-split(0, d / max(1px, root.width)); }
             }
             if root.right-visible: Splitter {
-                x: body.width - root.right-w - Theme.split-hit / 2;
+                x: root.width - root.right-w - Theme.split-hit / 2;
                 width: Theme.split-hit;
                 height: parent.height;
-                dragged(d) => { root.drag-split(1, -d / max(1px, body.width)); }
+                dragged(d) => { root.drag-split(1, -d / max(1px, root.width)); }
             }
             Splitter {
                 bar-is-vertical: false;
                 x: root.gallery-w;
+                y: 0px;
                 y: root.viewer-h - Theme.split-hit / 2;
                 width: root.centre-w;
                 height: Theme.split-hit;
-                dragged(d) => { root.drag-split(2, -d / max(1px, body.height)); }
+                dragged(d) => { root.drag-split(2, -d / max(1px, root.body-h)); }
             }
             if root.show-scopes && (root.show-controls || root.show-metadata): Splitter {
                 bar-is-vertical: false;
-                x: body.width - root.right-w;
-                y: body.height - root.scopes-h - Theme.split-hit / 2;
+                x: root.width - root.right-w;
+                y: root.body-h - root.scopes-h - Theme.split-hit / 2;
                 width: root.right-w;
                 height: Theme.split-hit;
-                dragged(d) => { root.drag-split(3, -d / max(1px, body.height)); }
+                dragged(d) => { root.drag-split(3, -d / max(1px, root.body-h)); }
             }
             if root.show-metadata && root.show-controls: Splitter {
                 bar-is-vertical: false;
-                x: body.width - root.right-w;
+                x: root.width - root.right-w;
                 y: root.controls-h - Theme.split-hit / 2;
                 width: root.right-w;
                 height: Theme.split-hit;
-                dragged(d) => { root.drag-split(4, -d / max(1px, body.height)); }
+                dragged(d) => { root.drag-split(4, -d / max(1px, root.body-h)); }
             }
         }
 
         // Status bar
         Rectangle {
-            height: 24px;
+            y: Theme.bar-h + root.body-h;
+            width: root.width;
+            height: Theme.status-h;
             background: Theme.panel;
             Rectangle { height: 1px; background: Theme.line; }
             HorizontalLayout {
                 padding-left: Theme.s4;
                 padding-right: Theme.s3;
-                spacing: Theme.s4;
+                padding-top: 1px;
+                spacing: Theme.s3;
+                if root.status-warn: RgIcon { source: Icons.info; width: 1rem; tint: Theme.warn; }
                 Text {
                     text: root.status;
-                    color: Theme.dim;
+                    color: root.status-warn ? Theme.warn : Theme.dim;
                     font-size: Theme.font-s;
                     vertical-alignment: center;
                     overflow: elide;
@@ -327,8 +358,9 @@ export component MainWindow inherits Window {
                 // Project Manager
                 IconButton {
                     icon: Icons.home;
-                    icon-size: 16px;
-                    width: 26px;
+                    icon-size: 1rem;
+                    width: 1.8rem;
+                    height: parent.height - 4px;
                     clicked => { root.show-picker(); }
                 }
             }

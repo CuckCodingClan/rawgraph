@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, GalleryItem } from "types.slint";
-import { IconButton, Icons } from "widgets.slint";
+import { IconButton, Icons, PanelHeader } from "widgets.slint";
 
 component Chip inherits Rectangle {
     in property <string> text;
@@ -185,6 +185,10 @@ export component Gallery inherits Rectangle {
     changed active => { if root.active { fs.focus(); } }
 
     fs := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
         key-pressed(event) => {
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
                 return reject;
@@ -207,7 +211,19 @@ export component Gallery inherits Rectangle {
         }
 
         VerticalLayout {
-            // Filter bar: two compact rows (stars + count; flag / label / sort chips + direction icon).
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            alignment: start;
+            spacing: 0px;
+            padding: 0px;
+            PanelHeader {
+                title: "Gallery";
+                icon: Icons.gallery;
+                Text { text: root.count-text; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+            }
+            // Filter bar: two compact rows (stars; flag / label / sort chips + direction icon).
             if root.show-filters: Rectangle {
                 height: 2 * Theme.bar-h - Theme.s2;
                 background: Theme.panel-header;
@@ -236,7 +252,6 @@ export component Gallery inherits Rectangle {
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
-                        Text { text: root.count-text; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
                     }
                     HorizontalLayout {
                         spacing: Theme.s2;
@@ -266,6 +281,8 @@ export component Gallery inherits Rectangle {
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
             }
             sv := ScrollView {
+                vertical-stretch: 1;
+                min-height: 0px;
                 horizontal-scrollbar-policy: always-off;
                 vertical-scrollbar-policy: as-needed;
                 // Content size comes from the row count, not from the tiles.
