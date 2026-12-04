@@ -160,3 +160,87 @@ fn default_node(g: &Graph) -> Option<NodeId> {
     let ids = g.children(None);
     ids.iter().rev().copied().find(|id| g.node(*id).is_some_and(|n| !matches!(n.kind, rawgraph_core::NodeKind::Export | rawgraph_core::NodeKind::Output))).or_else(|| ids.first().copied())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn library(dir: &std::path::Path) -> Library {
+        Library::open(&dir.join("projects.sqlite3")).unwrap()
+    }
+
+    /// A project with one image of `folder` and the default graph, stored in a fresh library.
+    fn seeded(dir: &std::path::Path, folder: &std::path::Path) -> (Library, String) {
+        let mut lib = library(dir);
+        let mut p = lib.create("Smoke").unwrap();
+        p.scan_folder(folder, false, &|_| true, &|_| None);
+        // Source -> Exposure -> Output, so there is a node with a slider to edit.
+        let ids = p.graph.children(None);
+        let (source, output) = (ids[0], ids[1]);
+        let exposure = p.graph.add_node(rawgraph_core::NodeKind::Exposure, [150.0, 0.0]);
+        p.graph.connect(source, exposure, 0).unwrap();
+        p.graph.connect(exposure, output, 0).unwrap();
+        lib.save(&mut p, "seed").unwrap();
+        (lib, p.uuid().to_owned())
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("rawgraph-slint-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn open_select_edit_and_flush_round_trip_through_the_library() {
+        let dir = scratch("roundtrip");
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        rawgraph_io::save_srgb8(&photos.join("a.png"), 8, 6, &[128u8; 8 * 6 * 3], 90, true).unwrap();
+        let (lib, id) = seeded(&dir, &photos);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        assert!(app.image.is_some(), "an image is selected on open");
+        let node = app.node.expect("a node is selected on open");
+        assert!(!app.params().is_empty(), "the selected node has controls");
+        assert!(!app.dirty, "opening is not an edit");
+        // Edit the first continuous parameter.
+        let row = app.params().into_iter().find(|p| p.kind == 0 && p.max > p.min).unwrap();
+        let target = row.min + (row.max - row.min) * 0.75;
+        let stored = app.set_param(row.name, target).unwrap();
+        assert!(app.dirty);
+        // Live Save: nothing during a drag, written after the quiet time.
+        app.gesture = true;
+        let t0 = Instant::now();
+        assert!(!app.live.due(t0 + crate::live_save::DEBOUNCE * 2, app.dirty, app.token, true));
+        app.gesture = false;
+        app.flush().unwrap();
+        assert!(!app.dirty && app.status.starts_with("Saved"), "{}", app.status);
+        // A second app on the same library sees the edit and the selection.
+        drop(app);
+        let mut again = App::new(library(&dir));
+        again.open(&id, "Smoke").unwrap();
+        assert_eq!(again.node, Some(node), "selected node is remembered");
+        let back = again.params().into_iter().find(|p| p.name == row.name).unwrap().value;
+        assert!((back - stored).abs() < 1e-6, "{back} != {stored}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn library_path_uses_the_data_dir() {
+        assert_eq!(library_path(Some("/x/y".into())), std::path::PathBuf::from("/x/y/projects.sqlite3"));
+    }
+
+    /// Seeds a library for the GUI smoke test: `RAWGRAPH_SEED_DIR` (library folder, local disk)
+    /// and `RAWGRAPH_SEED_PHOTOS` (folder with photos). Run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn seed_library_for_gui_smoke() {
+        let (Some(dir), Some(photos)) = (std::env::var_os("RAWGRAPH_SEED_DIR"), std::env::var_os("RAWGRAPH_SEED_PHOTOS")) else { return };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut lib, id) = seeded(&dir, std::path::Path::new(&photos));
+        lib.set_last_opened(&id).unwrap();
+        println!("seeded {id}");
+    }
+}

@@ -83,6 +83,8 @@ export component MainWindow inherits Window {
                     ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
+                            // Rows keep their natural height and stack from the top.
+                            alignment: start;
                             spacing: 12px;
                             for p[i] in root.params: VerticalLayout {
                                 spacing: 2px;

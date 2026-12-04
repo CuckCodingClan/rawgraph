@@ -9,7 +9,7 @@ use std::time::Instant;
 use rawgraph_core::{Graph, ImageId, NodeId};
 use rawgraph_engine::{CancelToken, Evaluator};
 use rawgraph_scopes::{DisplayTransform, ToneMap};
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::provider::Provider;
 use crate::MainWindow;
@@ -47,7 +47,7 @@ impl Renderer {
                         .eval_image(&req.graph, req.node, req.image, provider.as_ref(), &CancelToken::new())
                         .map_err(|e| e.to_string())
                         .map(|img| {
-                            let (_, rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::AcesFit }.apply_with_rgba8(&img);
+                            let (_, rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
                             (img.width(), img.height(), rgba)
                         });
                     let (gate, generation) = (latest.clone(), req.generation);

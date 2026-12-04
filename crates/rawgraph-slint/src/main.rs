@@ -220,12 +220,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     ui.on_set_param({
-        let ctx = ctx.clone();
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |index, value| {
             let mut c = ctx.borrow_mut();
             let Some(name) = c.app.params().get(index as usize).map(|p| p.name) else { return };
-            // The sliders keep their own position while dragging; no list refresh here.
-            if c.app.set_param(name, value).is_some() {
+            if let Some(stored) = c.app.set_param(name, value) {
+                // Only this row's value changes (the slider keeps its own drag position; the
+                // label shows what the node stored, after its clamp).
+                if let Some(ui) = weak.upgrade() {
+                    let params = ui.get_params();
+                    if let Some(mut row) = params.row_data(index as usize) {
+                        row.value = stored;
+                        params.set_row_data(index as usize, row);
+                    }
+                }
                 request_render(&c);
             }
         }

@@ -10,7 +10,7 @@ Slint is pinned to `=1.19.1` (features `std`, `backend-winit`, `renderer-softwar
 
 1. **Milestone 1 (this crate).** Project picker, gallery strip with background thumbnails, node list of the project
    graph, Controls generated from `NodeKind::params()` (two-line sliders, double-click resets, Choice/Toggle shown
-   as value text), CPU viewer (`Evaluator` + `AcesFit` display transform) with a coalescing render worker,
+   as value text), CPU viewer (`Evaluator` + ACES 2.0 display transform) with a coalescing render worker,
    Fit / 2x / 3x Fit, Ctrl+scroll zoom at cursor, drag pan, Live Save (1.5 s quiet, 10 s max, never during a drag,
    on close and on project switch), selected image/node remembered in `Project::resume_image/resume_node`.
 2. **GPU viewer, scopes, gallery parity.** Enable Slint's `unstable-wgpu-30` and the femtovg-wgpu renderer and
