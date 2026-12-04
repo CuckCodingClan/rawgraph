@@ -1,0 +1,153 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "types.slint";
+
+// depth: indent level; count: "3 of 5" (empty for one image); dim: only exists as a parent path.
+export struct KeywordRow { path: string, name: string, depth: int, count: string, dim: bool }
+
+// State of the keywords panel. Filled by src/panels.rs (logic in src/keywords.rs).
+export global KeywordsState {
+    in property <string> header: "no image selected";
+    in property <bool> enabled;
+    in property <[KeywordRow]> rows;
+    in property <[string]> offers;
+    in property <string> note;
+    in property <string> empty-text: "Select an image to see and edit its keywords.";
+    // Text of the add field (Rust sets it to "" after an add or to a completion).
+    in-out property <string> input;
+    // Path being renamed ("" = none) and the new name typed so far.
+    in-out property <string> rename-from;
+    in-out property <string> rename-to;
+    // Set to true by the K shortcut; the panel takes the focus and resets it.
+    in-out property <bool> focus-request;
+    callback edited(string);
+    callback add(string);
+    callback complete();
+    callback remove(string);
+    callback remove-exact(string);
+    callback rename(string, string);
+}
+
+component SmallButton inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+    callback clicked;
+    height: 18px;
+    min-width: 18px;
+    border-radius: 4px;
+    background: ta.has-hover ? Theme.line : transparent;
+    Text { text: root.text; color: Theme.dim; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Keywords of the selected image(s): add field with suggestions (Tab completes the first, Enter adds),
+// hierarchical list (Parent|Child) with remove (x) and rename in the whole project (pencil).
+export component KeywordsPanel inherits Rectangle {
+    background: Theme.panel;
+    min-height: 110px;
+    property <bool> focus-req: KeywordsState.focus-request;
+    changed focus-req => {
+        if self.focus-req {
+            field.focus();
+            KeywordsState.focus-request = false;
+        }
+    }
+    VerticalLayout {
+        padding: 8px;
+        spacing: 5px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text { text: "Keywords"; color: Theme.text; font-size: 13px; font-weight: 700; }
+            Text { text: KeywordsState.header; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+        }
+        Rectangle {
+            height: 24px;
+            background: Theme.bg;
+            border-radius: 4px;
+            opacity: KeywordsState.enabled ? 1.0 : 0.5;
+            field := TextInput {
+                x: 8px;
+                width: parent.width - 16px;
+                enabled: KeywordsState.enabled;
+                text <=> KeywordsState.input;
+                color: Theme.text;
+                font-size: 12px;
+                single-line: true;
+                vertical-alignment: center;
+                edited => { KeywordsState.edited(self.text); }
+                accepted => { KeywordsState.add(self.text); }
+                key-pressed(e) => {
+                    if e.text == Key.Tab && KeywordsState.offers.length > 0 {
+                        KeywordsState.complete();
+                        return accept;
+                    }
+                    if e.text == Key.Escape {
+                        self.clear-focus();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            Text { x: 8px; text: "Add keyword (K), Parent|Child"; color: Theme.dim; font-size: 12px; vertical-alignment: center; visible: field.text == ""; }
+        }
+        if KeywordsState.offers.length > 0: HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            for s in KeywordsState.offers: Rectangle {
+                height: 20px;
+                width: min(110px, t.preferred-width + 12px);
+                border-radius: 4px;
+                background: ta.has-hover ? #2a3550 : Theme.bg;
+                t := Text { text: s; color: Theme.accent; font-size: 11px; overflow: elide; horizontal-alignment: center; vertical-alignment: center; }
+                ta := TouchArea { clicked => { KeywordsState.add(s); } }
+            }
+        }
+        if KeywordsState.rows.length == 0: Text { text: KeywordsState.enabled ? "No keywords yet." : KeywordsState.empty-text; color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 1px;
+                for r in KeywordsState.rows: HorizontalLayout {
+                    spacing: 4px;
+                    height: 20px;
+                    Rectangle { width: r.depth * 14px; }
+                    Text { text: r.name; color: r.dim ? Theme.dim : Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    if r.count != "": Text { text: r.count; color: Theme.dim; font-size: 10.5px; vertical-alignment: center; }
+                    SmallButton { text: "✎"; clicked => { KeywordsState.rename-from = r.path; KeywordsState.rename-to = r.path; } }
+                    if !r.dim: SmallButton { text: "−"; clicked => { KeywordsState.remove-exact(r.path); } }
+                    SmallButton { text: "×"; clicked => { KeywordsState.remove(r.path); } }
+                }
+            }
+        }
+        if KeywordsState.rename-from != "": HorizontalLayout {
+            spacing: 4px;
+            height: 22px;
+            Text { text: "Rename to"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+            Rectangle {
+                background: Theme.bg;
+                border-radius: 4px;
+                horizontal-stretch: 1;
+                rf := TextInput {
+                    x: 6px;
+                    width: parent.width - 12px;
+                    text <=> KeywordsState.rename-to;
+                    color: Theme.text;
+                    font-size: 12px;
+                    single-line: true;
+                    vertical-alignment: center;
+                    accepted => { KeywordsState.rename(KeywordsState.rename-from, self.text); KeywordsState.rename-from = ""; }
+                    key-pressed(e) => {
+                        if e.text == Key.Escape {
+                            KeywordsState.rename-from = "";
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    init => { self.focus(); self.select-all(); }
+                }
+            }
+            SmallButton { text: "✓"; clicked => { KeywordsState.rename(KeywordsState.rename-from, KeywordsState.rename-to); KeywordsState.rename-from = ""; } }
+            SmallButton { text: "×"; clicked => { KeywordsState.rename-from = ""; } }
+        }
+        if KeywordsState.note != "": Text { text: KeywordsState.note; color: Theme.dim; font-size: 11px; }
+    }
+}

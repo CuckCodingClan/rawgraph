@@ -11,8 +11,11 @@ mod graph_tests;
 mod graph_view;
 mod group_controls;
 mod history;
+mod keywords;
 mod layout;
 mod live_save;
+mod metadata;
+mod panels;
 mod provider;
 mod render;
 mod scopes;
@@ -46,6 +49,8 @@ struct Ctx {
     /// Image of each gallery row (filtered and sorted).
     rows: Vec<ImageId>,
     graph: GraphUi,
+    /// Metadata / keywords panels (src/panels.rs).
+    panels: panels::PanelState,
 }
 
 type Shared = Rc<RefCell<Ctx>>;
@@ -260,6 +265,7 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
     c.app.select(id, None);
     mark_gallery(ui, &c.app, &c.rows);
     refresh_params(ui, &c.app);
+    panels::refresh(ui, &c.app, &mut c.panels);
     request_render(c);
 }
 
@@ -276,6 +282,7 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     }
     refresh_params(ui, &c.app);
     ui.set_picking(false);
+    panels::refresh(ui, &c.app, &mut c.panels);
     request_render(c);
 }
 
@@ -339,6 +346,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pool: pool.clone(),
         rows: Vec::new(),
         graph: GraphUi::default(),
+        panels: panels::PanelState::default(),
     }));
     // Choosing a frequency scope needs every pixel: render the current image again.
     scopes::set_resample_hook({
@@ -349,6 +357,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    panels::wire(&ui, &ctx);
 
     let refresh_projects = {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
@@ -709,6 +718,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             c.app.live_step();
             graph_glue::commit(&mut c);
             if let Some(ui) = weak.upgrade() {
+                let c = &mut *c;
+                panels::tick(&ui, &c.app, &mut c.panels);
                 ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
             }
         }

@@ -1,17 +1,145 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "types.slint";
 import { PanelHeader } from "widgets.slint";
 
-// Slot for the metadata worker: replace the body, keep the component name and the header.
+// icon: camera lens focal exposure ev flash date size aspect orientation gps file.
+// note: small dim caption ("derived", "source"); header: group title of the full list.
+export struct MetaRow { icon: string, label: string, value: string, note: string, header: bool }
+
+// State of the metadata panel and the capture info. Filled by src/panels.rs (logic in src/metadata.rs).
+export global MetadataState {
+    in property <[MetaRow]> summary;
+    in property <[MetaRow]> detail;
+    // Lines under the gallery: file name, exposure, EV100, flash.
+    in property <[string]> capture-lines;
+    in property <string> status;
+    in property <bool> has-image;
+    in-out property <bool> show-all;
+    in-out property <bool> include-raw;
+    callback search(string);
+    callback set-show-all(bool);
+    callback set-include-raw(bool);
+    callback reload();
+    // Called (on the UI thread) when the background reader finished a file.
+    callback ready();
+}
+
+component MetaIcon inherits Rectangle {
+    in property <string> name;
+    in property <color> tint: Theme.dim;
+    width: 16px;
+    height: 16px;
+    pure function commands(n: string) -> string {
+        return n == "camera" ? "M2 5 h3 l1 -2 h4 l1 2 h3 v8 h-12 z M8 7 a2.5 2.5 0 1 0 0.01 0 z"
+            : n == "lens" ? "M8 2 a6 6 0 1 0 0.01 0 z M8 5.5 a2.5 2.5 0 1 0 0.01 0 z"
+            : n == "focal" ? "M2 8 h12 M2 5 v6 M14 5 v6"
+            : n == "exposure" ? "M8 2 a6 6 0 1 0 0.01 0 z M8 2 v6 l4 3"
+            : n == "ev" ? "M8 3 v10 M3 8 h10"
+            : n == "flash" ? "M9 2 l-5 7 h4 l-1 5 l5 -7 h-4 z"
+            : n == "date" ? "M2 4 h12 v10 h-12 z M2 7 h12 M5 2 v3 M11 2 v3"
+            : n == "size" ? "M3 7 v-4 h4 M13 9 v4 h-4 M3 3 l10 10"
+            : n == "aspect" ? "M2 4 h12 v8 h-12 z M5 7 h6"
+            : n == "orientation" ? "M3 5 h10 v6 h-10 z M7 13 h2"
+            : n == "gps" ? "M8 14 l-4 -6 a4.5 4.5 0 1 1 8 0 z M8 6 a1 1 0 1 0 0.01 0 z"
+            : "M4 2 h5 l3 3 v9 h-8 z M9 2 v3 h3";
+    }
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.commands(root.name);
+        stroke: root.tint;
+        stroke-width: 1.2px;
+        fill: transparent;
+    }
+}
+
+// Compact capture info for the bottom of the gallery column: only facts the file has.
+export component CaptureInfo inherits Rectangle {
+    background: transparent;
+    VerticalLayout {
+        padding: 6px;
+        spacing: 2px;
+        for line[i] in MetadataState.capture-lines: Text {
+            text: line;
+            color: i == 0 ? Theme.text : Theme.dim;
+            font-size: i == 0 ? 12px : 11px;
+            font-weight: i == 0 ? 700 : 400;
+            overflow: elide;
+        }
+        Rectangle { }
+    }
+}
+
+// Summary (icon + value) with an optional "All fields" list (name | value, searchable).
 export component MetadataPanel inherits Rectangle {
     background: Theme.panel;
+    min-height: 120px;
     PanelHeader { y: 0px; title: "Metadata"; icon: @image-url("../../../assets/icons/metadata.svg"); }
-    Text {
+    VerticalLayout {
         y: Theme.header-h;
-        height: parent.height - Theme.header-h;
-        text: "Metadata";
-        color: Theme.dim;
-        font-size: Theme.font-m;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        height: max(0px, parent.height - Theme.header-h);
+        padding: 8px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            Rectangle { }
+            for t[i] in ["All fields", "Raw tags"]: Rectangle {
+                width: label.preferred-width + 14px;
+                height: 20px;
+                border-radius: 4px;
+                visible: i == 0 || MetadataState.show-all;
+                background: (i == 0 ? MetadataState.show-all : MetadataState.include-raw) ? #2a3550 : ta.has-hover ? Theme.line : transparent;
+                label := Text { text: t; color: Theme.dim; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                ta := TouchArea {
+                    clicked => {
+                        if i == 0 { MetadataState.set-show-all(!MetadataState.show-all); } else { MetadataState.set-include-raw(!MetadataState.include-raw); }
+                    }
+                }
+            }
+        }
+        if MetadataState.show-all: Rectangle {
+            height: 24px;
+            background: Theme.bg;
+            border-radius: 4px;
+            search := TextInput {
+                x: 8px;
+                width: parent.width - 16px;
+                color: Theme.text;
+                font-size: 12px;
+                single-line: true;
+                vertical-alignment: center;
+                edited => { MetadataState.search(self.text); }
+            }
+            Text { x: 8px; text: "Search"; color: Theme.dim; font-size: 12px; vertical-alignment: center; visible: search.text == ""; }
+        }
+        if !MetadataState.has-image: Text { text: "Select a photo to inspect metadata."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+        if MetadataState.status != "": Text { text: MetadataState.status; color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 3px;
+                if !MetadataState.show-all: VerticalLayout {
+                    spacing: 4px;
+                    for r in MetadataState.summary: HorizontalLayout {
+                        spacing: 8px;
+                        MetaIcon { name: r.icon; }
+                        Text { text: r.value; color: Theme.text; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
+                        if r.note != "": Text { text: r.note; color: Theme.dim; font-size: 10px; font-italic: true; vertical-alignment: top; }
+                    }
+                }
+                if MetadataState.show-all: VerticalLayout {
+                    spacing: 2px;
+                    for r in MetadataState.detail: HorizontalLayout {
+                        spacing: 6px;
+                        if r.header: Text { text: r.label; color: Theme.accent; font-size: 11px; font-weight: 700; }
+                        if !r.header: Text { text: r.label; color: Theme.dim; font-size: 11px; wrap: word-wrap; horizontal-stretch: 3; }
+                        // Read-only TextInput: the value can be selected and copied with Ctrl+C.
+                        if !r.header: TextInput { text: r.value; read-only: true; color: Theme.text; font-size: 11px; wrap: word-wrap; horizontal-stretch: 7; }
+                    }
+                }
+            }
+        }
     }
 }

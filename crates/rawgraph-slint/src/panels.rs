@@ -1,0 +1,232 @@
+//! Glue between `metadata.rs` / `keywords.rs` and the Slint globals `MetadataState` and
+//! `KeywordsState` (ui/metadata.slint, ui/keywords.slint). UI thread only.
+//! Wiring in main.rs: `panels::wire` once, `panels::refresh` after an image/project change,
+//! `panels::tick` from the 250 ms timer, and `KeywordsState.focus-request = true` for the K key.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use rawgraph_core::ImageId;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use crate::app::App;
+use crate::keywords as kw;
+use crate::metadata::{self as meta, MetaState};
+use crate::{Ctx, KeywordRow, KeywordsState, MainWindow, MetaRow, MetadataState};
+
+#[derive(Default)]
+pub struct PanelState {
+    pub meta: MetaState,
+    /// Typed text of the keyword add field (for suggestions).
+    pub note: String,
+}
+
+fn meta_row(r: meta::Row) -> MetaRow {
+    let note = if r.derived { "derived" } else { "" };
+    MetaRow { icon: r.icon.into(), label: r.label.into(), value: r.value.into(), note: note.into(), header: r.header }
+}
+
+fn rows_model(rows: Vec<meta::Row>) -> ModelRc<MetaRow> {
+    ModelRc::new(VecModel::from(rows.into_iter().map(meta_row).collect::<Vec<_>>()))
+}
+
+/// Everything that follows the current image: summary, full list, capture info, keywords.
+pub fn refresh(ui: &MainWindow, app: &App, st: &mut PanelState) {
+    refresh_metadata(ui, app, st);
+    refresh_keywords(ui, app, st);
+}
+
+pub fn refresh_metadata(ui: &MainWindow, app: &App, st: &mut PanelState) {
+    let g = ui.global::<MetadataState>();
+    let entry = app.image.and_then(|id| app.project.as_ref()?.image(id));
+    let Some(entry) = entry else {
+        g.set_has_image(false);
+        g.set_status("".into());
+        g.set_summary(rows_model(Vec::new()));
+        g.set_detail(rows_model(Vec::new()));
+        g.set_capture_lines(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        return;
+    };
+    g.set_has_image(true);
+    g.set_capture_lines(ModelRc::new(VecModel::from(meta::capture_lines(entry).into_iter().map(SharedString::from).collect::<Vec<_>>())));
+    let key = meta::key_of(&entry.path);
+    let data = st.meta.cache.get(&key);
+    if data.is_none() && st.meta.inflight.as_ref() != Some(&key) {
+        st.meta.inflight = Some(key.clone());
+        meta::spawn_read(st.meta.cache.clone(), key, || {});
+    }
+    // The summary shows the catalog's facts at once; the file's dimensions/GPS follow when read.
+    g.set_summary(rows_model(meta::summary_rows(entry, data.as_deref())));
+    match data.as_deref() {
+        Some(d) => {
+            g.set_status("".into());
+            g.set_detail(rows_model(meta::detail_rows(d, &st.meta.search, st.meta.include_raw)));
+        }
+        None => {
+            g.set_status("Reading metadata…".into());
+            g.set_detail(rows_model(Vec::new()));
+        }
+    }
+}
+
+pub fn refresh_keywords(ui: &MainWindow, app: &App, st: &mut PanelState) {
+    let g = ui.global::<KeywordsState>();
+    let sel: Vec<&rawgraph_project::ImageEntry> = app.image.and_then(|id| app.project.as_ref()?.image(id)).into_iter().collect();
+    g.set_enabled(!sel.is_empty());
+    g.set_header(kw::selection_text(sel.len()).into());
+    let rows: Vec<KeywordRow> = kw::rows(&sel)
+        .into_iter()
+        .map(|r| {
+            let count = r.count_text(sel.len());
+            KeywordRow { dim: r.exact == 0, path: r.path.into(), name: r.name.into(), depth: r.depth as i32, count: count.into() }
+        })
+        .collect();
+    g.set_rows(ModelRc::new(VecModel::from(rows)));
+    g.set_note(st.note.clone().into());
+    let typed = g.get_input().to_string();
+    let offers: Vec<SharedString> = match (&app.project, typed.trim().is_empty()) {
+        (Some(p), false) => kw::suggestions(&p.keyword_counts(), &typed, &sel, 6).into_iter().map(SharedString::from).collect(),
+        _ => Vec::new(),
+    };
+    g.set_offers(ModelRc::new(VecModel::from(offers)));
+}
+
+/// Called every 250 ms: shows a finished background read.
+pub fn tick(ui: &MainWindow, app: &App, st: &mut PanelState) {
+    let Some(key) = st.meta.inflight.clone() else { return };
+    if st.meta.cache.get(&key).is_some() {
+        st.meta.inflight = None;
+        refresh_metadata(ui, app, st);
+    }
+}
+
+fn after_edit(ui: &MainWindow, c: &mut Ctx, changed: &[ImageId]) {
+    if !changed.is_empty() {
+        // Keywords reach the graph (Metadata nodes) through the provider; Live Save writes them.
+        if let Some(p) = c.app.project.as_ref() {
+            c.provider.set_keywords(p.images().iter().filter(|e| changed.contains(&e.id)));
+        }
+        c.app.touch();
+    }
+    refresh_keywords(ui, &c.app, &mut c.panels);
+}
+
+fn current(c: &Ctx) -> Vec<ImageId> {
+    c.app.image.into_iter().collect()
+}
+
+pub fn wire(ui: &MainWindow, ctx: &Rc<RefCell<Ctx>>) {
+    let m = ui.global::<MetadataState>();
+    m.on_search({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |text| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            c.panels.meta.search = text.to_string();
+            let c = &mut *c;
+            refresh_metadata(&ui, &c.app, &mut c.panels);
+        }
+    });
+    m.on_set_show_all({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |on| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            c.panels.meta.show_all = on;
+            ui.global::<MetadataState>().set_show_all(on);
+            let c = &mut *c;
+            refresh_metadata(&ui, &c.app, &mut c.panels);
+        }
+    });
+    m.on_set_include_raw({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |on| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            c.panels.meta.include_raw = on;
+            ui.global::<MetadataState>().set_include_raw(on);
+            let c = &mut *c;
+            refresh_metadata(&ui, &c.app, &mut c.panels);
+        }
+    });
+    m.on_reload({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let c = &mut *c;
+            if let Some(e) = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)) {
+                c.panels.meta.cache.forget(&meta::key_of(&e.path));
+            }
+            refresh_metadata(&ui, &c.app, &mut c.panels);
+        }
+    });
+
+    let k = ui.global::<KeywordsState>();
+    k.on_edited({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |_| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let c = &mut *c;
+            refresh_keywords(&ui, &c.app, &mut c.panels);
+        }
+    });
+    k.on_add({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |text| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let ids = current(&c);
+            let changed = c.app.project.as_mut().map(|p| kw::add(p, &ids, &text)).unwrap_or_default();
+            c.panels.note = kw::added_note(&text, changed.len());
+            ui.global::<KeywordsState>().set_input("".into());
+            after_edit(&ui, &mut c, &changed);
+        }
+    });
+    k.on_complete({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let g = ui.global::<KeywordsState>();
+            if let Some(first) = g.get_offers().row_data(0) {
+                g.set_input(kw::complete(&g.get_input(), &first).into());
+            }
+            let c = &mut *c;
+            refresh_keywords(&ui, &c.app, &mut c.panels);
+        }
+    });
+    k.on_remove({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |path| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let ids = current(&c);
+            let changed = c.app.project.as_mut().map(|p| kw::remove(p, &ids, &path)).unwrap_or_default();
+            c.panels.note = kw::removed_note(&path, changed.len());
+            after_edit(&ui, &mut c, &changed);
+        }
+    });
+    k.on_remove_exact({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |path| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let ids = current(&c);
+            let changed = c.app.project.as_mut().map(|p| kw::remove_exact(p, &ids, &path)).unwrap_or_default();
+            c.panels.note = kw::removed_note(&path, changed.len());
+            after_edit(&ui, &mut c, &changed);
+        }
+    });
+    k.on_rename({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |from, to| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let changed = c.app.project.as_mut().map(|p| kw::rename_everywhere(p, &from, &to)).unwrap_or_default();
+            c.panels.note = kw::renamed_note(changed.len());
+            after_edit(&ui, &mut c, &changed);
+        }
+    });
+}
