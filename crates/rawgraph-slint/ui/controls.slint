@@ -144,7 +144,7 @@ export component Controls inherits Rectangle {
                         RgColorPicker { target: 0; picker: EditorState.solid; }
                     }
                 }
-                if EditorState.kind == 1: CurveEditor { }
+                if EditorState.kind == 1: CurveEditor { side: min(root.width - 2rem, 22rem); }
                 if EditorState.kind == 2: GradientEditor { }
             }
         }

@@ -31,6 +31,9 @@ component CurveTab inherits Rectangle {
 // far out of the plot or double-click it to delete it, double-click empty space resets the channel
 // (src/editors.rs decides everything; this component draws and forwards pointer events).
 export component CurveEditor inherits VerticalLayout {
+    // Side of the square plot. Set by the parent from its own width (reading this layout's own
+    // width here would be a binding loop through the scroll view's content width).
+    in property <length> side: 18rem;
     property <color> line-color: EditorState.curve-channel == 1 ? #ff6e64
         : EditorState.curve-channel == 2 ? #78e682
         : EditorState.curve-channel == 3 ? #78a0ff : #ffd678;
@@ -47,8 +50,8 @@ export component CurveEditor inherits VerticalLayout {
         }
     }
     Rectangle {
-        width: min(root.width, 22rem);
-        height: min(root.width, 22rem);
+        width: root.side;
+        height: root.side;
         background: #1e1f24;
         border-radius: 0.25rem;
         clip: true;
@@ -114,7 +117,7 @@ export component CurveEditor inherits VerticalLayout {
         }
     }
     if EditorState.curve-hue-strip: Rectangle {
-        width: min(root.width, 22rem);
+        width: root.side;
         height: 0.5rem;
         border-radius: 0.1rem;
         background: @linear-gradient(90deg, #e64d4d 0%, #e6e64d 16.7%, #4de64d 33.3%, #4de6e6 50%, #4d4de6 66.7%, #e64de6 83.3%, #e64d4d 100%);
