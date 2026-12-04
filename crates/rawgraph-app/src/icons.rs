@@ -66,7 +66,9 @@ fn generator_type(option: usize, u: f32, v: f32) -> f32 {
             (h.wrapping_mul(2_654_435_761) >> 24) as f32 / 255.0
         }
         2 => if ((u * 4.0).floor() as i32 + (v * 3.0).floor() as i32) % 2 == 0 { 0.9 } else { 0.15 },
-        _ => 0.65,
+        3 => 0.65,
+        // Chart: bars of falling brightness over a dark strip.
+        _ => if v > 0.75 { 0.1 } else { [0.95, 0.85, 0.7, 0.6, 0.45, 0.35, 0.2][((u * 7.0) as usize).min(6)] },
     }
 }
 

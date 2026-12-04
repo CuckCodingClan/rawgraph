@@ -217,10 +217,10 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
                 if kind == NodeKind::Generator {
                     let Some(node) = session.project.graph.node(id) else { continue };
                     let ty = node.choice("type", image);
-                    if (ty != 0 && (name == "vertical" || name.starts_with("gradient_") || name.starts_with("ramp_")))
+                    if (ty != 0 && (name.starts_with("gradient_") || name.starts_with("ramp_")))
                         || (ty != 1 && name == "seed") || (ty != 2 && matches!(name, "cell_size" | "invert"))
+                        || (ty != 4 && name == "chart")
                         || (ty == 0 && node.choice("gradient_style", image) != 1 && matches!(name, "gradient_scale_y" | "gradient_frame_axes"))
-                        || (ty == 0 && node.choice("gradient_style", image) == 1 && name == "vertical")
                         || (name == "ramp_smoothness" && node.choice("ramp_interpolation", image) != 1) { continue; }
                 }
                 if kind == NodeKind::Generator && (name.starts_with("start_") || name.starts_with("end_") || (name.starts_with("ramp_") && !matches!(name, "ramp_interpolation" | "ramp_smoothness" | "ramp_dither"))) { continue; }

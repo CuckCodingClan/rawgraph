@@ -2270,6 +2270,7 @@ fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, heig
         1 => Pattern::Noise { seed: param("seed").round() as u32 },
         2 => Pattern::Checker { cell_size: (param("cell_size").round() as u32).max(1), invert: node.toggle("invert", image) },
         3 => Pattern::Solid { color: [param("solid_r"), param("solid_g"), param("solid_b")] },
+        4 => Pattern::Chart { chart: rawgraph_core::generator::Chart::from_index(node.choice("chart", image)) },
         _ => Pattern::StyledGradient {
             ramp: rawgraph_core::generator::Ramp {
                 color_middle: node.toggle("ramp_middle_color", image).then(|| (param("ramp_color_position") / 100.0, [param("ramp_color_r"), param("ramp_color_g"), param("ramp_color_b")])),
@@ -2288,7 +2289,6 @@ fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, heig
             reverse: node.toggle("gradient_reverse", image),
             start: [param("start_r"), param("start_g"), param("start_b")],
             end: [param("end_r"), param("end_g"), param("end_b")],
-            vertical: node.toggle("vertical", image),
             frame_axes: node.toggle("gradient_frame_axes", image),
         },
     };
@@ -3114,6 +3114,36 @@ mod tests {
         let env = Env { provider: &p, images: &[], view_tone: ToneMap::AcesFit, control: true, memo: &QueryMemo::default() };
         let (_, Value::Images(control)) = ev.eval_node(&g, live, id, &env, &CancelToken::new(), &mut vec![], &mut FingerprintMemo::new()).unwrap();
         assert_eq!(*control, *frame, "intensity maps get the frame itself");
+    }
+
+    #[test]
+    fn display_charts_show_their_code_values_in_every_view_tone() {
+        use rawgraph_scopes::DisplayTransform;
+        let mut g = Graph::new();
+        let generator = g.add_node(NodeKind::Generator, [0.0; 2]);
+        let id = ImageId(u64::MAX - generator.0);
+        set(&mut g, generator, "type", id, 4.0);
+        set(&mut g, generator, "chart", id, 1.0);
+        set(&mut g, generator, "width", id, 8.0);
+        set(&mut g, generator, "height", id, 1.0);
+        let p = TestProvider::default();
+        let mut ev = Evaluator::new();
+        let want = [[1.0, 1.0, 1.0], [0.75, 0.75, 0.0], [0.0, 0.75, 0.75], [0.0, 0.75, 0.0], [0.75, 0.0, 0.75], [0.75, 0.0, 0.0], [0.0, 0.0, 0.75], [0.0, 0.0, 0.0]];
+        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit] {
+            ev.set_view_tone(tone);
+            let frame = ev.eval_image(&g, generator, id, &p, &CancelToken::new()).unwrap();
+            let shown = DisplayTransform { exposure_ev: 0.0, tone_map: tone }.apply(&frame);
+            for (x, w) in want.iter().enumerate() {
+                for c in 0..3 {
+                    let v = shown.rgb[x * 3 + c];
+                    assert!((v - w[c]).abs() < 2e-3, "{tone:?} bar {x} channel {c}: {v} != {}", w[c]);
+                }
+            }
+        }
+        // Data output keeps the code values themselves.
+        set(&mut g, generator, "output", id, 1.0);
+        let data = ev.eval_image(&g, generator, id, &p, &CancelToken::new()).unwrap();
+        assert_eq!(data.pixel(1, 0), [0.75, 0.75, 0.0, 1.0]);
     }
 
     #[test]

@@ -449,8 +449,8 @@ Image input is optional: it supplies dimensions and collection membership when c
 | --- | --- | --- | --- |
 | Width | `width` | 1024 | 1 to 8192 px |
 | Height | `height` | 1024 | 1 to 8192 px |
-| Type | `type` | Gradient | Gradient / Noise / Pattern |
-| Vertical gradient (legacy) | `vertical` | Off | Off / On |
+| Type | `type` | Gradient | Gradient / Noise / Pattern / Solid / Chart |
+| Chart | `chart` | SMPTE HD bars (RP 219) | SMPTE HD bars (RP 219) / EBU 75 % bars |
 | Gradient style | `gradient_style` | Linear | Linear / Radial / Angle / Reflected / Diamond |
 | Gradient angle | `gradient_angle` | 0 | -180 to 180 deg |
 | Gradient scale (Radial X) | `gradient_scale` | 100 | 1 to 400 % |

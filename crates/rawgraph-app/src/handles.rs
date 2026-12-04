@@ -50,7 +50,6 @@ pub fn model_of(_graph: &Graph, node: &Node, image: ImageId, size: [f32; 2]) -> 
             // Frame-relative axes (migrated masks) are fractions of width / height.
             size: if node.toggle("gradient_frame_axes", image) { [1.0, 1.0] } else { size },
             center: [p("gradient_center_x") / 100.0, p("gradient_center_y") / 100.0],
-            vertical: node.toggle("vertical", image),
         })),
         NodeKind::Vignette => Some(Model::Vignette { midpoint: p("midpoint"), feather: p("feather") }),
         NodeKind::Blur if node.choice("kernel", image) == 3 => {

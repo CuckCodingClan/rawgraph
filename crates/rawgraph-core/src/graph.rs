@@ -280,9 +280,9 @@ const LUT_PARAMS: &[ParamSpec] = &[
 const GENERATOR_PARAMS: &[ParamSpec] = &[
     p("width", "Width", "px", 1.0, 8192.0, 1024.0),
     p("height", "Height", "px", 1.0, 8192.0, 1024.0),
-    choice("type", "Type", &["Gradient", "Noise", "Pattern", "Solid"], 0),
+    choice("type", "Type", &["Gradient", "Noise", "Pattern", "Solid", "Chart"], 0),
+    choice("chart", "Chart", &["SMPTE HD bars (RP 219)", "EBU 75 % bars"], 0),
     p("solid_r", "Solid red", "", -4.0, 4.0, 1.0), p("solid_g", "Solid green", "", -4.0, 4.0, 1.0), p("solid_b", "Solid blue", "", -4.0, 4.0, 1.0),
-    toggle("vertical", "Vertical gradient (legacy)", false),
     choice("gradient_style", "Gradient style", &["Linear", "Radial", "Angle", "Reflected", "Diamond"], 0),
     p("gradient_angle", "Gradient angle", "deg", -180.0, 180.0, 0.0),
     p("gradient_scale", "Gradient scale", "%", 1.0, 400.0, 100.0),

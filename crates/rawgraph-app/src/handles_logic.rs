@@ -48,8 +48,6 @@ pub struct Gradient {
     pub size: [f32; 2],
     /// Normalised origin (the `gradient_center_*` parameters / 100).
     pub center: [f32; 2],
-    /// The legacy vertical toggle adds 90 degrees.
-    pub vertical: bool,
 }
 
 /// Length of the Angle-style direction handle, in normalised units.
@@ -65,9 +63,9 @@ fn wrap_deg(a: f32) -> f32 {
 }
 
 impl Gradient {
-    /// The rendered direction in radians (angle plus the legacy vertical quarter).
+    /// The rendered direction in radians.
     pub fn radians(&self) -> f32 {
-        (self.angle + if self.vertical { 90.0 } else { 0.0 }).to_radians()
+        self.angle.to_radians()
     }
 
     fn dir(&self) -> [f32; 2] {
@@ -112,7 +110,7 @@ impl Gradient {
 
     fn set_angle_from(&mut self, v: [f32; 2]) {
         if v[0].hypot(v[1]) > 1e-6 {
-            self.angle = wrap_deg(v[1].atan2(v[0]).to_degrees() - if self.vertical { 90.0 } else { 0.0 });
+            self.angle = wrap_deg(v[1].atan2(v[0]).to_degrees());
         }
     }
 
@@ -325,7 +323,7 @@ mod tests {
     }
 
     fn g(style: u32) -> Gradient {
-        Gradient { style, angle: 30.0, scale: 0.8, scale_y: 0.8, size: [1.0, 1.0], center: [0.4, 0.55], vertical: false }
+        Gradient { style, angle: 30.0, scale: 0.8, scale_y: 0.8, size: [1.0, 1.0], center: [0.4, 0.55] }
     }
 
     #[test]
@@ -370,12 +368,10 @@ mod tests {
     }
 
     #[test]
-    fn angle_style_direction_changes_only_the_angle_and_vertical_is_respected() {
-        let mut a = g(2);
-        a.vertical = true;
-        let b = a.drag(Part::Direction, [a.center[0] + 0.1, a.center[1]]);
-        assert!((b.radians()).abs() < 1e-4, "direction points right");
-        assert!((b.angle + 90.0).abs() < 1e-3, "vertical adds 90 degrees");
+    fn angle_style_direction_changes_only_the_angle() {
+        let a = g(2);
+        let b = a.drag(Part::Direction, [a.center[0], a.center[1] + 0.1]);
+        assert!((b.angle - 90.0).abs() < 1e-3, "direction points down: {}", b.angle);
         assert_eq!((b.scale, b.center), (a.scale, a.center));
     }
 
