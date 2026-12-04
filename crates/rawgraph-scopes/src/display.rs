@@ -1,15 +1,13 @@
-//! Provisional SDR display transform.
+//! SDR display transform.
 //!
-//! This is **not** an ACES Output Transform. It is a deliberately simple,
-//! provisional SDR view transform: exposure gain, ACEScg -> linear Rec.709
-//! (Bradford-adapted, via `rawgraph_core::color::acescg_to_rec709`), an optional
-//! highlight roll-off (`SoftHighlights`) or an approximation of the ACES 1.x
-//! rendering (`AcesFit`, not a certified ACES Output Transform) and the sRGB
-//! OETF. ACES 2.0, a certified ACES Output Transform and HDR output are later
-//! work.
+//! Exposure gain, ACEScg -> linear Rec.709 (Bradford-adapted, via
+//! `rawgraph_core::color::acescg_to_rec709`), an optional highlight roll-off
+//! (`SoftHighlights`) or the ACES 2.0 SDR Output Transform (`Aces2`, 100 nit, Rec.709 limited, see
+//! [`crate::aces2`]) and the sRGB OETF. `Aces2` runs through a baked 65^3 table
+//! ([`crate::aces2_lut`]) that the GPU shader samples too. HDR output is later work.
 //!
-//! The resulting [`DisplayImage`] is intentionally *not* clamped so that scopes
-//! can show values above 1.0 and below 0.0.
+//! The resulting [`DisplayImage`] is intentionally *not* clamped for `Clip` and
+//! `SoftHighlights` so that scopes can show values above 1.0 and below 0.0; `Aces2` is in 0..1.
 //!
 //! # Output colour spaces
 //!
@@ -17,17 +15,16 @@
 //! [`DisplayTransform::apply_with_rgba8_in_space`] encode for one of the
 //! [`OutputSpace`]s (sRGB, Display P3, Adobe RGB, Rec. 2020; all D65). `Clip` and
 //! `SoftHighlights` convert ACEScg to the linear space (`acescg_to_output`), apply
-//! the tone curve per channel and encode with the space's transfer function. `AcesFit`
-//! keeps its maths up to the linear Rec.709 result (clamped to 0..1), converts that with
-//! `rec709_to_output` and encodes; its result therefore always lies inside the Rec.709
-//! gamut, in every space (the fit has no wide-gamut rendering). Neutral greys come out
-//! identical in all spaces up to the transfer curve. Extreme values behave as in sRGB:
-//! NaN counts as 0, huge and infinite neutral values come out white after clamping,
-//! negative neutral values come out black.
+//! the tone curve per channel and encode with the space's transfer function. `Aces2`
+//! is limited to Rec.709 (its result is the sRGB-encoded table value; for other spaces it is
+//! decoded, converted with `rec709_to_output` and encoded), so it always lies inside the
+//! Rec.709 gamut. Neutral greys come out identical in all spaces up to the transfer curve.
+//! NaN counts as 0, huge neutral values come out white, negative ones black.
 
+use crate::aces2_lut::{forward_encoded, inverse_encoded, view_lut};
 use rawgraph_core::color::{
-    acescg_to_output, acescg_to_rec709, invert, mul, mul_vec, rec709_to_output, srgb_eotf,
-    srgb_oetf, to_f32, OutputSpace, Transfer,
+    acescg_to_output, acescg_to_rec709, invert, mul_vec, rec709_to_output, srgb_eotf, srgb_oetf,
+    to_f32, OutputSpace, Transfer,
 };
 use rawgraph_core::ImageBuf;
 use rayon::prelude::*;
@@ -41,59 +38,42 @@ pub enum ToneMap {
     /// Extended Reinhard per channel in linear light, white point 8.0,
     /// negatives set to 0.
     SoftHighlights,
-    /// Stephen Hill's fit of the ACES 1.x RRT + sRGB ODT (input matrix, rational
-    /// curve per channel, output matrix, clamp to 0..1). Negatives into the
-    /// curve are treated as 0.
-    ///
-    /// This is an approximation of the ACES 1.x reference rendering for SDR sRGB
-    /// displays, NOT a certified ACES Output Transform. ACES 2.0 and HDR output
-    /// transforms are later work.
-    AcesFit,
+    /// ACES 2.0 Output Transform, SDR 100 nit, Rec.709 limited (OpenColorIO port in
+    /// [`crate::aces2`], baked into a 65^3 table). Output is in 0..1.
+    Aces2,
 }
 
 /// Inverse of the zero-exposure sRGB viewer. Construct once per image.
 ///
-/// Encoded components are clamped to 0..1 (NaN becomes zero). For ACES fit,
-/// saturated colours outside the fit's invertible gamut are projected by
-/// clamping the intermediate curve values; their round trip can change hue.
+/// Encoded components are clamped to 0..1 (NaN becomes zero). For `Aces2` the inverse is the
+/// baked inverse table of the exact OCIO inverse (`crate::aces2_lut`, accuracy in the module
+/// docs); display codes outside what the forward transform can reach are projected.
 pub struct InverseDisplayTransform {
     tone_map: ToneMap,
-    input_inverse: [[f64; 3]; 3],
     output_inverse: [[f64; 3]; 3],
+    input_inverse: [[f64; 3]; 3],
 }
 
 impl InverseDisplayTransform {
     pub fn new(tone_map: ToneMap) -> Self {
-        let input = if tone_map == ToneMap::AcesFit {
-            mul(&ACES_FIT_IN, &acescg_to_rec709())
-        } else {
-            acescg_to_rec709()
-        };
-        let output = ACES_FIT_OUT.map(|row| row.map(f64::from));
-        Self { tone_map, input_inverse: invert(&input), output_inverse: invert(&output) }
+        let m = acescg_to_rec709();
+        Self { tone_map, output_inverse: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], input_inverse: invert(&m) }
     }
 
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        let linear = rgb.map(|v| f64::from(srgb_eotf(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) })));
-        let values = if self.tone_map == ToneMap::AcesFit {
-            mul_vec(&self.output_inverse, linear)
-        } else { linear };
+        let code = rgb.map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
+        if self.tone_map == ToneMap::Aces2 {
+            return inverse_encoded(view_lut(), code);
+        }
+        let linear = code.map(|v| f64::from(srgb_eotf(v)));
+        let values = mul_vec(&self.output_inverse, linear);
         let scene = values.map(|y| match self.tone_map {
-            ToneMap::Clip => y,
             ToneMap::SoftHighlights => {
                 // y = x(1+x/64)/(1+x): x² + (64-64y)x - 64y = 0.
                 let b = 64.0 * (1.0 - y);
                 128.0 * y / ((b * b + 256.0 * y).sqrt() + b)
             }
-            ToneMap::AcesFit => {
-                // y = (x²+a*x-b)/(c*x²+d*x+e).
-                // Positive root of (1-c*y)x² + (a-d*y)x - (b+e*y)=0.
-                let y = y.clamp(0.0, 1.0);
-                let a = 1.0 - 0.983729 * y;
-                let b = 0.0245786 - 0.4329510 * y;
-                let c = 0.000090537 + 0.238081 * y;
-                (2.0 * c) / ((b * b + 4.0 * a * c).sqrt() + b)
-            }
+            _ => y,
         });
         mul_vec(&self.input_inverse, scene).map(|v| v as f32)
     }
@@ -141,31 +121,6 @@ const SOFT_CEILING: f32 = 1.0e15;
 /// Largest magnitude of a (gained) input channel. Infinite channels become +-INPUT_CEILING, so the
 /// matrix products cannot form `inf - inf = NaN`; 1e30 is far above anything visible (white is 1).
 const INPUT_CEILING: f32 = 1.0e30;
-
-/// ACES fit input matrix (applied to linear Rec.709).
-const ACES_FIT_IN: [[f64; 3]; 3] = [
-    [0.59719, 0.35458, 0.04823],
-    [0.07600, 0.90834, 0.01566],
-    [0.02840, 0.13383, 0.83777],
-];
-/// ACES fit output matrix.
-const ACES_FIT_OUT: [[f32; 3]; 3] = [
-    [1.60475, -0.53108, -0.07367],
-    [-0.10208, 1.10813, -0.00605],
-    [-0.00327, -0.07276, 1.07602],
-];
-
-/// Per-channel rational curve of the ACES fit; negatives and NaN count as 0.
-#[inline]
-#[allow(clippy::excessive_precision)] // published constants of the fit, kept verbatim
-fn aces_fit_curve(v: f32) -> f32 {
-    let v = if v.is_nan() {
-        0.0
-    } else {
-        v.clamp(0.0, 1.0e15)
-    };
-    (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081)
-}
 
 const LUT_SIZE: usize = 4096;
 
@@ -225,24 +180,18 @@ fn row_kernel(
             }
         };
         let (r, g, b) = (scale(s[0]), scale(s[1]), scale(s[2]));
-        if tone == ToneMap::AcesFit {
-            // `m` is the combined (input matrix * ACEScg->Rec.709) matrix here.
-            let f = |c: usize| aces_fit_curve(m[c][0] * r + m[c][1] * g + m[c][2] * b);
-            let (fr, fg, fb) = (f(0), f(1), f(2));
-            let mut o = [0.0f32; 3];
-            for c in 0..3 {
-                let v = ACES_FIT_OUT[c][0] * fr + ACES_FIT_OUT[c][1] * fg + ACES_FIT_OUT[c][2] * fb;
-                o[c] = v.clamp(0.0, 1.0);
-            }
-            if let Some(p) = post {
-                // Linear Rec.709 (inside the gamut) -> linear output space.
-                let (a, b, c) = (o[0], o[1], o[2]);
-                for k in 0..3 {
-                    o[k] = (p[k][0] * a + p[k][1] * b + p[k][2] * c).clamp(0.0, 1.0);
+        if tone == ToneMap::Aces2 {
+            // The baked table takes ACEScg and returns sRGB-encoded Rec.709 in 0..1.
+            let e = forward_encoded(view_lut(), [r, g, b]);
+            match post {
+                None => d.copy_from_slice(&e),
+                Some(p) => {
+                    // Rec.709 (inside the gamut) -> linear output space.
+                    let o = e.map(srgb_eotf);
+                    for k in 0..3 {
+                        d[k] = encode((p[k][0] * o[0] + p[k][1] * o[1] + p[k][2] * o[2]).clamp(0.0, 1.0));
+                    }
                 }
-            }
-            for c in 0..3 {
-                d[c] = encode(o[c]);
             }
             continue;
         }
@@ -251,7 +200,7 @@ fn row_kernel(
             let lin = match tone {
                 ToneMap::Clip => lin,
                 ToneMap::SoftHighlights => soft_highlights(lin),
-                ToneMap::AcesFit => lin, // handled before this match
+                ToneMap::Aces2 => lin, // handled before this match
             };
             d[c] = encode(lin);
         }
@@ -261,12 +210,7 @@ fn row_kernel(
 impl DisplayTransform {
     fn setup(&self) -> ([[f32; 3]; 3], f32) {
         let m709 = acescg_to_rec709();
-        let m = if self.tone_map == ToneMap::AcesFit {
-            // Fold the ACES fit input matrix into the colour matrix once per call.
-            to_f32(&mul(&ACES_FIT_IN, &m709))
-        } else {
-            to_f32(&m709)
-        };
+        let m = to_f32(&m709);
         (m, 2f32.powf(self.exposure_ev))
     }
 
@@ -360,12 +304,11 @@ impl DisplayTransform {
 }
 
 /// Matrices of the transform into a non-sRGB space: the colour matrix the kernel applies
-/// first (for `AcesFit` with the fit's input matrix folded in) and, for `AcesFit`, the
-/// linear Rec.709 -> `space` matrix applied after the fit.
+/// first (unused by `Aces2`, which goes through the table) and, for `Aces2`, the linear
+/// Rec.709 -> `space` matrix applied after the table.
 fn space_setup(tone: ToneMap, space: OutputSpace) -> ([[f32; 3]; 3], Option<[[f32; 3]; 3]>) {
-    if tone == ToneMap::AcesFit {
-        let m = to_f32(&mul(&ACES_FIT_IN, &acescg_to_rec709()));
-        (m, Some(to_f32(&rec709_to_output(space))))
+    if tone == ToneMap::Aces2 {
+        (to_f32(&acescg_to_output(space)), Some(to_f32(&rec709_to_output(space))))
     } else {
         (to_f32(&acescg_to_output(space)), None)
     }
@@ -510,7 +453,7 @@ mod inverse_tests {
 
     #[test]
     fn neutral_codes_round_trip_through_actual_view() {
-        for tone_map in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit] {
+        for tone_map in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2] {
             let inverse = InverseDisplayTransform::new(tone_map);
             let mut image = ImageBuf::new(1024, 1);
             for (i, pixel) in image.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
