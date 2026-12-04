@@ -16,11 +16,16 @@ depth-model = ["rawgraph-engine/depth-model"]
 [dependencies]
 rawgraph-core.workspace = true
 rawgraph-engine = { path = "../rawgraph-engine", default-features = false }
+rawgraph-gpu = { path = "../rawgraph-gpu" }
 rawgraph-io = { path = "../rawgraph-io" }
 rawgraph-project = { path = "../rawgraph-project" }
 rawgraph-scope-prep = { path = "../rawgraph-scope-prep" }
 rawgraph-scopes = { path = "../rawgraph-scopes" }
-slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "renderer-femtovg-wgpu", "unstable-wgpu-30", "compat-1-2"] }
+# The very wgpu rawgraph-gpu and Slint (wgpu 30) share: one crate in the lock file, so the
+# Device/Queue/Texture types are the same on both sides.
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan"] }
+pollster = "1"
 
 [build-dependencies]
 slint-build = "=1.19.1"

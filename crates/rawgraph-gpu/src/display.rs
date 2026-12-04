@@ -277,6 +277,9 @@ const DISPLAY_TARGET_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_B
     .union(wgpu::TextureUsages::STORAGE_BINDING)
     .union(wgpu::TextureUsages::COPY_SRC);
 
+/// [`DISPLAY_TARGET_USAGE`] plus what a UI toolkit that draws the texture itself (Slint) demands.
+const UI_TARGET_USAGE: wgpu::TextureUsages = DISPLAY_TARGET_USAGE.union(wgpu::TextureUsages::RENDER_ATTACHMENT);
+
 /// Display transform into an `Rgba8Unorm` texture (already sRGB-encoded, alpha 1), for direct
 /// presentation. The texture has `TEXTURE_BINDING | STORAGE_BINDING | COPY_SRC` usage.
 pub fn display_texture(
@@ -373,14 +376,18 @@ impl DisplayTarget {
     /// Allocates the target. Fails with `EmptyImage`/`TooLarge` or [`GpuError::OutOfMemory`];
     /// the context stays usable after an error.
     pub fn new(ctx: &GpuContext, width: u32, height: u32) -> Result<Self, GpuError> {
-        let texture = create_texture(
-            ctx,
-            "rawgraph display target",
-            width,
-            height,
-            wgpu::TextureFormat::Rgba8Unorm,
-            DISPLAY_TARGET_USAGE,
-        )?;
+        Self::with_usage(ctx, width, height, DISPLAY_TARGET_USAGE)
+    }
+
+    /// Like [`DisplayTarget::new`] with `RENDER_ATTACHMENT` added, which Slint requires of a
+    /// texture it imports (`slint::Image::try_from(wgpu::Texture)` needs `Rgba8Unorm`,
+    /// `TEXTURE_BINDING` and `RENDER_ATTACHMENT`). Clone [`DisplayTarget::texture`] to hand it over.
+    pub fn new_for_ui(ctx: &GpuContext, width: u32, height: u32) -> Result<Self, GpuError> {
+        Self::with_usage(ctx, width, height, UI_TARGET_USAGE)
+    }
+
+    fn with_usage(ctx: &GpuContext, width: u32, height: u32, usage: wgpu::TextureUsages) -> Result<Self, GpuError> {
+        let texture = create_texture(ctx, "rawgraph display target", width, height, wgpu::TextureFormat::Rgba8Unorm, usage)?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Ok(Self { texture, view, width, height })
     }
@@ -607,4 +614,17 @@ fn read_samples(ctx: &GpuContext, t: &SampleTargets, staging: &wgpu::Buffer, rgb
     }
     staging.unmap();
     Ok(())
+}
+
+#[cfg(test)]
+mod ui_usage_tests {
+    use super::*;
+
+    #[test]
+    fn ui_usage_adds_render_attachment_only() {
+        assert!(UI_TARGET_USAGE.contains(wgpu::TextureUsages::RENDER_ATTACHMENT));
+        assert!(UI_TARGET_USAGE.contains(wgpu::TextureUsages::TEXTURE_BINDING));
+        assert!(UI_TARGET_USAGE.contains(DISPLAY_TARGET_USAGE));
+        assert!(!DISPLAY_TARGET_USAGE.contains(wgpu::TextureUsages::RENDER_ATTACHMENT));
+    }
 }
