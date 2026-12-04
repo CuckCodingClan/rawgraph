@@ -25,6 +25,7 @@ mod render;
 mod scopes;
 mod shot;
 mod thumbs;
+mod viewer;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -725,6 +726,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move |down| ctx.borrow_mut().app.gesture = down
     });
     editors::wire(&ui, &ctx);
+    viewer::wire(&ui);
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {
