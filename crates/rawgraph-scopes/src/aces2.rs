@@ -377,3 +377,152 @@ fn chroma_compress_inv(jmh: F3, j: f32, mnorm: f32, pr: &Resolved, pc: &ChromaPa
     }
     [j, m, h]
 }
+
+// ---- tables ------------------------------------------------------------------------------
+
+fn lerpf(a: f32, b: f32, t: f32) -> f32 {
+    a + t * (b - a)
+}
+
+fn unit_corner(i: usize) -> F3 {
+    let f = |k: usize| if (i + k) % CORNERS < 3 { 1.0 } else { 0.0 };
+    [f(1), f(5), f(3)]
+}
+
+fn scale3(s: f32, v: F3) -> F3 {
+    v.map(|x| s * x)
+}
+
+/// `build_limiting_cusp_corners_tables`.
+fn limiting_corners(p: &JMhParams, peak: f32) -> ([F3; TOTAL_CORNERS], [F3; TOTAL_CORNERS]) {
+    let mut t_rgb = [[0.0; 3]; CORNERS];
+    let mut t_jmh = [[0.0; 3]; CORNERS];
+    let mut min_i = 0;
+    for i in 0..CORNERS {
+        t_rgb[i] = scale3(peak / REF_LUM, unit_corner(i));
+        t_jmh[i] = rgb_to_jmh(t_rgb[i], p);
+        if t_jmh[i][2] < t_jmh[min_i][2] {
+            min_i = i;
+        }
+    }
+    let mut rgb = [[0.0; 3]; TOTAL_CORNERS];
+    let mut jmh = [[0.0; 3]; TOTAL_CORNERS];
+    for i in 0..CORNERS {
+        rgb[i + 1] = t_rgb[(i + min_i) % CORNERS];
+        jmh[i + 1] = t_jmh[(i + min_i) % CORNERS];
+    }
+    rgb[0] = rgb[CORNERS];
+    rgb[CORNERS + 1] = rgb[1];
+    jmh[0] = jmh[CORNERS];
+    jmh[CORNERS + 1] = jmh[1];
+    jmh[0][2] -= HUE_LIMIT;
+    jmh[CORNERS + 1][2] += HUE_LIMIT;
+    (rgb, jmh)
+}
+
+/// `find_reach_corners_table`.
+fn reach_corners(p: &JMhParams, limit_j: f32, max_source: f32) -> [F3; TOTAL_CORNERS] {
+    let limit_a = j_to_a(limit_j, p.inv_cz);
+    let mut t = [[0.0; 3]; CORNERS];
+    let mut min_i = 0;
+    for i in 0..CORNERS {
+        let v = unit_corner(i);
+        let (mut lower, mut upper) = (0.0f32, max_source);
+        while upper - lower > REACH_CUSP_TOLERANCE {
+            let test = (lower + upper) / 2.0;
+            let a = rgb_to_aab(scale3(test, v), p)[0];
+            if a < limit_a {
+                lower = test;
+            } else {
+                upper = test;
+            }
+            if a == limit_a {
+                break;
+            }
+        }
+        t[i] = rgb_to_jmh(scale3(upper, v), p);
+        if t[i][2] < t[min_i][2] {
+            min_i = i;
+        }
+    }
+    let mut jmh = [[0.0; 3]; TOTAL_CORNERS];
+    for i in 0..CORNERS {
+        jmh[i + 1] = t[(i + min_i) % CORNERS];
+    }
+    jmh[0] = jmh[CORNERS];
+    jmh[CORNERS + 1] = jmh[1];
+    jmh[0][2] -= HUE_LIMIT;
+    jmh[CORNERS + 1][2] += HUE_LIMIT;
+    jmh
+}
+
+/// `extract_sorted_cube_hues`: merge of two sorted hue lists; returns (hues, count).
+fn sorted_hues(reach: &[F3; TOTAL_CORNERS], disp: &[F3; TOTAL_CORNERS]) -> ([f32; 12], usize) {
+    let mut out = [0.0f32; 12];
+    let (mut idx, mut ri, mut di) = (0, 1, 1);
+    while ri < CORNERS + 1 || di < CORNERS + 1 {
+        let (rh, dh) = (reach[ri.min(CORNERS + 1)][2], disp[di.min(CORNERS + 1)][2]);
+        if ri >= CORNERS + 1 {
+            out[idx] = dh;
+            di += 1;
+        } else if di >= CORNERS + 1 {
+            out[idx] = rh;
+            ri += 1;
+        } else if rh == dh {
+            out[idx] = rh;
+            ri += 1;
+            di += 1;
+        } else if rh < dh {
+            out[idx] = rh;
+            ri += 1;
+        } else {
+            out[idx] = dh;
+            di += 1;
+        }
+        idx += 1;
+    }
+    (out, idx)
+}
+
+fn hue_interval(samples: usize, lower: f32, upper: f32, t: &mut [f32; TABLE], base: usize) {
+    let delta = (upper - lower) / samples as f32;
+    for i in 0..samples {
+        t[base + i] = lower + i as f32 * delta;
+    }
+}
+
+/// `build_hue_table`.
+fn build_hue_table(t: &mut [f32; TABLE], hues: &[f32; 12], unique: usize) {
+    let ideal = NOMINAL as f32 / HUE_LIMIT;
+    let mut counts = [0usize; 14];
+    let mut last_idx = usize::MAX;
+    let mut min_index = if hues[0] == 0.0 { 0 } else { 1 };
+    for k in 0..unique {
+        let mut nominal = ((hues[k] * ideal).round() as usize).max(min_index).min(NOMINAL - 1);
+        if last_idx == nominal {
+            if k > 1 && counts[k - 2] != counts[k - 1].wrapping_sub(1) {
+                counts[k - 1] -= 1;
+            } else {
+                nominal += 1;
+            }
+        }
+        counts[k] = nominal.min(NOMINAL - 1);
+        last_idx = nominal;
+        min_index = nominal;
+    }
+    let mut total = 0;
+    let mut i = 0;
+    hue_interval(counts[i], 0.0, hues[i], t, total + 1);
+    total += counts[i];
+    i += 1;
+    while i != unique {
+        let n = counts[i] - counts[i - 1];
+        hue_interval(n, hues[i - 1], hues[i], t, total + 1);
+        total += n;
+        i += 1;
+    }
+    hue_interval(NOMINAL - total, hues[i - 1], HUE_LIMIT, t, total + 1);
+    t[0] = t[NOMINAL] - HUE_LIMIT;
+    t[UPPER_WRAP] = t[1] + HUE_LIMIT;
+    t[UPPER_WRAP + 1] = t[2] + HUE_LIMIT;
+}
