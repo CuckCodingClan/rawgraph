@@ -1,10 +1,11 @@
-//! Gallery thumbnails: produced on one background thread, delivered to the UI as raw RGBA.
+//! Gallery thumbnails. A small worker pool decodes them in the background and hands raw RGBA to the UI.
 //! The JPEG disk cache is shared with the egui app (same folder, key and codec settings): a hit is
-//! decoded from the cache, a miss decodes the file's embedded preview (or a small proxy) and
-//! stores it.
+//! decoded from the cache, a miss decodes the file's embedded preview (or a small proxy), then stores
+//! it. Waiting jobs are taken visible-first: the rows on screen, then the nearest ones.
 
+use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use rawgraph_project::ThumbCache;
 
@@ -16,18 +17,27 @@ pub const CACHE_QUALITY: u8 = 85;
 /// Size budget of the thumbnail cache on disk (1 GiB).
 pub const CACHE_BUDGET: u64 = 1 << 30;
 
+pub type Rgba = (u32, u32, Vec<u8>);
+
+#[derive(Clone, Debug)]
 pub struct Job {
+    /// Row of the gallery model.
     pub index: usize,
+    /// `ImageId` of the row (checked on delivery: rows may have moved).
+    pub id: u64,
     pub path: PathBuf,
     /// Content hash of the entry (the cache key); empty = not cacheable.
     pub hash: String,
 }
 
+pub enum Outcome {
+    Ready(Rgba),
+    Failed(String),
+}
+
 pub fn open_cache(dir: &std::path::Path) -> Option<Arc<ThumbCache>> {
     ThumbCache::new(dir, CACHE_BUDGET).map_err(|e| eprintln!("thumbnail cache: {e}")).ok().map(Arc::new)
 }
-
-type Rgba = (u32, u32, Vec<u8>);
 
 /// JPEG bytes of an RGBA thumbnail; alpha is dropped.
 pub fn encode_jpeg(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
@@ -50,71 +60,149 @@ pub fn decode_jpeg(bytes: &[u8]) -> Option<Rgba> {
 }
 
 /// The cache in front of `decode`: a usable hit wins, otherwise decode and store.
-pub fn fetch(cache: Option<&ThumbCache>, hash: &str, decode: impl FnOnce() -> Option<Rgba>) -> Option<Rgba> {
+pub fn fetch(cache: Option<&ThumbCache>, hash: &str, decode: impl FnOnce() -> Result<Rgba, String>) -> Result<Rgba, String> {
     let Some(cache) = cache.filter(|_| !hash.is_empty()) else { return decode() };
     if let Some(t) = cache.get(hash, CACHE_KEY).as_deref().and_then(decode_jpeg) {
-        return Some(t);
+        return Ok(t);
     }
     let t = decode()?;
     if let Some(bytes) = encode_jpeg(t.0, t.1, &t.2) {
         // A full disk or a locked file only means the next start decodes again.
         let _ = cache.put(hash, CACHE_KEY, &bytes);
     }
-    Some(t)
+    Ok(t)
 }
 
-/// Runs the jobs in order; `done` gets (index, width, height, rgba) per photo.
-/// `stale` is polled before each job so a project switch or a new filter stops the old queue.
-pub fn load(jobs: Vec<Job>, cache: Option<Arc<ThumbCache>>, stale: impl Fn() -> bool + Send + 'static, done: impl Fn(usize, u32, u32, Vec<u8>) + Send + 'static) {
-    std::thread::Builder::new()
-        .name("rawgraph-thumbs".into())
-        .spawn(move || {
-            for job in jobs {
-                if stale() {
+/// Waiting jobs; `pop` returns the one closest to the visible rows (ties: lower row first).
+#[derive(Default)]
+pub struct Scheduler {
+    pending: Vec<Job>,
+    visible: Range<usize>,
+}
+
+impl Scheduler {
+    /// Replaces the waiting jobs; the visible range is kept.
+    pub fn replace(&mut self, jobs: Vec<Job>) {
+        self.pending = jobs;
+    }
+
+    pub fn set_visible(&mut self, visible: Range<usize>) {
+        self.visible = visible;
+    }
+
+    /// 0 for a visible row, else the number of rows to the visible range.
+    fn distance(&self, index: usize) -> usize {
+        if index < self.visible.start {
+            self.visible.start - index
+        } else if index >= self.visible.end {
+            index + 1 - self.visible.end
+        } else {
+            0
+        }
+    }
+
+    pub fn pop(&mut self) -> Option<Job> {
+        let best = (0..self.pending.len()).min_by_key(|&i| (self.distance(self.pending[i].index), self.pending[i].index))?;
+        Some(self.pending.swap_remove(best))
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+struct State {
+    sched: Scheduler,
+    /// Bumped by `replace`; results of an older generation are dropped.
+    epoch: u64,
+    shutdown: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    wake: Condvar,
+}
+
+fn lock(s: &Shared) -> MutexGuard<'_, State> {
+    s.state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub type Decoder = Arc<dyn Fn(&Job) -> Result<Rgba, String> + Send + Sync>;
+pub type Deliver = Arc<dyn Fn(Job, Outcome) + Send + Sync>;
+
+pub struct Pool {
+    shared: Arc<Shared>,
+}
+
+/// Half the cores (2..=6): the viewer keeps the rest.
+pub fn worker_count() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 6)
+}
+
+impl Pool {
+    /// The real pool: files decoded by `rawgraph_io::load_thumbnail` behind the disk cache.
+    pub fn new(cache: Option<Arc<ThumbCache>>, deliver: Deliver) -> Self {
+        let decoder: Decoder = Arc::new(move |job| {
+            fetch(cache.as_deref(), &job.hash, || rawgraph_io::load_thumbnail(&job.path, SIZE).map_err(|e| e.to_string()))
+        });
+        Self::with_decoder(worker_count(), decoder, deliver)
+    }
+
+    pub fn with_decoder(workers: usize, decode: Decoder, deliver: Deliver) -> Self {
+        let shared = Arc::new(Shared { state: Mutex::new(State { sched: Scheduler::default(), epoch: 0, shutdown: false }), wake: Condvar::new() });
+        for n in 0..workers.max(1) {
+            let (shared, decode, deliver) = (shared.clone(), decode.clone(), deliver.clone());
+            let _ = std::thread::Builder::new().name(format!("rawgraph-thumb-{n}")).spawn(move || worker(&shared, &*decode, &*deliver));
+        }
+        Self { shared }
+    }
+
+    /// Forgets everything queued (and ignores jobs in flight), queues `jobs`.
+    pub fn replace(&self, jobs: Vec<Job>) {
+        let mut s = lock(&self.shared);
+        s.epoch += 1;
+        s.sched.replace(jobs);
+        self.shared.wake.notify_all();
+    }
+
+    /// The rows on screen changed: waiting jobs are re-prioritised.
+    pub fn set_visible(&self, visible: Range<usize>) {
+        lock(&self.shared).sched.set_visible(visible);
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        lock(&self.shared).shutdown = true;
+        self.shared.wake.notify_all();
+    }
+}
+
+fn worker(shared: &Shared, decode: &(dyn Fn(&Job) -> Result<Rgba, String> + Send + Sync), deliver: &(dyn Fn(Job, Outcome) + Send + Sync)) {
+    loop {
+        let (job, epoch) = {
+            let mut s = lock(shared);
+            loop {
+                if s.shutdown {
                     return;
                 }
-                let t = fetch(cache.as_deref(), &job.hash, || rawgraph_io::load_thumbnail(&job.path, SIZE).ok());
-                if let Some((w, h, rgba)) = t {
-                    done(job.index, w, h, rgba);
+                if let Some(job) = s.sched.pop() {
+                    break (job, s.epoch);
                 }
+                s = shared.wake.wait(s).unwrap_or_else(PoisonError::into_inner);
             }
-        })
-        .expect("spawn thumbnail thread");
+        };
+        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&job))) {
+            Ok(Ok(t)) => Outcome::Ready(t),
+            Ok(Err(e)) => Outcome::Failed(e),
+            Err(_) => Outcome::Failed("decoder panicked".into()),
+        };
+        if lock(shared).epoch == epoch {
+            deliver(job, outcome);
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("rawgraph-slint-thumbs-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn jpeg_round_trip_keeps_size() {
-        let rgba: Vec<u8> = (0..16 * 8).flat_map(|i| [(i % 256) as u8, 100, 50, 255]).collect();
-        let bytes = encode_jpeg(16, 8, &rgba).unwrap();
-        let (w, h, back) = decode_jpeg(&bytes).unwrap();
-        assert_eq!((w, h, back.len()), (16, 8, 16 * 8 * 4));
-        assert!(encode_jpeg(16, 8, &rgba[..10]).is_none());
-        assert!(decode_jpeg(b"not a jpeg").is_none());
-    }
-
-    #[test]
-    fn fetch_stores_on_miss_and_serves_the_hit() {
-        let dir = scratch("fetch");
-        let cache = ThumbCache::new(&dir, CACHE_BUDGET).unwrap();
-        let rgba = vec![90u8; 8 * 8 * 4];
-        let first = fetch(Some(&cache), "abc123", || Some((8, 8, rgba.clone()))).unwrap();
-        assert_eq!((first.0, first.1), (8, 8));
-        // Second call must not decode.
-        let second = fetch(Some(&cache), "abc123", || panic!("served from the cache")).unwrap();
-        assert_eq!((second.0, second.1), (8, 8));
-        // No hash: no cache involved.
-        assert!(fetch(Some(&cache), "", || None).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

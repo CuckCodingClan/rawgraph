@@ -61,6 +61,7 @@ export component MainWindow inherits Window {
     callback select-image(int);
     callback gallery-key(string) -> bool;
     callback gallery-filter(int, int, int, int, bool);
+    callback gallery-visible-range(int, int);
     in property <bool> mode-shown;
     in property <bool> individual;
     in property <string> mode-note;
@@ -141,6 +142,7 @@ export component MainWindow inherits Window {
             active: !root.picking;
             select(i) => { root.select-image(i); }
             key(t) => { root.gallery-key(t) }
+            visible-range(first, last) => { root.gallery-visible-range(first, last); }
             filter-changed(rating, flag, label, sort, descending) => { root.gallery-filter(rating, flag, label, sort, descending); }
         }
     }
