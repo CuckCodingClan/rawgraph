@@ -71,3 +71,4 @@ Reihenfolge nach meinem Vorschlag; Details im [Fahrplan](roadmap.md).
 13. **Scopes:** HDR-Skalen, CIE-Farbtafel, Vergleich mit Resolve an Testbildern.
 14. **Arbeitsbereiche:** Scopes und Clean Feed auf drittem und viertem Monitor.
 15. **Betrieb:** Installer, Signatur, macOS und Linux (HEIC dort ohne Encoder).
+16. **Virtuelle Webcam als Ausgabe:** ein Node, der das Ergebnis des Graphen live als virtuelle Kamera bereitstellt (z. B. eine bearbeitete Live Capture für Teams, Zoom, OBS). Zuerst Windows, später macOS und Linux; Details im [Fahrplan](roadmap.md).

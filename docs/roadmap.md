@@ -46,6 +46,7 @@ See the [RawGraph design rules](../README.md#design-rule-dimensions-and-position
 - [ ] Source/folder and image-sequence nodes; metadata filter/split nodes with multiple named ranges and explicit unmatched handling.
 - [ ] Analysis filters for image measures such as brightness; make heuristic nature clear. Support configurable flash-related filtering.
 - [ ] Merge/collect and export nodes with defined ordering, duplicate, partial-failure, and retry behavior.
+- [ ] Virtual Webcam output node: publish the graph result live as a virtual camera device that video-call and streaming apps (Teams, Zoom, OBS, browsers) can select, e.g. a Live Capture source graded through the graph. Windows first (Media Foundation virtual camera, Windows 11 `MFCreateVirtualCamera`; check the Windows 10 fallback), later macOS (CoreMediaIO camera extension) and Linux (v4l2loopback). Defined output size, frame rate and SDR encoding (display transform applied, like the viewer), explicit Start/Stop with nothing published until started, and behaviour when the graph cannot keep up (repeat the last frame).
 - [ ] Rust graph evaluator with validation, bounded scheduling, progress, cancellation, caching, logs, and reproducible execution.
 - [ ] Demonstrate end-to-end: folder → ISO ranges → separate noise-reduction settings → merge → export.
 
