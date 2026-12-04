@@ -1,4 +1,5 @@
 mod app;
+mod gpu;
 mod live_save;
 mod provider;
 mod render;
@@ -132,6 +133,39 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     request_render(c);
 }
 
+/// Picks the Slint backend. Returns the `rawgraph-gpu` context when Slint renders through the wgpu
+/// device we created, `None` when the software renderer is used (and says why in the note).
+fn select_backend() -> (Option<Arc<rawgraph_gpu::GpuContext>>, String) {
+    let software = || slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select();
+    if std::env::var_os("RAWGRAPH_SOFTWARE").is_some() {
+        return match software() {
+            Ok(()) => (None, "software renderer (RAWGRAPH_SOFTWARE)".into()),
+            Err(e) => (None, format!("default Slint backend ({e})")),
+        };
+    }
+    let setup = match gpu::GpuSetup::new() {
+        Ok(s) => s,
+        Err(e) => {
+            let note = match software() {
+                Ok(()) => format!("software renderer ({e})"),
+                Err(e2) => format!("default Slint backend ({e}; {e2})"),
+            };
+            return (None, note);
+        }
+    };
+    match slint::BackendSelector::new().require_wgpu_30(setup.configuration()).select() {
+        Ok(()) => (Some(setup.context()), format!("GPU {}", setup.summary())),
+        Err(e) => {
+            // `select` fails without having installed a backend, so the software one can still be set.
+            let note = match software() {
+                Ok(()) => format!("software renderer (Slint wgpu: {e})"),
+                Err(e2) => format!("default Slint backend (Slint wgpu: {e}; {e2})"),
+            };
+            (None, note)
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut data_dir = None;
     let mut args = std::env::args_os().skip(1);
@@ -142,9 +176,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let path = app::library_path(data_dir);
     let library = Library::open(&path).map_err(|e| format!("Project library unavailable ({}): {e}", path.display()))?;
+    // GPU first: our own wgpu device shared with Slint (femtovg-wgpu renderer) and rawgraph-gpu.
+    // No adapter, or Slint refusing the device: software renderer and CPU viewer.
+    let (gpu_ctx, backend_note) = select_backend();
     let ui = MainWindow::new()?;
+    eprintln!("rawgraph-slint: {backend_note}");
     let provider = Arc::new(Provider::default());
-    let renderer = Renderer::spawn(provider.clone(), ui.as_weak());
+    let renderer = Renderer::spawn(provider.clone(), ui.as_weak(), gpu_ctx);
     let ctx: Shared = Rc::new(RefCell::new(Ctx { app: App::new(library), renderer, provider, epoch: Arc::new(AtomicU64::new(0)) }));
 
     let refresh_projects = {

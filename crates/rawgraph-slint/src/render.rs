@@ -1,6 +1,9 @@
-//! Render worker: the UI thread sends the newest (graph, node, image); the worker
-//! drops everything but the latest request, evaluates on the CPU and applies the
-//! display transform. Results come back through the Slint event loop.
+//! Render worker: the UI thread sends the newest (graph, node, image); the worker drops everything
+//! but the latest request and renders it. With a GPU the base is evaluated on the CPU once per
+//! image, uploaded, the tail chain and the display transform run on the GPU into a texture, and
+//! the UI thread wraps that texture in a `slint::Image` (no pixel copies). Without a GPU, or when
+//! the GPU path fails, the picture is evaluated and display-transformed on the CPU.
+//! Results come back through the Slint event loop.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -8,9 +11,11 @@ use std::time::Instant;
 
 use rawgraph_core::{Graph, ImageId, NodeId};
 use rawgraph_engine::{CancelToken, Evaluator};
+use rawgraph_gpu::GpuContext;
 use rawgraph_scopes::{DisplayTransform, ToneMap};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
+use crate::gpu::{gpu_nodes, gpu_tone, BaseKey, GpuViewer};
 use crate::provider::Provider;
 use crate::MainWindow;
 
@@ -26,15 +31,155 @@ pub struct Renderer {
     generation: Arc<AtomicU64>,
 }
 
+/// After this many GPU failures in a row the worker stays on the CPU.
+const MAX_GPU_FAILURES: u32 = 3;
+
+/// Which path made a frame (the status text names it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    Gpu,
+    Cpu,
+}
+
+/// "3840 × 2560 · GPU 12 ms"; a CPU frame that replaced a failed GPU frame says why.
+pub fn status_line(width: u32, height: u32, path: Path, ms: u128, note: Option<&str>) -> String {
+    let name = match path {
+        Path::Gpu => "GPU",
+        Path::Cpu => "CPU",
+    };
+    match note {
+        Some(n) => format!("{width} × {height} · {name} {ms} ms ({n})"),
+        None => format!("{width} × {height} · {name} {ms} ms"),
+    }
+}
+
+/// Counts consecutive GPU failures; a lost device or `MAX_GPU_FAILURES` in a row switches the
+/// GPU off for the rest of the session. A success resets the count.
+#[derive(Default, Debug)]
+pub struct GpuGate {
+    failures: u32,
+    off: bool,
+}
+
+impl GpuGate {
+    pub fn usable(&self) -> bool {
+        !self.off
+    }
+
+    pub fn success(&mut self) {
+        self.failures = 0;
+    }
+
+    pub fn failure(&mut self, device_lost: bool) {
+        self.failures += 1;
+        if device_lost || self.failures >= MAX_GPU_FAILURES {
+            self.off = true;
+        }
+    }
+}
+
+enum Frame {
+    /// A texture rendered on the GPU (`Send`; the `Image` is built on the UI thread).
+    Gpu { texture: wgpu::Texture, width: u32, height: u32 },
+    Cpu { width: u32, height: u32, rgba: Vec<u8>, note: Option<String> },
+}
+
+enum GpuOutcome {
+    Frame(Frame),
+    /// Evaluation (not the GPU) failed: report it, do not fall back.
+    Error(String),
+    /// The GPU failed or is unsuitable for this picture: use the CPU for this frame.
+    Fallback(String),
+}
+
+struct Worker {
+    eval: Evaluator,
+    viewer: Option<GpuViewer>,
+    gate: GpuGate,
+}
+
+impl Worker {
+    fn render(&mut self, req: &Request, provider: &Provider) -> Result<(Frame, Path), String> {
+        let mut note = None;
+        if self.viewer.is_some() && self.gate.usable() {
+            match self.render_gpu(req, provider) {
+                GpuOutcome::Frame(f) => {
+                    self.gate.success();
+                    return Ok((f, Path::Gpu));
+                }
+                GpuOutcome::Error(e) => return Err(e),
+                GpuOutcome::Fallback(reason) => {
+                    let lost = self.viewer.as_ref().is_some_and(GpuViewer::device_lost);
+                    self.gate.failure(lost);
+                    if let Some(v) = self.viewer.as_mut() {
+                        v.reset();
+                    }
+                    eprintln!("GPU path failed, using the CPU for this frame: {reason}");
+                    note = Some(format!("GPU failed: {reason}"));
+                }
+            }
+        }
+        self.render_cpu(req, provider, note).map(|f| (f, Path::Cpu))
+    }
+
+    fn render_cpu(&mut self, req: &Request, provider: &Provider, note: Option<String>) -> Result<Frame, String> {
+        let img = self.eval.eval_image(&req.graph, req.node, req.image, provider, &CancelToken::new()).map_err(|e| e.to_string())?;
+        let (_, rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
+        Ok(Frame::Cpu { width: img.width(), height: img.height(), rgba, note })
+    }
+
+    fn render_gpu(&mut self, req: &Request, provider: &Provider) -> GpuOutcome {
+        let Some(viewer) = self.viewer.as_mut() else { return GpuOutcome::Fallback("no GPU".into()) };
+        let cancel = CancelToken::new();
+        let plan = match self.eval.plan_tail_gpu(&req.graph, req.node, req.image, provider) {
+            Ok(p) => p,
+            Err(e) => return GpuOutcome::Error(e.to_string()),
+        };
+        let key = BaseKey { image: req.image, fingerprint: plan.base_fingerprint };
+        if !viewer.has_base(&key) {
+            let base = match self.eval.eval_base(&req.graph, &plan, req.image, provider, &cancel) {
+                Ok(b) => b,
+                Err(e) => return GpuOutcome::Error(e.to_string()),
+            };
+            if let Err(e) = viewer.set_base(key, &base) {
+                return GpuOutcome::Fallback(e.to_string());
+            }
+        }
+        // The edge-aware base of a local tone operation is estimated on the CPU and cached by id.
+        let mut grids = Vec::with_capacity(plan.ops.len());
+        for (i, op) in plan.ops.iter().enumerate() {
+            if matches!(op, rawgraph_engine::TailOp::LocalTone { .. }) {
+                match self.eval.tail_grid(&req.graph, &plan, i, req.image, provider, &cancel) {
+                    Ok(g) => grids.push(Some(g)),
+                    Err(e) => return GpuOutcome::Error(e.to_string()),
+                }
+            } else {
+                grids.push(None);
+            }
+        }
+        let Some((width, height)) = viewer.base_size() else { return GpuOutcome::Fallback("no base on the GPU".into()) };
+        let nodes = match gpu_nodes(&plan.ops, &grids, (width, height)) {
+            Ok(n) => n,
+            Err(e) => return GpuOutcome::Fallback(e.to_string()),
+        };
+        match viewer.render(&nodes, 0.0, gpu_tone(ToneMap::Aces2)) {
+            Ok(texture) => GpuOutcome::Frame(Frame::Gpu { texture, width, height }),
+            Err(e) => GpuOutcome::Fallback(e.to_string()),
+        }
+    }
+}
+
 impl Renderer {
-    pub fn spawn(provider: Arc<Provider>, ui: slint::Weak<MainWindow>) -> Self {
+    /// `gpu` is the context on the device Slint renders with (see `gpu::GpuSetup`); `None` renders
+    /// on the CPU only.
+    pub fn spawn(provider: Arc<Provider>, ui: slint::Weak<MainWindow>, gpu: Option<Arc<GpuContext>>) -> Self {
         let (tx, rx) = mpsc::channel::<Request>();
         let generation = Arc::new(AtomicU64::new(0));
         let latest = generation.clone();
         std::thread::Builder::new()
             .name("rawgraph-render".into())
             .spawn(move || {
-                let mut eval = Evaluator::new();
+                let mut worker = Worker { eval: Evaluator::new(), viewer: gpu.map(GpuViewer::new), gate: GpuGate::default() };
                 while let Ok(mut req) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
                         req = newer;
@@ -43,22 +188,25 @@ impl Renderer {
                         continue;
                     }
                     let start = Instant::now();
-                    let result = eval
-                        .eval_image(&req.graph, req.node, req.image, provider.as_ref(), &CancelToken::new())
-                        .map_err(|e| e.to_string())
-                        .map(|img| {
-                            let (_, rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
-                            (img.width(), img.height(), rgba)
-                        });
+                    let result = worker.render(&req, provider.as_ref());
+                    let ms = start.elapsed().as_millis();
                     let (gate, generation) = (latest.clone(), req.generation);
                     let _ = ui.upgrade_in_event_loop(move |ui| {
                         if gate.load(Ordering::SeqCst) != generation {
                             return;
                         }
                         match result {
-                            Ok((w, h, bytes)) => {
-                                ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&bytes, w, h)));
-                                ui.set_status(format!("{w} × {h} · CPU {} ms", start.elapsed().as_millis()).into());
+                            Ok((Frame::Gpu { texture, width, height }, path)) => match Image::try_from(texture) {
+                                // Slint keeps this clone of the texture alive while it shows it.
+                                Ok(image) => {
+                                    ui.set_photo(image);
+                                    ui.set_status(status_line(width, height, path, ms, None).into());
+                                }
+                                Err(e) => ui.set_status(format!("GPU texture rejected by Slint: {e}").into()),
+                            },
+                            Ok((Frame::Cpu { width, height, rgba, note }, path)) => {
+                                ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height)));
+                                ui.set_status(status_line(width, height, path, ms, note.as_deref()).into());
                             }
                             Err(e) => ui.set_status(e.into()),
                         }
@@ -73,5 +221,33 @@ impl Renderer {
     pub fn request(&self, graph: Graph, node: NodeId, image: ImageId) {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.tx.send(Request { generation, graph, node, image });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_names_the_path_and_the_time() {
+        assert_eq!(status_line(3840, 2560, Path::Gpu, 12, None), "3840 × 2560 · GPU 12 ms");
+        assert_eq!(status_line(10, 20, Path::Cpu, 5, Some("GPU failed: x")), "10 × 20 · CPU 5 ms (GPU failed: x)");
+    }
+
+    #[test]
+    fn gate_switches_off_after_repeated_failures_or_a_lost_device() {
+        let mut g = GpuGate::default();
+        assert!(g.usable());
+        g.failure(false);
+        g.failure(false);
+        g.success();
+        g.failure(false);
+        g.failure(false);
+        assert!(g.usable(), "a success resets the count");
+        g.failure(false);
+        assert!(!g.usable());
+        let mut lost = GpuGate::default();
+        lost.failure(true);
+        assert!(!lost.usable());
     }
 }

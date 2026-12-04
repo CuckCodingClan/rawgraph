@@ -4,7 +4,7 @@ Goal: replace the egui frontend (`rawgraph-app`) by a Slint frontend (`rawgraph-
 until Slint reaches parity; both open the **same project library** (`projects.sqlite3` in the data dir,
 `--data-dir` supported), so projects, last-opened project and per-project resume selection are shared.
 
-Slint is pinned to `=1.19.1` (features `std`, `backend-winit`, `renderer-software`, `compat-1-2`). Launch with `RawGraph Slint.cmd`.
+Slint is pinned to `=1.19.1` (features `std`, `backend-winit`, `renderer-software`, `renderer-femtovg-wgpu`, `unstable-wgpu-30`, `compat-1-2`). Launch with `RawGraph Slint.cmd`.
 
 Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth model is off):
 `cargo build --target x86_64-pc-windows-gnullvm -p rawgraph-slint --no-default-features`.
@@ -29,6 +29,27 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
    rename, recipes, settings, multi-monitor workspaces. Choice/Toggle/Group controls get proper widgets.
 5. **Switch default, delete egui.** `rawgraph-app` is removed together with `rawgraph-scope-views` and `rawgraph-icons`'
    egui painters; the Slint crate is renamed to the app.
+
+### Phase 2a: GPU viewer (code written, not yet compiled or run)
+
+- `src/gpu.rs`: `GpuSetup` creates the wgpu 30.0.2 instance/adapter/device/queue itself (limits as the egui app's
+  `wanted_limits`, GL backend excluded), hands them to Slint with `WGPUConfiguration::Manual` and builds
+  `rawgraph_gpu::GpuContext::from_device` on the same device. `GpuViewer` keeps one base image on the GPU
+  (keyed by image + engine base fingerprint), runs the tail chain (`gpu_nodes`, same fusing as the egui app) and the
+  display transform (`render_chain_into`) into one of two alternating `DisplayTarget`s.
+- `rawgraph-gpu`: `DisplayTarget::new_for_ui` adds `RENDER_ATTACHMENT`, which `slint::Image::try_from(wgpu::Texture)`
+  requires (plus `Rgba8Unorm`, `TEXTURE_BINDING`).
+- `src/render.rs`: worker plans the tail (`plan_tail_gpu`), evaluates the base on the CPU once per image, uploads it, and
+  sends the `wgpu::Texture` (Send) to the UI thread, which wraps it in a `slint::Image` (no pixel copy; Slint holds the
+  clone). GPU error -> that frame is rendered on the CPU (status says why); 3 failures in a row or a lost device -> CPU
+  for the session. Status line shows `GPU` or `CPU` and ms.
+- `src/main.rs` `select_backend`: wgpu device + `require_wgpu_30`; if there is no GPU-backed adapter (Slint refuses CPU
+  adapters unless `SLINT_WGPU_CPU=1`) or the device is refused, the winit software renderer and the CPU viewer are used.
+  `RAWGRAPH_SOFTWARE=1` forces the software path.
+- Left out compared to egui's `GpuSession`: several cached bases (LRU of 3), per-size classes, resting-scope readback
+  (`display_samples`), `--gpu-fail` injection, renderer modes, OOM retry, exposure/tone selection (fixed ACES 2.0, 0 EV),
+  cancellation of a running evaluation. `gpu_nodes`/`gpu_tone` are copies of `rawgraph-app` functions (that crate cannot
+  be a dependency); move them into a shared crate when egui is removed.
 
 ## Shared vs rewritten
 
