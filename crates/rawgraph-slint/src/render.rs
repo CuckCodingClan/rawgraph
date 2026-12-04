@@ -211,12 +211,14 @@ impl Renderer {
                                 // Slint keeps this clone of the texture alive while it shows it.
                                 Ok(image) => {
                                     ui.set_photo(image);
+                                    crate::capture::note_view();
                                     ui.set_status(status_line(width, height, path, ms, None).into());
                                 }
                                 Err(e) => ui.set_status(format!("GPU texture rejected by Slint: {e}").into()),
                             },
                             Ok((Frame::Cpu { width, height, rgba, note }, path)) => {
                                 ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height)));
+                                crate::capture::note_view();
                                 ui.set_status(status_line(width, height, path, ms, note.as_deref()).into());
                             }
                             Err(e) => ui.set_status(e.into()),

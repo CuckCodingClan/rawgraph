@@ -11,7 +11,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::graph_edit::{self, Anchor};
 use crate::graph_input::{ctrl_letter, Action, Button, Drag, Mods};
 use crate::graph_view::{self, NodeAct};
-use crate::{refresh_params, request_render, Ctx, GNode, GPort, GStub, GWire, GraphState, MainWindow};
+use crate::{capture, refresh_params, request_render, Ctx, GNode, GPort, GStub, GWire, GraphState, MainWindow};
 
 pub const HINT: &str = "Drag empty space: box select · Space/middle-drag: pan · Dbl-click group: open · Ctrl+Z/Y undo · Ctrl+C/V copy · Ctrl+G group";
 
@@ -27,6 +27,7 @@ fn strings(list: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
 /// Rebuilds the geometry from the graph (after any graph, selection or level change) and the models.
 pub fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
     ui.set_node_title(c.app.node_title().into());
+    capture::refresh_panel(ui, c);
     let Some(g) = c.app.graph() else { return };
     c.graph.rebuild(g);
     let crumbs = c.graph.nav.crumbs(g);

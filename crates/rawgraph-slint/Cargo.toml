@@ -14,6 +14,7 @@ default = ["depth-model"]
 depth-model = ["rawgraph-engine/depth-model"]
 
 [dependencies]
+rawgraph-capture = { path = "../rawgraph-capture" }
 rawgraph-core.workspace = true
 rawgraph-fx = { path = "../rawgraph-fx" }
 rawgraph-engine = { path = "../rawgraph-engine", default-features = false }

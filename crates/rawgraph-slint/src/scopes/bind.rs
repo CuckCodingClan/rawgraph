@@ -122,6 +122,7 @@ pub fn init(ui: &MainWindow) {
         let _ = weak.upgrade_in_event_loop(move |ui| {
             // A frame made for an older panel is dropped; the change already asked for a new one.
             if check.lock().panel == frame.panel {
+                crate::capture::note_scopes();
                 show(&ui, frame);
             }
         });

@@ -5,8 +5,6 @@ mod angle_dial;
 mod app;
 mod autosave;
 mod brush_logic;
-mod capture_backend;
-mod capture_refresh;
 mod live_capture;
 mod cli;
 mod clock;

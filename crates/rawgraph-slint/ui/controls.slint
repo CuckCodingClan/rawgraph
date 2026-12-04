@@ -7,6 +7,7 @@ import { CurveEditor } from "curve_editor.slint";
 import { GradientEditor } from "gradient_editor.slint";
 import { RgColorPicker } from "color_picker.slint";
 import { RgAngleDial } from "angle_dial.slint";
+import { CapturePanel, CaptureState } from "capture.slint";
 
 // Small on/off switch.
 component RgSwitch inherits Rectangle {
@@ -200,6 +201,7 @@ export component Controls inherits Rectangle {
             VerticalLayout {
                 alignment: start;
                 spacing: 0.8rem;
+                if CaptureState.shown: CapturePanel { }
                 for g[i] in root.group-items: VerticalLayout {
                     spacing: 0.15rem;
                     // Section header: name (click folds), power = bypass of that node.

@@ -2,6 +2,8 @@
 //! with a small cache. Decoding happens on the render worker, never on the UI thread.
 
 use std::path::PathBuf;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use rawgraph_core::{CaptureInfo, ImageBuf, ImageId};
@@ -16,6 +18,9 @@ const CACHED: usize = 4;
 pub struct Provider {
     paths: RwLock<Vec<(ImageId, PathBuf, CaptureInfo)>>,
     cache: Mutex<Vec<(ImageId, Arc<ImageBuf>)>>,
+    /// Newest frame of every Live Capture node (memory only); wins over the file lookup.
+    live: RwLock<HashMap<ImageId, Arc<ImageBuf>>>,
+    live_rev: AtomicU64,
 }
 
 impl Provider {
@@ -47,6 +52,15 @@ impl Provider {
         }
     }
 
+    /// Changes whenever any live frame is published or dropped.
+    pub fn live_revision(&self) -> u64 {
+        self.live_rev.load(Ordering::Relaxed)
+    }
+
+    fn live_frame(&self, id: ImageId) -> Option<Arc<ImageBuf>> {
+        self.live.read().ok()?.get(&id).cloned()
+    }
+
     fn entry<T>(&self, id: ImageId, f: impl FnOnce(&(ImageId, PathBuf, CaptureInfo)) -> T) -> Option<T> {
         self.paths.read().ok()?.iter().find(|e| e.0 == id).map(f)
     }
@@ -54,6 +68,9 @@ impl Provider {
 
 impl ImageProvider for Provider {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        if let Some(f) = self.live_frame(id) {
+            return Ok(f);
+        }
         if let Some(hit) = self.cache.lock().map_err(|_| "image cache unavailable".to_owned())?.iter().find(|e| e.0 == id) {
             return Ok(hit.1.clone());
         }
@@ -70,6 +87,15 @@ impl ImageProvider for Provider {
         Ok(image)
     }
 
+    fn revision(&self, id: ImageId) -> u64 {
+        // A live picture changes with every published frame; a still keeps its revision.
+        if self.live_frame(id).is_some() { (1 << 63) | self.live_rev.load(Ordering::Relaxed) } else { 0 }
+    }
+
+    fn full_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        self.live_frame(id).map(|f| (f.width(), f.height()))
+    }
+
     fn capture(&self, id: ImageId) -> Option<CaptureInfo> {
         self.entry(id, |e| e.2.clone())
     }
@@ -79,7 +105,30 @@ impl ImageProvider for Provider {
     }
 
     fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        if let Some(f) = self.live_frame(id) {
+            return Some((f.width(), f.height()));
+        }
         self.cache.lock().ok()?.iter().find(|e| e.0 == id).map(|e| (e.1.width(), e.1.height()))
     }
 }
 
+
+impl rawgraph_capture::LiveSink for Provider {
+    fn set_live(&self, id: ImageId, frame: Arc<ImageBuf>) {
+        self.live_rev.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut m) = self.live.write() {
+            m.insert(id, frame);
+        }
+    }
+
+    fn clear_live(&self, id: ImageId) {
+        self.live_rev.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut m) = self.live.write() {
+            m.remove(&id);
+        }
+    }
+
+    fn preview_size(&self) -> u32 {
+        PROXY
+    }
+}

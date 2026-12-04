@@ -13,6 +13,7 @@ depth-model = ["rawgraph-engine/depth-model"]
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "accesskit", "persistence", "default_fonts", "wayland", "x11"] }
 half = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
+rawgraph-capture = { path = "../rawgraph-capture" }
 rawgraph-batch = { version = "26.11.1", path = "../rawgraph-batch" }
 rawgraph-core.workspace = true
 rawgraph-engine = { version = "26.11.1", path = "../rawgraph-engine", default-features = false }
@@ -32,7 +33,6 @@ serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Media", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

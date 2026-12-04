@@ -16,7 +16,7 @@ use rawgraph_scope_views::PrepareSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::autosave::{OwnFiles, Scheduler, WriteJob};
-use crate::capture_refresh::CaptureRefresh;
+use rawgraph_capture::CaptureRefresh;
 use crate::cli::Cli;
 use crate::collection::CollectionWorker;
 use crate::compare::{Compare, SharedView};
@@ -1165,7 +1165,7 @@ impl App {
             return;
         }
         let targets = self.session.capture_refresh_targets();
-        self.capture_job = (!targets.is_empty()).then(|| CaptureRefresh::start(ctx.clone(), targets));
+        self.capture_job = (!targets.is_empty()).then(|| CaptureRefresh::start({ let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) }, targets));
     }
 
     fn poll_capture_refresh(&mut self) {
