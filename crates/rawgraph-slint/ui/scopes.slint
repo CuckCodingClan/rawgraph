@@ -314,8 +314,8 @@ export component ScopesPanel inherits Rectangle {
                 }
             }
             // Name of the layout under the pointer (stands in for a tooltip).
+            Rectangle { width: 6px; }
             Text {
-                x: 6px;
                 text: root.hovered-layout >= 0 ? ["Single", "Side by side", "2 × 2 grid", "Four stacked", "3 × 3 grid"][root.hovered-layout] : "";
                 color: Theme.dim;
                 font-size: 10px;
@@ -335,7 +335,8 @@ export component ScopesPanel inherits Rectangle {
             }
         }
         // Clipping / saturation readout: coloured pieces; hidden when the panel is short.
-        if area.height >= 120px: HorizontalLayout {
+        // Shown from the panel height (not the grid area: that would be a layout loop).
+        if root.height >= 160px: HorizontalLayout {
             height: 14px;
             spacing: 0px;
             for s in ScopesState.spans: Text {
