@@ -1134,6 +1134,33 @@ fn max_err(a: &ImageBuf, b: &ImageBuf, tol: f32) -> (f32, usize) {
     (errs.iter().copied().fold(0.0, f32::max), errs.iter().filter(|e| **e > tol).count())
 }
 
+/// Per-pixel tolerance for results that went through a PointCurve, relative to the pixel magnitude.
+///
+/// The curve works on t = v / (v + 0.18) in f32. An absolute error e_t in t becomes
+/// dv / v = e_t / (t (1 - t)) in v, and 1 - t = 0.18 / (v + 0.18), so near white a single ulp of t
+/// (2^-24 below 1) costs 2^-24 * (v + 0.18) / 0.18 relative: 4e-3 at v = 12700, 3e-4 at v = 1000.
+/// The GPU rounds differently from the CPU (fma, table interpolation, correctly rounded divide), so
+/// it may land a few ulps of t away; K = 3 ulps covers that. llvmpipe happens to match the CPU
+/// rounding, real GPUs (GTX 1080 Ti) do not. Dark and mid values stay at the 2e-3 floor, which also
+/// covers the table's own error. `cpu` is the reference pixel (RGB; non-finite channels ignored).
+fn curve_tolerance(cpu: &[f32]) -> f32 {
+    const K: f32 = 3.0;
+    let v = cpu[..3].iter().filter(|x| x.is_finite()).fold(0.0f32, |m, x| m.max(*x));
+    (K * (-24.0f32).exp2() * (v + 0.18) / 0.18).max(2e-3)
+}
+
+/// Like `max_err` with `curve_tolerance` per pixel, for ops containing a PointCurve, from
+/// precomputed relative errors: (max error, number of pixels above their tolerance).
+fn curve_excess(errs: &[f32], cpu: &ImageBuf) -> (f32, usize) {
+    let over = errs.iter().zip(cpu.data().chunks_exact(4)).filter(|(e, q)| **e > curve_tolerance(q)).count();
+    (errs.iter().copied().fold(0.0, f32::max), over)
+}
+
+/// `max_err` for chains with PointCurve ops (brightness-aware tolerance).
+fn max_err_curve(a: &ImageBuf, b: &ImageBuf) -> (f32, usize) {
+    curve_excess(&rel_errors(a, b), b)
+}
+
 #[test]
 fn each_new_op_matches_the_cpu() {
     let (ctx, _gpu) = gpu!();
@@ -1144,7 +1171,11 @@ fn each_new_op_matches_the_cpu() {
         let out = apply_point_ops(ctx, &src, std::slice::from_ref(&op)).unwrap().download(ctx).unwrap();
         let cpu = cpu_apply(&img, std::slice::from_ref(&op));
         assert_ne!(cpu, img, "{name}: the case must change the image");
-        let (err, over) = max_err(&out, &cpu, 2e-3);
+        let (err, over) = if matches!(op, PointOp::PointCurve { .. }) {
+            max_err_curve(&out, &cpu)
+        } else {
+            max_err(&out, &cpu, 2e-3)
+        };
         println!("{name}: max relative error {err:.3e}");
         assert_eq!(over, 0, "{name}: {over} pixels above 2e-3 (max {err})");
         worst = worst.max(err);
@@ -1331,7 +1362,12 @@ fn nan_inf_and_negative_inputs_behave_like_the_cpu() {
         let errs = rel_errors_allow_inf(&out, &cpu);
         let max = errs.iter().copied().fold(0.0, f32::max);
         println!("{name} with NaN/inf/negative pixels: max relative error {max:.3e}");
-        assert!(max <= 2e-3, "{name}: {max}");
+        if matches!(op, PointOp::PointCurve { .. }) {
+            let (_, over) = curve_excess(&errs, &cpu);
+            assert_eq!(over, 0, "{name}: {over} pixels above the curve tolerance (max {max})");
+        } else {
+            assert!(max <= 2e-3, "{name}: {max}");
+        }
         // NaN does not spread to other pixels.
         let nan_out = out.data().chunks_exact(4).filter(|p| p[..3].iter().any(|v| v.is_nan())).count();
         let nan_cpu = cpu.data().chunks_exact(4).filter(|p| p[..3].iter().any(|v| v.is_nan())).count();
@@ -1403,8 +1439,8 @@ fn pipeline_cache_and_tables_with_the_new_ops() {
     assert_ne!(ra, rb);
     assert_eq!(ra, ra2, "switching the curves back and forth must restore the exact result");
     // Two PointCurve ops with different curves in one chain, both against the CPU.
-    let (e_a, over_a) = max_err(&ra, &cpu_apply(&img, &a), 2e-3);
-    let (e_b, over_b) = max_err(&rb, &cpu_apply(&img, &b), 2e-3);
+    let (e_a, over_a) = max_err_curve(&ra, &cpu_apply(&img, &a));
+    let (e_b, over_b) = max_err_curve(&rb, &cpu_apply(&img, &b));
     println!("two curves in one chain: max relative error {e_a:.3e} / {e_b:.3e}");
     assert_eq!((over_a, over_b), (0, 0));
 
@@ -1412,7 +1448,7 @@ fn pipeline_cache_and_tables_with_the_new_ops() {
     let swapped = chain(curve_2.clone(), curve_1.clone(), 0.4, -0.5);
     let rs = apply_point_ops(&ctx, &src, &swapped).unwrap().download(&ctx).unwrap();
     assert_ne!(rs, ra);
-    assert_eq!(max_err(&rs, &cpu_apply(&img, &swapped), 2e-3).1, 0);
+    assert_eq!(max_err_curve(&rs, &cpu_apply(&img, &swapped)).1, 0);
 
     // A slider drag through render_into: after the first call nothing new at all (tables included).
     let scratch = GpuImage::new_empty(&ctx, 129, 65).unwrap();
