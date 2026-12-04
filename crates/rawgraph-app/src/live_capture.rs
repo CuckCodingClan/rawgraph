@@ -227,9 +227,8 @@ fn publish(shared: &Shared, provider: &FileProvider, image: ImageId, frame: Fram
     let thumb = shared.thumb_wanted.load(Ordering::Relaxed)
         && shared.thumb_at.lock().ok().is_none_or(|t| (*t).is_none_or(|t| now.saturating_duration_since(t) >= THUMB_EVERY));
     let thumb = if thumb {
-        reduce_rect(&frame, (0, 0, frame.width, frame.height), THUMB_EDGE).map(|t| {
+        reduce_rect(&frame, (0, 0, frame.width, frame.height), THUMB_EDGE).inspect(|_| {
             if let Ok(mut at) = shared.thumb_at.lock() { *at = Some(now); }
-            t
         })
     } else {
         None
