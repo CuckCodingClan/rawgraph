@@ -33,12 +33,10 @@ struct Ctx {
     app: App,
     renderer: Renderer,
     provider: Arc<Provider>,
-    /// Bumped on every project switch; stops the old thumbnail queue.
-    epoch: Arc<AtomicU64>,
+    /// Background thumbnail generation (cache first, then the file); `replace` on every gallery rebuild.
+    pool: Arc<thumbs::Pool>,
     /// Image of each gallery row (filtered and sorted).
     rows: Vec<ImageId>,
-    /// Thumbnail disk cache shared with the egui app.
-    cache: Option<Arc<rawgraph_project::ThumbCache>>,
     graph: GraphUi,
 }
 
@@ -266,39 +264,50 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
     ui.set_gallery(ModelRc::new(VecModel::from(items)));
     ui.set_gallery_count(format!("{} / {}", c.rows.len(), p.images().len()).into());
     ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
-    let epoch = c.epoch.fetch_add(1, Ordering::SeqCst) + 1;
     let jobs: Vec<thumbs::Job> = c
         .rows
         .iter()
         .enumerate()
         .filter_map(|(index, id)| {
             let e = p.image(*id).filter(|e| !e.missing)?;
-            Some(thumbs::Job { index, path: e.path.clone(), hash: e.content_hash.clone() })
+            Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
         })
         .collect();
-    let (gate, weak) = (c.epoch.clone(), ui.as_weak());
-    thumbs::load(
-        jobs,
-        c.cache.clone(),
-        {
-            let gate = gate.clone();
-            move || gate.load(Ordering::SeqCst) != epoch
-        },
-        move |index, w, h, rgba| {
-            let gate = gate.clone();
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                if gate.load(Ordering::SeqCst) != epoch {
-                    return;
+    c.pool.replace(jobs);
+}
+
+/// Delivers one finished thumbnail to its gallery row (UI thread). The row must still show the same image.
+fn put_thumb(ui: &MainWindow, job: &thumbs::Job, rgba: &thumbs::Rgba) {
+    let gallery = ui.get_gallery();
+    if let Some(mut row) = gallery.row_data(job.index) {
+        if row.id as u64 != job.id {
+            return;
+        }
+        let (w, h, data) = rgba;
+        row.thumb = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(data, *w, *h));
+        row.has_thumb = true;
+        gallery.set_row_data(job.index, row);
+    }
+}
+
+/// The background pool that fills the gallery; results hop to the UI thread.
+fn thumb_pool(ui: &MainWindow, cache: Option<Arc<rawgraph_project::ThumbCache>>) -> Arc<thumbs::Pool> {
+    let weak = ui.as_weak();
+    let failures = Arc::new(AtomicU64::new(0));
+    Arc::new(thumbs::Pool::new(
+        cache,
+        Arc::new(move |job, outcome| match outcome {
+            thumbs::Outcome::Ready(t) => {
+                let _ = weak.upgrade_in_event_loop(move |ui| put_thumb(&ui, &job, &t));
+            }
+            thumbs::Outcome::Failed(e) => {
+                // Visible in the console; the tile keeps its file name.
+                if failures.fetch_add(1, Ordering::Relaxed) < 10 {
+                    eprintln!("thumbnail {}: {e}", job.path.display());
                 }
-                let gallery = ui.get_gallery();
-                if let Some(mut row) = gallery.row_data(index) {
-                    row.thumb = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h));
-                    row.has_thumb = true;
-                    gallery.set_row_data(index, row);
-                }
-            });
-        },
-    );
+            }
+        }),
+    ))
 }
 
 /// Updates the overlays of one row after an edit (keeps its thumbnail).
@@ -399,13 +408,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let provider = Arc::new(Provider::default());
     let renderer = Renderer::spawn(provider.clone(), ui.as_weak(), gpu_ctx);
     let cache = thumbs::open_cache(&app::thumbs_dir(&path));
+    let pool = thumb_pool(&ui, cache);
     let ctx: Shared = Rc::new(RefCell::new(Ctx {
         app: App::new(library),
         renderer,
         provider,
-        epoch: Arc::new(AtomicU64::new(0)),
+        pool: pool.clone(),
         rows: Vec::new(),
-        cache,
         graph: GraphUi::default(),
     }));
 
@@ -517,6 +526,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             false
         }
     });
+    // Rows on screen first (the Gallery component reports them while scrolling or resizing).
+    ui.on_gallery_visible_range(move |first, last| pool.set_visible(first.max(0) as usize..last.max(0) as usize));
     ui.on_gallery_filter({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |min_rating, flag, label, sort, descending| {

@@ -21,18 +21,119 @@ component Chip inherits Rectangle {
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
-// Vertical column of thumbnails (top to bottom) with rating / flag / label overlays and a compact filter + sort bar
-// on top. Filter state lives here; every change is reported with filter-changed (integers as in gallery.rs):
+// One thumbnail: picture fills the tile (aspect kept), name on hover (or while there is no picture),
+// flag top left, colour label top right, stars bottom left, accent border when selected.
+component Tile inherits Rectangle {
+    in property <GalleryItem> item;
+    callback clicked;
+    background: Theme.viewer;
+    border-radius: 3px;
+    clip: true;
+    opacity: root.item.flag == -1 ? 0.55 : 1.0;
+
+    pure function label-color(l: int) -> color {
+        return l == 1 ? #e05555 : l == 2 ? #e0c040 : l == 3 ? #4cb860 : l == 4 ? #4c8ce0 : l == 5 ? #a060d8 : transparent;
+    }
+
+    if root.item.has-thumb: Image {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        source: root.item.thumb;
+        image-fit: contain;
+    }
+    if !root.item.has-thumb: Text {
+        x: 4px;
+        width: root.width - 8px;
+        height: root.height;
+        text: root.item.name;
+        color: Theme.dim;
+        font-size: 10px;
+        wrap: word-wrap;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    // Name on hover, bottom strip
+    if ta.has-hover && root.item.has-thumb: Rectangle {
+        x: 0px;
+        y: root.height - 16px;
+        width: root.width;
+        height: 16px;
+        background: #000000b0;
+        Text {
+            x: 4px;
+            width: parent.width - 8px;
+            height: parent.height;
+            text: root.item.name;
+            color: white;
+            font-size: 10px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+    // Rating, bottom left (above the name strip while hovering)
+    if root.item.rating > 0: Rectangle {
+        x: 3px;
+        y: root.height - 17px - (ta.has-hover && root.item.has-thumb ? 16px : 0px);
+        width: root.item.rating * 9px + 4px;
+        height: 14px;
+        background: #000000a0;
+        border-radius: 3px;
+        for s[k] in root.item.rating: Text {
+            x: 2px + k * 9px;
+            width: 9px;
+            text: "★";
+            color: #e0b030;
+            font-size: 9px;
+            vertical-alignment: center;
+        }
+    }
+    if root.item.flag != 0: Rectangle {
+        x: 3px;
+        y: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 3px;
+        background: root.item.flag == 1 ? #2f9a4f : #c04040;
+        Text { text: root.item.flag == 1 ? "P" : "X"; color: white; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    if root.item.label != 0: Rectangle {
+        x: root.width - 15px;
+        y: 4px;
+        width: 11px;
+        height: 11px;
+        border-radius: 6px;
+        background: root.label-color(root.item.label);
+    }
+    // Selection frame on top
+    Rectangle {
+        border-radius: 3px;
+        border-width: root.item.selected ? 2px : 0px;
+        border-color: Theme.accent;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Vertical thumbnail grid with a compact two-row filter + sort bar. Place it in a column of any width and height
+// (width and height come from the parent): 1 tile per row when narrower than 260 px, 2 up to 340 px, else 3.
+// Filter state lives here; every change is reported with filter-changed (integers as in gallery.rs):
 // rating 0..5 (minimum), flag 0 any / 1 pick / 2 reject / 3 unflagged, label 0 any / 1..5,
-// sort 0 name / 1 capture date / 2 rating. The height comes from the parent (column).
+// sort 0 name / 1 capture date / 2 rating.
+// visible-range(first, last) reports the rows on screen (last exclusive) so thumbnails load visible-first.
 export component Gallery inherits Rectangle {
     in property <[GalleryItem]> items;
     in property <int> selected-index: -1;
     in property <string> count-text;
     in property <bool> active: true;
+    // Hide the filter/sort bar when the host draws its own.
+    in property <bool> show-filters: true;
+    out property <int> columns: root.width < 260px ? 1 : root.width < 340px ? 2 : 3;
     callback select(int);
     callback key(string) -> bool;
     callback filter-changed(int, int, int, int, bool);
+    callback visible-range(int, int);
 
     in-out property <int> min-rating: 0;
     in-out property <int> flag: 0;
@@ -40,17 +141,25 @@ export component Gallery inherits Rectangle {
     in-out property <int> sort: 0;
     in-out property <bool> descending: false;
 
-    // Thumbnail height: 2:3 of the column width (derived from the parent-given width only).
-    property <length> thumb-w: max(40px, root.width - 2 * Theme.s3);
-    property <length> thumb-h: root.thumb-w * 2 / 3;
-    property <length> pitch: root.thumb-h + Theme.s3;
-
-    background: Theme.panel;
-    clip: true;
+    // Geometry derives from root.width only (never from the scroll view): no layout loop.
+    property <length> pad: 6px;
+    property <length> gap: 5px;
+    property <length> tile-w: max(40px, (root.width - 14px - 2 * root.pad - (root.columns - 1) * root.gap) / root.columns);
+    property <length> tile-h: root.tile-w * 0.75;
+    property <length> pitch: root.tile-h + root.gap;
+    property <int> rows: ceil(root.items.length / root.columns);
+    property <int> first-row: max(0, floor(-sv.content-y / root.pitch));
+    property <int> shown-rows: ceil(sv.visible-height / root.pitch) + 1;
+    property <int> first-visible: root.first-row * root.columns;
+    property <int> last-visible: min(root.items.length, (root.first-row + root.shown-rows) * root.columns);
 
     pure function label-color(l: int) -> color {
         return l == 1 ? #e05555 : l == 2 ? #e0c040 : l == 3 ? #4cb860 : l == 4 ? #4c8ce0 : l == 5 ? #a060d8 : transparent;
     }
+
+    background: Theme.panel;
+    clip: true;
+
     function changed() {
         root.filter-changed(root.min-rating, root.flag, root.label, root.sort, root.descending);
     }
@@ -58,22 +167,38 @@ export component Gallery inherits Rectangle {
         if (root.selected-index < 0) {
             return;
         }
-        let top = root.selected-index * root.pitch + Theme.s3;
-        let bottom = top + root.thumb-h;
+        let top = root.pad + floor(root.selected-index / root.columns) * root.pitch;
+        let bottom = top + root.tile-h;
         if (top < -sv.content-y) {
-            sv.content-y = -(top - Theme.s3);
+            sv.content-y = -(top - root.pad);
         } else if (bottom > -sv.content-y + sv.visible-height) {
-            sv.content-y = -(bottom - sv.visible-height + Theme.s3);
+            sv.content-y = -(bottom - sv.visible-height + root.pad);
         }
     }
     changed selected-index => { root.reveal(); }
-    init => { fs.focus(); }
+    changed first-visible => { root.visible-range(root.first-visible, root.last-visible); }
+    changed last-visible => { root.visible-range(root.first-visible, root.last-visible); }
+    init => {
+        fs.focus();
+        root.visible-range(root.first-visible, root.last-visible);
+    }
     changed active => { if root.active { fs.focus(); } }
 
     fs := FocusScope {
         key-pressed(event) => {
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
                 return reject;
+            }
+            // Up / Down move one grid row; Left / Right / Home / End and the edit keys are Rust's.
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                if (root.items.length > 0) {
+                    let cur = root.selected-index < 0 ? 0 : root.selected-index;
+                    let next = event.text == Key.UpArrow ? max(0, cur - root.columns) : min(root.items.length - 1, cur + root.columns);
+                    if (root.selected-index < 0 || next != cur) {
+                        root.select(next);
+                    }
+                }
+                return accept;
             }
             if (root.key(event.text)) {
                 return accept;
@@ -82,8 +207,8 @@ export component Gallery inherits Rectangle {
         }
 
         VerticalLayout {
-            // Filter bar: two compact rows.
-            Rectangle {
+            // Filter bar: two compact rows (stars + count; flag / label / sort chips + direction icon).
+            if root.show-filters: Rectangle {
                 height: 2 * Theme.bar-h - Theme.s2;
                 background: Theme.panel-header;
                 VerticalLayout {
@@ -140,63 +265,23 @@ export component Gallery inherits Rectangle {
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
             }
-            // Thumbnails, top to bottom
             sv := ScrollView {
                 horizontal-scrollbar-policy: always-off;
                 vertical-scrollbar-policy: as-needed;
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s3;
-                    alignment: start;
-                    for g[i] in root.items: Rectangle {
-                        height: root.thumb-h;
-                        background: Theme.viewer;
-                        clip: true;
-                        opacity: g.flag == -1 ? 0.55 : 1.0;
-                        if g.has-thumb: Image { source: g.thumb; width: parent.width; height: parent.height; image-fit: contain; }
-                        if !g.has-thumb: Text { text: g.name; color: Theme.dim; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-                        // Rating, bottom left
-                        if g.rating > 0: Rectangle {
-                            x: 3px;
-                            y: parent.height - 16px;
-                            width: g.rating * 9px + 4px;
-                            height: 14px;
-                            background: #000000a0;
-                            border-radius: 3px;
-                            for s[k] in g.rating: Text {
-                                x: 2px + k * 9px;
-                                width: 9px;
-                                text: "★";
-                                color: #e0b030;
-                                font-size: 9px;
-                                vertical-alignment: center;
-                            }
-                        }
-                        // Flag, top left
-                        if g.flag != 0: Rectangle {
-                            x: 3px;
-                            y: 3px;
-                            width: 16px;
-                            height: 16px;
-                            border-radius: 3px;
-                            background: g.flag == 1 ? #2f9a4f : #c04040;
-                            Text { text: g.flag == 1 ? "P" : "X"; color: white; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-                        }
-                        // Label, top right
-                        if g.label != 0: Rectangle {
-                            x: parent.width - 15px;
-                            y: 4px;
-                            width: 11px;
-                            height: 11px;
-                            border-radius: 6px;
-                            background: root.label-color(g.label);
-                        }
-                        // Selection frame on top
-                        Rectangle {
-                            border-width: g.selected ? 2px : 0px;
-                            border-color: Theme.accent;
-                        }
-                        TouchArea { clicked => { root.select(i); fs.focus(); } }
+                // Content size comes from the row count, not from the tiles.
+                Rectangle {
+                    width: root.width - 14px;
+                    height: root.rows * root.pitch + 2 * root.pad;
+                    for entry[i] in root.items: Tile {
+                        property <int> tile-row: floor(i / root.columns);
+                        // Only tiles near the viewport are drawn.
+                        visible: self.tile-row >= root.first-row - 2 && self.tile-row <= root.first-row + root.shown-rows + 2;
+                        x: root.pad + Math.mod(i, root.columns) * (root.tile-w + root.gap);
+                        y: root.pad + self.tile-row * root.pitch;
+                        width: root.tile-w;
+                        height: root.tile-h;
+                        item: entry;
+                        clicked => { root.select(i); fs.focus(); }
                     }
                 }
             }
