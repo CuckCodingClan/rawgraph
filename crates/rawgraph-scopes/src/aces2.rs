@@ -664,3 +664,108 @@ fn gamut_boundary_m(cusp: [f32; 2], j_max: f32, g_top_inv: f32, g_bot_inv: f32, 
     let upper = line_boundary_m(j_max - j_src, -slope, g_top_inv, j_max - cusp[0], cusp[1], j_max - j_cusp);
     smin_scaled(lower, upper, cusp[1])
 }
+
+fn reinhard_remap(scale: f32, nd: f32, invert: bool) -> f32 {
+    if invert {
+        if nd >= 1.0 { scale } else { scale * -(nd / (nd - 1.0)) }
+    } else {
+        scale * nd / (1.0 + nd)
+    }
+}
+
+fn remap_m(m: f32, gamut_m: f32, reach_m: f32, invert: bool) -> f32 {
+    let ratio = gamut_m / reach_m;
+    let proportion = ratio.max(COMPRESSION_THRESHOLD);
+    let threshold = proportion * gamut_m;
+    if m <= threshold || proportion >= 1.0 {
+        return m;
+    }
+    let m_off = m - threshold;
+    let g_off = gamut_m - threshold;
+    let r_off = reach_m - threshold;
+    let scale = r_off / ((r_off / g_off) - 1.0);
+    threshold + reinhard_remap(scale, m_off / scale, invert)
+}
+
+struct HueGamut {
+    g_bot_inv: f32,
+    cusp: [f32; 2],
+    g_top_inv: f32,
+    focus_j: f32,
+    analytical_threshold: f32,
+}
+
+fn compute_focus_j(cusp_j: f32, mid_j: f32, limit_j: f32) -> f32 {
+    lerpf(cusp_j, mid_j, (CUSP_MID_BLEND - cusp_j / limit_j).min(1.0))
+}
+
+/// `GamutCompressParams` + `SharedCompressionParameters` tables.
+#[derive(Clone)]
+struct Tables {
+    hue: [f32; TABLE],
+    cusp: [F3; TABLE],
+    reach: [f32; TABLE],
+    mid_j: f32,
+    focus_dist: f32,
+    g_bot_inv: f32,
+    search: (i32, i32),
+}
+
+impl Tables {
+    fn hue_gamut(&self, h: f32, limit_j: f32) -> HueGamut {
+        // lookup_hue_interval
+        let i = 1 + h as usize;
+        let mut lo = (self.search.0 + i as i32).max(0) as usize;
+        let mut hi = ((self.search.1 + i as i32).min(UPPER_WRAP as i32)) as usize;
+        let mut i = i;
+        while lo + 1 < hi {
+            if h > self.hue[i] { lo = i } else { hi = i }
+            i = (lo + hi) / 2;
+        }
+        let i_hi = hi.max(1);
+        let t = (h - self.hue[i_hi - 1]) / (self.hue[i_hi] - self.hue[i_hi - 1]);
+        let (a, b) = (self.cusp[i_hi - 1], self.cusp[i_hi]);
+        let c = [lerpf(a[0], b[0], t), lerpf(a[1], b[1], t), lerpf(a[2], b[2], t)];
+        HueGamut {
+            g_bot_inv: self.g_bot_inv,
+            cusp: [c[0], c[1]],
+            g_top_inv: c[2],
+            focus_j: compute_focus_j(c[0], self.mid_j, limit_j),
+            analytical_threshold: lerpf(c[0], limit_j, FOCUS_GAIN_BLEND),
+        }
+    }
+}
+
+fn compress_gamut(jmh: F3, jx: f32, sr: &Resolved, focus_dist: f32, hd: &HueGamut, invert: bool) -> F3 {
+    let [j, m, h] = jmh;
+    let slope_gain = get_focus_gain(jx, hd.analytical_threshold, sr.limit_j_max, focus_dist);
+    let j_src = solve_j_intersect(j, m, hd.focus_j, sr.limit_j_max, slope_gain);
+    let slope = compression_vector_slope(j_src, hd.focus_j, sr.limit_j_max, slope_gain);
+    let j_cusp = solve_j_intersect(hd.cusp[0], hd.cusp[1], hd.focus_j, sr.limit_j_max, slope_gain);
+    let gm = gamut_boundary_m(hd.cusp, sr.limit_j_max, hd.g_top_inv, hd.g_bot_inv, j_src, slope, j_cusp);
+    if gm <= 0.0 {
+        return [j, 0.0, h];
+    }
+    let reach = line_boundary_m(j_src, slope, sr.model_gamma_inv, sr.limit_j_max, sr.reach_max_m, sr.limit_j_max);
+    let rm = remap_m(m, gm, reach, invert);
+    [j_src + rm * slope, rm, h]
+}
+
+fn gamut_compress(jmh: F3, sr: &Resolved, t: &Tables, invert: bool) -> F3 {
+    let [j, m, h] = jmh;
+    if j <= 0.0 {
+        return [0.0, 0.0, h];
+    }
+    if m <= 0.0 || j > sr.limit_j_max {
+        return [j, 0.0, h];
+    }
+    let hd = t.hue_gamut(h, sr.limit_j_max);
+    if !invert {
+        return compress_gamut(jmh, j, sr, t.focus_dist, &hd, false);
+    }
+    let mut jx = j;
+    if jx > hd.analytical_threshold {
+        jx = compress_gamut(jmh, jx, sr, t.focus_dist, &hd, true)[0];
+    }
+    compress_gamut(jmh, jx, sr, t.focus_dist, &hd, true)
+}
