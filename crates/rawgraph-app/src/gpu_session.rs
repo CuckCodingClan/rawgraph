@@ -11,7 +11,7 @@ use rawgraph_engine::TailOp;
 use rawgraph_gpu::{FilterOp, GpuError, GpuNode, GpuToneMap, LocalToneOp, PointOp, SharpenOp};
 use rawgraph_scopes::{DisplayImage, ToneMap};
 
-use crate::gpu_path::{Attempt, BaseKey, Fallback, Lru, RendererMode, ScopeScheduler};
+use crate::gpu_path::{is_live_revision, Attempt, BaseKey, Fallback, Lru, RendererMode, ScopeScheduler};
 
 /// At most this many base images stay on the GPU (the selected image and its neighbours).
 pub const MAX_BASES: usize = 3;
@@ -28,6 +28,8 @@ pub trait Backend {
     fn limits_ok(&self, width: u32, height: u32) -> bool;
     fn device_lost(&self) -> bool;
     fn upload(&mut self, image: &ImageBuf) -> Result<Self::Image, GpuError>;
+    /// Replaces the pixels of `image` with `data` of the same size without allocating.
+    fn overwrite(&mut self, image: &mut Self::Image, data: &ImageBuf) -> Result<(), GpuError>;
     fn new_class(&mut self, width: u32, height: u32) -> Result<Self::Class, GpuError>;
     fn texture_id(&self, class: &Self::Class) -> TextureId;
     /// Unregisters the class from egui and frees it.
@@ -154,6 +156,8 @@ pub struct Stats {
     pub classes_created: usize,
     /// Uploads that were made in the background for a neighbour image (also counted in `uploads`).
     pub preloads: usize,
+    /// Live frames written into the texture of the previous frame instead of a new upload.
+    pub overwrites: usize,
 }
 
 /// Result of [`GpuSession::preload`].
@@ -389,11 +393,32 @@ impl<B: Backend> GpuSession<B> {
             if !self.backend.limits_ok(w, h) {
                 return Err(GpuError::TooLarge { width: w, height: h, max_dimension: 0 });
             }
-            // Free the least recently used base BEFORE allocating the new one.
-            drop(self.bases.make_room());
-            let image = self.backend.upload(img)?;
-            self.stats.uploads += 1;
-            drop(self.bases.insert(*key, Held { image, width: w, height: h }));
+            // A live source: the newest frame goes into the texture of its previous frame (same
+            // image, same preview size and picture size), so a stream allocates nothing.
+            let previous = if is_live_revision(key.revision) {
+                self.bases.take_where(|k| k.image == key.image && k.preview == key.preview && is_live_revision(k.revision) && k.revision != key.revision)
+            } else {
+                None
+            };
+            let mut reused = false;
+            if let Some((_, mut held)) = previous {
+                if (held.width, held.height) == (w, h) {
+                    self.backend.overwrite(&mut held.image, img)?;
+                    self.stats.overwrites += 1;
+                    drop(self.bases.insert(*key, held));
+                    reused = true;
+                } else {
+                    // Another picture size (a new crop): the old texture is of no use.
+                    drop(held);
+                }
+            }
+            if !reused {
+                // Free the least recently used base BEFORE allocating the new one.
+                drop(self.bases.make_room());
+                let image = self.backend.upload(img)?;
+                self.stats.uploads += 1;
+                drop(self.bases.insert(*key, Held { image, width: w, height: h }));
+            }
         }
         let (w, h) = match self.bases.peek(key) {
             Some(h) => (h.width, h.height),
@@ -569,6 +594,13 @@ pub mod fake {
             }
             self.live_images.set(self.live_images.get() + 1);
             Ok(FakeImage { live: self.live_images.clone(), id: image.width() as usize })
+        }
+        fn overwrite(&mut self, image: &mut FakeImage, data: &ImageBuf) -> Result<(), GpuError> {
+            if let Some(e) = &self.fail_upload {
+                return Err(e.clone());
+            }
+            image.id = data.width() as usize;
+            Ok(())
         }
         fn new_class(&mut self, w: u32, h: u32) -> Result<FakeClass, GpuError> {
             if let Some(e) = &self.fail_class {
@@ -819,6 +851,28 @@ mod tests {
         assert_eq!(s.stats.uploads, 3);
         assert_eq!(live.get(), 1, "bases of the old preview size are freed");
         assert_eq!(s.stats.classes_created, 2, "a new picture size gets its own target");
+    }
+
+    #[test]
+    fn live_frames_are_written_into_one_texture() {
+        let mut s = session();
+        let live = |rev: u64| BaseKey { image: ImageId(9), fingerprint: 1, preview: 2560, revision: (1 << 63) | rev };
+        assert!(matches!(go(&mut s, live(1), 64, &[], 1), Shown::Gpu(_)));
+        for rev in 2..30 {
+            assert!(matches!(go(&mut s, live(rev), 64, &[], rev), Shown::Gpu(_)));
+        }
+        assert_eq!(s.stats.uploads, 1, "only the first frame allocates");
+        assert_eq!(s.stats.overwrites, 28);
+        assert_eq!(s.cached_bases(), vec![live(29)]);
+        assert_eq!(s.backend().live_images.get(), 1);
+        // A new picture size (another crop) allocates again and frees the old texture.
+        assert!(matches!(go(&mut s, live(30), 32, &[], 30), Shown::Gpu(_)));
+        assert_eq!(s.stats.uploads, 2);
+        assert_eq!(s.backend().live_images.get(), 1);
+        // A still image never takes the rewrite path.
+        go(&mut s, key(1, 1, 2560), 64, &[], 31);
+        go(&mut s, BaseKey { revision: 1, ..key(1, 1, 2560) }, 64, &[], 32);
+        assert_eq!(s.stats.overwrites, 28);
     }
 
     #[test]

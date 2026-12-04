@@ -1,12 +1,14 @@
 //! Windows monitor capture via GDI. One monitor only, selected by its stable
-//! GDI device name (e.g. `\\.\DISPLAY2`). The monitor is re-resolved on every
-//! grab, so a moved/resized monitor is followed and an unplugged one is an
-//! error — never a silent switch to another display.
+//! GDI device name (e.g. `\\.\DISPLAY2`). The monitor is re-resolved about once a second and
+//! after a failed grab, so a moved/resized monitor is followed and an unplugged one is an
+//! error — never a silent switch to another display. The screen DC, memory DC and DIB section
+//! live across grabs and are only rebuilt when the monitor's size changes.
 
 use super::convert::{bgrx_buffer_to_rgba, checked_rgba_len};
 use super::worker::FrameSource;
 use super::{Device, Frame};
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayDevicesW,
@@ -117,67 +119,39 @@ pub fn devices() -> Result<Vec<Device>, String> {
         .collect())
 }
 
+/// How often the monitor rectangle is looked up again while grabs succeed.
+const RESOLVE_EVERY: Duration = Duration::from_secs(1);
+
 pub fn open(id: &str) -> Result<Box<dyn FrameSource>, String> {
-    let src = MonitorSource { name: id.to_string() };
+    let mut src = MonitorSource { name: id.to_string(), rect: None, resolved_at: None, gdi: None };
     src.resolve()?; // fail early if absent
     Ok(Box::new(src))
 }
 
-struct MonitorSource {
-    name: String,
+/// The GDI objects of one capture size; released together when dropped or replaced.
+struct Gdi {
+    screen: HDC,
+    mem: HDC,
+    bmp: *mut core::ffi::c_void,
+    old: *mut core::ffi::c_void,
+    bits: *const u8,
+    w: u32,
+    h: u32,
 }
 
-impl MonitorSource {
-    fn resolve(&self) -> Result<RECT, String> {
-        monitors()?
-            .into_iter()
-            .find(|m| m.name == self.name)
-            .map(|m| m.rect)
-            .ok_or_else(|| format!("monitor {} is no longer available", self.name))
-    }
-}
-
-// RAII wrappers so every error path releases GDI objects.
-struct ScreenDc(HDC);
-impl Drop for ScreenDc {
-    fn drop(&mut self) {
-        unsafe { ReleaseDC(null_mut(), self.0) };
-    }
-}
-struct MemDc(HDC);
-impl Drop for MemDc {
-    fn drop(&mut self) {
-        unsafe { DeleteDC(self.0) };
-    }
-}
-struct Bitmap(*mut core::ffi::c_void);
-impl Drop for Bitmap {
-    fn drop(&mut self) {
-        unsafe { DeleteObject(self.0) };
-    }
-}
-
-impl FrameSource for MonitorSource {
-    fn grab(&mut self) -> Result<Frame, String> {
-        let _dpi = DpiGuard::new();
-        let rect = self.resolve()?;
-        let w = (rect.right - rect.left).max(0) as u32;
-        let h = (rect.bottom - rect.top).max(0) as u32;
-        let total = checked_rgba_len(w, h)?;
-        let _ = total;
-
+impl Gdi {
+    fn new(w: u32, h: u32) -> Result<Self, String> {
+        checked_rgba_len(w, h)?;
         unsafe {
             let screen = GetDC(null_mut());
             if screen.is_null() {
                 return Err("could not access the screen (is the session locked?)".to_string());
             }
-            let screen = ScreenDc(screen);
-            let mem = CreateCompatibleDC(screen.0);
+            let mem = CreateCompatibleDC(screen);
             if mem.is_null() {
+                ReleaseDC(null_mut(), screen);
                 return Err("CreateCompatibleDC failed".to_string());
             }
-            let mem = MemDc(mem);
-
             let mut bmi: BITMAPINFO = core::mem::zeroed();
             bmi.bmiHeader = BITMAPINFOHEADER {
                 biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -189,32 +163,101 @@ impl FrameSource for MonitorSource {
                 ..core::mem::zeroed()
             };
             let mut bits: *mut core::ffi::c_void = null_mut();
-            let bmp = CreateDIBSection(mem.0, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             if bmp.is_null() || bits.is_null() {
+                DeleteDC(mem);
+                ReleaseDC(null_mut(), screen);
                 return Err("could not allocate the capture bitmap".to_string());
             }
-            let bmp = Bitmap(bmp);
-            let old = SelectObject(mem.0, bmp.0);
+            let old = SelectObject(mem, bmp);
             if old.is_null() {
+                DeleteObject(bmp);
+                DeleteDC(mem);
+                ReleaseDC(null_mut(), screen);
                 return Err("SelectObject failed".to_string());
             }
+            Ok(Self { screen, mem, bmp, old, bits: bits as *const u8, w, h })
+        }
+    }
+}
+
+impl Drop for Gdi {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.mem, self.old);
+            DeleteObject(self.bmp);
+            DeleteDC(self.mem);
+            ReleaseDC(null_mut(), self.screen);
+        }
+    }
+}
+
+struct MonitorSource {
+    name: String,
+    rect: Option<RECT>,
+    resolved_at: Option<Instant>,
+    gdi: Option<Gdi>,
+}
+
+impl MonitorSource {
+    /// Looks the monitor up (enumerates the displays) and remembers its rectangle.
+    fn resolve(&mut self) -> Result<RECT, String> {
+        let rect = monitors()?
+            .into_iter()
+            .find(|m| m.name == self.name)
+            .map(|m| m.rect)
+            .ok_or_else(|| format!("monitor {} is no longer available", self.name))?;
+        self.rect = Some(rect);
+        self.resolved_at = Some(Instant::now());
+        Ok(rect)
+    }
+
+    /// The cached rectangle, looked up again when it is older than [`RESOLVE_EVERY`].
+    fn current_rect(&mut self) -> Result<RECT, String> {
+        match (self.rect, self.resolved_at) {
+            (Some(r), Some(t)) if t.elapsed() < RESOLVE_EVERY => Ok(r),
+            _ => self.resolve(),
+        }
+    }
+
+    fn blit(&mut self, rect: RECT) -> Result<Frame, String> {
+        let w = (rect.right - rect.left).max(0) as u32;
+        let h = (rect.bottom - rect.top).max(0) as u32;
+        checked_rgba_len(w, h)?;
+        if self.gdi.as_ref().is_none_or(|g| (g.w, g.h) != (w, h)) {
+            self.gdi = None; // release the old objects before allocating new ones
+            self.gdi = Some(Gdi::new(w, h)?);
+        }
+        let gdi = self.gdi.as_ref().ok_or("capture bitmap missing")?;
+        unsafe {
             // Screen DC coordinates are virtual-screen coordinates, so a
             // monitor left/above the primary has a negative origin.
-            let ok = BitBlt(mem.0, 0, 0, w as i32, h as i32, screen.0, rect.left, rect.top, SRCCOPY | CAPTUREBLT);
+            let ok = BitBlt(gdi.mem, 0, 0, w as i32, h as i32, gdi.screen, rect.left, rect.top, SRCCOPY | CAPTUREBLT);
             GdiFlush();
-            let err = if ok == 0 { Some(GetLastError()) } else { None };
-            // Deselect before reading/dropping the bitmap.
-            SelectObject(mem.0, old);
-            if let Some(e) = err {
-                return Err(format!(
-                    "screen grab of {} failed (error {e}); the desktop may be locked or secured",
-                    self.name
-                ));
+            if ok == 0 {
+                let e = GetLastError();
+                return Err(format!("screen grab of {} failed (error {e}); the desktop may be locked or secured", self.name));
             }
-            let len = w as usize * h as usize * 4;
-            let slice = core::slice::from_raw_parts(bits as *const u8, len);
+            let slice = core::slice::from_raw_parts(gdi.bits, w as usize * h as usize * 4);
             let rgba = bgrx_buffer_to_rgba(slice, w, h, (w * 4) as i32)?;
             Ok(Frame { width: w, height: h, rgba })
+        }
+    }
+}
+
+impl FrameSource for MonitorSource {
+    fn grab(&mut self) -> Result<Frame, String> {
+        let _dpi = DpiGuard::new();
+        let rect = self.current_rect()?;
+        match self.blit(rect) {
+            Ok(f) => Ok(f),
+            Err(_) => {
+                // The display may have changed (resolution, session switch): look again and rebuild
+                // the GDI objects once before giving up.
+                self.gdi = None;
+                let rect = self.resolve()?;
+                self.blit(rect)
+            }
         }
     }
 }

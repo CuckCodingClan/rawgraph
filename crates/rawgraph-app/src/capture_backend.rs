@@ -101,6 +101,11 @@ impl Stream {
         }
     }
 
+    /// While paused the device thread reads no frames (a bypassed Live Capture node).
+    pub fn set_paused(&mut self, paused: bool) {
+        self.handle.set_paused(paused);
+    }
+
     /// Grab one frame. Blocks up to a bounded timeout.
     pub fn next_frame(&mut self) -> Result<Frame, String> {
         self.handle.next(worker::FRAME_TIMEOUT)

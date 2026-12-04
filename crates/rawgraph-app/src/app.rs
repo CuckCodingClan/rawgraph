@@ -1657,6 +1657,7 @@ impl App {
         if let Some(r) = self.renderer.take_refined().filter(|_| matches_selection && !self.compare.active()) {
             // The scopes of the resting GPU picture, now read at the full resolution.
             self.scope_panel.set_prepared(ctx, r.prepared);
+            self.session.live.note_scopes(Instant::now());
             self.scope_worker_ms = r.scopes_ms;
             if let Some(f) = &mut self.frame_info {
                 f.scope_step = r.step;
@@ -1713,6 +1714,7 @@ impl App {
         self.node_timings = f.node_timings.clone();
         self.timing_gpu_tail = f.gpu_tail;
         self.viewer.set_frame(ctx, f);
+        self.session.live.note_view(Instant::now());
         self.last_error = None;
         self.last_frame_at = Some(Instant::now());
         if let Some(ff) = &mut self.first_frame {

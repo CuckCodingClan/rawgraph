@@ -1,5 +1,7 @@
 //! Pure, platform-independent pixel helpers (unit-testable off Windows).
 
+use rayon::prelude::*;
+
 pub const MAX_DIM: u32 = 16_384;
 pub const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 
@@ -53,17 +55,49 @@ pub fn bgrx_buffer_to_rgba(
         ));
     }
     let mut out = vec![0u8; total];
-    for (y, dst) in out.chunks_exact_mut(row_bytes).enumerate() {
+    out.par_chunks_exact_mut(row_bytes).enumerate().for_each(|(y, dst)| {
         let mem_row = if stride < 0 { height as usize - 1 - y } else { y };
         let start = mem_row * pitch;
         bgrx_row_to_rgba(&src[start..start + row_bytes], dst);
-    }
+    });
     Ok(out)
+}
+
+/// Index of the camera mode `(width, height, frames per second)` to open: one that delivers at
+/// least 30 fps wins over any slower one, then the largest picture up to 1920x1080 (more pixels
+/// only cost time in a live view), then the faster one. `None` for an empty list.
+pub fn pick_mode(modes: &[(u32, u32, f32)]) -> Option<usize> {
+    const FULL_HD: u64 = 1920 * 1080;
+    let score = |&(w, h, fps): &(u32, u32, f32)| {
+        let area = u64::from(w) * u64::from(h);
+        let capped = if area <= FULL_HD { area } else { FULL_HD.saturating_sub(area - FULL_HD).max(1) };
+        (fps >= 29.5, capped, (fps * 100.0) as u64)
+    };
+    (0..modes.len()).max_by_key(|&i| score(&modes[i]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fast_mode_beats_a_bigger_slow_one() {
+        let modes = [(3840, 2160, 5.0), (1920, 1080, 30.0), (640, 480, 30.0), (1280, 720, 60.0)];
+        assert_eq!(pick_mode(&modes), Some(1));
+        assert_eq!(pick_mode(&[(1920, 1080, 10.0), (640, 480, 15.0)]), Some(0), "nothing reaches 30: the biggest");
+        assert_eq!(pick_mode(&[(4096, 2160, 30.0), (1920, 1080, 30.0)]), Some(1), "beyond full HD is not worth it");
+        assert_eq!(pick_mode(&[]), None);
+    }
+
+    #[test]
+    fn parallel_conversion_matches_the_scalar_swizzle() {
+        let (w, h) = (37usize, 29usize);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let out = bgrx_buffer_to_rgba(&src, w as u32, h as u32, (w * 4) as i32).unwrap();
+        for (s, d) in src.as_chunks::<4>().0.iter().zip(out.as_chunks::<4>().0) {
+            assert_eq!(*d, [s[2], s[1], s[0], 255]);
+        }
+    }
 
     #[test]
     fn size_limits() {

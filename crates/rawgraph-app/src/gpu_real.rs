@@ -78,6 +78,15 @@ impl Backend for RealBackend {
         GpuImage::upload(&self.ctx, image)
     }
 
+    fn overwrite(&mut self, image: &mut GpuImage, data: &ImageBuf) -> Result<(), GpuError> {
+        match self.inject {
+            Some(GpuFailure::Oom) => return Err(GpuError::OutOfMemory("injected by --gpu-fail oom".into())),
+            Some(GpuFailure::Other) => return Err(GpuError::Readback("injected by --gpu-fail other".into())),
+            _ => {}
+        }
+        image.overwrite(&self.ctx, data)
+    }
+
     fn new_class(&mut self, width: u32, height: u32) -> Result<RealClass, GpuError> {
         let scratch = ChainScratch::new();
         let target = DisplayTarget::new(&self.ctx, width, height)?;
