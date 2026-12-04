@@ -46,11 +46,11 @@ impl Default for View {
 }
 
 impl View {
-    pub fn to_screen(&self, g: P) -> P {
+    pub fn to_screen(self, g: P) -> P {
         [g[0] * self.zoom + self.pan[0], g[1] * self.zoom + self.pan[1]]
     }
 
-    pub fn to_graph(&self, s: P) -> P {
+    pub fn to_graph(self, s: P) -> P {
         [(s[0] - self.pan[0]) / self.zoom, (s[1] - self.pan[1]) / self.zoom]
     }
 

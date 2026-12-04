@@ -41,7 +41,8 @@ export component MainWindow inherits Window {
     in property <string> save-state;
     in-out property <bool> picking: true;
     // Height of the node graph panel under the viewer (drag the splitter to resize).
-    in-out property <length> graph-height: max(160px, root.height * 0.35);
+    // A constant start value: deriving it from root.height makes a layout binding loop.
+    in-out property <length> graph-height: 280px;
     callback open-project(string);
     callback select-image(int);
     callback set-param(int, float);
