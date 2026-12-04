@@ -323,6 +323,6 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
         es.on_gesture(move |down| ctx.borrow_mut().app.gesture = down);
     }
     let logic = ui.global::<EditorLogic>();
-    logic.on_pointer_angle(|dx, dy, min, max, cur| el::pointer_angle(dx, dy, min, max, cur));
-    logic.on_key_angle(|v, fwd, shift, min, max| el::key_angle(v, fwd, shift, min, max));
+    logic.on_pointer_angle(el::pointer_angle);
+    logic.on_key_angle(el::key_angle);
 }

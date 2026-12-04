@@ -204,7 +204,7 @@ pub fn ramp_pixels(r: &GradientRamp, smooth: f32, w: usize, h: usize) -> Vec<u8>
     let row: Vec<[f32; 4]> = (0..w).map(|x| r.sample(x as f32 / (w.max(2) - 1) as f32, smooth)).collect();
     for y in 0..h {
         for (x, s) in row.iter().enumerate() {
-            let bg = if (x / cell + y / cell) % 2 == 0 { 0.65 } else { 0.35 };
+            let bg = if (x / cell + y / cell).is_multiple_of(2) { 0.65 } else { 0.35 };
             let a = s[3].clamp(0.0, 1.0);
             for c in &s[..3] {
                 out.push(to_u8(c * a + bg * (1.0 - a)));
