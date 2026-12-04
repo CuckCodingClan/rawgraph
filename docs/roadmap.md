@@ -57,6 +57,10 @@ See the [RawGraph design rules](../README.md#design-rule-dimensions-and-position
 - [ ] Add All- and Individual-mode adjustment nodes; persist Individual parameters per image identity and verify sequential composition without flattening edits.
 - [ ] Extend per-pixel image controls to more effects and add composable curve/range remapping.
 - [ ] Establish camera/lens profile and color-managed preview/export strategy using ACES and a 32-bit floating-point pipeline; validate HDR scopes, display transforms, and HDR export.
+- [x] Frequency scope (radial spectrum, noise floor per channel, resolution marker, 2D spectrum; measured on the analysed preview at every pixel).
+  - [ ] Detail-map overlay in the viewer.
+  - [ ] A/B curve overlay before/after a node.
+  - [ ] Region-of-interest analysis at full resolution.
 - [ ] Implement histogram, waveform, RGB parade, and vectorscope in the Rust rendering path; define sampling, modes, scales, color-space interpretation, and update behavior.
 - [ ] Verify scope values against generated reference patterns and high-bit-depth inputs; compare capabilities and workflow with DaVinci Resolve.
 - [ ] Compare RAW output against selected reference converters; document camera-specific limitations rather than claiming unverified parity.
