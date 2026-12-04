@@ -14,6 +14,9 @@
 //! `aab_to_jmh` / `jmh_to_aab` / `aab_to_rgb` = same names, `tonescale_*` = `tonescale_*`,
 //! `chroma_compress_*`, `gamut_compress_*`, `ToneScale::new` = `init_ToneScaleParams`,
 //! `Tables::new` = `init_GamutCompressParams` + `make_*` table builders.
+// Kept as a line-by-line port of OCIO (index loops, its argument lists) so it can be diffed
+// against upstream; the clippy style lints that would reshape it are allowed for this file.
+#![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 use rawgraph_core::color::{invert, mul, mul_vec, rgb_to_xyz, Mat3, ACES_WHITE_XY, D65_XY};
 
@@ -29,7 +32,7 @@ pub const P3_D65: Primaries = ([(0.68, 0.32), (0.265, 0.69), (0.15, 0.06)], D65_
 /// CAM16 primaries as defined in OCIO `Common.h` (namespace CAM16).
 const CAM16: Primaries = ([(0.8336, 0.1735), (2.3854, -1.4659), (0.087, -0.125)], (0.333, 0.333));
 
-const PI: f32 = 3.14159265358979;
+const PI: f32 = std::f32::consts::PI;
 const HUE_LIMIT: f32 = 360.0;
 const REF_LUM: f32 = 100.0;
 const L_A: f64 = 100.0;
@@ -462,10 +465,10 @@ fn sorted_hues(reach: &[F3; TOTAL_CORNERS], disp: &[F3; TOTAL_CORNERS]) -> ([f32
     let (mut idx, mut ri, mut di) = (0, 1, 1);
     while ri < CORNERS + 1 || di < CORNERS + 1 {
         let (rh, dh) = (reach[ri.min(CORNERS + 1)][2], disp[di.min(CORNERS + 1)][2]);
-        if ri >= CORNERS + 1 {
+        if ri > CORNERS {
             out[idx] = dh;
             di += 1;
-        } else if di >= CORNERS + 1 {
+        } else if di > CORNERS {
             out[idx] = rh;
             ri += 1;
         } else if rh == dh {

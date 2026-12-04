@@ -59,7 +59,7 @@ Reihenfolge nach meinem Vorschlag; Details im [Fahrplan](roadmap.md).
 1. **Layer-Modus „All combinations“:** jede Kombination als eigener Galerie-Eintrag „A × B“, Export-Name aus beiden Dateinamen.
 2. **Höhere Auflösung beim Zoomen** auch in Split View.
 3. **Pinsel, Zuschnitt und Ausrichten in der geteilten Ansicht.**
-4. **ACES-Ausgabe und HDR:** SDR erledigt: ACES 2.0 Output Transform (100 nit, Rec.709-limitiert, Port der OpenColorIO-Referenz in `rawgraph-scopes/src/aces2.rs`; Viewer, Scopes und Export nutzen eine gebackene 65³-3D-LUT, Schaper ACEScct 0..1024, Ausgabe sRGB-kodiert; Genauigkeit ca. ≤1 % Codewert gegen die exakte Rechnung; Inverse als eigene 65³-LUT). Offen: HDR-Vorschau und -Export in PQ (HDR10), Scopes mit Nits-Skala (Frage 19).
+4. **ACES-Ausgabe und HDR:** SDR erledigt: ACES 2.0 Output Transform (100 nit, Rec.709-limitiert, Port der OpenColorIO-Referenz in `rawgraph-scopes/src/aces2.rs`; Viewer, Scopes und Export nutzen eine gebackene 97³-3D-LUT, Schaper ACEScct 0..1024, Ausgabe sRGB-kodiert; gegen OCIO 2.6 ≤0,15 % Codewert auf dem Referenzsatz; Inverse als 129³-LUT, die die Vorwärts-LUT invertiert, sodass Display-Quellen 1:1 erscheinen). Offen: HDR-Vorschau und -Export in PQ (HDR10), Scopes mit Nits-Skala (Frage 19).
 5. **Objektivdatenbank** für Verzeichnung und Vignette (Frage 27); Farbsäume aus dem Bild schätzen; Kameraprofile.
 6. **GPU-Rechenweg ausbauen:** Masken, Layer, Rauschminderung, Lens Correction, Geometrie, Scopes; Filter mit Radius-Karte.
 7. **Lokale Werkzeuge:** Dunst entfernen, Fleckenentfernung.
