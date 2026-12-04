@@ -13,7 +13,7 @@ use crate::graph_input::{ctrl_letter, Action, Button, Drag, Mods};
 use crate::graph_view::{self, NodeAct};
 use crate::{capture, refresh_params, request_render, Ctx, GNode, GPort, GStub, GWire, GraphState, MainWindow};
 
-pub const HINT: &str = "Drag empty space: box select · Space/middle-drag: pan · Dbl-click group: open · Ctrl+Z/Y undo · Ctrl+C/V copy · Ctrl+G group";
+pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a group: open it\nDrag empty space: box select\nSpace + drag / middle-drag: pan\nWheel: zoom · Fit button: show all\nRight-click: add node / node menu\nCtrl+D bypass · Ctrl+G group\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nDelete: remove · Esc: leave group\nMarching wires feed the viewed node";
 
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -29,6 +29,7 @@ pub fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
     ui.set_node_title(c.app.node_title().into());
     capture::refresh_panel(ui, c);
     let Some(g) = c.app.graph() else { return };
+    c.graph.viewed = c.app.node;
     c.graph.rebuild(g);
     let crumbs = c.graph.nav.crumbs(g);
     ui.global::<GraphState>().set_crumbs(strings(crumbs));
@@ -50,7 +51,6 @@ pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
                 title_h: n.title_h,
                 font: n.font,
                 label: n.label.into(),
-                icon: n.icon.into(),
                 accent: slint::Color::from_rgb_u8(n.accent[0], n.accent[1], n.accent[2]),
                 selected: n.selected,
                 bypassed: n.bypassed,
@@ -59,10 +59,13 @@ pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
             .collect::<Vec<_>>(),
     )));
     gs.set_ports(ModelRc::new(VecModel::from(
-        v.ports.into_iter().map(|p| GPort { x: p.x, y: p.y, r: p.r, connected: p.connected, output: p.output }).collect::<Vec<_>>(),
+        v.ports
+            .into_iter()
+            .map(|p| GPort { x: p.x, y: p.y, r: p.r, connected: p.connected, output: p.output, label: p.label.into(), font: p.font, label_w: p.label_w })
+            .collect::<Vec<_>>(),
     )));
     gs.set_wires(ModelRc::new(VecModel::from(
-        v.wires.into_iter().map(|w| GWire { commands: w.commands.into(), selected: w.selected, target: w.target }).collect::<Vec<_>>(),
+        v.wires.into_iter().map(|w| GWire { commands: w.commands.into(), selected: w.selected, target: w.target, active: w.active }).collect::<Vec<_>>(),
     )));
     gs.set_stubs(ModelRc::new(VecModel::from(
         v.stubs.into_iter().map(|s| GStub { x: s.x, y: s.y, w: s.w, h: s.h, font: s.font, label: s.label.into(), output: s.output }).collect::<Vec<_>>(),
@@ -78,7 +81,7 @@ pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
 
 /// Animation tick (about 15 times a second): moves the marching dashes.
 pub fn tick(ui: &MainWindow, c: &mut Ctx) {
-    if c.graph.geo.wires.is_empty() {
+    if !c.graph.has_flow() {
         return;
     }
     c.graph.phase = (c.graph.phase + 1.6) % 16.0;
@@ -130,6 +133,7 @@ fn sync_primary(ui: &MainWindow, c: &mut Ctx) {
         if c.app.node != Some(p) {
             c.app.select(None, Some(p));
             ui.set_node_title(c.app.node_title().into());
+            refresh_graph(ui, c);
             refresh_params(ui, &c.app);
             request_render(c);
         }
