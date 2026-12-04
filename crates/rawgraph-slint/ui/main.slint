@@ -1,7 +1,10 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, ProjectItem, GalleryItem, NodeItem, ParamItem } from "types.slint";
-import { RgSlider } from "slider.slint";
+import { Controls } from "controls.slint";
+import { DropdownLogic } from "dropdown.slint";
 import { Viewer } from "viewer.slint";
+
+export { DropdownLogic }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -41,7 +44,12 @@ export component MainWindow inherits Window {
     callback open-project(string);
     callback select-image(int);
     callback select-node(int);
+    in property <bool> mode-shown;
+    in property <bool> individual;
+    in property <string> mode-note;
     callback set-param(int, float);
+    callback set-param-text(int, string);
+    callback set-individual(bool);
     callback gesture(bool);
     callback show-picker;
 
@@ -72,39 +80,18 @@ export component MainWindow inherits Window {
                 status: root.status;
             }
             // Controls
-            Rectangle {
-                width: 280px;
-                background: Theme.panel;
-                VerticalLayout {
-                    padding: 14px;
-                    spacing: 10px;
-                    Text { text: "Controls"; color: Theme.dim; font-size: 11px; }
-                    Text { text: root.node-title; color: Theme.text; font-size: 16px; }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        VerticalLayout {
-                            // Rows keep their natural height and stack from the top.
-                            alignment: start;
-                            spacing: 12px;
-                            for p[i] in root.params: VerticalLayout {
-                                spacing: 2px;
-                                HorizontalLayout {
-                                    Text { text: p.label + (p.unit == "" ? "" : " (" + p.unit + ")"); color: Theme.text; font-size: 12px; horizontal-stretch: 1; overflow: elide; }
-                                    Text { text: p.kind == 1 ? p.choice : p.kind == 2 ? (p.value >= 0.5 ? "On" : "Off") : "" + round(p.value * 1000) / 1000; color: Theme.dim; font-size: 12px; horizontal-alignment: right; }
-                                }
-                                RgSlider {
-                                    value: p.value;
-                                    minimum: p.minimum;
-                                    maximum: p.kind == 2 ? 1 : p.maximum;
-                                    default-value: p.default-value;
-                                    edited(v) => { root.set-param(i, p.kind == 2 ? (v >= 0.5 ? 1 : 0) : p.kind == 1 ? round(v) : v); }
-                                    gesture(g) => { root.gesture(g); }
-                                }
-                            }
-                        }
-                    }
-                    Text { text: root.save-state; color: Theme.dim; font-size: 11px; }
-                }
+            Controls {
+                width: 20%;
+                node-title: root.node-title;
+                params: root.params;
+                save-state: root.save-state;
+                mode-shown: root.mode-shown;
+                individual: root.individual;
+                mode-note: root.mode-note;
+                set-param(i, v) => { root.set-param(i, v); }
+                set-param-text(i, t) => { root.set-param-text(i, t); }
+                set-individual(on) => { root.set-individual(on); }
+                gesture(g) => { root.gesture(g); }
             }
         }
         // Gallery strip

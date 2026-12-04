@@ -12,4 +12,6 @@ export struct ProjectItem { id: string, name: string, revision: int }
 export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool }
 export struct NodeItem { label: string, selected: bool, bypassed: bool }
 // kind: 0 continuous, 1 choice, 2 toggle
-export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string }
+export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string,
+    // Shown value text (decimals as in the egui editors), the Choice labels, log-scaled track.
+    text: string, choices: [string], logarithmic: bool }

@@ -42,3 +42,21 @@ the file `Provider` (from `provider.rs`), the render worker (from `render.rs`), 
 the project session handling (from `session.rs`). Before phase 3 move these into a library crate (`rawgraph-session`):
 `DataDirs`, `LiveSave`, `FileProvider` + LRU, render worker with coalescing, `Session` (project, selection, dirty,
 `saveable_project`, undo `History`), then make both frontends depend on it and delete the copies.
+
+## Controls widgets (Slint, code only — not yet compiled or run)
+
+Done in `crates/rawgraph-slint`:
+
+- `ui/controls.slint`: the Controls panel as one component (`Controls { ... }` in `main.slint`), sized relative (20 % of the window).
+- Two-line slider (`ui/slider.slint`): label left and value right, track below. Click the value to type; Enter commits, Esc cancels,
+  `,` accepted as decimal point. Double-click the track or the label resets; no reset buttons. Shift/Ctrl-drag is a fine, relative drag
+  (1/10 speed, no jump to the cursor). Arrow keys step 1 % (Shift 0.1 %), Home/End. Log/cube curves as in the egui slider.
+- Choice dropdown (`ui/dropdown.slint`): typing filters (case-insensitive contains), Up/Down move, Enter picks the highlighted item or
+  the top match, Esc closes. It opens on the current item with an empty query, so Down + Enter picks the item below the current one.
+- Toggle switch; All | Individual switch with the "Inherits All / Own values · N images adjusted" line (not for Source, Merge or inside groups).
+- `src/controls.rs`: pure, unit-tested rules: parameter visibility per node state (Generator type/gradient style/ramp, Blur direction,
+  Normal Map, Metadata filter/split, curve channel), value formatting (≤ 3 decimals, Filter radius shown in %), type-ahead logic.
+
+Open: unit tests and the Slint code have never been compiled; Reset this image, Publish-to-group menu, per-image multi-selection
+(`edit_targets`), colour picker/gradient/curve editors, angle dial, paired X/Y rows, node-specific sections (Crop, Lens, Export, …),
+group Controls (`group_controls`), tooltips/hints.

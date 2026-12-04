@@ -1,4 +1,5 @@
 mod app;
+mod controls;
 mod live_save;
 mod provider;
 mod render;
@@ -68,9 +69,28 @@ fn refresh_params(ui: &MainWindow, app: &App) {
             maximum: p.max,
             default_value: p.default,
             choice: p.choice.into(),
+            text: p.text.into(),
+            choices: ModelRc::new(VecModel::from(p.choices.into_iter().map(SharedString::from).collect::<Vec<_>>())),
+            logarithmic: p.logarithmic,
         })
         .collect();
     ui.set_params(ModelRc::new(VecModel::from(items)));
+    let mode = app.mode_info();
+    ui.set_mode_shown(mode.shown);
+    ui.set_individual(mode.individual);
+    ui.set_mode_note(mode.note.into());
+}
+
+/// Updates one Controls row in place (the slider keeps its drag position; the field shows what
+/// the node stored, after its clamp).
+fn update_row(ui: &MainWindow, index: usize, row: &app::ParamRow) {
+    let params = ui.get_params();
+    if let Some(mut item) = params.row_data(index) {
+        item.value = row.value;
+        item.text = row.text.clone().into();
+        item.choice = row.choice.clone().into();
+        params.set_row_data(index, item);
+    }
 }
 
 fn mark_gallery(ui: &MainWindow, app: &App) {
@@ -223,21 +243,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |index, value| {
             let mut c = ctx.borrow_mut();
-            let Some(name) = c.app.params().get(index as usize).map(|p| p.name) else { return };
-            if let Some(stored) = c.app.set_param(name, value) {
-                // Only this row's value changes (the slider keeps its own drag position; the
-                // label shows what the node stored, after its clamp).
+            if let Some(row) = c.app.set_row(index as usize, value) {
                 if let Some(ui) = weak.upgrade() {
-                    let params = ui.get_params();
-                    if let Some(mut row) = params.row_data(index as usize) {
-                        row.value = stored;
-                        params.set_row_data(index as usize, row);
-                    }
+                    update_row(&ui, index as usize, &row);
                 }
                 request_render(&c);
             }
         }
     });
+    // A value typed into the field of a slider (shown units; `,` is accepted as the decimal point).
+    ui.on_set_param_text({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |index, text| {
+            let Some(value) = controls::parse_value(&text) else {
+                // Unreadable: put the stored text back.
+                if let Some(ui) = weak.upgrade() {
+                    refresh_params(&ui, &ctx.borrow().app);
+                }
+                return;
+            };
+            let mut c = ctx.borrow_mut();
+            if let Some(row) = c.app.set_row(index as usize, value) {
+                if let Some(ui) = weak.upgrade() {
+                    update_row(&ui, index as usize, &row);
+                }
+                request_render(&c);
+            }
+        }
+    });
+    ui.on_set_individual({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |on| {
+            let mut c = ctx.borrow_mut();
+            if c.app.set_individual(on) {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_params(&ui, &c.app);
+                }
+                request_render(&c);
+            }
+        }
+    });
+    // Type-ahead of the choice dropdown: the rules are in controls.rs.
+    {
+        let logic = ui.global::<DropdownLogic>();
+        logic.on_matches(|label, query| controls::matches(&label, &query));
+        let labels = |m: ModelRc<SharedString>| -> Vec<String> { m.iter().map(|s| s.to_string()).collect() };
+        logic.on_pick(move |m, active, query| controls::pick(&labels(m), active, &query));
+        logic.on_step(move |m, active, query, dir| controls::step(&labels(m), active, &query, dir));
+        logic.on_edit_query(|query, key| controls::edit_query(&query, &key).into());
+        logic.on_visible_index(move |m, index, query| controls::visible_index(&labels(m), index, &query));
+    }
     ui.on_gesture({
         let ctx = ctx.clone();
         move |down| ctx.borrow_mut().app.gesture = down

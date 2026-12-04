@@ -1,0 +1,115 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, ParamItem } from "types.slint";
+import { RgParamSlider } from "slider.slint";
+import { RgDropdown } from "dropdown.slint";
+
+// Small on/off switch.
+component RgSwitch inherits Rectangle {
+    in property <bool> checked;
+    callback toggled(bool);
+    width: 2rem;
+    height: 1.05rem;
+    border-radius: self.height / 2;
+    background: root.checked ? Theme.accent : Theme.line;
+    Rectangle {
+        width: parent.height - 0.2rem;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.text;
+        y: 0.1rem;
+        x: root.checked ? parent.width - self.width - 0.1rem : 0.1rem;
+        animate x { duration: 80ms; }
+    }
+    TouchArea { clicked => { root.toggled(!root.checked); } }
+}
+
+// All | Individual, as in the egui inspector.
+component ModeSwitch inherits Rectangle {
+    in property <bool> individual;
+    callback chosen(bool);
+    height: 1.5rem;
+    border-radius: 0.25rem;
+    background: Theme.bg;
+    HorizontalLayout {
+        padding: 0.1rem;
+        for name[i] in ["All", "Individual"]: Rectangle {
+            border-radius: 0.2rem;
+            background: (i == 1) == root.individual ? Theme.line : transparent;
+            Text {
+                text: name;
+                color: (i == 1) == root.individual ? Theme.text : Theme.dim;
+                font-size: 0.9rem;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea { clicked => { root.chosen(i == 1); } }
+        }
+    }
+}
+
+// The Controls panel: node title, the All | Individual switch, and one widget per parameter
+// (two-line slider, dropdown, switch). Everything the panel shows is decided in Rust.
+export component Controls inherits Rectangle {
+    in property <string> node-title;
+    in property <[ParamItem]> params;
+    in property <string> save-state;
+    in property <bool> mode-shown;
+    in property <bool> individual;
+    in property <string> mode-note;
+    callback set-param(int, float);
+    callback set-param-text(int, string);
+    callback set-individual(bool);
+    callback gesture(bool);
+    background: Theme.panel;
+    VerticalLayout {
+        padding: 0.9rem;
+        spacing: 0.6rem;
+        Text { text: "Controls"; color: Theme.dim; font-size: 0.85rem; }
+        Text { text: root.node-title; color: Theme.text; font-size: 1.25rem; overflow: elide; }
+        if root.mode-shown: VerticalLayout {
+            spacing: 0.2rem;
+            ModeSwitch { individual: root.individual; chosen(i) => { root.set-individual(i); } }
+            if root.mode-note != "": Text { text: root.mode-note; color: Theme.dim; font-size: 0.8rem; overflow: elide; }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 0.8rem;
+                for p[i] in root.params: VerticalLayout {
+                    spacing: 0.15rem;
+                    if p.kind == 0: RgParamSlider {
+                        label: p.label;
+                        text: p.text;
+                        value: p.value;
+                        minimum: p.minimum;
+                        maximum: p.maximum;
+                        default-value: p.default-value;
+                        logarithmic: p.logarithmic;
+                        edited(v) => { root.set-param(i, v); }
+                        text-edited(t) => { root.set-param-text(i, t); }
+                        gesture(g) => { root.gesture(g); }
+                    }
+                    if p.kind == 1: VerticalLayout {
+                        spacing: 0.15rem;
+                        Text { text: p.label; color: Theme.text; font-size: 0.95rem; overflow: elide; }
+                        RgDropdown {
+                            choices: p.choices;
+                            current: Math.round(p.value);
+                            picked(c) => { root.set-param(i, c); }
+                        }
+                    }
+                    if p.kind == 2: HorizontalLayout {
+                        spacing: 0.4rem;
+                        Text { text: p.label; color: Theme.text; font-size: 0.95rem; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                        RgSwitch {
+                            checked: p.value >= 0.5;
+                            toggled(on) => { root.set-param(i, on ? 1 : 0); }
+                        }
+                    }
+                }
+            }
+        }
+        Text { text: root.save-state; color: Theme.dim; font-size: 0.8rem; }
+    }
+}
