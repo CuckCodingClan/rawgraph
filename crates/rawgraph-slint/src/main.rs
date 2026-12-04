@@ -648,7 +648,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut c = ctx.borrow_mut();
             if c.app.toggle_group_bypass(index as usize) {
                 if let Some(ui) = weak.upgrade() {
-                    graph_edited(&ui, &mut c);
+                    graph_glue::graph_edited(&ui, &mut c);
                 }
             }
         }
@@ -670,7 +670,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut c = ctx.borrow_mut();
             if c.app.rename_group(&name) {
                 if let Some(ui) = weak.upgrade() {
-                    refresh_graph(&ui, &mut c);
+                    graph_glue::refresh_graph(&ui, &mut c);
                 }
             }
         }
