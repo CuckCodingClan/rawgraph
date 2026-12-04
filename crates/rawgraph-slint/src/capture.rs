@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use rawgraph_capture::{rates_line, LiveCaptures, Mode, Notify, RateCounter, Status};
-use rawgraph_core::graph::{generated_image, Catalog};
+use rawgraph_core::graph::Catalog;
 use rawgraph_core::{Graph, ImageId, NodeId, NodeKind};
 use rawgraph_engine::Evaluator;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -150,6 +150,8 @@ pub fn install(ui: &MainWindow, ctx: &crate::Shared) -> slint::Timer {
             }
             refresh_panel(&ui, &mut c);
         });
+    }
+    {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         state.on_device_picked(move |i| {
             let Some(ui) = weak.upgrade() else { return };
@@ -218,6 +220,7 @@ pub fn stop_all(c: &mut Ctx) {
 mod tests {
     use super::*;
     use rawgraph_capture::mode_label;
+    use rawgraph_core::graph::generated_image;
 
     #[test]
     fn live_node_views_its_generated_image_when_no_photo_carries_it() {
