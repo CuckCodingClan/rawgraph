@@ -103,6 +103,7 @@ fn clamp(v: f32, (lo, hi): (f32, f32)) -> f32 {
 }
 
 impl LayoutState {
+    #[cfg(test)]
     pub fn is_visible(&self, panel: Panel) -> bool {
         match panel {
             Panel::Gallery => self.gallery,
@@ -127,6 +128,7 @@ impl LayoutState {
     }
 
     /// True when the right column has at least one panel (otherwise it takes no width).
+    #[cfg(test)]
     pub fn right_visible(&self) -> bool {
         self.scopes || self.metadata || self.controls
     }
