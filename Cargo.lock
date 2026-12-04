@@ -5164,6 +5164,7 @@ version = "26.11.3"
 dependencies = [
  "image",
  "pollster",
+ "rawgraph-capture",
  "rawgraph-core",
  "rawgraph-engine",
  "rawgraph-gpu",
