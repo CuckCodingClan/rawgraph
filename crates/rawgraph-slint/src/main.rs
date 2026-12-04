@@ -2,7 +2,14 @@ mod app;
 mod controls;
 mod gallery;
 mod gpu;
+mod graph_edit;
+mod graph_glue;
+mod graph_input;
+mod graph_nav;
+#[cfg(test)]
+mod graph_tests;
 mod graph_view;
+mod history;
 mod live_save;
 mod provider;
 mod render;
@@ -21,7 +28,7 @@ use rawgraph_project::library::Library;
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use app::App;
-use graph_view::{Action, Button, GraphUi};
+use graph_view::GraphUi;
 use provider::Provider;
 use render::Renderer;
 
@@ -41,137 +48,6 @@ struct Ctx {
 }
 
 type Shared = Rc<RefCell<Ctx>>;
-
-/// Rebuilds the node graph canvas (geometry, then the Slint models) after any graph, selection
-/// or view change.
-fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
-    ui.set_node_title(c.app.node_title().into());
-    let Some(g) = c.app.graph() else { return };
-    c.graph.geo = graph_view::Geometry::from_graph(g, c.app.node);
-    push_visuals(ui, c);
-}
-
-/// Copies the current screen-space visuals into the canvas models (no geometry rebuild: pan/zoom).
-fn push_visuals(ui: &MainWindow, c: &Ctx) {
-    let v = c.graph.visuals(c.app.node);
-    let gs = ui.global::<GraphState>();
-    gs.set_nodes(ModelRc::new(VecModel::from(
-        v.nodes
-            .into_iter()
-            .map(|n| GNode {
-                x: n.x,
-                y: n.y,
-                w: n.w,
-                h: n.h,
-                title_h: n.title_h,
-                font: n.font,
-                label: n.label.into(),
-                selected: n.selected,
-                bypassed: n.bypassed,
-                role: n.role,
-            })
-            .collect::<Vec<_>>(),
-    )));
-    gs.set_ports(ModelRc::new(VecModel::from(
-        v.ports.into_iter().map(|p| GPort { x: p.x, y: p.y, r: p.r, connected: p.connected, output: p.output }).collect::<Vec<_>>(),
-    )));
-    gs.set_wires(ModelRc::new(VecModel::from(
-        v.wires.into_iter().map(|w| GWire { commands: w.commands.into(), selected: w.selected }).collect::<Vec<_>>(),
-    )));
-    gs.set_preview(v.preview.into());
-}
-
-fn close_menu(ui: &MainWindow, c: &mut Ctx) {
-    c.graph.menu_at = None;
-    c.graph.choices.clear();
-    ui.global::<GraphState>().set_menu_open(false);
-}
-
-fn set_choices(ui: &MainWindow, c: &mut Ctx, query: &str) {
-    c.graph.choices = graph_view::filter_kinds(query).into_iter().take(8).collect();
-    let labels: Vec<SharedString> = c.graph.choices.iter().map(|k| k.label().into()).collect();
-    ui.global::<GraphState>().set_choices(ModelRc::new(VecModel::from(labels)));
-}
-
-/// After an edit that changes what the viewer shows (wiring, removal, bypass, new node).
-fn graph_edited(ui: &MainWindow, c: &mut Ctx) {
-    refresh_graph(ui, c);
-    refresh_params(ui, &c.app);
-    request_render(c);
-}
-
-fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
-    match action {
-        Action::None => {}
-        Action::Select(id) => {
-            c.graph.wire = None;
-            if c.app.node != Some(id) {
-                c.app.select(None, Some(id));
-                graph_edited(ui, c);
-            } else {
-                refresh_graph(ui, c);
-            }
-        }
-        Action::SelectWire(edge) => {
-            c.graph.wire = Some(edge);
-            push_visuals(ui, c);
-        }
-        Action::ClearWire => {
-            c.graph.wire = None;
-            push_visuals(ui, c);
-        }
-        Action::Move(id, pos) => {
-            c.app.set_node_pos(id, pos);
-            refresh_graph(ui, c);
-        }
-        // One write for the whole drag, on release.
-        Action::MoveDone(_) => c.app.touch(),
-        Action::Connect { from, from_port, to, to_port } => match c.app.connect(from, from_port, to, to_port) {
-            Ok(()) => graph_edited(ui, c),
-            Err(e) => {
-                c.app.status = e.clone();
-                ui.set_status(e.into());
-            }
-        },
-        Action::Menu(p) => {
-            c.graph.menu_at = Some(c.graph.inter.view.to_graph(p));
-            set_choices(ui, c, "");
-            let gs = ui.global::<GraphState>();
-            gs.set_menu_x(p[0]);
-            gs.set_menu_y(p[1]);
-            gs.set_menu_open(true);
-        }
-    }
-}
-
-/// Keyboard on the canvas: Delete/Backspace removes the selected wire, else the selected node;
-/// Escape drops the wire selection; Ctrl+D toggles bypass (plain letters stay free for tools).
-fn graph_key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool) {
-    if ui.global::<GraphState>().get_menu_open() {
-        return;
-    }
-    let is_d = text.eq_ignore_ascii_case("d") || text == "\u{4}";
-    if text == "\u{7f}" || text == "\u{8}" {
-        if let Some(edge) = c.graph.wire.take() {
-            if c.app.disconnect(edge) {
-                graph_edited(ui, c);
-            }
-        } else if let Some(id) = c.app.node {
-            if c.app.delete_node(id) {
-                graph_edited(ui, c);
-            }
-        }
-    } else if text == "\u{1b}" {
-        c.graph.wire = None;
-        push_visuals(ui, c);
-    } else if ctrl && is_d {
-        if let Some(id) = c.app.node {
-            if c.app.toggle_bypass(id) {
-                graph_edited(ui, c);
-            }
-        }
-    }
-}
 
 fn refresh_params(ui: &MainWindow, app: &App) {
     let items: Vec<ParamItem> = app
@@ -318,14 +194,11 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     c.provider.set_images(p.images());
     ui.set_project_name(c.app.name.clone().into());
     refresh_gallery(ui, c);
-    c.graph.wire = None;
-    c.graph.fit_pending = true;
-    c.graph.inter.drag = graph_view::Drag::Idle;
-    refresh_graph(ui, c);
+    graph_glue::project_opened(c);
+    graph_glue::refresh_graph(ui, c);
     if c.graph.canvas[0] > 0.0 {
         c.graph.fit_pending = false;
-        c.graph.inter.fit(&c.graph.geo, c.graph.canvas);
-        push_visuals(ui, c);
+        graph_glue::fit_now(ui, c);
     }
     refresh_params(ui, &c.app);
     ui.set_picking(false);
@@ -490,101 +363,90 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let gs = ui.global::<GraphState>();
         gs.on_pointer({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
-            move |kind, button, x, y| {
+            move |kind, button, x, y, mods| {
                 let Some(ui) = weak.upgrade() else { return };
-                let mut c = ctx.borrow_mut();
-                let (p, g) = ([x, y], &mut c.graph);
-                let action = match kind {
-                    0 => match button {
-                        0 => g.inter.press(&g.geo, p, Button::Left),
-                        1 => g.inter.press(&g.geo, p, Button::Middle),
-                        2 => g.inter.press(&g.geo, p, Button::Right),
-                        _ => Action::None,
-                    },
-                    1 => g.inter.moved(&g.geo, p),
-                    _ => g.inter.release(&g.geo, p),
-                };
-                // Pan and the wire preview change the view only; apply() refreshes for the rest.
-                let view_only = matches!(action, Action::None);
-                apply(&ui, &mut c, action);
-                if view_only {
-                    push_visuals(&ui, &c);
-                }
-                // A drag edits the graph: keep Live Save from writing mid-gesture.
-                let dragging = matches!(c.graph.inter.drag, graph_view::Drag::Node { moved: true, .. });
-                c.app.gesture = dragging;
+                graph_glue::pointer(&ui, &mut ctx.borrow_mut(), kind, button, [x, y], mods);
             }
         });
         gs.on_scrolled({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
             move |x, y, dy| {
                 let Some(ui) = weak.upgrade() else { return };
-                let mut c = ctx.borrow_mut();
-                c.graph.inter.scroll([x, y], dy);
-                push_visuals(&ui, &c);
+                graph_glue::scrolled(&ui, &mut ctx.borrow_mut(), [x, y], dy);
             }
         });
         gs.on_key({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
-            move |text, ctrl| {
+            move |text, ctrl, shift| {
                 let Some(ui) = weak.upgrade() else { return };
-                graph_key(&ui, &mut ctx.borrow_mut(), text.as_str(), ctrl);
+                graph_glue::key(&ui, &mut ctx.borrow_mut(), text.as_str(), ctrl, shift);
             }
+        });
+        gs.on_key_released({
+            let ctx = ctx.clone();
+            move |text| graph_glue::key_released(&mut ctx.borrow_mut(), text.as_str())
         });
         gs.on_fit({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
             move || {
                 let Some(ui) = weak.upgrade() else { return };
-                let mut c = ctx.borrow_mut();
-                let (geo, canvas) = (c.graph.geo.clone(), c.graph.canvas);
-                c.graph.inter.fit(&geo, canvas);
-                push_visuals(&ui, &c);
+                graph_glue::fit_now(&ui, &mut ctx.borrow_mut());
             }
         });
         gs.on_resized({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
             move |w, h| {
                 let Some(ui) = weak.upgrade() else { return };
-                let mut c = ctx.borrow_mut();
-                c.graph.canvas = [w, h];
-                if c.graph.fit_pending && w > 0.0 && h > 0.0 && !c.graph.geo.nodes.is_empty() {
-                    c.graph.fit_pending = false;
-                    let geo = c.graph.geo.clone();
-                    c.graph.inter.fit(&geo, [w, h]);
-                    push_visuals(&ui, &c);
-                }
+                graph_glue::resized(&ui, &mut ctx.borrow_mut(), w, h);
             }
         });
         gs.on_query({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
             move |text| {
                 let Some(ui) = weak.upgrade() else { return };
-                set_choices(&ui, &mut ctx.borrow_mut(), text.as_str());
+                graph_glue::set_choices(&ui, &mut ctx.borrow_mut(), text.as_str());
             }
         });
         gs.on_choose({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
             move |index| {
                 let Some(ui) = weak.upgrade() else { return };
-                let mut c = ctx.borrow_mut();
-                let (kind, at) = (c.graph.choices.get(index as usize).copied(), c.graph.menu_at);
-                if let (Some(kind), Some(at)) = (kind, at) {
-                    if c.app.add_node(kind, [at[0].round(), at[1].round()]).is_some() {
-                        graph_edited(&ui, &mut c);
-                    }
-                }
-                close_menu(&ui, &mut c);
+                graph_glue::choose(&ui, &mut ctx.borrow_mut(), index.max(0) as usize);
+            }
+        });
+        gs.on_act({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |index| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::menu_action(&ui, &mut ctx.borrow_mut(), index.max(0) as usize);
+            }
+        });
+        gs.on_crumb({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |depth| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::go_to_depth(&ui, &mut ctx.borrow_mut(), depth.max(0) as usize);
             }
         });
         gs.on_close_menu({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
             move || {
                 if let Some(ui) = weak.upgrade() {
-                    close_menu(&ui, &mut ctx.borrow_mut());
+                    graph_glue::close_menu(&ui, &mut ctx.borrow_mut());
                 }
             }
         });
     }
+    // Marching dashes of the wires, and the catch-all undo step (Controls edits).
+    let flow_timer = slint::Timer::default();
+    flow_timer.start(slint::TimerMode::Repeated, Duration::from_millis(60), {
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            if let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) {
+                graph_glue::tick(&ui, &mut c);
+            }
+        }
+    });
     ui.on_set_param({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |index, value| {
@@ -658,6 +520,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move || {
             let mut c = ctx.borrow_mut();
             c.app.live_step();
+            graph_glue::commit(&mut c);
             if let Some(ui) = weak.upgrade() {
                 ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
             }

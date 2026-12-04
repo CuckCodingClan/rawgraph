@@ -13,9 +13,10 @@ export struct ProjectItem { id: string, name: string, revision: int }
 // label 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
 export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool, id: int, rating: int, flag: int, label: int }
 // Node graph canvas (screen-space, built by graph_view.rs). role: 0 normal, 1 source, 2 sink
-export struct GNode { x: length, y: length, w: length, h: length, title-h: length, font: length, label: string, selected: bool, bypassed: bool, role: int }
+export struct GNode { x: length, y: length, w: length, h: length, title-h: length, font: length, label: string, icon: string, accent: color, selected: bool, bypassed: bool, role: int }
+export struct GStub { x: length, y: length, w: length, h: length, font: length, label: string, output: bool }
 export struct GPort { x: length, y: length, r: length, connected: bool, output: bool }
-export struct GWire { commands: string, selected: bool }
+export struct GWire { commands: string, selected: bool, target: bool }
 // kind: 0 continuous, 1 choice, 2 toggle
 export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string,
     // Shown value text (decimals as in the egui editors), the Choice labels, log-scaled track.

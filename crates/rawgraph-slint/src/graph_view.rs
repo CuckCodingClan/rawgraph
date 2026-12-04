@@ -3,17 +3,34 @@
 //! tested. Positions are `[x, y]` in logical pixels: *graph* units are the stored `Node::pos`
 //! space, *screen* units are canvas-local pixels (`screen = graph * zoom + pan`).
 
-use rawgraph_core::{Edge, End, Graph, NodeId, NodeKind};
+use rawgraph_core::{Edge, End, Graph, NodeId, NodeKind, Subgraph};
+
+use crate::graph_input::{Interaction, Selection};
+use crate::graph_nav::Nav;
+use crate::history::History;
 
 pub type P = [f32; 2];
 
-pub const NODE_W: f32 = 132.0;
-pub const TITLE_H: f32 = 22.0;
-pub const ROW_H: f32 = 16.0;
-pub const PAD: f32 = 6.0;
-pub const PORT_R: f32 = 4.5;
-pub const MIN_ZOOM: f32 = 0.2;
+pub const NODE_W: f32 = 150.0;
+pub const TITLE_H: f32 = 26.0;
+pub const ROW_H: f32 = 18.0;
+pub const PAD: f32 = 8.0;
+pub const PORT_R: f32 = 5.0;
+/// Lowest zoom the wheel reaches.
+pub const MIN_ZOOM: f32 = 0.4;
+/// Fit-all never shrinks below this: a bigger graph is scrolled (panned) instead, labels stay readable.
+pub const FIT_MIN_ZOOM: f32 = 0.7;
 pub const MAX_ZOOM: f32 = 2.5;
+/// Size of a group boundary stub (an input or output of the open group).
+pub const STUB_W: f32 = 110.0;
+pub const STUB_H: f32 = 26.0;
+/// A dragged node whose centre is this close (graph units) to a wire is inserted into it.
+pub const INSERT_DIST: f32 = 18.0;
+/// Dash pattern of the flowing wires (screen px): on, then off.
+const DASH_ON: f32 = 9.0;
+const DASH_PERIOD: f32 = 16.0;
+/// Paste without a pointer position is shifted by this much per repeated paste.
+pub const PASTE_STEP: f32 = 48.0;
 /// Distance (screen px) within which a click selects a wire.
 pub const WIRE_HIT: f32 = 6.0;
 /// A node drag starts after the pointer moved this far (screen px).
@@ -65,15 +82,23 @@ impl View {
         self.pan = [cursor[0] - before[0] * self.zoom, cursor[1] - before[1] * self.zoom];
     }
 
-    /// A view showing `bounds` (graph min/max corners) centred in a canvas of `canvas` pixels.
-    /// Never magnifies beyond 1:1; `None` (empty graph) gives the default view.
+    /// A view showing `bounds` (graph min/max corners) in a canvas of `canvas` pixels: centred when
+    /// it fits. Never magnifies beyond 1:1 and never shrinks below [`FIT_MIN_ZOOM`]; a graph that is
+    /// still too big starts at its top-left corner (on that axis) and is panned by the user.
+    /// `None` (empty graph) gives the default view.
     pub fn fit(bounds: Option<(P, P)>, canvas: P) -> View {
         let Some((min, max)) = bounds else { return View::default() };
         let size = [(max[0] - min[0]).max(1.0), (max[1] - min[1]).max(1.0)];
         let avail = [(canvas[0] - 2.0 * FIT_MARGIN).max(1.0), (canvas[1] - 2.0 * FIT_MARGIN).max(1.0)];
-        let zoom = (avail[0] / size[0]).min(avail[1] / size[1]).clamp(MIN_ZOOM, 1.0);
-        let centre = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0];
-        View { pan: [canvas[0] / 2.0 - centre[0] * zoom, canvas[1] / 2.0 - centre[1] * zoom], zoom }
+        let zoom = (avail[0] / size[0]).min(avail[1] / size[1]).clamp(FIT_MIN_ZOOM, 1.0);
+        let axis = |i: usize| {
+            if size[i] * zoom <= avail[i] + 0.01 {
+                canvas[i] / 2.0 - (min[i] + max[i]) / 2.0 * zoom
+            } else {
+                FIT_MARGIN - min[i] * zoom
+            }
+        };
+        View { pan: [axis(0), axis(1)], zoom }
     }
 }
 
@@ -97,7 +122,34 @@ pub enum Role {
     Normal,
     Source,
     Sink,
+    Group,
 }
+
+/// Colour of a node kind's title bar: the egui editor's per-category colours.
+pub fn kind_accent(kind: NodeKind) -> [u8; 3] {
+    match kind {
+        NodeKind::Source | NodeKind::LiveCapture => return [52, 104, 70],
+        NodeKind::Output => return [130, 56, 56],
+        NodeKind::Export => return [120, 62, 96],
+        NodeKind::Layer => return [36, 112, 126],
+        _ => {}
+    }
+    match kind.category() {
+        "Develop" => [146, 88, 40],
+        "Tone" => [52, 82, 130],
+        "Colour" => [120, 64, 118],
+        "Detail" => [98, 66, 128],
+        "Geometry" => [56, 108, 92],
+        "Effects" => [100, 84, 56],
+        "Collection" => [40, 110, 104],
+        "Generators" => [128, 90, 34],
+        "Structure" => GROUP_COLOR,
+        _ => [70, 76, 90],
+    }
+}
+
+/// Default colour of a group box (egui `GROUP_COLOR`).
+pub const GROUP_COLOR: [u8; 3] = [88, 92, 132];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeGeom {
@@ -108,6 +160,9 @@ pub struct NodeGeom {
     pub label: String,
     pub bypassed: bool,
     pub role: Role,
+    pub accent: [u8; 3],
+    /// One letter badge (first letter of the kind label).
+    pub icon: char,
 }
 
 impl NodeGeom {
@@ -125,13 +180,43 @@ impl NodeGeom {
     }
 }
 
-/// A wire between two visible boxes of the top level.
+/// A port of the open group, drawn as a small box beside its inside: an input stub feeds the inner
+/// nodes (it has an output port on its right edge), an output stub receives (input port on the left).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StubGeom {
+    pub index: usize,
+    /// True for the group's output stub.
+    pub output: bool,
+    pub pos: P,
+    pub label: String,
+}
+
+impl StubGeom {
+    pub fn port(&self) -> P {
+        [self.pos[0] + if self.output { 0.0 } else { STUB_W }, self.pos[1] + STUB_H / 2.0]
+    }
+}
+
+/// One end of a wire as the canvas draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ep {
+    Node(NodeId, usize),
+    /// Input stub `index` of the open group (wire source).
+    In(usize),
+    /// Output stub `index` of the open group (wire target).
+    Out(usize),
+}
+
+/// A wire between two visible boxes of the level.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WireGeom {
     /// The stored wire (between real nodes, also when the box is a group).
     pub edge: Edge,
-    pub from: (NodeId, usize),
-    pub to: (NodeId, usize),
+    pub from: Ep,
+    pub to: Ep,
+    /// Both ends are the real nodes of the stored wire (no group or stub in between): the wire a
+    /// node can be dropped on.
+    pub direct: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,74 +231,136 @@ pub enum Hit {
 /// Everything the canvas draws and hit-tests, rebuilt from the graph after every change.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Geometry {
-    /// Back to front; the selected node is last (drawn and hit first).
+    /// Back to front; selected nodes are last (drawn and hit first).
     pub nodes: Vec<NodeGeom>,
+    pub stubs: Vec<StubGeom>,
     pub wires: Vec<WireGeom>,
 }
 
+fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
+    let n = graph.node(id)?;
+    let role = match n.kind {
+        NodeKind::Source | NodeKind::LiveCapture => Role::Source,
+        NodeKind::Output | NodeKind::Export => Role::Sink,
+        NodeKind::Group => Role::Group,
+        _ => Role::Normal,
+    };
+    let accent = n.group().and_then(|d| d.color).unwrap_or_else(|| kind_accent(n.kind));
+    Some(NodeGeom {
+        id,
+        pos: n.pos,
+        inputs: n.input_len(),
+        outputs: n.output_len(),
+        label: n.group().map_or_else(|| n.kind.label().to_owned(), |d| d.label.clone()),
+        bypassed: graph.is_bypassed(id),
+        role,
+        accent,
+        icon: if n.kind == NodeKind::Group { 'G' } else { n.kind.label().chars().next().unwrap_or('?') },
+    })
+}
+
 impl Geometry {
-    /// Top-level boxes of `graph` (a group is one box, its inside is not shown) and their wires.
-    pub fn from_graph(graph: &Graph, selected: Option<NodeId>) -> Geometry {
-        let mut nodes: Vec<NodeGeom> = graph
-            .children(None)
-            .into_iter()
-            .filter_map(|id| {
-                let n = graph.node(id)?;
-                let role = match n.kind {
-                    NodeKind::Source | NodeKind::LiveCapture => Role::Source,
-                    NodeKind::Output | NodeKind::Export => Role::Sink,
-                    _ => Role::Normal,
-                };
-                Some(NodeGeom {
-                    id,
-                    pos: n.pos,
-                    inputs: n.input_len(),
-                    outputs: n.output_len(),
-                    label: n.group().map_or_else(|| n.kind.label().to_owned(), |d| d.label.clone()),
-                    bypassed: graph.is_bypassed(id),
-                    role,
-                })
-            })
-            .collect();
-        if let Some(i) = selected.and_then(|s| nodes.iter().position(|n| n.id == s)) {
-            let top = nodes.remove(i);
-            nodes.push(top);
+    /// The boxes of graph level `level` (`None` = top level; a closed group is one box, an open
+    /// group shows its members) with their wires and, inside an open group, its port stubs.
+    /// `selected` nodes are drawn last.
+    pub fn from_graph(graph: &Graph, level: Option<NodeId>, selected: &[NodeId]) -> Geometry {
+        let mut nodes: Vec<NodeGeom> = graph.children(level).into_iter().filter_map(|id| node_geom(graph, id)).collect();
+        nodes.sort_by_key(|n| selected.contains(&n.id));
+        let mut geo = Geometry { nodes, stubs: Vec::new(), wires: Vec::new() };
+        if let Some(def) = level.and_then(|l| graph.node(l)).and_then(|n| n.group()) {
+            let (min, max) = geo.bounds().unwrap_or(([0.0, 0.0], [0.0, 0.0]));
+            for (output, ports, x) in [(false, &def.inputs, min[0] - STUB_W - 70.0), (true, &def.outputs, max[0] + 70.0)] {
+                for (i, p) in ports.iter().enumerate() {
+                    geo.stubs.push(StubGeom { index: i, output, pos: [x, min[1] + i as f32 * (STUB_H + 10.0)], label: p.label.clone() });
+                }
+            }
         }
-        let wires = graph
-            .level_edges(None)
+        geo.wires = graph
+            .level_edges(level)
             .into_iter()
-            .filter_map(|le| match (le.from, le.to) {
-                (End::Node { node: a, port: ap }, End::Node { node: b, port: bp }) => Some(WireGeom { edge: le.edge, from: (a, ap), to: (b, bp) }),
-                _ => None,
+            .filter_map(|le| {
+                let ep = |e: End, target: bool| match e {
+                    End::Node { node, port } => Ep::Node(node, port),
+                    End::Boundary { port } if target => Ep::Out(port),
+                    End::Boundary { port } => Ep::In(port),
+                };
+                let (from, to) = (ep(le.from, false), ep(le.to, true));
+                let direct = matches!((from, to), (Ep::Node(a, _), Ep::Node(b, _)) if a == le.edge.from && b == le.edge.to);
+                geo.end_pos(from, true).and(geo.end_pos(to, false)).map(|_| WireGeom { edge: le.edge, from, to, direct })
             })
             .collect();
-        Geometry { nodes, wires }
+        geo
     }
 
     pub fn node(&self, id: NodeId) -> Option<&NodeGeom> {
         self.nodes.iter().find(|n| n.id == id)
     }
 
+    /// Graph position of a wire end; `source` is true for the output end of a wire.
+    pub fn end_pos(&self, e: Ep, source: bool) -> Option<P> {
+        match e {
+            Ep::Node(id, port) => Some(self.node(id)?.port(source, port)),
+            Ep::In(i) => self.stubs.iter().find(|s| !s.output && s.index == i).map(StubGeom::port),
+            Ep::Out(i) => self.stubs.iter().find(|s| s.output && s.index == i).map(StubGeom::port),
+        }
+    }
+
     /// Wire `i` as a bezier in graph units.
     pub fn wire_curve(&self, i: usize) -> Option<[P; 4]> {
         let w = self.wires.get(i)?;
-        let a = self.node(w.from.0)?.port(true, w.from.1);
-        let b = self.node(w.to.0)?.port(false, w.to.1);
-        Some(curve(a, b))
+        Some(curve(self.end_pos(w.from, true)?, self.end_pos(w.to, false)?))
     }
 
-    /// Union of all boxes (graph min/max corners); `None` when there are no nodes.
+    /// Union of all boxes and stubs (graph min/max corners); `None` when there is nothing.
     pub fn bounds(&self) -> Option<(P, P)> {
-        let mut it = self.nodes.iter();
-        let first = it.next()?;
-        let s = first.size();
-        let (mut min, mut max) = (first.pos, [first.pos[0] + s[0], first.pos[1] + s[1]]);
-        for n in it {
-            let s = n.size();
-            min = [min[0].min(n.pos[0]), min[1].min(n.pos[1])];
-            max = [max[0].max(n.pos[0] + s[0]), max[1].max(n.pos[1] + s[1])];
+        let boxes = self.nodes.iter().map(|n| (n.pos, n.size())).chain(self.stubs.iter().map(|s| (s.pos, [STUB_W, STUB_H])));
+        boxes.fold(None, |acc: Option<(P, P)>, (p, s)| {
+            let (lo, hi) = (p, [p[0] + s[0], p[1] + s[1]]);
+            Some(match acc {
+                None => (lo, hi),
+                Some((min, max)) => ([min[0].min(lo[0]), min[1].min(lo[1])], [max[0].max(hi[0]), max[1].max(hi[1])]),
+            })
+        })
+    }
+
+    /// Boxes that overlap the graph-space rectangle `min`..`max`.
+    pub fn in_rect(&self, min: P, max: P) -> Vec<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|n| {
+                let s = n.size();
+                n.pos[0] <= max[0] && n.pos[0] + s[0] >= min[0] && n.pos[1] <= max[1] && n.pos[1] + s[1] >= min[1]
+            })
+            .map(|n| n.id)
+            .collect()
+    }
+
+    /// The wire (index into `wires`) a free node would be inserted into when dropped where it is:
+    /// the node must have an input, an output and no wire; the wire must run between two real
+    /// nodes (not through a group or stub) and pass within [`INSERT_DIST`] of the node's centre.
+    pub fn insert_target(&self, id: NodeId) -> Option<usize> {
+        let n = self.node(id)?;
+        if n.inputs == 0 || n.outputs == 0 {
+            return None;
         }
-        Some((min, max))
+        let touches = |e: &Ep| matches!(e, Ep::Node(x, _) if *x == id);
+        if self.wires.iter().any(|w| touches(&w.from) || touches(&w.to)) {
+            return None;
+        }
+        let s = n.size();
+        let centre = [n.pos[0] + s[0] / 2.0, n.pos[1] + s[1] / 2.0];
+        let mut best: Option<(usize, f32)> = None;
+        for (i, w) in self.wires.iter().enumerate() {
+            if !w.direct {
+                continue;
+            }
+            let Some(c) = self.wire_curve(i) else { continue };
+            let d = distance_to_curve(&c, centre);
+            if d <= INSERT_DIST && best.is_none_or(|(_, b)| d < b) {
+                best = Some((i, d));
+            }
+        }
+        best.map(|(i, _)| i)
     }
 
     /// What is under screen point `p`: ports first, then node bodies (front to back), then wires.
@@ -289,140 +436,40 @@ pub fn svg(c: &[P; 4]) -> String {
     format!("M {:.1} {:.1} C {:.1} {:.1} {:.1} {:.1} {:.1} {:.1}", c[0][0], c[0][1], c[1][0], c[1][1], c[2][0], c[2][1], c[3][0], c[3][1])
 }
 
-// ------------------------------------------------------------------ pointer state machine
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Button {
-    Left,
-    Middle,
-    Right,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Drag {
-    Idle,
-    Pan { last: P },
-    Node { id: NodeId, offset: P, start: P, moved: bool },
-    Wire { node: NodeId, port: usize, output: bool, cursor: P },
-}
-
-/// What the app must do after a pointer event (the state machine only touches the view).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Action {
-    None,
-    Select(NodeId),
-    SelectWire(Edge),
-    ClearWire,
-    /// Node dragged to this graph position.
-    Move(NodeId, P),
-    /// A node drag that really moved ended.
-    MoveDone(NodeId),
-    Connect { from: NodeId, from_port: usize, to: NodeId, to_port: usize },
-    /// Right click on empty canvas at this screen point.
-    Menu(P),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Interaction {
-    pub view: View,
-    pub drag: Drag,
-}
-
-impl Default for Interaction {
-    fn default() -> Self {
-        Self { view: View::default(), drag: Drag::Idle }
+/// Dashes along the bezier `c` (screen units) as SVG path data: dashes of `DASH_ON` px every
+/// `DASH_PERIOD` px, shifted forward by `phase` px so they march from the output to the input.
+pub fn dash_path(c: &[P; 4], phase: f32) -> String {
+    let pts: Vec<P> = (0..=CURVE_STEPS).map(|i| bezier_at(c, i as f32 / CURVE_STEPS as f32)).collect();
+    let mut cum = vec![0.0f32];
+    for w in pts.windows(2) {
+        cum.push(cum[cum.len() - 1] + dist(w[0], w[1]));
     }
-}
-
-impl Interaction {
-    pub fn press(&mut self, g: &Geometry, p: P, button: Button) -> Action {
-        self.drag = Drag::Idle;
-        let hit = g.hit(&self.view, p);
-        match (button, hit) {
-            (Button::Middle, _) => {
-                self.drag = Drag::Pan { last: p };
-                Action::None
-            }
-            (Button::Left, Hit::Port { node, port, output }) => {
-                self.drag = Drag::Wire { node, port, output, cursor: p };
-                Action::None
-            }
-            (Button::Left, Hit::Node(id)) => {
-                let origin = g.node(id).map_or([0.0, 0.0], |n| n.pos);
-                let at = self.view.to_graph(p);
-                self.drag = Drag::Node { id, offset: sub(at, origin), start: p, moved: false };
-                Action::Select(id)
-            }
-            (Button::Left, Hit::Wire(i)) => g.wires.get(i).map_or(Action::None, |w| Action::SelectWire(w.edge)),
-            (Button::Left, Hit::Empty) => {
-                self.drag = Drag::Pan { last: p };
-                Action::ClearWire
-            }
-            (Button::Right, Hit::Node(id)) => Action::Select(id),
-            (Button::Right, Hit::Empty) => Action::Menu(p),
-            (Button::Right, _) => Action::None,
-        }
-    }
-
-    pub fn moved(&mut self, _g: &Geometry, p: P) -> Action {
-        match &mut self.drag {
-            Drag::Idle => Action::None,
-            Drag::Pan { last } => {
-                let d = sub(p, *last);
-                *last = p;
-                self.view.pan_by(d);
-                Action::None
-            }
-            Drag::Node { id, offset, start, moved } => {
-                if !*moved && dist(*start, p) < DRAG_SLOP {
-                    return Action::None;
+    let total = cum[cum.len() - 1];
+    let at = |s: f32| -> P {
+        let i = cum.partition_point(|l| *l < s).clamp(1, pts.len() - 1);
+        let (l0, l1) = (cum[i - 1], cum[i]);
+        let t = if l1 > l0 { ((s - l0) / (l1 - l0)).clamp(0.0, 1.0) } else { 0.0 };
+        [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t]
+    };
+    let mut out = String::new();
+    let mut start = phase.rem_euclid(DASH_PERIOD) - DASH_PERIOD;
+    while start < total {
+        let (a, b) = (start.max(0.0), (start + DASH_ON).min(total));
+        if b > a {
+            let p = at(a);
+            out.push_str(&format!("M {:.1} {:.1} ", p[0], p[1]));
+            for i in 0..pts.len() {
+                if cum[i] > a && cum[i] < b {
+                    out.push_str(&format!("L {:.1} {:.1} ", pts[i][0], pts[i][1]));
                 }
-                *moved = true;
-                let at = self.view.to_graph(p);
-                Action::Move(*id, [(at[0] - offset[0]).round(), (at[1] - offset[1]).round()])
             }
-            Drag::Wire { cursor, .. } => {
-                *cursor = p;
-                Action::None
-            }
+            let q = at(b);
+            out.push_str(&format!("L {:.1} {:.1} ", q[0], q[1]));
         }
+        start += DASH_PERIOD;
     }
-
-    pub fn release(&mut self, g: &Geometry, p: P) -> Action {
-        let drag = std::mem::replace(&mut self.drag, Drag::Idle);
-        match drag {
-            Drag::Node { id, moved: true, .. } => Action::MoveDone(id),
-            Drag::Wire { node, port, output, .. } => match g.hit(&self.view, p) {
-                Hit::Port { node: other, port: other_port, output: other_output } if other_output != output && other != node => {
-                    if output {
-                        Action::Connect { from: node, from_port: port, to: other, to_port: other_port }
-                    } else {
-                        Action::Connect { from: other, from_port: other_port, to: node, to_port: port }
-                    }
-                }
-                _ => Action::None,
-            },
-            _ => Action::None,
-        }
-    }
-
-    /// Wheel: zoom around the cursor (`delta_y` > 0 zooms in).
-    pub fn scroll(&mut self, p: P, delta_y: f32) {
-        self.view.zoom_at(p, (1.0 + delta_y / 600.0).clamp(0.5, 2.0));
-    }
-
-    pub fn fit(&mut self, g: &Geometry, canvas: P) {
-        self.view = View::fit(g.bounds(), canvas);
-    }
-
-    /// The wire being dragged out of a port, in screen units (SVG path data).
-    pub fn preview(&self, g: &Geometry) -> Option<String> {
-        let Drag::Wire { node, port, output, cursor } = self.drag else { return None };
-        let anchor = self.view.to_screen(g.node(node)?.port(output, port));
-        let c = if output { curve(anchor, cursor) } else { curve(cursor, anchor) };
-        // The control offset is in screen pixels here, which is what a preview wants.
-        Some(svg(&c))
-    }
+    out.trim_end().to_owned()
 }
 
 // ------------------------------------------------------------------ add-node search
@@ -459,19 +506,85 @@ pub fn filter_kinds(query: &str) -> Vec<NodeKind> {
 pub struct GraphUi {
     pub inter: Interaction,
     pub geo: Geometry,
+    /// Selected boxes of the open level (the primary one is the app's selected node).
+    pub sel: Selection,
     /// The wire a click selected (Delete removes it).
     pub wire: Option<Edge>,
+    /// The open group path (breadcrumb).
+    pub nav: Nav,
+    /// Views of the levels above the open one, restored when going back up.
+    pub saved_views: Vec<View>,
+    pub history: History,
+    /// Copied nodes (internal clipboard).
+    pub clip: Option<Subgraph>,
+    /// Repeated pastes shift by this many steps.
+    pub paste_count: u32,
+    /// Wire a dragged node would be inserted into when released.
+    pub drop_target: Option<Edge>,
     /// Canvas size in px; zero until the window reports it.
     pub canvas: P,
     /// Fit all as soon as the canvas size is known (set when a project opens).
     pub fit_pending: bool,
+    /// The user zoomed or panned: a resize no longer re-fits.
+    pub view_touched: bool,
     /// Where the add-node list was opened, in graph units.
     pub menu_at: Option<P>,
     /// Current add-node search result.
     pub choices: Vec<NodeKind>,
+    /// Entries of the open node menu (parallel to the labels shown).
+    /// Last pointer position over the canvas (screen), for paste.
+    pub mouse: Option<P>,
+    pub node_menu: Vec<NodeAct>,
+    /// The box the node menu was opened on.
+    pub menu_node: Option<NodeId>,
+    /// Marching-dash phase in screen px.
+    pub phase: f32,
 }
 
-pub const LABEL_FONT: f32 = 11.0;
+/// Commands of the node context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeAct {
+    Open,
+    Bypass,
+    Group,
+    Ungroup,
+    Copy,
+    Delete,
+}
+
+impl NodeAct {
+    pub fn label(self) -> &'static str {
+        match self {
+            NodeAct::Open => "Open group",
+            NodeAct::Bypass => "Bypass  Ctrl+D",
+            NodeAct::Group => "Group selection  Ctrl+G",
+            NodeAct::Ungroup => "Ungroup",
+            NodeAct::Copy => "Copy  Ctrl+C",
+            NodeAct::Delete => "Delete  Del",
+        }
+    }
+
+    /// The entries for a right click on `id` with the current selection.
+    pub fn for_node(graph: &Graph, id: NodeId) -> Vec<NodeAct> {
+        let is_group = graph.node(id).is_some_and(|n| n.group().is_some());
+        let mut out = Vec::new();
+        if is_group {
+            out.push(NodeAct::Open);
+        }
+        out.push(NodeAct::Bypass);
+        out.push(NodeAct::Group);
+        if is_group {
+            out.push(NodeAct::Ungroup);
+        }
+        out.push(NodeAct::Copy);
+        out.push(NodeAct::Delete);
+        out
+    }
+}
+
+/// Title font at zoom 1 (readable) and the smallest font drawn.
+pub const LABEL_FONT: f32 = 13.0;
+pub const MIN_FONT: f32 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisNode {
@@ -482,9 +595,11 @@ pub struct VisNode {
     pub title_h: f32,
     pub font: f32,
     pub label: String,
+    pub icon: String,
+    pub accent: [u8; 3],
     pub selected: bool,
     pub bypassed: bool,
-    /// 0 normal, 1 source, 2 sink.
+    /// 0 normal, 1 source, 2 sink, 3 group.
     pub role: i32,
 }
 
@@ -501,6 +616,19 @@ pub struct VisPort {
 pub struct VisWire {
     pub commands: String,
     pub selected: bool,
+    /// The wire a dragged node would be inserted into.
+    pub target: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisStub {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub font: f32,
+    pub label: String,
+    pub output: bool,
 }
 
 /// Screen-space description of the canvas, ready to be copied into Slint models.
@@ -509,21 +637,28 @@ pub struct Visuals {
     pub nodes: Vec<VisNode>,
     pub ports: Vec<VisPort>,
     pub wires: Vec<VisWire>,
+    pub stubs: Vec<VisStub>,
     /// Wire being dragged out of a port (empty when none).
     pub preview: String,
+    /// Rubber band `[x, y, w, h]`, zero size when none.
+    pub band: [f32; 4],
 }
 
 impl GraphUi {
-    pub fn visuals(&self, selected: Option<NodeId>) -> Visuals {
+    pub fn visuals(&self) -> Visuals {
         let view = &self.inter.view;
         let z = view.zoom;
         let mut connected = std::collections::HashSet::new();
         let mut out = Visuals::default();
         for (i, w) in self.geo.wires.iter().enumerate() {
             if let Some(c) = self.geo.wire_curve(i) {
-                out.wires.push(VisWire { commands: svg(&c.map(|q| view.to_screen(q))), selected: self.wire == Some(w.edge) });
-                connected.insert((w.from.0, w.from.1, true));
-                connected.insert((w.to.0, w.to.1, false));
+                out.wires.push(VisWire { commands: svg(&c.map(|q| view.to_screen(q))), selected: self.wire == Some(w.edge), target: self.drop_target == Some(w.edge) });
+                if let Ep::Node(id, port) = w.from {
+                    connected.insert((id, port, true));
+                }
+                if let Ep::Node(id, port) = w.to {
+                    connected.insert((id, port, false));
+                }
             }
         }
         for n in &self.geo.nodes {
@@ -535,223 +670,52 @@ impl GraphUi {
                 w: size[0] * z,
                 h: size[1] * z,
                 title_h: TITLE_H * z,
-                font: (LABEL_FONT * z).max(5.0),
+                font: (LABEL_FONT * z).max(MIN_FONT),
                 label: n.label.clone(),
-                selected: selected == Some(n.id),
+                icon: n.icon.to_string(),
+                accent: n.accent,
+                selected: self.sel.contains(n.id),
                 bypassed: n.bypassed,
                 role: match n.role {
                     Role::Normal => 0,
                     Role::Source => 1,
                     Role::Sink => 2,
+                    Role::Group => 3,
                 },
             });
             for (output, count) in [(false, n.inputs), (true, n.outputs)] {
                 for i in 0..count {
                     let p = view.to_screen(n.port(output, i));
-                    out.ports.push(VisPort { x: p[0], y: p[1], r: PORT_R * z.max(0.6), connected: connected.contains(&(n.id, i, output)), output });
+                    out.ports.push(VisPort { x: p[0], y: p[1], r: PORT_R * z.max(0.7), connected: connected.contains(&(n.id, i, output)), output });
                 }
             }
         }
+        for s in &self.geo.stubs {
+            let p = view.to_screen(s.pos);
+            out.stubs.push(VisStub { x: p[0], y: p[1], w: STUB_W * z, h: STUB_H * z, font: (LABEL_FONT * z).max(MIN_FONT), label: s.label.clone(), output: s.output });
+            let q = view.to_screen(s.port());
+            out.ports.push(VisPort { x: q[0], y: q[1], r: PORT_R * z.max(0.7), connected: true, output: !s.output });
+        }
         out.preview = self.inter.preview(&self.geo).unwrap_or_default();
+        out.band = self.inter.band().unwrap_or([0.0; 4]);
         out
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn visuals_scale_with_the_view_and_mark_connected_ports_and_selection() {
-        let (g, a, b) = chain();
-        let mut ui = GraphUi::default();
-        ui.inter.view = View { pan: [10.0, 10.0], zoom: 2.0 };
-        ui.geo = Geometry::from_graph(&g, Some(b));
-        ui.wire = Some(ui.geo.wires[0].edge);
-        let v = ui.visuals(Some(b));
-        assert_eq!(v.nodes.len(), 2);
-        let na = v.nodes.iter().find(|n| n.role == 1).unwrap();
-        assert!(near(na.x, 10.0) && near(na.w, NODE_W * 2.0));
-        assert_eq!(v.nodes.iter().filter(|n| n.selected).count(), 1);
-        assert!(v.nodes.last().unwrap().selected);
-        // Source: one output; Exposure: one input and one output.
-        assert_eq!(v.ports.len(), 3);
-        assert_eq!(v.ports.iter().filter(|p| p.connected).count(), 2);
-        assert_eq!(v.wires.len(), 1);
-        assert!(v.wires[0].selected && v.wires[0].commands.starts_with("M "));
-        assert!(v.preview.is_empty());
-        let _ = a;
+    /// Dash paths of the wires at the current phase (screen units), one string per wire.
+    pub fn flow(&self) -> Vec<String> {
+        let view = &self.inter.view;
+        (0..self.geo.wires.len()).map(|i| self.geo.wire_curve(i).map_or_else(String::new, |c| dash_path(&c.map(|q| view.to_screen(q)), self.phase))).collect()
     }
 
-    fn near(a: f32, b: f32) -> bool {
-        (a - b).abs() < 1e-3
-    }
-
-    fn near2(a: P, b: P) -> bool {
-        near(a[0], b[0]) && near(a[1], b[1])
-    }
-
-    /// Source (0,0) -> Exposure (300,0), one wire.
-    fn chain() -> (Graph, NodeId, NodeId) {
-        let mut g = Graph::new();
-        let a = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let b = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
-        g.connect(a, b, 0).unwrap();
-        (g, a, b)
-    }
-
-    #[test]
-    fn port_positions_sit_on_the_box_edges() {
-        assert!(near2(port_pos([0.0, 0.0], true, 0), [NODE_W, TITLE_H + ROW_H / 2.0]));
-        assert!(near2(port_pos([10.0, 20.0], false, 1), [10.0, 20.0 + TITLE_H + 1.5 * ROW_H]));
-        let s = node_size(3, 1);
-        assert!(near(s[1], TITLE_H + 3.0 * ROW_H + PAD));
-        assert!(near(node_size(0, 0)[1], TITLE_H + ROW_H + PAD), "a box has at least one row");
-    }
-
-    #[test]
-    fn screen_graph_round_trip_and_zoom_keeps_the_cursor_point() {
-        let mut v = View { pan: [10.0, -5.0], zoom: 0.8 };
-        let g = [123.0, 45.0];
-        assert!(near2(v.to_graph(v.to_screen(g)), g));
-        let cursor = [200.0, 150.0];
-        let under = v.to_graph(cursor);
-        v.zoom_at(cursor, 1.5);
-        assert!(near(v.zoom, 1.2));
-        assert!(near2(v.to_graph(cursor), under));
-        v.zoom_at(cursor, 100.0);
-        assert!(near(v.zoom, MAX_ZOOM));
-        v.zoom_at(cursor, 0.0001);
-        assert!(near(v.zoom, MIN_ZOOM));
-    }
-
-    #[test]
-    fn fit_all_centres_the_bounds_and_never_magnifies() {
-        let canvas = [800.0, 300.0];
-        let v = View::fit(Some(([0.0, 0.0], [1600.0, 100.0])), canvas);
-        assert!(v.zoom < 1.0);
-        let (a, b) = (v.to_screen([0.0, 0.0]), v.to_screen([1600.0, 100.0]));
-        assert!(a[0] >= -0.01 && b[0] <= canvas[0] + 0.01 && a[1] >= 0.0 && b[1] <= canvas[1]);
-        assert!(near((a[0] + b[0]) / 2.0, canvas[0] / 2.0));
-        let small = View::fit(Some(([0.0, 0.0], [100.0, 50.0])), canvas);
-        assert!(near(small.zoom, 1.0));
-        assert_eq!(View::fit(None, canvas), View::default());
-    }
-
-    #[test]
-    fn geometry_has_one_box_per_node_and_one_wire() {
-        let (g, a, b) = chain();
-        let geo = Geometry::from_graph(&g, Some(a));
-        assert_eq!(geo.nodes.len(), 2);
-        assert_eq!(geo.nodes.last().unwrap().id, a, "selected node is drawn on top");
-        assert_eq!(geo.wires.len(), 1);
-        assert_eq!((geo.wires[0].from, geo.wires[0].to), ((a, 0), (b, 0)));
-        assert_eq!(geo.node(a).unwrap().role, Role::Source);
-        assert_eq!((geo.node(a).unwrap().inputs, geo.node(a).unwrap().outputs), (0, 1));
-        let (min, max) = geo.bounds().unwrap();
-        assert!(near2(min, [0.0, 0.0]) && near(max[0], 300.0 + NODE_W));
-    }
-
-    #[test]
-    fn bezier_hits_its_ends_and_measures_distance() {
-        let c = curve([0.0, 0.0], [200.0, 100.0]);
-        assert!(near2(bezier_at(&c, 0.0), [0.0, 0.0]));
-        assert!(near2(bezier_at(&c, 1.0), [200.0, 100.0]));
-        assert!(near2(bezier_at(&c, 0.5), [100.0, 50.0]), "symmetric S curve passes the centre");
-        assert!(distance_to_curve(&c, [100.0, 50.0]) < 0.5);
-        assert!(distance_to_curve(&c, [100.0, 150.0]) > 50.0);
-        assert!(svg(&c).starts_with("M 0.0 0.0 C "));
-    }
-
-    #[test]
-    fn hit_testing_prefers_ports_then_nodes_then_wires() {
-        let (g, a, b) = chain();
-        let geo = Geometry::from_graph(&g, None);
-        let v = View { pan: [0.0, 0.0], zoom: 1.0 };
-        assert_eq!(geo.hit(&v, port_pos([0.0, 0.0], true, 0)), Hit::Port { node: a, port: 0, output: true });
-        assert_eq!(geo.hit(&v, port_pos([300.0, 0.0], false, 0)), Hit::Port { node: b, port: 0, output: false });
-        assert_eq!(geo.hit(&v, [60.0, 15.0]), Hit::Node(a));
-        let mid = bezier_at(&geo.wire_curve(0).unwrap(), 0.5);
-        assert_eq!(geo.hit(&v, mid), Hit::Wire(0));
-        assert_eq!(geo.hit(&v, [mid[0], mid[1] + 60.0]), Hit::Empty);
-        // The same with a pan and zoom.
-        let v = View { pan: [50.0, 20.0], zoom: 0.5 };
-        assert_eq!(geo.hit(&v, v.to_screen([60.0, 30.0])), Hit::Node(a));
-    }
-
-    #[test]
-    fn dragging_a_node_reports_moves_after_the_slop_and_a_done() {
-        let (g, a, _) = chain();
-        let geo = Geometry::from_graph(&g, None);
-        let mut i = Interaction { view: View { pan: [0.0, 0.0], zoom: 1.0 }, drag: Drag::Idle };
-        assert_eq!(i.press(&geo, [60.0, 15.0], Button::Left), Action::Select(a));
-        assert_eq!(i.moved(&geo, [61.0, 15.0]), Action::None, "below the slop");
-        assert_eq!(i.moved(&geo, [90.0, 45.0]), Action::Move(a, [30.0, 30.0]));
-        assert_eq!(i.release(&geo, [90.0, 45.0]), Action::MoveDone(a));
-        // A click without movement is not an edit.
-        i.press(&geo, [60.0, 15.0], Button::Left);
-        assert_eq!(i.release(&geo, [60.0, 15.0]), Action::None);
-    }
-
-    #[test]
-    fn dragging_between_ports_connects_in_either_direction() {
-        let (g, a, b) = chain();
-        let geo = Geometry::from_graph(&g, None);
-        let mut i = Interaction { view: View { pan: [0.0, 0.0], zoom: 1.0 }, drag: Drag::Idle };
-        let out_a = port_pos([0.0, 0.0], true, 0);
-        let in_b = port_pos([300.0, 0.0], false, 0);
-        i.press(&geo, out_a, Button::Left);
-        i.moved(&geo, [200.0, 100.0]);
-        assert!(i.preview(&geo).is_some());
-        assert_eq!(i.release(&geo, in_b), Action::Connect { from: a, from_port: 0, to: b, to_port: 0 });
-        assert!(i.preview(&geo).is_none());
-        i.press(&geo, in_b, Button::Left);
-        assert_eq!(i.release(&geo, out_a), Action::Connect { from: a, from_port: 0, to: b, to_port: 0 });
-        // Output to output, same node and empty space do nothing.
-        i.press(&geo, out_a, Button::Left);
-        assert_eq!(i.release(&geo, port_pos([300.0, 0.0], true, 0)), Action::None);
-        i.press(&geo, out_a, Button::Left);
-        assert_eq!(i.release(&geo, [500.0, 400.0]), Action::None);
-    }
-
-    #[test]
-    fn empty_drag_and_middle_drag_pan_wheel_zooms_right_click_opens_the_menu() {
-        let (g, a, _) = chain();
-        let geo = Geometry::from_graph(&g, None);
-        let mut i = Interaction { view: View { pan: [0.0, 0.0], zoom: 1.0 }, drag: Drag::Idle };
-        assert_eq!(i.press(&geo, [400.0, 300.0], Button::Left), Action::ClearWire);
-        i.moved(&geo, [410.0, 320.0]);
-        assert!(near2(i.view.pan, [10.0, 20.0]));
-        i.release(&geo, [410.0, 320.0]);
-        assert_eq!(i.press(&geo, [60.0, 35.0], Button::Middle), Action::None);
-        i.moved(&geo, [70.0, 35.0]);
-        assert!(near2(i.view.pan, [20.0, 20.0]));
-        i.release(&geo, [70.0, 35.0]);
-        let before = i.view.to_graph([100.0, 100.0]);
-        i.scroll([100.0, 100.0], 120.0);
-        assert!(i.view.zoom > 1.0 && near2(i.view.to_graph([100.0, 100.0]), before));
-        assert_eq!(i.press(&geo, [700.0, 500.0], Button::Right), Action::Menu([700.0, 500.0]));
-        let on_node = i.view.to_screen([60.0, 15.0]);
-        assert_eq!(i.press(&geo, on_node, Button::Right), Action::Select(a));
-    }
-
-    #[test]
-    fn clicking_a_wire_selects_that_edge() {
-        let (g, _, _) = chain();
-        let geo = Geometry::from_graph(&g, None);
-        let mut i = Interaction { view: View { pan: [0.0, 0.0], zoom: 1.0 }, drag: Drag::Idle };
-        let mid = bezier_at(&geo.wire_curve(0).unwrap(), 0.5);
-        assert_eq!(i.press(&geo, mid, Button::Left), Action::SelectWire(geo.wires[0].edge));
-    }
-
-    #[test]
-    fn add_search_ranks_prefix_before_substring_and_skips_output() {
-        let all = filter_kinds("");
-        assert!(!all.contains(&NodeKind::Output) && all.contains(&NodeKind::Export));
-        let hits = filter_kinds("EXPO");
-        assert_eq!(hits.first(), Some(&NodeKind::Exposure));
-        assert!(filter_kinds("zzzzzz").is_empty());
-        let by_substring = filter_kinds("sure");
-        assert!(by_substring.contains(&NodeKind::Exposure));
+    /// Rebuilds the geometry from `graph` for the open level and drops selection entries that
+    /// are gone. Returns the nodes that were deselected.
+    pub fn rebuild(&mut self, graph: &Graph) {
+        self.nav.sync(graph);
+        let level = self.nav.level();
+        self.sel.retain(|id| graph.node(id).is_some() && graph.parent_of(id) == level);
+        self.geo = Geometry::from_graph(graph, level, self.sel.ids());
+        if self.wire.is_some_and(|e| !graph.edges().contains(&e)) {
+            self.wire = None;
+        }
     }
 }
