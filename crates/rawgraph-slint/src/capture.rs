@@ -124,12 +124,15 @@ pub fn refresh_panel(ui: &MainWindow, c: &mut Ctx) {
     state.set_error(node.error.clone().unwrap_or_default().into());
 }
 
+/// An action on the selected Live Capture node.
+type NodeAction = Box<dyn Fn(&mut Ctx, NodeId)>;
+
 /// Wires the section's callbacks and the frame/housekeeping timer. The returned timer must live
 /// as long as the window.
 pub fn install(ui: &MainWindow, ctx: &crate::Shared) -> slint::Timer {
     let state = ui.global::<CaptureState>();
     // Runs `f` on the selected Live Capture node, then redraws the section.
-    let on_node = |ctx: &crate::Shared, weak: slint::Weak<MainWindow>, f: Box<dyn Fn(&mut Ctx, NodeId)>| {
+    let on_node = |ctx: &crate::Shared, weak: slint::Weak<MainWindow>, f: NodeAction| {
         let ctx = ctx.clone();
         move || {
             let Some(ui) = weak.upgrade() else { return };
@@ -205,7 +208,7 @@ fn step(ui: &MainWindow, c: &mut Ctx) {
         crate::request_render(c);
     }
     c.capture.tick = c.capture.tick.wrapping_add(1);
-    if c.capture.tick % 20 == 0 {
+    if c.capture.tick.is_multiple_of(20) {
         refresh_panel(ui, c);
     }
 }
