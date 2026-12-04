@@ -91,14 +91,14 @@ fn lut_agrees_with_the_exact_transform() {
 #[test]
 fn lut_inverse_round_trips_display_codes() {
     let l = view_lut();
-    // The inverse table inverts the forward table: within 0.005 code value (about one 8-bit
-    // code) for neutrals, white and the 75 % bars.
+    // The inverse table inverts the forward table: within 0.002 code value (half an 8-bit code)
+    // for neutrals, white and the 75 % bars.
     let mut cases: Vec<[f32; 3]> = (0..=20).map(|i| [i as f32 / 20.0; 3]).collect();
     cases.extend([[0.75, 0.75, 0.0], [0.0, 0.75, 0.75], [0.75, 0.0, 0.75], [0.75, 0.0, 0.0], [0.0, 0.0, 0.75], [0.0, 0.75, 0.0]]);
     for code in cases {
         let back = forward_encoded(l, inverse_encoded(l, code));
         for k in 0..3 {
-            assert!((back[k] - code[k]).abs() < 0.005, "{code:?} -> {back:?}");
+            assert!((back[k] - code[k]).abs() < 0.002, "{code:?} -> {back:?}");
         }
     }
     let white = forward_encoded(l, inverse_encoded(l, [1.0; 3]));
@@ -209,4 +209,18 @@ fn bench_table_build() {
     let s = std::time::Instant::now();
     let l = view_lut();
     println!("table build {:.2} s ({} + {} floats)", s.elapsed().as_secs_f64(), l.forward.len(), l.inverse.len());
+}
+
+/// Regression: the first use of the tables from inside many parallel pixel jobs at once (the
+/// display pass of a first frame) must not deadlock (passes trivially if another test built them).
+#[test]
+fn first_use_from_parallel_jobs_does_not_deadlock() {
+    use rayon::prelude::*;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let sum: f32 = (0..4096).into_par_iter().map(|i| forward_encoded(view_lut(), [i as f32 / 4096.0; 3])[1]).sum();
+        let _ = tx.send(sum);
+    });
+    let sum = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("table build deadlocked");
+    assert!(sum.is_finite() && sum > 0.0);
 }

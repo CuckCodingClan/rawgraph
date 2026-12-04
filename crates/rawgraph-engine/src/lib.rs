@@ -3129,7 +3129,7 @@ mod tests {
         let p = TestProvider::default();
         let mut ev = Evaluator::new();
         let want = [[1.0, 1.0, 1.0], [0.75, 0.75, 0.0], [0.0, 0.75, 0.75], [0.0, 0.75, 0.0], [0.75, 0.0, 0.75], [0.75, 0.0, 0.0], [0.0, 0.0, 0.75], [0.0, 0.0, 0.0]];
-        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit] {
+        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2] {
             ev.set_view_tone(tone);
             let frame = ev.eval_image(&g, generator, id, &p, &CancelToken::new()).unwrap();
             let shown = DisplayTransform { exposure_ev: 0.0, tone_map: tone }.apply(&frame);

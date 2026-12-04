@@ -72,7 +72,7 @@ fn build(parallel: bool) -> ViewLut {
     let inv = |(i, o): (usize, &mut [f32])| {
         let n = INVERSE_SIZE;
         let (r, g, b) = (i % n, (i / n) % n, i / (n * n));
-        let code = [r, g, b].map(|k| axis(k, n));
+        let code = [r, g, b].map(|k| code_of_node(axis(k, n)));
         let start = t.inverse(code.map(srgb_eotf)).map(|v| acescct_encode(v.clamp(0.0, hi)));
         let u = refine(start, code, mn, mx, &shown);
         o.copy_from_slice(&u);
@@ -140,17 +140,27 @@ fn solve3(m: [[f32; 3]; 3], b: [f32; 3]) -> Option<[f32; 3]> {
     }))
 }
 
-/// The tables, built on first use.
+/// The tables, built on first use (about 0.4 s on 8 cores).
 ///
-/// The build runs on its own short-lived thread pool: the first caller is often a worker of the
-/// global rayon pool (a parallel display or scope pass). If the build used the global pool, that
-/// worker would wait for its build jobs and steal sibling pixel jobs meanwhile, which then block on
-/// this same `OnceLock` under it: a deadlock.
+/// The build runs on a plain thread with its own thread pool, and the caller waits with a plain
+/// `join`: the first caller is often a worker of the global rayon pool (a parallel display or scope
+/// pass). A rayon worker that waits inside `install` or a parallel iterator keeps stealing jobs of
+/// its pool, and a stolen pixel job would call this function again on the same thread, inside
+/// the `OnceLock` initialisation: a deadlock. `join` blocks without stealing.
 pub fn view_lut() -> &'static ViewLut {
     static L: OnceLock<ViewLut> = OnceLock::new();
-    L.get_or_init(|| match rayon::ThreadPoolBuilder::new().thread_name(|i| format!("rawgraph-aces2-lut-{i}")).build() {
-        Ok(pool) => pool.install(|| build(true)),
-        Err(_) => build(false),
+    L.get_or_init(|| {
+        let built = std::thread::Builder::new().name("rawgraph-aces2-lut".into()).spawn(|| {
+            match rayon::ThreadPoolBuilder::new().thread_name(|i| format!("rawgraph-aces2-lut-{i}")).build() {
+                Ok(pool) => pool.install(|| build(true)),
+                Err(_) => build(false),
+            }
+        });
+        match built.map(|h| h.join()) {
+            Ok(Ok(lut)) => lut,
+            // No thread could be started (or the build panicked): build here, serially.
+            _ => build(false),
+        }
     })
 }
 
@@ -198,5 +208,18 @@ pub fn forward_encoded(l: &ViewLut, acescg: [f32; 3]) -> [f32; 3] {
 /// sRGB-encoded display code (clamped 0..1, NaN -> 0) -> ACEScg through the inverse table.
 #[inline]
 pub fn inverse_encoded(l: &ViewLut, code: [f32; 3]) -> [f32; 3] {
-    sample_tetra(&l.inverse, INVERSE_SIZE, code).map(acescct_decode)
+    sample_tetra(&l.inverse, INVERSE_SIZE, code.map(|c| node_of_code(if c.is_nan() { 0.0 } else { c.clamp(0.0, 1.0) }))).map(acescct_decode)
+}
+
+/// Inverse-table node spacing: smoothstep, so nodes crowd at both ends of the code range, where
+/// the transform bends hardest (the toe near black and the shoulder near white).
+#[inline]
+fn code_of_node(u: f32) -> f32 {
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Inverse of [`code_of_node`] (closed form of the inverse smoothstep).
+#[inline]
+fn node_of_code(c: f32) -> f32 {
+    0.5 - ((1.0 - 2.0 * c).asin() / 3.0).sin()
 }
