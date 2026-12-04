@@ -47,7 +47,8 @@ impl Renderer {
                         .eval_image(&req.graph, req.node, req.image, provider.as_ref(), &CancelToken::new())
                         .map_err(|e| e.to_string())
                         .map(|img| {
-                            let (_, rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
+                            let (display, rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
+                            crate::scopes::submit(display); // SCOPES HOOK: the only scopes line in this file
                             (img.width(), img.height(), rgba)
                         });
                     let (gate, generation) = (latest.clone(), req.generation);

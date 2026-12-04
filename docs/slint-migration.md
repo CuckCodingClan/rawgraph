@@ -30,6 +30,17 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
 5. **Switch default, delete egui.** `rawgraph-app` is removed together with `rawgraph-scope-views` and `rawgraph-icons`'
    egui painters; the Slint crate is renamed to the app.
 
+### Phase 2 status
+
+* **Scopes (done in code, not yet compiled or run).** The UI-free parts of `rawgraph-scope-views` (prepare, render,
+  trace tints/mode enums, clip/saturation readout text) moved into the new egui-free crate `rawgraph-scope-prep`;
+  `rawgraph-scope-views` re-exports them, so `rawgraph-app` is unchanged. `rawgraph-slint` has a scopes panel
+  (`ui/scopes.slint`, `src/scopes.rs`): 2x2 waveform / parade / vectorscope / histogram images from the prepared
+  premultiplied RGBA, graticule drawn in Slint, clip + saturation readout line. A scope thread takes the newest
+  display image from the render worker (`scopes::submit`, latest wins), analyses with step 2 and refines with step 1
+  after 250 ms idle. Open: panel toggles / modes (waveform mode, parade mode, log histogram), axis labels, hover
+  readouts, dock/resize (fixed 290 px tall in the Controls column), source-aware scopes for the GPU viewer path.
+
 ## Shared vs rewritten
 
 Shared unchanged: `rawgraph-core`, `-engine`, `-io`, `-project` (library, resume selection, ThumbCache), `-scopes`,

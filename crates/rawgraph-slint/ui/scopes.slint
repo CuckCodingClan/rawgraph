@@ -1,0 +1,116 @@
+import { Theme } from "types.slint";
+
+// One scope: black plot with the picture stretched over it; children draw the graticule in
+// plot coordinates (parent.width / parent.height).
+component ScopeTile inherits Rectangle {
+    in property <string> title;
+    in property <image> picture;
+    in property <bool> square: false;
+    background: #000000;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    Rectangle {
+        width: root.square ? min(root.width, root.height) : root.width;
+        height: root.square ? min(root.width, root.height) : root.height;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        Image {
+            source: root.picture;
+            width: parent.width;
+            height: parent.height;
+            image-fit: fill;
+        }
+        @children
+    }
+    Text {
+        x: 4px;
+        y: 2px;
+        text: root.title;
+        color: Theme.dim;
+        font-size: 9px;
+    }
+}
+
+// Horizontal lines at 0 / 25 / 50 / 75 / 100 % of the plot height.
+component LevelLines inherits Rectangle {
+    for f in [0.0, 0.25, 0.5, 0.75, 1.0]: Rectangle {
+        y: min((1 - f) * parent.height, parent.height - 1px);
+        width: parent.width;
+        height: 1px;
+        background: (f == 0.0 || f == 1.0) ? #ffffff50 : #ffffff28;
+    }
+}
+
+export component ScopesPanel inherits Rectangle {
+    in property <image> waveform;
+    in property <image> parade;
+    in property <image> vectorscope;
+    in property <image> histogram;
+    in property <string> readout;
+    // 75 % target centres as fractions of the vectorscope picture.
+    in property <[float]> target-x;
+    in property <[float]> target-y;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 4px;
+            vertical-stretch: 1;
+            ScopeTile {
+                title: "Waveform";
+                picture: root.waveform;
+                LevelLines { width: parent.width; height: parent.height; }
+            }
+            ScopeTile {
+                title: "Parade";
+                picture: root.parade;
+                LevelLines { width: parent.width; height: parent.height; }
+                for k in [1, 2]: Rectangle {
+                    x: parent.width * k / 3;
+                    width: 1px;
+                    height: parent.height;
+                    background: #ffffff28;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            vertical-stretch: 1;
+            ScopeTile {
+                title: "Vectorscope";
+                picture: root.vectorscope;
+                square: true;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    border-radius: self.width / 2;
+                    border-width: 1px;
+                    border-color: #ffffff40;
+                }
+                Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: #ffffff20; }
+                Rectangle { y: parent.height / 2; width: parent.width; height: 1px; background: #ffffff20; }
+                for tx[i] in root.target-x: Rectangle {
+                    x: tx * parent.width - 3px;
+                    y: root.target-y[i] * parent.height - 3px;
+                    width: 6px;
+                    height: 6px;
+                    border-width: 1px;
+                    border-color: #ffffff90;
+                }
+            }
+            ScopeTile {
+                title: "Histogram";
+                picture: root.histogram;
+            }
+        }
+        Text {
+            text: root.readout;
+            color: Theme.dim;
+            font-size: 10px;
+            overflow: elide;
+            height: 14px;
+        }
+    }
+}

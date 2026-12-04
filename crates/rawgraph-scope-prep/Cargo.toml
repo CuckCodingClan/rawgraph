@@ -1,0 +1,10 @@
+[package]
+name = "rawgraph-scope-prep"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "UI-free preparation of RawGraph scope pictures (RGBA traces, histogram, tints, readout text)"
+
+[dependencies]
+rawgraph-scopes = { path = "../rawgraph-scopes" }
+serde.workspace = true
