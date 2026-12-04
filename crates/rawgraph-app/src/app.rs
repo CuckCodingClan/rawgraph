@@ -488,6 +488,10 @@ enum BenchPhase {
     Done,
 }
 
+/// What the warmed idle previews depend on: edits, live bumps, images, selection, preview size,
+/// LUT generation and the number of gallery images wanted.
+type WarmSignature = (u64, u64, u64, Option<ImageId>, Option<NodeId>, u32, u64, usize);
+
 pub struct App {
     session: Session,
     history: History,
@@ -521,7 +525,7 @@ pub struct App {
     scope_worker_ms: f32,
     prefetch: Prefetcher,
     idle_preview: crate::idle_preview::IdlePreview,
-    warm_sig: Option<(u64, u64, u64, Option<ImageId>, Option<NodeId>, u32, u64, usize)>,
+    warm_sig: Option<WarmSignature>,
     workspace: Workspace,
     viewer_win: AuxWindow,
     clean_win: AuxWindow,
@@ -1775,7 +1779,7 @@ impl App {
     }
 
     /// Cheap fingerprint of everything the warmed pictures depend on.
-    fn warm_signature(&self) -> (u64, u64, u64, Option<ImageId>, Option<NodeId>, u32, u64, usize) {
+    fn warm_signature(&self) -> WarmSignature {
         (self.session.edit_gen, self.live_bumps, self.session.images_gen, self.session.selected, self.session.selected_node,
             self.session.provider.preview_size(), rawgraph_core::lut::generation(), self.filmstrip.wanted_ids().len())
     }

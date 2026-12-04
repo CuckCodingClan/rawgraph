@@ -217,7 +217,13 @@ impl App {
             return;
         }
         if self.library_active.is_some() {
-            if self.session.dirty { self.write_library_revision(); } else { if self.write_resume_only() { self.live.saved(); } else { self.live.failed(self.live_token(), "selection not saved".into()); } }
+            if self.session.dirty {
+                self.write_library_revision();
+            } else if self.write_resume_only() {
+                self.live.saved();
+            } else {
+                self.live.failed(self.live_token(), "selection not saved".into());
+            }
         } else if !self.live.declined && self.library.is_some() && self.library_save_name.is_none() {
             // Untitled work: one question for a name before the first save.
             self.library_save_name = Some((String::new(), None));

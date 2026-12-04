@@ -123,6 +123,7 @@ impl IdlePreview {
     /// No job is queued or running.
     pub fn idle(&self) -> bool { self.jobs.load(Ordering::Acquire) == 0 }
     /// Whether the picture of `image` for `key` is already stored (does not touch the LRU order).
+    #[cfg(test)]
     pub fn has(&self, key: &Key, image: ImageId) -> bool {
         self.cache.lock().is_ok_and(|c| c.iter().any(|e| e.image == image && &e.key == key))
     }
@@ -167,6 +168,6 @@ mod tests {
 
     #[test]
     fn at_least_a_gallery_page_fits_the_budget() {
-        assert!(MAX_BYTES / (2560 * 1707 * 4) >= 20);
+        const { assert!(MAX_BYTES / (2560 * 1707 * 4) >= 20) };
     }
 }
