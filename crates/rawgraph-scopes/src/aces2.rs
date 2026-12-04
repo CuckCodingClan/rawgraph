@@ -900,6 +900,11 @@ impl Aces2 {
         self.peak
     }
 
+    /// Largest ACEScg value that is distinguished (8 * r_hit, the clamp of the built-in).
+    pub fn forward_limit(&self) -> f32 {
+        self.ts.forward_limit
+    }
+
     fn resolve(&self, h: f32) -> Resolved {
         Resolved { limit_j_max: self.limit_j_max, model_gamma_inv: self.model_gamma_inv, reach_max_m: reach_m_from_table(h, &self.tables.reach) }
     }
