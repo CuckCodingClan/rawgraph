@@ -905,11 +905,20 @@ impl Session {
         project
     }
 
+    /// The selection a save would store: only nodes of the graph and images the project holds.
+    pub fn resume_target(&self) -> (Option<NodeId>, Option<ImageId>) {
+        (self.selected_node.filter(|id| self.project.graph.node(*id).is_some()), self.selected.filter(|id| self.project.image(*id).is_some()))
+    }
+
     /// Selection changes are saved without making an undoable document edit.
     pub fn resume_changed(&self) -> bool {
-        let node = self.selected_node.filter(|id| self.project.graph.node(*id).is_some());
-        let image = self.selected.filter(|id| self.entry(*id).is_some());
-        node != self.project.resume_node || image != self.project.resume_image
+        self.resume_target() != (self.project.resume_node, self.project.resume_image)
+    }
+
+    /// The stored selection was written (without a new revision).
+    pub fn resume_saved(&mut self, node: Option<NodeId>, image: Option<ImageId>) {
+        self.project.resume_node = node;
+        self.project.resume_image = image;
     }
 
     pub fn count_for(&self, node: &rawgraph_core::Node) -> Option<usize> {

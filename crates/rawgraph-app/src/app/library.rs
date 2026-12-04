@@ -187,10 +187,23 @@ impl App {
         if (!self.live.enabled && self.session.dirty) || self.session.demo || self.library_active.is_none() || self.rename_job.is_some() {
             return !self.session.dirty;
         }
-        if self.session.dirty || self.session.resume_changed() {
+        if self.session.dirty {
             return self.write_library_revision();
         }
-        true
+        self.write_resume_only()
+    }
+
+    /// Stores a changed image/node selection alone: no revision, no history entry. True when
+    /// nothing is left unsaved.
+    pub(super) fn write_resume_only(&mut self) -> bool {
+        let Some(id) = self.library_active.clone() else { return true };
+        if !self.session.resume_changed() { return true; }
+        let (node, image) = self.session.resume_target();
+        match self.library.as_mut().map(|lib| lib.set_resume(&id, node, image)) {
+            Some(Ok(())) => { self.session.resume_saved(node, image); true }
+            Some(Err(e)) => { self.status.error(format!("Cannot remember the selection: {e}")); false }
+            None => false,
+        }
     }
 
     /// Live Save, once per frame: debounced, never during a gesture, never twice for one failure.
@@ -204,7 +217,7 @@ impl App {
             return;
         }
         if self.library_active.is_some() {
-            self.write_library_revision();
+            if self.session.dirty { self.write_library_revision(); } else { if self.write_resume_only() { self.live.saved(); } else { self.live.failed(self.live_token(), "selection not saved".into()); } }
         } else if !self.live.declined && self.library.is_some() && self.library_save_name.is_none() {
             // Untitled work: one question for a name before the first save.
             self.library_save_name = Some((String::new(), None));
@@ -713,6 +726,32 @@ mod tests {
         assert_eq!((app.session.selected_node, app.session.selected), (Some(node), Some(rawgraph_core::ImageId(1))));
         app.request_library_action(LibraryAction::Open(b), &ctx);
         assert_eq!(app.session.selected_node, Some(bnode));
+    }
+
+    #[test]
+    fn selection_alone_is_saved_on_close_and_makes_no_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app(dir.path());
+        let id = active_project(&mut app, &ctx, "Sel");
+        app.session.project.merge_found(&[image(1), image(2)]);
+        app.session.touch();
+        app.save_project(None, &ctx);
+        app.session.refresh_visible();
+        let revision = app.library.as_ref().unwrap().load(&id).unwrap().revision();
+        let node = app.session.project.graph.nodes().last().unwrap().id;
+        app.session.selected_node = Some(node);
+        app.session.selected = Some(rawgraph_core::ImageId(2));
+        assert!(!app.session.dirty && app.session.resume_changed());
+        // The window closes before Live Save's debounce has elapsed.
+        app.shutdown();
+        let saved = app.library.as_ref().unwrap().load(&id).unwrap();
+        assert_eq!((saved.resume_node, saved.resume_image), (Some(node), Some(rawgraph_core::ImageId(2))));
+        assert_eq!(saved.revision(), revision, "a selection is not a revision");
+        drop(app);
+        let app = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), Cli { data_dir: Some(dir.path().to_owned()), ..Default::default() });
+        assert_eq!((app.session.selected_node, app.session.selected), (Some(node), Some(rawgraph_core::ImageId(2))));
+        assert_eq!(app.session.target_node(), Some(node));
     }
 
     #[test]

@@ -126,6 +126,19 @@ impl Library {
         *p = copy;
         Ok(revision)
     }
+    /// Stores only the resume selection of `id`: no new revision, no history entry and no
+    /// revision conflict (a selection is not a document edit).
+    pub fn set_resume(&mut self, id: &str, node: Option<rawgraph_core::NodeId>, image: Option<rawgraph_core::ImageId>) -> Result<(), ProjectError> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        let data: String = tx.query_row("SELECT snapshot FROM projects WHERE id=?1", [id], |r| r.get(0)).optional().map_err(db)?
+            .ok_or_else(|| db("Project no longer exists"))?;
+        let mut snap: Snapshot = serde_json::from_str(&data).map_err(db)?;
+        snap.resume_node = node;
+        snap.resume_image = image;
+        let data = serde_json::to_string(&snap).map_err(db)?;
+        tx.execute("UPDATE projects SET snapshot=?1 WHERE id=?2", params![data, id]).map_err(db)?;
+        tx.commit().map_err(db)
+    }
     pub fn rename(&mut self, id: &str, name: &str) -> Result<(), ProjectError> {
         if name.trim().is_empty() { return Err(db("Project name cannot be empty")); }
         if self.conn.execute("UPDATE projects SET name=?1 WHERE id=?2", params![name.trim(), id]).map_err(db)? != 1 { return Err(db("Project no longer exists")); }
