@@ -1,0 +1,15 @@
+export global Theme {
+    out property <color> bg: #15161a;
+    out property <color> panel: #1d1e23;
+    out property <color> viewer: #0e0f12;
+    out property <color> line: #2c2e35;
+    out property <color> text: #d8dbe0;
+    out property <color> dim: #868b95;
+    out property <color> accent: #8fb4ff;
+}
+
+export struct ProjectItem { id: string, name: string, revision: int }
+export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool }
+export struct NodeItem { label: string, selected: bool, bypassed: bool }
+// kind: 0 continuous, 1 choice, 2 toggle
+export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string }

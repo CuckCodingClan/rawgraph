@@ -1,0 +1,74 @@
+//! File-backed image provider for the Slint app: ImageId -> path -> decoded proxy,
+//! with a small cache. Decoding happens on the render worker, never on the UI thread.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+use rawgraph_core::{CaptureInfo, ImageBuf, ImageId};
+use rawgraph_engine::ImageProvider;
+use rawgraph_project::ImageEntry;
+
+/// Long edge of the decoded proxy the viewer renders from.
+pub const PROXY: u32 = 2560;
+const CACHED: usize = 4;
+
+#[derive(Default)]
+pub struct Provider {
+    paths: RwLock<Vec<(ImageId, PathBuf, CaptureInfo)>>,
+    cache: Mutex<Vec<(ImageId, Arc<ImageBuf>)>>,
+}
+
+impl Provider {
+    pub fn set_images(&self, images: &[ImageEntry]) {
+        if let Ok(mut p) = self.paths.write() {
+            *p = images
+                .iter()
+                .map(|e| {
+                    let mut c = e.capture.clone();
+                    c.keywords = e.keywords.clone();
+                    c.path = Some(e.path.to_string_lossy().into_owned());
+                    (e.id, e.path.clone(), c)
+                })
+                .collect();
+        }
+        if let Ok(mut c) = self.cache.lock() {
+            c.clear();
+        }
+    }
+
+    fn entry<T>(&self, id: ImageId, f: impl FnOnce(&(ImageId, PathBuf, CaptureInfo)) -> T) -> Option<T> {
+        self.paths.read().ok()?.iter().find(|e| e.0 == id).map(f)
+    }
+}
+
+impl ImageProvider for Provider {
+    fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        if let Some(hit) = self.cache.lock().map_err(|_| "image cache unavailable".to_owned())?.iter().find(|e| e.0 == id) {
+            return Ok(hit.1.clone());
+        }
+        let path = self.entry(id, |e| e.1.clone()).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        if !path.is_file() {
+            return Err(format!("File not found: {}", path.display()));
+        }
+        let image = Arc::new(rawgraph_io::load(&path, Some(PROXY)).map_err(|e| e.to_string())?.image);
+        let mut cache = self.cache.lock().map_err(|_| "image cache unavailable".to_owned())?;
+        if cache.len() >= CACHED {
+            cache.remove(0);
+        }
+        cache.push((id, image.clone()));
+        Ok(image)
+    }
+
+    fn capture(&self, id: ImageId) -> Option<CaptureInfo> {
+        self.entry(id, |e| e.2.clone())
+    }
+
+    fn images(&self) -> Vec<ImageId> {
+        self.paths.read().map(|p| p.iter().map(|e| e.0).collect()).unwrap_or_default()
+    }
+
+    fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        self.cache.lock().ok()?.iter().find(|e| e.0 == id).map(|e| (e.1.width(), e.1.height()))
+    }
+}
+

@@ -1,0 +1,80 @@
+import { Theme } from "types.slint";
+
+// Fit-relative viewer: zoom is a multiple of Fit, pan is in Fit-widths/heights.
+export component Viewer inherits Rectangle {
+    in property <image> photo;
+    in property <string> status;
+    in-out property <float> zoom: 1;
+    in-out property <float> pan-x: 0;
+    in-out property <float> pan-y: 0;
+    background: Theme.viewer;
+    clip: true;
+    property <float> aspect: root.photo.width / max(1, root.photo.height);
+    property <length> fit-width: min(root.width, root.height * root.aspect);
+    property <length> fit-height: root.fit-width / max(0.001, root.aspect);
+    property <float> start-x;
+    property <float> start-y;
+    public function set-zoom(z: float) {
+        root.zoom = z;
+        root.pan-x = 0;
+        root.pan-y = 0;
+    }
+    Image {
+        source: root.photo;
+        width: root.fit-width * root.zoom;
+        height: root.fit-height * root.zoom;
+        x: (root.width - self.width) / 2 + root.pan-x * root.fit-width;
+        y: (root.height - self.height) / 2 + root.pan-y * root.fit-height;
+    }
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.start-x = root.pan-x;
+                root.start-y = root.pan-y;
+            }
+        }
+        moved => {
+            if self.pressed && root.zoom > 1 && root.fit-width > 0px && root.fit-height > 0px {
+                root.pan-x = root.start-x + (self.mouse-x - self.pressed-x) / root.fit-width;
+                root.pan-y = root.start-y + (self.mouse-y - self.pressed-y) / root.fit-height;
+            }
+        }
+        scroll-event(event) => {
+            if !event.modifiers.control || root.fit-width <= 0px || root.fit-height <= 0px {
+                return reject;
+            }
+            let next = clamp(root.zoom * (1 + event.delta-y / 600px), 1, 16);
+            let ratio = next / root.zoom;
+            let x = (self.mouse-x - root.width / 2) / root.fit-width;
+            let y = (self.mouse-y - root.height / 2) / root.fit-height;
+            root.pan-x = next == 1 ? 0 : x - (x - root.pan-x) * ratio;
+            root.pan-y = next == 1 ? 0 : y - (y - root.pan-y) * ratio;
+            root.zoom = next;
+            return accept;
+        }
+    }
+    // Toolbar overlay: Fit / 2x / 3x
+    Rectangle {
+      y: 8px;
+      height: 24px;
+      HorizontalLayout {
+        alignment: end;
+        padding-right: 10px;
+        spacing: 4px;
+        for label[i] in ["Fit", "2×", "3×"]: Rectangle {
+            width: 34px;
+            border-radius: 4px;
+            background: ta.has-hover ? Theme.line : #00000088;
+            Text { text: label; color: Theme.text; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+            ta := TouchArea { clicked => { root.set-zoom(i == 0 ? 1.0 : i + 1.0); } }
+        }
+      }
+    }
+    Text {
+        x: 10px;
+        y: root.height - 22px;
+        text: root.status;
+        color: Theme.dim;
+        font-size: 11px;
+    }
+}

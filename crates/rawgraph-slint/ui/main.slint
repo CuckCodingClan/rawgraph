@@ -1,0 +1,158 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, ProjectItem, GalleryItem, NodeItem, ParamItem } from "types.slint";
+import { RgSlider } from "slider.slint";
+import { Viewer } from "viewer.slint";
+
+component Row inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> dimmed;
+    callback clicked;
+    height: 28px;
+    background: root.selected ? #2a3550 : ta.has-hover ? Theme.line : transparent;
+    border-radius: 4px;
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.text;
+        color: root.dimmed ? Theme.dim : Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component MainWindow inherits Window {
+    title: "RawGraph";
+    preferred-width: 1400px;
+    preferred-height: 860px;
+    background: Theme.bg;
+    in property <[ProjectItem]> projects;
+    in property <string> project-name;
+    in property <[GalleryItem]> gallery;
+    in property <[NodeItem]> nodes;
+    in property <string> node-title;
+    in property <[ParamItem]> params;
+    in property <image> photo;
+    in property <string> status;
+    in property <string> save-state;
+    in-out property <bool> picking: true;
+    callback open-project(string);
+    callback select-image(int);
+    callback select-node(int);
+    callback set-param(int, float);
+    callback gesture(bool);
+    callback show-picker;
+
+    VerticalLayout {
+        HorizontalLayout {
+            vertical-stretch: 1;
+            // Left column: project, nodes
+            Rectangle {
+                width: 200px;
+                background: Theme.panel;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    Row { text: "⌂  " + root.project-name; clicked => { root.show-picker(); } }
+                    Rectangle { height: 8px; }
+                    for n[i] in root.nodes: Row {
+                        text: n.label;
+                        selected: n.selected;
+                        dimmed: n.bypassed;
+                        clicked => { root.select-node(i); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+            Viewer {
+                horizontal-stretch: 1;
+                photo: root.photo;
+                status: root.status;
+            }
+            // Controls
+            Rectangle {
+                width: 280px;
+                background: Theme.panel;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    Text { text: "Controls"; color: Theme.dim; font-size: 11px; }
+                    Text { text: root.node-title; color: Theme.text; font-size: 16px; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 12px;
+                            for p[i] in root.params: VerticalLayout {
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    Text { text: p.label + (p.unit == "" ? "" : " (" + p.unit + ")"); color: Theme.text; font-size: 12px; horizontal-stretch: 1; overflow: elide; }
+                                    Text { text: p.kind == 1 ? p.choice : p.kind == 2 ? (p.value >= 0.5 ? "On" : "Off") : "" + round(p.value * 1000) / 1000; color: Theme.dim; font-size: 12px; horizontal-alignment: right; }
+                                }
+                                RgSlider {
+                                    value: p.value;
+                                    minimum: p.minimum;
+                                    maximum: p.kind == 2 ? 1 : p.maximum;
+                                    default-value: p.default-value;
+                                    edited(v) => { root.set-param(i, p.kind == 2 ? (v >= 0.5 ? 1 : 0) : p.kind == 1 ? round(v) : v); }
+                                    gesture(g) => { root.gesture(g); }
+                                }
+                            }
+                        }
+                    }
+                    Text { text: root.save-state; color: Theme.dim; font-size: 11px; }
+                }
+            }
+        }
+        // Gallery strip
+        Rectangle {
+            height: 104px;
+            background: Theme.panel;
+            ScrollView {
+                horizontal-scrollbar-policy: as-needed;
+                vertical-scrollbar-policy: always-off;
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    alignment: start;
+                    for g[i] in root.gallery: Rectangle {
+                        width: 112px;
+                        height: 80px;
+                        background: Theme.viewer;
+                        border-width: g.selected ? 2px : 0px;
+                        border-color: Theme.accent;
+                        clip: true;
+                        if g.has-thumb: Image { source: g.thumb; width: parent.width; height: parent.height; image-fit: contain; }
+                        if !g.has-thumb: Text { text: g.name; color: Theme.dim; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.select-image(i); } }
+                    }
+                }
+            }
+        }
+    }
+
+    // Project picker overlay
+    if root.picking: Rectangle {
+        background: #000000cc;
+        TouchArea { }
+        Rectangle {
+            width: min(480px, parent.width - 40px);
+            height: min(520px, parent.height - 40px);
+            background: Theme.panel;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 4px;
+                Text { text: "Projects"; color: Theme.text; font-size: 16px; }
+                Rectangle { height: 6px; }
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 2px;
+                        for p in root.projects: Row { text: p.name + "  ·  r" + p.revision; clicked => { root.open-project(p.id); } }
+                    }
+                }
+            }
+        }
+    }
+}

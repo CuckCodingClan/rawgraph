@@ -92,6 +92,7 @@ crates/
   rawgraph-gpu/                # GPU pixel path (wgpu): display transform and pointwise operations, verified
                                #   against the CPU reference; used by the application's interactive preview
   rawgraph-app/                # Desktop application (eframe/egui 0.37, wgpu)
+  rawgraph-slint/              # Slint frontend, migration in progress (docs/slint-migration.md)
 docs/offene-punkte.md          # Open questions and open points (German)
 docs/project-format.md         # Project file format 3: schema, migration, revisions, conflict rule
 packaging/                     # Script that builds the distributable folder and zip (static runtime, licences)

@@ -55,5 +55,6 @@ Versions are written **`YYMM.N`**: two-digit year and month, then the release nu
 | Project storage, migration, and recovery | [Project file format](docs/project-format.md) |
 | Bundled Depth Map and Normal Map models, download and build notes | [ML models](docs/depth-estimate.md) |
 | Requirements, milestones, and crate layout | [Roadmap](docs/roadmap.md) |
+| Moving the UI from egui to Slint | [Slint migration](docs/slint-migration.md) |
 | Known limitations and open questions | [Open points (German)](docs/offene-punkte.md) |
 | Release history | [Changelog](CHANGELOG.md) |
