@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, ProjectItem, GalleryItem, ParamItem } from "types.slint";
+import { Theme, ProjectItem, GalleryItem, ParamItem, GroupItem } from "types.slint";
 import { Controls } from "controls.slint";
 import { DropdownLogic } from "dropdown.slint";
 import { Viewer } from "viewer.slint";
@@ -100,6 +100,18 @@ export component MainWindow inherits Window {
     callback set-individual(bool);
     callback gesture(bool);
     callback show-picker;
+    // Group Controls (src/group_controls.rs)
+    in property <bool> group-shown;
+    in property <string> group-info;
+    in property <bool> group-editing;
+    in property <[GroupItem]> group-items;
+    callback group-set-param(int, float);
+    callback group-set-param-text(int, string);
+    callback group-toggle-section(int);
+    callback group-bypass(int);
+    callback group-toggle-edit;
+    callback group-rename(string);
+    callback group-unpublish(int);
 
     // Derived geometry (only from the body size, which the window layout gives; no dependency on the children).
     property <bool> right-visible: root.show-scopes || root.show-metadata || root.show-controls;
@@ -216,6 +228,17 @@ export component MainWindow inherits Window {
                         set-param-text(i, t) => { root.set-param-text(i, t); }
                         set-individual(on) => { root.set-individual(on); }
                         gesture(g) => { root.gesture(g); }
+                        group-shown: root.group-shown;
+                        group-info: root.group-info;
+                        group-editing: root.group-editing;
+                        group-items: root.group-items;
+                        group-set-param(i, v) => { root.group-set-param(i, v); }
+                        group-set-param-text(i, t) => { root.group-set-param-text(i, t); }
+                        group-toggle-section(i) => { root.group-toggle-section(i); }
+                        group-bypass(i) => { root.group-bypass(i); }
+                        group-toggle-edit => { root.group-toggle-edit(); }
+                        group-rename(t) => { root.group-rename(t); }
+                        group-unpublish(i) => { root.group-unpublish(i); }
                     }
                 }
                 MetadataPanel {

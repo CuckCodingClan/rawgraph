@@ -3,6 +3,7 @@ mod controls;
 mod gallery;
 mod gpu;
 mod graph_view;
+mod group_controls;
 mod layout;
 mod live_save;
 mod provider;
@@ -209,6 +210,55 @@ fn refresh_params(ui: &MainWindow, app: &App) {
     ui.set_mode_shown(mode.shown);
     ui.set_individual(mode.individual);
     ui.set_mode_note(mode.note.into());
+    refresh_group(ui, app);
+}
+
+/// The Controls of the selected group (empty and hidden for any other node).
+fn refresh_group(ui: &MainWindow, app: &App) {
+    let Some(view) = app.group_view() else {
+        ui.set_group_shown(false);
+        ui.set_group_items(ModelRc::new(VecModel::from(Vec::<GroupItem>::new())));
+        return;
+    };
+    ui.set_group_shown(true);
+    ui.set_group_info(view.info.into());
+    ui.set_group_editing(view.editing);
+    ui.set_group_items(ModelRc::new(VecModel::from(view.rows.iter().map(group_item).collect::<Vec<_>>())));
+}
+
+fn param_item(p: &app::ParamRow) -> ParamItem {
+    ParamItem {
+        label: p.label.clone().into(),
+        unit: p.unit.into(),
+        kind: p.kind,
+        value: p.value,
+        minimum: p.min,
+        maximum: p.max,
+        default_value: p.default,
+        choice: p.choice.clone().into(),
+        text: p.text.clone().into(),
+        choices: ModelRc::new(VecModel::from(p.choices.iter().map(|c| SharedString::from(c.as_str())).collect::<Vec<_>>())),
+        logarithmic: p.logarithmic,
+    }
+}
+
+fn group_item(r: &group_controls::GroupRow) -> GroupItem {
+    let param = r.param.as_ref().map_or_else(
+        || ParamItem { label: "".into(), unit: "".into(), kind: 0, value: 0.0, minimum: 0.0, maximum: 1.0, default_value: 0.0, choice: "".into(), text: "".into(), choices: ModelRc::new(VecModel::from(Vec::<SharedString>::new())), logarithmic: false },
+        param_item,
+    );
+    GroupItem { kind: r.kind as i32, label: r.label.clone().into(), open: r.open, bypassed: r.bypassed, published: r.published as i32, param }
+}
+
+/// Updates one group Controls row in place (the slider keeps its drag position).
+fn update_group_row(ui: &MainWindow, index: usize, row: &group_controls::GroupRow) {
+    let items = ui.get_group_items();
+    if let (Some(mut item), Some(p)) = (items.row_data(index), row.param.as_ref()) {
+        item.param.value = p.value;
+        item.param.text = p.text.clone().into();
+        item.param.choice = p.choice.clone().into();
+        items.set_row_data(index, item);
+    }
 }
 
 /// Updates one Controls row in place (the slider keeps its drag position; the field shows what
@@ -674,6 +724,83 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     update_param_row(&ui, index as usize, &row);
                 }
                 request_render(&c);
+            }
+        }
+    });
+    // Group Controls: edits go to the real child nodes (same Live Save / render path as a node).
+    let group_edit = {
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        Rc::new(move |index: i32, value: f32| {
+            let mut c = ctx.borrow_mut();
+            if let Some(row) = c.app.set_group_row(index as usize, value) {
+                if let Some(ui) = weak.upgrade() {
+                    update_group_row(&ui, index as usize, &row);
+                }
+                request_render(&c);
+            }
+        })
+    };
+    ui.on_group_set_param({
+        let edit = group_edit.clone();
+        move |i, v| edit(i, v)
+    });
+    ui.on_group_set_param_text(move |i, t| {
+        if let Some(v) = controls::parse_value(&t) {
+            group_edit(i, v);
+        }
+    });
+    ui.on_group_toggle_section({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |index| {
+            let mut c = ctx.borrow_mut();
+            if c.app.toggle_group_section(index as usize) {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_group(&ui, &c.app);
+                }
+            }
+        }
+    });
+    ui.on_group_bypass({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |index| {
+            let mut c = ctx.borrow_mut();
+            if c.app.toggle_group_bypass(index as usize) {
+                if let Some(ui) = weak.upgrade() {
+                    graph_edited(&ui, &mut c);
+                }
+            }
+        }
+    });
+    ui.on_group_toggle_edit({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let mut c = ctx.borrow_mut();
+            if c.app.toggle_group_edit() {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_group(&ui, &c.app);
+                }
+            }
+        }
+    });
+    ui.on_group_rename({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |name| {
+            let mut c = ctx.borrow_mut();
+            if c.app.rename_group(&name) {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_graph(&ui, &mut c);
+                }
+            }
+        }
+    });
+    ui.on_group_unpublish({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |published| {
+            let mut c = ctx.borrow_mut();
+            if c.app.unpublish_group_entry(published as usize) {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_group(&ui, &c.app);
+                }
             }
         }
     });
