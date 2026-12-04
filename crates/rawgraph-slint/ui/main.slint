@@ -6,8 +6,12 @@ import { Viewer } from "viewer.slint";
 import { ScopesPanel } from "scopes.slint";
 import { Gallery } from "gallery.slint";
 import { GraphPanel, GraphState } from "graph.slint";
+import { MetadataPanel, CaptureInfo, MetadataState, MetaRow } from "metadata.slint";
+import { KeywordsPanel, KeywordsState, KeywordRow } from "keywords.slint";
 
-export { GraphState, DropdownLogic }
+// TODO(layout): place MetadataPanel between Controls and Scopes (right column) and
+// KeywordsPanel + CaptureInfo at the bottom of the left gallery column.
+export { GraphState, DropdownLogic, MetadataPanel, CaptureInfo, MetadataState, MetaRow, KeywordsPanel, KeywordsState, KeywordRow }
 
 
 component Row inherits Rectangle {

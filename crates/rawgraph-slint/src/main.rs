@@ -3,7 +3,10 @@ mod controls;
 mod gallery;
 mod gpu;
 mod graph_view;
+mod keywords;
 mod live_save;
+mod metadata;
+mod panels;
 mod provider;
 mod render;
 mod scopes;
@@ -38,6 +41,8 @@ struct Ctx {
     /// Thumbnail disk cache shared with the egui app.
     cache: Option<Arc<rawgraph_project::ThumbCache>>,
     graph: GraphUi,
+    /// Metadata / keywords panels (src/panels.rs).
+    panels: panels::PanelState,
 }
 
 type Shared = Rc<RefCell<Ctx>>;
@@ -310,6 +315,7 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
     c.app.select(id, None);
     mark_gallery(ui, &c.app, &c.rows);
     refresh_params(ui, &c.app);
+    panels::refresh(ui, &c.app, &mut c.panels);
     request_render(c);
 }
 
@@ -329,6 +335,7 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     }
     refresh_params(ui, &c.app);
     ui.set_picking(false);
+    panels::refresh(ui, &c.app, &mut c.panels);
     request_render(c);
 }
 
@@ -392,7 +399,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rows: Vec::new(),
         cache,
         graph: GraphUi::default(),
+        panels: panels::PanelState::default(),
     }));
+    panels::wire(&ui, &ctx);
 
     let refresh_projects = {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
@@ -659,6 +668,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut c = ctx.borrow_mut();
             c.app.live_step();
             if let Some(ui) = weak.upgrade() {
+                let c = &mut *c;
+                panels::tick(&ui, &c.app, &mut c.panels);
                 ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
             }
         }

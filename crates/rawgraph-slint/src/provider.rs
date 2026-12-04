@@ -36,6 +36,17 @@ impl Provider {
         }
     }
 
+    /// Keywords of these images changed (the graph's Metadata nodes read them from the capture).
+    pub fn set_keywords<'a>(&self, images: impl IntoIterator<Item = &'a ImageEntry>) {
+        if let Ok(mut p) = self.paths.write() {
+            for e in images {
+                if let Some(slot) = p.iter_mut().find(|s| s.0 == e.id) {
+                    slot.2.keywords = e.keywords.clone();
+                }
+            }
+        }
+    }
+
     fn entry<T>(&self, id: ImageId, f: impl FnOnce(&(ImageId, PathBuf, CaptureInfo)) -> T) -> Option<T> {
         self.paths.read().ok()?.iter().find(|e| e.0 == id).map(f)
     }

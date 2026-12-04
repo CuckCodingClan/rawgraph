@@ -95,6 +95,23 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
   (`edit_targets`), colour picker/gradient/curve editors, angle dial, paired X/Y rows, node-specific sections (Crop, Lens, Export, …),
   group Controls (`group_controls`), tooltips/hints.
 
+* **Metadata, Keywords, capture info (done in code, not yet compiled or run; branch `feat/slint-metadata`).**
+  - `src/metadata.rs`: pure, unit-tested formatting (`format_shutter` 1/250 s, `format_aperture` f/2.8, `format_iso`, `format_focal`,
+    `format_date` (camera-local, no zone), `format_size` (MiB), `aspect_text` = long/short "1.5 (3:2)", `orientation_text` separate),
+    `summary_rows` (only fields the file has; EV100 and aspect/orientation flagged "derived"; dimensions labelled "Source size"),
+    `detail_rows` (grouped full list from `rawgraph_io::inspect_metadata`, search, raw EXIF/XMP/IPTC groups behind a toggle),
+    8-entry inspect cache keyed by (path, mtime, size), background reader thread, `capture_lines` for the gallery capture info.
+  - `src/keywords.rs`: port of the egui keyword logic (rows with counts, `parse_input`, `suggestions`, `complete`, add/remove/remove-exact/
+    rename-everywhere on `Project::image_mut`); each edit calls `App::touch` (Live Save) and `Provider::set_keywords`.
+  - `src/panels.rs`: glue to the Slint globals `MetadataState` / `KeywordsState`; `panels::wire` (main), `panels::refresh` on image/project change,
+    `panels::tick` from the 250 ms timer (shows finished reads).
+  - `ui/metadata.slint`: `MetadataPanel` (icon + value summary; "All fields" list with search, selectable values), `CaptureInfo`.
+    `ui/keywords.slint`: `KeywordsPanel` (add field, Tab completes, Enter adds, suggestion chips, list with rename/remove-level/remove).
+    Exported from `main.slint`; **not placed** (TODO(layout) comment there): MetadataPanel in the right column, KeywordsPanel + CaptureInfo under the gallery.
+  - Open: multi-selection (functions take id lists, the panel passes the current image only), K shortcut (set `KeywordsState.focus-request`),
+    keyword filter in the gallery, copy button for the full list, icons are simple Slint paths (not `rawgraph-icons`), keyword counts recomputed
+    per keystroke (O(images)), no cache of suggestions.
+
 ## Shared vs rewritten
 
 Shared unchanged: `rawgraph-core`, `-engine`, `-io`, `-project` (library, resume selection, ThumbCache), `-scopes`,
