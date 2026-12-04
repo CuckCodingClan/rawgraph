@@ -1582,7 +1582,12 @@ fn node_fingerprint_inner(
         return Ok(hasher.finish());
     }
     env.control.hash(&mut hasher);
-    if node.kind == NodeKind::Generator && node.choice("output", image) == 0 && !env.control {
+    let display_referred = match node.kind {
+        NodeKind::Generator => node.choice("output", image) == 0,
+        NodeKind::LiveCapture => true,
+        _ => false,
+    };
+    if display_referred && !env.control {
         (env.view_tone as u8).hash(&mut hasher);
     }
     if node.kind == NodeKind::Lut {
@@ -1813,6 +1818,25 @@ fn lut_space(choice: usize) -> Option<rawgraph_core::LutSpace> {
         3 => Some(rawgraph_core::LutSpace::Linear),
         _ => None,
     }
+}
+
+/// A captured frame is display-referred (what was on the screen or came from the camera as
+/// sRGB): the provider holds it as Rec.709 primaries decoded to ACEScg. Run it through the inverse
+/// of the current view transform so the viewer shows the captured pixels unchanged (like a
+/// Generator in Display mode); edits then work on those values.
+fn live_capture_display(frame: &ImageBuf, tone: ToneMap) -> ImageBuf {
+    use rayon::prelude::*;
+    let inverse = InverseDisplayTransform::new(tone);
+    let to_709 = rawgraph_core::color::to_f32(&rawgraph_core::color::acescg_to_rec709());
+    let mut out = frame.clone();
+    let width = out.width() as usize;
+    out.data_mut().par_chunks_mut(width.max(1) * 4).for_each(|row| {
+        for px in row.as_chunks_mut::<4>().0 {
+            let code = to_709.map(|m| rawgraph_core::color::srgb_oetf((m[0] * px[0] + m[1] * px[1] + m[2] * px[2]).clamp(0.0, 1.0)));
+            px[..3].copy_from_slice(&inverse.apply(code));
+        }
+    });
+    out
 }
 
 /// Display mode: view transform (zero exposure), table, inverse view transform.
@@ -2370,7 +2394,12 @@ fn compute(
             let values = src.data().as_chunks::<4>().0.iter().map(luma).collect();
             Ok(Value::Images(Arc::new(normals_map(src.width(), src.height(), values, param("strength"), param("smoothing"), node.toggle("flip_y", image)))))
         }
-        NodeKind::Source | NodeKind::LiveCapture => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
+        NodeKind::Source => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
+        NodeKind::LiveCapture => {
+            let frame = provider.image(image).map_err(EvalError::Provider)?;
+            if env.control { return Ok(Value::Images(frame)); }
+            Ok(Value::Images(Arc::new(live_capture_display(&frame, env.view_tone))))
+        }
         NodeKind::DepthMap => {
             let src = input_image(inputs, 0, id)?;
             depth_map(&src, cancel)
@@ -3043,6 +3072,48 @@ mod tests {
         ev.set_view_tone(ToneMap::Clip);
         assert_eq!(fp, ev.plan_tail(&g, generator, id, &p).unwrap().base_fingerprint);
         assert!(Arc::ptr_eq(&first, &ev.eval_image(&g, generator, id, &p, &cancel).unwrap()));
+    }
+
+    #[test]
+    fn live_capture_is_shown_unchanged_in_every_view_tone() {
+        use rawgraph_scopes::DisplayTransform;
+        let mut g = Graph::new();
+        let live = g.add_node(NodeKind::LiveCapture, [0.0; 2]);
+        let id = ImageId(u64::MAX - live.0);
+        // 75 % bars and white, decoded the way the capture node publishes frames.
+        let codes: [[f32; 3]; 4] = [[1.0, 1.0, 1.0], [0.75, 0.75, 0.0], [0.0, 0.75, 0.75], [0.75, 0.0, 0.0]];
+        let m = rawgraph_core::color::to_f32(&rawgraph_core::color::rec709_to_acescg());
+        let mut data = Vec::new();
+        for c in codes {
+            let l = c.map(rawgraph_core::color::srgb_eotf);
+            for row in m { data.push(row[0] * l[0] + row[1] * l[1] + row[2] * l[2]); }
+            data.push(1.0);
+        }
+        let frame = Arc::new(ImageBuf::from_rgba(4, 1, data).unwrap());
+        struct Live(Arc<ImageBuf>);
+        impl ImageProvider for Live {
+            fn images(&self) -> Vec<ImageId> { Vec::new() }
+            fn image(&self, _: ImageId) -> Result<Arc<ImageBuf>, String> { Ok(self.0.clone()) }
+        }
+        let p = Live(frame.clone());
+        let mut ev = Evaluator::new();
+        let mut previous = None;
+        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit] {
+            ev.set_view_tone(tone);
+            let fp = ev.plan_tail(&g, live, id, &p).unwrap().base_fingerprint;
+            if let Some(old) = previous { assert_ne!(old, fp, "the view tone is part of the result"); }
+            previous = Some(fp);
+            let shown = DisplayTransform { exposure_ev: 0.0, tone_map: tone }.apply(&ev.eval_image(&g, live, id, &p, &CancelToken::new()).unwrap());
+            for (x, c) in codes.iter().enumerate() {
+                for k in 0..3 {
+                    let v = shown.rgb[x * 3 + k];
+                    assert!((v - c[k]).abs() < 2e-3, "{tone:?} bar {x} channel {k}: {v} != {}", c[k]);
+                }
+            }
+        }
+        let env = Env { provider: &p, images: &[], view_tone: ToneMap::AcesFit, control: true, memo: &QueryMemo::default() };
+        let (_, Value::Images(control)) = ev.eval_node(&g, live, id, &env, &CancelToken::new(), &mut vec![], &mut FingerprintMemo::new()).unwrap();
+        assert_eq!(*control, *frame, "intensity maps get the frame itself");
     }
 
     #[test]
