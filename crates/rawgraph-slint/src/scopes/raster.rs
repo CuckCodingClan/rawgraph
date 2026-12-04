@@ -1,0 +1,162 @@
+//! Pixel helpers of the scopes panel: premultiplied RGBA pictures, the parade concatenation
+//! and the histogram rasters (overlay / stacked, linear / log, scaled to the tallest inner bin).
+
+use rawgraph_scope_prep::render::histogram_to_rgba;
+use rawgraph_scope_prep::{PreparedHistogram, PreparedTrace};
+use slint::{Rgba8Pixel, SharedPixelBuffer};
+
+/// Raster size of the histogram picture (stacked: four rows of a quarter of the height).
+pub const HISTOGRAM_SIZE: (usize, usize) = (256, 128);
+
+/// Premultiplied RGBA8 picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raw {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+impl Raw {
+    pub fn from_trace(t: &PreparedTrace) -> Option<Raw> {
+        (t.width > 0 && t.height > 0 && t.rgba.len() == t.width * t.height * 4)
+            .then(|| Raw { width: t.width, height: t.height, rgba: t.rgba.clone() })
+    }
+
+    /// Premultiplied buffer for `Image::from_rgba8_premultiplied`.
+    pub fn to_buffer(&self) -> SharedPixelBuffer<Rgba8Pixel> {
+        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&self.rgba, self.width as u32, self.height as u32)
+    }
+}
+
+/// Planes side by side (the parade). `None` when empty or when sizes disagree.
+pub fn hconcat(traces: &[PreparedTrace]) -> Option<Raw> {
+    let height = traces.first()?.height;
+    if height == 0 || traces.iter().any(|t| t.height != height || t.width == 0 || t.rgba.len() != t.width * height * 4) {
+        return None;
+    }
+    let width: usize = traces.iter().map(|t| t.width).sum();
+    let mut out = vec![0u8; width * height * 4];
+    let mut x0 = 0;
+    for t in traces {
+        let row = t.width * 4;
+        for y in 0..height {
+            let dst = (y * width + x0) * 4;
+            out[dst..dst + row].copy_from_slice(&t.rgba[y * row..(y + 1) * row]);
+        }
+        x0 += t.width;
+    }
+    Some(Raw { width, height, rgba: out })
+}
+
+/// The count drawn at full height: the tallest bin without the two end bins (pure black and
+/// white collect every clipped pixel and would flatten the rest); only when nothing else has
+/// a count do the end bins set it. Same rule as egui's `histogram_scale`.
+pub fn inner_scale(channels: &[&[u32]]) -> u32 {
+    let peak = |inner: bool| {
+        channels
+            .iter()
+            .flat_map(|c| if inner { c.get(1..c.len().saturating_sub(1)).unwrap_or(&[]) } else { c })
+            .copied()
+            .max()
+            .unwrap_or(0)
+    };
+    match peak(true) {
+        0 => peak(false),
+        m => m,
+    }
+}
+
+fn clamped(v: &[u32], max: u32) -> Vec<u32> {
+    v.iter().map(|&c| c.min(max)).collect()
+}
+
+/// Overlay (R, G, B areas + luma outline) or stacked (R, G, B, luma rows, each scaled to its own
+/// channel) histogram. End bins above the scale reach the top.
+pub fn histogram_raw(h: &PreparedHistogram, log: bool, stacked: bool) -> Raw {
+    let (width, height) = HISTOGRAM_SIZE;
+    if !stacked {
+        let max = inner_scale(&[&h.r, &h.g, &h.b, &h.luma]);
+        let (r, g, b, l) = (clamped(&h.r, max), clamped(&h.g, max), clamped(&h.b, max), clamped(&h.luma, max));
+        return Raw { width, height, rgba: histogram_to_rgba(&r, &g, &b, &l, width, height, true, log, 1.0) };
+    }
+    let row_h = height / 4;
+    let mut rgba = Vec::with_capacity(width * row_h * 4 * 4);
+    for i in 0..4 {
+        let src = [&h.r, &h.g, &h.b, &h.luma][i];
+        let c = clamped(src, inner_scale(&[src]));
+        let zero = vec![0u32; c.len()];
+        let (r, g, b, l) = match i {
+            // The luma argument draws the outline on top of each row's own area.
+            0 => (&c, &zero, &zero, &c),
+            1 => (&zero, &c, &zero, &c),
+            2 => (&zero, &zero, &c, &c),
+            _ => (&c, &c, &c, &c),
+        };
+        rgba.extend(histogram_to_rgba(r, g, b, l, width, row_h, true, log, 1.0));
+    }
+    Raw { width, height: row_h * 4, rgba }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trace(w: usize, h: usize, fill: u8) -> PreparedTrace {
+        PreparedTrace { width: w, height: h, rgba: vec![fill; w * h * 4], edges: Vec::new() }
+    }
+
+    #[test]
+    fn hconcat_places_planes_left_to_right() {
+        let r = hconcat(&[trace(2, 2, 1), trace(3, 2, 2), trace(1, 2, 3)]).unwrap();
+        assert_eq!((r.width, r.height, r.rgba.len()), (6, 2, 6 * 2 * 4));
+        for y in 0..2 {
+            let row: Vec<u8> = (0..6).map(|x| r.rgba[(y * 6 + x) * 4]).collect();
+            assert_eq!(row, [1, 1, 2, 2, 2, 3]);
+        }
+    }
+
+    #[test]
+    fn hconcat_rejects_mismatches() {
+        assert!(hconcat(&[]).is_none());
+        assert!(hconcat(&[trace(2, 2, 0), trace(2, 3, 0)]).is_none());
+        let mut bad = trace(2, 2, 0);
+        bad.rgba.pop();
+        assert!(hconcat(&[bad]).is_none());
+        assert!(Raw::from_trace(&trace(0, 4, 0)).is_none());
+    }
+
+    #[test]
+    fn buffer_keeps_size_and_bytes() {
+        let raw = Raw { width: 3, height: 2, rgba: (0..24).collect() };
+        let b = raw.to_buffer();
+        assert_eq!((b.width(), b.height()), (3, 2));
+        assert_eq!(b.as_bytes(), &raw.rgba[..]);
+    }
+
+    #[test]
+    fn scale_ignores_end_bins_unless_alone() {
+        assert_eq!(inner_scale(&[&[100, 5, 10, 3, 100]]), 10);
+        assert_eq!(inner_scale(&[&[100, 0, 0, 0, 40], &[0, 7, 0, 0, 0]]), 7);
+        assert_eq!(inner_scale(&[&[100, 0, 0, 0, 40]]), 100);
+        assert_eq!(inner_scale(&[&[9, 9]]), 9);
+        assert_eq!(inner_scale(&[]), 0);
+    }
+
+    #[test]
+    fn histogram_is_scaled_to_the_inner_peak() {
+        let bins = vec![100u32, 5, 10, 3, 100];
+        let z = vec![0u32; 5];
+        let h = PreparedHistogram { r: bins.clone(), g: z.clone(), b: z.clone(), luma: z };
+        let r = histogram_raw(&h, false, false);
+        assert_eq!((r.width, r.height, r.rgba.len()), (256, 128, 256 * 128 * 4));
+        let alpha = |x: usize, y: usize| r.rgba[(y * r.width + x) * 4 + 3];
+        assert!(alpha(0, 0) > 0, "clipped end bin reaches the top");
+        assert!(alpha(128, 0) > 0, "inner peak (bin 2) reaches the top");
+        assert_eq!(alpha(77, 0), 0, "bin 1 (5 of 10) stays below");
+        let s = histogram_raw(&h, true, true);
+        assert_eq!((s.width, s.height, s.rgba.len()), (256, 128, 256 * 128 * 4));
+        // Stacked: the R row (first quarter) has filled bins, the empty G row only a baseline.
+        let row_sum = |row: usize| s.rgba[row * 32 * 256 * 4..(row + 1) * 32 * 256 * 4].iter().map(|&b| u32::from(b)).sum::<u32>();
+        assert!(row_sum(0) > row_sum(1), "{} {}", row_sum(0), row_sum(1));
+    }
+}

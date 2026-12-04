@@ -1,0 +1,184 @@
+//! Slint-free result of one analysis: what each visible pane draws.
+
+use rawgraph_scope_prep::{readout, ClipStats, PreparedScopes};
+use rawgraph_scopes::vectorscope_bin;
+use rawgraph_scopes::vectorscope_targets;
+use rawgraph_scope_prep::VECTORSCOPE_SIZE;
+
+use super::freq::{self, FreqHover};
+use super::layout::{Kind, Panel, Slot};
+use super::raster::{hconcat, histogram_raw, Raw};
+
+/// Everything one pane shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaneView {
+    pub slot: Slot,
+    pub picture: Option<Raw>,
+    /// Parade columns.
+    pub planes: i32,
+    /// Frequency curves (SVG path commands in a 1000 x 1000 box).
+    pub curves: [String; 3],
+    /// Fractions of the plot, -1 when absent.
+    pub noise_line: f32,
+    pub res_line: f32,
+    pub axis_end: String,
+    pub noise_text: String,
+    pub res_text: String,
+    pub hover: FreqHover,
+}
+
+impl PaneView {
+    /// A pane without data (nothing analysed yet).
+    pub fn empty(slot: Slot) -> PaneView {
+        PaneView {
+            slot,
+            picture: None,
+            planes: 3,
+            curves: Default::default(),
+            noise_line: -1.0,
+            res_line: -1.0,
+            axis_end: "100 %".into(),
+            noise_text: String::new(),
+            res_text: String::new(),
+            hover: FreqHover::default(),
+        }
+    }
+}
+
+/// Panes, readout line and the panel they were made for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub panel: Panel,
+    pub panes: Vec<PaneView>,
+    pub readout: String,
+}
+
+/// Frame without pictures (layout / kinds already right, data follows).
+pub fn empty_frame(panel: &Panel) -> Frame {
+    Frame { panel: panel.clone(), panes: panel.visible().iter().map(|s| PaneView::empty(*s)).collect(), readout: String::new() }
+}
+
+/// Clipping (only the shares when something clips) and mean saturation of the first pane that has them.
+pub fn readout_text(clipping: Option<ClipStats>, saturation: Option<f32>) -> String {
+    let mut parts = Vec::new();
+    if let Some(stats) = &clipping {
+        let spans = readout::clip_spans(stats, true);
+        parts.push(if spans.is_empty() { "no clipping".to_owned() } else { format!("clip {}", readout::spans_text(&spans)) });
+    }
+    if let Some(sat) = saturation {
+        parts.push(readout::spans_text(&readout::saturation_spans(sat, false)));
+    }
+    parts.join(" \u{b7} ")
+}
+
+fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
+    let mut v = PaneView::empty(*slot);
+    match slot.kind {
+        Kind::Waveform => v.picture = p.waveform.as_ref().and_then(Raw::from_trace),
+        Kind::Parade => {
+            let traces = p.parade_traces();
+            v.planes = traces.map_or(3, |t| t.len() as i32);
+            v.picture = traces.and_then(hconcat);
+        }
+        Kind::Vectorscope => v.picture = p.vectorscope.as_ref().and_then(Raw::from_trace),
+        Kind::Histogram => v.picture = p.histogram.as_ref().map(|h| histogram_raw(h, slot.hist_log, slot.hist_stacked)),
+        Kind::Frequency => {
+            if let Some(f) = &p.frequency {
+                let a = &f.analysis;
+                v.curves = [0, 1, 2].map(|c| freq::curve_commands(&a.radial[c], 1000.0, 1000.0));
+                v.noise_line = a.noise[0].filter(|n| *n > 0.0).map_or(-1.0, |n| 1.0 - freq::amp_to_t(n));
+                v.res_line = a.resolution.unwrap_or(-1.0);
+                v.axis_end = freq::axis_end_label(a.width, a.height);
+                v.noise_text = freq::noise_text(a.noise);
+                v.res_text = freq::resolution_text(a.resolution, a.width, a.height);
+                v.hover = FreqHover { luma: a.radial[0].clone(), width: a.width, height: a.height };
+                v.picture = f.spectrum.as_ref().and_then(Raw::from_trace);
+            }
+        }
+    }
+    v
+}
+
+/// Frame of an analysis made with `panel.prepare_settings(..)`.
+pub fn frame_from(panel: &Panel, prepared: &PreparedScopes) -> Frame {
+    let panes = panel.visible().iter().zip(&prepared.panes).map(|(s, p)| pane_view(s, p)).collect();
+    let clipping = prepared.clipping.or_else(|| prepared.panes.iter().find_map(|p| p.clipping));
+    let saturation = prepared.mean_saturation.or_else(|| prepared.panes.iter().find_map(|p| p.mean_saturation));
+    Frame { panel: panel.clone(), panes, readout: readout_text(clipping, saturation) }
+}
+
+/// Centres of the six 75 % vectorscope targets as fractions (x, y) of the scope picture.
+pub fn target_positions() -> Vec<(f32, f32)> {
+    let size = VECTORSCOPE_SIZE;
+    vectorscope_targets()
+        .iter()
+        .map(|&(_, cb, cr)| {
+            let (x, y) = vectorscope_bin(cb * 0.75, cr * 0.75, size);
+            ((x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::layout::Layout;
+    use super::*;
+    use rawgraph_scope_prep::{analyze_panes, ParadeMode};
+    use rawgraph_scopes::patterns;
+
+    fn frame(panel: &Panel, w: u32) -> Frame {
+        let img = patterns::color_bars(w, 64, 0.75);
+        frame_from(panel, &analyze_panes(&img, &panel.prepare_settings(panel.sample_step(2)), false))
+    }
+
+    #[test]
+    fn targets_are_inside_the_picture() {
+        let t = target_positions();
+        assert_eq!(t.len(), 6);
+        assert!(t.iter().all(|&(x, y)| (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y)));
+        assert!(t[0].1 < 0.5);
+    }
+
+    #[test]
+    fn default_panel_gives_four_pictures_and_a_readout() {
+        let f = frame(&Panel::default(), 256);
+        assert_eq!(f.panes.len(), 4);
+        assert!(f.panes.iter().all(|p| p.picture.is_some()));
+        assert_eq!(f.panes[1].planes, 3);
+        assert_eq!(f.panes[1].picture.as_ref().unwrap().width, 3 * rawgraph_scope_prep::PARADE_COLUMNS);
+        assert!(f.readout.contains("sat"), "{}", f.readout);
+    }
+
+    #[test]
+    fn yrgb_parade_has_four_planes_and_duplicates_differ() {
+        let mut p = Panel { layout: Layout::SideBySide, ..Panel::default() };
+        p.slots[0] = Slot { parade_mode: ParadeMode::Yrgb, ..Slot::new(Kind::Parade) };
+        p.slots[1] = Slot::new(Kind::Parade);
+        let f = frame(&p, 128);
+        assert_eq!((f.panes[0].planes, f.panes[1].planes), (4, 3));
+    }
+
+    #[test]
+    fn frequency_pane_has_curves_texts_and_optional_spectrum() {
+        let mut p = Panel { layout: Layout::SideBySide, ..Panel::default() };
+        p.slots[0] = Slot::new(Kind::Frequency);
+        p.slots[1] = Slot { freq_2d: true, ..Slot::new(Kind::Frequency) };
+        let f = frame(&p, 256);
+        let (curve, two_d) = (&f.panes[0], &f.panes[1]);
+        assert!(curve.curves[0].starts_with("M ") && curve.picture.is_none());
+        assert!(curve.noise_text.starts_with("Noise Y "), "{}", curve.noise_text);
+        assert!(curve.res_text.contains("measured at 256×64"), "{}", curve.res_text);
+        assert!(curve.axis_end.starts_with("100 % · "));
+        assert!(!curve.hover.luma.is_empty());
+        let s = two_d.picture.as_ref().expect("2D spectrum");
+        assert_eq!(s.width, s.height);
+    }
+
+    #[test]
+    fn empty_frame_follows_the_panel() {
+        let f = empty_frame(&Panel { layout: Layout::Single, ..Panel::default() });
+        assert_eq!(f.panes.len(), 1);
+        assert!(f.panes[0].picture.is_none() && f.panes[0].noise_line < 0.0);
+        assert_eq!(readout_text(None, None), "");
+    }
+}

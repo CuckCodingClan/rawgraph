@@ -62,13 +62,27 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
 ### Phase 2 status
 
 * **Scopes (done in code, not yet compiled or run).** The UI-free parts of `rawgraph-scope-views` (prepare, render,
-  trace tints/mode enums, clip/saturation readout text) moved into the new egui-free crate `rawgraph-scope-prep`;
-  `rawgraph-scope-views` re-exports them, so `rawgraph-app` is unchanged. `rawgraph-slint` has a scopes panel
-  (`ui/scopes.slint`, `src/scopes.rs`): 2x2 waveform / parade / vectorscope / histogram images from the prepared
-  premultiplied RGBA, graticule drawn in Slint, clip + saturation readout line. A scope thread takes the newest
-  display image from the render worker (`scopes::submit`, latest wins), analyses with step 2 and refines with step 1
-  after 250 ms idle. Open: panel toggles / modes (waveform mode, parade mode, log histogram), axis labels, hover
-  readouts, dock/resize (fixed 290 px tall in the Controls column).
+  trace tints/mode enums, clip/saturation readout text) live in the egui-free crate `rawgraph-scope-prep`;
+  `rawgraph-scope-views` re-exports them. `rawgraph-slint` scopes panel (`ui/scopes.slint`, `scope_parts.slint`,
+  `scope_freq.slint`; `src/scopes/`):
+  * Layouts single / side by side / 2x2 / four stacked / 3x3 (icon row, `assets/icons/layout-*.svg`), one slot per
+    cell, each with its own scope selector (Waveform, Parade, Vectorscope, Histogram, Frequency; duplicates allowed).
+    All nine slots keep kind and settings when the layout shrinks (`scopes/layout.rs::Panel`). One `PrepareSettings`
+    pane per visible slot goes to the scope thread (same fields as egui's `prepare_settings`).
+  * Gear popover per slot (`settings.svg`): waveform Luma/RGB/R/G/B, parade RGB/YRGB/YCbCr, histogram Log + Stacked,
+    frequency Curve/2D. Only modes backed by rendering. Gain/colourise/glow/lowpass are not exposed (defaults).
+  * Axis labels in Slint: 10-bit codes 0..1023 on waveform/parade, 0/256/512/768/1023 on the histogram (scaled to
+    its tallest inner bin, end bins excluded, `scopes/raster.rs::inner_scale`), frequency axes as egui.
+  * Frequency (`scopes/freq.rs`, `scope_freq.slint`): log amplitude 0.1-1000 codes, x = share of Nyquist with
+    "100 % . N lp" at the end, Y/Cb/Cr curves as Slint `Path`s (viewbox 1000x1000), dashed orange noise floor,
+    resolution marker, readout "Noise Y .. . Cb .. . Cr .. codes" / "Resolution N % of Nyquist . measured at WxH";
+    2D view = greyscale spectrum square with DC centred.
+  * Every pixel for frequency: `scopes::sample_step()` is 1 while a visible pane is Frequency (`effective_step`);
+    `render.rs` GPU path reads back with that step (was always FAST_STEP = 2), CPU frames are always step 1. Choosing
+    Frequency while the last frame was sampled at 2 calls the resample hook (re-render of the current image).
+  * Hover readouts (code value, Cb/Cr %, frequency curve text, 2D fx/fy) through `Hover` (TouchArea).
+  * Open: dock/resize is the layout worker's; per-slot gain/colourise/glow/lowpass/clip markers, persistence of the
+    panel settings across runs, zoomed vectorscope, per-pixel value readout (egui's readout.rs) are not done.
 * **Gallery and node graph:** see the notes under phases 2 (gallery parity) and 3 (node graph editor, first increment) above.
 * **GPU viewer (done in code, not yet compiled or run).**
 - `src/gpu.rs`: `GpuSetup` creates the wgpu 30.0.2 instance/adapter/device/queue itself (limits as the egui app's

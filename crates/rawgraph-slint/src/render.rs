@@ -125,7 +125,7 @@ impl Worker {
     fn render_cpu(&mut self, req: &Request, provider: &Provider, note: Option<String>) -> Result<Frame, String> {
         let img = self.eval.eval_image(&req.graph, req.node, req.image, provider, &CancelToken::new()).map_err(|e| e.to_string())?;
         let (display, rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
-        crate::scopes::submit(display); // SCOPES HOOK (CPU frames)
+        crate::scopes::submit(display, 1); // SCOPES HOOK (CPU frames: every pixel)
         Ok(Frame::Cpu { width: img.width(), height: img.height(), rgba, note })
     }
 
@@ -166,9 +166,11 @@ impl Worker {
         match viewer.render(&nodes, 0.0, gpu_tone(ToneMap::Aces2)) {
             Ok(texture) => {
                 // SCOPES HOOK (GPU frames): the texture has no CPU copy, so the scopes get the
-                // display-encoded picture sampled on the GPU at every 2nd pixel (= FAST_STEP).
-                match viewer.scope_samples(0.0, gpu_tone(ToneMap::Aces2), crate::scopes::FAST_STEP as u32) {
-                    Ok(display) => crate::scopes::submit(display),
+                // display-encoded picture sampled on the GPU at every 2nd pixel (FAST_STEP), or at
+                // every pixel while a frequency scope is visible (it measures the real picture).
+                let step = crate::scopes::sample_step();
+                match viewer.scope_samples(0.0, gpu_tone(ToneMap::Aces2), step as u32) {
+                    Ok(display) => crate::scopes::submit(display, step),
                     Err(e) => eprintln!("GPU scope readback failed (scopes not updated for this frame): {e}"),
                 }
                 GpuOutcome::Frame(Frame::Gpu { texture, width, height })

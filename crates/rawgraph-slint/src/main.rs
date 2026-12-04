@@ -417,6 +417,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rows: Vec::new(),
         graph: GraphUi::default(),
     }));
+    // Choosing a frequency scope needs every pixel: render the current image again.
+    scopes::set_resample_hook({
+        let ctx = ctx.clone();
+        move || {
+            if let Ok(c) = ctx.try_borrow() {
+                request_render(&c);
+            }
+        }
+    });
 
     let refresh_projects = {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());

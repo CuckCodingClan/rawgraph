@@ -1,36 +1,8 @@
 import { Theme } from "types.slint";
+import { ScopeSlot, ScopesState, PlotBox, Hover, Pill, Segmented } from "scope_parts.slint";
+import { FreqView } from "scope_freq.slint";
 
-// One scope: black plot with the picture stretched over it; children draw the graticule in
-// plot coordinates (parent.width / parent.height).
-component ScopeTile inherits Rectangle {
-    in property <string> title;
-    in property <image> picture;
-    in property <bool> square: false;
-    background: #000000;
-    border-width: 1px;
-    border-color: Theme.line;
-    clip: true;
-    Rectangle {
-        width: root.square ? min(root.width, root.height) : root.width;
-        height: root.square ? min(root.width, root.height) : root.height;
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
-        Image {
-            source: root.picture;
-            width: parent.width;
-            height: parent.height;
-            image-fit: fill;
-        }
-        @children
-    }
-    Text {
-        x: 4px;
-        y: 2px;
-        text: root.title;
-        color: Theme.dim;
-        font-size: 9px;
-    }
-}
+export { ScopesState }
 
 // Horizontal lines at 0 / 25 / 50 / 75 / 100 % of the plot height.
 component LevelLines inherits Rectangle {
@@ -42,71 +14,238 @@ component LevelLines inherits Rectangle {
     }
 }
 
-export component ScopesPanel inherits Rectangle {
-    in property <image> waveform;
-    in property <image> parade;
-    in property <image> vectorscope;
-    in property <image> histogram;
-    in property <string> readout;
-    // 75 % target centres as fractions of the vectorscope picture.
-    in property <[float]> target-x;
-    in property <[float]> target-y;
-    background: transparent;
+// 10-bit code values along the left edge (every other one when the plot is short).
+component CodeLabels inherits Rectangle {
+    for code[i] in [0, 128, 256, 384, 512, 640, 768, 896, 1023]: Text {
+        visible: root.height >= 110px || mod(i, 2) == 0;
+        x: 3px;
+        y: max(0px, min((1 - code / 1023) * root.height - 5px, root.height - 10px));
+        text: "\{code}";
+        color: #ffffffa0;
+        font-size: 8px;
+    }
+}
+
+component ScopeTile inherits Rectangle {
+    in property <ScopeSlot> slot;
+    in property <int> index;
+    property <[string]> kinds: ["Waveform", "Parade", "Vectorscope", "Histogram", "Frequency"];
+
+    kind-popup := PopupWindow {
+        x: 0px;
+        y: 20px;
+        width: 118px;
+        height: 5 * 18px + 6px;
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 3px;
+                spacing: 0px;
+                for name[i] in root.kinds: Pill {
+                    label: name;
+                    active: i == root.slot.kind;
+                    clicked => { ScopesState.set-kind(root.index, i); }
+                }
+            }
+        }
+    }
+    mode-popup := PopupWindow {
+        x: max(0px, root.width - 170px);
+        y: 20px;
+        width: 168px;
+        height: 30px;
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 5px;
+                if root.slot.kind == 0: Segmented {
+                    options: ["Luma", "RGB", "R", "G", "B"];
+                    current: root.slot.waveform-mode;
+                    picked(i) => { ScopesState.set-mode(root.index, 0, i); }
+                }
+                if root.slot.kind == 1: Segmented {
+                    options: ["RGB", "YRGB", "YCbCr"];
+                    current: root.slot.parade-mode;
+                    picked(i) => { ScopesState.set-mode(root.index, 1, i); }
+                }
+                if root.slot.kind == 3: HorizontalLayout {
+                    spacing: 2px;
+                    Pill {
+                        label: "Log";
+                        active: root.slot.hist-log;
+                        clicked => { ScopesState.set-mode(root.index, 2, root.slot.hist-log ? 0 : 1); }
+                    }
+                    Pill {
+                        label: "Stacked";
+                        active: root.slot.hist-stacked;
+                        clicked => { ScopesState.set-mode(root.index, 3, root.slot.hist-stacked ? 0 : 1); }
+                    }
+                }
+                if root.slot.kind == 4: Segmented {
+                    options: ["Curve", "2D"];
+                    current: root.slot.freq-2d ? 1 : 0;
+                    picked(i) => { ScopesState.set-mode(root.index, 4, i); }
+                }
+            }
+        }
+    }
 
     VerticalLayout {
-        spacing: 4px;
+        spacing: 2px;
         HorizontalLayout {
-            spacing: 4px;
-            vertical-stretch: 1;
-            ScopeTile {
-                title: "Waveform";
-                picture: root.waveform;
-                LevelLines { width: parent.width; height: parent.height; }
+            height: 18px;
+            spacing: 2px;
+            Pill {
+                width: 96px;
+                label: root.kinds[root.slot.kind] + " \u{25be}";
+                clicked => { kind-popup.show(); }
             }
-            ScopeTile {
-                title: "Parade";
-                picture: root.parade;
+            Rectangle { }
+            if root.slot.kind != 2: Rectangle {
+                width: 18px;
+                border-radius: 3px;
+                background: gear.has-hover ? #ffffff20 : transparent;
+                Image {
+                    source: @image-url("../../../assets/icons/settings.svg");
+                    colorize: Theme.dim;
+                    width: 14px;
+                    height: 14px;
+                }
+                gear := TouchArea { clicked => { mode-popup.show(); } }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            if root.slot.kind == 0: PlotBox {
+                picture: root.slot.picture;
                 LevelLines { width: parent.width; height: parent.height; }
-                for k in [1, 2]: Rectangle {
-                    x: parent.width * k / 3;
+                CodeLabels { width: parent.width; height: parent.height; }
+                Hover {
+                    text(hx, hy) => { "code \{Math.round((1 - hy) * 1023)}" }
+                }
+            }
+            if root.slot.kind == 1: PlotBox {
+                picture: root.slot.picture;
+                LevelLines { width: parent.width; height: parent.height; }
+                CodeLabels { width: parent.width; height: parent.height; }
+                for k in root.slot.planes - 1: Rectangle {
+                    x: parent.width * (k + 1) / root.slot.planes;
                     width: 1px;
                     height: parent.height;
                     background: #ffffff28;
                 }
+                Hover {
+                    text(hx, hy) => {
+                        (root.slot.parade-mode == 2 ? (hx * 3 < 1 ? "Y" : (hx * 3 < 2 ? "Cb" : "Cr"))
+                         : (root.slot.parade-mode == 1 ? (hx * 4 < 1 ? "Y" : (hx * 4 < 2 ? "R" : (hx * 4 < 3 ? "G" : "B")))
+                         : (hx * 3 < 1 ? "R" : (hx * 3 < 2 ? "G" : "B")))) + " code \{Math.round((1 - hy) * 1023)}"
+                    }
+                }
+            }
+            if root.slot.kind == 2: Rectangle {
+                width: min(parent.width, parent.height);
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                PlotBox {
+                    picture: root.slot.picture;
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        border-radius: self.width / 2;
+                        border-width: 1px;
+                        border-color: #ffffff40;
+                    }
+                    Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: #ffffff20; }
+                    Rectangle { y: parent.height / 2; width: parent.width; height: 1px; background: #ffffff20; }
+                    for tx[i] in ScopesState.target-x: Rectangle {
+                        x: tx * parent.width - 3px;
+                        y: ScopesState.target-y[i] * parent.height - 3px;
+                        width: 6px;
+                        height: 6px;
+                        border-width: 1px;
+                        border-color: #ffffff90;
+                    }
+                    Hover {
+                        text(hx, hy) => { "Cb \{Math.round((hx - 0.5) * 100)} %  Cr \{Math.round((0.5 - hy) * 100)} %" }
+                    }
+                }
+            }
+            if root.slot.kind == 3: PlotBox {
+                picture: root.slot.picture;
+                for f in [0.25, 0.5, 0.75]: Rectangle {
+                    x: f * parent.width;
+                    width: 1px;
+                    height: parent.height;
+                    background: #ffffff20;
+                }
+                for r in (root.slot.hist-stacked ? 3 : 0): Rectangle {
+                    y: (r + 1) * parent.height / 4;
+                    width: parent.width;
+                    height: 1px;
+                    background: #ffffff30;
+                }
+                for code[i] in [0, 256, 512, 768, 1023]: Text {
+                    x: i == 4 ? parent.width - self.preferred-width - 3px : (i == 0 ? 3px : i * parent.width / 4 - self.preferred-width / 2);
+                    y: parent.height - 11px;
+                    text: "\{code}";
+                    color: #ffffffa0;
+                    font-size: 8px;
+                }
+                Hover {
+                    text(hx, hy) => { "code \{Math.round(hx * 1023)}" }
+                }
+            }
+            if root.slot.kind == 4: FreqView {
+                width: parent.width;
+                height: parent.height;
+                slot: root.slot;
+                index: root.index;
             }
         }
+    }
+}
+
+export component ScopesPanel inherits Rectangle {
+    background: transparent;
+    property <length> gap: 4px;
+
+    VerticalLayout {
+        spacing: 4px;
         HorizontalLayout {
-            spacing: 4px;
-            vertical-stretch: 1;
-            ScopeTile {
-                title: "Vectorscope";
-                picture: root.vectorscope;
-                square: true;
-                Rectangle {
-                    width: parent.width;
-                    height: parent.height;
-                    border-radius: self.width / 2;
-                    border-width: 1px;
-                    border-color: #ffffff40;
+            height: 22px;
+            spacing: 2px;
+            for icon[i] in [@image-url("../../../assets/icons/layout-single.svg"), @image-url("../../../assets/icons/layout-side-by-side.svg"), @image-url("../../../assets/icons/layout-2x2.svg"), @image-url("../../../assets/icons/layout-four-stacked.svg"), @image-url("../../../assets/icons/layout-3x3.svg")]: Rectangle {
+                width: 24px;
+                border-radius: 3px;
+                background: ScopesState.layout == i ? #ffffff1c : (ta.has-hover ? #ffffff10 : transparent);
+                Image {
+                    source: icon;
+                    colorize: ScopesState.layout == i ? Theme.accent : Theme.dim;
+                    width: 16px;
+                    height: 16px;
                 }
-                Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: #ffffff20; }
-                Rectangle { y: parent.height / 2; width: parent.width; height: 1px; background: #ffffff20; }
-                for tx[i] in root.target-x: Rectangle {
-                    x: tx * parent.width - 3px;
-                    y: root.target-y[i] * parent.height - 3px;
-                    width: 6px;
-                    height: 6px;
-                    border-width: 1px;
-                    border-color: #ffffff90;
-                }
+                ta := TouchArea { clicked => { ScopesState.set-layout(i); } }
             }
-            ScopeTile {
-                title: "Histogram";
-                picture: root.histogram;
+            Rectangle { }
+        }
+        area := Rectangle {
+            vertical-stretch: 1;
+            for s[i] in ScopesState.slots: ScopeTile {
+                slot: s;
+                index: i;
+                width: (area.width - (ScopesState.cols - 1) * root.gap) / ScopesState.cols;
+                height: (area.height - (ScopesState.rows - 1) * root.gap) / ScopesState.rows;
+                x: mod(i, ScopesState.cols) * (self.width + root.gap);
+                y: floor(i / ScopesState.cols) * (self.height + root.gap);
             }
         }
         Text {
-            text: root.readout;
+            text: ScopesState.readout;
             color: Theme.dim;
             font-size: 10px;
             overflow: elide;
