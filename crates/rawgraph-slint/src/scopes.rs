@@ -94,12 +94,9 @@ pub struct Frame {
 /// Short readout line: clipping (only the shares when something clips) and mean saturation.
 pub fn readout_text(p: &PreparedScopes) -> String {
     let mut parts = Vec::new();
-    match &p.clipping {
-        Some(stats) => {
-            let spans = readout::clip_spans(stats, true);
-            parts.push(if spans.is_empty() { "no clipping".to_owned() } else { format!("clip {}", readout::spans_text(&spans)) });
-        }
-        None => {}
+    if let Some(stats) = &p.clipping {
+        let spans = readout::clip_spans(stats, true);
+        parts.push(if spans.is_empty() { "no clipping".to_owned() } else { format!("clip {}", readout::spans_text(&spans)) });
     }
     if let Some(sat) = p.mean_saturation {
         parts.push(readout::spans_text(&readout::saturation_spans(sat, false)));
