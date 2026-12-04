@@ -494,10 +494,8 @@ mod tests {
             d.dedup();
             assert_eq!(d.len(), o.len(), "{w}x{h}: duplicates");
             assert!(o.iter().all(|&(x, y)| x + n <= w && y + n <= h));
-            if o.len() >= (w / n).min(max) * (h / n).min(1) && max >= w / n {
-                let cols: std::collections::BTreeSet<_> = o.iter().map(|p| p.0).collect();
-                assert!(cols.len() >= (w / n).min(4), "{w}x{h}: columns {cols:?}");
-            }
+            let cols: std::collections::BTreeSet<_> = o.iter().map(|p| p.0).collect();
+            assert!(cols.len() >= (w / n).min(4), "{w}x{h}: columns {cols:?}");
         }
         assert!(tile_origins(100, 100, 256, 48).is_empty());
     }

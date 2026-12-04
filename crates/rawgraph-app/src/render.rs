@@ -598,7 +598,7 @@ fn worker<B: Backend>(
                         let t = Instant::now();
                         let prepared = rawgraph_scope_views::analyze_panes(&display, &settings, false);
                         if !cancel.is_cancelled() {
-                            let refined = Refined { generation, prepared, step: settings.step.max(1), scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
+                            let refined = Refined { generation, prepared, step: settings.effective_step(), scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                             if tx.send(Reply::Refined(Box::new(refined))).is_err() { return; }
                             ctx.request_repaint();
                         }
@@ -627,7 +627,8 @@ fn worker<B: Backend>(
                     continue;
                 }
                 let t = Instant::now();
-                let step = rest.settings.step.max(1);
+                // Frequency analysis needs every pixel: never subsample for it.
+                let step = rest.settings.effective_step();
                 if let Some(prepared) = read_scopes(g, &rest.settings, step, rest.generation) {
                     let refined = Refined { generation: rest.generation, prepared, step, scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                     if tx.send(Reply::Refined(Box::new(refined))).is_err() {
@@ -651,7 +652,9 @@ pub fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -
     image::save_buffer(path, rgba, width, height, image::ColorType::Rgba8).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Reads the scopes of the GPU picture at `step` and prepares them. `None` when the reading
+/// Reads the scopes of the GPU picture at `step` and prepares them. `step` is already 1 when
+/// a frequency scope is shown ([`PrepareSettings::effective_step`]); the analysis then sees the
+/// whole analysed picture. `None` when the reading
 /// failed; the picture itself is fine then.
 fn read_scopes<B: Backend>(gpu: &mut GpuSession<B>, settings: &PrepareSettings, step: usize, generation: u64) -> Option<PreparedScopes> {
     match gpu.samples(sample_step(step) as u32) {
@@ -821,9 +824,9 @@ fn run_gpu<B: Backend>(
     let now = Instant::now();
     let scope_step = match &req.scopes {
         Some(settings) => {
-            gpu.scopes.on_request(now, settings.step);
+            gpu.scopes.on_request(now, settings.effective_step());
             *resting = Some(RestingScopes { generation: req.generation, settings: settings.clone() });
-            settings.step.max(1)
+            settings.effective_step()
         }
         None => {
             gpu.scopes.on_request_without_scopes(now);
@@ -1003,7 +1006,7 @@ fn run_cpu(evaluator: &mut Evaluator, req: &Request, provider: &dyn ImageProvide
     } else { req.view.transform().apply_with_rgba8(&buf) };
     let notice = codec_note.or(notice);
     let display_ms = t.elapsed().as_secs_f32() * 1000.0;
-    let scope_step = req.scopes.as_ref().map_or(1, |s| s.step.max(1));
+    let scope_step = req.scopes.as_ref().map_or(1, |s| s.effective_step());
     let node_timings = evaluator.timings();
     // The overlay is best effort: a mask that cannot be computed just shows nothing.
     let overlay = req.overlay.and_then(|n| match &req.hints.overlay_frame {

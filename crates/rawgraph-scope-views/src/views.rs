@@ -30,17 +30,17 @@ const HIST_FOOTER: f32 = 15.0;
 
 static NEXT_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 
-fn texture_name(kind: &str) -> String {
+pub(crate) fn texture_name(kind: &str) -> String {
     format!("rawgraph-scope-views/{kind}/{}", NEXT_TEXTURE.fetch_add(1, Ordering::Relaxed))
 }
 
-fn alloc(ui: &mut Ui) -> (Rect, Response) {
+pub(crate) fn alloc(ui: &mut Ui) -> (Rect, Response) {
     let avail = ui.available_size();
     let size = vec2(avail.x.clamp(1.0, 4000.0), avail.y.clamp(1.0, 4000.0));
     ui.allocate_exact_size(size, Sense::hover())
 }
 
-fn upload(
+pub(crate) fn upload(
     ctx: &Context,
     slot: &mut Option<TextureHandle>,
     name: &str,
@@ -63,11 +63,11 @@ fn upload_trace(ctx: &Context, slot: &mut Option<TextureHandle>, name: &str, t: 
     upload(ctx, slot, name, &t.rgba, t.width, t.height);
 }
 
-fn label_font(style: &ScopeStyle) -> FontId {
+pub(crate) fn label_font(style: &ScopeStyle) -> FontId {
     FontId::proportional(style.label_size)
 }
 
-fn pointer(resp: &Response, style: &ScopeStyle) -> Option<Pos2> {
+pub(crate) fn pointer(resp: &Response, style: &ScopeStyle) -> Option<Pos2> {
     if !style.readout {
         return None;
     }
@@ -75,7 +75,7 @@ fn pointer(resp: &Response, style: &ScopeStyle) -> Option<Pos2> {
 }
 
 /// Draws `text` in a dark badge; `anchor` says which corner of the badge sits at `pos`.
-fn badge(p: &Painter, pos: Pos2, anchor: Align2, text: String, style: &ScopeStyle, color: Color32) {
+pub(crate) fn badge(p: &Painter, pos: Pos2, anchor: Align2, text: String, style: &ScopeStyle, color: Color32) {
     let galley = p.layout_no_wrap(text, label_font(style), color);
     let size = galley.size();
     let rect = anchor.anchor_size(pos, size);
@@ -83,7 +83,7 @@ fn badge(p: &Painter, pos: Pos2, anchor: Align2, text: String, style: &ScopeStyl
     p.galley(rect.min, galley, color);
 }
 
-const CURSOR: Color32 = Color32::from_rgb(255, 214, 90);
+pub(crate) const CURSOR: Color32 = Color32::from_rgb(255, 214, 90);
 
 /// Colour of the markers at the top edge of columns with clipped highlights.
 pub(crate) const CLIP_HIGH: Color32 = Color32::from_rgb(255, 176, 32);

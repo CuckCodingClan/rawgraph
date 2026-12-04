@@ -8,11 +8,24 @@ pub enum ScopeKind {
     Parade,
     Vectorscope,
     Histogram,
+    /// Detail and noise of the picture (heavier than the others; chosen per pane or Single).
+    Frequency,
 }
 
 impl ScopeKind {
-    pub const ALL: [ScopeKind; 4] =
+    /// Every scope a pane can show.
+    pub const ALL: [ScopeKind; 5] = [
+        ScopeKind::Waveform,
+        ScopeKind::Parade,
+        ScopeKind::Vectorscope,
+        ScopeKind::Histogram,
+        ScopeKind::Frequency,
+    ];
+    /// The four classic scopes: what the 2x2 / row / column / 3x3 layouts and the default pane
+    /// selection show.
+    pub const CLASSIC: [ScopeKind; 4] =
         [ScopeKind::Waveform, ScopeKind::Parade, ScopeKind::Vectorscope, ScopeKind::Histogram];
+    pub const COUNT: usize = ScopeKind::ALL.len();
 
     pub fn title(self) -> &'static str {
         match self {
@@ -20,6 +33,7 @@ impl ScopeKind {
             ScopeKind::Parade => "RGB Parade",
             ScopeKind::Vectorscope => "Vectorscope",
             ScopeKind::Histogram => "Histogram",
+            ScopeKind::Frequency => "Frequency",
         }
     }
 
@@ -29,6 +43,7 @@ impl ScopeKind {
             ScopeKind::Parade => "Parade",
             ScopeKind::Vectorscope => "Vector",
             ScopeKind::Histogram => "Hist",
+            ScopeKind::Frequency => "Freq",
         }
     }
 
@@ -54,7 +69,7 @@ pub enum PanelLayout {
     Wide2,
     /// Nine panes in a 3x3 grid.
     Grid3x3,
-    /// All four scopes in a 2x2 grid.
+    /// The four classic scopes in a 2x2 grid.
     Grid2x2,
     /// Four scopes side by side.
     Row4,
@@ -140,7 +155,7 @@ pub fn arrange(layout: PanelLayout, area: Rect, focus: ScopeKind) -> Vec<(ScopeK
         PanelLayout::Single(k) => k,
         _ => focus,
     };
-    let four = ScopeKind::ALL;
+    let four = ScopeKind::CLASSIC;
     match shape {
         Shape::Grid2x2 => four.into_iter().zip(split(area, 2, 2)).collect(),
         Shape::Grid3x3 => four.into_iter().cycle().take(9).zip(split(area, 3, 3)).collect(),
@@ -228,6 +243,34 @@ mod tests {
         let c = arrange(PanelLayout::Single(ScopeKind::Parade), a, ScopeKind::Waveform);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].0, ScopeKind::Parade);
+    }
+
+    #[test]
+    fn five_kinds_frequency_only_by_pane_selection_or_single() {
+        assert_eq!(ScopeKind::ALL.len(), 5);
+        assert_eq!(ScopeKind::COUNT, 5);
+        assert_eq!(ScopeKind::Frequency.title(), "Frequency");
+        assert_eq!(ScopeKind::Frequency.short(), "Freq");
+        // `index` is a dense table index.
+        for (i, k) in ScopeKind::ALL.iter().enumerate() {
+            assert_eq!(k.index(), i);
+        }
+        assert!(!ScopeKind::CLASSIC.contains(&ScopeKind::Frequency));
+        // The multi-scope layouts keep the four classic scopes.
+        let a = area(1200.0, 800.0);
+        for l in [PanelLayout::Grid2x2, PanelLayout::Row4, PanelLayout::Column4, PanelLayout::Grid3x3] {
+            let c = arrange(l, a, ScopeKind::Frequency);
+            assert!(c.iter().all(|(k, _)| *k != ScopeKind::Frequency), "{l:?}");
+        }
+        let c = arrange(PanelLayout::Grid2x2, a, ScopeKind::Frequency);
+        assert_eq!(c.iter().map(|x| x.0).collect::<Vec<_>>(), ScopeKind::CLASSIC);
+        // Single and the two-up fallbacks can show it.
+        let c = arrange(PanelLayout::Single(ScopeKind::Frequency), a, ScopeKind::Waveform);
+        assert_eq!((c.len(), c[0].0), (1, ScopeKind::Frequency));
+        let c = arrange(PanelLayout::Wide2, area(520.0, 380.0), ScopeKind::Frequency);
+        assert_eq!(c.iter().map(|x| x.0).collect::<Vec<_>>(), [ScopeKind::Frequency, ScopeKind::Vectorscope]);
+        let c = arrange(PanelLayout::Auto, area(260.0, 200.0), ScopeKind::Frequency);
+        assert_eq!((c.len(), c[0].0), (1, ScopeKind::Frequency));
     }
 
     #[test]

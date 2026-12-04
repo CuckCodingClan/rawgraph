@@ -144,6 +144,10 @@ pub struct ScopeStyle {
     /// Thin marker lines at the top / bottom edge of waveform / parade columns that
     /// contain clipped pixels.
     pub clip_markers: bool,
+    /// Frequency scope: also draw the Cb / Cr curves.
+    pub frequency_chroma: bool,
+    /// Frequency scope: show the 2D spectrum instead of the radial curve.
+    pub frequency_2d: bool,
     /// Replaces the real pointer position (screen coordinates); for tests and screenshots.
     #[serde(skip)]
     pub pointer_override: Option<egui::Pos2>,
@@ -184,6 +188,8 @@ impl Default for ScopeStyle {
             lowpass: false,
             clip_readout: true,
             clip_markers: true,
+            frequency_chroma: false,
+            frequency_2d: false,
             pointer_override: None,
             background: Color32::BLACK,
             graticule_color: Color32::from_rgb(62, 62, 66),

@@ -48,6 +48,11 @@ pub struct PrepareSettings {
     pub lowpass: bool,
     /// Compute the clipping statistics.
     pub clipping: bool,
+    /// Frequency analysis (noise, resolution, spectrum). Heavier than the other scopes and
+    /// always run on every pixel it is given: `step` does not apply to it.
+    pub frequency: bool,
+    /// The frequency analysis also returns the 2D spectrum.
+    pub frequency_2d: bool,
 }
 
 impl Default for PrepareSettings {
@@ -67,11 +72,24 @@ impl Default for PrepareSettings {
             parade_mode: ParadeMode::Rgb,
             lowpass: false,
             clipping: true,
+            frequency: false,
+            frequency_2d: false,
         }
     }
 }
 
 impl PrepareSettings {
+    /// True when this request or any of its panes needs the frequency analysis.
+    pub fn wants_frequency(&self) -> bool {
+        self.frequency || self.panes.iter().any(|p| p.frequency)
+    }
+
+    /// Sampling step the pixels must be read with: 1 whenever the frequency analysis is
+    /// wanted (subsampled pixels would measure a different, aliased picture).
+    pub fn effective_step(&self) -> usize {
+        if self.wants_frequency() { 1 } else { self.step.max(1) }
+    }
+
     /// The waveform shows the additive RGB overlay.
     fn overlay(&self) -> bool {
         self.waveform && (self.rgb_overlay || self.waveform_mode == WaveformMode::Rgb)
@@ -135,6 +153,27 @@ pub struct PreparedHistogram {
     pub luma: Vec<u32>,
 }
 
+/// Frequency analysis ready for drawing: the numbers and the 2D spectrum as greyscale pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedFrequency {
+    pub analysis: rawgraph_scopes::FrequencyAnalysis,
+    /// The 2D spectrum as RGBA8, when it was asked for.
+    pub spectrum: Option<PreparedTrace>,
+}
+
+/// Runs the frequency analysis on `image` (every pixel of it) and prepares the pixels.
+pub fn prepare_frequency(image: &rawgraph_scopes::DisplayImage, with_2d: bool) -> Option<PreparedFrequency> {
+    let request = rawgraph_scopes::FrequencyRequest { spectrum_2d: with_2d, ..Default::default() };
+    let mut analysis = rawgraph_scopes::frequency(image, &request)?;
+    let spectrum = analysis.spectrum.take().map(|s| PreparedTrace {
+        width: s.size,
+        height: s.size,
+        rgba: crate::freq_view::spectrum_to_rgba(&s.log_amplitude),
+        edges: Vec::new(),
+    });
+    Some(PreparedFrequency { analysis, spectrum })
+}
+
 /// Result of [`prepare`]; contains no egui types and is `Send`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedScopes {
@@ -155,6 +194,8 @@ pub struct PreparedScopes {
     pub clipping: Option<ClipStats>,
     /// Mean saturation of the image in percent of the 100 % gamut edge.
     pub mean_saturation: Option<f32>,
+    /// Frequency analysis, when requested (see [`PrepareSettings::frequency`]).
+    pub frequency: Option<PreparedFrequency>,
 }
 
 impl PreparedScopes {
@@ -216,6 +257,7 @@ pub fn prepare(set: &ScopeSet, settings: &PrepareSettings) -> PreparedScopes {
         histogram: None,
         clipping: set.clipping,
         mean_saturation: None,
+        frequency: None,
     };
 
     if s.waveform {
@@ -354,7 +396,11 @@ pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSe
                 requests.len() - 1
             }
         };
-        let result = std::sync::Arc::new(prepare(&requests[index].1, pane));
+        let mut result = prepare(&requests[index].1, pane);
+        if pane.frequency {
+            result.frequency = prepare_frequency(image, pane.frequency_2d);
+        }
+        let result = std::sync::Arc::new(result);
         prepared.push((pane.clone(), result.clone()));
         panes.push(result);
     }
@@ -366,6 +412,10 @@ pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSe
         prepare(&ScopeSet::default(), settings)
     };
     out.panes = panes;
+    // With panes the panes carry the analysis (it is not computed twice).
+    if settings.frequency && settings.panes.is_empty() {
+        out.frequency = prepare_frequency(image, settings.frequency_2d);
+    }
     out
 }
 
@@ -426,6 +476,41 @@ mod tests {
         let (pa, pg) = (&a.waveform.as_ref().unwrap().rgba, &g.waveform.as_ref().unwrap().rgba);
         assert!(pa.iter().zip(pg).all(|(x, y)| y >= x));
         assert_ne!(pa, pg);
+    }
+
+    #[test]
+    fn frequency_runs_only_when_a_visible_pane_wants_it() {
+        let img = patterns::flat(64, 64, [0.5; 3]);
+        let off = PrepareSettings::default();
+        assert!(!off.wants_frequency());
+        assert!(analyze_panes(&img, &off, false).frequency.is_none());
+        let on = PrepareSettings { frequency: true, ..Default::default() };
+        let p = analyze_panes(&img, &on, false);
+        let f = p.frequency.unwrap();
+        assert!(f.spectrum.is_none(), "no 2D spectrum unless asked");
+        assert_eq!((f.analysis.width, f.analysis.height), (64, 64));
+        let with_2d = PrepareSettings { frequency: true, frequency_2d: true, ..Default::default() };
+        let f = analyze_panes(&img, &with_2d, false).frequency.unwrap();
+        let t = f.spectrum.unwrap();
+        assert_eq!(t.rgba.len(), t.width * t.height * 4);
+        // Panes: only the pane asking for it gets the analysis.
+        let pane = |frequency| PrepareSettings { frequency, waveform: !frequency, ..Default::default() };
+        let panes = PrepareSettings { panes: vec![pane(false), pane(true)], ..Default::default() };
+        assert!(panes.wants_frequency());
+        let p = analyze_panes(&img, &panes, false);
+        assert!(p.frequency.is_none() && p.panes[0].frequency.is_none() && p.panes[1].frequency.is_some());
+        // Too small an image: no analysis, no panic.
+        assert!(analyze_panes(&patterns::flat(16, 16, [0.5; 3]), &on, false).frequency.is_none());
+    }
+
+    #[test]
+    fn frequency_forces_full_resolution_reading() {
+        let coarse = PrepareSettings { step: 4, ..Default::default() };
+        assert_eq!(coarse.effective_step(), 4);
+        assert_eq!(PrepareSettings { step: 4, frequency: true, ..Default::default() }.effective_step(), 1);
+        let pane = PrepareSettings { frequency: true, ..Default::default() };
+        assert_eq!(PrepareSettings { step: 2, panes: vec![pane], ..Default::default() }.effective_step(), 1);
+        assert_eq!(PrepareSettings { step: 0, ..Default::default() }.effective_step(), 1);
     }
 
     #[test]
