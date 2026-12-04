@@ -336,7 +336,7 @@ mod tests {
         let nodes = gpu_nodes(&ops, &[None, None], (w, h)).unwrap();
         let first = viewer.render(&nodes, 0.0, GpuToneMap::Aces2).unwrap();
         let second = viewer.render(&nodes, 0.0, GpuToneMap::Aces2).unwrap();
-        assert_ne!(first.global_id(), second.global_id(), "frames alternate between two textures");
+        assert_ne!(first, second, "frames alternate between two textures");
         assert!(first.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
         assert_eq!(first.format(), wgpu::TextureFormat::Rgba8Unorm);
         assert!(slint::Image::try_from(first).is_ok());
