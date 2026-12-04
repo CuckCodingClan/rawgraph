@@ -4996,6 +4996,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawgraph-scope-prep"
+version = "26.11.3"
+dependencies = [
+ "rawgraph-scopes",
+ "serde",
+]
+
+[[package]]
 name = "rawgraph-scope-views"
 version = "26.11.3"
 dependencies = [
@@ -5003,6 +5011,7 @@ dependencies = [
  "egui",
  "image",
  "rawgraph-icons",
+ "rawgraph-scope-prep",
  "rawgraph-scopes",
  "serde",
 ]
@@ -5024,6 +5033,7 @@ dependencies = [
  "rawgraph-engine",
  "rawgraph-io",
  "rawgraph-project",
+ "rawgraph-scope-prep",
  "rawgraph-scopes",
  "slint",
  "slint-build",

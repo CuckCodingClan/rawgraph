@@ -16,9 +16,8 @@ mod freq_view;
 pub mod geometry;
 pub mod layout;
 mod panel;
-pub mod prepare;
 pub mod readout;
-pub mod render;
+pub use rawgraph_scope_prep::{prepare, render};
 pub mod two_line_slider;
 mod style;
 #[cfg(test)]
@@ -27,8 +26,8 @@ mod views;
 
 pub use layout::{PanelLayout, ScopeKind};
 pub use panel::{PanePreferences, PanelPreferences, ScopePanel};
-pub use prepare::{
-    analyze_panes, prepare, prepare_frequency, PrepareSettings, PreparedFrequency, PreparedHistogram, PreparedScopes, PreparedTrace, HISTOGRAM_BINS,
+pub use rawgraph_scope_prep::{
+    analyze_panes, prepare_frequency, PrepareSettings, PreparedFrequency, PreparedHistogram, PreparedScopes, PreparedTrace, HISTOGRAM_BINS,
     PARADE_COLUMNS, PARADE_LEVELS, VECTORSCOPE_SIZE, WAVEFORM_COLUMNS, WAVEFORM_LEVELS,
 };
 pub use rawgraph_scopes::{ClipStats, ParadeMode};

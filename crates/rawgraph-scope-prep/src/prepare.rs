@@ -1,6 +1,6 @@
 //! CPU-side preparation of scope pixels. Pure and thread-safe: run [`prepare`] on any
 //! thread (for example the render worker) and hand the result to
-//! [`crate::ScopePanel::set_prepared`] on the UI thread.
+//! `ScopePanel::set_prepared` (egui) or into images (Slint) on the UI thread.
 
 use crate::readout::mean_saturation;
 use crate::render::{
@@ -35,7 +35,7 @@ pub struct PrepareSettings {
     pub rgb_overlay: bool,
     pub gain: f32,
     /// "Colorize" (default on): trace colours follow the picture, see
-    /// [`crate::ScopeStyle::colourise`]. Off reproduces the previous monochrome look.
+    /// `ScopeStyle::colourise`. Off reproduces the previous monochrome look.
     pub colourise: bool,
     pub glow: bool,
     /// Pixel sampling step passed to `analyze` (1 = every pixel).
@@ -168,7 +168,7 @@ pub fn prepare_frequency(image: &rawgraph_scopes::DisplayImage, with_2d: bool) -
     let spectrum = analysis.spectrum.take().map(|s| PreparedTrace {
         width: s.size,
         height: s.size,
-        rgba: crate::freq_view::spectrum_to_rgba(&s.log_amplitude),
+        rgba: crate::render::spectrum_to_rgba(&s.log_amplitude),
         edges: Vec::new(),
     });
     Some(PreparedFrequency { analysis, spectrum })

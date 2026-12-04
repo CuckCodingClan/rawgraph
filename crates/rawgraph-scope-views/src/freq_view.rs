@@ -97,22 +97,6 @@ pub fn spectrum_shares(tx: f32, ty: f32) -> (f32, f32) {
     ((tx.clamp(0.0, 1.0) - 0.5) * 2.0, (ty.clamp(0.0, 1.0) - 0.5) * 2.0)
 }
 
-/// Greyscale premultiplied RGBA8 of a log-amplitude spectrum, normalised between its 2nd and
-/// 99.8th percentile.
-pub fn spectrum_to_rgba(log_amplitude: &[f32]) -> Vec<u8> {
-    let mut sorted: Vec<f32> = log_amplitude.iter().copied().filter(|v| v.is_finite()).collect();
-    sorted.sort_by(f32::total_cmp);
-    let at = |p: f32| sorted.get(((sorted.len().max(1) - 1) as f32 * p).round() as usize).copied().unwrap_or(0.0);
-    let (lo, hi) = (at(0.02), at(0.998));
-    let range = (hi - lo).max(0.1);
-    let mut out = Vec::with_capacity(log_amplitude.len() * 4);
-    for v in log_amplitude {
-        let g = if v.is_finite() { (((v - lo) / range).clamp(0.0, 1.0) * 255.0).round() as u8 } else { 0 };
-        out.extend([g, g, g, 255]);
-    }
-    out
-}
-
 fn tint(t: [f32; 3]) -> Color32 {
     Color32::from_rgb((t[0] * 255.0) as u8, (t[1] * 255.0) as u8, (t[2] * 255.0) as u8)
 }
@@ -274,6 +258,7 @@ impl FrequencyView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rawgraph_scope_prep::render::spectrum_to_rgba;
 
     #[test]
     fn amplitude_axis_is_log_and_clamped() {
