@@ -462,7 +462,7 @@ impl LiveCaptures {
 
     /// Starts `device` of `mode` for `node`. Only ever called from an explicit Start click.
     pub fn start(&mut self, node: NodeId, device: Device, notify: Notify, provider: Arc<dyn LiveSink>) {
-        let entry = self.nodes.entry(node).or_insert_with(LiveNode::new);
+        let entry = self.nodes.entry(node).or_default();
         Self::stop_node(entry, node, provider.as_ref());
         // A fresh stream keeps the region the user chose.
         let region = entry.region();
