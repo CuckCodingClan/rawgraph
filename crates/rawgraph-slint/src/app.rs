@@ -47,6 +47,35 @@ pub struct ParamRow {
     pub scale: f32,
 }
 
+/// One Controls row of `n`'s parameter `s` for `image`; `label` replaces the usual line-1 label
+/// (group Controls show the published name). Values are shown values.
+pub fn param_row(n: &rawgraph_core::Node, s: &'static rawgraph_core::ParamSpec, image: ImageId, label: Option<&str>) -> ParamRow {
+    let kind = n.kind;
+    let scale = controls::display_scale(kind, s.name);
+    let value = n.param(s.name, image);
+    let (row_kind, choice, choices) = match s.kind {
+        ParamKind::Continuous => (0, String::new(), Vec::new()),
+        ParamKind::Choice(labels) => (1, labels.get(value.round().max(0.0) as usize).copied().unwrap_or("").to_owned(), labels.iter().map(|l| (*l).to_owned()).collect()),
+        ParamKind::Toggle => (2, String::new(), Vec::new()),
+    };
+    let shown = value * scale;
+    ParamRow {
+        name: s.name,
+        label: label.map_or_else(|| controls::label(kind, s), str::to_owned),
+        unit: s.unit,
+        kind: row_kind,
+        value: shown,
+        min: s.min * scale,
+        max: s.max * scale,
+        default: s.default * scale,
+        choice,
+        text: controls::format_value(shown),
+        choices,
+        logarithmic: s.logarithmic && s.min >= 0.0,
+        scale,
+    }
+}
+
 /// What the Controls panel shows above the parameters.
 pub struct ModeInfo {
     pub shown: bool,
@@ -68,11 +97,13 @@ pub struct App {
     pub status: String,
     /// Gallery filter/sort (not saved).
     pub view: View,
+    /// Group Controls: open sections and edit mode (not saved).
+    pub groups: crate::group_controls::GroupUi,
 }
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, node: None, live: LiveSave::default(), dirty: false, token: 0, gesture: false, status: String::new(), view: View::default() }
+        Self { library, project: None, name: String::new(), image: None, node: None, live: LiveSave::default(), dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), groups: Default::default() }
     }
 
     /// Images of the open project that pass the gallery filter, in the gallery's sort order.
@@ -234,31 +265,7 @@ impl App {
         n.param_specs()
             .into_iter()
             .filter(|s| !controls::hidden(kind, s.name, &choice))
-            .map(|s| {
-                let scale = controls::display_scale(kind, s.name);
-                let value = n.param(s.name, image);
-                let (row_kind, choice, choices) = match s.kind {
-                    ParamKind::Continuous => (0, String::new(), Vec::new()),
-                    ParamKind::Choice(labels) => (1, labels.get(value.round().max(0.0) as usize).copied().unwrap_or("").to_owned(), labels.iter().map(|l| (*l).to_owned()).collect()),
-                    ParamKind::Toggle => (2, String::new(), Vec::new()),
-                };
-                let shown = value * scale;
-                ParamRow {
-                    name: s.name,
-                    label: controls::label(kind, s),
-                    unit: s.unit,
-                    kind: row_kind,
-                    value: shown,
-                    min: s.min * scale,
-                    max: s.max * scale,
-                    default: s.default * scale,
-                    choice,
-                    text: controls::format_value(shown),
-                    choices,
-                    logarithmic: s.logarithmic && s.min >= 0.0,
-                    scale,
-                }
-            })
+            .map(|s| param_row(n, s, image, None))
             .collect()
     }
 

@@ -93,7 +93,16 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
     Normal Map, Metadata filter/split, curve channel), value formatting (≤ 3 decimals, Filter radius shown in %), type-ahead logic.
   Open: unit tests and the Slint code have never been compiled; Reset this image, Publish-to-group menu, per-image multi-selection
   (`edit_targets`), colour picker/gradient/curve editors, angle dial, paired X/Y rows, node-specific sections (Crop, Lens, Export, …),
-  group Controls (`group_controls`), tooltips/hints.
+  tooltips/hints.
+  - **Group Controls** (`src/group_controls.rs`, `GroupItem` in `ui/types.slint`, `Controls.group-*` in `ui/controls.slint`; code only, not compiled).
+    `rows(graph, group, image, ui)` turns a group into a flat list: section header (name, fold state, power icon = bypass of that child),
+    that node's own param rows (same `param_row`/`controls::hidden` as the node Controls), single published sliders as plain rows under
+    their group label, a `Curve editor` placeholder row for Curves nodes (HOOK: swap in `CurveEditor` in `controls.slint`, kind 2).
+    Row edits write the child node's param (`set_row`) and go through `request_render` + Live Save like a direct edit. Title row: name,
+    info icon (hover tooltip: node count, macro origin), pencil. All/Individual only for top-level groups (existing `mode_info`).
+    Sections are open by default; fold state and edit mode live in `App.groups` (memory only; persistence is open).
+    Edit mode is minimal: rename (Enter) and a list of published entries with remove. TODO: reorder, rename entries, intensity inputs,
+    add/publish, persistence.
 
 ## Shared vs rewritten
 

@@ -20,3 +20,6 @@ export struct GWire { commands: string, selected: bool }
 export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string,
     // Shown value text (decimals as in the egui editors), the Choice labels, log-scaled track.
     text: string, choices: [string], logarithmic: bool }
+// Group Controls (src/group_controls.rs). kind: 0 section header, 1 parameter row, 2 curve editor placeholder,
+// 3 edit-mode entry. `published` indexes the group's published list. `param` is only filled for kind 1.
+export struct GroupItem { kind: int, label: string, open: bool, bypassed: bool, published: int, param: ParamItem }
