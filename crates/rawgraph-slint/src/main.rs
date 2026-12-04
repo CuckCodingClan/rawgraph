@@ -212,6 +212,7 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
             Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
         })
         .collect();
+    c.pool.set_visible(gallery::initial_visible(c.rows.len()));
     c.pool.replace(jobs);
 }
 
