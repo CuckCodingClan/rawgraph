@@ -563,13 +563,10 @@ fn worker<B: Backend>(
                             if let Some(settings) = &request.scopes {
                                 let now = Instant::now();
                                 let since = *cpu_pending_since.get_or_insert(now);
-                                let mut settings = settings.clone();
+                                // The panel's settings stay the identity of the result; the
+                                // coarse live step is applied when the scopes are analysed.
+                                let settings = settings.clone();
                                 let due = if is_live_revision(request.hints.revision) {
-                                    // A stream: coarse scopes of every frame, right away (the
-                                    // Frequency scope always reads every pixel: subsampling aliases).
-                                    if !settings.wants_frequency() {
-                                        settings.step = settings.step.max(LIVE_SCOPE_STEP);
-                                    }
                                     now
                                 } else {
                                     (now + crate::gpu_path::SCOPE_IDLE).min(since + crate::gpu_path::SCOPE_MAX_WAIT)
@@ -589,12 +586,10 @@ fn worker<B: Backend>(
                         // when the frames stop.
                         if let (Some(g), Some(rest)) = (gpu.as_mut(), resting.as_ref()) {
                             let t = Instant::now();
-                            let mut settings = rest.settings.clone();
-                            if !settings.wants_frequency() {
-                                settings.step = settings.step.max(LIVE_SCOPE_STEP);
-                            }
+                            let settings = live_settings(&rest.settings);
                             let step = settings.effective_step();
-                            if let Some(prepared) = read_scopes(g, &settings, step, rest.generation) {
+                            if let Some(mut prepared) = read_scopes(g, &settings, step, rest.generation) {
+                                prepared.settings = rest.settings.clone();
                                 let refined = Refined { generation: rest.generation, live: true, prepared, step, scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                                 if tx.send(Reply::Refined(Box::new(refined))).is_err() {
                                     return;
@@ -646,9 +641,11 @@ fn worker<B: Backend>(
                     cpu_pending_since = None;
                     if !cancel.is_cancelled() {
                         let t = Instant::now();
-                        let prepared = rawgraph_scope_views::analyze_panes(&display, &settings, false);
+                        let used = if live { live_settings(&settings) } else { settings.clone() };
+                        let mut prepared = rawgraph_scope_views::analyze_panes(&display, &used, false);
+                        prepared.settings = settings.clone();
                         if !cancel.is_cancelled() {
-                            let refined = Refined { generation, live, prepared, step: settings.effective_step(), scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
+                            let refined = Refined { generation, live, prepared, step: used.effective_step(), scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                             if tx.send(Reply::Refined(Box::new(refined))).is_err() { return; }
                             ctx.request_repaint();
                         }
@@ -797,6 +794,20 @@ fn run_request<B: Backend>(
     // the frame being reported, so do not mix the abandoned attempt into its rows.
     evaluator.set_timing_enabled(req.hints.timing);
     run_cpu(evaluator, req, provider, started, path, notice)
+}
+
+/// The settings a live frame is analysed with: the coarse [`LIVE_SCOPE_STEP`] (not for the
+/// Frequency scope, which always reads every pixel). Only used for the analysis: the result
+/// keeps the panel's own settings, or `ScopePanel::set_prepared` would drop it.
+fn live_settings(settings: &PrepareSettings) -> PrepareSettings {
+    let mut s = settings.clone();
+    if !s.wants_frequency() {
+        s.step = s.step.max(LIVE_SCOPE_STEP);
+        for p in &mut s.panes {
+            p.step = p.step.max(LIVE_SCOPE_STEP);
+        }
+    }
+    s
 }
 
 /// The GPU sampler agrees with the CPU `analyze` only for steps 1, 2 and 4.
@@ -1867,6 +1878,91 @@ mod tests {
         let mut session = Some(gpu);
         let f = frame_of(run(&mut session, RendererMode::Auto, &with_revision(request_for(&g, out, ImageId(2), 2, 0.5, false), prov.as_ref()), &mut ev, prov.as_ref()));
         assert!(f.path.is_gpu());
+    }
+
+    /// A panel showing a Frequency pane (2D view), as the app would request it.
+    fn frequency_2d_panel(ctx: &egui::Context, step: usize) -> rawgraph_scope_views::ScopePanel {
+        use rawgraph_scope_views::{PanelLayout, ScopeKind, ScopePanel};
+        let mut panel = ScopePanel::new();
+        panel.layout = PanelLayout::Single(ScopeKind::Frequency);
+        let mut prefs = panel.preferences();
+        prefs.panes[0].kind = ScopeKind::Frequency;
+        prefs.panes[0].style.frequency_2d = true;
+        panel.apply_preferences(&prefs);
+        panel.sample_step = step;
+        ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() }, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| panel.show(ui));
+        }).drop_without_applying_deltas();
+        panel
+    }
+
+    fn first_refined(replies: &Receiver<Reply>, live: bool) -> Box<Refined> {
+        let timeout = std::time::Duration::from_secs(30);
+        loop {
+            if let Reply::Refined(r) = replies.recv_timeout(timeout).unwrap() {
+                if r.live == live { return r; }
+            }
+        }
+    }
+
+    fn run_worker_scopes(mode: RendererMode, gpu: bool, revision: u64, settings: PrepareSettings) -> Box<Refined> {
+        let (requests, rx) = channel();
+        let (tx, replies) = channel();
+        let provider = demo_provider();
+        let graph = crate::session::demo_graph();
+        let out = output_node(&graph);
+        let thread = std::thread::spawn(move || {
+            let session = gpu.then(|| GpuSession::new(FakeBackend::new(), mode, None));
+            worker(rx, tx, provider, egui::Context::default(), session, String::new(), mode, Arc::new(AtomicU64::new(0)), None);
+        });
+        let mut req = request(&graph, out, 1, 0.0, false);
+        req.scopes = Some(settings);
+        req.hints.revision = revision;
+        let live = is_live_revision(revision);
+        requests.send(Msg::Render(req)).unwrap();
+        let refined = first_refined(&replies, live);
+        requests.send(Msg::Shutdown).unwrap();
+        thread.join().unwrap();
+        refined
+    }
+
+    #[test]
+    fn live_gpu_scopes_are_accepted_by_the_panel() {
+        let ctx = egui::Context::default();
+        let mut panel = rawgraph_scope_views::ScopePanel::new();
+        panel.sample_step = 1;
+        let settings = panel.prepare_settings();
+        let r = run_worker_scopes(RendererMode::Auto, true, 1 << 63, settings.clone());
+        assert_eq!(r.prepared.settings, settings, "the result keeps the panel's settings, not the live step");
+        panel.set_prepared(&ctx, r.prepared);
+        assert!(!panel.needs_refresh(), "the panel took the live scopes");
+    }
+
+    #[test]
+    fn live_cpu_scopes_are_accepted_by_the_panel() {
+        let ctx = egui::Context::default();
+        let mut panel = rawgraph_scope_views::ScopePanel::new();
+        let settings = panel.prepare_settings();
+        let r = run_worker_scopes(RendererMode::Cpu, false, 1 << 63, settings.clone());
+        assert_eq!(r.prepared.settings, settings);
+        assert!(r.step >= LIVE_SCOPE_STEP, "the coarse step was used for the analysis");
+        panel.set_prepared(&ctx, r.prepared);
+        assert!(!panel.needs_refresh());
+    }
+
+    #[test]
+    fn frequency_2d_scopes_reach_the_panel_texture_on_every_path() {
+        for (mode, gpu, revision) in [(RendererMode::Auto, true, 0), (RendererMode::Cpu, false, 0), (RendererMode::Auto, true, 1 << 63), (RendererMode::Cpu, false, 1 << 63)] {
+            let ctx = egui::Context::default();
+            let mut panel = frequency_2d_panel(&ctx, 1);
+            let settings = panel.prepare_settings();
+            assert!(settings.panes[0].frequency_2d);
+            let r = run_worker_scopes(mode, gpu, revision, settings);
+            assert_eq!(r.step, 1, "frequency reads every pixel");
+            panel.set_prepared(&ctx, r.prepared);
+            assert!(!panel.needs_refresh(), "{mode:?} gpu={gpu} rev={revision}");
+            assert!(panel.frequency_spectrum_shown(), "{mode:?} gpu={gpu} rev={revision}: the 2D texture is set");
+        }
     }
 
     #[test]

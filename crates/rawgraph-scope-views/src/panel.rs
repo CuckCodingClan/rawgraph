@@ -223,6 +223,11 @@ impl ScopePanel {
         self.set_prepared(ctx, prepared);
     }
 
+    /// True when a visible Frequency pane has its 2D spectrum texture.
+    pub fn frequency_spectrum_shown(&self) -> bool {
+        self.panes.iter().take(self.visible_count).any(|p| p.kind == ScopeKind::Frequency && p.frequency.has_spectrum())
+    }
+
     /// Forgets all data; the empty graticules are shown.
     pub fn clear(&mut self) {
         self.waveform.clear();
@@ -717,6 +722,7 @@ mod tests {
         panel.panes[0].style.frequency_2d = true;
         assert!(panel.needs_refresh(), "the 2D view needs the spectrum");
         panel.set_image(&ctx, &img);
+        assert!(panel.panes[0].frequency.has_spectrum(), "the 2D view has its texture");
         frame(&mut panel, &ctx, vec![]);
     }
 

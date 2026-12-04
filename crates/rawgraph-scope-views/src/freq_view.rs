@@ -131,6 +131,11 @@ impl FrequencyView {
         self.data.is_some()
     }
 
+    /// True when the 2D spectrum texture is uploaded (what the 2D view draws).
+    pub fn has_spectrum(&self) -> bool {
+        self.tex.is_some()
+    }
+
     pub fn show(&mut self, ui: &mut Ui, style: &ScopeStyle) -> Response {
         let (outer, resp) = alloc(ui);
         let p = ui.painter().with_clip_rect(outer);
