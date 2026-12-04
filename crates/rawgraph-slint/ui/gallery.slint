@@ -259,11 +259,11 @@ export component Gallery inherits Rectangle {
                     width: root.width - 14px;
                     height: root.rows * root.pitch + 2 * root.pad;
                     for entry[i] in root.items: Tile {
-                        property <int> row: floor(i / root.columns);
+                        property <int> tile-row: floor(i / root.columns);
                         // Only tiles near the viewport are drawn.
-                        visible: self.row >= root.first-row - 2 && self.row <= root.first-row + root.shown-rows + 2;
+                        visible: self.tile-row >= root.first-row - 2 && self.tile-row <= root.first-row + root.shown-rows + 2;
                         x: root.pad + Math.mod(i, root.columns) * (root.tile-w + root.gap);
-                        y: root.pad + self.row * root.pitch;
+                        y: root.pad + self.tile-row * root.pitch;
                         width: root.tile-w;
                         height: root.tile-h;
                         item: entry;
