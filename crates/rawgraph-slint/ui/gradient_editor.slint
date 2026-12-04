@@ -1,0 +1,116 @@
+import { Theme } from "types.slint";
+import { EditorState } from "editor_types.slint";
+import { RgColorPicker } from "color_picker.slint";
+import { RgSlider } from "slider.slint";
+
+component SliderRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> default-value;
+    callback edited(float);
+    spacing: 0.4rem;
+    height: 1.6rem;
+    Text {
+        text: root.label;
+        color: Theme.dim;
+        font-size: 0.8rem;
+        width: 38%;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    RgSlider {
+        value: root.value;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        default-value: root.default-value;
+        logarithmic: false;
+        edited(v) => { root.edited(v); }
+        gesture(g) => { EditorState.gesture(g); }
+    }
+}
+
+// Gradient stop editor of the Generator: the ramp over a checkerboard, opacity stops above the bar,
+// colour stops below it. Click in a lane adds a stop, drag moves one, double-click a stop deletes it
+// (a lane keeps two). The selected stop's position/opacity/midpoint and colour are edited below.
+// Hit testing and the ramp image come from src/editors.rs.
+export component GradientEditor inherits VerticalLayout {
+    property <length> bar-h: 1.8rem;
+    property <length> lane-h: 0.9rem;
+    spacing: 0.3rem;
+
+    Rectangle {
+        height: root.bar-h + 2 * root.lane-h;
+        Image {
+            x: 0px;
+            y: root.lane-h;
+            width: parent.width;
+            height: root.bar-h;
+            source: EditorState.grad-bar;
+            image-fit: fill;
+        }
+        for s in EditorState.grad-stops: Rectangle {
+            width: 0.8rem;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: s.lane == 1 ? (s.selected ? Theme.accent : #ffffff) : s.color;
+            border-width: s.selected ? 2px : 1px;
+            border-color: s.selected ? Theme.accent : #000000;
+            x: s.pos * parent.width - self.width / 2;
+            y: s.lane == 1 ? root.lane-h / 2 - self.height / 2 : root.lane-h + root.bar-h + root.lane-h / 2 - self.height / 2;
+        }
+        TouchArea {
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                    EditorState.gesture(true);
+                    EditorState.grad-event(0, self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px, self.height / 1px);
+                } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    if (e.button == PointerEventButton.left) {
+                        EditorState.grad-event(2, self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px, self.height / 1px);
+                        EditorState.gesture(false);
+                    }
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    EditorState.grad-event(1, self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px, self.height / 1px);
+                }
+            }
+            double-clicked => {
+                EditorState.grad-event(3, self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px, self.height / 1px);
+            }
+        }
+    }
+    if EditorState.grad-lane >= 0: VerticalLayout {
+        spacing: 0.2rem;
+        SliderRow {
+            label: "Position";
+            value: EditorState.grad-position;
+            minimum: 0;
+            maximum: 1;
+            default-value: 0.5;
+            edited(v) => { EditorState.grad-set(0, v); }
+        }
+        if EditorState.grad-lane == 1: SliderRow {
+            label: "Opacity";
+            value: EditorState.grad-opacity;
+            minimum: 0;
+            maximum: 1;
+            default-value: 1;
+            edited(v) => { EditorState.grad-set(1, v); }
+        }
+        if EditorState.grad-has-midpoint: SliderRow {
+            label: "Midpoint to next stop";
+            value: EditorState.grad-midpoint;
+            minimum: 0.01;
+            maximum: 0.99;
+            default-value: 0.5;
+            edited(v) => { EditorState.grad-set(2, v); }
+        }
+        if EditorState.grad-lane == 0: RgColorPicker {
+            target: 1;
+            picker: EditorState.stop;
+        }
+    }
+}

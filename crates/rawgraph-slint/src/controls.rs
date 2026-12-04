@@ -33,7 +33,8 @@ pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> boo
 fn generator_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
     let ty = choice("type");
     if name.starts_with("solid_") {
-        return ty != 3;
+        // One colour picker (on the `solid_r` row) edits all three components.
+        return ty != 3 || matches!(name, "solid_g" | "solid_b");
     }
     // The start/end colours and the ramp stops are edited in the gradient editor, not as sliders.
     if name.starts_with("start_") || name.starts_with("end_") || (name.starts_with("ramp_") && !matches!(name, "ramp_interpolation" | "ramp_smoothness" | "ramp_dither")) {
@@ -67,9 +68,22 @@ pub fn display_scale(kind: NodeKind, name: &str) -> f32 {
     if kind == NodeKind::Blur && name == "radius" { 0.1 } else { 1.0 }
 }
 
+/// Angles that go all the way round get a dial (Generator gradient angle, Blur motion direction).
+pub fn is_angle(kind: NodeKind, name: &str) -> bool {
+    matches!((kind, name), (NodeKind::Generator, "gradient_angle") | (NodeKind::Blur, "angle"))
+}
+
+/// Whether the Controls show the specialised editor of `kind` (curves, gradient ramp) in the
+/// section of the node. The Generator's gradient editor only shows for type Gradient.
+pub fn has_editor(kind: NodeKind, generator_type: usize) -> bool {
+    kind == NodeKind::PointCurve || (kind == NodeKind::Generator && generator_type == 0)
+}
+
 /// Line-1 label: name and unit, like the egui editors.
 pub fn label(kind: NodeKind, spec: &ParamSpec) -> String {
-    if kind == NodeKind::Blur && spec.name == "radius" {
+    if kind == NodeKind::Generator && spec.name == "solid_r" {
+        "Colour".to_owned()
+    } else if kind == NodeKind::Blur && spec.name == "radius" {
         "Radius (% of long edge)".to_owned()
     } else if spec.unit.is_empty() {
         spec.label.to_owned()
@@ -205,6 +219,18 @@ mod tests {
     fn curve_channel_is_left_to_the_curve_tabs_and_other_nodes_show_everything() {
         assert!(hidden(NodeKind::PointCurve, "channel", &with(&[])));
         assert!(!hidden(NodeKind::Exposure, "ev", &with(&[])));
+    }
+
+    #[test]
+    fn dials_and_the_solid_colour_row() {
+        assert!(is_angle(NodeKind::Blur, "angle") && is_angle(NodeKind::Generator, "gradient_angle"));
+        assert!(!is_angle(NodeKind::Transform, "angle") && !is_angle(NodeKind::Blur, "radius"));
+        assert!(has_editor(NodeKind::PointCurve, 0) && has_editor(NodeKind::Generator, 0) && !has_editor(NodeKind::Generator, 3));
+        let solid = with(&[("type", 3)]);
+        assert!(!hidden(NodeKind::Generator, "solid_r", &solid));
+        assert!(hidden(NodeKind::Generator, "solid_g", &solid) && hidden(NodeKind::Generator, "solid_b", &solid));
+        let spec = NodeKind::Generator.param_spec("solid_r").unwrap();
+        assert_eq!(label(NodeKind::Generator, spec), "Colour");
     }
 
     #[test]

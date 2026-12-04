@@ -1,5 +1,8 @@
 mod app;
 mod controls;
+mod curve_logic;
+mod editor_logic;
+mod editors;
 mod gallery;
 mod gpu;
 mod graph_edit;
@@ -87,6 +90,7 @@ fn refresh_params(ui: &MainWindow, app: &App) {
         })
         .collect();
     ui.set_params(ModelRc::new(VecModel::from(items)));
+    editors::refresh(ui, app);
     let mode = app.mode_info();
     ui.set_mode_shown(mode.shown);
     ui.set_individual(mode.individual);
@@ -701,6 +705,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = ctx.clone();
         move |down| ctx.borrow_mut().app.gesture = down
     });
+    editors::wire(&ui, &ctx);
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {

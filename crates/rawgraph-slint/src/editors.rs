@@ -1,0 +1,328 @@
+//! Glue between the specialised Controls editors (curve editor, gradient editor, colour pickers;
+//! `ui/editor_types.slint`) and the open project. The rules are in `curve_logic.rs` and
+//! `editor_logic.rs`; this file reads the selected node, forwards pointer events to those rules,
+//! stores the result through the node's own setters (`set_data` / `set_param`, so the core's
+//! validation applies and All/Individual mode is respected) and pushes the visuals back.
+//!
+//! Edits during a drag keep Live Save quiet through `EditorState.gesture`; the library gets one
+//! write after the release (there is no undo history in the Slint frontend yet).
+
+use std::cell::RefCell;
+use std::time::Instant;
+
+use rawgraph_core::{ImageId, Node, NodeId, NodeKind};
+use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+
+use crate::app::App;
+use crate::curve_logic::{self as cl, Event, PlotRect};
+use crate::editor_logic as el;
+use crate::{EditorLogic, EditorState, MainWindow, Shared};
+
+const BAR_W: usize = 256;
+const BAR_H: usize = 24;
+
+struct State {
+    curve: cl::Interaction,
+    grad: el::GradInteraction,
+    pickers: [el::Picker; 2],
+    node: Option<NodeId>,
+    message: Option<String>,
+    start: Instant,
+}
+
+thread_local! {
+    static ST: RefCell<State> = RefCell::new(State {
+        curve: cl::Interaction::default(),
+        grad: el::GradInteraction::default(),
+        pickers: [el::Picker::default(), el::Picker::default()],
+        node: None,
+        message: None,
+        start: Instant::now(),
+    });
+}
+
+fn now_ms(st: &State) -> u64 {
+    st.start.elapsed().as_millis() as u64
+}
+
+/// Which editor the selected node shows: 1 curves, 2 gradient, 0 none.
+pub fn editor_kind(app: &App) -> i32 {
+    let (Some(g), Some(id), Some(image)) = (app.graph(), app.node, app.image) else { return 0 };
+    match g.node(id) {
+        Some(n) if crate::controls::has_editor(n.kind, n.choice("type", image)) => i32::from(n.kind == NodeKind::PointCurve) + 2 * i32::from(n.kind == NodeKind::Generator),
+        _ => 0,
+    }
+}
+
+/// Runs `f` on the selected node and the current image; marks the project edited when `f` says so.
+fn edit<R>(app: &mut App, f: impl FnOnce(&mut Node, ImageId) -> (R, bool)) -> Option<R> {
+    let (id, image) = (app.node?, app.image?);
+    let n = app.project.as_mut()?.graph.node_mut(id)?;
+    let (r, changed) = f(n, image);
+    if changed {
+        app.touch();
+    }
+    Some(r)
+}
+
+fn color(rgb: [f32; 3]) -> slint::Color {
+    slint::Color::from_rgb_u8(el::to_u8(rgb[0]), el::to_u8(rgb[1]), el::to_u8(rgb[2]))
+}
+
+fn picker_state(p: &el::Picker, rgb: [f32; 3]) -> crate::PickerState {
+    let shown = rgb.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+    crate::PickerState { color: color(shown), h: p.hsv[0], s: p.hsv[1], v: p.hsv[2], hex: el::hex(shown).into(), previous: color(p.previous) }
+}
+
+fn solid_rgb(n: &Node, image: ImageId) -> [f32; 3] {
+    ["solid_r", "solid_g", "solid_b"].map(|k| n.param(k, image))
+}
+
+/// Pushes everything the editors show for the current selection. Called after every selection or
+/// parameter refresh (`refresh_params`) and after each editor event.
+pub fn refresh(ui: &MainWindow, app: &App) {
+    let kind = editor_kind(app);
+    let es = ui.global::<EditorState>();
+    es.set_kind(kind);
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        if st.node != app.node {
+            st.node = app.node;
+            st.curve = cl::Interaction::default();
+            st.grad = el::GradInteraction::default();
+            st.message = None;
+        }
+        if let (Some(g), Some(id), Some(image)) = (app.graph(), app.node, app.image) {
+            if let Some(n) = g.node(id) {
+                if kind == 1 {
+                    push_curve(&es, n, image, &st);
+                } else if kind == 2 {
+                    push_gradient(&es, n, image, &mut st);
+                }
+                if n.kind == NodeKind::Generator && n.choice("type", image) == 3 {
+                    let rgb = solid_rgb(n, image);
+                    st.pickers[0].sync(rgb);
+                    es.set_solid(picker_state(&st.pickers[0], rgb));
+                }
+            }
+        }
+    });
+}
+
+fn push_curve(es: &EditorState<'_>, n: &Node, image: ImageId, st: &State) {
+    let channel = cl::visible_channel(n, image);
+    let points = cl::curve_for(n, image, channel);
+    es.set_curve_channel(i32::from(channel));
+    es.set_curve_modified(ModelRc::new(VecModel::from(cl::modified_channels(n, image).to_vec())));
+    es.set_curve_path(cl::curve_path(&points).into());
+    es.set_curve_ref_path(cl::reference_path(channel).into());
+    es.set_curve_grid_path(cl::grid_path().into());
+    es.set_curve_hue_strip(matches!(channel, 5 | 6));
+    let sel = st.curve.selected.filter(|i| *i < points.len());
+    es.set_curve_readout(sel.and_then(|i| cl::y_readout(channel, points[i][1])).unwrap_or_default().into());
+    es.set_curve_message(st.message.clone().unwrap_or_default().into());
+    let pts: Vec<crate::CurvePt> = points.iter().enumerate().map(|(i, p)| crate::CurvePt { x: p[0], y: p[1], selected: Some(i) == sel }).collect();
+    es.set_curve_points(ModelRc::new(VecModel::from(pts)));
+}
+
+fn smoothness(n: &Node, image: ImageId) -> f32 {
+    if n.choice("ramp_interpolation", image) == 1 { n.param("ramp_smoothness", image) / 100.0 } else { 0.0 }
+}
+
+fn push_gradient(es: &EditorState<'_>, n: &Node, image: ImageId, st: &mut State) {
+    let ramp = el::ramp_of(n, image);
+    let px = el::ramp_pixels(&ramp, smoothness(n, image), BAR_W, BAR_H);
+    es.set_grad_bar(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, BAR_W as u32, BAR_H as u32)));
+    let lane = st.grad.lane;
+    let sel = st.grad.selected.filter(|i| *i < el::positions(&ramp, lane).len());
+    let mut stops = Vec::new();
+    for (i, s) in ramp.colors.iter().enumerate() {
+        stops.push(crate::GradStop { pos: s.position, lane: 0, selected: lane == 0 && sel == Some(i), color: color(s.color.map(|v| v.clamp(0.0, 1.0))) });
+    }
+    for (i, s) in ramp.opacities.iter().enumerate() {
+        stops.push(crate::GradStop { pos: s.position, lane: 1, selected: lane == 1 && sel == Some(i), color: color([s.opacity; 3]) });
+    }
+    es.set_grad_stops(ModelRc::new(VecModel::from(stops)));
+    match sel {
+        Some(i) => {
+            let len = el::positions(&ramp, lane).len();
+            es.set_grad_lane(lane as i32);
+            es.set_grad_position(el::positions(&ramp, lane)[i]);
+            es.set_grad_has_midpoint(i + 1 < len);
+            if lane == el::LANE_COLOR {
+                es.set_grad_midpoint(ramp.colors[i].midpoint);
+                st.pickers[1].sync(ramp.colors[i].color);
+                es.set_stop(picker_state(&st.pickers[1], ramp.colors[i].color));
+            } else {
+                es.set_grad_opacity(ramp.opacities[i].opacity);
+                es.set_grad_midpoint(ramp.opacities[i].midpoint);
+            }
+        }
+        None => es.set_grad_lane(-1),
+    }
+}
+
+fn curve_event(ui: &MainWindow, c: &mut crate::Ctx, code: i32, x: f32, y: f32, w: f32, h: f32) {
+    let Some(ev) = Event::from_code(code) else { return };
+    let (Some(id), Some(image)) = (c.app.node, c.app.image) else { return };
+    let Some((channel, mut points)) = c.app.graph().and_then(|g| g.node(id)).map(|n| {
+        let ch = cl::visible_channel(n, image);
+        (ch, cl::curve_for(n, image, ch))
+    }) else {
+        return;
+    };
+    let out = ST.with(|st| {
+        let mut st = st.borrow_mut();
+        let now = now_ms(&st);
+        let out = st.curve.handle(&mut points, ev, [x, y], PlotRect::sized(w, h), channel, now);
+        if out.message.is_some() || out.changed || ev == Event::Down {
+            st.message = out.message.clone();
+        }
+        out
+    });
+    if out.changed {
+        let stored = edit(&mut c.app, |n, image| {
+            let r = cl::store_channel(n, image, channel, points);
+            let ok = r.is_ok();
+            (r, ok)
+        });
+        if let Some(Err(e)) = stored {
+            ST.with(|st| st.borrow_mut().message = Some(e));
+        }
+        crate::request_render(c);
+    }
+    refresh(ui, &c.app);
+}
+
+fn gradient_event(ui: &MainWindow, c: &mut crate::Ctx, code: i32, x: f32, y: f32, w: f32, h: f32) {
+    let Some(ev) = Event::from_code(code) else { return };
+    let (Some(id), Some(image)) = (c.app.node, c.app.image) else { return };
+    let Some((mut ramp, smooth)) = c.app.graph().and_then(|g| g.node(id)).map(|n| (el::ramp_of(n, image), smoothness(n, image))) else { return };
+    let changed = ST.with(|st| {
+        let mut st = st.borrow_mut();
+        let now = now_ms(&st);
+        st.grad.handle(&mut ramp, ev, x, y, w, h, smooth, now)
+    });
+    if changed {
+        edit(&mut c.app, |n, image| ((), el::store_ramp(n, image, ramp)));
+        crate::request_render(c);
+    }
+    refresh(ui, &c.app);
+}
+
+/// A field of the selected stop: 0 position, 1 opacity, 2 midpoint.
+fn gradient_set(ui: &MainWindow, c: &mut crate::Ctx, field: i32, v: f32) {
+    let (Some(id), Some(image)) = (c.app.node, c.app.image) else { return };
+    let Some(mut ramp) = c.app.graph().and_then(|g| g.node(id)).map(|n| el::ramp_of(n, image)) else { return };
+    let (lane, sel) = ST.with(|st| (st.borrow().grad.lane, st.borrow().grad.selected));
+    let Some(i) = sel.filter(|i| *i < el::positions(&ramp, lane).len()) else { return };
+    if !v.is_finite() {
+        return;
+    }
+    match field {
+        0 => el::move_stop(&mut ramp, lane, i, v),
+        1 if lane == el::LANE_OPACITY => ramp.opacities[i].opacity = v.clamp(0.0, 1.0),
+        2 => {
+            let m = v.clamp(0.01, 0.99);
+            if lane == el::LANE_COLOR { ramp.colors[i].midpoint = m } else { ramp.opacities[i].midpoint = m }
+        }
+        _ => return,
+    }
+    edit(&mut c.app, |n, image| ((), el::store_ramp(n, image, ramp)));
+    crate::request_render(c);
+    refresh(ui, &c.app);
+}
+
+/// Current colour of picker `target` (0 solid colour, 1 selected gradient stop).
+fn current_rgb(app: &App, target: i32) -> Option<[f32; 3]> {
+    let (id, image) = (app.node?, app.image?);
+    let n = app.graph()?.node(id)?;
+    if target == 0 {
+        return Some(solid_rgb(n, image));
+    }
+    let i = ST.with(|st| st.borrow().grad.selected)?;
+    el::ramp_of(n, image).colors.get(i).map(|s| s.color)
+}
+
+fn apply_color(app: &mut App, target: i32, rgb: [f32; 3]) -> bool {
+    if target == 0 {
+        let mut any = false;
+        for (k, v) in ["solid_r", "solid_g", "solid_b"].into_iter().zip(rgb) {
+            any |= app.set_param(k, v).is_some();
+        }
+        return any;
+    }
+    let Some(i) = ST.with(|st| st.borrow().grad.selected) else { return false };
+    edit(app, |n, image| {
+        let mut ramp = el::ramp_of(n, image);
+        let Some(stop) = ramp.colors.get_mut(i) else { return (false, false) };
+        stop.color = rgb;
+        let ok = el::store_ramp(n, image, ramp);
+        (ok, ok)
+    })
+    .unwrap_or(false)
+}
+
+fn picker_event(ui: &MainWindow, c: &mut crate::Ctx, target: i32, f: impl FnOnce(&mut el::Picker) -> Option<[f32; 3]>) {
+    let slot = usize::from(target == 1);
+    if let Some(rgb) = ST.with(|st| f(&mut st.borrow_mut().pickers[slot])) {
+        if apply_color(&mut c.app, target, rgb) {
+            crate::request_render(c);
+        }
+    }
+    crate::refresh_params(ui, &c.app);
+}
+
+/// Connects the editors' callbacks. Call once after the window and the shared context exist.
+pub fn wire(ui: &MainWindow, ctx: &Shared) {
+    let es = ui.global::<EditorState>();
+    macro_rules! on {
+        ($setter:ident, |$c:ident, $ui:ident $(, $a:ident)*| $body:block) => {{
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            es.$setter(move |$($a),*| {
+                let Some($ui) = weak.upgrade() else { return };
+                let mut $c = ctx.borrow_mut();
+                let $c = &mut *$c;
+                $body
+            });
+        }};
+    }
+    on!(on_curve_event, |c, ui, code, x, y, w, h| { curve_event(&ui, c, code, x, y, w, h) });
+    on!(on_grad_event, |c, ui, code, x, y, w, h| { gradient_event(&ui, c, code, x, y, w, h) });
+    on!(on_grad_set, |c, ui, field, v| { gradient_set(&ui, c, field, v) });
+    on!(on_curve_channel_picked, |c, ui, channel| {
+        let channel = channel.clamp(0, 6) as u8;
+        edit(&mut c.app, |n, image| {
+            cl::select_channel(n, image, channel);
+            ((), true)
+        });
+        ST.with(|st| {
+            let mut st = st.borrow_mut();
+            st.curve = cl::Interaction::default();
+            st.message = None;
+        });
+        refresh(&ui, &c.app);
+    });
+    on!(on_picker_open, |c, ui, target| {
+        let slot = usize::from(target == 1);
+        if let Some(rgb) = current_rgb(&c.app, target) {
+            ST.with(|st| st.borrow_mut().pickers[slot].open(rgb));
+        }
+        refresh(&ui, &c.app);
+    });
+    on!(on_picker_hsv, |c, ui, target, h, s, v| { picker_event(&ui, c, target, |p| Some(p.set_hsv(h, s, v))) });
+    on!(on_picker_hex, |c, ui, target, text| { picker_event(&ui, c, target, |p| el::parse_hex(&text).map(|rgb| p.set_rgb(rgb))) });
+    on!(on_picker_previous, |c, ui, target| {
+        picker_event(&ui, c, target, |p| {
+            let prev = p.previous;
+            Some(p.set_rgb(prev))
+        })
+    });
+    {
+        let ctx = ctx.clone();
+        es.on_gesture(move |down| ctx.borrow_mut().app.gesture = down);
+    }
+    let logic = ui.global::<EditorLogic>();
+    logic.on_pointer_angle(el::pointer_angle);
+    logic.on_key_angle(el::key_angle);
+}

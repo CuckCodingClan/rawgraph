@@ -15,6 +15,7 @@ depth-model = ["rawgraph-engine/depth-model"]
 
 [dependencies]
 rawgraph-core.workspace = true
+rawgraph-fx = { path = "../rawgraph-fx" }
 rawgraph-engine = { path = "../rawgraph-engine", default-features = false }
 rawgraph-gpu = { path = "../rawgraph-gpu" }
 rawgraph-io = { path = "../rawgraph-io" }

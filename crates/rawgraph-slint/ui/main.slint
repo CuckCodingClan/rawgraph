@@ -12,8 +12,9 @@ import { GraphPanel, GraphState } from "graph.slint";
 import { Icons, RgIcon, IconButton, PanelHeader, Splitter } from "widgets.slint";
 import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
+import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { GraphState, DropdownLogic, ScopesState, ScopeSlot, MetadataState, MetaRow, KeywordsState, KeywordRow }
+export { GraphState, DropdownLogic, ScopesState, ScopeSlot, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop }
 
 component Row inherits Rectangle {
     in property <string> text;

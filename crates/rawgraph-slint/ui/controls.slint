@@ -2,6 +2,11 @@ import { ScrollView, LineEdit } from "std-widgets.slint";
 import { Theme, ParamItem, GroupItem } from "types.slint";
 import { RgParamSlider } from "slider.slint";
 import { RgDropdown } from "dropdown.slint";
+import { EditorState, EditorLogic } from "editor_types.slint";
+import { CurveEditor } from "curve_editor.slint";
+import { GradientEditor } from "gradient_editor.slint";
+import { RgColorPicker } from "color_picker.slint";
+import { RgAngleDial } from "angle_dial.slint";
 
 // Small on/off switch.
 component RgSwitch inherits Rectangle {
@@ -51,11 +56,13 @@ component ModeSwitch inherits Rectangle {
 // group Controls.
 component ParamView inherits VerticalLayout {
     in property <ParamItem> p;
+    // The colour picker (kind 4) edits the selected node through EditorState: only node rows may use it.
+    in property <bool> allow-picker;
     callback edited(float);
     callback text-edited(string);
     callback gesture(bool);
     spacing: 0.15rem;
-    if root.p.kind == 0: RgParamSlider {
+    if root.p.kind == 0 || (root.p.kind == 4 && !root.allow-picker): RgParamSlider {
         label: root.p.label;
         text: root.p.text;
         value: root.p.value;
@@ -83,6 +90,37 @@ component ParamView inherits VerticalLayout {
             checked: root.p.value >= 0.5;
             toggled(on) => { root.edited(on ? 1 : 0); }
         }
+    }
+    if root.p.kind == 3: HorizontalLayout {
+        spacing: 0.4rem;
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0;
+            Text {
+                width: parent.width;
+                text: root.p.label;
+                color: Theme.text;
+                font-size: 0.95rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea { double-clicked => { root.edited(root.p.default-value); } }
+        }
+        Text { text: root.p.text + "\u{b0}"; color: Theme.dim; font-size: 0.95rem; vertical-alignment: center; }
+        RgAngleDial {
+            value: root.p.value;
+            minimum: root.p.minimum;
+            maximum: root.p.maximum;
+            default-value: root.p.default-value;
+            edited(v) => { root.edited(v); }
+            gesture(g) => { root.gesture(g); }
+        }
+    }
+    if root.p.kind == 4 && root.allow-picker: HorizontalLayout {
+        spacing: 0.4rem;
+        alignment: start;
+        Text { text: root.p.label; color: Theme.text; font-size: 0.95rem; width: 30%; vertical-alignment: top; overflow: elide; }
+        RgColorPicker { target: 0; picker: EditorState.solid; }
     }
 }
 
@@ -194,7 +232,8 @@ export component Controls inherits Rectangle {
                         text-edited(t) => { root.group-set-param-text(i, t); }
                         gesture(gs) => { root.gesture(gs); }
                     }
-                    // HOOK: replace this placeholder by the `CurveEditor` component (curve node = this row's node).
+                    // HOOK (left as placeholder): EditorState/editors.rs only target the selected node (`app.node`), not a child
+                    // Curves node inside the group, so CurveEditor cannot be wired here without a node-target parameter.
                     if g.kind == 2: Text { text: "Curve editor"; color: Theme.dim; font-size: 0.9rem; }
                     if g.kind == 3: HorizontalLayout {
                         spacing: 0.3rem;
@@ -204,10 +243,13 @@ export component Controls inherits Rectangle {
                 }
                 for p[i] in root.params: ParamView {
                     p: p;
+                    allow-picker: true;
                     edited(v) => { root.set-param(i, v); }
                     text-edited(t) => { root.set-param-text(i, t); }
                     gesture(g) => { root.gesture(g); }
                 }
+                if EditorState.kind == 1: CurveEditor { side: min(root.width - 2rem, 22rem); }
+                if EditorState.kind == 2: GradientEditor { }
             }
         }
         Text { text: root.save-state; color: Theme.dim; font-size: 0.8rem; }

@@ -174,6 +174,32 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
     keyword filter in the gallery, copy button for the full list, icons are simple Slint paths (not `rawgraph-icons`), keyword counts recomputed
     per keystroke (O(images)), no cache of suggestions.
 
+### Specialised Controls editors (done in code, not yet compiled or run; branch `feat/slint-editors`)
+
+* **Curve editor** (`ui/curve_editor.slint`, logic `src/curve_logic.rs`): tabs L R G B S-S H-H H-S (same 7 channels as
+  `CURVE_CHANNELS`, dot on tabs whose curve is not neutral), grid + neutral line + curve as `Path` commands built in Rust
+  (96 samples of `rawgraph_fx::curve_eval`, viewbox 1000x1000). Press on empty space adds a point and drags it, drag moves
+  (x stays between neighbours), release far outside the plot or double-click / right-click a point deletes it (min 2 points),
+  double-click empty space resets the channel (neutral curve; the other channels stay), Hue vs Hue keeps both end points at
+  one height. Stored per channel in `NodeData::CurveSet` (older single `Curve` read and converted on first edit).
+  Missing vs egui: luminance histogram behind the curve, numeric in/out fields of the selected point.
+* **Gradient editor** (`ui/gradient_editor.slint`): ramp image (256x24 RGBA from `GradientRamp::sample`, checkerboard),
+  opacity stops above, colour stops below; click adds, drag moves, double-click deletes (2 minimum); selected stop has
+  position / opacity / midpoint sliders and a colour picker. Scalar start/end ramp params are read as a ramp until first edit.
+* **Colour picker** (`ui/color_picker.slint`): swatch, S/V square, hue strip, new/previous swatches, hex field. Used for the
+  Generator solid colour (one row replaces `solid_r/g/b`) and for gradient stop colours. Out-of-range stored values stay until edited.
+  Missing vs egui: R G B / H S V number fields.
+* **Angle dial** (`ui/angle_dial.slint`): Generator `gradient_angle` and Blur `angle`; drag around the centre (0 right, 90 down),
+  carries on past the range end, arrows step 1 (Shift 10), double-click resets.
+* Wiring: `ui/editor_types.slint` (`EditorState` / `EditorLogic` globals), `src/editors.rs` (reads the selected node, forwards
+  events, stores through `set_data` / `set_param`, pushes visuals; hooked from `refresh_params` and `editors::wire`),
+  `ParamItem.kind` 3 (dial) and 4 (colour). The editors are appended below the parameter rows in `controls.slint`
+  (`EditorState.kind` 1 curves, 2 gradient); the group-Controls worker can place `CurveEditor {}` / `GradientEditor {}` elsewhere.
+* Edits mark the project dirty on every change; `EditorState.gesture` holds Live Save back during a drag. There is no undo history in the Slint
+  frontend yet, so "one undoable edit per drag release" is: one Live Save revision after release.
+* Logic duplicated from `rawgraph-app` (`curve_logic.rs`, `curve_editor.rs`, `color_picker.rs`, `gradient_editor.rs`,
+  `angle_dial.rs`), without egui; fold into a shared crate when egui goes. Tests: `cargo test -p rawgraph-slint curve_logic editor_logic controls`.
+
 ## Shared vs rewritten
 
 Shared unchanged: `rawgraph-core`, `-engine`, `-io`, `-project` (library, resume selection, ThumbCache), `-scopes`,
