@@ -4980,6 +4980,7 @@ dependencies = [
  "half",
  "image",
  "rawgraph-batch",
+ "rawgraph-capture",
  "rawgraph-core",
  "rawgraph-engine",
  "rawgraph-fx",
@@ -4995,7 +4996,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -5012,6 +5012,21 @@ dependencies = [
  "rawgraph-rename",
  "rawgraph-scopes",
  "rayon",
+]
+
+[[package]]
+name = "rawgraph-capture"
+version = "26.11.3"
+dependencies = [
+ "image",
+ "rawgraph-core",
+ "rawgraph-engine",
+ "rawgraph-io",
+ "rawgraph-scopes",
+ "rayon",
+ "tempfile",
+ "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

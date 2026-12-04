@@ -234,7 +234,7 @@ pub struct Session {
     /// Collection info for the graph (filled by the background worker).
     pub collection: CollectionResult,
     /// Runtime of the Live Capture nodes (devices, regions, streams); never saved.
-    pub live: crate::live_capture::LiveCaptures,
+    pub live: rawgraph_capture::LiveCaptures,
     /// Bumped whenever the set of images or their metadata changes.
     pub images_gen: u64,
     capture_cache: Option<(u64, Arc<Vec<ImageId>>, Captures)>,
@@ -586,7 +586,7 @@ impl Session {
         for (id, info) in updates {
             let mut hit = false;
             for entry in self.project.image_mut(id).into_iter().chain(self.scan_map.get_mut(&id)) {
-                if crate::capture_refresh::is_failure_marker(&info) {
+                if rawgraph_capture::is_failure_marker(&info) {
                     // The file could not be read: remember that (no retry at every start), keep the rest.
                     if !entry.capture.focal_read {
                         entry.capture.focal_read = true;
@@ -1701,7 +1701,7 @@ pub mod tests {
         assert_eq!(s.capture_refresh_targets().len(), 3);
         assert!(!s.dirty);
         let before = s.images_gen;
-        let mut job = crate::capture_refresh::CaptureRefresh::start(eframe::egui::Context::default(), s.capture_refresh_targets());
+        let mut job = rawgraph_capture::CaptureRefresh::start(std::sync::Arc::new(|| {}), s.capture_refresh_targets());
         let started = std::time::Instant::now();
         let mut changed = 0;
         loop {
@@ -1736,7 +1736,7 @@ pub mod tests {
         project.image_mut(ids[0]).unwrap().capture.focal_read = false;
         let mut s = Session::new(project, provider());
         assert_eq!(s.capture_refresh_targets().len(), 1);
-        let mut job = crate::capture_refresh::CaptureRefresh::start(eframe::egui::Context::default(), s.capture_refresh_targets());
+        let mut job = rawgraph_capture::CaptureRefresh::start(std::sync::Arc::new(|| {}), s.capture_refresh_targets());
         let started = std::time::Instant::now();
         loop {
             let (items, finished) = job.poll();
@@ -1761,12 +1761,12 @@ pub mod tests {
         let mut s = Session::new(project, provider());
         assert_eq!(s.capture_refresh_targets().len(), 1);
         // The reader reports a failure with the marker.
-        assert_eq!(s.apply_capture_updates(vec![(ids[0], crate::capture_refresh::failure_marker())]), 1);
+        assert_eq!(s.apply_capture_updates(vec![(ids[0], rawgraph_capture::failure_marker())]), 1);
         assert!(s.capture_refresh_targets().is_empty(), "not read again at the next start");
         let c = &s.entry(ids[0]).unwrap().capture;
         assert!(c.focal_read && c.focal_mm.is_none() && c.focal_35mm.is_none());
         assert_eq!(c.iso, Some(400.0), "the rest of the record stays");
-        assert_eq!(s.apply_capture_updates(vec![(ids[0], crate::capture_refresh::failure_marker())]), 0);
+        assert_eq!(s.apply_capture_updates(vec![(ids[0], rawgraph_capture::failure_marker())]), 0);
     }
 
     #[test]

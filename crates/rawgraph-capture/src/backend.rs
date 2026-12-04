@@ -16,11 +16,10 @@
 //! * GDI cannot see DRM/protected surfaces or some exclusive-fullscreen
 //!   content (they come out black); no OS privacy control is bypassed.
 //! * Pixel coordinates are physical only when the process is per-monitor DPI
-//!   aware (eframe/winit is). Otherwise Windows virtualises them consistently
+//!   aware (eframe/winit and Slint's winit backend are). Otherwise Windows virtualises them consistently
 //!   for both the rectangle and the blit, giving a scaled capture.
 //! * Webcam OS privacy settings may deny access; that error is surfaced.
-//! * The first few webcam frames are discarded so auto-exposure can settle.
-// The integration (main.rs) lands separately; keep the module warning-free until then.
+//! * The first few webcam frames are discarded so auto-exposure can settle.// Conversion helpers and the worker are only used by the Windows backends.
 #![allow(dead_code)]
 
 mod convert;

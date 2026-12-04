@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
-use eframe::egui;
 use rawgraph_core::{CaptureInfo, ImageId};
+
+use crate::Notify;
 
 /// Reader threads (metadata reads are small; more threads help on a NAS).
 const THREADS: usize = 4;
@@ -30,13 +31,13 @@ pub struct CaptureRefresh {
 impl CaptureRefresh {
     /// Starts reading the metadata of `targets`. Files that do not exist are
     /// skipped silently. Returns immediately.
-    pub fn start(ctx: egui::Context, targets: Vec<(ImageId, PathBuf)>) -> Self {
+    pub fn start(notify: Notify, targets: Vec<(ImageId, PathBuf)>) -> Self {
         let (tx, rx) = channel();
         let total = targets.len();
         let targets = Arc::new(targets);
         let next = Arc::new(AtomicUsize::new(0));
         for n in 0..THREADS.min(total.max(1)) {
-            let (tx, targets, next, ctx) = (tx.clone(), targets.clone(), next.clone(), ctx.clone());
+            let (tx, targets, next, notify) = (tx.clone(), targets.clone(), next.clone(), notify.clone());
             let _ = std::thread::Builder::new().name(format!("rawgraph-capture-{n}")).spawn(move || loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some((id, path)) = targets.get(i) else { break };
@@ -49,7 +50,7 @@ impl CaptureRefresh {
                     break;
                 }
                 if i % 32 == 0 {
-                    ctx.request_repaint();
+                    notify();
                 }
             });
         }
@@ -85,7 +86,7 @@ mod tests {
             targets.push((ImageId(i + 1), p));
         }
         targets.push((ImageId(99), dir.path().join("missing.png")));
-        let mut job = CaptureRefresh::start(egui::Context::default(), targets);
+        let mut job = CaptureRefresh::start(std::sync::Arc::new(|| {}), targets);
         let started = Instant::now();
         let mut got = Vec::new();
         loop {

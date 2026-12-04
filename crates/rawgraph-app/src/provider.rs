@@ -547,6 +547,12 @@ impl ImageProvider for FileProvider {
     }
 }
 
+impl rawgraph_capture::LiveSink for FileProvider {
+    fn set_live(&self, id: ImageId, frame: Arc<ImageBuf>) { FileProvider::set_live(self, id, frame) }
+    fn clear_live(&self, id: ImageId) { FileProvider::clear_live(self, id) }
+    fn preview_size(&self) -> u32 { FileProvider::preview_size(self) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
