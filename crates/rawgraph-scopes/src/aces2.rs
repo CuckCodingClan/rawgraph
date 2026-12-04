@@ -526,3 +526,141 @@ fn build_hue_table(t: &mut [f32; TABLE], hues: &[f32; 12], unique: usize) {
     t[UPPER_WRAP] = t[1] + HUE_LIMIT;
     t[UPPER_WRAP + 1] = t[2] + HUE_LIMIT;
 }
+
+/// `find_display_cusp_for_hue`; `previous` = (upper corner, t) of the last call.
+fn display_cusp(hue: f32, rgb_c: &[F3; TOTAL_CORNERS], jmh_c: &[F3; TOTAL_CORNERS], p: &JMhParams, previous: &mut (usize, f32)) -> [f32; 2] {
+    let mut upper_corner = 1;
+    for i in 1..TOTAL_CORNERS {
+        if jmh_c[i][2] > hue {
+            upper_corner = i;
+            break;
+        }
+    }
+    let lower_corner = upper_corner - 1;
+    if jmh_c[lower_corner][2] == hue {
+        return [jmh_c[lower_corner][0], jmh_c[lower_corner][1]];
+    }
+    let (cl, cu) = (rgb_c[lower_corner], rgb_c[upper_corner]);
+    let mut lower_t = if upper_corner == previous.0 { previous.1 } else { 0.0 };
+    let mut upper_t = 1.0f32;
+    let lerp3 = |t: f32| [lerpf(cl[0], cu[0], t), lerpf(cl[1], cu[1], t), lerpf(cl[2], cu[2], t)];
+    while upper_t - lower_t > DISPLAY_CUSP_TOLERANCE {
+        let s = (lower_t + upper_t) / 2.0;
+        let jmh = rgb_to_jmh(lerp3(s), p);
+        if jmh[2] < jmh_c[lower_corner][2] {
+            upper_t = s;
+        } else if jmh[2] >= jmh_c[upper_corner][2] {
+            lower_t = s;
+        } else if jmh[2] > hue {
+            upper_t = s;
+        } else {
+            lower_t = s;
+        }
+    }
+    let s = (lower_t + upper_t) / 2.0;
+    let jmh = rgb_to_jmh(lerp3(s), p);
+    *previous = (upper_corner, s);
+    [jmh[0], jmh[1]]
+}
+
+/// `build_cusp_table`: rows (J, M, upper-hull gamma slot filled later).
+fn build_cusp_table(hues: &[f32; TABLE], rgb_c: &[F3; TOTAL_CORNERS], jmh_c: &[F3; TOTAL_CORNERS], p: &JMhParams) -> [F3; TABLE] {
+    let mut prev = (0usize, 0.0f32);
+    let mut t = [[0.0f32; 3]; TABLE];
+    for i in 1..UPPER_WRAP {
+        let jm = display_cusp(hues[i], rgb_c, jmh_c, p, &mut prev);
+        t[i] = [jm[0], jm[1] * (1.0 + SMOOTH_M * SMOOTH_CUSPS), hues[i]];
+    }
+    t[0] = [t[NOMINAL][0], t[NOMINAL][1], hues[0]];
+    t[UPPER_WRAP] = [t[1][0], t[1][1], hues[UPPER_WRAP]];
+    t[UPPER_WRAP + 1] = [t[2][0], t[2][1], hues[UPPER_WRAP + 1]];
+    t
+}
+
+/// `make_reach_m_table`.
+fn make_reach_m_table(p: &JMhParams, limit_j_max: f32) -> [f32; TABLE] {
+    let mut t = [0.0f32; TABLE];
+    for i in 0..NOMINAL {
+        let hue = i as f32;
+        let (search_range, search_max) = (50.0f32, 1300.0f32);
+        let (mut low, mut high) = (0.0f32, search_range);
+        let mut outside = false;
+        let below_zero = |m: f32| jmh_to_rgb([limit_j_max, m, hue], p).iter().any(|v| *v < 0.0);
+        while !outside && high < search_max {
+            outside = below_zero(high);
+            if !outside {
+                low = high;
+                high += search_range;
+            }
+        }
+        while high - low > 1e-2 {
+            let s = (high + low) / 2.0;
+            if below_zero(s) {
+                high = s;
+            } else {
+                low = s;
+            }
+        }
+        t[i + 1] = high;
+    }
+    t[0] = t[NOMINAL];
+    t[UPPER_WRAP] = t[1];
+    t[UPPER_WRAP + 1] = t[2];
+    t
+}
+
+fn reach_m_from_table(h: f32, rt: &[f32; TABLE]) -> f32 {
+    let base = h as usize;
+    let t = h - base as f32;
+    let lo = (base + 1).min(UPPER_WRAP);
+    lerpf(rt[lo], rt[lo + 1], t)
+}
+
+// ---- gamut compression ----------------------------------------------------------------------
+
+fn get_focus_gain(j: f32, analytical_threshold: f32, limit_j_max: f32, focus_dist: f32) -> f32 {
+    let mut gain = limit_j_max * focus_dist;
+    if j > analytical_threshold {
+        let adj = ((limit_j_max - analytical_threshold) / (limit_j_max - j).max(0.0001)).log10();
+        gain *= adj * adj + 1.0;
+    }
+    gain
+}
+
+fn solve_j_intersect(j: f32, m: f32, focus_j: f32, max_j: f32, slope_gain: f32) -> f32 {
+    let ms = m / slope_gain;
+    let a = ms / focus_j;
+    if j < focus_j {
+        let b = 1.0 - ms;
+        let c = -j;
+        let root = (b * b - 4.0 * a * c).sqrt();
+        -2.0 * c / (b + root)
+    } else {
+        let b = -(1.0 + ms + max_j * a);
+        let c = max_j * ms + j;
+        let root = (b * b - 4.0 * a * c).sqrt();
+        -2.0 * c / (b - root)
+    }
+}
+
+fn smin_scaled(a: f32, b: f32, scale_reference: f32) -> f32 {
+    let s = SMOOTH_CUSPS * scale_reference;
+    let h = (s - (a - b).abs()).max(0.0) / s;
+    a.min(b) - h * h * h * s * (1.0 / 6.0)
+}
+
+fn compression_vector_slope(j_int: f32, focus_j: f32, limit_j: f32, slope_gain: f32) -> f32 {
+    let dir = if j_int < focus_j { j_int } else { limit_j - j_int };
+    dir * (j_int - focus_j) / (focus_j * slope_gain)
+}
+
+fn line_boundary_m(j_axis: f32, slope: f32, inv_gamma: f32, j_max: f32, m_max: f32, j_ref: f32) -> f32 {
+    let shifted = j_ref * (j_axis / j_ref).powf(inv_gamma);
+    shifted * m_max / (j_max - slope * m_max)
+}
+
+fn gamut_boundary_m(cusp: [f32; 2], j_max: f32, g_top_inv: f32, g_bot_inv: f32, j_src: f32, slope: f32, j_cusp: f32) -> f32 {
+    let lower = line_boundary_m(j_src, slope, g_bot_inv, cusp[0], cusp[1], j_cusp);
+    let upper = line_boundary_m(j_max - j_src, -slope, g_top_inv, j_max - cusp[0], cusp[1], j_max - j_cusp);
+    smin_scaled(lower, upper, cusp[1])
+}
