@@ -33,6 +33,14 @@ cargo run --release -p rawgraph-app -- --open-folder <folder with RAW files>
 cargo test --workspace
 ```
 
+The ONNX depth / normal models are the cargo feature `depth-model` (on by default in `rawgraph-engine`, `rawgraph-app`, `rawgraph-slint`, `rawgraph-batch`). `ort` has no prebuilt ONNX Runtime for every target, so for example the cross build for Windows gnullvm turns it off. The Depth Map and Normal Map nodes still exist (projects load) but fail with "Depth model not available in this build":
+
+```text
+cargo build --target x86_64-pc-windows-gnullvm -p rawgraph-slint --no-default-features
+```
+
+Turning the feature off also drops `ort`, `ureq` (rustls, `ring`) and `sha2`, which are only used for the model. Other C-built dependencies may still need a cross C compiler on `PATH` (for example `x86_64-w64-mingw32-clang`).
+
 For quick testing on Windows, double-click `RawGraph Dev.cmd` in the repository root (or press Ctrl+Shift+B in VS Code). It builds and runs the current source checkout with the `iter` profile: release optimisation without link-time optimisation and with incremental compilation, for quicker rebuilds after the first compile. Build output goes to the local disk (`%LOCALAPPDATA%\rawgraph-target`; set `RAWGRAPH_TARGET` to change it), because compiling into a network share is much slower. Shipped preview builds still use `--release`. If the build fails, the window stays open to show the error.
 
 CI (`.github/workflows/ci.yml`): Linux clippy + tests on every push to `main` and every pull request, Windows tests on pull requests, macOS only when started manually.

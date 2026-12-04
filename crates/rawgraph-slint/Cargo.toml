@@ -8,9 +8,14 @@ publish.workspace = true
 name = "rawgraph-slint"
 path = "src/main.rs"
 
+[features]
+default = ["depth-model"]
+# ONNX depth / normal models (off for targets without prebuilt ONNX Runtime, e.g. gnullvm).
+depth-model = ["rawgraph-engine/depth-model"]
+
 [dependencies]
 rawgraph-core.workspace = true
-rawgraph-engine = { path = "../rawgraph-engine" }
+rawgraph-engine = { path = "../rawgraph-engine", default-features = false }
 rawgraph-io = { path = "../rawgraph-io" }
 rawgraph-project = { path = "../rawgraph-project" }
 rawgraph-scopes = { path = "../rawgraph-scopes" }

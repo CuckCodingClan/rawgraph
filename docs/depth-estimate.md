@@ -30,6 +30,8 @@ The model file is not part of the installer. The first time a Depth Map is evalu
 
 RawGraph depends on [`ort`](https://crates.io/crates/ort) `=2.0.0-rc.15` (MIT OR Apache-2.0; ONNX Runtime 1.31 is MIT) with `download-binaries`. Its build script downloads a prebuilt, statically linked ONNX Runtime for the target from `cdn.pyke.io`, checks it against the hash table inside the crate, and caches it in the user cache directory. So `cargo run` on Windows x64 MSVC needs no manual DLL install, but the **first build needs internet access** to `cdn.pyke.io`. For offline builds or your own ONNX Runtime see the `ort` linking documentation (`ORT_LIB_PATH`, `ORT_SKIP_DOWNLOAD`). The model download uses rustls, not OpenSSL or the system TLS stack. RawGraph uses the CPU execution provider only.
 
+Cargo feature `depth-model` (default on) gates `ort`, the model download (`ureq`/rustls) and the SHA-256 check. Without it (`--no-default-features` on `rawgraph-app`, `rawgraph-slint` or `rawgraph-batch`) the nodes stay in the graph, but evaluating them returns "Depth model not available in this build". Cross build: `cargo build --target x86_64-pc-windows-gnullvm -p rawgraph-slint --no-default-features`.
+
 ## Model provenance
 
 The published [onnx-community/depth-anything-v2-small](https://huggingface.co/onnx-community/depth-anything-v2-small) model is Apache-2.0; the [original project](https://github.com/DepthAnything/Depth-Anything-V2#license) confirms Small is Apache-2.0 (larger variants differ). Pinned revision `4472b7362082ad9968fee890ca0f1e5aca36b93d`, file `onnx/model.onnx`, 99,060,839 bytes, SHA-256 `afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c`. The pin is `DEPTH_ANYTHING_V2_SMALL` in `crates/rawgraph-engine/src/onnx.rs`.

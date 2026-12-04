@@ -6,6 +6,9 @@ until Slint reaches parity; both open the **same project library** (`projects.sq
 
 Slint is pinned to `=1.19.1` (features `std`, `backend-winit`, `renderer-software`, `compat-1-2`). Launch with `RawGraph Slint.cmd`.
 
+Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth model is off):
+`cargo build --target x86_64-pc-windows-gnullvm -p rawgraph-slint --no-default-features`.
+
 ## Phases
 
 1. **Milestone 1 (this crate).** Project picker, gallery strip with background thumbnails, node list of the project
