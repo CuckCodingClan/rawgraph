@@ -769,3 +769,128 @@ fn gamut_compress(jmh: F3, sr: &Resolved, t: &Tables, invert: bool) -> F3 {
     }
     compress_gamut(jmh, jx, sr, t.focus_dist, &hd, true)
 }
+
+fn hue_search_range(cusp: &[F3; TABLE]) -> (i32, i32) {
+    let (mut lo, mut hi) = (0i32, 1i32);
+    for i in 1..UPPER_WRAP {
+        let pos = 1 + cusp[i][2] as usize;
+        let d = i as i32 - pos as i32;
+        lo = lo.min(d);
+        hi = hi.max(d + 1);
+    }
+    (lo, hi)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_gamma_fit(
+    jm_cusp: [f32; 2],
+    data: &[(F3, f32, f32, f32); 5],
+    top_inv: f32,
+    peak: f32,
+    limit_j: f32,
+    lower_inv: f32,
+    limit_p: &JMhParams,
+) -> bool {
+    let lum_limit = peak / REF_LUM;
+    for (test, j_src, slope, j_cusp) in data {
+        let m = gamut_boundary_m(jm_cusp, limit_j, top_inv, lower_inv, *j_src, *slope, *j_cusp);
+        let j = j_src + slope * m;
+        let rgb = jmh_to_rgb([j, m, test[2]], limit_p);
+        if !rgb.iter().any(|v| *v > lum_limit) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `make_upper_hull_gamma`.
+fn make_upper_hull_gamma(hues: &[f32; TABLE], cusp: &mut [F3; TABLE], peak: f32, limit_j: f32, mid_j: f32, focus_dist: f32, lower_inv: f32, limit_p: &JMhParams) {
+    for i in 1..UPPER_WRAP {
+        let hue = hues[i];
+        let jm = [cusp[i][0], cusp[i][1]];
+        let at = lerpf(jm[0], limit_j, FOCUS_GAIN_BLEND);
+        let focus_j = compute_focus_j(jm[0], mid_j, limit_j);
+        let data: [(F3, f32, f32, f32); 5] = [0.01f32, 0.1, 0.5, 0.8, 0.99].map(|pos| {
+            let tj = lerpf(jm[0], limit_j, pos);
+            let sg = get_focus_gain(tj, at, limit_j, focus_dist);
+            let js = solve_j_intersect(tj, jm[1], focus_j, limit_j, sg);
+            ([tj, jm[1], hue], js, compression_vector_slope(js, focus_j, limit_j, sg), solve_j_intersect(jm[0], jm[1], focus_j, limit_j, sg))
+        });
+        let pred = |g: f32| evaluate_gamma_fit(jm, &data, 1.0 / g, peak, limit_j, lower_inv, limit_p);
+        let (mut low, mut high) = (GAMMA_MIN, GAMMA_MIN + GAMMA_SEARCH_STEP);
+        let mut outside = false;
+        while !outside && high < GAMMA_MAX {
+            if !pred(high) {
+                low = high;
+                high += GAMMA_SEARCH_STEP;
+            } else {
+                outside = true;
+            }
+        }
+        while high - low > GAMMA_ACCURACY {
+            let t = (high + low) / 2.0;
+            if pred(t) { high = t } else { low = t }
+        }
+        cusp[i][2] = 1.0 / high;
+    }
+    cusp[0][2] = cusp[NOMINAL][2];
+    cusp[UPPER_WRAP][2] = cusp[1][2];
+    cusp[UPPER_WRAP + 1][2] = cusp[2][2];
+}
+
+/// Everything the transform needs for one target (peak luminance, limiting primaries).
+pub struct Aces2 {
+    peak: f32,
+    p_in: JMhParams,
+    p_out: JMhParams,
+    ts: ToneScale,
+    chroma: ChromaParams,
+    limit_j_max: f32,
+    model_gamma_inv: f32,
+    tables: Tables,
+    ap1_to_ap0: M33,
+    ap0_to_ap1: M33,
+    /// Linear AP1 (= ACEScg) -> linear limiting RGB is not constant: this converts the
+    /// core output (limiting RGB, 1.0 = peak/100) to linear Rec.709 for display.
+    limit_to_709: M33,
+}
+
+impl Aces2 {
+    /// Build the tables for `peak` nits and the limiting primaries (`init_*` functions).
+    pub fn new(peak: f32, limiting: &Primaries) -> Self {
+        let p_in = init_jmh_params(&AP0);
+        let p_out = init_jmh_params(limiting);
+        let ts = ToneScale::new(peak);
+        let reach_p = init_jmh_params(&AP1);
+        let limit_j_max = y_to_j(peak, &p_in);
+        let model_gamma_inv = (1.0 / model_gamma()) as f32;
+        let reach = make_reach_m_table(&reach_p, limit_j_max);
+        let chroma = init_chroma(peak, &ts);
+        let mid_j = y_to_j(ts.c_t * REF_LUM, &p_in);
+        let focus_dist = FOCUS_DISTANCE + FOCUS_DISTANCE * FOCUS_DISTANCE_SCALING * ts.log_peak;
+        let g_bot_inv = 1.0 / (1.14 + 0.07 * ts.log_peak);
+        let (rgb_c, jmh_c) = limiting_corners(&p_out, peak);
+        let reach_c = reach_corners(&reach_p, limit_j_max, ts.forward_limit);
+        let (sorted, unique) = sorted_hues(&reach_c, &jmh_c);
+        let mut hue = [0.0f32; TABLE];
+        build_hue_table(&mut hue, &sorted, unique);
+        let mut cusp = build_cusp_table(&hue, &rgb_c, &jmh_c, &p_out);
+        let search = hue_search_range(&cusp);
+        make_upper_hull_gamma(&hue, &mut cusp, peak, limit_j_max, mid_j, focus_dist, g_bot_inv, &p_out);
+        let ap1_to_ap0 = mul(&invert(&xyz_of(&AP0)), &xyz_of(&AP1));
+        let limit_to_709 = mul(&invert(&xyz_of(&REC709)), &xyz_of(limiting));
+        Self {
+            peak,
+            p_in,
+            p_out,
+            ts,
+            chroma,
+            limit_j_max,
+            model_gamma_inv,
+            tables: Tables { hue, cusp, reach, mid_j, focus_dist, g_bot_inv, search },
+            ap1_to_ap0: m32(&ap1_to_ap0),
+            ap0_to_ap1: m32(&invert(&ap1_to_ap0)),
+            limit_to_709: m32(&limit_to_709),
+        }
+    }
+}
