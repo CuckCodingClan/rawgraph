@@ -219,3 +219,161 @@ pub fn aab_to_rgb(aab: F3, p: &JMhParams) -> F3 {
 pub fn jmh_to_rgb(jmh: F3, p: &JMhParams) -> F3 {
     aab_to_rgb(jmh_to_aab(jmh, p), p)
 }
+
+/// `ToneScaleParams` / `init_ToneScaleParams`.
+#[derive(Clone, Debug)]
+pub struct ToneScale {
+    n: f32,
+    n_r: f32,
+    g: f32,
+    t_1: f32,
+    c_t: f32,
+    s_2: f32,
+    m_2: f32,
+    pub forward_limit: f32,
+    inverse_limit: f32,
+    log_peak: f32,
+}
+
+impl ToneScale {
+    pub fn new(peak: f32) -> Self {
+        let n = peak;
+        let (n_r, g, c, c_d, w_g, t_1) = (100.0f32, 1.15f32, 0.18f32, 10.013f32, 0.14f32, 0.04f32);
+        let (r_hit_min, r_hit_max) = (128.0f32, 896.0f32);
+        let r_hit = r_hit_min + (r_hit_max - r_hit_min) * ((n / n_r).ln() / (10000.0f32 / 100.0).ln());
+        let m_0 = n / n_r;
+        let m_1 = 0.5 * (m_0 + (m_0 * (m_0 + 4.0 * t_1)).sqrt());
+        let u = ((r_hit / m_1) / ((r_hit / m_1) + 1.0)).powf(g);
+        let m = m_1 / u;
+        let w_i = (n / 100.0).ln() / 2.0f32.ln();
+        let c_t = c_d / n_r * (1.0 + w_i * w_g);
+        let g_ip = 0.5 * (c_t + (c_t * (c_t + 4.0 * t_1)).sqrt());
+        let g_ipp2 = -(m_1 * (g_ip / m).powf(1.0 / g)) / ((g_ip / m).powf(1.0 / g) - 1.0);
+        let w_2 = c / g_ipp2;
+        let s_2 = w_2 * m_1 * REF_LUM;
+        let u_2 = ((r_hit / m_1) / ((r_hit / m_1) + w_2)).powf(g);
+        let m_2 = m_1 / u_2;
+        Self {
+            n,
+            n_r,
+            g,
+            t_1,
+            c_t,
+            s_2,
+            m_2,
+            forward_limit: 8.0 * r_hit,
+            inverse_limit: n / (u_2 * n_r),
+            log_peak: (n / n_r).log10(),
+        }
+    }
+
+    fn fwd(&self, y: f32) -> f32 {
+        let f = self.m_2 * (y / (y + self.s_2)).powf(self.g);
+        (f * f / (f + self.t_1)).max(0.0) * self.n_r
+    }
+    fn inv(&self, y: f32) -> f32 {
+        let z = (y / REF_LUM).min(self.inverse_limit).max(0.0);
+        let f = (z + (z * (4.0 * self.t_1 + z)).sqrt()) / 2.0;
+        self.s_2 / ((self.m_2 / f).powf(1.0 / self.g) - 1.0)
+    }
+}
+
+pub fn tonescale_fwd(j: f32, p: &JMhParams, t: &ToneScale) -> f32 {
+    y_to_j_abs(t.fwd(j_to_y(j.abs(), p)), p).copysign(j)
+}
+pub fn tonescale_inv(j: f32, p: &JMhParams, t: &ToneScale) -> f32 {
+    y_to_j_abs(t.inv(j_to_y(j.abs(), p)), p).copysign(j)
+}
+pub fn tonescale_a_to_j_fwd(a: f32, p: &JMhParams, t: &ToneScale) -> f32 {
+    y_to_j_abs(t.fwd(a_to_y(a, p)), p).copysign(a)
+}
+
+/// `ChromaCompressParams`.
+#[derive(Clone, Debug)]
+struct ChromaParams {
+    sat: f32,
+    sat_thr: f32,
+    compr: f32,
+    scale: f32,
+}
+
+fn init_chroma(peak: f32, t: &ToneScale) -> ChromaParams {
+    ChromaParams {
+        compr: CHROMA_COMPRESS + CHROMA_COMPRESS * CHROMA_COMPRESS_FACT * t.log_peak,
+        sat: (CHROMA_EXPAND - CHROMA_EXPAND * CHROMA_EXPAND_FACT * t.log_peak).max(0.2),
+        sat_thr: CHROMA_EXPAND_THR / t.n,
+        scale: (0.03379 * peak).powf(0.30596) - 0.45135,
+    }
+}
+
+pub fn chroma_compress_norm(cos1: f32, sin1: f32, scale: f32) -> f32 {
+    let cos2 = 2.0 * cos1 * cos1 - 1.0;
+    let sin2 = 2.0 * cos1 * sin1;
+    let cos3 = 4.0 * cos1 * cos1 * cos1 - 3.0 * cos1;
+    let sin3 = 3.0 * sin1 - 4.0 * sin1 * sin1 * sin1;
+    let m = 11.34072 * cos1 + 16.46899 * cos2 + 7.88380 * cos3 + 14.66441 * sin1 - 6.37224 * sin2
+        + 9.19364 * sin3
+        + 77.12896;
+    m * scale
+}
+
+fn toe_fwd(x: f32, limit: f32, k1_in: f32, k2_in: f32) -> f32 {
+    if x > limit {
+        return x;
+    }
+    let k2 = k2_in.max(0.001);
+    let k1 = (k1_in * k1_in + k2 * k2).sqrt();
+    let k3 = (limit + k1) / (limit + k2);
+    let minus_b = k3 * x - k1;
+    let minus_ac = k2 * k3 * x;
+    0.5 * (minus_b + (minus_b * minus_b + 4.0 * minus_ac).sqrt())
+}
+fn toe_inv(x: f32, limit: f32, k1_in: f32, k2_in: f32) -> f32 {
+    if x > limit {
+        return x;
+    }
+    let k2 = k2_in.max(0.001);
+    let k1 = (k1_in * k1_in + k2 * k2).sqrt();
+    let k3 = (limit + k1) / (limit + k2);
+    (x * x + k1 * x) / (k3 * (x + k2))
+}
+
+/// `ResolvedSharedCompressionParameters`.
+#[derive(Clone, Copy)]
+struct Resolved {
+    limit_j_max: f32,
+    model_gamma_inv: f32,
+    reach_max_m: f32,
+}
+
+fn chroma_compress_fwd(jmh: F3, j_ts: f32, mnorm: f32, pr: &Resolved, pc: &ChromaParams) -> F3 {
+    let [j, m, h] = jmh;
+    let mut m_cp = m;
+    if m != 0.0 {
+        let nj = j_ts / pr.limit_j_max;
+        let snj = (1.0 - nj).max(0.0);
+        let limit = nj.powf(pr.model_gamma_inv) * pr.reach_max_m / mnorm;
+        m_cp = m * (j_ts / j).powf(pr.model_gamma_inv);
+        m_cp /= mnorm;
+        m_cp = limit - toe_fwd(limit - m_cp, limit - 0.001, snj * pc.sat, (nj * nj + pc.sat_thr).sqrt());
+        m_cp = toe_fwd(m_cp, limit, nj * pc.compr, snj);
+        m_cp *= mnorm;
+    }
+    [j_ts, m_cp, h]
+}
+
+fn chroma_compress_inv(jmh: F3, j: f32, mnorm: f32, pr: &Resolved, pc: &ChromaParams) -> F3 {
+    let [j_ts, m_cp, h] = jmh;
+    let mut m = m_cp;
+    if m_cp != 0.0 {
+        let nj = j_ts / pr.limit_j_max;
+        let snj = (1.0 - nj).max(0.0);
+        let limit = nj.powf(pr.model_gamma_inv) * pr.reach_max_m / mnorm;
+        m = m_cp / mnorm;
+        m = toe_inv(m, limit, nj * pc.compr, snj);
+        m = limit - toe_inv(limit - m, limit - 0.001, snj * pc.sat, (nj * nj + pc.sat_thr).sqrt());
+        m *= mnorm;
+        m *= (j_ts / j).powf(-pr.model_gamma_inv);
+    }
+    [j, m, h]
+}
