@@ -521,6 +521,7 @@ pub struct App {
     scope_worker_ms: f32,
     prefetch: Prefetcher,
     idle_preview: crate::idle_preview::IdlePreview,
+    warm_sig: Option<(u64, u64, u64, Option<ImageId>, Option<NodeId>, u32, u64, usize)>,
     workspace: Workspace,
     viewer_win: AuxWindow,
     clean_win: AuxWindow,
@@ -860,6 +861,7 @@ impl App {
             scope_worker_ms: 0.0,
             prefetch,
             idle_preview,
+            warm_sig: None,
             workspace,
             viewer_win: AuxWindow::from_state(viewer_state),
             clean_win: AuxWindow::from_state(clean_state),
@@ -1757,18 +1759,38 @@ impl App {
             || self.first_frame.as_ref().is_some_and(ff_driver::Driver::cold);
         if f.image == self.session.current_image() && !cold_bench {
             self.prefetch.request(self.session.neighbours());
-            // A live graph changes by itself: never render it speculatively.
-            if self.bench.is_none() && self.first_frame.is_none() && !self.compare.active() && !self.session.scanning && !self.session.live.any_running() {
-                if let Some((image, node, port)) = self.single_viewer_request() {
-                    let mut images = self.session.neighbours();
-                    for &id in self.session.visible() {
-                        if id != image && !images.contains(&id) { images.push(id); }
-                        if images.len() >= 24 { break; }
-                    }
-                    self.idle_preview.request(self.idle_key(image, node, port), images);
-                }
-            }
+            self.warm_idle_previews();
         }
+    }
+
+    /// Asks the background generator for the viewer pictures of the images most likely opened
+    /// next (neighbours, then the gallery rows around the view, then the list). A live graph
+    /// changes by itself: never rendered speculatively.
+    fn warm_idle_previews(&mut self) {
+        if self.bench.is_some() || self.first_frame.is_some() || self.compare.active() || self.session.scanning || self.session.live.any_running() { return; }
+        let Some((image, node, port)) = self.single_viewer_request() else { return };
+        let images = crate::idle_preview::plan_order(image, &self.session.neighbours(), self.filmstrip.wanted_ids(), self.session.visible(), crate::idle_preview::MAX_IMAGES);
+        self.warm_sig = Some(self.warm_signature());
+        self.idle_preview.request(self.idle_key(image, node, port), images);
+    }
+
+    /// Cheap fingerprint of everything the warmed pictures depend on.
+    fn warm_signature(&self) -> (u64, u64, u64, Option<ImageId>, Option<NodeId>, u32, u64, usize) {
+        (self.session.edit_gen, self.live_bumps, self.session.images_gen, self.session.selected, self.session.selected_node,
+            self.session.provider.preview_size(), rawgraph_core::lut::generation(), self.filmstrip.wanted_ids().len())
+    }
+
+    /// Once per frame: after the picture is shown, restarts the warming whenever something it
+    /// depends on changed (a cancelled job, a new project, a scan that finished) and nothing runs.
+    fn idle_warm_step(&mut self) {
+        let shown = self.last_key.is_some() && self.viewer_render_pending_free();
+        if shown && self.idle_preview.idle() && self.warm_sig != Some(self.warm_signature()) {
+            self.warm_idle_previews();
+        }
+    }
+
+    fn viewer_render_pending_free(&self) -> bool {
+        !self.viewer.awaiting_final() && !self.renderer.pending()
     }
 
     fn idle_key(&self, image: ImageId, node: NodeId, port: Option<usize>) -> crate::idle_preview::Key {
@@ -3712,6 +3734,7 @@ impl eframe::App for App {
         self.submit_if_needed();
         self.submit_detail_if_needed(&ctx, gesture);
         self.update_scan_viewer_priority();
+        self.idle_warm_step();
         let target = self.primary_target();
         self.filmstrip.request_live(&ctx, &mut self.session, target, self.renderer_mode != RendererMode::Cpu && !self.cli.capture());
         self.filmstrip.poll(&ctx);
@@ -4565,6 +4588,42 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(app.viewer.frame_size, [pixels.width, pixels.height]);
+        app.shutdown();
+    }
+
+    #[test]
+    fn idle_warming_restarts_by_itself_and_covers_every_listed_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        app.session.provider.set_preview_size(256);
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        ctx.run_ui(egui::RawInput::default(), |_| app.update_selection_preview(&ctx)).drop_without_applying_deltas();
+        app.submit_if_needed();
+        let until = Instant::now() + Duration::from_secs(60);
+        while app.viewer.awaiting_final() {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "initial render timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Nothing asked for warming yet (no frame went through apply_frame): the step does it.
+        app.idle_warm_step();
+        let current = app.single_viewer_request().unwrap();
+        let others: Vec<_> = app.session.visible().iter().copied().filter(|id| *id != current.0).collect();
+        assert!(!others.is_empty());
+        loop {
+            let ready = others.iter().all(|id| app.idle_preview.has(&app.idle_key(*id, current.1, current.2), *id));
+            if ready && app.idle_preview.idle() { break; }
+            assert!(Instant::now() < until, "idle warming did not cover the list");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Opening any of them now hits the warm picture at full preview size: no low-res stage.
+        let image = *others.last().unwrap();
+        app.session.select_id(image);
+        ctx.run_ui(egui::RawInput::default(), |_| app.update_selection_preview(&ctx)).drop_without_applying_deltas();
+        assert_eq!(app.placeholder_src, "idle viewer preview");
         app.shutdown();
     }
 
