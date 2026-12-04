@@ -2,6 +2,7 @@ mod app;
 mod live_save;
 mod provider;
 mod render;
+mod scopes;
 mod thumbs;
 
 use std::cell::RefCell;
@@ -143,6 +144,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = app::library_path(data_dir);
     let library = Library::open(&path).map_err(|e| format!("Project library unavailable ({}): {e}", path.display()))?;
     let ui = MainWindow::new()?;
+    scopes::init(&ui);
     let provider = Arc::new(Provider::default());
     let renderer = Renderer::spawn(provider.clone(), ui.as_weak());
     let ctx: Shared = Rc::new(RefCell::new(Ctx { app: App::new(library), renderer, provider, epoch: Arc::new(AtomicU64::new(0)) }));

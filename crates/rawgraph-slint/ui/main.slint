@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, ProjectItem, GalleryItem, NodeItem, ParamItem } from "types.slint";
 import { RgSlider } from "slider.slint";
 import { Viewer } from "viewer.slint";
+import { ScopesPanel } from "scopes.slint";
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -37,6 +38,14 @@ export component MainWindow inherits Window {
     in property <image> photo;
     in property <string> status;
     in property <string> save-state;
+    // Scopes panel (src/scopes.rs)
+    in property <image> scope-waveform;
+    in property <image> scope-parade;
+    in property <image> scope-vectorscope;
+    in property <image> scope-histogram;
+    in property <string> scope-readout;
+    in property <[float]> scope-target-x;
+    in property <[float]> scope-target-y;
     in-out property <bool> picking: true;
     callback open-project(string);
     callback select-image(int);
@@ -102,6 +111,16 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                    ScopesPanel {
+                        height: 290px;
+                        waveform: root.scope-waveform;
+                        parade: root.scope-parade;
+                        vectorscope: root.scope-vectorscope;
+                        histogram: root.scope-histogram;
+                        readout: root.scope-readout;
+                        target-x: root.scope-target-x;
+                        target-y: root.scope-target-y;
                     }
                     Text { text: root.save-state; color: Theme.dim; font-size: 11px; }
                 }
