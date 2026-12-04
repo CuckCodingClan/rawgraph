@@ -10,7 +10,7 @@ use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use super::layout::{Kind, Layout, Panel};
 use super::view::{self, Frame, PaneView};
 use super::{needs_resample, spawn_thread, Shared};
-use crate::{MainWindow, ScopeSlot, ScopesState};
+use crate::{MainWindow, ReadoutSpan, ScopeSlot, ScopesState};
 
 thread_local! {
     /// Newest frame shown (UI thread): pictures stay while only the layout / a mode changes.
@@ -39,6 +39,8 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
         hist_stacked: s.hist_stacked,
         freq_2d: s.freq_2d,
         planes: p.planes,
+        hist_clip_lo: p.hist_clip.0,
+        hist_clip_hi: p.hist_clip.1,
         curve_y: p.curves[0].as_str().into(),
         curve_cb: p.curves[1].as_str().into(),
         curve_cr: p.curves[2].as_str().into(),
@@ -59,6 +61,15 @@ fn show(ui: &MainWindow, frame: Frame) {
     st.set_rows(rows as i32);
     st.set_slots(ModelRc::new(VecModel::from(frame.panes.iter().map(slot_of).collect::<Vec<_>>())));
     st.set_readout(SharedString::from(frame.readout.as_str()));
+    let spans: Vec<ReadoutSpan> = frame
+        .spans
+        .iter()
+        .map(|s| {
+            let c = view::tone_rgb(s.tone);
+            ReadoutSpan { text: s.text.as_str().into(), color: slint::Color::from_rgb_u8((c >> 16) as u8, (c >> 8) as u8, c as u8) }
+        })
+        .collect();
+    st.set_spans(ModelRc::new(VecModel::from(spans)));
     LAST.with(|l| *l.borrow_mut() = Some(frame));
 }
 
@@ -76,6 +87,7 @@ fn transition(panel: &Panel) -> Frame {
                 }
             }
             f.readout = old.readout.clone();
+            f.spans = old.spans.clone();
         }
     });
     f

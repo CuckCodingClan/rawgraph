@@ -155,7 +155,10 @@ mod tests {
         assert_eq!(axis_end_label(0, 0), "100 %");
         assert_eq!(spectrum_hover_text(0.5, 0.5), "fx +0 %  fy +0 % Nyquist");
         let h = FreqHover { luma: vec![3.0; 10], width: 2560, height: 1707 };
-        assert!(h.curve_text(0.5).contains("640 lp"), "{}", h.curve_text(0.5));
+        // x = 0.5 lies in ring 5 of 10, whose centre is 55 % (same as egui's freq_view).
+        let t = h.curve_text(0.5);
+        assert!(t.contains("704 lp") && t.starts_with("55 % Nyquist"), "{t}");
+        assert!(h.curve_text(0.01).contains("5 % Nyquist"), "{}", h.curve_text(0.01));
         assert_eq!(FreqHover::default().curve_text(0.5), "");
     }
 }

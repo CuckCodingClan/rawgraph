@@ -211,6 +211,8 @@ struct Shared {
     /// Whether the uncropped region thumbnail is needed (monitor mode).
     thumb_wanted: AtomicBool,
     thumb_at: Mutex<Option<Instant>>,
+    /// Minimum time between two thumbnails, in ms (a field so tests are independent of load).
+    thumb_every_ms: AtomicU64,
     /// Frames per second the capture loop delivers, times ten.
     capture_rate_x10: AtomicU32,
 }
@@ -227,6 +229,7 @@ impl Shared {
             frames: AtomicU64::new(0),
             thumb_wanted: AtomicBool::new(true),
             thumb_at: Mutex::new(None),
+            thumb_every_ms: AtomicU64::new(THUMB_EVERY.as_millis() as u64),
             capture_rate_x10: AtomicU32::new(0),
         })
     }
@@ -241,8 +244,9 @@ fn publish(shared: &Shared, provider: &dyn LiveSink, image: ImageId, frame: Fram
     let region = shared.region.lock().ok().and_then(|r| *r);
     let generation = shared.frames.fetch_add(1, Ordering::Relaxed) + 1;
     let now = Instant::now();
+    let every = Duration::from_millis(shared.thumb_every_ms.load(Ordering::Relaxed));
     let thumb = shared.thumb_wanted.load(Ordering::Relaxed)
-        && shared.thumb_at.lock().ok().is_none_or(|t| (*t).is_none_or(|t| now.saturating_duration_since(t) >= THUMB_EVERY));
+        && shared.thumb_at.lock().ok().is_none_or(|t| (*t).is_none_or(|t| now.saturating_duration_since(t) >= every));
     let thumb = if thumb {
         reduce_rect(&frame, (0, 0, frame.width, frame.height), THUMB_EDGE).inspect(|_| {
             if let Ok(mut at) = shared.thumb_at.lock() { *at = Some(now); }
@@ -758,6 +762,8 @@ mod tests {
     fn the_thumbnail_is_refreshed_at_a_lower_rate_than_the_picture() {
         let provider = TestProvider::default();
         let shared = Shared::new();
+        // A loaded CI machine may take longer than 200 ms between two publishes.
+        shared.thumb_every_ms.store(60_000, Ordering::Relaxed);
         let (_, live, _) = graph();
         let f = frame(8, 8, |_, _| [1, 2, 3]);
         publish(&shared, &provider, generated_image(live), f.clone());

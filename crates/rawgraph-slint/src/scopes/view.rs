@@ -7,7 +7,7 @@ use rawgraph_scope_prep::VECTORSCOPE_SIZE;
 
 use super::freq::{self, FreqHover};
 use super::layout::{Kind, Panel, Slot};
-use super::raster::{hconcat, histogram_raw, Raw};
+use super::raster::{clipped_ends, hconcat, histogram_raw, Raw};
 
 /// Everything one pane shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +25,8 @@ pub struct PaneView {
     pub noise_text: String,
     pub res_text: String,
     pub hover: FreqHover,
+    /// Histogram: the (low, high) end bin runs off the top of the plot.
+    pub hist_clip: (bool, bool),
 }
 
 impl PaneView {
@@ -41,6 +43,7 @@ impl PaneView {
             noise_text: String::new(),
             res_text: String::new(),
             hover: FreqHover::default(),
+            hist_clip: (false, false),
         }
     }
 }
@@ -51,11 +54,47 @@ pub struct Frame {
     pub panel: Panel,
     pub panes: Vec<PaneView>,
     pub readout: String,
+    /// The same line as coloured pieces.
+    pub spans: Vec<readout::ReadoutSpan>,
 }
 
 /// Frame without pictures (layout / kinds already right, data follows).
 pub fn empty_frame(panel: &Panel) -> Frame {
-    Frame { panel: panel.clone(), panes: panel.visible().iter().map(|s| PaneView::empty(*s)).collect(), readout: String::new() }
+    Frame { panel: panel.clone(), panes: panel.visible().iter().map(|s| PaneView::empty(*s)).collect(), readout: String::new(), spans: Vec::new() }
+}
+
+/// Clipping (only the shares when something clips) and mean saturation as coloured pieces:
+/// `hi R<0.1 G0.0 B0.0 Y0.0 · lo R11.9 ... · sat 14 %`.
+pub fn readout_spans(clipping: Option<ClipStats>, saturation: Option<f32>) -> Vec<readout::ReadoutSpan> {
+    let mut out = Vec::new();
+    if let Some(stats) = &clipping {
+        let spans = readout::clip_spans(stats, true);
+        if spans.is_empty() {
+            out.push(readout::ReadoutSpan { text: "no clipping".into(), tone: readout::SpanTone::Label });
+        } else {
+            out.extend(spans);
+        }
+    }
+    if let Some(sat) = saturation {
+        out.extend(readout::saturation_spans(sat, !out.is_empty()));
+    }
+    out
+}
+
+/// Colour (0xRRGGBB) a readout piece is drawn in.
+pub fn tone_rgb(tone: readout::SpanTone) -> u32 {
+    use readout::SpanTone::*;
+    match tone {
+        Label => 0x868b95,
+        Zero => 0x5a5e66,
+        High => 0xf0f0f0,
+        Low => 0x9a9a9a,
+        Red => 0xff6b6b,
+        Green => 0x6bdc7b,
+        Blue => 0x6b9bff,
+        Luma => 0xe0e0e0,
+        Saturation => 0xf0c060,
+    }
 }
 
 /// Clipping (only the shares when something clips) and mean saturation of the first pane that has them.
@@ -81,7 +120,12 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
             v.picture = traces.and_then(hconcat);
         }
         Kind::Vectorscope => v.picture = p.vectorscope.as_ref().and_then(Raw::from_trace),
-        Kind::Histogram => v.picture = p.histogram.as_ref().map(|h| histogram_raw(h, slot.hist_log, slot.hist_stacked)),
+        Kind::Histogram => {
+            v.picture = p.histogram.as_ref().map(|h| histogram_raw(h, slot.hist_log, slot.hist_stacked));
+            if let Some(h) = &p.histogram {
+                v.hist_clip = clipped_ends(&[&h.r, &h.g, &h.b, &h.luma]);
+            }
+        }
         Kind::Frequency => {
             if let Some(f) = &p.frequency {
                 let a = &f.analysis;
@@ -104,7 +148,7 @@ pub fn frame_from(panel: &Panel, prepared: &PreparedScopes) -> Frame {
     let panes = panel.visible().iter().zip(&prepared.panes).map(|(s, p)| pane_view(s, p)).collect();
     let clipping = prepared.clipping.or_else(|| prepared.panes.iter().find_map(|p| p.clipping));
     let saturation = prepared.mean_saturation.or_else(|| prepared.panes.iter().find_map(|p| p.mean_saturation));
-    Frame { panel: panel.clone(), panes, readout: readout_text(clipping, saturation) }
+    Frame { panel: panel.clone(), panes, readout: readout_text(clipping, saturation), spans: readout_spans(clipping, saturation) }
 }
 
 /// Centres of the six 75 % vectorscope targets as fractions (x, y) of the scope picture.
@@ -180,5 +224,16 @@ mod tests {
         assert_eq!(f.panes.len(), 1);
         assert!(f.panes[0].picture.is_none() && f.panes[0].noise_line < 0.0);
         assert_eq!(readout_text(None, None), "");
+        assert!(readout_spans(None, None).is_empty());
+    }
+
+    #[test]
+    fn readout_pieces_join_to_the_plain_line() {
+        let stats = ClipStats { high: [1, 0, 0, 0], samples: 1000, ..Default::default() };
+        let spans = readout_spans(Some(stats), Some(14.0));
+        let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+        assert!(text.contains("hi") && text.ends_with("sat 14 %"), "{text}");
+        assert!(spans.iter().any(|s| s.tone == readout::SpanTone::Red));
+        assert_eq!(readout_spans(None, Some(5.0)).iter().map(|s| s.text.as_str()).collect::<String>(), "sat 5 %");
     }
 }

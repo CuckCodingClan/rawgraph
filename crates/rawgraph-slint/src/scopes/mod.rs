@@ -7,6 +7,7 @@
 //! quickly while frames keep arriving and once more with every pixel after `sched::IDLE`. While a
 //! frequency pane is visible the step is 1 everywhere ([`sample_step`]).
 
+mod axis;
 mod bind;
 mod freq;
 mod layout;
