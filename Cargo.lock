@@ -5147,6 +5147,7 @@ dependencies = [
 name = "rawgraph-slint"
 version = "26.11.3"
 dependencies = [
+ "image",
  "pollster",
  "rawgraph-core",
  "rawgraph-engine",

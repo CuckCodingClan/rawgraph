@@ -3,6 +3,7 @@ import { Theme, ProjectItem, GalleryItem, NodeItem, ParamItem } from "types.slin
 import { RgSlider } from "slider.slint";
 import { Viewer } from "viewer.slint";
 import { ScopesPanel } from "scopes.slint";
+import { Gallery } from "gallery.slint";
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -32,6 +33,8 @@ export component MainWindow inherits Window {
     in property <[ProjectItem]> projects;
     in property <string> project-name;
     in property <[GalleryItem]> gallery;
+    in property <int> gallery-selected: -1;
+    in property <string> gallery-count;
     in property <[NodeItem]> nodes;
     in property <string> node-title;
     in property <[ParamItem]> params;
@@ -49,6 +52,8 @@ export component MainWindow inherits Window {
     in-out property <bool> picking: true;
     callback open-project(string);
     callback select-image(int);
+    callback gallery-key(string) -> bool;
+    callback gallery-filter(int, int, int, int, bool);
     callback select-node(int);
     callback set-param(int, float);
     callback gesture(bool);
@@ -126,30 +131,14 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        // Gallery strip
-        Rectangle {
-            height: 104px;
-            background: Theme.panel;
-            ScrollView {
-                horizontal-scrollbar-policy: as-needed;
-                vertical-scrollbar-policy: always-off;
-                HorizontalLayout {
-                    padding: 8px;
-                    spacing: 6px;
-                    alignment: start;
-                    for g[i] in root.gallery: Rectangle {
-                        width: 112px;
-                        height: 80px;
-                        background: Theme.viewer;
-                        border-width: g.selected ? 2px : 0px;
-                        border-color: Theme.accent;
-                        clip: true;
-                        if g.has-thumb: Image { source: g.thumb; width: parent.width; height: parent.height; image-fit: contain; }
-                        if !g.has-thumb: Text { text: g.name; color: Theme.dim; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { clicked => { root.select-image(i); } }
-                    }
-                }
-            }
+        Gallery {
+            items: root.gallery;
+            selected-index: root.gallery-selected;
+            count-text: root.gallery-count;
+            active: !root.picking;
+            select(i) => { root.select-image(i); }
+            key(t) => { root.gallery-key(t) }
+            filter-changed(rating, flag, label, sort, descending) => { root.gallery-filter(rating, flag, label, sort, descending); }
         }
     }
 

@@ -20,9 +20,14 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
    share the wgpu device with `rawgraph-gpu`: set the wgpu settings in the window's `BackendSelector`, render the
    display transform into a `wgpu::Texture`, and hand it to Slint with `slint::Image::try_from(wgpu::Texture)`
    (Rust API of the feature). Same fit-relative viewer code, no CPU readback. Scopes: `rawgraph-scopes` is already
-   UI-free; replace `rawgraph-scope-views` (egui) by Slint paths or by images rendered in Rust. Gallery: ratings,
-   flags, labels, filter/sort, thumbnail disk-cache sharing (needs a JPEG decoder in the Slint crate or moving the
-   cache codec into `rawgraph-project`).
+   UI-free; replace `rawgraph-scope-views` (egui) by Slint paths or by images rendered in Rust.
+   **Gallery parity (done, `feat/slint-gallery`, not yet built/run):** ratings (0-5), flags (P/X/U), colour labels
+   (6-9, same key again clears) with the egui shortcuts and overlays on the strip; filter bar (minimum rating, flag,
+   label, sort by name/date/rating, direction); Left/Right/Home/End navigation; edits via `Project::image_mut`
+   with Live Save; thumbnails go through the egui app's disk cache (`<data dir>/cache/thumbs`, key
+   `256 | 1<<24`, JPEG q85, 1 GiB budget) using the `image` crate (jpeg only). Logic is in `src/gallery.rs` and
+   `src/app.rs` (unit-tested), UI in `ui/gallery.slint`. Open: keywords/text/ISO filters, multi-selection,
+   move the cache codec into `rawgraph-project` to drop the duplicate in `thumbs.rs`.
 3. **Node graph editor.** Canvas with nodes, wires, groups, undo history; custom Slint element drawing via `Path`
    or a rendered image; interaction logic (hit testing, snapping) written as pure Rust first.
 4. **Remaining panels and tools.** Curves, crop handles, brush, gradient editor, export, keywords, metadata,

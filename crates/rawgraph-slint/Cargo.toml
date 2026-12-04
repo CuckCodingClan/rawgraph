@@ -21,6 +21,8 @@ rawgraph-io = { path = "../rawgraph-io" }
 rawgraph-project = { path = "../rawgraph-project" }
 rawgraph-scope-prep = { path = "../rawgraph-scope-prep" }
 rawgraph-scopes = { path = "../rawgraph-scopes" }
+# Same codec and features as rawgraph-io (JPEG thumbnails of the shared disk cache).
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "renderer-femtovg-wgpu", "unstable-wgpu-30", "compat-1-2"] }
 # The very wgpu rawgraph-gpu and Slint (wgpu 30) share: one crate in the lock file, so the
 # Device/Queue/Texture types are the same on both sides.

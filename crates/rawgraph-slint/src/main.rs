@@ -1,4 +1,5 @@
 mod app;
+mod gallery;
 mod gpu;
 mod live_save;
 mod provider;
@@ -13,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use rawgraph_core::ImageId;
 use rawgraph_project::library::Library;
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
@@ -28,6 +30,10 @@ struct Ctx {
     provider: Arc<Provider>,
     /// Bumped on every project switch; stops the old thumbnail queue.
     epoch: Arc<AtomicU64>,
+    /// Image of each gallery row (filtered and sorted).
+    rows: Vec<ImageId>,
+    /// Thumbnail disk cache shared with the egui app.
+    cache: Option<Arc<rawgraph_project::ThumbCache>>,
 }
 
 type Shared = Rc<RefCell<Ctx>>;
@@ -75,40 +81,61 @@ fn refresh_params(ui: &MainWindow, app: &App) {
     ui.set_params(ModelRc::new(VecModel::from(items)));
 }
 
-fn mark_gallery(ui: &MainWindow, app: &App) {
-    let (Some(p), gallery) = (app.project.as_ref(), ui.get_gallery()) else { return };
-    for (i, e) in p.images().iter().enumerate() {
+fn mark_gallery(ui: &MainWindow, app: &App, rows: &[ImageId]) {
+    let gallery = ui.get_gallery();
+    for (i, id) in rows.iter().enumerate() {
         if let Some(mut row) = gallery.row_data(i) {
-            let selected = app.image == Some(e.id);
+            let selected = app.image == Some(*id);
             if row.selected != selected {
                 row.selected = selected;
                 gallery.set_row_data(i, row);
             }
         }
     }
+    ui.set_gallery_selected(gallery_position(app, rows));
 }
 
-fn request_render(c: &Ctx) {
-    if let (Some(g), Some(node), Some(image)) = (c.app.graph(), c.app.node, c.app.image) {
-        c.renderer.request(g.clone(), node, image);
-    }
+fn gallery_position(app: &App, rows: &[ImageId]) -> i32 {
+    app.image.and_then(|id| rows.iter().position(|r| *r == id)).map_or(-1, |i| i as i32)
 }
 
-fn show_project(ui: &MainWindow, c: &mut Ctx) {
+/// A gallery row without its thumbnail.
+fn gallery_row(app: &App, id: ImageId) -> Option<GalleryItem> {
+    let e = app.project.as_ref()?.image(id)?;
+    Some(GalleryItem {
+        thumb: Image::default(),
+        has_thumb: false,
+        name: e.file_name().into(),
+        selected: app.image == Some(id),
+        id: id.0 as i32,
+        rating: i32::from(e.rating),
+        flag: gallery::flag_index(e.flag),
+        label: gallery::label_index(e.color_label),
+    })
+}
+
+/// Rebuilds the gallery from the filter/sort and restarts the thumbnail queue (a cache hit is cheap).
+fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
+    c.rows = c.app.visible();
     let Some(p) = c.app.project.as_ref() else { return };
-    c.provider.set_images(p.images());
-    ui.set_project_name(c.app.name.clone().into());
-    let items: Vec<GalleryItem> = p
-        .images()
-        .iter()
-        .map(|e| GalleryItem { thumb: Image::default(), has_thumb: false, name: e.file_name().into(), selected: c.app.image == Some(e.id) })
-        .collect();
+    let items: Vec<GalleryItem> = c.rows.iter().filter_map(|id| gallery_row(&c.app, *id)).collect();
     ui.set_gallery(ModelRc::new(VecModel::from(items)));
+    ui.set_gallery_count(format!("{} / {}", c.rows.len(), p.images().len()).into());
+    ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
     let epoch = c.epoch.fetch_add(1, Ordering::SeqCst) + 1;
-    let jobs: Vec<thumbs::Job> = p.images().iter().enumerate().filter(|(_, e)| !e.missing).map(|(index, e)| thumbs::Job { index, path: e.path.clone() }).collect();
+    let jobs: Vec<thumbs::Job> = c
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, id)| {
+            let e = p.image(*id).filter(|e| !e.missing)?;
+            Some(thumbs::Job { index, path: e.path.clone(), hash: e.content_hash.clone() })
+        })
+        .collect();
     let (gate, weak) = (c.epoch.clone(), ui.as_weak());
     thumbs::load(
         jobs,
+        c.cache.clone(),
         {
             let gate = gate.clone();
             move || gate.load(Ordering::SeqCst) != epoch
@@ -128,6 +155,40 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
             });
         },
     );
+}
+
+/// Updates the overlays of one row after an edit (keeps its thumbnail).
+fn update_row(ui: &MainWindow, c: &Ctx, id: ImageId) {
+    let (Some(index), Some(fresh)) = (c.rows.iter().position(|r| *r == id), gallery_row(&c.app, id)) else { return };
+    let gallery = ui.get_gallery();
+    if let Some(mut row) = gallery.row_data(index) {
+        row.rating = fresh.rating;
+        row.flag = fresh.flag;
+        row.label = fresh.label;
+        gallery.set_row_data(index, row);
+    }
+}
+
+fn request_render(c: &Ctx) {
+    if let (Some(g), Some(node), Some(image)) = (c.app.graph(), c.app.node, c.app.image) {
+        c.renderer.request(g.clone(), node, image);
+    }
+}
+
+/// Selects the image of gallery row `index` and shows it.
+fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
+    let id = c.rows.get(index).copied();
+    c.app.select(id, None);
+    mark_gallery(ui, &c.app, &c.rows);
+    refresh_params(ui, &c.app);
+    request_render(c);
+}
+
+fn show_project(ui: &MainWindow, c: &mut Ctx) {
+    let Some(p) = c.app.project.as_ref() else { return };
+    c.provider.set_images(p.images());
+    ui.set_project_name(c.app.name.clone().into());
+    refresh_gallery(ui, c);
     refresh_nodes(ui, &c.app);
     refresh_params(ui, &c.app);
     ui.set_picking(false);
@@ -185,7 +246,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("rawgraph-slint: {backend_note}");
     let provider = Arc::new(Provider::default());
     let renderer = Renderer::spawn(provider.clone(), ui.as_weak(), gpu_ctx);
-    let ctx: Shared = Rc::new(RefCell::new(Ctx { app: App::new(library), renderer, provider, epoch: Arc::new(AtomicU64::new(0)) }));
+    let cache = thumbs::open_cache(&app::thumbs_dir(&path));
+    let ctx: Shared = Rc::new(RefCell::new(Ctx { app: App::new(library), renderer, provider, epoch: Arc::new(AtomicU64::new(0)), rows: Vec::new(), cache }));
 
     let refresh_projects = {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
@@ -240,11 +302,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move |index| {
             let Some(ui) = weak.upgrade() else { return };
             let mut c = ctx.borrow_mut();
-            let id = c.app.project.as_ref().and_then(|p| p.images().get(index as usize).map(|e| e.id));
-            c.app.select(id, None);
-            mark_gallery(&ui, &c.app);
-            refresh_params(&ui, &c.app);
-            request_render(&c);
+            select_row(&ui, &mut c, index.max(0) as usize);
+        }
+    });
+    ui.on_gallery_key({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |text| {
+            let Some(ui) = weak.upgrade() else { return false };
+            let mut c = ctx.borrow_mut();
+            if let Some(cmd) = gallery::key_command(&text) {
+                // Always handled (the key is ours), even when nothing changes.
+                let Some(id) = c.app.image else { return true };
+                if c.app.apply(cmd) {
+                    if c.app.view.edit_changes_list() {
+                        refresh_gallery(&ui, &mut c);
+                    } else {
+                        update_row(&ui, &c, id);
+                    }
+                }
+                return true;
+            }
+            let current = c.app.image.and_then(|id| c.rows.iter().position(|r| *r == id));
+            if let Some(next) = gallery::step(&text, current, c.rows.len()) {
+                if Some(next) != current {
+                    select_row(&ui, &mut c, next);
+                }
+                return true;
+            }
+            false
+        }
+    });
+    ui.on_gallery_filter({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |min_rating, flag, label, sort, descending| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            c.app.view = gallery::View { min_rating, flag, label, sort, descending };
+            refresh_gallery(&ui, &mut c);
         }
     });
     ui.on_select_node({
