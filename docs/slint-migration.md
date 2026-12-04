@@ -25,7 +25,18 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
    (6-9, same key again clears) with the egui shortcuts and overlays on the strip; filter bar (minimum rating, flag,
    label, sort by name/date/rating, direction); Left/Right/Home/End navigation; edits via `Project::image_mut`
    with Live Save; thumbnails go through the egui app's disk cache (`<data dir>/cache/thumbs`, key
-   `256 | 1<<24`, JPEG q85, 1 GiB budget) using the `image` crate (jpeg only). Logic is in `src/gallery.rs` and
+   `256 | 1<<24`, JPEG q85, 1 GiB budget) using the `image` crate (jpeg only).
+  **Thumbnails + vertical grid (`feat/slint-gallery-thumbs`, not yet built/run):** the `Gallery` component is a
+  vertical grid filling its column (1 tile per row below 260 px, 2 up to 340 px, else 3; 4:3 tiles, picture `contain`ed,
+  name only on hover or while there is no picture, elided; flag/label/stars overlays, accent border when selected; only tiles
+  near the viewport are drawn). Host properties: `items`, `selected-index`, `count-text`, `active`, `show-filters` (hide the
+  built-in 3-row filter bar), out `columns`; callbacks `select`, `key`, `filter-changed`, `visible-range(first,last)`.
+  Up/Down move one grid row inside the component, Left/Right/Home/End stay in `gallery::step`. `thumbs::Pool` = half the cores
+  (2-6) of workers fed by `Scheduler` (visible rows first, then nearest); a job = shared disk-cache hit, else
+  `rawgraph_io::load_thumbnail` (same call as the egui `ThumbLoader`) and store. Results reach the model through
+  `upgrade_in_event_loop` and are checked against the row's image id; `replace` (filter change / project switch) drops queued
+  and in-flight results. Decode failures go to stderr (first 10) instead of being swallowed. Previous code: one thread, row
+  order, errors dropped with `.ok()`. Logic is in `src/gallery.rs` and
    `src/app.rs` (unit-tested), UI in `ui/gallery.slint`. Open: keywords/text/ISO filters, multi-selection,
    move the cache codec into `rawgraph-project` to drop the duplicate in `thumbs.rs`.
 3. **Node graph editor.** Canvas with nodes, wires, groups, undo history; custom Slint element drawing via `Path`
