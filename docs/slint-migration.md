@@ -98,7 +98,7 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
 ## Shared vs rewritten
 
 Shared unchanged: `rawgraph-core`, `-engine`, `-io`, `-project` (library, resume selection, ThumbCache), `-scopes`,
-`-gpu`, `-fx`, `-batch`, `-rename`. Rewritten: everything in `rawgraph-app` that touches egui, plus `-scope-views`.
+`-gpu`, `-fx`, `-batch`, `-rename`, `-capture` (Live Capture, see below). Rewritten: everything in `rawgraph-app` that touches egui, plus `-scope-views`.
 
 ## Extraction of frontend-agnostic logic
 
@@ -107,3 +107,21 @@ the file `Provider` (from `provider.rs`), the render worker (from `render.rs`), 
 the project session handling (from `session.rs`). Before phase 3 move these into a library crate (`rawgraph-session`):
 `DataDirs`, `LiveSave`, `FileProvider` + LRU, render worker with coalescing, `Session` (project, selection, dirty,
 `saveable_project`, undo `History`), then make both frontends depend on it and delete the copies.
+
+## Live Capture (`rawgraph-capture`)
+
+Done: the webcam/monitor backends (Windows only; other targets return "only implemented on Windows"), the per-node
+runtime (`LiveCaptures`: Start/Stop, device listing, region crop, rate counters, paused-when-bypassed, latest frame
+wins) and the capture-metadata refresh moved out of `rawgraph-app` into the toolkit-free library `rawgraph-capture`.
+Frontends differ only in two seams: a `Notify` callback (egui: `request_repaint`; Slint: none, a UI timer polls) and
+`LiveSink` implemented on their image provider (`set_live` / `clear_live` / `preview_size`). The egui inspector section
+stays in `rawgraph-app/src/live_capture.rs`; behaviour is unchanged.
+
+Slint: `src/capture.rs` + `ui/capture.slint` (`CaptureState` global, `CapturePanel` at the top of the Controls scroll
+area, shown only when a Live Capture node is selected): source (Webcam/Monitor), Find/Refresh devices, device
+dropdown, Start/Stop, status and "N fps capture · N fps view · N fps scopes". Frames go to `Provider` (live map, `1<<63`
+revision as in egui), the UI timer (8 ms) calls `request_render` when the provider's live revision changed, so the
+render worker coalesces (latest wins). The viewer image of a Live Capture node is its generated image
+(`capture::view_image`, same rule as egui's `image_for_target`). Stop keeps the last frame; project switch clears all.
+Not yet in Slint: monitor region drag preview (`LiveNode::thumb`/`set_region` are ready), project switch from other
+paths than `show_project`, deleting a node while streaming is handled by `LiveCaptures::sync` each tick.

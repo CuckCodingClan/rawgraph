@@ -32,6 +32,12 @@ pub trait LiveSink: Send + Sync {
     fn preview_size(&self) -> u32;
 }
 
+impl<T: LiveSink + ?Sized> LiveSink for Arc<T> {
+    fn set_live(&self, image: ImageId, frame: Arc<ImageBuf>) { (**self).set_live(image, frame) }
+    fn clear_live(&self, image: ImageId) { (**self).clear_live(image) }
+    fn preview_size(&self) -> u32 { (**self).preview_size() }
+}
+
 /// Longest edge of the uncropped preview used to draw the region (never saved).
 const THUMB_EDGE: u32 = 640;
 /// The region thumbnail is only for dragging a rectangle: it is refreshed at most this often.
@@ -288,7 +294,7 @@ fn capture_thread(shared: Arc<Shared>, provider: Arc<dyn LiveSink>, image: Image
                 let now = Instant::now();
                 rate.tick(now);
                 shared.capture_rate_x10.store((rate.rate(now) * 10.0).round() as u32, Ordering::Relaxed);
-                publish(&shared, provider.as_ref(), image, frame);
+                publish(&shared, &*provider, image, frame);
                 notify();
             }
             Err(e) => {
@@ -635,11 +641,11 @@ mod tests {
         caps.nodes.insert(live, node);
         provider.set_live(image, Arc::new(frame_to_image(&frame(2, 2, |_, _| [255, 255, 255])).unwrap()));
         let rev = provider.revision(image);
-        caps.stop(live, provider.as_ref());
+        caps.stop(live, &provider);
         assert!(!caps.nodes[&live].running && caps.nodes[&live].shared.stop.load(Ordering::Acquire));
         assert!(render(&g, exp, &provider).is_ok(), "the viewer keeps the captured picture");
         assert_eq!(provider.revision(image), rev, "a still does not re-render");
-        caps.stop_all(provider.as_ref());
+        caps.stop_all(&provider);
         assert!(provider.live_frame(image).is_none());
     }
 
@@ -651,14 +657,14 @@ mod tests {
         let mut caps = LiveCaptures::default();
         caps.nodes.insert(live, LiveNode::new());
         provider.set_live(image, Arc::new(ImageBuf::new(1, 1)));
-        caps.sync(&g, provider.as_ref());
+        caps.sync(&g, &provider);
         assert!(provider.live_frame(image).is_some());
         g.remove_node(live);
-        caps.sync(&g, provider.as_ref());
+        caps.sync(&g, &provider);
         assert!(provider.live_frame(image).is_none() && caps.nodes.is_empty());
         provider.set_live(image, Arc::new(ImageBuf::new(1, 1)));
         caps.nodes.insert(live, LiveNode::new());
-        caps.stop_all(provider.as_ref());
+        caps.stop_all(&provider);
         assert!(provider.live_frame(image).is_none());
     }
 

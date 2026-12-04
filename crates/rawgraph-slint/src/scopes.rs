@@ -235,6 +235,7 @@ fn image_of(raw: &Option<Raw>) -> Image {
 }
 
 fn apply(ui: &MainWindow, f: Frame) {
+    crate::capture::note_scopes();
     ui.set_scope_waveform(image_of(&f.waveform));
     ui.set_scope_parade(image_of(&f.parade));
     ui.set_scope_vectorscope(image_of(&f.vectorscope));

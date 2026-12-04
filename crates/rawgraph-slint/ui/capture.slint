@@ -1,0 +1,98 @@
+import { Theme } from "types.slint";
+import { RgDropdown } from "dropdown.slint";
+
+// State of the Live Capture section of the Controls panel; src/capture.rs fills it and handles the
+// callbacks. Nothing is captured until `toggle` (Start) is invoked by the user.
+export global CaptureState {
+    in property <bool> shown;
+    // 0 Webcam, 1 Monitor
+    in property <int> mode;
+    in property <[string]> devices;
+    in property <int> device: -1;
+    // Stream open or opening: pickers are locked and the button reads Stop.
+    in property <bool> running;
+    in property <bool> searching;
+    in property <bool> can-start;
+    in property <string> status;
+    in property <string> rates;
+    in property <string> error;
+    callback mode-picked(int);
+    callback find();
+    callback device-picked(int);
+    callback toggle();
+}
+
+component CaptureButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> accent;
+    callback clicked;
+    height: 1.7rem;
+    border-radius: 0.25rem;
+    background: !root.enabled ? Theme.bg : root.accent ? Theme.accent : ta.has-hover ? #3a3d46 : Theme.line;
+    Text {
+        text: root.text;
+        color: !root.enabled ? Theme.dim : root.accent ? #101114 : Theme.text;
+        font-size: 0.9rem;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// A dropdown that shows only the current choice while the stream runs (the device cannot change then).
+component Picker inherits VerticalLayout {
+    in property <[string]> choices;
+    in property <int> current;
+    in property <bool> locked;
+    callback picked(int);
+    if root.locked: Text {
+        text: root.current >= 0 && root.current < root.choices.length ? root.choices[root.current] : "";
+        color: Theme.dim;
+        font-size: 0.95rem;
+        overflow: elide;
+    }
+    if !root.locked: RgDropdown {
+        choices: root.choices;
+        current: root.current;
+        picked(i) => { root.picked(i); }
+    }
+}
+
+// Start/Stop, source kind, device picker and the measured rates of the selected Live Capture node.
+export component CapturePanel inherits VerticalLayout {
+    spacing: 0.35rem;
+    Text {
+        text: "Captures only the device you choose, only after you press Start. Frames stay in memory: nothing is saved or sent.";
+        color: Theme.dim;
+        font-size: 0.8rem;
+        wrap: word-wrap;
+    }
+    Text { text: "Source"; color: Theme.text; font-size: 0.95rem; }
+    Picker {
+        locked: CaptureState.running;
+        choices: ["Webcam", "Monitor"];
+        current: CaptureState.mode;
+        picked(i) => { CaptureState.mode-picked(i); }
+    }
+    CaptureButton {
+        text: CaptureState.searching ? "Searching..." : CaptureState.devices.length == 0 ? "Find devices" : "Refresh devices";
+        enabled: !CaptureState.running && !CaptureState.searching;
+        clicked => { CaptureState.find(); }
+    }
+    if CaptureState.devices.length > 0: Picker {
+        locked: CaptureState.running;
+        choices: CaptureState.devices;
+        current: CaptureState.device;
+        picked(i) => { CaptureState.device-picked(i); }
+    }
+    CaptureButton {
+        text: CaptureState.running ? "Stop" : "Start";
+        accent: !CaptureState.running;
+        enabled: CaptureState.running || CaptureState.can-start;
+        clicked => { CaptureState.toggle(); }
+    }
+    Text { text: CaptureState.status; color: Theme.text; font-size: 0.85rem; wrap: word-wrap; }
+    if CaptureState.rates != "": Text { text: CaptureState.rates; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+    if CaptureState.error != "": Text { text: CaptureState.error; color: #ff786e; font-size: 0.85rem; wrap: word-wrap; }
+}

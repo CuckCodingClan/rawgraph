@@ -59,7 +59,7 @@ pub fn section(ui: &mut egui::Ui, session: &mut crate::session::Session, id: Nod
     ui.horizontal(|ui| {
         if running {
             if ui.button("Stop").clicked() {
-                live.stop(id, provider.as_ref());
+                live.stop(id, &provider);
             }
         } else if ui.add_enabled(device.is_some(), egui::Button::new("Start")).on_hover_text("Open the selected device and show its newest frame").clicked() {
             if let Some(device) = device {

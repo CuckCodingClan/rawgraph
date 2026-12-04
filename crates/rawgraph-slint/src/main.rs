@@ -1,4 +1,5 @@
 mod app;
+mod capture;
 mod controls;
 mod gallery;
 mod gpu;
@@ -38,6 +39,8 @@ struct Ctx {
     /// Thumbnail disk cache shared with the egui app.
     cache: Option<Arc<rawgraph_project::ThumbCache>>,
     graph: GraphUi,
+    /// Live Capture runtime (never saved).
+    capture: capture::Capture,
 }
 
 type Shared = Rc<RefCell<Ctx>>;
@@ -46,6 +49,7 @@ type Shared = Rc<RefCell<Ctx>>;
 /// or view change.
 fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
     ui.set_node_title(c.app.node_title().into());
+    capture::refresh_panel(ui, c);
     let Some(g) = c.app.graph() else { return };
     c.graph.geo = graph_view::Geometry::from_graph(g, c.app.node);
     push_visuals(ui, c);
@@ -299,7 +303,9 @@ fn update_row(ui: &MainWindow, c: &Ctx, id: ImageId) {
 }
 
 fn request_render(c: &Ctx) {
-    if let (Some(g), Some(node), Some(image)) = (c.app.graph(), c.app.node, c.app.image) {
+    if let (Some(g), Some(node)) = (c.app.graph(), c.app.node) {
+        // A Live Capture view shows its own generated picture, not the selected photo.
+        let Some(image) = capture::view_image(g, node, c.app.image, &c.provider) else { return };
         c.renderer.request(g.clone(), node, image);
     }
 }
@@ -314,6 +320,7 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
 }
 
 fn show_project(ui: &MainWindow, c: &mut Ctx) {
+    capture::stop_all(c);
     let Some(p) = c.app.project.as_ref() else { return };
     c.provider.set_images(p.images());
     ui.set_project_name(c.app.name.clone().into());
@@ -392,6 +399,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rows: Vec::new(),
         cache,
         graph: GraphUi::default(),
+        capture: capture::Capture::default(),
     }));
 
     let refresh_projects = {
@@ -652,6 +660,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             CloseRequestResponse::HideWindow
         }
     });
+    let _capture_timer = capture::install(&ui, &ctx);
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
