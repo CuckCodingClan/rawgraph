@@ -414,6 +414,11 @@ enum Next {
 /// Blocks for one message (until `deadline` when given), then drains the queue and keeps only
 /// the newest render request. A dump request that follows stays queued in `stash`.
 fn next_message(rx: &Receiver<Msg>, stash: &mut Option<Msg>, deadline: Option<Instant>) -> Next {
+    // A due reading goes first: a live source keeps the queue busy, and a reading that waits for
+    // an empty queue would never run.
+    if stash.is_none() && deadline.is_some_and(|t| Instant::now() >= t) {
+        return Next::Refine;
+    }
     let first = match stash.take() {
         Some(m) => m,
         None => match deadline {
@@ -484,6 +489,8 @@ fn worker<B: Backend>(
     let mut stash = None;
     let mut resting: Option<RestingScopes> = None;
     let mut cpu_resting: Option<(Instant, u64, Arc<DisplayImage>, PrepareSettings, CancelToken)> = None;
+    // When the oldest CPU frame whose scopes are still unread arrived (see `SCOPE_MAX_WAIT`).
+    let mut cpu_pending_since: Option<Instant> = None;
     let base_ms: Cell<Option<f32>> = Cell::new(None);
     let mut preloader = Preloader::default();
     let mut job: Option<PreloadJob> = None;
@@ -510,6 +517,8 @@ fn worker<B: Backend>(
                     continue;
                 }
                 let env = Env { no_gpu_reason: &no_gpu_reason, mode, shown: shown.load(Ordering::Relaxed), base_ms: &base_ms };
+                // The frame reports this request's cache hits and misses, not running totals.
+                let counts_before = request.detail_provider.is_none().then(|| (evaluator.hits(), evaluator.misses()));
                 let mut reply = if let Some(detail) = &request.detail_provider {
                     // Its short-lived evaluator drops all intermediate float images after this frame.
                     let mut detail_evaluator = Evaluator::new();
@@ -522,13 +531,20 @@ fn worker<B: Backend>(
                 evaluator.take_notes();
                 if let Some(Reply::Frame(f)) = &mut reply {
                     f.warnings = evaluator.current_notes(&request.graph, request.node, request.image);
+                    if let Some((h, m)) = counts_before {
+                        f.hits = f.hits.saturating_sub(h);
+                        f.misses = f.misses.saturating_sub(m);
+                    }
                 }
                 if let Some(reply) = reply {
                     let gpu_frame = matches!(&reply, Reply::Frame(f) if f.path.is_gpu());
                     if let Reply::Frame(frame) = &reply {
                         if !frame.path.is_gpu() {
                             if let Some(settings) = &request.scopes {
-                                cpu_resting = Some((Instant::now() + crate::gpu_path::SCOPE_IDLE, request.generation, frame.display.clone(), settings.clone(), request.cancel.clone()));
+                                let now = Instant::now();
+                                let since = *cpu_pending_since.get_or_insert(now);
+                                let due = (now + crate::gpu_path::SCOPE_IDLE).min(since + crate::gpu_path::SCOPE_MAX_WAIT);
+                                cpu_resting = Some((due, request.generation, frame.display.clone(), settings.clone(), request.cancel.clone()));
                             }
                         }
                     }
@@ -577,6 +593,7 @@ fn worker<B: Backend>(
                 let now = Instant::now();
                 if cpu_resting.as_ref().is_some_and(|r| now >= r.0) {
                     let (_, generation, display, settings, cancel) = cpu_resting.take().unwrap();
+                    cpu_pending_since = None;
                     if !cancel.is_cancelled() {
                         let t = Instant::now();
                         let prepared = rawgraph_scope_views::analyze_panes(&display, &settings, false);

@@ -3,8 +3,9 @@
 //! evaluator, viewer and graph show it like any other image.
 //!
 //! Nothing starts by itself: the user picks a device and presses Start. Frames, device ids and
-//! the region live in memory only (no project field, no disk, no network) and everything stops
-//! on Stop, project switch, node removal and app exit. A bypassed node is muted and its stream
+//! the region live in memory only (no project field, no disk, no network). Stop ends the stream and
+//! keeps its last frame as a still; project switch, node removal and app exit drop it. A bypassed
+//! node is muted and its stream
 //! is paused (no hardware reads).
 
 use std::collections::HashMap;
@@ -215,8 +216,8 @@ fn capture_thread(shared: Arc<Shared>, provider: Arc<FileProvider>, image: Image
             }
             Err(e) => {
                 if !shared.stop.load(Ordering::Acquire) {
+                    // The last frame stays as a still; the node shows the failure.
                     shared.set_status(Status::Failed(e));
-                    if let Ok(_g) = shared.gate.lock() { provider.clear_live(image); }
                     ctx.request_repaint();
                 }
                 break;
@@ -298,18 +299,23 @@ impl LiveCaptures {
     }
 
     fn stop_node(n: &mut LiveNode, node: NodeId, provider: &FileProvider) {
-        if let Ok(_gate) = n.shared.gate.lock() {
-            n.shared.stop.store(true, Ordering::Release);
-            provider.clear_live(generated_image(node));
-        }
-        n.running = false;
+        Self::halt(n);
+        if let Ok(_gate) = n.shared.gate.lock() { provider.clear_live(generated_image(node)); }
         n.tex = None;
-        n.drag_anchor = None;
         if let Ok(mut t) = n.shared.thumb.lock() { *t = None; }
     }
 
-    pub fn stop(&mut self, node: NodeId, provider: &FileProvider) {
-        if let Some(n) = self.nodes.get_mut(&node) { Self::stop_node(n, node, provider); }
+    /// Ends the stream; no frame is published after this returns.
+    fn halt(n: &mut LiveNode) {
+        if let Ok(_gate) = n.shared.gate.lock() { n.shared.stop.store(true, Ordering::Release); }
+        n.running = false;
+        n.drag_anchor = None;
+    }
+
+    /// Stop: the stream ends and its last frame stays as a still (memory only) until the next
+    /// Start, project switch or node removal.
+    pub fn stop(&mut self, node: NodeId, _provider: &FileProvider) {
+        if let Some(n) = self.nodes.get_mut(&node) { Self::halt(n); }
     }
 
     /// Project switch / new graph: stops everything and forgets all devices and regions.
@@ -535,6 +541,25 @@ mod tests {
         g.node_mut(live).unwrap().bypassed = true;
         assert!(render(&g, exp, &provider).is_err());
         assert_eq!(g.bypass_input(live), None);
+    }
+
+    #[test]
+    fn stop_keeps_the_last_frame_as_a_still() {
+        let provider = Arc::new(FileProvider::new(1 << 26));
+        let (g, live, exp) = graph();
+        let image = generated_image(live);
+        let mut caps = LiveCaptures::default();
+        let mut node = LiveNode::new();
+        node.running = true;
+        caps.nodes.insert(live, node);
+        provider.set_live(image, Arc::new(frame_to_image(&frame(2, 2, |_, _| [255, 255, 255])).unwrap()));
+        let rev = rawgraph_engine::ImageProvider::revision(provider.as_ref(), image);
+        caps.stop(live, &provider);
+        assert!(!caps.nodes[&live].running && caps.nodes[&live].shared.stop.load(Ordering::Acquire));
+        assert!(render(&g, exp, &provider).is_ok(), "the viewer keeps the captured picture");
+        assert_eq!(rawgraph_engine::ImageProvider::revision(provider.as_ref(), image), rev, "a still does not re-render");
+        caps.stop_all(&provider);
+        assert!(provider.live_frame(image).is_none());
     }
 
     #[test]

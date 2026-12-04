@@ -156,6 +156,11 @@ impl FileProvider {
         if let Ok(mut m) = self.live.write() { m.remove(&id); }
     }
 
+    /// Changes whenever any live frame is published or dropped.
+    pub fn live_revision(&self) -> u64 {
+        self.live_rev.load(Ordering::Relaxed)
+    }
+
     pub fn live_frame(&self, id: ImageId) -> Option<Arc<ImageBuf>> {
         self.live.read().ok()?.get(&id).cloned()
     }

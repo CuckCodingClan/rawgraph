@@ -336,12 +336,18 @@ impl Fallback {
 /// How long no new request may arrive before the resting scopes are computed exactly.
 pub const SCOPE_IDLE: Duration = Duration::from_millis(150);
 
+/// Longest a pending exact reading waits while requests keep arriving (a live source never
+/// goes idle, so without this its scopes would never be read).
+pub const SCOPE_MAX_WAIT: Duration = Duration::from_millis(250);
+
 /// Decides at which pixel step the scopes of a GPU frame are read: coarse while requests keep
 /// arriving (dragging), exact once nothing has come for [`SCOPE_IDLE`]. The clock is passed in.
 #[derive(Debug, Default)]
 pub struct ScopeScheduler {
     last_request: Option<Instant>,
     refine_at: Option<Instant>,
+    /// When the oldest unread request arrived.
+    pending_since: Option<Instant>,
 }
 
 impl ScopeScheduler {
@@ -350,7 +356,8 @@ impl ScopeScheduler {
         let base = base.max(1);
         let dragging = self.last_request.is_some_and(|t| now.saturating_duration_since(t) < SCOPE_IDLE);
         self.last_request = Some(now);
-        self.refine_at = Some(now + SCOPE_IDLE);
+        let since = *self.pending_since.get_or_insert(now);
+        self.refine_at = Some((now + SCOPE_IDLE).min(since + SCOPE_MAX_WAIT));
         if dragging {
             base.max(2)
         } else {
@@ -362,6 +369,7 @@ impl ScopeScheduler {
     pub fn on_request_without_scopes(&mut self, now: Instant) {
         self.last_request = Some(now);
         self.refine_at = None;
+        self.pending_since = None;
     }
 
     /// When the exact reading is due, if one is pending.
@@ -374,6 +382,7 @@ impl ScopeScheduler {
         match self.refine_at {
             Some(t) if now >= t => {
                 self.refine_at = None;
+                self.pending_since = None;
                 true
             }
             _ => false,
@@ -628,5 +637,19 @@ mod tests {
         assert_eq!(s.refine_due(), Some(ms(250)));
         s.on_request_without_scopes(ms(120));
         assert!(s.refine_due().is_none());
+    }
+
+    #[test]
+    fn a_steady_stream_still_gets_exact_scopes() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut s = ScopeScheduler::default();
+        for n in (0..=240).step_by(60) {
+            s.on_request(ms(n), 1);
+        }
+        assert_eq!(s.refine_due(), Some(ms(250)), "capped by SCOPE_MAX_WAIT");
+        assert!(s.take_refine(ms(250)));
+        s.on_request(ms(300), 1);
+        assert_eq!(s.refine_due(), Some(ms(450)), "a new wait starts after a reading");
     }
 }
