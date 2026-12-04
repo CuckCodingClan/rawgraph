@@ -24,6 +24,7 @@ mod provider;
 mod render;
 mod scopes;
 mod shot;
+mod source_controls;
 mod thumbs;
 mod viewer;
 
@@ -96,6 +97,7 @@ fn refresh_params(ui: &MainWindow, app: &App) {
         .collect();
     ui.set_params(ModelRc::new(VecModel::from(items)));
     editors::refresh(ui, app);
+    source_controls::refresh(ui, app);
     let mode = app.mode_info();
     ui.set_mode_shown(mode.shown);
     ui.set_individual(mode.individual);
@@ -727,6 +729,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     editors::wire(&ui, &ctx);
     viewer::wire(&ui);
+    source_controls::wire(&ui, &ctx);
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {

@@ -30,6 +30,8 @@ slint = { version = "=1.19.1", default-features = false, features = ["std", "bac
 # Device/Queue/Texture types are the same on both sides.
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan"] }
 pollster = "1"
+# Folder picker of the Source Controls (same crate and version as rawgraph-app).
+rfd = "0.18.0"
 
 [build-dependencies]
 slint-build = "=1.19.1"

@@ -105,6 +105,37 @@ pub fn parse_value(text: &str) -> Option<f32> {
     t.parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
+/// Kinds with a section of their own instead of (only) parameter rows: the Source's folder card,
+/// the Live Capture panel and the Group's sections.
+pub fn has_own_section(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group)
+}
+
+/// The line the Controls show for kinds that have nothing to adjust or whose egui editor is not
+/// ported yet, so the panel is never empty or silently incomplete. `None`: the rows are the story.
+pub fn note(kind: NodeKind) -> Option<&'static str> {
+    Some(match kind {
+        NodeKind::Output => "Nothing to adjust: this node shows the final result.",
+        NodeKind::DepthMap => "Depth comes from the configured local worker. This node has no settings.",
+        NodeKind::Transform => "Crop handles in the viewer are not yet in Slint. Use the sliders.",
+        NodeKind::Draw => "The brush tool is not yet in Slint. Width and height set the mask size.",
+        NodeKind::Export => "Destination folder and file name are not yet in Slint.",
+        NodeKind::MetadataFilter => "The keyword text is not yet editable in Slint.",
+        NodeKind::MetadataSplit => "The named ranges are not yet editable in Slint.",
+        NodeKind::Layer => "Adding and removing layers is not yet in Slint.",
+        NodeKind::Lut => "The LUT file picker is not yet in Slint.",
+        _ => return None,
+    })
+}
+
+/// The count line of the Source folder card.
+pub fn source_count_text(folder_set: bool, legacy: bool, count: usize) -> String {
+    if !folder_set {
+        return if legacy { "All project images (legacy)".to_owned() } else { "No folder selected".to_owned() };
+    }
+    format!("{count} image{}", if count == 1 { "" } else { "s" })
+}
+
 // ---- dropdown type-ahead ----
 
 /// A label matches when it contains the query, ignoring case. The empty query matches all.
@@ -273,6 +304,29 @@ mod tests {
         assert_eq!(label(NodeKind::Blur, spec), "Radius (% of long edge)");
         let ev = NodeKind::Exposure.param_spec("ev").unwrap();
         assert_eq!(label(NodeKind::Exposure, ev), "Exposure (stops)");
+    }
+
+    #[test]
+    fn every_node_kind_shows_rows_or_a_note() {
+        let none = |_: &str| 0usize;
+        for kind in NodeKind::ALL.into_iter().chain([NodeKind::Group]) {
+            let rows = kind.params().iter().filter(|s| !hidden(kind, s.name, &none)).count();
+            assert!(rows > 0 || note(kind).is_some() || has_own_section(kind) || has_editor(kind, 0), "{kind:?} would show an empty Controls panel");
+            if let Some(n) = note(kind) {
+                assert!(!n.is_empty());
+            }
+        }
+        // Parameter-less kinds without a section of their own say why.
+        assert!(note(NodeKind::Output).is_some() && note(NodeKind::DepthMap).is_some());
+        assert!(note(NodeKind::Exposure).is_none());
+    }
+
+    #[test]
+    fn source_card_count_line() {
+        assert_eq!(source_count_text(true, false, 1), "1 image");
+        assert_eq!(source_count_text(true, false, 0), "0 images");
+        assert_eq!(source_count_text(false, false, 5), "No folder selected");
+        assert_eq!(source_count_text(false, true, 5), "All project images (legacy)");
     }
 
     const ITEMS: [&str; 4] = ["Normal", "Multiply", "Muted", "Screen"];
