@@ -11,15 +11,20 @@ use crate::history::History;
 
 pub type P = [f32; 2];
 
-pub const NODE_W: f32 = 150.0;
+// Same units and proportions as the egui editor (`graph_editor.rs`), so stored positions look alike.
+pub const NODE_W: f32 = 196.0;
 pub const TITLE_H: f32 = 26.0;
-pub const ROW_H: f32 = 18.0;
+pub const ROW_H: f32 = 21.0;
+/// Gap between the title bar and the first port row (egui `TITLE_H + 6.0`).
+pub const BODY_GAP: f32 = 6.0;
 pub const PAD: f32 = 8.0;
 pub const PORT_R: f32 = 5.0;
 /// Lowest zoom the wheel reaches.
 pub const MIN_ZOOM: f32 = 0.4;
 /// Fit-all never shrinks below this: a bigger graph is scrolled (panned) instead, labels stay readable.
-pub const FIT_MIN_ZOOM: f32 = 0.7;
+pub const FIT_MIN_ZOOM: f32 = 0.8;
+/// Fit-all magnifies small graphs up to this, so they use the panel.
+pub const FIT_MAX_ZOOM: f32 = 1.5;
 pub const MAX_ZOOM: f32 = 2.5;
 /// Size of a group boundary stub (an input or output of the open group).
 pub const STUB_W: f32 = 110.0;
@@ -83,14 +88,14 @@ impl View {
     }
 
     /// A view showing `bounds` (graph min/max corners) in a canvas of `canvas` pixels: centred when
-    /// it fits. Never magnifies beyond 1:1 and never shrinks below [`FIT_MIN_ZOOM`]; a graph that is
+    /// it fits. Never magnifies beyond [`FIT_MAX_ZOOM`] and never shrinks below [`FIT_MIN_ZOOM`]; a graph that is
     /// still too big starts at its top-left corner (on that axis) and is panned by the user.
     /// `None` (empty graph) gives the default view.
     pub fn fit(bounds: Option<(P, P)>, canvas: P) -> View {
         let Some((min, max)) = bounds else { return View::default() };
         let size = [(max[0] - min[0]).max(1.0), (max[1] - min[1]).max(1.0)];
         let avail = [(canvas[0] - 2.0 * FIT_MARGIN).max(1.0), (canvas[1] - 2.0 * FIT_MARGIN).max(1.0)];
-        let zoom = (avail[0] / size[0]).min(avail[1] / size[1]).clamp(FIT_MIN_ZOOM, 1.0);
+        let zoom = (avail[0] / size[0]).min(avail[1] / size[1]).clamp(FIT_MIN_ZOOM, FIT_MAX_ZOOM);
         let axis = |i: usize| {
             if size[i] * zoom <= avail[i] + 0.01 {
                 canvas[i] / 2.0 - (min[i] + max[i]) / 2.0 * zoom
@@ -107,13 +112,48 @@ impl View {
 /// Size of a node box (graph units) with the given port counts.
 pub fn node_size(inputs: usize, outputs: usize) -> P {
     let rows = inputs.max(outputs).max(1);
-    [NODE_W, TITLE_H + rows as f32 * ROW_H + PAD]
+    [NODE_W, TITLE_H + BODY_GAP + rows as f32 * ROW_H + PAD]
 }
 
-/// Centre of port `index` of a node at `pos` (graph units). Inputs sit on the left edge, outputs
-/// on the right edge.
+/// Centre of port `index` of a node at `pos` (graph units). All inputs sit on the left edge, all
+/// outputs on the right edge, one row each (as in egui).
 pub fn port_pos(pos: P, output: bool, index: usize) -> P {
-    [pos[0] + if output { NODE_W } else { 0.0 }, pos[1] + TITLE_H + (index as f32 + 0.5) * ROW_H]
+    [pos[0] + if output { NODE_W } else { 0.0 }, pos[1] + TITLE_H + BODY_GAP + (index as f32 + 0.5) * ROW_H]
+}
+
+/// Port labels of a box, inputs then outputs (empty string for a removed exposed port).
+fn port_labels(n: &rawgraph_core::Node) -> (Vec<String>, Vec<String>) {
+    if let Some(g) = n.group() {
+        return (g.inputs.iter().map(|p| p.label.clone()).collect(), g.outputs.iter().map(|p| p.label.clone()).collect());
+    }
+    let mut ins: Vec<String> = (0..n.builtin_input_len()).map(|i| n.builtin_input_label(i).unwrap_or_default()).collect();
+    ins.extend(n.exposed_inputs().iter().map(|e| {
+        e.as_ref().map_or_else(String::new, |p| Graph::parameter_input_label(n.kind, &p.parameter).map_or_else(|| p.parameter.clone(), str::to_owned))
+    }));
+    let mut outs: Vec<String> = n.kind.outputs().iter().map(|s| s.label.to_owned()).collect();
+    outs.extend(n.exposed_outputs().iter().map(|e| e.as_ref().map_or_else(String::new, |o| o.label.clone())));
+    (ins, outs)
+}
+
+/// Stored wires that carry data to `viewed` (it and everything upstream of it): the active path.
+pub fn active_edges(graph: &Graph, viewed: Option<NodeId>) -> Vec<Edge> {
+    let Some(v) = viewed else { return Vec::new() };
+    let mut seen = vec![v];
+    let mut out: Vec<Edge> = Vec::new();
+    let mut i = 0;
+    while i < seen.len() {
+        let n = seen[i];
+        i += 1;
+        for e in graph.edges().iter().filter(|e| e.to == n) {
+            if !out.contains(e) {
+                out.push(*e);
+            }
+            if !seen.contains(&e.from) {
+                seen.push(e.from);
+            }
+        }
+    }
+    out
 }
 
 /// How a node is tinted: Source-like inputs and Output-like sinks stand out.
@@ -161,8 +201,9 @@ pub struct NodeGeom {
     pub bypassed: bool,
     pub role: Role,
     pub accent: [u8; 3],
-    /// One letter badge (first letter of the kind label).
-    pub icon: char,
+    /// Input port labels (one per input) and output port labels.
+    pub in_labels: Vec<String>,
+    pub out_labels: Vec<String>,
 }
 
 impl NodeGeom {
@@ -246,6 +287,7 @@ fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
         _ => Role::Normal,
     };
     let accent = n.group().and_then(|d| d.color).unwrap_or_else(|| kind_accent(n.kind));
+    let (in_labels, out_labels) = port_labels(n);
     Some(NodeGeom {
         id,
         pos: n.pos,
@@ -255,7 +297,8 @@ fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
         bypassed: graph.is_bypassed(id),
         role,
         accent,
-        icon: if n.kind == NodeKind::Group { 'G' } else { n.kind.label().chars().next().unwrap_or('?') },
+        in_labels,
+        out_labels,
     })
 }
 
@@ -539,6 +582,10 @@ pub struct GraphUi {
     pub menu_node: Option<NodeId>,
     /// Marching-dash phase in screen px.
     pub phase: f32,
+    /// The node the viewer shows (set from the app before `rebuild`).
+    pub viewed: Option<NodeId>,
+    /// Stored wires on the path into the viewed node: they march, the rest are dim and solid.
+    pub active: Vec<Edge>,
 }
 
 /// Commands of the node context menu.
@@ -583,7 +630,9 @@ impl NodeAct {
 }
 
 /// Title font at zoom 1 (readable) and the smallest font drawn.
-pub const LABEL_FONT: f32 = 13.0;
+pub const LABEL_FONT: f32 = 14.0;
+/// Port label font at zoom 1 (egui 11.5).
+pub const PORT_FONT: f32 = 12.0;
 pub const MIN_FONT: f32 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -595,7 +644,6 @@ pub struct VisNode {
     pub title_h: f32,
     pub font: f32,
     pub label: String,
-    pub icon: String,
     pub accent: [u8; 3],
     pub selected: bool,
     pub bypassed: bool,
@@ -610,6 +658,10 @@ pub struct VisPort {
     pub r: f32,
     pub connected: bool,
     pub output: bool,
+    pub label: String,
+    /// Font and maximum text width (screen px) of the label.
+    pub font: f32,
+    pub label_w: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -618,6 +670,8 @@ pub struct VisWire {
     pub selected: bool,
     /// The wire a dragged node would be inserted into.
     pub target: bool,
+    /// Carries data to the viewed node (marching dashes, bright).
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -652,7 +706,7 @@ impl GraphUi {
         let mut out = Visuals::default();
         for (i, w) in self.geo.wires.iter().enumerate() {
             if let Some(c) = self.geo.wire_curve(i) {
-                out.wires.push(VisWire { commands: svg(&c.map(|q| view.to_screen(q))), selected: self.wire == Some(w.edge), target: self.drop_target == Some(w.edge) });
+                out.wires.push(VisWire { commands: svg(&c.map(|q| view.to_screen(q))), selected: self.wire == Some(w.edge), target: self.drop_target == Some(w.edge), active: self.active.contains(&w.edge) });
                 if let Ep::Node(id, port) = w.from {
                     connected.insert((id, port, true));
                 }
@@ -672,7 +726,6 @@ impl GraphUi {
                 title_h: TITLE_H * z,
                 font: (LABEL_FONT * z).max(MIN_FONT),
                 label: n.label.clone(),
-                icon: n.icon.to_string(),
                 accent: n.accent,
                 selected: self.sel.contains(n.id),
                 bypassed: n.bypassed,
@@ -683,10 +736,19 @@ impl GraphUi {
                     Role::Group => 3,
                 },
             });
-            for (output, count) in [(false, n.inputs), (true, n.outputs)] {
-                for i in 0..count {
+            for (output, labels) in [(false, &n.in_labels), (true, &n.out_labels)] {
+                for (i, label) in labels.iter().enumerate() {
                     let p = view.to_screen(n.port(output, i));
-                    out.ports.push(VisPort { x: p[0], y: p[1], r: PORT_R * z.max(0.7), connected: connected.contains(&(n.id, i, output)), output });
+                    out.ports.push(VisPort {
+                        x: p[0],
+                        y: p[1],
+                        r: PORT_R * z.max(0.7),
+                        connected: connected.contains(&(n.id, i, output)),
+                        output,
+                        label: label.clone(),
+                        font: (PORT_FONT * z).max(MIN_FONT),
+                        label_w: (NODE_W / 2.0 - 14.0) * z,
+                    });
                 }
             }
         }
@@ -694,7 +756,7 @@ impl GraphUi {
             let p = view.to_screen(s.pos);
             out.stubs.push(VisStub { x: p[0], y: p[1], w: STUB_W * z, h: STUB_H * z, font: (LABEL_FONT * z).max(MIN_FONT), label: s.label.clone(), output: s.output });
             let q = view.to_screen(s.port());
-            out.ports.push(VisPort { x: q[0], y: q[1], r: PORT_R * z.max(0.7), connected: true, output: !s.output });
+            out.ports.push(VisPort { x: q[0], y: q[1], r: PORT_R * z.max(0.7), connected: true, output: !s.output, label: String::new(), font: MIN_FONT, label_w: 0.0 });
         }
         out.preview = self.inter.preview(&self.geo).unwrap_or_default();
         out.band = self.inter.band().unwrap_or([0.0; 4]);
@@ -704,12 +766,26 @@ impl GraphUi {
     /// Dash paths of the wires at the current phase (screen units), one string per wire.
     pub fn flow(&self) -> Vec<String> {
         let view = &self.inter.view;
-        (0..self.geo.wires.len()).map(|i| self.geo.wire_curve(i).map_or_else(String::new, |c| dash_path(&c.map(|q| view.to_screen(q)), self.phase))).collect()
+        (0..self.geo.wires.len())
+            .map(|i| {
+                let active = self.active.contains(&self.geo.wires[i].edge);
+                if !active {
+                    return String::new();
+                }
+                self.geo.wire_curve(i).map_or_else(String::new, |c| dash_path(&c.map(|q| view.to_screen(q)), self.phase))
+            })
+            .collect()
+    }
+
+    /// Whether any wire marches (nothing to animate otherwise).
+    pub fn has_flow(&self) -> bool {
+        self.geo.wires.iter().any(|w| self.active.contains(&w.edge))
     }
 
     /// Rebuilds the geometry from `graph` for the open level and drops selection entries that
     /// are gone. Returns the nodes that were deselected.
     pub fn rebuild(&mut self, graph: &Graph) {
+        self.active = active_edges(graph, self.viewed);
         self.nav.sync(graph);
         let level = self.nav.level();
         self.sel.retain(|id| graph.node(id).is_some() && graph.parent_of(id) == level);

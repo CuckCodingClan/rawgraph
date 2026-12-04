@@ -29,10 +29,10 @@ fn flat(view: View) -> Interaction {
 const ID: View = View { pan: [0.0, 0.0], zoom: 1.0 };
 
 #[test]
-fn fit_centres_small_graphs_and_never_magnifies() {
+fn fit_centres_small_graphs_and_magnifies_up_to_the_cap() {
     let canvas = [800.0, 300.0];
     let small = View::fit(Some(([0.0, 0.0], [100.0, 50.0])), canvas);
-    assert!(near(small.zoom, 1.0));
+    assert!(near(small.zoom, FIT_MAX_ZOOM));
     let (a, b) = (small.to_screen([0.0, 0.0]), small.to_screen([100.0, 50.0]));
     assert!(near((a[0] + b[0]) / 2.0, 400.0) && near((a[1] + b[1]) / 2.0, 150.0));
     assert_eq!(View::fit(None, canvas), View::default());
@@ -50,6 +50,65 @@ fn fit_shrinks_to_the_panel_but_never_below_the_readable_zoom() {
     let big = View::fit(Some(([100.0, 50.0], [5000.0, 3000.0])), canvas);
     assert!(near(big.zoom, FIT_MIN_ZOOM));
     assert!(near2(big.to_screen([100.0, 50.0]), [FIT_MARGIN, FIT_MARGIN]));
+}
+
+#[test]
+fn ports_follow_egui_layout_inputs_left_outputs_right_one_row_each() {
+    let mut g = Graph::new();
+    let l = g.add_node(NodeKind::Layer, [0.0, 0.0]);
+    let n = g.node(l).unwrap();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let nd = geo.node(l).unwrap();
+    assert_eq!(nd.inputs, n.input_len());
+    assert_eq!(nd.in_labels.len(), nd.inputs);
+    for i in 0..nd.inputs {
+        let p = nd.port(false, i);
+        assert!(near(p[0], 0.0), "input {i} on the left edge");
+        assert!(near(p[1], TITLE_H + BODY_GAP + (i as f32 + 0.5) * ROW_H));
+        assert!(p[1] < nd.size()[1], "inside the box, not on the bottom edge");
+    }
+    assert!(near(nd.port(true, 0)[0], NODE_W));
+    assert!(near2(node_size(1, 1), [NODE_W, TITLE_H + BODY_GAP + ROW_H + PAD]));
+    assert!(near(node_size(3, 1)[1] - node_size(1, 1)[1], 2.0 * ROW_H), "one row per extra port");
+    assert!(near(NODE_W, 196.0) && near(ROW_H, 21.0), "egui proportions");
+}
+
+#[test]
+fn only_wires_into_the_viewed_node_are_active() {
+    let mut g = Graph::new();
+    let a = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let b = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
+    let c = g.add_node(NodeKind::Contrast, [600.0, 0.0]);
+    let d = g.add_node(NodeKind::Saturation, [600.0, 200.0]);
+    g.connect(a, b, 0).unwrap();
+    g.connect(b, c, 0).unwrap();
+    g.connect(b, d, 0).unwrap();
+    let on_b = active_edges(&g, Some(b));
+    assert_eq!(on_b.len(), 1, "only Source -> Exposure feeds Exposure");
+    let on_c = active_edges(&g, Some(c));
+    assert_eq!(on_c.len(), 2);
+    assert!(on_c.iter().all(|e| e.to != d), "the sibling branch stays solid");
+    assert!(active_edges(&g, None).is_empty());
+    let mut ui = GraphUi::default();
+    ui.viewed = Some(c);
+    ui.rebuild(&g);
+    assert!(ui.has_flow());
+    let flow = ui.flow();
+    assert_eq!(flow.iter().filter(|f| !f.is_empty()).count(), 2);
+    assert_eq!(ui.visuals().wires.iter().filter(|w| w.active).count(), 2);
+}
+
+#[test]
+fn fit_uses_the_panel_and_includes_every_node() {
+    let (g, _, _) = chain();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let canvas = [1200.0, 700.0];
+    let v = View::fit(geo.bounds(), canvas);
+    let (min, max) = geo.bounds().unwrap();
+    let (a, b) = (v.to_screen(min), v.to_screen(max));
+    assert!(a[0] >= 0.0 && a[1] >= 0.0 && b[0] <= canvas[0] && b[1] <= canvas[1], "everything visible");
+    assert!(b[0] - a[0] > canvas[0] * 0.6, "uses most of the panel width");
+    assert!(near((a[0] + b[0]) / 2.0, canvas[0] / 2.0), "centred");
 }
 
 #[test]
@@ -78,7 +137,8 @@ fn geometry_has_boxes_wires_accents_and_bounds() {
     assert!(geo.wires[0].direct);
     assert_eq!(geo.node(a).unwrap().accent, [52, 104, 70], "Source colour of the egui editor");
     assert_eq!(geo.node(b).unwrap().accent, [52, 82, 130], "Tone category colour");
-    assert_eq!(geo.node(b).unwrap().icon, 'E');
+    assert_eq!(geo.node(b).unwrap().in_labels.len(), geo.node(b).unwrap().inputs);
+    assert!(geo.node(b).unwrap().in_labels.iter().all(|l| !l.is_empty()), "every input has a label");
     let (min, max) = geo.bounds().unwrap();
     assert!(near2(min, [0.0, 0.0]) && near(max[0], 300.0 + NODE_W));
 }

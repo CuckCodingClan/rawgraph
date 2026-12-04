@@ -44,6 +44,7 @@ export global GraphState {
 export component GraphPanel inherits Rectangle {
     background: #17181c;
     clip: true;
+    in-out property <bool> help-open: false;
     changed width => { GraphState.resized(root.width, root.height); }
     changed height => { GraphState.resized(root.width, root.height); }
     init => { GraphState.resized(root.width, root.height); }
@@ -97,10 +98,10 @@ export component GraphPanel inherits Rectangle {
             viewbox-width: root.width / 1px;
             viewbox-height: root.height / 1px;
             commands: w.commands;
-            stroke: w.target ? #78e68c : w.selected ? Theme.accent : #5d6370;
-            stroke-width: w.target ? 4px : w.selected ? 3px : 2px;
+            stroke: w.target ? #78e68c : w.selected ? Theme.accent : w.active ? #8a93a8 : #4a4f5c;
+            stroke-width: w.target ? 4px : w.selected ? 3px : w.active ? 2.5px : 1.5px;
         }
-        // Marching dashes on top of the wires: the flow direction, output to input.
+        // Marching dashes only on wires that feed the viewed node (the active path).
         for f in GraphState.flow: Path {
             x: 0px;
             y: 0px;
@@ -109,8 +110,8 @@ export component GraphPanel inherits Rectangle {
             viewbox-width: root.width / 1px;
             viewbox-height: root.height / 1px;
             commands: f;
-            stroke: #aab4c8;
-            stroke-width: 2px;
+            stroke: #d6e2ff;
+            stroke-width: 2.5px;
         }
         if GraphState.preview != "": Path {
             x: 0px;
@@ -159,26 +160,9 @@ export component GraphPanel inherits Rectangle {
             Rectangle {
                 height: n.title-h;
                 background: n.accent;
-                // Kind badge: first letter of the kind in a round chip.
-                Rectangle {
-                    x: 5px;
-                    y: (parent.height - self.height) / 2;
-                    width: parent.height * 0.72;
-                    height: self.width;
-                    border-radius: self.width / 2;
-                    background: #00000055;
-                    Text {
-                        text: n.icon;
-                        color: #ffffffdd;
-                        font-size: n.font * 0.8;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
                 Text {
-                    x: n.title-h * 0.72 + 12px;
-                    width: parent.width - self.x - 6px;
+                    x: 10px;
+                    width: parent.width - 16px;
                     text: n.label;
                     color: #ffffff;
                     font-size: n.font;
@@ -198,6 +182,18 @@ export component GraphPanel inherits Rectangle {
             background: p.connected ? Theme.accent : #15161a;
             border-width: 1px;
             border-color: p.output ? #9bd0a8 : Theme.accent;
+        }
+        // Port labels beside their ports: inputs to the right of the left edge, outputs to the left of the right edge.
+        for p in GraphState.ports: Text {
+            visible: p.label != "" && p.font >= 9px;
+            x: p.output ? p.x - p.r * 2 - 4px - p.label-w : p.x + p.r * 2 + 4px;
+            y: p.y - self.preferred-height / 2;
+            width: p.label-w;
+            text: p.label;
+            color: #b4b9c6;
+            font-size: p.font;
+            horizontal-alignment: p.output ? right : left;
+            overflow: elide;
         }
 
         if GraphState.band-w > 0px: Rectangle {
@@ -244,12 +240,36 @@ export component GraphPanel inherits Rectangle {
             RgIcon { source: Icons.fit; width: 14px; height: 14px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; tint: fit-ta.has-hover ? Theme.text : Theme.dim; }
             fit-ta := TouchArea { clicked => { GraphState.fit(); } }
         }
-        Text {
-            x: 8px;
-            y: root.height - 18px;
-            text: GraphState.hint;
-            color: Theme.dim;
-            font-size: 11px;
+        // Shortcuts: a small '?' button opens a popup instead of a run-on line.
+        Rectangle {
+            x: 6px;
+            y: root.height - 30px;
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            background: help-ta.has-hover ? Theme.line : #000000aa;
+            Text { text: "?"; color: Theme.dim; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            help-ta := TouchArea { clicked => { root.help-open = !root.help-open; } }
+        }
+        if root.help-open: Rectangle {
+            x: 6px;
+            y: root.height - 36px - self.height;
+            width: 270px;
+            height: help-text.preferred-height + 20px;
+            background: Theme.panel;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.line;
+            help-text := Text {
+                x: 10px;
+                y: 10px;
+                width: parent.width - 20px;
+                text: GraphState.hint;
+                color: Theme.text;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            TouchArea { clicked => { root.help-open = false; } }
         }
 
         // Add-node list (type to filter, Enter adds the top result) or the node context menu.
