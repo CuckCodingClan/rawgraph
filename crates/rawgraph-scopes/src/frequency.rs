@@ -171,21 +171,28 @@ fn tile_power(plane: &[f32], stride: usize, x0: usize, y0: usize, n: usize, wind
     re.iter().zip(&im).map(|(r, i)| r * r + i * i).collect()
 }
 
-/// Tile origins: an even grid over the image, at most `max` of them.
+/// Tile origins: a regular lattice of at most `max` tiles spread evenly over the image in both
+/// directions (a flat "every k-th cell" walk would alias with the column count and sample only
+/// some columns).
 fn tile_origins(w: usize, h: usize, n: usize, max: usize) -> Vec<(usize, usize)> {
     let (cols, rows) = (w / n, h / n);
     if cols == 0 || rows == 0 {
         return Vec::new();
     }
-    let all = cols * rows;
-    let take = all.min(max.max(1));
-    // Spread the chosen tiles over the grid (every k-th cell, rows centred in their band).
+    let take = (cols * rows).min(max.max(1));
+    // Lattice of tc x tr tiles with tc / tr close to cols / rows and tc * tr <= take.
+    let tc = (((take * cols) as f32 / rows as f32).sqrt().round() as usize).clamp(1, cols.min(take));
+    let tr = (take / tc).clamp(1, rows);
     let (ox, oy) = ((w - cols * n) / 2, (h - rows * n) / 2);
-    (0..take).map(|t| {
-        let cell = t * all / take + (all / take) / 2;
-        let cell = cell.min(all - 1);
-        (ox + (cell % cols) * n, oy + (cell / cols) * n)
-    }).collect()
+    let mut v = Vec::with_capacity(tc * tr);
+    for j in 0..tr {
+        for i in 0..tc {
+            // Centre of the i-th of tc equal bands, in grid cells.
+            let (cx, cy) = ((2 * i + 1) * cols / (2 * tc), (2 * j + 1) * rows / (2 * tr));
+            v.push((ox + cx.min(cols - 1) * n, oy + cy.min(rows - 1) * n));
+        }
+    }
+    v
 }
 
 /// Immerkaer noise sigma of every usable `b` x `b` block (in plane units).
@@ -475,6 +482,24 @@ mod tests {
         assert!((n.radial[0][last] - 3.0).abs() < 0.6, "floor {}", n.radial[0][last]);
         let rn = n.resolution.unwrap();
         assert!(rn < rb + 0.05, "noisy {rn} vs clean {rb}");
+    }
+
+    #[test]
+    fn tiles_are_distinct_inside_the_image_and_cover_every_column() {
+        for (w, h, n, max) in [(2560, 1707, 256, 48), (1024, 768, 256, 48), (4096, 2560, 256, 48), (512, 512, 256, 3), (300, 300, 256, 48)] {
+            let o = tile_origins(w, h, n, max);
+            assert!(!o.is_empty() && o.len() <= max);
+            let mut d = o.clone();
+            d.sort();
+            d.dedup();
+            assert_eq!(d.len(), o.len(), "{w}x{h}: duplicates");
+            assert!(o.iter().all(|&(x, y)| x + n <= w && y + n <= h));
+            if o.len() >= (w / n).min(max) * (h / n).min(1) && max >= w / n {
+                let cols: std::collections::BTreeSet<_> = o.iter().map(|p| p.0).collect();
+                assert!(cols.len() >= (w / n).min(4), "{w}x{h}: columns {cols:?}");
+            }
+        }
+        assert!(tile_origins(100, 100, 256, 48).is_empty());
     }
 
     #[test]
