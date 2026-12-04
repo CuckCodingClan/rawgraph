@@ -6,8 +6,9 @@ use std::time::Instant;
 
 use rawgraph_core::{Graph, ImageId, NodeId, ParamKind};
 use rawgraph_project::library::{Library, ProjectInfo};
-use rawgraph_project::Project;
+use rawgraph_project::{ColorLabel, Flag, Project};
 
+use crate::gallery::{Command, View};
 use crate::live_save::LiveSave;
 
 /// Same location as the egui app's `DataDirs::library()`: `<root>/projects.sqlite3` where root is
@@ -17,6 +18,12 @@ pub fn library_path(data_dir: Option<PathBuf>) -> PathBuf {
         std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("rawgraph")
     });
     root.join("projects.sqlite3")
+}
+
+/// The egui app's thumbnail cache folder (`DataDirs::thumbs()`): `<data dir>/cache/thumbs`, next to
+/// the library file.
+pub fn thumbs_dir(library_path: &std::path::Path) -> PathBuf {
+    library_path.parent().map(PathBuf::from).unwrap_or_default().join("cache").join("thumbs")
 }
 
 pub struct ParamRow {
@@ -43,11 +50,62 @@ pub struct App {
     pub token: u64,
     pub gesture: bool,
     pub status: String,
+    /// Gallery filter/sort (not saved).
+    pub view: View,
 }
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, node: None, live: LiveSave::default(), dirty: false, token: 0, gesture: false, status: String::new() }
+        Self { library, project: None, name: String::new(), image: None, node: None, live: LiveSave::default(), dirty: false, token: 0, gesture: false, status: String::new(), view: View::default() }
+    }
+
+    /// Images of the open project that pass the gallery filter, in the gallery's sort order.
+    pub fn visible(&self) -> Vec<ImageId> {
+        let Some(p) = self.project.as_ref() else { return Vec::new() };
+        let mut ids = p.filter(&self.view.filter());
+        if let Some(label) = self.view.label_filter() {
+            ids.retain(|id| p.image(*id).is_some_and(|e| e.color_label == Some(label)));
+        }
+        p.sorted(&ids, self.view.sort_key(), self.view.descending)
+    }
+
+    /// Sets the rating (0..=5) of the current image. True when it changed.
+    pub fn set_rating(&mut self, rating: u8) -> bool {
+        let rating = rating.min(5);
+        let Some(e) = self.image.and_then(|id| self.project.as_mut()?.image_mut(id)) else { return false };
+        if e.rating == rating {
+            return false;
+        }
+        e.rating = rating;
+        self.touch();
+        true
+    }
+
+    pub fn set_flag(&mut self, flag: Flag) -> bool {
+        let Some(e) = self.image.and_then(|id| self.project.as_mut()?.image_mut(id)) else { return false };
+        if e.flag == flag {
+            return false;
+        }
+        e.flag = flag;
+        self.touch();
+        true
+    }
+
+    /// Sets the label of the current image, or clears it when it already has that label.
+    pub fn toggle_label(&mut self, label: ColorLabel) -> bool {
+        let Some(e) = self.image.and_then(|id| self.project.as_mut()?.image_mut(id)) else { return false };
+        e.color_label = if e.color_label == Some(label) { None } else { Some(label) };
+        self.touch();
+        true
+    }
+
+    /// Runs an edit on the current image; true when something changed.
+    pub fn apply(&mut self, cmd: Command) -> bool {
+        match cmd {
+            Command::Rating(r) => self.set_rating(r),
+            Command::Flag(f) => self.set_flag(f),
+            Command::ToggleLabel(l) => self.toggle_label(l),
+        }
     }
 
     pub fn list(&self) -> Result<Vec<ProjectInfo>, String> {
@@ -224,6 +282,80 @@ mod tests {
         let back = again.params().into_iter().find(|p| p.name == row.name).unwrap().value;
         assert!((back - stored).abs() < 1e-6, "{back} != {stored}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn three_photos(dir: &std::path::Path) -> (Library, String) {
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        for n in ["a.png", "b.png", "c.png"] {
+            rawgraph_io::save_srgb8(&photos.join(n), 8, 6, &[128u8; 8 * 6 * 3], 90, true).unwrap();
+        }
+        seeded(dir, &photos)
+    }
+
+    #[test]
+    fn rating_flag_label_edits_touch_only_on_change_and_persist() {
+        let dir = scratch("edits");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let first = app.image.unwrap();
+        assert!(!app.dirty);
+        assert!(!app.set_rating(0) && !app.dirty, "same value is not an edit");
+        assert!(!app.set_flag(Flag::None) && !app.dirty);
+        let token = app.token;
+        assert!(app.set_rating(4) && app.dirty && app.token == token + 1);
+        assert!(app.apply(Command::Flag(Flag::Pick)));
+        assert!(app.toggle_label(ColorLabel::Green));
+        assert_eq!(app.project.as_ref().unwrap().image(first).unwrap().color_label, Some(ColorLabel::Green));
+        assert!(app.toggle_label(ColorLabel::Green), "same key again clears");
+        assert_eq!(app.project.as_ref().unwrap().image(first).unwrap().color_label, None);
+        assert!(app.apply(Command::ToggleLabel(ColorLabel::Red)));
+        app.flush().unwrap();
+        drop(app);
+        let mut again = App::new(library(&dir));
+        again.open(&id, "Smoke").unwrap();
+        let e = again.project.as_ref().unwrap().image(first).unwrap();
+        assert_eq!((e.rating, e.flag, e.color_label), (4, Flag::Pick, Some(ColorLabel::Red)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn visible_applies_filter_label_and_sort() {
+        let dir = scratch("visible");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let ids: Vec<ImageId> = app.project.as_ref().unwrap().images().iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(app.visible().len(), 3);
+        // Rate the first image 5 / pick / blue, the second 2.
+        app.image = Some(ids[0]);
+        app.set_rating(5);
+        app.set_flag(Flag::Pick);
+        app.toggle_label(ColorLabel::Blue);
+        app.image = Some(ids[1]);
+        app.set_rating(2);
+        app.view = View { min_rating: 2, ..View::default() };
+        assert_eq!(app.visible().len(), 2);
+        app.view = View { min_rating: 3, ..View::default() };
+        assert_eq!(app.visible(), vec![ids[0]]);
+        app.view = View { flag: 1, ..View::default() };
+        assert_eq!(app.visible(), vec![ids[0]]);
+        app.view = View { flag: 3, ..View::default() };
+        assert_eq!(app.visible().len(), 2);
+        app.view = View { label: 4, ..View::default() };
+        assert_eq!(app.visible(), vec![ids[0]]);
+        app.view = View { label: 1, ..View::default() };
+        assert!(app.visible().is_empty());
+        app.view = View { sort: 2, descending: true, ..View::default() };
+        assert_eq!(app.visible()[..2], [ids[0], ids[1]]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thumbs_dir_is_next_to_the_library() {
+        assert_eq!(thumbs_dir(std::path::Path::new("/x/y/projects.sqlite3")), std::path::PathBuf::from("/x/y/cache/thumbs"));
     }
 
     #[test]

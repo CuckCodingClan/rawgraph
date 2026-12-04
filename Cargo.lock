@@ -5020,6 +5020,7 @@ dependencies = [
 name = "rawgraph-slint"
 version = "26.11.3"
 dependencies = [
+ "image",
  "rawgraph-core",
  "rawgraph-engine",
  "rawgraph-io",

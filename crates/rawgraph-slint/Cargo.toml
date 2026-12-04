@@ -19,6 +19,8 @@ rawgraph-engine = { path = "../rawgraph-engine", default-features = false }
 rawgraph-io = { path = "../rawgraph-io" }
 rawgraph-project = { path = "../rawgraph-project" }
 rawgraph-scopes = { path = "../rawgraph-scopes" }
+# Same codec and features as rawgraph-io (JPEG thumbnails of the shared disk cache).
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
 
 [build-dependencies]

@@ -9,7 +9,9 @@ export global Theme {
 }
 
 export struct ProjectItem { id: string, name: string, revision: int }
-export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool }
+// id: ImageId (project images are numbered from 1, so it fits an int). rating 0..5, flag -1 reject / 0 / 1 pick,
+// label 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
+export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool, id: int, rating: int, flag: int, label: int }
 export struct NodeItem { label: string, selected: bool, bypassed: bool }
 // kind: 0 continuous, 1 choice, 2 toggle
 export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string }
