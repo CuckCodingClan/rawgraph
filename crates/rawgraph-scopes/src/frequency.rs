@@ -7,9 +7,18 @@
 //!   window energy, so the curve is in units of an equivalent noise standard deviation: white
 //!   noise of sigma `s` reads `s` at every frequency, and the flat floor at the right end of a
 //!   noisy image reads its noise level directly (10-bit display codes).
-//! * **Noise:** Immerkaer's fast estimator (Laplacian-difference mask, mean absolute response)
-//!   per block, taking a low percentile of the blocks so that edges and texture do not count;
-//!   blocks with clipped pixels are skipped. Per channel Y, Cb, Cr (BT.709) of the display codes.
+//! * **Noise:** the whole image at once, no blocks. Immerkaer's Laplacian-difference mask
+//!   removes smooth content; the residuals of all usable pixels are then read with a
+//!   self-trimming MAD: the share of residuals within 3 sigma of the current estimate is taken
+//!   as the noise-like share, and the median of that share (MAD / 0.6745, Donoho-style) is the
+//!   new sigma; a few iterations. Edges and texture have large residuals and drop out of the
+//!   share instead of inflating the figure, with no need for blocks.
+//!   Pixels are usable when R, G, B display codes all lie in `0.03..0.80` and so does their
+//!   3 x 3 neighbourhood: outside that the view transform clips or compresses (ACES-like curves
+//!   reach 1.0 only asymptotically) and the noise there is squeezed and looks too clean. Per
+//!   channel Y, Cb, Cr (BT.709) of the display codes. Because of the squeeze the figure is the
+//!   noise of the *uncompressed* part of the picture; the spectrum, which sees every pixel, can
+//!   read lower in the highlights.
 //! * **Resolution:** the highest frequency at which the luma spectrum stays clearly above the
 //!   noise floor (signal at least `sqrt(3)` times the noise), as a share of Nyquist.
 //!
@@ -195,47 +204,83 @@ fn tile_origins(w: usize, h: usize, n: usize, max: usize) -> Vec<(usize, usize)>
     v
 }
 
-/// Immerkaer noise sigma of every usable `b` x `b` block (in plane units).
-fn block_sigmas(plane: &[f32], w: usize, h: usize, b: usize, clipped: &[bool]) -> Vec<f32> {
-    let k = (std::f64::consts::PI / 2.0).sqrt() / 6.0;
-    let (cols, rows) = (w.saturating_sub(2) / b, h.saturating_sub(2) / b);
-    (0..cols * rows).into_par_iter().filter_map(|c| {
-        let (bx, by) = (1 + (c % cols) * b, 1 + (c / cols) * b);
-        let mut sum = 0.0f64;
-        for y in by..by + b {
-            for x in bx..bx + b {
-                let i = y * w + x;
-                if clipped[i] {
-                    return None;
-                }
-                let p = |dx: isize, dy: isize| plane[((y as isize + dy) as usize) * w + (x as isize + dx) as usize];
-                let v = p(-1, -1) - 2.0 * p(0, -1) + p(1, -1) - 2.0 * p(-1, 0) + 4.0 * p(0, 0) - 2.0 * p(1, 0) + p(-1, 1) - 2.0 * p(0, 1) + p(1, 1);
-                sum += v.abs() as f64;
+/// Display codes below / above which a pixel is not used for the noise estimate. The view
+/// transform compresses shadows and (much more) highlights smoothly, so noise there is squeezed
+/// by the local slope of the curve and looks cleaner than it is; ACES-like curves also approach
+/// 1.0 without reaching it, so a `>= 1.0` clip test misses them. Above 0.80 the default ACES 2.0
+/// SDR curve is in its shoulder (slope clearly below 1, falling towards 0 at 1.0); below 0.03 the
+/// toe and the black clip take over. The limits are a trade-off: tighter ones also exclude the
+/// mildly compressed part, looser ones let strongly squeezed (too clean) pixels in. A pixel
+/// counts only if all of R, G, B (display codes) lie inside this range.
+const USABLE_LO: f32 = 0.03;
+const USABLE_HI: f32 = 0.80;
+
+/// Fewer usable pixels than this: no noise estimate.
+const MIN_USABLE: usize = 4096;
+
+/// Start value of the noise estimate: quantile of the absolute Laplacian residual, mapped to
+/// sigma through the standard-normal `z` with `P(|N| <= z) = q`, i.e. `z = Phi^-1((1 + q) / 2)`.
+const START_QUANTILE: f32 = 0.1;
+/// `z` for `q = 0.1`: `Phi^-1(0.55)`.
+const START_Z: f32 = 0.125_661_3;
+/// `z` for `q = 0.5` (the MAD constant 0.6745): `Phi^-1(0.75)`.
+const MAD_Z: f32 = 0.674_489_8;
+/// At most this many residuals are collected per channel (rows are skipped evenly beyond it).
+const NOISE_SAMPLES: usize = 600_000;
+
+/// Noise sigma (plane units) of one plane: quantile of `|Immerkaer residual|` over the whole
+/// image, from pixels whose 3 x 3 neighbourhood is entirely usable (`inner`).
+///
+/// The Immerkaer mask `[1 -2 1; -2 4 -2; 1 -2 1]` removes smooth content and has an energy of
+/// 36, so white noise of sigma `s` gives residuals of standard deviation `6 s`.
+fn plane_noise(plane: &[f32], w: usize, h: usize, inner: &[bool]) -> Option<f32> {
+    let step = ((w * h).div_ceil(NOISE_SAMPLES)).max(1);
+    let mut res: Vec<f32> = (1..h.saturating_sub(1)).step_by(step).collect::<Vec<_>>().par_iter().flat_map_iter(|&y| {
+        (1..w - 1).filter_map(move |x| {
+            let i = y * w + x;
+            if !inner[i] {
+                return None;
             }
-        }
-        Some((k * sum / (b * b) as f64) as f32)
-    }).collect()
-}
-
-/// Share of blocks whose sigma counts as the noise level: low enough that edges and texture are
-/// left out, high enough to stay stable (pure noise reads within a few percent).
-const NOISE_PERCENTILE: f32 = 0.2;
-
-fn percentile(mut v: Vec<f32>, p: f32) -> Option<f32> {
-    if v.is_empty() {
+            let v = plane[i - w - 1] - 2.0 * plane[i - w] + plane[i - w + 1] - 2.0 * plane[i - 1] + 4.0 * plane[i]
+                - 2.0 * plane[i + 1] + plane[i + w - 1] - 2.0 * plane[i + w] + plane[i + w + 1];
+            Some(v.abs())
+        })
+    }).collect();
+    if res.len() < MIN_USABLE.div_ceil(step) {
         return None;
     }
-    v.sort_by(f32::total_cmp);
-    Some(v[((v.len() - 1) as f32 * p).round() as usize])
+    res.sort_unstable_by(f32::total_cmp);
+    // Gaussian start value from a low quantile (right for pure noise, too high with much detail).
+    let at = |q: f32| res[(((res.len() - 1) as f32 * q.clamp(0.0, 1.0)).round()) as usize];
+    let mut s = at(START_QUANTILE) / (6.0 * START_Z);
+    for _ in 0..4 {
+        // Residuals within 3 sigma of the current estimate (18 = 3 x the residual std of 6 s)
+        // are the noise-like ones; edges and texture have larger residuals and are left out.
+        // Their median (MAD / 0.6745) is the new sigma. 3 sigma of Gaussian noise holds 99.73 %,
+        // so the median of that set sits at the 49.87 % quantile, 0.3 % low: negligible.
+        let cut = (18.0 * s).max(1e-9);
+        let below = res.partition_point(|v| *v <= cut);
+        s = at(0.5 * below as f32 / res.len() as f32) / (6.0 * MAD_Z);
+    }
+    Some(s)
 }
 
 /// Noise sigma per channel (Y, Cb, Cr) in 10-bit codes.
 fn noise(img: &DisplayImage, planes: &[Vec<f32>; 3]) -> [Option<f32>; 3] {
     let (w, h) = (img.width as usize, img.height as usize);
-    // Pixels at or beyond 0 / 1 in any channel have lost their noise: their blocks are skipped.
-    let clipped: Vec<bool> = img.rgb.as_chunks::<3>().0.iter().map(|p| p.iter().any(|v| v.is_nan() || *v <= 0.0 || *v >= 1.0)).collect();
-    let b = if w.min(h) >= 256 { 16 } else { 8 };
-    std::array::from_fn(|c| percentile(block_sigmas(&planes[c], w, h, b, &clipped), NOISE_PERCENTILE).map(|s| s * 1023.0))
+    // Pixels outside the range where the view transform passes noise through unchanged.
+    let usable: Vec<bool> = img.rgb.as_chunks::<3>().0.iter().map(|p| p.iter().all(|v| *v > USABLE_LO && *v < USABLE_HI)).collect();
+    // A residual needs its whole 3 x 3 neighbourhood usable.
+    let mut inner = vec![false; w * h];
+    if w >= 3 && h >= 3 {
+        inner.par_chunks_mut(w).enumerate().skip(1).take(h - 2).for_each(|(y, row)| {
+            for (x, out) in row.iter_mut().enumerate().take(w - 1).skip(1) {
+                let i = y * w + x;
+                *out = [i - w - 1, i - w, i - w + 1, i - 1, i, i + 1, i + w - 1, i + w, i + w + 1].iter().all(|&j| usable[j]);
+            }
+        });
+    }
+    std::array::from_fn(|c| plane_noise(&planes[c], w, h, &inner).map(|s| s * 1023.0))
 }
 
 /// Analyses `img` (display codes): radial spectra, noise and resolution. `None` when the image
@@ -501,11 +546,96 @@ mod tests {
     }
 
     #[test]
-    fn clipped_blocks_are_ignored() {
+    fn clipped_pixels_are_ignored() {
         // Left half clipped to black (noise lost), right half grey with 3 codes of noise.
         let img = noisy(512, 512, 3.0, |x, _| if x < 256 { -1.0 } else { 0.5 });
         let n = frequency(&img, &FrequencyRequest::default()).unwrap().noise[0].unwrap();
         assert!((n - 3.0).abs() < 0.35, "noise {n}");
+        // Left half squeezed into the highlight roll-off (never reaching 1.0, noise nearly gone):
+        // a `>= 1.0` test would not catch it.
+        let squeezed = |v: f32| 0.97 + 0.02 * (v - 0.97) / 0.03;
+        let img = noisy(512, 512, 3.0, |x, _| if x < 256 { 0.97 } else { 0.5 });
+        let img = DisplayImage { rgb: img.rgb.iter().map(|&v| if v > 0.9 { squeezed(v).min(0.9999) } else { v }).collect(), ..img };
+        let n = frequency(&img, &FrequencyRequest::default()).unwrap().noise[0].unwrap();
+        assert!((n - 3.0).abs() < 0.35, "noise {n}");
+    }
+
+    /// Std of Y, Cb, Cr (10-bit codes) for independent R, G, B noise of `s` codes each.
+    fn ycc_sigmas(s: f32) -> [f32; 3] {
+        let kg = 1.0 - KR - KB;
+        [
+            s * (KR * KR + kg * kg + KB * KB).sqrt(),
+            s * (KR * KR + kg * kg + (1.0 - KB).powi(2)).sqrt() / (2.0 * (1.0 - KB)),
+            s * ((1.0 - KR).powi(2) + kg * kg + KB * KB).sqrt() / (2.0 * (1.0 - KR)),
+        ]
+    }
+
+    fn rgb_noise(w: u32, h: u32, s: f32, base: impl Fn(u32, u32) -> f32) -> DisplayImage {
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let b = base(x, y);
+                rgb.extend([0, 1, 2].map(|_| b + gauss(&mut seed) * s / 1023.0));
+            }
+        }
+        DisplayImage { width: w, height: h, rgb }
+    }
+
+    #[test]
+    fn noise_estimate_matches_known_sigma_in_y_cb_cr() {
+        for s in [2.0f32, 5.0, 12.0] {
+            let a = frequency(&rgb_noise(1024, 768, s, |_, _| 0.45), &FrequencyRequest::default()).unwrap();
+            for (c, want) in ycc_sigmas(s).into_iter().enumerate() {
+                let got = a.noise[c].unwrap();
+                assert!((got - want).abs() < 0.05 * want, "sigma {s} channel {c}: {got} vs {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn noise_estimate_agrees_with_the_flat_end_of_the_spectrum() {
+        // The user-visible mismatch: floor of the curve vs the noise readout.
+        for s in [3.0f32, 8.0, 16.0] {
+            let a = frequency(&rgb_noise(1024, 768, s, |_, _| 0.45), &FrequencyRequest::default()).unwrap();
+            for c in 0..3 {
+                let r = &a.radial[c];
+                let tail = r[r.len() - 10..].iter().sum::<f32>() / 10.0;
+                let n = a.noise[c].unwrap();
+                assert!((n - tail).abs() < 0.1 * tail, "sigma {s} channel {c}: noise {n} vs tail {tail}");
+            }
+        }
+    }
+
+    #[test]
+    fn texture_does_not_inflate_the_noise_estimate() {
+        let size = 512;
+        let leaves = dead_leaves(size);
+        for s in [3.0f32, 8.0] {
+            let mut seed = 77u64;
+            let px: Vec<f32> = leaves.iter().map(|v| v + gauss(&mut seed) * s / 1023.0).collect();
+            let a = frequency(&image(size, size, |x, y| px[(y * size + x) as usize]), &FrequencyRequest::default()).unwrap();
+            let n = a.noise[0].unwrap();
+            assert!((n - s).abs() < 0.15 * s, "sigma {s}: noise {n}");
+        }
+    }
+
+    #[test]
+    fn compressed_highlights_do_not_lower_the_noise_estimate() {
+        // Linear ramp from 0.1 to 3.0 (scene-like, far beyond 1) plus 6 codes of noise, then a
+        // shoulder that starts at 0.75 and approaches 1 without reaching it. Three quarters of the
+        // image sit in the squeezed range where the noise is attenuated by the curve's slope.
+        let shoulder = |x: f32| if x <= 0.75 { x } else { let u = (x - 0.75) / 0.25; 0.75 + 0.25 * u / (1.0 + u) };
+        let s = 6.0;
+        let (w, h) = (1024u32, 512u32);
+        let img = noisy(w, h, s, |x, _| 0.1 + 2.9 * x as f32 / w as f32);
+        let compressed = DisplayImage { rgb: img.rgb.iter().map(|&v| shoulder(v)).collect(), ..img };
+        let n = frequency(&compressed, &FrequencyRequest::default()).unwrap().noise[0].unwrap();
+        assert!(n > 0.85 * s && n < 1.1 * s, "noise {n} vs {s}");
+        // Reference: only the uncompressed left quarter.
+        let left = noisy(256, h, s, |x, _| 0.1 + 2.9 * x as f32 / w as f32);
+        let r = frequency(&left, &FrequencyRequest::default()).unwrap().noise[0].unwrap();
+        assert!(n > 0.85 * r, "noise {n} vs uncompressed {r}");
     }
 
     #[test]
