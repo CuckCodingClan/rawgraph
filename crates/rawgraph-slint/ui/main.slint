@@ -2,7 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, ProjectItem, GalleryItem, ParamItem, GroupItem } from "types.slint";
 import { Controls } from "controls.slint";
 import { DropdownLogic } from "dropdown.slint";
-import { Viewer } from "viewer.slint";
+import { Viewer, ViewerLogic } from "viewer.slint";
 import { ScopesPanel, ScopesState } from "scopes.slint";
 import { ScopeSlot } from "scope_parts.slint";
 import { Gallery } from "gallery.slint";
@@ -15,7 +15,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { GraphState, DropdownLogic, ScopesState, ScopeSlot, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState }
+export { ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -197,6 +197,8 @@ export component MainWindow inherits Window {
                     width: parent.width;
                     height: root.viewer-h;
                     photo: root.photo;
+                    image-id: root.gallery-selected;
+                    key(t) => { root.gallery-key(t) }
                 }
                 GraphPanel {
                     y: root.viewer-h;

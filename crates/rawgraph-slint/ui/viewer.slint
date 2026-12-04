@@ -1,74 +1,189 @@
 import { Theme } from "types.slint";
+import { Icons, IconButton } from "widgets.slint";
 
-// Fit-relative viewer: zoom is a multiple of Fit, pan is in Fit-widths/heights.
+// Rules that live in Rust (src/viewer.rs). Scales are logical px per photo pixel.
+export global ViewerLogic {
+    in-out property <float> dpr: 1;
+    // pan, view size, photo size -> pan
+    pure callback clamp-pan(float, float, float) -> float;
+    // pan, cursor from centre, old scale, new scale -> pan
+    pure callback zoom-pan(float, float, float, float) -> float;
+    // scale, fit, dpr -> scale
+    pure callback clamp-scale(float, float, float) -> float;
+    // scale, wheel delta, fit, dpr -> scale
+    pure callback wheel-scale(float, float, float, float) -> float;
+    // fitted, scale, dpr -> text
+    pure callback readout(bool, float, float) -> string;
+}
+
+// Zoom is a multiple of Fit (so a new preview resolution keeps the picture the same size);
+// pan is the photo centre's offset from the view centre. Fit is computed from whatever rect
+// the viewer gets, so the photo is always centred in it.
 export component Viewer inherits Rectangle {
     in property <image> photo;
     in property <string> status;
-    in-out property <float> zoom: 1;
-    in-out property <float> pan-x: 0;
-    in-out property <float> pan-y: 0;
+    // Changes when another photo is selected: back to Fit.
+    in property <int> image-id: -1;
+    in property <float> click-zoom: 2;
+    callback key(string) -> bool;
     background: Theme.viewer;
     clip: true;
-    property <float> aspect: root.photo.width / max(1, root.photo.height);
-    property <length> fit-width: min(root.width, root.height * root.aspect);
-    property <length> fit-height: root.fit-width / max(0.001, root.aspect);
-    property <float> start-x;
-    property <float> start-y;
-    public function set-zoom(z: float) {
-        root.zoom = z;
-        root.pan-x = 0;
-        root.pan-y = 0;
+
+    property <float> pw: root.photo.width * 1.0;
+    property <float> ph: root.photo.height * 1.0;
+    property <float> fit: root.pw > 0 && root.ph > 0 ? min(root.width / 1px / root.pw, root.height / 1px / root.ph) : 1;
+    property <float> zoom: 1;
+    property <length> pan-x;
+    property <length> pan-y;
+    property <float> scale: root.fit * root.zoom;
+    property <bool> fitted: root.zoom <= 1.0005;
+    property <length> img-w: root.pw * root.scale * 1px;
+    property <length> img-h: root.ph * root.scale * 1px;
+    property <length> eff-pan-x: ViewerLogic.clamp-pan(root.pan-x / 1px, root.width / 1px, root.img-w / 1px) * 1px;
+    property <length> eff-pan-y: ViewerLogic.clamp-pan(root.pan-y / 1px, root.height / 1px, root.img-h / 1px) * 1px;
+    property <length> start-x;
+    property <length> start-y;
+    property <bool> dragged;
+
+    function fit-view() {
+        root.zoom = 1;
+        root.pan-x = 0px;
+        root.pan-y = 0px;
     }
+    // Zoom to a logical scale keeping the photo point under (cx, cy) (from the view centre) fixed.
+    function zoom-to(target: float, cx: length, cy: length) {
+        let next = ViewerLogic.clamp-scale(target, root.fit, ViewerLogic.dpr);
+        if (next <= root.fit * 1.0005) {
+            root.fit-view();
+        } else {
+            let old = root.scale;
+            root.pan-x = ViewerLogic.zoom-pan(root.eff-pan-x / 1px, cx / 1px, old, next) * 1px;
+            root.pan-y = ViewerLogic.zoom-pan(root.eff-pan-y / 1px, cy / 1px, old, next) * 1px;
+            root.zoom = next / root.fit;
+        }
+    }
+    changed image-id => { root.fit-view(); }
+
     Image {
         source: root.photo;
-        width: root.fit-width * root.zoom;
-        height: root.fit-height * root.zoom;
-        x: (root.width - self.width) / 2 + root.pan-x * root.fit-width;
-        y: (root.height - self.height) / 2 + root.pan-y * root.fit-height;
+        width: root.img-w;
+        height: root.img-h;
+        x: (root.width - self.width) / 2 + root.eff-pan-x;
+        y: (root.height - self.height) / 2 + root.eff-pan-y;
+        image-fit: fill;
+        image-rendering: root.scale * ViewerLogic.dpr >= 4 ? ImageRendering.pixelated : ImageRendering.smooth;
     }
-    TouchArea {
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta) {
+                if (event.text == "0") {
+                    root.fit-view();
+                    return accept;
+                }
+                if (event.text == "1") {
+                    root.zoom-to(1 / ViewerLogic.dpr, 0px, 0px);
+                    return accept;
+                }
+                if (event.text == "+" || event.text == "=") {
+                    root.zoom-to(root.scale * 1.25, 0px, 0px);
+                    return accept;
+                }
+                if (event.text == "-") {
+                    root.zoom-to(root.scale / 1.25, 0px, 0px);
+                    return accept;
+                }
+                return reject;
+            }
+            if (event.modifiers.alt) {
+                return reject;
+            }
+            // Unmodified keys are the gallery's tools (arrows step, ratings, flags).
+            if (root.key(event.text)) {
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: self.pressed && root.dragged ? MouseCursor.grabbing : root.fitted ? MouseCursor.default : MouseCursor.grab;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
-                root.start-x = root.pan-x;
-                root.start-y = root.pan-y;
+                root.start-x = root.eff-pan-x;
+                root.start-y = root.eff-pan-y;
+                root.dragged = false;
+                fs.focus();
             }
         }
         moved => {
-            if self.pressed && root.zoom > 1 && root.fit-width > 0px && root.fit-height > 0px {
-                root.pan-x = root.start-x + (self.mouse-x - self.pressed-x) / root.fit-width;
-                root.pan-y = root.start-y + (self.mouse-y - self.pressed-y) / root.fit-height;
+            if self.pressed {
+                let dx = self.mouse-x - self.pressed-x;
+                let dy = self.mouse-y - self.pressed-y;
+                if (abs(dx / 1px) + abs(dy / 1px) > 4) {
+                    root.dragged = true;
+                }
+                if root.dragged && !root.fitted {
+                    root.pan-x = root.start-x + dx;
+                    root.pan-y = root.start-y + dy;
+                }
             }
         }
+        // Click toggles Fit <-> click-zoom x Fit at the cursor (as the egui viewer does).
+        clicked => {
+            if !root.dragged && root.pw > 0 {
+                if root.fitted {
+                    root.zoom-to(root.fit * root.click-zoom, self.mouse-x - root.width / 2, self.mouse-y - root.height / 2);
+                } else {
+                    root.fit-view();
+                }
+            }
+        }
+        double-clicked => { root.fit-view(); }
         scroll-event(event) => {
-            if !event.modifiers.control || root.fit-width <= 0px || root.fit-height <= 0px {
+            if event.modifiers.alt || root.pw <= 0 || event.delta-y == 0px {
                 return reject;
             }
-            let next = clamp(root.zoom * (1 + event.delta-y / 600px), 1, 16);
-            let ratio = next / root.zoom;
-            let x = (self.mouse-x - root.width / 2) / root.fit-width;
-            let y = (self.mouse-y - root.height / 2) / root.fit-height;
-            root.pan-x = next == 1 ? 0 : x - (x - root.pan-x) * ratio;
-            root.pan-y = next == 1 ? 0 : y - (y - root.pan-y) * ratio;
-            root.zoom = next;
+            root.zoom-to(ViewerLogic.wheel-scale(root.scale, event.delta-y / 1px, root.fit, ViewerLogic.dpr), self.mouse-x - root.width / 2, self.mouse-y - root.height / 2);
             return accept;
         }
     }
-    // Toolbar overlay: Fit / 2x / 3x
+
+    // Zoom toolbar: Fit icon, 100 / 200 / 400 % presets, readout. Semi-transparent pill, top right.
     Rectangle {
-      y: 8px;
-      height: 24px;
-      HorizontalLayout {
-        alignment: end;
-        padding-right: 10px;
-        spacing: 4px;
-        for label[i] in ["Fit", "2×", "3×"]: Rectangle {
-            width: 34px;
-            border-radius: 4px;
-            background: ta.has-hover ? Theme.line : #00000088;
-            Text { text: label; color: Theme.text; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
-            ta := TouchArea { clicked => { root.set-zoom(i == 0 ? 1.0 : i + 1.0); } }
+        visible: root.pw > 0;
+        width: 212px;
+        height: 26px;
+        x: root.width - self.width - 10px;
+        y: 8px;
+        background: #000000a8;
+        border-radius: Theme.radius-m;
+        row := HorizontalLayout {
+            padding: 2px;
+            spacing: 2px;
+            IconButton { icon: Icons.fit; on: root.fitted; clicked => { root.fit-view(); } }
+            for p in [1.0, 2.0, 4.0]: Rectangle {
+                width: 32px;
+                border-radius: Theme.radius-s;
+                background: abs(root.scale * ViewerLogic.dpr - p) < 0.005 ? Theme.selected : pta.has-hover ? Theme.hover : transparent;
+                Text {
+                    text: "\{round(p * 100)}%";
+                    color: abs(root.scale * ViewerLogic.dpr - p) < 0.005 ? Theme.accent : pta.has-hover ? Theme.text : Theme.dim;
+                    font-size: Theme.font-s;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                pta := TouchArea { clicked => { root.zoom-to(p / ViewerLogic.dpr, 0px, 0px); } }
+            }
+            Text {
+                width: 78px;
+                text: ViewerLogic.readout(root.fitted, root.scale, ViewerLogic.dpr);
+                color: Theme.text;
+                font-size: Theme.font-s;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
-      }
     }
     Text {
         x: 10px;
