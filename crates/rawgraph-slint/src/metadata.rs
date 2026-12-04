@@ -146,7 +146,9 @@ fn field<'a>(data: &'a InspectedMetadata, group: &str, name: &str) -> Option<&'a
 
 /// "Canon EOS R5" (the make is dropped when the model already starts with it).
 pub fn camera_text(make: Option<&str>, model: Option<&str>) -> Option<String> {
-    let clean = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty());
+    fn clean(s: Option<&str>) -> Option<&str> {
+        s.map(str::trim).filter(|s| !s.is_empty())
+    }
     match (clean(make), clean(model)) {
         (Some(a), Some(b)) if b.to_lowercase().starts_with(&a.to_lowercase()) => Some(b.to_owned()),
         (Some(a), Some(b)) => Some(format!("{a} {b}")),
