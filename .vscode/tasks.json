@@ -7,7 +7,7 @@
       "command": "cmd.exe",
       "args": ["/d", "/c", "${workspaceFolder}\\RawGraph Dev.cmd"],
       "options": { "cwd": "${workspaceFolder}" },
-      "group": { "kind": "build", "isDefault": true },
+      "group": "build",
       "problemMatcher": "$rustc",
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
@@ -17,7 +17,7 @@
       "command": "cmd.exe",
       "args": ["/d", "/c", "${workspaceFolder}\\RawGraph Slint.cmd"],
       "options": { "cwd": "${workspaceFolder}" },
-      "group": "build",
+      "group": { "kind": "build", "isDefault": true },
       "problemMatcher": "$rustc",
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     }
