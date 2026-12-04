@@ -315,6 +315,15 @@ fn main() -> eframe::Result {
                             "layout-parade" => p.layout = rawgraph_scope_views::PanelLayout::Single(rawgraph_scope_views::ScopeKind::Parade),
                             "layout-hist" => p.layout = rawgraph_scope_views::PanelLayout::Single(rawgraph_scope_views::ScopeKind::Histogram),
                             "layout-wave" => p.layout = rawgraph_scope_views::PanelLayout::Single(rawgraph_scope_views::ScopeKind::Waveform),
+                            "freq" | "freq-2d" => {
+                                // Wide2: the frequency pane next to the waveform.
+                                let mut prefs = p.preferences();
+                                prefs.layout = rawgraph_scope_views::PanelLayout::Wide2;
+                                prefs.panes[0].kind = rawgraph_scope_views::ScopeKind::Frequency;
+                                prefs.panes[0].style.frequency_2d = o == "freq-2d";
+                                prefs.panes[1].kind = rawgraph_scope_views::ScopeKind::Waveform;
+                                p.apply_preferences(&prefs);
+                            }
                             _ => {}
                         }
                     }

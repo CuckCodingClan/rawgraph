@@ -13,7 +13,7 @@ use egui::{pos2, vec2, Align2, Color32, Rect, Response, Sense, Shape, Stroke, Te
 
 /// Lowest and highest amplitude of the plot, in 10-bit codes.
 pub const AMP_MIN: f32 = 0.1;
-pub const AMP_MAX: f32 = 300.0;
+pub const AMP_MAX: f32 = 1000.0;
 
 /// Height reserved below the plot for the x labels.
 const FOOTER: f32 = 15.0;
@@ -27,8 +27,9 @@ pub fn amp_to_t(amp: f32) -> f32 {
     ((a.max(AMP_MIN) / AMP_MIN).ln() / (AMP_MAX / AMP_MIN).ln()).clamp(0.0, 1.0)
 }
 
-/// Inverse of [`amp_to_t`].
-pub fn t_to_amp(t: f32) -> f32 {
+/// Inverse of [`amp_to_t`] (round-trip tested).
+#[cfg(test)]
+fn t_to_amp(t: f32) -> f32 {
     AMP_MIN * (AMP_MAX / AMP_MIN).powf(t.clamp(0.0, 1.0))
 }
 
@@ -191,7 +192,7 @@ impl FrequencyView {
         let x_at = |share: f32| plot.left() + share * plot.width();
         let y_at = |amp: f32| plot.bottom() - amp_to_t(amp) * plot.height();
         if style.graticule {
-            for amp in [0.1f32, 1.0, 10.0, 100.0] {
+            for amp in [0.1f32, 1.0, 10.0, 100.0, 1000.0] {
                 let y = y_at(amp);
                 p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, style.graticule_color));
                 p.text(pos2(plot.left() - 3.0, y), Align2::RIGHT_CENTER, format!("{amp}"), font.clone(), style.label_color);
@@ -244,12 +245,10 @@ impl FrequencyView {
             let amp = a.radial[0][i];
             p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, CURSOR.gamma_multiply(0.8)));
             p.circle_filled(pos2(x, y_at(amp)), 2.5, CURSOR);
+            // Top right: the spectrum of a photo falls from left to right, so that corner is free
+            // (the badge has its own dark backing where the cursor line crosses it).
             let m = 4.0;
-            let (anchor, at) = if pos.x < plot.center().x {
-                (Align2::RIGHT_TOP, plot.right_top() + vec2(-m, m))
-            } else {
-                (Align2::LEFT_TOP, plot.left_top() + vec2(m, m))
-            };
+            let (anchor, at) = (Align2::RIGHT_TOP, plot.right_top() + vec2(-m, m));
             badge(&p.with_clip_rect(plot), at, anchor, curve_hover_text(share, amp, a.width, a.height), style, CURSOR);
         }
     }

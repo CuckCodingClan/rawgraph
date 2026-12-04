@@ -94,7 +94,8 @@ impl ScopePanel {
             parade: ParadeView::new(),
             vectorscope: VectorscopeView::new(),
             histogram: HistogramView::new(),
-            visible: [true; ScopeKind::COUNT],
+            // Before the first draw the default panes (the classic scopes) count as visible.
+            visible: std::array::from_fn(|i| ScopeKind::CLASSIC.contains(&ScopeKind::ALL[i])),
             shown: None,
             clipping: None,
             mean_saturation: None,

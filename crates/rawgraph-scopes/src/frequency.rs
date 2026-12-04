@@ -233,7 +233,7 @@ fn percentile(mut v: Vec<f32>, p: f32) -> Option<f32> {
 fn noise(img: &DisplayImage, planes: &[Vec<f32>; 3]) -> [Option<f32>; 3] {
     let (w, h) = (img.width as usize, img.height as usize);
     // Pixels at or beyond 0 / 1 in any channel have lost their noise: their blocks are skipped.
-    let clipped: Vec<bool> = img.rgb.chunks_exact(3).map(|p| p.iter().any(|v| v.is_nan() || *v <= 0.0 || *v >= 1.0)).collect();
+    let clipped: Vec<bool> = img.rgb.as_chunks::<3>().0.iter().map(|p| p.iter().any(|v| v.is_nan() || *v <= 0.0 || *v >= 1.0)).collect();
     let b = if w.min(h) >= 256 { 16 } else { 8 };
     std::array::from_fn(|c| percentile(block_sigmas(&planes[c], w, h, b, &clipped), NOISE_PERCENTILE).map(|s| s * 1023.0))
 }
