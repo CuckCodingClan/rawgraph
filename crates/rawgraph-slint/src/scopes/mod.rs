@@ -7,6 +7,8 @@
 //! quickly while frames keep arriving and once more with every pixel after `sched::IDLE`. While a
 //! frequency pane is visible the step is 1 everywhere ([`sample_step`]).
 
+// Pure axis-label placement, mirrored by the Slint drawing; kept with its tests as the reference.
+#[cfg(test)]
 mod axis;
 mod bind;
 mod freq;

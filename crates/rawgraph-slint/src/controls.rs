@@ -107,6 +107,7 @@ pub fn parse_value(text: &str) -> Option<f32> {
 
 /// Kinds with a section of their own instead of (only) parameter rows: the Source's folder card,
 /// the Live Capture panel and the Group's sections.
+#[cfg(test)]
 pub fn has_own_section(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group)
 }

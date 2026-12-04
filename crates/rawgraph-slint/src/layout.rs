@@ -154,7 +154,7 @@ impl LayoutState {
     }
 
     /// Flat JSON object (no serde in this crate): booleans and fractions by field name.
-    pub fn to_json(&self) -> String {
+    pub fn to_json(self) -> String {
         format!(
             "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"scopes_frac\":{},\"metadata_frac\":{}}}\n",
             self.gallery, self.scopes, self.metadata, self.controls, self.gallery_frac, self.right_frac, self.graph_frac, self.scopes_frac, self.metadata_frac

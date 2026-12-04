@@ -89,8 +89,7 @@ fn only_wires_into_the_viewed_node_are_active() {
     assert_eq!(on_c.len(), 2);
     assert!(on_c.iter().all(|e| e.to != d), "the sibling branch stays solid");
     assert!(active_edges(&g, None).is_empty());
-    let mut ui = GraphUi::default();
-    ui.viewed = Some(c);
+    let mut ui = GraphUi { viewed: Some(c), ..GraphUi::default() };
     ui.rebuild(&g);
     assert!(ui.has_flow());
     let flow = ui.flow();
