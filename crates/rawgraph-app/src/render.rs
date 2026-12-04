@@ -22,7 +22,7 @@ use rawgraph_scope_views::{PrepareSettings, PreparedScopes};
 use rawgraph_scopes::DisplayImage;
 
 use crate::frames::OverlayFrame;
-use crate::gpu_path::{BaseKey, Preloader, RenderPath, RendererMode, REASON_CROP_TOOL, REASON_MASK_OVERLAY};
+use crate::gpu_path::{is_live_revision, BaseKey, Preloader, RenderPath, RendererMode, REASON_CROP_TOOL, REASON_MASK_OVERLAY};
 use crate::gpu_real::{GpuSetup, RealBackend};
 use crate::gpu_session::{gpu_tone, Backend, Begin, DisplayArgs, GpuPicture, GpuSession, Preloaded, Shown};
 use crate::session::ViewSettings;
@@ -135,9 +135,23 @@ pub struct HistogramReply {
 /// Exact scopes of the resting picture (sent once after the requests stopped).
 pub struct Refined {
     pub generation: u64,
+    /// Coarse reading of a frame of a live source, sent right after that frame. It stays valid
+    /// while newer frames are shown (a stream is always a frame ahead), see [`accept_refined`].
+    pub live: bool,
     pub prepared: PreparedScopes,
     pub step: usize,
     pub scopes_ms: f32,
+}
+
+/// Pixel step of the scopes of a live frame: coarse enough to be read and drawn within a frame.
+pub const LIVE_SCOPE_STEP: usize = 4;
+
+/// Whether a reading for `generation` is shown while `shown` is on screen and `applied` was the
+/// generation of the last reading used. An exact reading only fits the frame on screen; a live
+/// reading is also taken when it is for an older frame, as long as it is newer than what the
+/// scopes show already (otherwise a stream would drop nearly every reading).
+pub fn accept_refined(generation: u64, live: bool, shown: u64, applied: u64) -> bool {
+    generation == shown || (live && generation < shown && generation > applied)
 }
 
 pub enum Reply {
@@ -245,6 +259,8 @@ pub struct Renderer {
     shown: Arc<AtomicU64>,
     /// Exact scopes that arrived for the frame on screen.
     refined: Option<Box<Refined>>,
+    /// Generation of the last reading handed out by `take_refined`.
+    refined_applied: u64,
     dumped: Option<(PathBuf, Result<(), String>)>,
     histogram: Option<Box<HistogramReply>>,
 }
@@ -290,7 +306,7 @@ impl Renderer {
             .name("rawgraph-render".into())
             .spawn(move || worker(worker_rx, worker_tx, provider, ctx, session, no_gpu_reason, mode, shown_for_worker, ready))
             .ok();
-        Self { tx, rx, gate: FrameGate::default(), cancel: CancelToken::new(), handle, shown, refined: None, dumped: None, histogram: None }
+        Self { tx, rx, gate: FrameGate::default(), cancel: CancelToken::new(), handle, shown, refined: None, refined_applied: 0, dumped: None, histogram: None }
     }
 
     /// Queues a CPU render (the compare view); any evaluation still running for an older request
@@ -338,8 +354,7 @@ impl Renderer {
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
                 Reply::Refined(r) => {
-                    // Exact scopes only belong to the frame that is on screen.
-                    if r.generation == self.gate.shown() {
+                    if accept_refined(r.generation, r.live, self.gate.shown(), self.refined_applied) {
                         self.refined = Some(r);
                     }
                 }
@@ -352,7 +367,10 @@ impl Renderer {
                 other => {
                     if self.gate.accept(other.generation()) {
                         self.shown.store(self.gate.shown(), Ordering::Relaxed);
-                        self.refined = None;
+                        // A live reading outlives the next frame (see `accept_refined`).
+                        if self.refined.as_ref().is_some_and(|r| !r.live) {
+                            self.refined = None;
+                        }
                         latest = Some(other);
                     }
                 }
@@ -363,7 +381,9 @@ impl Renderer {
 
     /// The exact scopes that arrived after the frame on screen.
     pub fn take_refined(&mut self) -> Option<Box<Refined>> {
-        self.refined.take().filter(|r| r.generation == self.gate.shown())
+        let r = self.refined.take().filter(|r| accept_refined(r.generation, r.live, self.gate.shown(), self.refined_applied))?;
+        self.refined_applied = self.refined_applied.max(r.generation);
+        Some(r)
     }
 
     /// The curve histogram that arrived for the frame on screen.
@@ -488,7 +508,7 @@ fn worker<B: Backend>(
     let mut evaluator = Evaluator::new();
     let mut stash = None;
     let mut resting: Option<RestingScopes> = None;
-    let mut cpu_resting: Option<(Instant, u64, Arc<DisplayImage>, PrepareSettings, CancelToken)> = None;
+    let mut cpu_resting: Option<(Instant, u64, Arc<DisplayImage>, PrepareSettings, CancelToken, bool)> = None;
     // When the oldest CPU frame whose scopes are still unread arrived (see `SCOPE_MAX_WAIT`).
     let mut cpu_pending_since: Option<Instant> = None;
     let base_ms: Cell<Option<f32>> = Cell::new(None);
@@ -543,8 +563,15 @@ fn worker<B: Backend>(
                             if let Some(settings) = &request.scopes {
                                 let now = Instant::now();
                                 let since = *cpu_pending_since.get_or_insert(now);
-                                let due = (now + crate::gpu_path::SCOPE_IDLE).min(since + crate::gpu_path::SCOPE_MAX_WAIT);
-                                cpu_resting = Some((due, request.generation, frame.display.clone(), settings.clone(), request.cancel.clone()));
+                                let mut settings = settings.clone();
+                                let due = if is_live_revision(request.hints.revision) {
+                                    // A stream: coarse scopes of every frame, right away.
+                                    settings.step = settings.step.max(LIVE_SCOPE_STEP);
+                                    now
+                                } else {
+                                    (now + crate::gpu_path::SCOPE_IDLE).min(since + crate::gpu_path::SCOPE_MAX_WAIT)
+                                };
+                                cpu_resting = Some((due, request.generation, frame.display.clone(), settings, request.cancel.clone(), is_live_revision(request.hints.revision)));
                             }
                         }
                     }
@@ -553,6 +580,24 @@ fn worker<B: Backend>(
                         return;
                     }
                     ctx.request_repaint();
+                    if gpu_frame && is_live_revision(request.hints.revision) {
+                        // A stream: coarse scopes of this very frame, read right away (a small
+                        // readback), so they keep up with the picture. The exact reading follows
+                        // when the frames stop.
+                        if let (Some(g), Some(rest)) = (gpu.as_mut(), resting.as_ref()) {
+                            let t = Instant::now();
+                            let mut settings = rest.settings.clone();
+                            settings.step = settings.step.max(LIVE_SCOPE_STEP);
+                            let step = settings.step;
+                            if let Some(prepared) = read_scopes(g, &settings, step, rest.generation) {
+                                let refined = Refined { generation: rest.generation, live: true, prepared, step, scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
+                                if tx.send(Reply::Refined(Box::new(refined))).is_err() {
+                                    return;
+                                }
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
                     if let Some(node) = hist {
                         if let Some(h) = histogram_reply(&mut evaluator, &request, node, provider.as_ref()) {
                             if tx.send(Reply::Histogram(Box::new(h))).is_err() {
@@ -592,13 +637,13 @@ fn worker<B: Backend>(
             Next::Refine => {
                 let now = Instant::now();
                 if cpu_resting.as_ref().is_some_and(|r| now >= r.0) {
-                    let (_, generation, display, settings, cancel) = cpu_resting.take().unwrap();
+                    let (_, generation, display, settings, cancel, live) = cpu_resting.take().unwrap();
                     cpu_pending_since = None;
                     if !cancel.is_cancelled() {
                         let t = Instant::now();
                         let prepared = rawgraph_scope_views::analyze_panes(&display, &settings, false);
                         if !cancel.is_cancelled() {
-                            let refined = Refined { generation, prepared, step: settings.effective_step(), scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
+                            let refined = Refined { generation, live, prepared, step: settings.effective_step(), scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                             if tx.send(Reply::Refined(Box::new(refined))).is_err() { return; }
                             ctx.request_repaint();
                         }
@@ -630,7 +675,7 @@ fn worker<B: Backend>(
                 // Frequency analysis needs every pixel: never subsample for it.
                 let step = rest.settings.effective_step();
                 if let Some(prepared) = read_scopes(g, &rest.settings, step, rest.generation) {
-                    let refined = Refined { generation: rest.generation, prepared, step, scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
+                    let refined = Refined { generation: rest.generation, live: false, prepared, step, scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                     if tx.send(Reply::Refined(Box::new(refined))).is_err() {
                         return;
                     }
@@ -824,7 +869,11 @@ fn run_gpu<B: Backend>(
     let now = Instant::now();
     let scope_step = match &req.scopes {
         Some(settings) => {
-            gpu.scopes.on_request(now, settings.effective_step());
+            if is_live_revision(req.hints.revision) {
+                gpu.scopes.on_live_request(now);
+            } else {
+                gpu.scopes.on_request(now, settings.effective_step());
+            }
             *resting = Some(RestingScopes { generation: req.generation, settings: settings.clone() });
             settings.effective_step()
         }
@@ -1202,6 +1251,19 @@ pub fn describe_error(graph: &Graph, e: &EvalError) -> String {
 mod tests {
     use super::*;
     use rawgraph_core::NodeKind;
+
+    #[test]
+    fn exact_scopes_only_fit_the_shown_frame_but_live_ones_survive_newer_frames() {
+        // Exact reading: only for the frame on screen.
+        assert!(accept_refined(5, false, 5, 0));
+        assert!(!accept_refined(4, false, 5, 0));
+        // Live reading: also one frame behind, but never older than what the scopes show.
+        assert!(accept_refined(4, true, 5, 3));
+        assert!(!accept_refined(3, true, 5, 3), "already applied");
+        assert!(!accept_refined(2, true, 5, 3), "older than the applied reading");
+        assert!(!accept_refined(6, true, 5, 3), "a frame that is not shown yet");
+        assert!(accept_refined(5, true, 5, 4));
+    }
 
     #[test]
     fn stale_replies_are_dropped() {

@@ -9,12 +9,13 @@
 //! is paused (no hardware reads).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText};
+use rayon::prelude::*;
 use rawgraph_core::graph::generated_image;
 use rawgraph_core::{Graph, ImageBuf, ImageId, NodeId, NodeKind};
 
@@ -23,8 +24,8 @@ use crate::provider::FileProvider;
 
 /// Longest edge of the uncropped preview used to draw the region (never saved).
 const THUMB_EDGE: u32 = 640;
-/// Upper bound of published frames per second (keeps the UI and renderer from backing up).
-const MAX_FPS: f32 = 15.0;
+/// The region thumbnail is only for dragging a rectangle: it is refreshed at most this often.
+const THUMB_EVERY: Duration = Duration::from_millis(200);
 /// Smallest selectable region edge, relative to the frame.
 pub const MIN_REGION: f32 = 0.01;
 
@@ -66,63 +67,102 @@ pub fn norm_point(pos: [f32; 2], min: [f32; 2], size: [f32; 2]) -> [f32; 2] {
     [f(pos[0], min[0], size[0]), f(pos[1], min[1], size[1])]
 }
 
-/// The part of `frame` inside `region` (`None`: the whole frame, no copy).
-pub fn crop_frame(frame: Frame, region: Option<Region>) -> Frame {
-    let Some(region) = region else { return frame };
-    let (x, y, w, h) = region.pixel_rect(frame.width, frame.height);
-    if (x, y, w, h) == (0, 0, frame.width, frame.height) || frame.rgba.len() != frame.width as usize * frame.height as usize * 4 {
-        return frame;
+/// Box-reduces the pixel rectangle `rect` = (x, y, w, h) of an 8-bit RGBA frame by the smallest
+/// integer factor so its long edge is at most `max_edge`. Cropping and reducing happen in one
+/// pass over only the pixels that are needed; rows run in parallel. The rectangle must lie inside
+/// the frame and the frame must be tightly packed (`None` otherwise).
+pub fn reduce_rect(frame: &Frame, rect: (u32, u32, u32, u32), max_edge: u32) -> Option<Frame> {
+    let (rx, ry, rw, rh) = rect;
+    let fits = rw > 0 && rh > 0 && rx.checked_add(rw)? <= frame.width && ry.checked_add(rh)? <= frame.height;
+    if !fits || frame.rgba.len() != frame.width as usize * frame.height as usize * 4 {
+        return None;
     }
-    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
-    for row in y..y + h {
-        let start = (row as usize * frame.width as usize + x as usize) * 4;
-        rgba.extend_from_slice(&frame.rgba[start..start + w as usize * 4]);
-    }
-    Frame { width: w, height: h, rgba }
-}
-
-/// Box-reduces an 8-bit RGBA frame by the smallest integer factor so its long edge is at most `max_edge`.
-fn reduce(frame: &Frame, max_edge: u32) -> Frame {
-    let f = frame.width.max(frame.height).div_ceil(max_edge.max(1)).max(1);
-    if f == 1 {
-        return frame.clone();
-    }
-    let (w, h) = ((frame.width / f).max(1), (frame.height / f).max(1));
+    let f = rw.max(rh).div_ceil(max_edge.max(1)).max(1);
+    let (w, h) = ((rw / f).max(1), (rh / f).max(1));
+    let stride = frame.width as usize * 4;
     let mut rgba = vec![0u8; w as usize * h as usize * 4];
-    for y in 0..h {
+    rgba.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, out)| {
+        let y = y as u32;
+        let (y0, y1) = (ry + y * f, (ry + (y + 1) * f).min(ry + rh));
         for x in 0..w {
+            let (x0, x1) = (rx + x * f, (rx + (x + 1) * f).min(rx + rw));
             let mut acc = [0u32; 4];
-            let mut n = 0;
-            for sy in y * f..((y + 1) * f).min(frame.height) {
-                for sx in x * f..((x + 1) * f).min(frame.width) {
-                    let i = (sy as usize * frame.width as usize + sx as usize) * 4;
-                    for c in 0..4 { acc[c] += u32::from(frame.rgba[i + c]); }
-                    n += 1;
+            for sy in y0..y1 {
+                let row = &frame.rgba[sy as usize * stride + x0 as usize * 4..sy as usize * stride + x1 as usize * 4];
+                for px in row.as_chunks::<4>().0 {
+                    for c in 0..4 {
+                        acc[c] += u32::from(px[c]);
+                    }
                 }
             }
-            let o = (y as usize * w as usize + x as usize) * 4;
-            for c in 0..4 { rgba[o + c] = (acc[c] / n.max(1)) as u8; }
+            let n = ((y1 - y0) * (x1 - x0)).max(1);
+            let o = x as usize * 4;
+            for c in 0..4 {
+                out[o + c] = (acc[c] / n) as u8;
+            }
         }
-    }
-    Frame { width: w, height: h, rgba }
+    });
+    Some(Frame { width: w, height: h, rgba })
 }
 
-/// 8-bit sRGB RGBA frame to scene-linear ACEScg (what every source image is).
+/// sRGB code value to scene-linear, for all 256 values.
+fn srgb_lut() -> &'static [f32; 256] {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|v| rawgraph_core::color::srgb_eotf(v as f32 / 255.0)))
+}
+
+/// 8-bit sRGB RGBA frame to scene-linear ACEScg (what every source image is). Rows run in parallel.
 pub fn frame_to_image(frame: &Frame) -> Option<ImageBuf> {
     if frame.rgba.len() != frame.width as usize * frame.height as usize * 4 {
         return None;
     }
-    let lut: Vec<f32> = (0..256).map(|v| rawgraph_core::color::srgb_eotf(v as f32 / 255.0)).collect();
+    let lut = srgb_lut();
     let m = rawgraph_core::color::to_f32(&rawgraph_core::color::rec709_to_acescg());
-    let mut data = Vec::with_capacity(frame.rgba.len());
-    for px in frame.rgba.as_chunks::<4>().0 {
-        let (r, g, b) = (lut[px[0] as usize], lut[px[1] as usize], lut[px[2] as usize]);
-        data.push(m[0][0] * r + m[0][1] * g + m[0][2] * b);
-        data.push(m[1][0] * r + m[1][1] * g + m[1][2] * b);
-        data.push(m[2][0] * r + m[2][1] * g + m[2][2] * b);
-        data.push(1.0);
+    let row = frame.width as usize * 4;
+    let mut data = vec![0.0f32; frame.rgba.len()];
+    if row > 0 {
+        data.par_chunks_exact_mut(row).zip(frame.rgba.par_chunks_exact(row)).for_each(|(out, src)| {
+            for (o, px) in out.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+                let (r, g, b) = (lut[px[0] as usize], lut[px[1] as usize], lut[px[2] as usize]);
+                *o = [
+                    m[0][0] * r + m[0][1] * g + m[0][2] * b,
+                    m[1][0] * r + m[1][1] * g + m[1][2] * b,
+                    m[2][0] * r + m[2][1] * g + m[2][2] * b,
+                    1.0,
+                ];
+            }
+        });
     }
     ImageBuf::from_rgba(frame.width, frame.height, data)
+}
+
+/// Events per second over one-second windows (cheap enough to tick every frame).
+#[derive(Debug, Default)]
+pub struct RateCounter {
+    window_start: Option<Instant>,
+    count: u32,
+    rate: f32,
+}
+
+impl RateCounter {
+    pub fn tick(&mut self, now: Instant) {
+        let start = *self.window_start.get_or_insert(now);
+        self.count += 1;
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed >= Duration::from_secs(1) {
+            self.rate = self.count as f32 / elapsed.as_secs_f32();
+            self.count = 0;
+            self.window_start = Some(now);
+        }
+    }
+
+    /// The last full window's rate; 0 once nothing was counted for two windows.
+    pub fn rate(&self, now: Instant) -> f32 {
+        match self.window_start {
+            Some(t) if now.saturating_duration_since(t) < Duration::from_secs(2) => self.rate,
+            _ => 0.0,
+        }
+    }
 }
 
 /// What the worker tells the UI.
@@ -151,6 +191,11 @@ struct Shared {
     region: Mutex<Option<Region>>,
     thumb: Mutex<Option<Arc<Thumb>>>,
     frames: std::sync::atomic::AtomicU64,
+    /// Whether the uncropped region thumbnail is needed (monitor mode).
+    thumb_wanted: AtomicBool,
+    thumb_at: Mutex<Option<Instant>>,
+    /// Frames per second the capture loop delivers, times ten.
+    capture_rate_x10: AtomicU32,
 }
 
 impl Shared {
@@ -163,6 +208,9 @@ impl Shared {
             region: Mutex::new(None),
             thumb: Mutex::new(None),
             frames: std::sync::atomic::AtomicU64::new(0),
+            thumb_wanted: AtomicBool::new(true),
+            thumb_at: Mutex::new(None),
+            capture_rate_x10: AtomicU32::new(0),
         })
     }
 
@@ -171,20 +219,33 @@ impl Shared {
     }
 }
 
-/// Turns one grabbed frame into the published picture and the region-selection thumbnail.
+/// Turns one grabbed frame into the published picture (and, now and then, the region thumbnail).
 fn publish(shared: &Shared, provider: &FileProvider, image: ImageId, frame: Frame) {
     let region = shared.region.lock().ok().and_then(|r| *r);
     let generation = shared.frames.fetch_add(1, Ordering::Relaxed) + 1;
-    let thumb = reduce(&frame, THUMB_EDGE);
-    let cropped = crop_frame(frame, region);
-    let cropped = reduce(&cropped, provider.preview_size());
-    let Some(img) = frame_to_image(&cropped) else { return };
+    let now = Instant::now();
+    let thumb = shared.thumb_wanted.load(Ordering::Relaxed)
+        && shared.thumb_at.lock().ok().is_none_or(|t| (*t).is_none_or(|t| now.saturating_duration_since(t) >= THUMB_EVERY));
+    let thumb = if thumb {
+        reduce_rect(&frame, (0, 0, frame.width, frame.height), THUMB_EDGE).map(|t| {
+            if let Ok(mut at) = shared.thumb_at.lock() { *at = Some(now); }
+            t
+        })
+    } else {
+        None
+    };
+    let rect = region.map_or((0, 0, frame.width, frame.height), |r| r.pixel_rect(frame.width, frame.height));
+    let Some(reduced) = reduce_rect(&frame, rect, provider.preview_size()) else { return };
+    drop(frame);
+    let Some(img) = frame_to_image(&reduced) else { return };
     let Ok(_gate) = shared.gate.lock() else { return };
     if shared.stop.load(Ordering::Acquire) {
         return;
     }
-    if let Ok(mut t) = shared.thumb.lock() {
-        *t = Some(Arc::new(Thumb { generation, width: thumb.width, height: thumb.height, rgba: thumb.rgba }));
+    if let Some(thumb) = thumb {
+        if let Ok(mut t) = shared.thumb.lock() {
+            *t = Some(Arc::new(Thumb { generation, width: thumb.width, height: thumb.height, rgba: thumb.rgba }));
+        }
     }
     provider.set_live(image, Arc::new(img));
 }
@@ -200,17 +261,23 @@ fn capture_thread(shared: Arc<Shared>, provider: Arc<FileProvider>, image: Image
             return;
         }
     };
+    shared.thumb_wanted.store(mode == Mode::Monitor, Ordering::Relaxed);
     shared.set_status(Status::Running);
-    let period = Duration::from_secs_f32(1.0 / MAX_FPS);
+    let mut rate = RateCounter::default();
     while !shared.stop.load(Ordering::Acquire) {
-        if shared.paused.load(Ordering::Relaxed) {
+        let paused = shared.paused.load(Ordering::Relaxed);
+        stream.set_paused(paused);
+        if paused {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }
-        let started = Instant::now();
+        // The device thread grabs on its own (newest frame wins); this thread only processes.
         match stream.next_frame() {
             Ok(frame) => {
                 if shared.stop.load(Ordering::Acquire) { break; }
+                let now = Instant::now();
+                rate.tick(now);
+                shared.capture_rate_x10.store((rate.rate(now) * 10.0).round() as u32, Ordering::Relaxed);
                 publish(&shared, &provider, image, frame);
                 ctx.request_repaint();
             }
@@ -222,9 +289,6 @@ fn capture_thread(shared: Arc<Shared>, provider: Arc<FileProvider>, image: Image
                 }
                 break;
             }
-        }
-        if let Some(rest) = period.checked_sub(started.elapsed()) {
-            std::thread::sleep(rest);
         }
     }
     // `stream` is dropped here: the device is released.
@@ -271,11 +335,24 @@ impl LiveNode {
 #[derive(Default)]
 pub struct LiveCaptures {
     nodes: HashMap<NodeId, LiveNode>,
+    /// Pictures shown and scope readings applied per second (measured in the UI).
+    view_rate: RateCounter,
+    scope_rate: RateCounter,
 }
 
 impl LiveCaptures {
     pub fn any_running(&self) -> bool {
         self.nodes.values().any(LiveNode::is_running)
+    }
+
+    /// A new picture reached the viewer.
+    pub fn note_view(&mut self, now: Instant) {
+        if self.any_running() { self.view_rate.tick(now); }
+    }
+
+    /// A new scope reading reached the scope panel.
+    pub fn note_scopes(&mut self, now: Instant) {
+        if self.any_running() { self.scope_rate.tick(now); }
     }
 
     /// Starts `device` of `mode` for `node`. Only ever called from an explicit Start click.
@@ -335,6 +412,15 @@ impl LiveCaptures {
             n.shared.paused.store(muted, Ordering::Relaxed);
         }
     }
+}
+
+/// "30 fps capture · 30 fps view · 30 fps scopes" (scopes are left out while none are read).
+fn rates_line(capture: f32, view: f32, scopes: f32) -> String {
+    let mut line = format!("{capture:.0} fps capture \u{b7} {view:.0} fps view");
+    if scopes > 0.0 {
+        line.push_str(&format!(" \u{b7} {scopes:.0} fps scopes"));
+    }
+    line
 }
 
 fn mode_label(mode: Mode) -> &'static str {
@@ -421,12 +507,18 @@ pub fn section(ui: &mut egui::Ui, session: &mut crate::session::Session, id: Nod
             }
         }
     });
+    let now = Instant::now();
+    let (view_fps, scope_fps) = (live.view_rate.rate(now), live.scope_rate.rate(now));
     let Some(node) = live.nodes.get_mut(&id) else { return };
     match node.status() {
         Status::Idle => { ui.label(RichText::new("Stopped. Nothing is captured.").weak()); }
         Status::Opening => { ui.label("Opening device..."); }
         Status::Running if bypassed => { ui.label(RichText::new("Bypassed: paused, no frames are read.").color(Color32::from_rgb(255, 196, 120))); }
-        Status::Running => { ui.label(RichText::new("Live").color(Color32::from_rgb(120, 220, 140))); }
+        Status::Running => {
+            ui.label(RichText::new("Live").color(Color32::from_rgb(120, 220, 140)));
+            ui.label(RichText::new(rates_line(node.shared.capture_rate_x10.load(Ordering::Relaxed) as f32 / 10.0, view_fps, scope_fps)).small().weak());
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
         Status::Failed(e) => { ui.label(RichText::new(e).color(Color32::from_rgb(255, 120, 110))); }
     }
     if let Some(e) = &node.error {
@@ -583,6 +675,108 @@ mod tests {
         assert!(provider.live_frame(image).is_none());
     }
 
+    /// Reference implementation: crop by copying rows, then box-reduce, as the code did before.
+    fn crop_then_reduce(f: &Frame, rect: (u32, u32, u32, u32), max_edge: u32) -> Frame {
+        let (x, y, w, h) = rect;
+        let mut rgba = Vec::new();
+        for row in y..y + h {
+            let start = (row as usize * f.width as usize + x as usize) * 4;
+            rgba.extend_from_slice(&f.rgba[start..start + w as usize * 4]);
+        }
+        let c = Frame { width: w, height: h, rgba };
+        let k = c.width.max(c.height).div_ceil(max_edge).max(1);
+        let (ow, oh) = ((c.width / k).max(1), (c.height / k).max(1));
+        let mut out = vec![0u8; ow as usize * oh as usize * 4];
+        for oy in 0..oh {
+            for ox in 0..ow {
+                let mut acc = [0u32; 4];
+                let mut n = 0;
+                for sy in oy * k..((oy + 1) * k).min(c.height) {
+                    for sx in ox * k..((ox + 1) * k).min(c.width) {
+                        let i = (sy as usize * c.width as usize + sx as usize) * 4;
+                        for ch in 0..4 { acc[ch] += u32::from(c.rgba[i + ch]); }
+                        n += 1;
+                    }
+                }
+                let o = (oy as usize * ow as usize + ox as usize) * 4;
+                for ch in 0..4 { out[o + ch] = (acc[ch] / n) as u8; }
+            }
+        }
+        Frame { width: ow, height: oh, rgba: out }
+    }
+
+    #[test]
+    fn cropping_while_reducing_equals_crop_then_reduce() {
+        let f = frame(53, 41, |x, y| [(x * 5) as u8, (y * 6) as u8, ((x * y) % 256) as u8]);
+        for (rect, edge) in [((0, 0, 53, 41), 16), ((7, 5, 31, 23), 8), ((10, 3, 20, 37), 100), ((52, 40, 1, 1), 4), ((1, 1, 50, 39), 7)] {
+            let fast = reduce_rect(&f, rect, edge).unwrap();
+            let slow = crop_then_reduce(&f, rect, edge);
+            assert_eq!((fast.width, fast.height), (slow.width, slow.height), "{rect:?}");
+            assert_eq!(fast.rgba, slow.rgba, "{rect:?}");
+        }
+        assert!(reduce_rect(&f, (50, 0, 10, 10), 8).is_none(), "outside the frame");
+        assert!(reduce_rect(&f, (0, 0, 0, 5), 8).is_none(), "empty");
+    }
+
+    #[test]
+    fn the_fast_conversion_matches_the_scalar_formula_and_keeps_white_white() {
+        let f = frame(19, 7, |x, y| [(x * 13) as u8, (y * 37) as u8, (x * y * 3) as u8]);
+        let img = frame_to_image(&f).unwrap();
+        let m = rawgraph_core::color::to_f32(&rawgraph_core::color::rec709_to_acescg());
+        for y in 0..7 {
+            for x in 0..19 {
+                let i = (y * 19 + x) as usize * 4;
+                let lin: Vec<f32> = (0..3).map(|c| rawgraph_core::color::srgb_eotf(f32::from(f.rgba[i + c]) / 255.0)).collect();
+                let px = img.pixel(x, y);
+                for c in 0..3 {
+                    let want = m[c][0] * lin[0] + m[c][1] * lin[1] + m[c][2] * lin[2];
+                    assert!((px[c] - want).abs() < 1e-6, "({x},{y}) channel {c}");
+                }
+                assert_eq!(px[3], 1.0);
+            }
+        }
+        let white = frame_to_image(&frame(2, 2, |_, _| [255, 255, 255])).unwrap();
+        assert!((white.pixel(1, 1)[0] - 1.0).abs() < 1e-3);
+        let bad = Frame { width: 3, height: 3, rgba: vec![0; 5] };
+        assert!(frame_to_image(&bad).is_none());
+    }
+
+    #[test]
+    fn the_rate_counter_measures_one_second_windows() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut r = RateCounter::default();
+        assert_eq!(r.rate(ms(0)), 0.0);
+        for n in 0..=30u64 {
+            r.tick(ms(n * 1000 / 30 + 1));
+        }
+        let rate = r.rate(ms(1100));
+        assert!((rate - 30.0).abs() < 1.5, "{rate}");
+        assert_eq!(r.rate(ms(5000)), 0.0, "a stopped stream reads 0");
+    }
+
+    #[test]
+    fn the_status_line_names_the_three_rates() {
+        assert_eq!(rates_line(30.0, 29.6, 30.2), "30 fps capture \u{b7} 30 fps view \u{b7} 30 fps scopes");
+        assert_eq!(rates_line(60.0, 30.0, 0.0), "60 fps capture \u{b7} 30 fps view");
+    }
+
+    #[test]
+    fn the_thumbnail_is_refreshed_at_a_lower_rate_than_the_picture() {
+        let provider = FileProvider::new(1 << 26);
+        let shared = Shared::new();
+        let (_, live, _) = graph();
+        let f = frame(8, 8, |_, _| [1, 2, 3]);
+        publish(&shared, &provider, generated_image(live), f.clone());
+        let first = shared.thumb.lock().unwrap().as_ref().unwrap().generation;
+        publish(&shared, &provider, generated_image(live), f.clone());
+        assert_eq!(shared.thumb.lock().unwrap().as_ref().unwrap().generation, first, "no new thumbnail within 200 ms");
+        shared.thumb_wanted.store(false, Ordering::Relaxed);
+        *shared.thumb_at.lock().unwrap() = None;
+        publish(&shared, &provider, generated_image(live), f);
+        assert_eq!(shared.thumb.lock().unwrap().as_ref().unwrap().generation, first, "a webcam needs none");
+    }
+
     #[test]
     fn region_is_normalised_clamped_and_crops_pixels() {
         assert_eq!(Region::from_drag([0.8, 0.9], [0.2, 0.1]), Some(Region { x0: 0.2, y0: 0.1, x1: 0.8, y1: 0.9 }));
@@ -591,11 +785,11 @@ mod tests {
         assert_eq!(Region::from_drag([0.5, 0.5], [0.5, 0.9]), None, "a click or a line is no region");
         assert_eq!(norm_point([150.0, 5.0], [100.0, 10.0], [100.0, 50.0]), [0.5, 0.0]);
         let f = frame(10, 10, |x, y| [x as u8 * 10, y as u8 * 10, 0]);
-        let c = crop_frame(f.clone(), Some(Region { x0: 0.2, y0: 0.5, x1: 0.6, y1: 1.0 }));
+        let rect = Region { x0: 0.2, y0: 0.5, x1: 0.6, y1: 1.0 }.pixel_rect(10, 10);
+        let c = reduce_rect(&f, rect, 4096).unwrap();
         assert_eq!((c.width, c.height), (4, 5));
         assert_eq!(&c.rgba[..3], &[20, 50, 0]);
         assert_eq!(&c.rgba[c.rgba.len() - 4..c.rgba.len() - 1], &[50, 90, 0]);
-        assert_eq!(crop_frame(f.clone(), None).width, 10);
         // Crop reaches the graph: the published picture has the cropped size.
         let provider = FileProvider::new(1 << 26);
         let shared = Shared::new();

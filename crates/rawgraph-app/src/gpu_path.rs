@@ -144,6 +144,12 @@ pub struct BaseKey {
     pub revision: u64,
 }
 
+/// True for the revision of a live source (see `FileProvider::revision`): its pixels change every
+/// frame, so a base of it is rewritten in place instead of being uploaded as a new texture.
+pub fn is_live_revision(revision: u64) -> bool {
+    revision >> 63 != 0
+}
+
 /// Least-recently-used list with a fixed capacity; the newest entry is last.
 pub struct Lru<K, V> {
     entries: Vec<(K, V)>,
@@ -170,6 +176,12 @@ impl<K: PartialEq + Copy, V> Lru<K, V> {
         let entry = self.entries.remove(at);
         self.entries.push(entry);
         self.entries.last_mut().map(|(_, v)| v)
+    }
+
+    /// Removes and returns the first entry (oldest first) whose key satisfies `pick`.
+    pub fn take_where(&mut self, mut pick: impl FnMut(&K) -> bool) -> Option<(K, V)> {
+        let at = self.entries.iter().position(|(k, _)| pick(k))?;
+        Some(self.entries.remove(at))
     }
 
     /// Every entry, mutable, without changing the order.
@@ -363,6 +375,15 @@ impl ScopeScheduler {
         } else {
             base
         }
+    }
+
+    /// A frame of a live source arrived and its scopes were read with it: the exact reading is due
+    /// once the frames stop for [`SCOPE_IDLE`] (Stop keeps the last frame, so it gets exact scopes).
+    /// While frames keep coming it never falls due, so the stream is not slowed by it.
+    pub fn on_live_request(&mut self, now: Instant) {
+        self.last_request = Some(now);
+        self.pending_since = None;
+        self.refine_at = Some(now + SCOPE_IDLE);
     }
 
     /// A request arrived but needs no scope reading (CPU frame, scopes hidden).
@@ -637,6 +658,38 @@ mod tests {
         assert_eq!(s.refine_due(), Some(ms(250)));
         s.on_request_without_scopes(ms(120));
         assert!(s.refine_due().is_none());
+    }
+
+    #[test]
+    fn a_live_stream_is_never_interrupted_by_the_exact_reading_but_gets_it_when_it_stops() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut s = ScopeScheduler::default();
+        for n in (0..2000).step_by(33) {
+            s.on_live_request(ms(n));
+            assert!(!s.take_refine(ms(n + 32)), "frames every 33 ms keep postponing the reading");
+        }
+        let last = 1980;
+        assert_eq!(s.refine_due(), Some(ms(last + 150)));
+        assert!(s.take_refine(ms(last + 150)));
+        assert!(!s.take_refine(ms(last + 400)), "only once");
+    }
+
+    #[test]
+    fn live_revisions_are_recognised() {
+        assert!(is_live_revision((1 << 63) | 5));
+        assert!(!is_live_revision(5));
+    }
+
+    #[test]
+    fn take_where_removes_the_oldest_match() {
+        let mut lru: Lru<u32, &str> = Lru::new(3);
+        lru.insert(1, "a");
+        lru.insert(2, "b");
+        lru.insert(3, "c");
+        assert_eq!(lru.take_where(|k| *k >= 2), Some((2, "b")));
+        assert_eq!(lru.keys(), vec![1, 3]);
+        assert_eq!(lru.take_where(|k| *k > 9), None);
     }
 
     #[test]

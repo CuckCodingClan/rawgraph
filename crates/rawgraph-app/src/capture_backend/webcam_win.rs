@@ -81,6 +81,22 @@ fn get_string(attrs: &IMFAttributes, key: &windows::core::GUID) -> Option<String
     }
 }
 
+/// The camera's native mode that `pick_mode` prefers (at least 30 fps, up to full HD).
+fn fastest_native_type(reader: &IMFSourceReader) -> Option<IMFMediaType> {
+    let mut types = Vec::new();
+    let mut modes = Vec::new();
+    for i in 0..512u32 {
+        let Ok(t) = (unsafe { reader.GetNativeMediaType(FIRST_VIDEO, i) }) else { break };
+        let size = unsafe { t.GetUINT64(&MF_MT_FRAME_SIZE) }.ok()?;
+        let rate = unsafe { t.GetUINT64(&MF_MT_FRAME_RATE) }.unwrap_or(0);
+        let (num, den) = ((rate >> 32) as f32, (rate as u32).max(1) as f32);
+        modes.push(((size >> 32) as u32, size as u32, num / den));
+        types.push(t);
+    }
+    let best = super::convert::pick_mode(&modes)?;
+    types.into_iter().nth(best)
+}
+
 struct Found {
     activate: IMFActivate,
     link: String,
@@ -217,6 +233,11 @@ impl WebcamSource {
             reader
                 .SetStreamSelection(FIRST_VIDEO, true)
                 .map_err(|e| describe("camera has no video stream", &e))?;
+            // Without this the reader opens the camera's first mode, which is often a slow
+            // uncompressed one (a few fps at 1080p). Failing to pick is not fatal.
+            if let Some(native) = fastest_native_type(&reader) {
+                let _ = reader.SetCurrentMediaType(FIRST_VIDEO, None, &native);
+            }
             let mt = MFCreateMediaType().map_err(|e| describe("MFCreateMediaType", &e))?;
             mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
                 .and_then(|_| mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32))
