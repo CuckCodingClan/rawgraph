@@ -5151,6 +5151,7 @@ dependencies = [
  "pollster",
  "rawgraph-core",
  "rawgraph-engine",
+ "rawgraph-fx",
  "rawgraph-gpu",
  "rawgraph-io",
  "rawgraph-project",
