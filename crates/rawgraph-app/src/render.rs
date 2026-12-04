@@ -565,8 +565,11 @@ fn worker<B: Backend>(
                                 let since = *cpu_pending_since.get_or_insert(now);
                                 let mut settings = settings.clone();
                                 let due = if is_live_revision(request.hints.revision) {
-                                    // A stream: coarse scopes of every frame, right away.
-                                    settings.step = settings.step.max(LIVE_SCOPE_STEP);
+                                    // A stream: coarse scopes of every frame, right away (the
+                                    // Frequency scope always reads every pixel: subsampling aliases).
+                                    if !settings.wants_frequency() {
+                                        settings.step = settings.step.max(LIVE_SCOPE_STEP);
+                                    }
                                     now
                                 } else {
                                     (now + crate::gpu_path::SCOPE_IDLE).min(since + crate::gpu_path::SCOPE_MAX_WAIT)
@@ -587,8 +590,10 @@ fn worker<B: Backend>(
                         if let (Some(g), Some(rest)) = (gpu.as_mut(), resting.as_ref()) {
                             let t = Instant::now();
                             let mut settings = rest.settings.clone();
-                            settings.step = settings.step.max(LIVE_SCOPE_STEP);
-                            let step = settings.step;
+                            if !settings.wants_frequency() {
+                                settings.step = settings.step.max(LIVE_SCOPE_STEP);
+                            }
+                            let step = settings.effective_step();
                             if let Some(prepared) = read_scopes(g, &settings, step, rest.generation) {
                                 let refined = Refined { generation: rest.generation, live: true, prepared, step, scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                                 if tx.send(Reply::Refined(Box::new(refined))).is_err() {
