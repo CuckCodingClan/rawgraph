@@ -5,7 +5,9 @@
 //!   ACEScg (`acescct_encode`) between `acescct(0)` and `acescct(forward_limit)` (forward limit
 //!   = 8 * r_hit = 1024 at 100 nits, the clamp of the OCIO built-in). Output = sRGB-ENCODED
 //!   Rec.709 R'G'B' in 0..1 (so the 8-bit/float display values come straight out of the table).
-//! * Inverse: input axis = sRGB-encoded display code 0..1; output = ACEScct-shaped ACEScg.
+//! * Inverse: input axis = sRGB-encoded display code 0..1; output = ACEScct-shaped ACEScg. Its
+//!   nodes invert the forward TABLE (refined from the exact inverse), so display-referred sources
+//!   (Generator Display, LUT Display mode, Live Capture) show their own code values on screen.
 //!
 //! Tetrahedral interpolation, same cut as `rawgraph_core::lut` and the WGSL `lut3`.
 
@@ -56,25 +58,86 @@ fn build(parallel: bool) -> ViewLut {
             o[c] = srgb_oetf(d[c].abs()).copysign(d[c]);
         }
     };
+    let mut forward = vec![0.0f32; n3 * 3];
+    if parallel {
+        forward.par_chunks_mut(3).enumerate().for_each(fwd);
+    } else {
+        forward.chunks_mut(3).enumerate().for_each(fwd);
+    }
+    // The inverse inverts what the viewer actually shows (the forward TABLE, not the exact
+    // transform), so a display-referred source comes back with its own code values: start from
+    // the exact OCIO inverse and refine it against the table (Newton in the table's ACEScct axis).
+    let range = mx - mn;
+    let shown = |u: [f32; 3]| sample_tetra(&forward, SIZE, u.map(|v| (v - mn) / range));
     let inv = |(i, o): (usize, &mut [f32])| {
         let n = INVERSE_SIZE;
         let (r, g, b) = (i % n, (i / n) % n, i / (n * n));
-        let lin = [r, g, b].map(|k| srgb_eotf(axis(k, n)));
-        let s = t.inverse(lin);
-        for c in 0..3 {
-            o[c] = acescct_encode(s[c].clamp(-hi, hi)).clamp(mn - 1.0, mx);
-        }
+        let code = [r, g, b].map(|k| axis(k, n));
+        let start = t.inverse(code.map(srgb_eotf)).map(|v| acescct_encode(v.clamp(0.0, hi)));
+        let u = refine(start, code, mn, mx, &shown);
+        o.copy_from_slice(&u);
     };
-    let mut forward = vec![0.0f32; n3 * 3];
     let mut inverse = vec![0.0f32; i3 * 3];
     if parallel {
-        forward.par_chunks_mut(3).enumerate().for_each(fwd);
         inverse.par_chunks_mut(3).enumerate().for_each(inv);
     } else {
-        forward.chunks_mut(3).enumerate().for_each(fwd);
         inverse.chunks_mut(3).enumerate().for_each(inv);
     }
     ViewLut { forward, inverse, shaper_min: mn, shaper_max: mx }
+}
+
+/// Newton iterations on `f(u) = target` with `u` kept inside `[lo, hi]` per channel; returns the
+/// best `u` found (the start when nothing improves it). `f` is piecewise linear (a tetrahedral
+/// table), so a converging step lands in one or two iterations.
+fn refine(start: [f32; 3], target: [f32; 3], lo: f32, hi: f32, f: &dyn Fn([f32; 3]) -> [f32; 3]) -> [f32; 3] {
+    // What the viewer shows is clamped to 0..1, so any value at or below 0 shows black (and at or
+    // above 1 white): judge the error after that clamp, steer with the unclamped table.
+    let err = |u: [f32; 3]| { let y = f(u); (0..3).map(|c| (y[c].clamp(0.0, 1.0) - target[c]).abs()).fold(0.0f32, f32::max) };
+    let (mut u, mut e) = (start, err(start));
+    for _ in 0..40 {
+        if e < 1e-6 { break; }
+        let y = f(u);
+        let h = 2e-4f32;
+        let mut j = [[0.0f32; 3]; 3];
+        for c in 0..3 {
+            let mut v = u;
+            // Step away from the clamp so the difference sees the table, not the bound.
+            let step = if v[c] + h > hi { -h } else { h };
+            v[c] += step;
+            let yv = f(v);
+            for r in 0..3 { j[r][c] = (yv[r] - y[r]) / step; }
+        }
+        let res = [y[0] - target[0], y[1] - target[1], y[2] - target[2]];
+        let Some(d) = solve3(j, res) else { break };
+        // Backtracking: the table is piecewise linear, so a full step may cross into a cell
+        // where it overshoots; shorter steps always reduce the error near a solution.
+        let mut scale = 1.0f32;
+        let mut moved = false;
+        for _ in 0..10 {
+            let next = [0, 1, 2].map(|c| (u[c] - scale * d[c]).clamp(lo, hi));
+            let en = err(next);
+            if en < e {
+                (u, e) = (next, en);
+                moved = true;
+                break;
+            }
+            scale *= 0.5;
+        }
+        if !moved { break; }
+    }
+    u
+}
+
+/// `x` with `m x = b`, or `None` for a (nearly) singular `m`.
+fn solve3(m: [[f32; 3]; 3], b: [f32; 3]) -> Option<[f32; 3]> {
+    let det = |m: [[f32; 3]; 3]| m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let d = det(m);
+    if !d.is_finite() || d.abs() < 1e-12 { return None; }
+    Some([0, 1, 2].map(|c| {
+        let mut mc = m;
+        for r in 0..3 { mc[r][c] = b[r]; }
+        det(mc) / d
+    }))
 }
 
 /// The tables, built on first use.

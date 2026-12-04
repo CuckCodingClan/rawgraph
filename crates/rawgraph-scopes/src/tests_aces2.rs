@@ -91,13 +91,14 @@ fn lut_agrees_with_the_exact_transform() {
 #[test]
 fn lut_inverse_round_trips_display_codes() {
     let l = view_lut();
-    // Tolerance 0.01 in sRGB code value (about 2.5 8-bit codes); the table is 65^3.
+    // The inverse table inverts the forward table: within 0.005 code value (about one 8-bit
+    // code) for neutrals, white and the 75 % bars.
     let mut cases: Vec<[f32; 3]> = (0..=20).map(|i| [i as f32 / 20.0; 3]).collect();
     cases.extend([[0.75, 0.75, 0.0], [0.0, 0.75, 0.75], [0.75, 0.0, 0.75], [0.75, 0.0, 0.0], [0.0, 0.0, 0.75], [0.0, 0.75, 0.0]]);
     for code in cases {
         let back = forward_encoded(l, inverse_encoded(l, code));
         for k in 0..3 {
-            assert!((back[k] - code[k]).abs() < 0.01, "{code:?} -> {back:?}");
+            assert!((back[k] - code[k]).abs() < 0.005, "{code:?} -> {back:?}");
         }
     }
     let white = forward_encoded(l, inverse_encoded(l, [1.0; 3]));
@@ -174,7 +175,10 @@ fn inverse_matches_opencolorio() {
         for c in 0..3 {
             let rel = |v: f32| (v - want[c]).abs() / want[c].abs().max(0.05);
             assert!(rel(exact[c]) < 5e-3, "exact {code:?}: {exact:?} != OCIO {want:?}");
-            assert!(rel(lut[c]) < 2e-2, "LUT {code:?}: {lut:?} != OCIO {want:?}");
+            // The table inverse inverts the baked forward table (what the viewer shows), not the
+            // exact transform, so its scene values differ by up to ~10 % at the gamut edge; the
+            // on-screen round trip is checked in `lut_inverse_round_trips_display_codes`.
+            assert!(rel(lut[c]) < 0.1, "LUT {code:?}: {lut:?} != OCIO {want:?}");
         }
     }
 }
@@ -201,20 +205,8 @@ fn bench_exact_and_lut() {
 
 #[test]
 #[ignore]
-fn diag_inverse() {
+fn bench_table_build() {
+    let s = std::time::Instant::now();
     let l = view_lut();
-    let t = sdr_rec709();
-    for code in [[0.0f32, 0.0, 0.75], [0.75, 0.0, 0.0], [0.0, 0.75, 0.0], [1.0 / 1023.0; 3], [0.002; 3], [0.0, 0.0, 1.0], [0.2, 0.4, 0.6]] {
-        let s_l = inverse_encoded(l, code);
-        let s_e = t.inverse(code.map(srgb_eotf));
-        let fe = exact_encoded(s_e);
-        println!("{code:?}: lut inv {s_l:?} exact inv {s_e:?} | fwdLUT(invLUT) {:?} fwdLUT(invExact) {:?} exact(exact) {fe:?}", forward_encoded(l, s_l), forward_encoded(l, s_e));
-    }
-    let mut worst = (0.0f32, 0usize);
-    for i in 0..1024 {
-        let c = i as f32 / 1023.0;
-        let v = forward_encoded(l, inverse_encoded(l, [c; 3]))[1];
-        if (v - c).abs() > worst.0 { worst = ((v - c).abs(), i); }
-    }
-    println!("neutral ramp worst {worst:?}");
+    println!("table build {:.2} s ({} + {} floats)", s.elapsed().as_secs_f64(), l.forward.len(), l.inverse.len());
 }

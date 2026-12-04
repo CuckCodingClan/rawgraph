@@ -463,12 +463,21 @@ mod inverse_tests {
                 pixel[3] = 1.0;
             }
             let output = DisplayTransform { exposure_ev: 0.0, tone_map }.apply(&image);
+            // ACES 2.0 goes through two baked tables (forward 97^3, inverse 129^3); the steep toe
+            // near black costs up to three 10-bit codes there, everything else is within 1.5.
+            let tol = if tone_map == ToneMap::Aces2 { 3.0 / 1023.0 } else { 0.5 / 1023.0 };
+            let mut worst = 0.0f32;
             for (i, pixel) in output.rgb.as_chunks::<3>().0.iter().enumerate() {
                 let t = i as f32 / 1023.0;
                 for value in pixel {
-                    assert!((value - t).abs() <= 0.5 / 1023.0, "{tone_map:?} {i}: {value}");
+                    worst = worst.max((value - t).abs());
+                    assert!((value - t).abs() <= tol, "{tone_map:?} {i}: {value}");
+                    if tone_map == ToneMap::Aces2 && i >= 64 {
+                        assert!((value - t).abs() <= 1.5 / 1023.0, "{tone_map:?} {i}: {value}");
+                    }
                 }
             }
+            println!("{tone_map:?}: worst neutral round trip {:.2} of 1023", worst * 1023.0);
         }
     }
 }
