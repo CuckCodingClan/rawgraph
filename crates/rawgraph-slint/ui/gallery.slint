@@ -49,10 +49,10 @@ export component Gallery inherits Rectangle {
         }
         let left = root.selected-index * root.pitch + 8px;
         let right = left + 112px;
-        if (left < -sv.viewport-x) {
-            sv.viewport-x = -(left - 8px);
-        } else if (right > -sv.viewport-x + sv.visible-width) {
-            sv.viewport-x = -(right - sv.visible-width + 8px);
+        if (left < -sv.content-x) {
+            sv.content-x = -(left - 8px);
+        } else if (right > -sv.content-x + sv.visible-width) {
+            sv.content-x = -(right - sv.visible-width + 8px);
         }
     }
     changed selected-index => { root.reveal(); }

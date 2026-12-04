@@ -34,7 +34,7 @@ pub fn encode_jpeg(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     if w == 0 || h == 0 || rgba.len() != w as usize * h as usize * 4 {
         return None;
     }
-    let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     let mut out = Vec::new();
     let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, CACHE_QUALITY);
     enc.encode(&rgb, w, h, image::ExtendedColorType::Rgb8).ok()?;
