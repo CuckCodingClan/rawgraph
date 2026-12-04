@@ -109,15 +109,15 @@ export component MainWindow inherits Window {
 
     // Derived geometry (only from the body size, which the window layout gives; no dependency on the children).
     property <bool> right-visible: root.show-scopes || root.show-metadata || root.show-controls;
-    property <length> gallery-w: root.show-gallery ? round(body.width * root.gallery-frac) : 0px;
-    property <length> right-w: root.right-visible ? round(body.width * root.right-frac) : 0px;
+    property <length> gallery-w: root.show-gallery ? round((body.width * root.gallery-frac) / 1px) * 1px : 0px;
+    property <length> right-w: root.right-visible ? round((body.width * root.right-frac) / 1px) * 1px : 0px;
     property <length> centre-w: max(0px, body.width - root.gallery-w - root.right-w);
-    property <length> graph-h: round(body.height * root.graph-frac);
+    property <length> graph-h: round((body.height * root.graph-frac) / 1px) * 1px;
     property <length> viewer-h: max(0px, body.height - root.graph-h);
-    property <length> scopes-h: !root.show-scopes ? 0px : (root.show-controls || root.show-metadata) ? round(body.height * root.scopes-frac) : body.height;
-    property <length> meta-h: !root.show-metadata ? 0px : root.show-controls ? round(body.height * root.metadata-frac) : max(0px, body.height - root.scopes-h);
+    property <length> scopes-h: !root.show-scopes ? 0px : (root.show-controls || root.show-metadata) ? round((body.height * root.scopes-frac) / 1px) * 1px : body.height;
+    property <length> meta-h: !root.show-metadata ? 0px : root.show-controls ? round((body.height * root.metadata-frac) / 1px) * 1px : max(0px, body.height - root.scopes-h);
     property <length> controls-h: !root.show-controls ? 0px : max(0px, body.height - root.scopes-h - root.meta-h);
-    property <length> info-h: round(body.height * 0.26);
+    property <length> info-h: round((body.height * 0.26) / 1px) * 1px;
 
     VerticalLayout {
         // Top bar
