@@ -20,7 +20,7 @@ fn soft() -> DisplayTransform {
     }
 }
 
-const TONES: [ToneMap; 3] = [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit];
+const TONES: [ToneMap; 3] = [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2];
 
 /// Deterministic pseudo random pixels including extreme values.
 fn random_image(w: u32, h: u32, seed: u64) -> ImageBuf {
@@ -196,11 +196,11 @@ fn adobe_uses_gamma_563_256_and_rec2020_gamma_2_4() {
 }
 
 #[test]
-fn aces_fit_stays_inside_the_rec709_gamut_in_every_space() {
+fn aces2_stays_inside_the_rec709_gamut_in_every_space() {
     let img = random_image(50, 40, 99);
     let t = DisplayTransform {
         exposure_ev: 0.0,
-        tone_map: ToneMap::AcesFit,
+        tone_map: ToneMap::Aces2,
     };
     let want = t.apply_in_space(&img, OutputSpace::Srgb);
     for space in OutputSpace::ALL {
