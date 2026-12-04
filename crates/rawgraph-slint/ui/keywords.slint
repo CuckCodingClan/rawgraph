@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "types.slint";
+import { PanelHeader } from "widgets.slint";
 
 // depth: indent level; count: "3 of 5" (empty for one image); dim: only exists as a parent path.
 export struct KeywordRow { path: string, name: string, depth: int, count: string, dim: bool }
@@ -54,10 +55,10 @@ export component KeywordsPanel inherits Rectangle {
     VerticalLayout {
         padding: 8px;
         spacing: 5px;
-        HorizontalLayout {
-            spacing: 6px;
-            Text { text: "Keywords"; color: Theme.text; font-size: 13px; font-weight: 700; }
-            Text { text: KeywordsState.header; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+        PanelHeader {
+            title: "Keywords";
+            icon: @image-url("../../../assets/icons/info.svg");
+            Text { text: KeywordsState.header; color: Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; overflow: elide; }
         }
         Rectangle {
             height: 24px;

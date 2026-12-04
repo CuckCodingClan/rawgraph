@@ -6,8 +6,11 @@ component Chip inherits Rectangle {
     in property <string> text;
     in property <color> dot: transparent;
     in property <bool> on;
+    in property <bool> arrow: true;
     callback clicked;
     border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.on ? Theme.accent : Theme.line;
     min-width: 24px;
     background: root.on ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
     HorizontalLayout {
@@ -17,6 +20,7 @@ component Chip inherits Rectangle {
         alignment: center;
         if root.dot != transparent: Rectangle { width: 8px; height: 8px; y: (parent.height - self.height) / 2; border-radius: 4px; background: root.dot; }
         Text { text: root.text; color: root.on ? Theme.accent : Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+        if root.arrow: Text { text: "▾"; color: root.on ? Theme.accent : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
     }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
@@ -144,12 +148,12 @@ export component Gallery inherits Rectangle {
     // Geometry derives from root.width only (never from the scroll view): no layout loop.
     property <length> pad: 6px;
     property <length> gap: 5px;
-    property <length> tile-w: max(40px, (root.width - 14px - 2 * root.pad - (root.columns - 1) * root.gap) / root.columns);
+    property <length> tile-w: max(40px, (root.width - 2 * root.pad - (root.columns - 1) * root.gap) / root.columns);
     property <length> tile-h: root.tile-w * 0.75;
     property <length> pitch: root.tile-h + root.gap;
     property <int> rows: ceil(root.items.length / root.columns);
     property <int> first-row: max(0, floor(-sv.content-y / root.pitch));
-    property <int> shown-rows: ceil(sv.visible-height / root.pitch) + 1;
+    property <int> shown-rows: ceil(sv.height / root.pitch) + 1;
     property <int> first-visible: root.first-row * root.columns;
     property <int> last-visible: min(root.items.length, (root.first-row + root.shown-rows) * root.columns);
 
@@ -171,8 +175,8 @@ export component Gallery inherits Rectangle {
         let bottom = top + root.tile-h;
         if (top < -sv.content-y) {
             sv.content-y = -(top - root.pad);
-        } else if (bottom > -sv.content-y + sv.visible-height) {
-            sv.content-y = -(bottom - sv.visible-height + root.pad);
+        } else if (bottom > -sv.content-y + sv.height) {
+            sv.content-y = -(bottom - sv.height + root.pad);
         }
     }
     changed selected-index => { root.reveal(); }
@@ -221,9 +225,9 @@ export component Gallery inherits Rectangle {
                         for s[k] in 5: Rectangle {
                             width: 16px;
                             Text {
-                                text: "★";
+                                text: k < root.min-rating ? "★" : "☆";
                                 font-size: 13px;
-                                color: k < root.min-rating ? #e0b030 : Theme.dim;
+                                color: k < root.min-rating ? Theme.accent : Theme.dim;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -246,7 +250,7 @@ export component Gallery inherits Rectangle {
                             clicked => { root.flag = Math.mod(root.flag + 1, 4); root.changed(); }
                         }
                         Chip {
-                            text: root.label == 0 ? "Label" : "";
+                            text: root.label == 0 ? "Label" : root.label == 1 ? "Red" : root.label == 2 ? "Yellow" : root.label == 3 ? "Green" : root.label == 4 ? "Blue" : "Purple";
                             dot: root.label-color(root.label);
                             on: root.label != 0;
                             clicked => { root.label = Math.mod(root.label + 1, 6); root.changed(); }
@@ -265,24 +269,34 @@ export component Gallery inherits Rectangle {
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
             }
-            sv := ScrollView {
-                horizontal-scrollbar-policy: always-off;
-                vertical-scrollbar-policy: as-needed;
-                // Content size comes from the row count, not from the tiles.
+            // Flickable with an EXPLICIT content size: the tiles are absolutely positioned, so the viewport
+            // cannot be derived from them (it was 0 high = nothing visible).
+            sv := Flickable {
+                vertical-stretch: 1;
+                min-height: 0px;
+                interactive: true;
+                content-width: self.width;
+                content-height: root.rows * root.pitch + 2 * root.pad;
+                for entry[i] in root.items: Tile {
+                    property <int> tile-row: floor(i / root.columns);
+                    // Only tiles near the viewport are drawn.
+                    visible: self.tile-row >= root.first-row - 2 && self.tile-row <= root.first-row + root.shown-rows + 2;
+                    x: root.pad + Math.mod(i, root.columns) * (root.tile-w + root.gap);
+                    y: root.pad + self.tile-row * root.pitch;
+                    width: root.tile-w;
+                    height: root.tile-h;
+                    item: entry;
+                    clicked => { root.select(i); fs.focus(); }
+                }
+                // Thin scroll indicator.
                 Rectangle {
-                    width: root.width - 14px;
-                    height: root.rows * root.pitch + 2 * root.pad;
-                    for entry[i] in root.items: Tile {
-                        property <int> tile-row: floor(i / root.columns);
-                        // Only tiles near the viewport are drawn.
-                        visible: self.tile-row >= root.first-row - 2 && self.tile-row <= root.first-row + root.shown-rows + 2;
-                        x: root.pad + Math.mod(i, root.columns) * (root.tile-w + root.gap);
-                        y: root.pad + self.tile-row * root.pitch;
-                        width: root.tile-w;
-                        height: root.tile-h;
-                        item: entry;
-                        clicked => { root.select(i); fs.focus(); }
-                    }
+                    visible: sv.content-height > sv.height;
+                    x: sv.width - 4px;
+                    width: 3px;
+                    y: -sv.content-y + (sv.height - self.height) * (-sv.content-y / max(1px, sv.content-height - sv.height));
+                    height: max(24px, sv.height * sv.height / max(1px, sv.content-height));
+                    border-radius: 2px;
+                    background: #ffffff30;
                 }
             }
         }

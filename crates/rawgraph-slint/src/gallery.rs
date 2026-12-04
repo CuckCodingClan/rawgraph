@@ -110,9 +110,55 @@ pub fn step(text: &str, current: Option<usize>, len: usize) -> Option<usize> {
     }
 }
 
+/// Rows assumed on screen before the UI reports its range (first screenful, 3 columns x ~12 rows).
+pub fn initial_visible(len: usize) -> std::ops::Range<usize> {
+    0..len.min(36)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rawgraph_project::{ImageEntry, ImageId, Project};
+    use std::path::PathBuf;
+
+    fn project_with(n: u64) -> Project {
+        let found: Vec<ImageEntry> = (1..=n)
+            .map(|id| ImageEntry {
+                id: ImageId(id),
+                uuid: format!("{id:032x}"),
+                path: PathBuf::from(format!("img{id}.cr3")),
+                content_hash: String::new(),
+                file_size: 0,
+                modified_unix_ms: None,
+                capture: Default::default(),
+                rating: 0,
+                flag: Flag::None,
+                color_label: None,
+                keywords: Vec::new(),
+                missing: false,
+            })
+            .collect();
+        let mut p = Project::new();
+        p.merge_found(&found);
+        p
+    }
+
+    #[test]
+    fn unfiltered_gallery_has_one_row_per_image() {
+        for n in [0u64, 1, 7, 1326] {
+            let p = project_with(n);
+            let v = View::default();
+            let ids = p.sorted(&p.filter(&v.filter()), v.sort_key(), v.descending);
+            assert_eq!(ids.len(), n as usize);
+        }
+    }
+
+    #[test]
+    fn initial_visible_range_is_not_empty_with_images() {
+        assert!(!initial_visible(1326).is_empty());
+        assert_eq!(initial_visible(5), 0..5);
+        assert!(initial_visible(0).is_empty());
+    }
 
     #[test]
     fn default_view_is_unfiltered_by_name() {
