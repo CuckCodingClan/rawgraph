@@ -110,3 +110,47 @@ cargo test -p rawgraph-io --test synthetic_raw synthetic_first_draw -- --ignored
 - [ ] Benchmark selection-to-first-visible-frame on Windows with representative RAWs on both local SSD and NAS. Record median and p95 separately for uncached and cached views, along with camera format, preview size, and hardware. Use the baseline to set explicit regression budgets.
 - [ ] Profile the uncached path first: file I/O, decompression, proxy generation, display conversion, and upload. Remove redundant pixel passes, publish a useful preview before scopes or other secondary work, and make prefetch yield to the selected image.
 - [ ] Compare before/after timings for changes to preview hot paths. Preserve colour accuracy and full-resolution export fidelity; don't use fast cache hits to hide slow first draws.
+
+## Idle viewer previews
+
+`idle_preview.rs` renders the viewer picture (graph + display transform, at the viewer preview
+size) of the images most likely opened next while the app is idle: neighbours of the shown image,
+then the gallery rows around the view, then the rest of the list (`plan_order`), up to 48 images
+and 384 MB of RGBA8 (`MAX_BYTES`, oldest dropped first). The worker runs at lowered priority,
+waits for viewer decodes (`yield_to_foreground`), skips (not aborts) an image while a viewer
+decode runs, and is cancelled by every selection or graph change. `App::idle_warm_step` restarts
+it once the shown picture is final and something it depends on changed, so a cancelled job no
+longer leaves the gallery cold. A hit is shown as the first picture at full preview size.
+Not done: the first picture of the image restored at start-up is still a thumbnail/embedded
+preview until its decode finishes; a persistent on-disk preview cache would fix that.
+
+## Candidate optimisations
+
+Ranked by expected impact (from reading the code; none measured).
+
+1. **Persistent preview-size cache** (`provider.rs` `decode`, `thumbs.rs`/`ThumbCache`): the
+   2560 px proxy is memory-only, so every start re-decodes RAWs. Store the proxy as a lossless
+   or high-quality file keyed by content hash + size, bounded with the existing LRU cleanup.
+2. **`RequestKey::for_image` clones the whole graph per request** (`app.rs`, also `idle_key`,
+   `neutral_graph`, `warm_signature` callers, `refresh_gallery` every frame): hash the graph
+   once per `edit_gen` and compare the hash; clone only when submitting.
+3. **Full-image `ImageBuf` is f32 RGBA** (`rawgraph-core`): 2560 px proxies are ~105 MB; a
+   4 GB cache holds ~40. Half-float storage for cached proxies halves memory and bandwidth.
+4. **Evaluator caching is per `Evaluator::new()`** (`idle_preview.rs`, `live_thumbs.rs`,
+   `session.rs image_for_target`): fresh evaluators lose intermediate results; share one
+   bounded stage cache between viewer, idle preview and gallery for equal sub-graphs.
+5. **Gallery live thumbnails re-render all wanted images on every graph edit**
+   (`live_thumbs.rs`): rank by distance to the viewport (done) and skip images whose upstream
+   stage hash is unchanged; stop work as soon as a newer job arrives.
+6. **Scopes analysis** (`rawgraph-scopes`, `render.rs`): analyse a fixed-size (e.g. 512 px)
+   downsample while dragging; it already steps pixels on GPU, apply the same to the CPU path.
+7. **Library save serialises the whole project** (`library.rs` `Snapshot::capture`, history
+   snapshots up to 32 MB): write graph/history incrementally or off the UI thread; selection-only
+   changes now use `set_resume` and skip this.
+8. **`refresh_visible` re-sorts and re-filters all images** on each metadata batch
+   (`session.rs`): batch during scans and use incremental insertion.
+9. **Repaint frequency**: `request_repaint_after(500 ms)` while status is active or scanning and
+   per-frame `sanitize`, `refresh_collection`, `refresh_gallery` key building (graph clones)
+   run every frame even when nothing changed; gate them on a change counter.
+10. **Autosave recovery copies** (`app/ext.rs autosave_step`) serialise the full project;
+    skip when `edit_gen` is unchanged and reuse the Live Save snapshot.
