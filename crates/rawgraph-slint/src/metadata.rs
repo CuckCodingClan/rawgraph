@@ -258,6 +258,7 @@ pub fn detail_rows(data: &InspectedMetadata, search: &str, include_raw: bool) ->
 }
 
 /// Plain text of the visible rows for the clipboard-style copy ("group<TAB>name<TAB>value").
+#[cfg(test)]
 pub fn copy_text(rows: &[Row]) -> String {
     rows.iter().filter(|r| !r.header).map(|r| format!("{}\t{}", r.label, r.value)).collect::<Vec<_>>().join("\n")
 }
@@ -271,9 +272,11 @@ pub fn key_of(path: &Path) -> Key {
     (path.to_owned(), m.as_ref().and_then(|m| m.modified().ok()), m.as_ref().map_or(0, |m| m.len()))
 }
 
+type Entries = Vec<(Key, Arc<InspectedMetadata>)>;
+
 /// Last 8 inspected files, shared with the reader thread.
 #[derive(Clone, Default)]
-pub struct Cache(Arc<Mutex<Vec<(Key, Arc<InspectedMetadata>)>>>);
+pub struct Cache(Arc<Mutex<Entries>>);
 
 impl Cache {
     pub fn get(&self, key: &Key) -> Option<Arc<InspectedMetadata>> {
