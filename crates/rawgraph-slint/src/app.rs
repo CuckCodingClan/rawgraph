@@ -4,10 +4,11 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use rawgraph_core::{Edge, Graph, ImageId, NodeId, NodeKind, ParamKind};
+use rawgraph_core::{Edge, Graph, ImageId, Mode, NodeId, NodeKind, ParamKind};
 use rawgraph_project::library::{Library, ProjectInfo};
 use rawgraph_project::{ColorLabel, Flag, Project};
 
+use crate::controls;
 use crate::gallery::{Command, View};
 use crate::live_save::LiveSave;
 
@@ -36,6 +37,21 @@ pub struct ParamRow {
     pub max: f32,
     pub default: f32,
     pub choice: String,
+    /// The value as the field shows it (up to three decimals).
+    pub text: String,
+    /// Choice labels (empty for the other kinds).
+    pub choices: Vec<String>,
+    pub logarithmic: bool,
+    /// Shown value = stored value * `scale` (the Filter radius is stored in per-mille, shown in %).
+    /// `value`, `min`, `max` and `default` are already shown values.
+    pub scale: f32,
+}
+
+/// What the Controls panel shows above the parameters.
+pub struct ModeInfo {
+    pub shown: bool,
+    pub individual: bool,
+    pub note: String,
 }
 
 pub struct App {
@@ -208,21 +224,76 @@ impl App {
         Some(id)
     }
 
+    /// The Controls rows of the selected node: parameters hidden by the node's state (see
+    /// `controls::hidden`) are left out. Values are shown values (`ParamRow::scale` applied).
     pub fn params(&self) -> Vec<ParamRow> {
         let (Some(g), Some(node), Some(image)) = (self.graph(), self.node, self.image) else { return Vec::new() };
         let Some(n) = g.node(node) else { return Vec::new() };
+        let kind = n.kind;
+        let choice = |name: &str| n.choice(name, image);
         n.param_specs()
             .into_iter()
+            .filter(|s| !controls::hidden(kind, s.name, &choice))
             .map(|s| {
+                let scale = controls::display_scale(kind, s.name);
                 let value = n.param(s.name, image);
-                let (kind, choice) = match s.kind {
-                    ParamKind::Continuous => (0, String::new()),
-                    ParamKind::Choice(labels) => (1, labels.get(value.round().max(0.0) as usize).copied().unwrap_or("").to_owned()),
-                    ParamKind::Toggle => (2, String::new()),
+                let (row_kind, choice, choices) = match s.kind {
+                    ParamKind::Continuous => (0, String::new(), Vec::new()),
+                    ParamKind::Choice(labels) => (1, labels.get(value.round().max(0.0) as usize).copied().unwrap_or("").to_owned(), labels.iter().map(|l| (*l).to_owned()).collect()),
+                    ParamKind::Toggle => (2, String::new(), Vec::new()),
                 };
-                ParamRow { name: s.name, label: s.label.to_owned(), unit: s.unit, kind, value, min: s.min, max: s.max, default: s.default, choice }
+                let shown = value * scale;
+                ParamRow {
+                    name: s.name,
+                    label: controls::label(kind, s),
+                    unit: s.unit,
+                    kind: row_kind,
+                    value: shown,
+                    min: s.min * scale,
+                    max: s.max * scale,
+                    default: s.default * scale,
+                    choice,
+                    text: controls::format_value(shown),
+                    choices,
+                    logarithmic: s.logarithmic && s.min >= 0.0,
+                    scale,
+                }
             })
             .collect()
+    }
+
+    /// All | Individual switch state of the selected node.
+    pub fn mode_info(&self) -> ModeInfo {
+        let none = ModeInfo { shown: false, individual: false, note: String::new() };
+        let (Some(g), Some(node), Some(image)) = (self.graph(), self.node, self.image) else { return none };
+        let Some(n) = g.node(node) else { return none };
+        let individual = n.mode == Mode::Individual;
+        let shown = controls::mode_switch_shown(n.kind, g.parent_of(node).is_some());
+        ModeInfo { shown, individual, note: if shown { controls::mode_note(individual, n.has_individual(image), n.individual_count()) } else { String::new() } }
+    }
+
+    /// Switches the selected node (and, for a group, everything inside it) between All and
+    /// Individual. The core keeps all stored values. `false` when nothing changed.
+    pub fn set_individual(&mut self, individual: bool) -> bool {
+        let Some(node) = self.node else { return false };
+        let mode = if individual { Mode::Individual } else { Mode::All };
+        let Some(project) = self.project.as_mut() else { return false };
+        if project.graph.node(node).is_none_or(|n| n.mode == mode) {
+            return false;
+        }
+        project.graph.set_group_mode(node, mode);
+        self.touch();
+        true
+    }
+
+    /// Sets row `index` of [`App::params`] from a shown value. Returns the row as stored (after
+    /// the node's clamp), so the caller can refresh just that row.
+    pub fn set_row(&mut self, index: usize, shown: f32) -> Option<ParamRow> {
+        let rows = self.params();
+        let row = rows.get(index)?;
+        let scale = if row.scale == 0.0 { 1.0 } else { row.scale };
+        self.set_param(row.name, shown / scale)?;
+        self.params().into_iter().nth(index)
     }
 
     /// Sets one parameter for the current image (all images in All mode); the node clamps it.

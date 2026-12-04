@@ -1,12 +1,14 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, ProjectItem, GalleryItem, ParamItem } from "types.slint";
-import { RgSlider } from "slider.slint";
+import { Controls } from "controls.slint";
+import { DropdownLogic } from "dropdown.slint";
 import { Viewer } from "viewer.slint";
 import { ScopesPanel } from "scopes.slint";
 import { Gallery } from "gallery.slint";
 import { GraphPanel, GraphState } from "graph.slint";
 
-export { GraphState }
+export { GraphState, DropdownLogic }
+
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -59,7 +61,12 @@ export component MainWindow inherits Window {
     callback select-image(int);
     callback gallery-key(string) -> bool;
     callback gallery-filter(int, int, int, int, bool);
+    in property <bool> mode-shown;
+    in property <bool> individual;
+    in property <string> mode-note;
     callback set-param(int, float);
+    callback set-param-text(int, string);
+    callback set-individual(bool);
     callback gesture(bool);
     callback show-picker;
 
@@ -99,49 +106,31 @@ export component MainWindow inherits Window {
                 }
                 GraphPanel { height: root.graph-height; }
             }
-            // Controls
-            Rectangle {
-                width: 280px;
-                background: Theme.panel;
-                VerticalLayout {
-                    padding: 14px;
-                    spacing: 10px;
-                    Text { text: "Controls"; color: Theme.dim; font-size: 11px; }
-                    Text { text: root.node-title; color: Theme.text; font-size: 16px; }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        VerticalLayout {
-                            // Rows keep their natural height and stack from the top.
-                            alignment: start;
-                            spacing: 12px;
-                            for p[i] in root.params: VerticalLayout {
-                                spacing: 2px;
-                                HorizontalLayout {
-                                    Text { text: p.label + (p.unit == "" ? "" : " (" + p.unit + ")"); color: Theme.text; font-size: 12px; horizontal-stretch: 1; overflow: elide; }
-                                    Text { text: p.kind == 1 ? p.choice : p.kind == 2 ? (p.value >= 0.5 ? "On" : "Off") : "" + round(p.value * 1000) / 1000; color: Theme.dim; font-size: 12px; horizontal-alignment: right; }
-                                }
-                                RgSlider {
-                                    value: p.value;
-                                    minimum: p.minimum;
-                                    maximum: p.kind == 2 ? 1 : p.maximum;
-                                    default-value: p.default-value;
-                                    edited(v) => { root.set-param(i, p.kind == 2 ? (v >= 0.5 ? 1 : 0) : p.kind == 1 ? round(v) : v); }
-                                    gesture(g) => { root.gesture(g); }
-                                }
-                            }
-                        }
-                    }
-                    ScopesPanel {
-                        height: 290px;
-                        waveform: root.scope-waveform;
-                        parade: root.scope-parade;
-                        vectorscope: root.scope-vectorscope;
-                        histogram: root.scope-histogram;
-                        readout: root.scope-readout;
-                        target-x: root.scope-target-x;
-                        target-y: root.scope-target-y;
-                    }
-                    Text { text: root.save-state; color: Theme.dim; font-size: 11px; }
+            // Right column: Controls panel (src/controls.rs) over the scopes panel.
+            VerticalLayout {
+                width: 20%;
+                Controls {
+                    vertical-stretch: 1;
+                    node-title: root.node-title;
+                    params: root.params;
+                    save-state: root.save-state;
+                    mode-shown: root.mode-shown;
+                    individual: root.individual;
+                    mode-note: root.mode-note;
+                    set-param(i, v) => { root.set-param(i, v); }
+                    set-param-text(i, t) => { root.set-param-text(i, t); }
+                    set-individual(on) => { root.set-individual(on); }
+                    gesture(g) => { root.gesture(g); }
+                }
+                ScopesPanel {
+                    height: 290px;
+                    waveform: root.scope-waveform;
+                    parade: root.scope-parade;
+                    vectorscope: root.scope-vectorscope;
+                    histogram: root.scope-histogram;
+                    readout: root.scope-readout;
+                    target-x: root.scope-target-x;
+                    target-y: root.scope-target-y;
                 }
             }
         }

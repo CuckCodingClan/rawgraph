@@ -1,0 +1,298 @@
+//! Pure rules of the Controls column: which parameters a node shows in its current state, how
+//! values are written and read, and the type-ahead logic of the choice dropdown. No Slint types
+//! in here. Ported from `rawgraph-app/src/inspector.rs` and `dropdown.rs`.
+
+use rawgraph_core::graph::ParamSpec;
+use rawgraph_core::{Measure, NodeKind};
+
+/// The egui editors show at most this many decimals and drop trailing zeros.
+const MAX_DECIMALS: usize = 3;
+
+/// Whether parameter `name` of a `kind` node is left out of the Controls in the node's current
+/// state. `choice(other)` reads the current index of another Choice parameter.
+pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
+    match kind {
+        NodeKind::NormalMap => {
+            let model = choice("source") == 0;
+            (model && matches!(name, "strength" | "smoothing" | "flip_y")) || (!model && name == "detail")
+        }
+        // The Keyword measure has no numeric range; the numeric measures have no keyword test.
+        NodeKind::MetadataFilter | NodeKind::MetadataSplit => {
+            let keyword = choice("measure") == Measure::Keyword as usize;
+            (keyword && matches!(name, "min" | "max" | "missing")) || (!keyword && name == "keyword_op")
+        }
+        NodeKind::Generator => generator_hidden(name, choice),
+        // Only the Motion kernel has a direction.
+        NodeKind::Blur => name == "angle" && choice("kernel") != 3,
+        // The tabs of the curves editor choose the channel.
+        NodeKind::PointCurve => name == "channel",
+        _ => false,
+    }
+}
+
+fn generator_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
+    let ty = choice("type");
+    if name.starts_with("solid_") {
+        return ty != 3;
+    }
+    // The start/end colours and the ramp stops are edited in the gradient editor, not as sliders.
+    if name.starts_with("start_") || name.starts_with("end_") || (name.starts_with("ramp_") && !matches!(name, "ramp_interpolation" | "ramp_smoothness" | "ramp_dither")) {
+        return true;
+    }
+    (ty != 0 && (name.starts_with("gradient_") || name.starts_with("ramp_")))
+        || (ty != 1 && name == "seed")
+        || (ty != 2 && matches!(name, "cell_size" | "invert"))
+        || (ty != 4 && name == "chart")
+        || (ty == 0 && choice("gradient_style") != 1 && matches!(name, "gradient_scale_y" | "gradient_frame_axes"))
+        || (name == "ramp_smoothness" && choice("ramp_interpolation") != 1)
+}
+
+/// Whether the All | Individual switch is shown: not inside a group (a group is all or
+/// individual as a whole), and not for a Source or Merge, whose settings are collection-level.
+pub fn mode_switch_shown(kind: NodeKind, in_group: bool) -> bool {
+    !in_group && !matches!(kind, NodeKind::Source | NodeKind::Merge)
+}
+
+/// The line under the mode switch while a node is Individual; empty in All mode.
+pub fn mode_note(individual: bool, has_own: bool, adjusted: usize) -> String {
+    if !individual {
+        return String::new();
+    }
+    let n = format!("{adjusted} image{} adjusted", if adjusted == 1 { "" } else { "s" });
+    if has_own { format!("Own values · {n}") } else { format!("Inherits All · {n}") }
+}
+
+/// Stored value → shown value. The Filter radius is stored in per-mille and shown in per cent.
+pub fn display_scale(kind: NodeKind, name: &str) -> f32 {
+    if kind == NodeKind::Blur && name == "radius" { 0.1 } else { 1.0 }
+}
+
+/// Line-1 label: name and unit, like the egui editors.
+pub fn label(kind: NodeKind, spec: &ParamSpec) -> String {
+    if kind == NodeKind::Blur && spec.name == "radius" {
+        "Radius (% of long edge)".to_owned()
+    } else if spec.unit.is_empty() {
+        spec.label.to_owned()
+    } else {
+        format!("{} ({})", spec.label, spec.unit)
+    }
+}
+
+/// Up to three decimals, trailing zeros dropped (`0.5`, `12`, `-1.25`).
+pub fn format_value(v: f32) -> String {
+    let s = format!("{v:.MAX_DECIMALS$}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() || s == "-" || s == "-0" { "0".to_owned() } else { s.to_owned() }
+}
+
+/// What the user typed into the value field, as a shown value. `,` counts as the decimal point.
+pub fn parse_value(text: &str) -> Option<f32> {
+    let t = text.trim().replace(',', ".");
+    t.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+// ---- dropdown type-ahead ----
+
+/// A label matches when it contains the query, ignoring case. The empty query matches all.
+pub fn matches(label: &str, query: &str) -> bool {
+    query.is_empty() || label.to_lowercase().contains(&query.to_lowercase())
+}
+
+/// First label that matches the query (`-1` if none).
+pub fn first_match(labels: &[impl AsRef<str>], query: &str) -> i32 {
+    labels.iter().position(|l| matches(l.as_ref(), query)).map_or(-1, |i| i as i32)
+}
+
+/// The matching label after (`dir` > 0) or before `active`, wrapping round. `active` may be -1.
+/// Stays on `active` if nothing matches.
+pub fn step(labels: &[impl AsRef<str>], active: i32, query: &str, dir: i32) -> i32 {
+    let n = labels.len() as i32;
+    if n == 0 {
+        return -1;
+    }
+    for k in 1..=n {
+        let i = if active < 0 { if dir > 0 { k - 1 } else { n - k } } else { (active + dir.signum() * k).rem_euclid(n) };
+        if matches(labels[i as usize].as_ref(), query) {
+            return i;
+        }
+    }
+    active
+}
+
+/// What Enter picks: the highlighted label if it matches the query, else the top match (`-1` if none).
+pub fn pick(labels: &[impl AsRef<str>], active: i32, query: &str) -> i32 {
+    match usize::try_from(active).ok().and_then(|i| labels.get(i)) {
+        Some(l) if matches(l.as_ref(), query) => active,
+        _ => first_match(labels, query),
+    }
+}
+
+/// Number of matching labels before `index`: the row of `index` in the filtered list.
+pub fn visible_index(labels: &[impl AsRef<str>], index: i32, query: &str) -> i32 {
+    labels.iter().take(index.max(0) as usize).filter(|l| matches(l.as_ref(), query)).count() as i32
+}
+
+/// The query after a key press: printable text is appended, Backspace removes the last character,
+/// everything else (arrows, function keys, Tab, …) leaves it alone.
+pub fn edit_query(query: &str, key: &str) -> String {
+    let mut q = query.to_owned();
+    if key == "\u{8}" {
+        q.pop();
+    } else if !key.is_empty() && key.chars().all(|c| !c.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&c)) {
+        q.push_str(key);
+    }
+    q
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(pairs: &[(&'static str, usize)]) -> impl Fn(&str) -> usize {
+        let m: Vec<_> = pairs.to_vec();
+        move |n: &str| m.iter().find(|(k, _)| *k == n).map_or(0, |(_, v)| *v)
+    }
+
+    fn shown(kind: NodeKind, names: &[&'static str], c: &dyn Fn(&str) -> usize) -> Vec<&'static str> {
+        names.iter().copied().filter(|n| !hidden(kind, n, c)).collect()
+    }
+
+    const GEN: &[&str] = &["type", "chart", "solid_r", "gradient_style", "gradient_angle", "gradient_scale", "gradient_scale_y", "gradient_frame_axes", "gradient_center_x", "gradient_reverse", "start_r", "end_b", "ramp_middle_color", "ramp_interpolation", "ramp_smoothness", "ramp_dither", "seed", "cell_size", "invert", "output"];
+
+    #[test]
+    fn generator_type_selects_its_parameters() {
+        let gradient = shown(NodeKind::Generator, GEN, &with(&[("type", 0)]));
+        assert_eq!(gradient, ["type", "gradient_style", "gradient_angle", "gradient_scale", "gradient_center_x", "gradient_reverse", "ramp_interpolation", "ramp_dither", "output"]);
+        assert_eq!(shown(NodeKind::Generator, GEN, &with(&[("type", 1)])), ["type", "seed", "output"]);
+        assert_eq!(shown(NodeKind::Generator, GEN, &with(&[("type", 2)])), ["type", "cell_size", "invert", "output"]);
+        assert_eq!(shown(NodeKind::Generator, GEN, &with(&[("type", 3)])), ["type", "solid_r", "output"]);
+        assert_eq!(shown(NodeKind::Generator, GEN, &with(&[("type", 4)])), ["type", "chart", "output"]);
+    }
+
+    #[test]
+    fn radial_gradient_shows_the_second_scale_and_smooth_ramp_its_smoothness() {
+        let radial = shown(NodeKind::Generator, GEN, &with(&[("type", 0), ("gradient_style", 1)]));
+        assert!(radial.contains(&"gradient_scale_y") && radial.contains(&"gradient_frame_axes"));
+        let smooth = shown(NodeKind::Generator, GEN, &with(&[("type", 0), ("ramp_interpolation", 1)]));
+        assert!(smooth.contains(&"ramp_smoothness"));
+        assert!(!shown(NodeKind::Generator, GEN, &with(&[("type", 0)])).contains(&"ramp_smoothness"));
+    }
+
+    #[test]
+    fn blur_direction_belongs_to_the_motion_kernel() {
+        assert!(hidden(NodeKind::Blur, "angle", &with(&[("kernel", 0)])));
+        assert!(!hidden(NodeKind::Blur, "angle", &with(&[("kernel", 3)])));
+        assert!(!hidden(NodeKind::Blur, "radius", &with(&[("kernel", 0)])));
+    }
+
+    #[test]
+    fn normal_map_model_and_height_modes_differ() {
+        let model = with(&[("source", 0)]);
+        assert!(hidden(NodeKind::NormalMap, "strength", &model) && !hidden(NodeKind::NormalMap, "detail", &model));
+        let height = with(&[("source", 1)]);
+        assert!(!hidden(NodeKind::NormalMap, "strength", &height) && hidden(NodeKind::NormalMap, "detail", &height));
+    }
+
+    #[test]
+    fn metadata_keyword_measure_hides_the_numeric_range() {
+        let keyword = with(&[("measure", Measure::Keyword as usize)]);
+        assert!(hidden(NodeKind::MetadataFilter, "min", &keyword) && !hidden(NodeKind::MetadataFilter, "keyword_op", &keyword));
+        let iso = with(&[("measure", Measure::Iso as usize)]);
+        assert!(!hidden(NodeKind::MetadataSplit, "max", &iso) && hidden(NodeKind::MetadataSplit, "keyword_op", &iso));
+    }
+
+    #[test]
+    fn curve_channel_is_left_to_the_curve_tabs_and_other_nodes_show_everything() {
+        assert!(hidden(NodeKind::PointCurve, "channel", &with(&[])));
+        assert!(!hidden(NodeKind::Exposure, "ev", &with(&[])));
+    }
+
+    #[test]
+    fn mode_switch_is_absent_in_groups_source_and_merge() {
+        assert!(mode_switch_shown(NodeKind::Exposure, false));
+        assert!(!mode_switch_shown(NodeKind::Exposure, true));
+        assert!(!mode_switch_shown(NodeKind::Source, false));
+        assert!(!mode_switch_shown(NodeKind::Merge, false));
+    }
+
+    #[test]
+    fn mode_notes_follow_the_egui_wording() {
+        assert_eq!(mode_note(false, true, 3), "");
+        assert_eq!(mode_note(true, false, 1), "Inherits All · 1 image adjusted");
+        assert_eq!(mode_note(true, true, 2), "Own values · 2 images adjusted");
+    }
+
+    #[test]
+    fn values_use_up_to_three_decimals() {
+        assert_eq!(format_value(0.5), "0.5");
+        assert_eq!(format_value(12.0), "12");
+        assert_eq!(format_value(-1.2504), "-1.25");
+        assert_eq!(format_value(-0.0001), "0");
+        assert_eq!(format_value(0.3333), "0.333");
+    }
+
+    #[test]
+    fn typed_values_accept_a_decimal_comma() {
+        assert_eq!(parse_value(" 1,5 "), Some(1.5));
+        assert_eq!(parse_value("-3"), Some(-3.0));
+        assert_eq!(parse_value("abc"), None);
+        assert_eq!(parse_value("inf"), None);
+    }
+
+    #[test]
+    fn filter_radius_is_shown_in_percent_and_labelled_so() {
+        assert!((display_scale(NodeKind::Blur, "radius") - 0.1).abs() < 1e-6);
+        assert_eq!(display_scale(NodeKind::NoiseReduction, "radius"), 1.0);
+        let spec = NodeKind::Blur.param_spec("radius").unwrap();
+        assert_eq!(label(NodeKind::Blur, spec), "Radius (% of long edge)");
+        let ev = NodeKind::Exposure.param_spec("ev").unwrap();
+        assert_eq!(label(NodeKind::Exposure, ev), "Exposure (stops)");
+    }
+
+    const ITEMS: [&str; 4] = ["Normal", "Multiply", "Muted", "Screen"];
+
+    #[test]
+    fn typing_filters_and_enter_picks_the_top_match() {
+        assert_eq!(first_match(&ITEMS, "mu"), 1);
+        assert_eq!(first_match(&ITEMS, "MUT"), 2);
+        assert_eq!(first_match(&ITEMS, "zz"), -1);
+        // Active row 0 does not match "mu": Enter takes the top match, not the stale highlight.
+        assert_eq!(pick(&ITEMS, 0, "mu"), 1);
+        assert_eq!(pick(&ITEMS, 2, "mu"), 2);
+        assert_eq!(pick(&ITEMS, 0, ""), 0);
+        assert_eq!(pick(&ITEMS, 0, "zz"), -1);
+    }
+
+    #[test]
+    fn arrows_move_over_matches_and_wrap() {
+        assert_eq!(step(&ITEMS, 1, "", 1), 2);
+        assert_eq!(step(&ITEMS, 3, "", 1), 0);
+        assert_eq!(step(&ITEMS, 0, "", -1), 3);
+        assert_eq!(step(&ITEMS, 1, "mu", 1), 2);
+        assert_eq!(step(&ITEMS, 2, "mu", 1), 1);
+        assert_eq!(step(&ITEMS, 0, "zz", 1), 0);
+    }
+
+    #[test]
+    fn reopening_then_down_then_enter_picks_the_item_below_the_current_one() {
+        // The dropdown opens with the current item highlighted and an empty query.
+        let current = 1;
+        let active = step(&ITEMS, current, "", 1);
+        assert_eq!(pick(&ITEMS, active, ""), 2);
+    }
+
+    #[test]
+    fn filtered_rows_are_numbered_among_the_visible_ones() {
+        assert_eq!(visible_index(&ITEMS, 2, "mu"), 1);
+        assert_eq!(visible_index(&ITEMS, 3, ""), 3);
+    }
+
+    #[test]
+    fn query_editing_takes_text_and_backspace_only() {
+        assert_eq!(edit_query("m", "u"), "mu");
+        assert_eq!(edit_query("mu", "\u{8}"), "m");
+        assert_eq!(edit_query("mu", "\u{f700}"), "mu");
+        assert_eq!(edit_query("mu", "\n"), "mu");
+        assert_eq!(edit_query("", "\u{8}"), "");
+    }
+}

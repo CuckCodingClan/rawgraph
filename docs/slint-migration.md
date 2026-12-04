@@ -58,8 +58,8 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
   display image from the render worker (`scopes::submit`, latest wins), analyses with step 2 and refines with step 1
   after 250 ms idle. Open: panel toggles / modes (waveform mode, parade mode, log histogram), axis labels, hover
   readouts, dock/resize (fixed 290 px tall in the Controls column).
+* **Gallery and node graph:** see the notes under phases 2 (gallery parity) and 3 (node graph editor, first increment) above.
 * **GPU viewer (done in code, not yet compiled or run).**
-
 - `src/gpu.rs`: `GpuSetup` creates the wgpu 30.0.2 instance/adapter/device/queue itself (limits as the egui app's
   `wanted_limits`, GL backend excluded), hands them to Slint with `WGPUConfiguration::Manual` and builds
   `rawgraph_gpu::GpuContext::from_device` on the same device. `GpuViewer` keeps one base image on the GPU
@@ -81,6 +81,19 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
   resting-scope readback, `--gpu-fail` injection, renderer modes, OOM retry, exposure/tone selection (fixed ACES 2.0, 0 EV),
   cancellation of a running evaluation. `gpu_nodes`/`gpu_tone` are copies of `rawgraph-app` functions (that crate cannot
   be a dependency); move them into a shared crate when egui is removed.
+* **Controls widgets (done in code, not yet compiled or run).**
+  - `ui/controls.slint`: the Controls panel as one component (`Controls { ... }` in `main.slint`), sized relative (20 % of the window).
+  - Two-line slider (`ui/slider.slint`): label left and value right, track below. Click the value to type; Enter commits, Esc cancels,
+    `,` accepted as decimal point. Double-click the track or the label resets; no reset buttons. Shift/Ctrl-drag is a fine, relative drag
+    (1/10 speed, no jump to the cursor). Arrow keys step 1 % (Shift 0.1 %), Home/End. Log/cube curves as in the egui slider.
+  - Choice dropdown (`ui/dropdown.slint`): typing filters (case-insensitive contains), Up/Down move, Enter picks the highlighted item or
+    the top match, Esc closes. It opens on the current item with an empty query, so Down + Enter picks the item below the current one.
+  - Toggle switch; All | Individual switch with the "Inherits All / Own values · N images adjusted" line (not for Source, Merge or inside groups).
+  - `src/controls.rs`: pure, unit-tested rules: parameter visibility per node state (Generator type/gradient style/ramp, Blur direction,
+    Normal Map, Metadata filter/split, curve channel), value formatting (≤ 3 decimals, Filter radius shown in %), type-ahead logic.
+  Open: unit tests and the Slint code have never been compiled; Reset this image, Publish-to-group menu, per-image multi-selection
+  (`edit_targets`), colour picker/gradient/curve editors, angle dial, paired X/Y rows, node-specific sections (Crop, Lens, Export, …),
+  group Controls (`group_controls`), tooltips/hints.
 
 ## Shared vs rewritten
 

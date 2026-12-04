@@ -1,0 +1,163 @@
+import { Theme } from "types.slint";
+
+// Type-ahead rules live in src/controls.rs (Slint has no string search); main.rs wires them.
+export global DropdownLogic {
+    pure callback matches(string, string) -> bool;
+    pure callback pick([string], int, string) -> int;
+    pure callback step([string], int, string, int) -> int;
+    pure callback edit-query(string, string) -> string;
+    pure callback visible-index([string], int, string) -> int;
+}
+
+// Choice parameter: the current label; click or Enter/Space/Down opens the list below it.
+// Typing filters, Up/Down move, Enter picks the highlighted item (else the top match), Esc closes.
+// Every opening starts at the current item with an empty query, so Down + Enter picks the item
+// below the current one.
+export component RgDropdown inherits Rectangle {
+    in property <[string]> choices;
+    in property <int> current;
+    callback picked(int);
+    property <bool> open;
+    property <string> query;
+    property <int> active: -1;
+    property <length> row-height: 1.7rem;
+    property <string> current-label: root.current >= 0 && root.current < root.choices.length ? root.choices[root.current] : "";
+
+    function open-list() {
+        root.query = "";
+        root.active = root.current;
+        root.open = true;
+        fs.focus();
+    }
+    function close-list() {
+        root.open = false;
+        root.query = "";
+    }
+    function commit() {
+        if (root.active >= 0) {
+            root.picked(root.active);
+        }
+        root.close-list();
+    }
+    changed active => {
+        if (root.open && root.active >= 0) {
+            // Keep the highlighted row in view.
+            if (DropdownLogic.visible-index(root.choices, root.active, root.query) * root.row-height < -list.content-y) {
+                list.content-y = -DropdownLogic.visible-index(root.choices, root.active, root.query) * root.row-height;
+            } else if ((DropdownLogic.visible-index(root.choices, root.active, root.query) + 1) * root.row-height > -list.content-y + list.height) {
+                list.content-y = list.height - (DropdownLogic.visible-index(root.choices, root.active, root.query) + 1) * root.row-height;
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 0.1rem;
+        Rectangle {
+            height: root.row-height;
+            background: root.open ? Theme.line : head.has-hover ? #24262d : Theme.bg;
+            border-radius: 0.25rem;
+            border-width: fs.has-focus ? 1px : 0px;
+            border-color: Theme.accent;
+            Text {
+                x: 0.5rem;
+                width: parent.width - 1.8rem;
+                text: root.open && root.query != "" ? root.query : root.current-label;
+                color: root.open && root.query != "" ? Theme.accent : Theme.text;
+                font-size: 0.95rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                x: parent.width - 1.2rem;
+                width: 1rem;
+                text: root.open ? "▴" : "▾";
+                color: Theme.dim;
+                font-size: 0.8rem;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+            head := TouchArea {
+                clicked => {
+                    if (root.open) {
+                        root.close-list();
+                    } else {
+                        root.open-list();
+                    }
+                }
+            }
+        }
+        Rectangle {
+            // Always present (the scroll-into-view code needs `list`); collapsed while closed.
+            visible: root.open;
+            // Height from the number of matching rows, not from the list's own content height
+            // (that made a layout binding loop: height -> list.height -> content-height -> height).
+            height: root.open ? min(DropdownLogic.visible-index(root.choices, root.choices.length, root.query) * root.row-height, 14rem) : 0px;
+            background: Theme.bg;
+            border-radius: 0.25rem;
+            clip: true;
+            list := Flickable {
+                VerticalLayout {
+                    for c[i] in root.choices: Rectangle {
+                        property <bool> shown: DropdownLogic.matches(c, root.query);
+                        height: self.shown ? root.row-height : 0px;
+                        visible: self.shown;
+                        background: i == root.active ? #2a3550 : transparent;
+                        Text {
+                            x: 0.5rem;
+                            width: parent.width - 1rem;
+                            text: c;
+                            color: i == root.current ? Theme.accent : Theme.text;
+                            font-size: 0.95rem;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        row-area := TouchArea {
+                            moved => { root.active = i; }
+                            clicked => {
+                                root.active = i;
+                                root.commit();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fs := FocusScope {
+        // Behind the visible parts; it only receives the keyboard.
+        width: 0px;
+        height: 0px;
+        changed has-focus => {
+            if (!self.has-focus) {
+                root.close-list();
+            }
+        }
+        key-pressed(e) => {
+            if (e.modifiers.control || e.modifiers.alt || e.modifiers.meta) {
+                return reject;
+            }
+            if (!root.open) {
+                if (e.text == Key.Return || e.text == Key.DownArrow || e.text == " ") {
+                    root.open-list();
+                    return accept;
+                }
+                return reject;
+            }
+            if (e.text == Key.Escape) {
+                root.close-list();
+            } else if (e.text == Key.Return) {
+                root.active = DropdownLogic.pick(root.choices, root.active, root.query);
+                root.commit();
+            } else if (e.text == Key.DownArrow) {
+                root.active = DropdownLogic.step(root.choices, root.active, root.query, 1);
+            } else if (e.text == Key.UpArrow) {
+                root.active = DropdownLogic.step(root.choices, root.active, root.query, -1);
+            } else {
+                root.query = DropdownLogic.edit-query(root.query, e.text);
+                root.active = DropdownLogic.pick(root.choices, root.active, root.query);
+            }
+            return accept;
+        }
+    }
+}
