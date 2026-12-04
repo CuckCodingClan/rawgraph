@@ -100,7 +100,7 @@ export component GraphPanel inherits Rectangle {
             stroke-width: w.target ? 4px : w.selected ? 3px : 2px;
         }
         // Marching dashes on top of the wires: the flow direction, output to input.
-        for f[i] in GraphState.flow: Path {
+        for f in GraphState.flow: Path {
             x: 0px;
             y: 0px;
             width: root.width;
