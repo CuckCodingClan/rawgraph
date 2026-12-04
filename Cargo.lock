@@ -5173,6 +5173,7 @@ dependencies = [
  "rawgraph-project",
  "rawgraph-scope-prep",
  "rawgraph-scopes",
+ "rfd",
  "slint",
  "slint-build",
  "wgpu",
