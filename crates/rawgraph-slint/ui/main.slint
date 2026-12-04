@@ -3,11 +3,12 @@ import { Theme, ProjectItem, GalleryItem, ParamItem } from "types.slint";
 import { Controls } from "controls.slint";
 import { DropdownLogic } from "dropdown.slint";
 import { Viewer } from "viewer.slint";
-import { ScopesPanel } from "scopes.slint";
+import { ScopesPanel, ScopesState } from "scopes.slint";
+import { ScopeSlot } from "scope_parts.slint";
 import { Gallery } from "gallery.slint";
 import { GraphPanel, GraphState } from "graph.slint";
 
-export { GraphState, DropdownLogic }
+export { GraphState, DropdownLogic, ScopesState, ScopeSlot }
 
 
 component Row inherits Rectangle {
@@ -45,14 +46,6 @@ export component MainWindow inherits Window {
     in property <image> photo;
     in property <string> status;
     in property <string> save-state;
-    // Scopes panel (src/scopes.rs)
-    in property <image> scope-waveform;
-    in property <image> scope-parade;
-    in property <image> scope-vectorscope;
-    in property <image> scope-histogram;
-    in property <string> scope-readout;
-    in property <[float]> scope-target-x;
-    in property <[float]> scope-target-y;
     in-out property <bool> picking: true;
     // Height of the node graph panel under the viewer (drag the splitter to resize).
     // A constant start value: deriving it from root.height makes a layout binding loop.
@@ -124,13 +117,6 @@ export component MainWindow inherits Window {
                 }
                 ScopesPanel {
                     height: 290px;
-                    waveform: root.scope-waveform;
-                    parade: root.scope-parade;
-                    vectorscope: root.scope-vectorscope;
-                    histogram: root.scope-histogram;
-                    readout: root.scope-readout;
-                    target-x: root.scope-target-x;
-                    target-y: root.scope-target-y;
                 }
             }
         }

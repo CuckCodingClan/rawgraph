@@ -1,0 +1,123 @@
+import { Theme } from "types.slint";
+import { ScopeSlot, ScopesState, PlotBox, Hover } from "scope_parts.slint";
+
+// Frequency scope: curve view (log amplitude 0.1..1000 codes over the share of Nyquist) or the
+// 2D spectrum square. Curves arrive as SVG path commands in a 1000 x 1000 box.
+export component FreqView inherits Rectangle {
+    in property <ScopeSlot> slot;
+    in property <int> index;
+    property <bool> two-d: root.slot.freq-2d;
+    property <length> gutter: root.two-d ? 4px : 30px;
+    property <length> footer: root.two-d ? 0px : 14px;
+    property <length> readout-h: root.height >= 140px ? 26px : 0px;
+    property <length> plot-w: max(root.width - root.gutter - 6px, 1px);
+    property <length> plot-h: max(root.height - 6px - root.footer - root.readout-h - 1px, 1px);
+
+    if !root.two-d: Rectangle {
+        x: root.gutter;
+        y: 6px;
+        width: root.plot-w;
+        height: root.plot-h;
+        PlotBox {
+            for amp[i] in ["0.1", "1", "10", "100", "1000"]: Rectangle {
+                y: min((1 - i / 4) * parent.height, parent.height - 1px);
+                width: parent.width;
+                height: 1px;
+                background: #ffffff28;
+            }
+            for i in 5: Rectangle {
+                x: min(i * parent.width / 4, parent.width - 1px);
+                width: 1px;
+                height: parent.height;
+                background: (i == 0 || i == 4) ? #ffffff50 : #ffffff28;
+            }
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 1000;
+                viewbox-height: 1000;
+                commands: root.slot.curve-cb;
+                stroke: #4d8cffd9;
+                stroke-width: 1px;
+            }
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 1000;
+                viewbox-height: 1000;
+                commands: root.slot.curve-cr;
+                stroke: #ff5c4dd9;
+                stroke-width: 1px;
+            }
+            // Noise floor (dashed orange) and resolution marker.
+            if root.slot.noise-line >= 0: Rectangle {
+                y: root.slot.noise-line * parent.height;
+                height: 1px;
+                width: parent.width;
+                for d in 60: Rectangle {
+                    x: d * parent.width / 60;
+                    width: parent.width / 120;
+                    height: 1px;
+                    background: #e8a040;
+                }
+            }
+            if root.slot.res-line >= 0: Rectangle {
+                x: root.slot.res-line * parent.width;
+                width: 1px;
+                height: parent.height;
+                background: #ffffffb0;
+            }
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 1000;
+                viewbox-height: 1000;
+                commands: root.slot.curve-y;
+                stroke: #b8ffc7;
+                stroke-width: 1.4px;
+            }
+            Hover {
+                text(fx, fy) => { ScopesState.freq-hover(root.index, fx) }
+            }
+        }
+        for amp[i] in ["0.1", "1", "10", "100", "1000"]: Text {
+            x: -root.gutter + 2px;
+            width: root.gutter - 6px;
+            y: min(max((1 - i / 4) * parent.height - 5px, 0px), parent.height - 10px);
+            horizontal-alignment: right;
+            text: amp;
+            color: Theme.dim;
+            font-size: 8px;
+        }
+        for i in 5: Text {
+            visible: root.plot-w >= 200px || mod(i, 2) == 0;
+            x: i == 0 ? 0px : (i == 4 ? parent.width - self.preferred-width : i * parent.width / 4 - self.preferred-width / 2);
+            y: parent.height + 2px;
+            text: i == 0 ? "0" : (i == 4 ? root.slot.axis-end : "\{i * 25}");
+            color: Theme.dim;
+            font-size: 8px;
+        }
+    }
+    if root.two-d: Rectangle {
+        x: root.gutter + (root.plot-w - min(root.plot-w, root.plot-h)) / 2;
+        y: 6px;
+        width: min(root.plot-w, root.plot-h);
+        height: self.width;
+        PlotBox {
+            picture: root.slot.picture;
+            Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: #ffffff40; }
+            Rectangle { y: parent.height / 2; width: parent.width; height: 1px; background: #ffffff40; }
+            Hover {
+                text(fx, fy) => { "fx \{Math.round((fx - 0.5) * 200)} %  fy \{Math.round((fy - 0.5) * 200)} % Nyquist" }
+            }
+        }
+    }
+    if root.readout-h > 0px: VerticalLayout {
+        y: root.height - root.readout-h;
+        height: root.readout-h;
+        x: 4px;
+        width: root.width - 8px;
+        Text { text: root.slot.noise-text; color: Theme.dim; font-size: 9px; overflow: elide; }
+        Text { text: root.slot.res-text; color: Theme.dim; font-size: 9px; overflow: elide; }
+    }
+}
