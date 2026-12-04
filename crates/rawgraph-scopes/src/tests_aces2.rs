@@ -118,3 +118,103 @@ fn lut_output_is_bounded_and_handles_extremes() {
     assert!((w[0] - 1.0).abs() < 1e-3);
     let _ = from_code([0.5; 3]);
 }
+
+/// OpenColorIO 2.6 reference values (built-in studio config, "sRGB - Display" /
+/// "ACES 2.0 - SDR 100 nits (Rec.709)"), made by `tests/data/make_aces2_reference.py`.
+fn ocio_reference() -> Vec<(char, [f32; 3], [f32; 3])> {
+    include_str!("../tests/data/aces2_reference.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let mut it = l.split_whitespace();
+            let kind = it.next().unwrap().chars().next().unwrap();
+            let v: Vec<f32> = it.map(|x| x.parse().unwrap()).collect();
+            (kind, [v[0], v[1], v[2]], [v[3], v[4], v[5]])
+        })
+        .collect()
+}
+
+#[test]
+fn exact_forward_matches_opencolorio() {
+    let mut worst = 0.0f32;
+    for (kind, scene, want) in ocio_reference() {
+        if kind != 'F' { continue; }
+        let got = exact_encoded(scene);
+        for c in 0..3 {
+            let d = (got[c] - want[c]).abs();
+            worst = worst.max(d);
+            assert!(d < 2e-3, "{scene:?}: {got:?} != OCIO {want:?}");
+        }
+    }
+    eprintln!("exact forward vs OCIO: worst {worst:e}");
+}
+
+#[test]
+fn lut_forward_matches_opencolorio() {
+    let mut worst = 0.0f32;
+    for (kind, scene, want) in ocio_reference() {
+        if kind != 'F' { continue; }
+        let got = forward_encoded(view_lut(), scene);
+        for c in 0..3 {
+            let d = (got[c] - want[c]).abs();
+            worst = worst.max(d);
+            assert!(d < 4e-3, "{scene:?}: {got:?} != OCIO {want:?}");
+        }
+    }
+    eprintln!("LUT forward vs OCIO: worst {worst:e}");
+}
+
+#[test]
+fn inverse_matches_opencolorio() {
+    let t = sdr_rec709();
+    for (kind, code, want) in ocio_reference() {
+        if kind != 'I' { continue; }
+        let exact = t.inverse(code.map(srgb_eotf));
+        let lut = inverse_encoded(view_lut(), code);
+        for c in 0..3 {
+            let rel = |v: f32| (v - want[c]).abs() / want[c].abs().max(0.05);
+            assert!(rel(exact[c]) < 5e-3, "exact {code:?}: {exact:?} != OCIO {want:?}");
+            assert!(rel(lut[c]) < 2e-2, "LUT {code:?}: {lut:?} != OCIO {want:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_exact_and_lut() {
+    let t = sdr_rec709();
+    let n = 200_000;
+    let px: Vec<[f32; 3]> = (0..n).map(|i| { let f = i as f32 / n as f32; [f * 4.0, (f * 7.3).fract() * 2.0, (f * 13.1).fract() * 8.0] }).collect();
+    let s = std::time::Instant::now();
+    let mut acc = 0.0;
+    for p in &px { acc += t.forward(*p)[0]; }
+    let fwd = s.elapsed().as_secs_f64() / n as f64 * 1e9;
+    let s = std::time::Instant::now();
+    for p in &px { acc += t.inverse(p.map(|v| (v / 8.0).min(1.0)))[0]; }
+    let inv = s.elapsed().as_secs_f64() / n as f64 * 1e9;
+    let l = view_lut();
+    let s = std::time::Instant::now();
+    for p in &px { acc += forward_encoded(l, *p)[0]; }
+    let lut = s.elapsed().as_secs_f64() / n as f64 * 1e9;
+    println!("ns/pixel single thread: exact forward {fwd:.0}, exact inverse {inv:.0}, LUT {lut:.0} ({acc})");
+}
+
+#[test]
+#[ignore]
+fn diag_inverse() {
+    let l = view_lut();
+    let t = sdr_rec709();
+    for code in [[0.0f32, 0.0, 0.75], [0.75, 0.0, 0.0], [0.0, 0.75, 0.0], [1.0 / 1023.0; 3], [0.002; 3], [0.0, 0.0, 1.0], [0.2, 0.4, 0.6]] {
+        let s_l = inverse_encoded(l, code);
+        let s_e = t.inverse(code.map(srgb_eotf));
+        let fe = exact_encoded(s_e);
+        println!("{code:?}: lut inv {s_l:?} exact inv {s_e:?} | fwdLUT(invLUT) {:?} fwdLUT(invExact) {:?} exact(exact) {fe:?}", forward_encoded(l, s_l), forward_encoded(l, s_e));
+    }
+    let mut worst = (0.0f32, 0usize);
+    for i in 0..1024 {
+        let c = i as f32 / 1023.0;
+        let v = forward_encoded(l, inverse_encoded(l, [c; 3]))[1];
+        if (v - c).abs() > worst.0 { worst = ((v - c).abs(), i); }
+    }
+    println!("neutral ramp worst {worst:?}");
+}

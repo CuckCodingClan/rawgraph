@@ -940,11 +940,16 @@ impl Aces2 {
     /// (1.0 = peak white). NaN counts as 0. Mirrors the built-in
     /// "ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709_2.0" (AP1 clamp 0..8*r_hit, core, clamp).
     pub fn forward(&self, acescg: F3) -> F3 {
+        let top = self.peak / 100.0;
+        self.forward_unclamped(acescg).map(|v| v.clamp(0.0, top))
+    }
+
+    /// [`Aces2::forward`] without the final clamp to the display range (NaN still counts as 0).
+    /// The baked tables store this, so interpolation never straddles the clamp's kink.
+    pub fn forward_unclamped(&self, acescg: F3) -> F3 {
         let hi = self.ts.forward_limit;
         let c = acescg.map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, hi) });
-        let out = self.core_fwd(mv(&self.ap1_to_ap0, c));
-        let top = self.peak / 100.0;
-        out.map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, top) })
+        self.core_fwd(mv(&self.ap1_to_ap0, c)).map(|v| if v.is_nan() { 0.0 } else { v })
     }
 
     /// Display-linear limiting RGB (clamped to 0..peak/100) -> scene-linear ACEScg.

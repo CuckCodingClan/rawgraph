@@ -15,13 +15,15 @@ use rawgraph_core::color::{srgb_eotf, srgb_oetf};
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
-/// Entries per axis.
-pub const SIZE: usize = 65;
+/// Entries per axis of the forward table (also the GPU table).
+pub const SIZE: usize = 97;
+/// Entries per axis of the inverse table (CPU only: display-referred sources).
+pub const INVERSE_SIZE: usize = 129;
 
 pub struct ViewLut {
     /// Forward table, `SIZE^3 * 3` floats.
     pub forward: Vec<f32>,
-    /// Inverse table, `SIZE^3 * 3` floats.
+    /// Inverse table, `INVERSE_SIZE^3 * 3` floats.
     pub inverse: Vec<f32>,
     /// ACEScct code of 0 (lower end of the shaper axis).
     pub shaper_min: f32,
@@ -35,45 +37,62 @@ impl ViewLut {
     }
 }
 
-fn axis(i: usize) -> f32 {
-    i as f32 / (SIZE - 1) as f32
+fn axis(i: usize, n: usize) -> f32 {
+    i as f32 / (n - 1) as f32
 }
 
-fn build() -> ViewLut {
+fn build(parallel: bool) -> ViewLut {
     let t = sdr_rec709();
     let hi = t.forward_limit();
     let (mn, mx) = (acescct_encode(0.0), acescct_encode(hi));
     let n3 = SIZE * SIZE * SIZE;
-    let mut forward = vec![0.0f32; n3 * 3];
-    forward.par_chunks_mut(3).enumerate().for_each(|(i, o)| {
+    let i3 = INVERSE_SIZE * INVERSE_SIZE * INVERSE_SIZE;
+    let fwd = |(i, o): (usize, &mut [f32])| {
         let (r, g, b) = (i % SIZE, (i / SIZE) % SIZE, i / (SIZE * SIZE));
-        let lin = [r, g, b].map(|k| acescct_decode(mn + axis(k) * (mx - mn)).clamp(0.0, hi));
-        let d = t.limiting_to_rec709(t.forward(lin));
+        let lin = [r, g, b].map(|k| acescct_decode(mn + axis(k, SIZE) * (mx - mn)).clamp(0.0, hi));
+        // Unclamped, sign-symmetric encoding: the clamp to 0..1 happens after interpolation.
+        let d = t.limiting_to_rec709(t.forward_unclamped(lin));
         for c in 0..3 {
-            o[c] = srgb_oetf(d[c].clamp(0.0, 1.0));
+            o[c] = srgb_oetf(d[c].abs()).copysign(d[c]);
         }
-    });
-    let mut inverse = vec![0.0f32; n3 * 3];
-    inverse.par_chunks_mut(3).enumerate().for_each(|(i, o)| {
-        let (r, g, b) = (i % SIZE, (i / SIZE) % SIZE, i / (SIZE * SIZE));
-        let lin = [r, g, b].map(|k| srgb_eotf(axis(k)));
+    };
+    let inv = |(i, o): (usize, &mut [f32])| {
+        let n = INVERSE_SIZE;
+        let (r, g, b) = (i % n, (i / n) % n, i / (n * n));
+        let lin = [r, g, b].map(|k| srgb_eotf(axis(k, n)));
         let s = t.inverse(lin);
         for c in 0..3 {
             o[c] = acescct_encode(s[c].clamp(-hi, hi)).clamp(mn - 1.0, mx);
         }
-    });
+    };
+    let mut forward = vec![0.0f32; n3 * 3];
+    let mut inverse = vec![0.0f32; i3 * 3];
+    if parallel {
+        forward.par_chunks_mut(3).enumerate().for_each(fwd);
+        inverse.par_chunks_mut(3).enumerate().for_each(inv);
+    } else {
+        forward.chunks_mut(3).enumerate().for_each(fwd);
+        inverse.chunks_mut(3).enumerate().for_each(inv);
+    }
     ViewLut { forward, inverse, shaper_min: mn, shaper_max: mx }
 }
 
-/// The tables, built on first use (about a third of a second on 8 cores).
+/// The tables, built on first use.
+///
+/// The build runs on its own short-lived thread pool: the first caller is often a worker of the
+/// global rayon pool (a parallel display or scope pass). If the build used the global pool, that
+/// worker would wait for its build jobs and steal sibling pixel jobs meanwhile, which then block on
+/// this same `OnceLock` under it: a deadlock.
 pub fn view_lut() -> &'static ViewLut {
     static L: OnceLock<ViewLut> = OnceLock::new();
-    L.get_or_init(build)
+    L.get_or_init(|| match rayon::ThreadPoolBuilder::new().thread_name(|i| format!("rawgraph-aces2-lut-{i}")).build() {
+        Ok(pool) => pool.install(|| build(true)),
+        Err(_) => build(false),
+    })
 }
 
-/// Tetrahedral sample of `table` at `pos` in 0..1 per axis (clamped; NaN counts as 0).
-pub fn sample_tetra(table: &[f32], pos: [f32; 3]) -> [f32; 3] {
-    let n = SIZE;
+/// Tetrahedral sample of the `n`^3 `table` at `pos` in 0..1 per axis (clamped; NaN counts as 0).
+pub fn sample_tetra(table: &[f32], n: usize, pos: [f32; 3]) -> [f32; 3] {
     let t = pos.map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) * (n - 1) as f32 });
     let i0: [usize; 3] = t.map(|v| (v as usize).min(n - 2));
     let f: [f32; 3] = std::array::from_fn(|c| t[c] - i0[c] as f32);
@@ -110,11 +129,11 @@ pub fn sample_tetra(table: &[f32], pos: [f32; 3]) -> [f32; 3] {
 pub fn forward_encoded(l: &ViewLut, acescg: [f32; 3]) -> [f32; 3] {
     let inv = l.shaper_inv_range();
     let pos = acescg.map(|v| (acescct_encode(v.clamp(0.0, 1.0e30)) - l.shaper_min) * inv);
-    sample_tetra(&l.forward, pos)
+    sample_tetra(&l.forward, SIZE, pos).map(|v| v.clamp(0.0, 1.0))
 }
 
 /// sRGB-encoded display code (clamped 0..1, NaN -> 0) -> ACEScg through the inverse table.
 #[inline]
 pub fn inverse_encoded(l: &ViewLut, code: [f32; 3]) -> [f32; 3] {
-    sample_tetra(&l.inverse, code).map(acescct_decode)
+    sample_tetra(&l.inverse, INVERSE_SIZE, code).map(acescct_decode)
 }

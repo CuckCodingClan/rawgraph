@@ -22,7 +22,7 @@ pub enum GpuToneMap {
     Clip,
     /// Extended Reinhard per channel, white point 8.0, negatives set to 0.
     SoftHighlights,
-    /// ACES 2.0 Output Transform, SDR 100 nit Rec.709 limited: the baked 65^3 table of
+    /// ACES 2.0 Output Transform, SDR 100 nit Rec.709 limited: the baked 97^3 table of
     /// `rawgraph_scopes::aces2_lut` (storage buffer, tetrahedral interpolation).
     Aces2,
 }
@@ -60,7 +60,7 @@ pub(crate) struct DisplayPipeline {
 /// scene-referred pixel to the UNQUANTISED, unclamped display-encoded value (what the CPU
 /// `DisplayTransform::apply` produces).
 const WGSL_COMMON: &str = "
-const LUT_N: u32 = 65u;
+const LUT_N: u32 = 97u;
 @group(0) @binding(0) var src: texture_2d<f32>;
 
 struct Params {
@@ -146,7 +146,8 @@ fn aces2_lut(v: vec3<f32>) -> vec3<f32> {
     }
     let v1 = lut_row(base + o1);
     let v2 = lut_row(base + o1 + o2);
-    return c000 + w1 * (v1 - c000) + w2 * (v2 - v1) + w3 * (c111 - v2);
+    // The table holds unclamped values; clamp after interpolating (as the CPU does).
+    return clamp(c000 + w1 * (v1 - c000) + w2 * (v2 - v1) + w3 * (c111 - v2), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn quantize(v: f32) -> f32 {
@@ -256,7 +257,7 @@ fn params(exposure_ev: f32, tone: GpuToneMap) -> DisplayParams {
     }
 }
 
-const _: () = assert!(LUT_SIZE == 65, "LUT_N in the shader");
+const _: () = assert!(LUT_SIZE == 97, "LUT_N in the shader");
 
 fn lut_bytes() -> u64 {
     (LUT_SIZE * LUT_SIZE * LUT_SIZE * 3 * 4) as u64
