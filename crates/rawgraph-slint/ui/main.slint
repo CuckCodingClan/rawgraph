@@ -1,7 +1,10 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, ProjectItem, GalleryItem, NodeItem, ParamItem } from "types.slint";
+import { Theme, ProjectItem, GalleryItem, ParamItem } from "types.slint";
 import { RgSlider } from "slider.slint";
 import { Viewer } from "viewer.slint";
+import { GraphPanel, GraphState } from "graph.slint";
+
+export { GraphState }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -31,16 +34,16 @@ export component MainWindow inherits Window {
     in property <[ProjectItem]> projects;
     in property <string> project-name;
     in property <[GalleryItem]> gallery;
-    in property <[NodeItem]> nodes;
     in property <string> node-title;
     in property <[ParamItem]> params;
     in property <image> photo;
     in property <string> status;
     in property <string> save-state;
     in-out property <bool> picking: true;
+    // Height of the node graph panel under the viewer (drag the splitter to resize).
+    in-out property <length> graph-height: max(160px, root.height * 0.35);
     callback open-project(string);
     callback select-image(int);
-    callback select-node(int);
     callback set-param(int, float);
     callback gesture(bool);
     callback show-picker;
@@ -56,20 +59,30 @@ export component MainWindow inherits Window {
                     padding: 8px;
                     spacing: 2px;
                     Row { text: "⌂  " + root.project-name; clicked => { root.show-picker(); } }
-                    Rectangle { height: 8px; }
-                    for n[i] in root.nodes: Row {
-                        text: n.label;
-                        selected: n.selected;
-                        dimmed: n.bypassed;
-                        clicked => { root.select-node(i); }
-                    }
                     Rectangle { vertical-stretch: 1; }
                 }
             }
-            Viewer {
+            VerticalLayout {
                 horizontal-stretch: 1;
-                photo: root.photo;
-                status: root.status;
+                Viewer {
+                    vertical-stretch: 1;
+                    photo: root.photo;
+                    status: root.status;
+                }
+                // Splitter
+                Rectangle {
+                    height: 5px;
+                    background: split-ta.has-hover || split-ta.pressed ? Theme.accent : Theme.line;
+                    split-ta := TouchArea {
+                        mouse-cursor: ns-resize;
+                        moved => {
+                            if self.pressed {
+                                root.graph-height = clamp(root.graph-height - (self.mouse-y - self.pressed-y), 120px, max(120px, root.height - 260px));
+                            }
+                        }
+                    }
+                }
+                GraphPanel { height: root.graph-height; }
             }
             // Controls
             Rectangle {

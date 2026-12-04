@@ -1,4 +1,5 @@
 mod app;
+mod graph_view;
 mod live_save;
 mod provider;
 mod render;
@@ -15,6 +16,7 @@ use rawgraph_project::library::Library;
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use app::App;
+use graph_view::{Action, Button, GraphUi};
 use provider::Provider;
 use render::Renderer;
 
@@ -26,33 +28,140 @@ struct Ctx {
     provider: Arc<Provider>,
     /// Bumped on every project switch; stops the old thumbnail queue.
     epoch: Arc<AtomicU64>,
+    graph: GraphUi,
 }
 
 type Shared = Rc<RefCell<Ctx>>;
 
-/// Top-level nodes in graph order (left to right by editor position).
-fn node_ids(app: &App) -> Vec<rawgraph_core::NodeId> {
-    let Some(g) = app.graph() else { return Vec::new() };
-    let mut ids = g.children(None);
-    ids.sort_by(|a, b| {
-        let x = |id: &rawgraph_core::NodeId| g.node(*id).map_or(0.0, |n| n.pos[0]);
-        x(a).total_cmp(&x(b))
-    });
-    ids
+/// Rebuilds the node graph canvas (geometry, then the Slint models) after any graph, selection
+/// or view change.
+fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
+    ui.set_node_title(c.app.node_title().into());
+    let Some(g) = c.app.graph() else { return };
+    c.graph.geo = graph_view::Geometry::from_graph(g, c.app.node);
+    push_visuals(ui, c);
 }
 
-fn refresh_nodes(ui: &MainWindow, app: &App) {
-    let Some(g) = app.graph() else { return };
-    let items: Vec<NodeItem> = node_ids(app)
-        .into_iter()
-        .filter_map(|id| {
-            let n = g.node(id)?;
-            let label = n.group().map_or_else(|| n.kind.label().to_owned(), |d| d.label.clone());
-            Some(NodeItem { label: label.into(), selected: app.node == Some(id), bypassed: g.is_bypassed(id) })
-        })
-        .collect();
-    ui.set_nodes(ModelRc::new(VecModel::from(items)));
-    ui.set_node_title(app.node_title().into());
+/// Copies the current screen-space visuals into the canvas models (no geometry rebuild: pan/zoom).
+fn push_visuals(ui: &MainWindow, c: &Ctx) {
+    let v = c.graph.visuals(c.app.node);
+    let gs = ui.global::<GraphState>();
+    gs.set_nodes(ModelRc::new(VecModel::from(
+        v.nodes
+            .into_iter()
+            .map(|n| GNode {
+                x: n.x,
+                y: n.y,
+                w: n.w,
+                h: n.h,
+                title_h: n.title_h,
+                font: n.font,
+                label: n.label.into(),
+                selected: n.selected,
+                bypassed: n.bypassed,
+                role: n.role,
+            })
+            .collect::<Vec<_>>(),
+    )));
+    gs.set_ports(ModelRc::new(VecModel::from(
+        v.ports.into_iter().map(|p| GPort { x: p.x, y: p.y, r: p.r, connected: p.connected, output: p.output }).collect::<Vec<_>>(),
+    )));
+    gs.set_wires(ModelRc::new(VecModel::from(
+        v.wires.into_iter().map(|w| GWire { commands: w.commands.into(), selected: w.selected }).collect::<Vec<_>>(),
+    )));
+    gs.set_preview(v.preview.into());
+}
+
+fn close_menu(ui: &MainWindow, c: &mut Ctx) {
+    c.graph.menu_at = None;
+    c.graph.choices.clear();
+    ui.global::<GraphState>().set_menu_open(false);
+}
+
+fn set_choices(ui: &MainWindow, c: &mut Ctx, query: &str) {
+    c.graph.choices = graph_view::filter_kinds(query).into_iter().take(8).collect();
+    let labels: Vec<SharedString> = c.graph.choices.iter().map(|k| k.label().into()).collect();
+    ui.global::<GraphState>().set_choices(ModelRc::new(VecModel::from(labels)));
+}
+
+/// After an edit that changes what the viewer shows (wiring, removal, bypass, new node).
+fn graph_edited(ui: &MainWindow, c: &mut Ctx) {
+    refresh_graph(ui, c);
+    refresh_params(ui, &c.app);
+    request_render(c);
+}
+
+fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
+    match action {
+        Action::None => {}
+        Action::Select(id) => {
+            c.graph.wire = None;
+            if c.app.node != Some(id) {
+                c.app.select(None, Some(id));
+                graph_edited(ui, c);
+            } else {
+                refresh_graph(ui, c);
+            }
+        }
+        Action::SelectWire(edge) => {
+            c.graph.wire = Some(edge);
+            push_visuals(ui, c);
+        }
+        Action::ClearWire => {
+            c.graph.wire = None;
+            push_visuals(ui, c);
+        }
+        Action::Move(id, pos) => {
+            c.app.set_node_pos(id, pos);
+            refresh_graph(ui, c);
+        }
+        // One write for the whole drag, on release.
+        Action::MoveDone(_) => c.app.touch(),
+        Action::Connect { from, from_port, to, to_port } => match c.app.connect(from, from_port, to, to_port) {
+            Ok(()) => graph_edited(ui, c),
+            Err(e) => {
+                c.app.status = e.clone();
+                ui.set_status(e.into());
+            }
+        },
+        Action::Menu(p) => {
+            c.graph.menu_at = Some(c.graph.inter.view.to_graph(p));
+            set_choices(ui, c, "");
+            let gs = ui.global::<GraphState>();
+            gs.set_menu_x(p[0]);
+            gs.set_menu_y(p[1]);
+            gs.set_menu_open(true);
+        }
+    }
+}
+
+/// Keyboard on the canvas: Delete/Backspace removes the selected wire, else the selected node;
+/// Escape drops the wire selection; Ctrl+D toggles bypass (plain letters stay free for tools).
+fn graph_key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool) {
+    if ui.global::<GraphState>().get_menu_open() {
+        return;
+    }
+    let is_d = text.eq_ignore_ascii_case("d") || text == "\u{4}";
+    if text == "\u{7f}" || text == "\u{8}" {
+        if let Some(edge) = c.graph.wire.take() {
+            if c.app.disconnect(edge) {
+                graph_edited(ui, c);
+            }
+        } else if let Some(id) = c.app.node {
+            if c.app.delete_node(id) {
+                graph_edited(ui, c);
+            }
+        }
+    } else if text == "\u{1b}" {
+        c.graph.wire = None;
+        push_visuals(ui, c);
+    } else if ctrl && is_d {
+        if let Some(id) = c.app.node {
+            if c.app.toggle_bypass(id) {
+                graph_edited(ui, c);
+            }
+        }
+    }
 }
 
 fn refresh_params(ui: &MainWindow, app: &App) {
@@ -126,7 +235,15 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
             });
         },
     );
-    refresh_nodes(ui, &c.app);
+    c.graph.wire = None;
+    c.graph.fit_pending = true;
+    c.graph.inter.drag = graph_view::Drag::Idle;
+    refresh_graph(ui, c);
+    if c.graph.canvas[0] > 0.0 {
+        c.graph.fit_pending = false;
+        c.graph.inter.fit(&c.graph.geo, c.graph.canvas);
+        push_visuals(ui, c);
+    }
     refresh_params(ui, &c.app);
     ui.set_picking(false);
     request_render(c);
@@ -145,7 +262,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ui = MainWindow::new()?;
     let provider = Arc::new(Provider::default());
     let renderer = Renderer::spawn(provider.clone(), ui.as_weak());
-    let ctx: Shared = Rc::new(RefCell::new(Ctx { app: App::new(library), renderer, provider, epoch: Arc::new(AtomicU64::new(0)) }));
+    let ctx: Shared = Rc::new(RefCell::new(Ctx { app: App::new(library), renderer, provider, epoch: Arc::new(AtomicU64::new(0)), graph: GraphUi::default() }));
 
     let refresh_projects = {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
@@ -207,18 +324,105 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             request_render(&c);
         }
     });
-    ui.on_select_node({
-        let (ctx, weak) = (ctx.clone(), ui.as_weak());
-        move |index| {
-            let Some(ui) = weak.upgrade() else { return };
-            let mut c = ctx.borrow_mut();
-            let id = node_ids(&c.app).get(index as usize).copied();
-            c.app.select(None, id);
-            refresh_nodes(&ui, &c.app);
-            refresh_params(&ui, &c.app);
-            request_render(&c);
-        }
-    });
+    {
+        let gs = ui.global::<GraphState>();
+        gs.on_pointer({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |kind, button, x, y| {
+                let Some(ui) = weak.upgrade() else { return };
+                let mut c = ctx.borrow_mut();
+                let (p, g) = ([x, y], &mut c.graph);
+                let action = match kind {
+                    0 => match button {
+                        0 => g.inter.press(&g.geo, p, Button::Left),
+                        1 => g.inter.press(&g.geo, p, Button::Middle),
+                        2 => g.inter.press(&g.geo, p, Button::Right),
+                        _ => Action::None,
+                    },
+                    1 => g.inter.moved(&g.geo, p),
+                    _ => g.inter.release(&g.geo, p),
+                };
+                // Pan and the wire preview change the view only; apply() refreshes for the rest.
+                let view_only = matches!(action, Action::None);
+                apply(&ui, &mut c, action);
+                if view_only {
+                    push_visuals(&ui, &c);
+                }
+                // A drag edits the graph: keep Live Save from writing mid-gesture.
+                let dragging = matches!(c.graph.inter.drag, graph_view::Drag::Node { moved: true, .. });
+                c.app.gesture = dragging;
+            }
+        });
+        gs.on_scrolled({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |x, y, dy| {
+                let Some(ui) = weak.upgrade() else { return };
+                let mut c = ctx.borrow_mut();
+                c.graph.inter.scroll([x, y], dy);
+                push_visuals(&ui, &c);
+            }
+        });
+        gs.on_key({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |text, ctrl| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_key(&ui, &mut ctx.borrow_mut(), text.as_str(), ctrl);
+            }
+        });
+        gs.on_fit({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let mut c = ctx.borrow_mut();
+                let (geo, canvas) = (c.graph.geo.clone(), c.graph.canvas);
+                c.graph.inter.fit(&geo, canvas);
+                push_visuals(&ui, &c);
+            }
+        });
+        gs.on_resized({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |w, h| {
+                let Some(ui) = weak.upgrade() else { return };
+                let mut c = ctx.borrow_mut();
+                c.graph.canvas = [w, h];
+                if c.graph.fit_pending && w > 0.0 && h > 0.0 && !c.graph.geo.nodes.is_empty() {
+                    c.graph.fit_pending = false;
+                    let geo = c.graph.geo.clone();
+                    c.graph.inter.fit(&geo, [w, h]);
+                    push_visuals(&ui, &c);
+                }
+            }
+        });
+        gs.on_query({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |text| {
+                let Some(ui) = weak.upgrade() else { return };
+                set_choices(&ui, &mut ctx.borrow_mut(), text.as_str());
+            }
+        });
+        gs.on_choose({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |index| {
+                let Some(ui) = weak.upgrade() else { return };
+                let mut c = ctx.borrow_mut();
+                let (kind, at) = (c.graph.choices.get(index as usize).copied(), c.graph.menu_at);
+                if let (Some(kind), Some(at)) = (kind, at) {
+                    if c.app.add_node(kind, [at[0].round(), at[1].round()]).is_some() {
+                        graph_edited(&ui, &mut c);
+                    }
+                }
+                close_menu(&ui, &mut c);
+            }
+        });
+        gs.on_close_menu({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    close_menu(&ui, &mut ctx.borrow_mut());
+                }
+            }
+        });
+    }
     ui.on_set_param({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |index, value| {

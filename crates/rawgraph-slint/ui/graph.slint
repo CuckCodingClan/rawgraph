@@ -1,0 +1,176 @@
+import { Theme, GNode, GPort, GWire } from "types.slint";
+
+// Everything the node graph canvas exchanges with Rust (src/graph_view.rs, src/main.rs).
+// Pointer coordinates are canvas-local; pan, zoom and hit testing live in Rust.
+export global GraphState {
+    in property <[GNode]> nodes;
+    in property <[GPort]> ports;
+    in property <[GWire]> wires;
+    in property <string> preview;
+    in property <bool> menu-open;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    in property <[string]> choices;
+    // kind: 0 down, 1 move, 2 up; button: 0 left, 1 middle, 2 right, 3 other
+    callback pointer(int, int, length, length);
+    callback scrolled(length, length, length);
+    callback key(string, bool);
+    callback fit;
+    callback resized(length, length);
+    callback query(string);
+    callback choose(int);
+    callback close-menu;
+}
+
+export component GraphPanel inherits Rectangle {
+    background: #17181c;
+    clip: true;
+    changed width => { GraphState.resized(root.width, root.height); }
+    changed height => { GraphState.resized(root.width, root.height); }
+    init => { GraphState.resized(root.width, root.height); }
+
+    function button-id(b: PointerEventButton) -> int {
+        return b == PointerEventButton.left ? 0 : b == PointerEventButton.middle ? 1 : b == PointerEventButton.right ? 2 : 3;
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Delete || e.text == Key.Backspace || e.text == Key.Escape || e.modifiers.control {
+                GraphState.key(e.text, e.modifiers.control);
+                return accept;
+            }
+            return reject;
+        }
+
+        TouchArea {
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    fs.focus();
+                    GraphState.pointer(0, root.button-id(event.button), self.mouse-x, self.mouse-y);
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    GraphState.pointer(2, root.button-id(event.button), self.mouse-x, self.mouse-y);
+                }
+            }
+            moved => { GraphState.pointer(1, 0, self.mouse-x, self.mouse-y); }
+            scroll-event(event) => {
+                GraphState.scrolled(self.mouse-x, self.mouse-y, event.delta-y);
+                return accept;
+            }
+        }
+
+        // Wires (below the boxes). Path commands are canvas-local, so the viewbox is the canvas.
+        for w in GraphState.wires: Path {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: w.commands;
+            stroke: w.selected ? Theme.accent : #707682;
+            stroke-width: w.selected ? 3px : 2px;
+        }
+        if GraphState.preview != "": Path {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: GraphState.preview;
+            stroke: Theme.accent;
+            stroke-width: 2px;
+        }
+
+        for n in GraphState.nodes: Rectangle {
+            x: n.x;
+            y: n.y;
+            width: n.w;
+            height: n.h;
+            background: #2a2d36;
+            border-radius: 5px;
+            border-width: n.selected ? 2px : 1px;
+            border-color: n.selected ? Theme.accent : #3d414d;
+            opacity: n.bypassed ? 0.45 : 1.0;
+            clip: true;
+            Rectangle {
+                height: n.title-h;
+                background: n.role == 1 ? #34684a : n.role == 2 ? #823838 : #3a3f4d;
+                Text {
+                    x: 6px;
+                    width: parent.width - 12px;
+                    text: n.label;
+                    color: Theme.text;
+                    font-size: n.font;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        for p in GraphState.ports: Rectangle {
+            x: p.x - p.r;
+            y: p.y - p.r;
+            width: p.r * 2;
+            height: p.r * 2;
+            border-radius: p.r;
+            background: p.connected ? Theme.accent : #15161a;
+            border-width: 1px;
+            border-color: p.output ? #9bd0a8 : Theme.accent;
+        }
+
+        // Toolbar: fit all
+        Rectangle {
+            x: root.width - 34px;
+            y: 6px;
+            width: 28px;
+            height: 24px;
+            border-radius: 4px;
+            background: fit-ta.has-hover ? Theme.line : #00000088;
+            Text { text: "⤢"; color: Theme.text; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+            fit-ta := TouchArea { clicked => { GraphState.fit(); } }
+        }
+
+        // Add-node list: type to filter, Enter adds the top result.
+        if GraphState.menu-open: Rectangle {
+            TouchArea { clicked => { GraphState.close-menu(); } }
+            menu := Rectangle {
+                x: clamp(GraphState.menu-x, 0px, max(0px, root.width - self.width));
+                y: clamp(GraphState.menu-y, 0px, max(0px, root.height - self.height));
+                width: 190px;
+                height: 34px + GraphState.choices.length * 24px;
+                background: Theme.panel;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.line;
+                init => { search.focus(); }
+                FocusScope {
+                    key-pressed(e) => {
+                        if e.text == Key.Escape {
+                            GraphState.close-menu();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    search := TextInput {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        height: 18px;
+                        color: Theme.text;
+                        font-size: 13px;
+                        edited => { GraphState.query(self.text); }
+                        accepted => { GraphState.choose(0); }
+                    }
+                    for c[i] in GraphState.choices: Rectangle {
+                        y: 34px + i * 24px;
+                        height: 24px;
+                        background: row-ta.has-hover ? Theme.line : i == 0 ? #232632 : transparent;
+                        Text { x: 10px; text: c; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                        row-ta := TouchArea { clicked => { GraphState.choose(i); } }
+                    }
+                }
+            }
+        }
+    }
+}

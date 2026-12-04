@@ -25,6 +25,19 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
    cache codec into `rawgraph-project`).
 3. **Node graph editor.** Canvas with nodes, wires, groups, undo history; custom Slint element drawing via `Path`
    or a rendered image; interaction logic (hit testing, snapping) written as pure Rust first.
+   *Progress (first increment, not yet compiled or run):* the left node list is replaced by a graph panel under the
+   viewer (splitter-resizable, ~35 % high). `crates/rawgraph-slint/src/graph_view.rs` holds the pure, unit-tested logic
+   (port layout, node/port/wire hit testing, bezier distance, pan/zoom-at-cursor, fit-all, pointer state machine,
+   add-node filter); `ui/graph.slint` draws nodes, ports and wires (Slint `Path` with SVG commands built in Rust).
+   Done: select (drives viewer + Controls), drag move (one Live Save touch on release), drag output<->input to connect
+   (`Graph::connect_ports`, invalid = no change + status text), click wire + Delete, Delete node, Ctrl+D bypass,
+   right-click add-node list (type to filter, Enter adds the top hit at the cursor), wheel zoom at cursor, drag-empty /
+   middle-drag pan, fit-all button, groups drawn as one box.
+   Remaining: group open/inner editing, create/ungroup, multi-select + box select, copy/paste, undo/redo history,
+   snapping/insert-on-wire, parameter inputs and Layer add/remove ports, node-kind icons and category colours,
+   Source folder picking on a new Source, marching-dash wires, keyboard Space-pan, boundary stubs of open groups,
+   viewer follow of a different image on node add.
+
 4. **Remaining panels and tools.** Curves, crop handles, brush, gradient editor, export, keywords, metadata,
    rename, recipes, settings, multi-monitor workspaces. Choice/Toggle/Group controls get proper widgets.
 5. **Switch default, delete egui.** `rawgraph-app` is removed together with `rawgraph-scope-views` and `rawgraph-icons`'

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use rawgraph_core::{Graph, ImageId, NodeId, ParamKind};
+use rawgraph_core::{Edge, Graph, ImageId, NodeId, NodeKind, ParamKind};
 use rawgraph_project::library::{Library, ProjectInfo};
 use rawgraph_project::Project;
 
@@ -86,6 +86,68 @@ impl App {
     pub fn touch(&mut self) {
         self.dirty = true;
         self.token += 1;
+    }
+
+    // ---- graph edits (node graph canvas). Each returns whether the graph changed; the caller
+    // refreshes the canvas and, for wiring/removal, the viewer.
+
+    /// Moves a node box without marking the project dirty (a drag calls `touch` once on release).
+    pub fn set_node_pos(&mut self, id: NodeId, pos: [f32; 2]) {
+        if let Some(n) = self.project.as_mut().and_then(|p| p.graph.node_mut(id)) {
+            n.pos = pos;
+        }
+    }
+
+    /// Connects an output to an input. Invalid connections (type, cycle, unknown port) leave the
+    /// graph unchanged and return the reason.
+    pub fn connect(&mut self, from: NodeId, from_port: usize, to: NodeId, to_port: usize) -> Result<(), String> {
+        let graph = &mut self.project.as_mut().ok_or("No project open")?.graph;
+        let mut trial = graph.clone();
+        trial.connect_ports(from, from_port, to, to_port).map_err(|e| format!("Cannot connect: {e}"))?;
+        if trial == *graph {
+            return Ok(());
+        }
+        *graph = trial;
+        self.touch();
+        Ok(())
+    }
+
+    pub fn disconnect(&mut self, edge: Edge) -> bool {
+        let done = self.project.as_mut().is_some_and(|p| p.graph.disconnect_edge(edge));
+        if done {
+            self.touch();
+        }
+        done
+    }
+
+    /// Removes a node (a group takes its inside with it). Source and Output can be deleted like in
+    /// the egui editor. When the selected node goes, another one is selected.
+    pub fn delete_node(&mut self, id: NodeId) -> bool {
+        let Some(p) = self.project.as_mut().filter(|p| p.graph.node(id).is_some()) else { return false };
+        p.graph.remove_node(id);
+        if self.node == Some(id) || self.node.is_some_and(|n| p.graph.node(n).is_none()) {
+            self.node = default_node(&p.graph);
+        }
+        self.touch();
+        true
+    }
+
+    /// Ctrl+D: a group is bypassed through the nodes inside it.
+    pub fn toggle_bypass(&mut self, id: NodeId) -> bool {
+        let Some(p) = self.project.as_mut().filter(|p| p.graph.node(id).is_some()) else { return false };
+        let now = p.graph.is_bypassed(id);
+        p.graph.set_bypassed(id, !now);
+        self.touch();
+        true
+    }
+
+    /// Adds a node at a graph position and selects it. A new Source has no folder chosen yet
+    /// (egui's `set_source_folder` helper is not shared).
+    pub fn add_node(&mut self, kind: NodeKind, pos: [f32; 2]) -> Option<NodeId> {
+        let id = self.project.as_mut()?.graph.add_node(kind, pos);
+        self.node = Some(id);
+        self.touch();
+        Some(id)
     }
 
     pub fn params(&self) -> Vec<ParamRow> {
