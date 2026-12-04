@@ -1,0 +1,17 @@
+import { Theme } from "types.slint";
+import { PanelHeader } from "widgets.slint";
+
+// Slot for the metadata worker: replace the body, keep the component name and the header.
+export component MetadataPanel inherits Rectangle {
+    background: Theme.panel;
+    PanelHeader { y: 0px; title: "Metadata"; icon: @image-url("../../../assets/icons/metadata.svg"); }
+    Text {
+        y: Theme.header-h;
+        height: parent.height - Theme.header-h;
+        text: "Metadata";
+        color: Theme.dim;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

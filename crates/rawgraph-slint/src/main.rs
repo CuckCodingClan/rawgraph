@@ -3,6 +3,7 @@ mod controls;
 mod gallery;
 mod gpu;
 mod graph_view;
+mod layout;
 mod live_save;
 mod provider;
 mod render;
@@ -22,6 +23,7 @@ use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, Rgba8P
 
 use app::App;
 use graph_view::{Action, Button, GraphUi};
+use layout::{LayoutState, Panel, Split};
 use provider::Provider;
 use render::Renderer;
 
@@ -44,6 +46,19 @@ type Shared = Rc<RefCell<Ctx>>;
 
 /// Rebuilds the node graph canvas (geometry, then the Slint models) after any graph, selection
 /// or view change.
+/// Shows the panel visibility and splitter fractions of `l` in the window.
+fn push_layout(ui: &MainWindow, l: &LayoutState) {
+    ui.set_show_gallery(l.gallery);
+    ui.set_show_scopes(l.scopes);
+    ui.set_show_metadata(l.metadata);
+    ui.set_show_controls(l.controls);
+    ui.set_gallery_frac(l.gallery_frac);
+    ui.set_right_frac(l.right_frac);
+    ui.set_graph_frac(l.graph_frac);
+    ui.set_scopes_frac(l.scopes_frac);
+    ui.set_metadata_frac(l.metadata_frac);
+}
+
 fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
     ui.set_node_title(c.app.node_title().into());
     let Some(g) = c.app.graph() else { return };
@@ -420,6 +435,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Window layout (panel toggles, splitters); in memory only for now.
+    let layout = Rc::new(RefCell::new(LayoutState::default()));
+    push_layout(&ui, &layout.borrow());
+    ui.on_toggle_panel({
+        let (layout, weak) = (layout.clone(), ui.as_weak());
+        move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(panel) = Panel::from_index(index) {
+                let mut l = layout.borrow_mut();
+                l.toggle(panel);
+                push_layout(&ui, &l);
+            }
+        }
+    });
+    ui.on_drag_split({
+        let (layout, weak) = (layout.clone(), ui.as_weak());
+        move |index, delta| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(split) = Split::from_index(index) {
+                let mut l = layout.borrow_mut();
+                l.drag(split, delta);
+                push_layout(&ui, &l);
+            }
+        }
+    });
     ui.on_show_picker({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {

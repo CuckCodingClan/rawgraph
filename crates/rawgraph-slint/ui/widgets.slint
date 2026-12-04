@@ -1,0 +1,89 @@
+import { Theme } from "types.slint";
+
+// Icons are the shared SVGs in assets/icons (embedded at build time).
+export global Icons {
+    out property <image> gallery: @image-url("../../../assets/icons/gallery.svg");
+    out property <image> scopes: @image-url("../../../assets/icons/scopes.svg");
+    out property <image> metadata: @image-url("../../../assets/icons/metadata.svg");
+    out property <image> controls: @image-url("../../../assets/icons/controls.svg");
+    out property <image> home: @image-url("../../../assets/icons/home.svg");
+    out property <image> info: @image-url("../../../assets/icons/info.svg");
+    out property <image> fit: @image-url("../../../assets/icons/fit.svg");
+    out property <image> sort-ascending: @image-url("../../../assets/icons/sort-ascending.svg");
+    out property <image> sort-descending: @image-url("../../../assets/icons/sort-descending.svg");
+}
+
+// Tinted SVG icon (assets/icons/*.svg use currentColor; the tint replaces it).
+export component RgIcon inherits Image {
+    in property <color> tint: Theme.dim;
+    colorize: root.tint;
+    image-fit: contain;
+}
+
+// Small square button showing an icon; `on` highlights it.
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> on: false;
+    in property <length> icon-size: 14px;
+    callback clicked;
+    width: 24px;
+    height: 22px;
+    border-radius: Theme.radius-s;
+    background: root.on ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    RgIcon {
+        source: root.icon;
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        tint: root.on ? Theme.accent : ta.has-hover ? Theme.text : Theme.dim;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Panel header: icon, small upper-case title, optional right-aligned children. 1px line below.
+export component PanelHeader inherits Rectangle {
+    in property <string> title;
+    in property <image> icon;
+    height: Theme.header-h;
+    background: Theme.panel-header;
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s2;
+        spacing: Theme.s2;
+        RgIcon { source: root.icon; width: 12px; tint: Theme.dim; }
+        Text {
+            text: root.title.to-uppercase();
+            color: Theme.dim;
+            font-size: Theme.font-xs;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        @children
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+}
+
+// Draggable divider. Place it as the LAST sibling so it sits above the panels; the owner sets x/y and the
+// long side. `bar-is-vertical`: the bar is a vertical line (moves left/right). `dragged` reports the pointer
+// movement along the axis since the press; the owner moves the bar, so the remaining delta shrinks to 0.
+export component Splitter inherits Rectangle {
+    in property <bool> bar-is-vertical: true;
+    callback dragged(length);
+    Rectangle {
+        x: root.bar-is-vertical ? (parent.width - 1px) / 2 : 0px;
+        y: root.bar-is-vertical ? 0px : (parent.height - 1px) / 2;
+        width: root.bar-is-vertical ? 1px : parent.width;
+        height: root.bar-is-vertical ? parent.height : 1px;
+        background: ta.has-hover || ta.pressed ? Theme.accent : Theme.line;
+    }
+    ta := TouchArea {
+        mouse-cursor: root.bar-is-vertical ? MouseCursor.ew-resize : MouseCursor.ns-resize;
+        moved => {
+            if self.pressed {
+                root.dragged(root.bar-is-vertical ? self.mouse-x - self.pressed-x : self.mouse-y - self.pressed-y);
+            }
+        }
+    }
+}

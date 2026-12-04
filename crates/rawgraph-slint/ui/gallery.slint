@@ -1,22 +1,30 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, GalleryItem } from "types.slint";
+import { IconButton, Icons } from "widgets.slint";
 
 component Chip inherits Rectangle {
     in property <string> text;
+    in property <color> dot: transparent;
     in property <bool> on;
     callback clicked;
-    height: 22px;
-    min-width: self.text.character-count * 7px + 14px;
-    border-radius: 4px;
-    background: root.on ? #2a3550 : ta.has-hover ? Theme.line : transparent;
-    Text { text: root.text; color: root.on ? Theme.accent : Theme.dim; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+    border-radius: Theme.radius-s;
+    min-width: 24px;
+    background: root.on ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: Theme.s2;
+        padding-right: Theme.s2;
+        spacing: Theme.s2;
+        alignment: center;
+        if root.dot != transparent: Rectangle { width: 8px; height: 8px; y: (parent.height - self.height) / 2; border-radius: 4px; background: root.dot; }
+        Text { text: root.text; color: root.on ? Theme.accent : Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+    }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
-// Strip of thumbnails with rating / flag / label overlays and a filter + sort bar.
-// Filter state lives here; every change is reported with filter-changed (integers as in gallery.rs):
+// Vertical column of thumbnails (top to bottom) with rating / flag / label overlays and a compact filter + sort bar
+// on top. Filter state lives here; every change is reported with filter-changed (integers as in gallery.rs):
 // rating 0..5 (minimum), flag 0 any / 1 pick / 2 reject / 3 unflagged, label 0 any / 1..5,
-// sort 0 name / 1 capture date / 2 rating.
+// sort 0 name / 1 capture date / 2 rating. The height comes from the parent (column).
 export component Gallery inherits Rectangle {
     in property <[GalleryItem]> items;
     in property <int> selected-index: -1;
@@ -32,10 +40,13 @@ export component Gallery inherits Rectangle {
     in-out property <int> sort: 0;
     in-out property <bool> descending: false;
 
-    property <length> pitch: 118px;
+    // Thumbnail height: 2:3 of the column width (derived from the parent-given width only).
+    property <length> thumb-w: max(40px, root.width - 2 * Theme.s3);
+    property <length> thumb-h: root.thumb-w * 2 / 3;
+    property <length> pitch: root.thumb-h + Theme.s3;
 
-    height: 134px;
     background: Theme.panel;
+    clip: true;
 
     pure function label-color(l: int) -> color {
         return l == 1 ? #e05555 : l == 2 ? #e0c040 : l == 3 ? #4cb860 : l == 4 ? #4c8ce0 : l == 5 ? #a060d8 : transparent;
@@ -47,12 +58,12 @@ export component Gallery inherits Rectangle {
         if (root.selected-index < 0) {
             return;
         }
-        let left = root.selected-index * root.pitch + 8px;
-        let right = left + 112px;
-        if (left < -sv.content-x) {
-            sv.content-x = -(left - 8px);
-        } else if (right > -sv.content-x + sv.visible-width) {
-            sv.content-x = -(right - sv.visible-width + 8px);
+        let top = root.selected-index * root.pitch + Theme.s3;
+        let bottom = top + root.thumb-h;
+        if (top < -sv.content-y) {
+            sv.content-y = -(top - Theme.s3);
+        } else if (bottom > -sv.content-y + sv.visible-height) {
+            sv.content-y = -(bottom - sv.visible-height + Theme.s3);
         }
     }
     changed selected-index => { root.reveal(); }
@@ -71,68 +82,74 @@ export component Gallery inherits Rectangle {
         }
 
         VerticalLayout {
-            // Filter bar
+            // Filter bar: two compact rows.
             Rectangle {
-                height: 30px;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    padding-top: 4px;
-                    padding-bottom: 4px;
-                    spacing: 4px;
-                    Text { text: "Rating ≥"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
-                    for s[k] in 5: Rectangle {
-                        width: 18px;
-                        Text {
-                            text: "★";
-                            font-size: 14px;
-                            color: k < root.min-rating ? #e0b030 : Theme.dim;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        TouchArea {
-                            clicked => {
-                                // Clicking the active minimum clears it.
-                                root.min-rating = root.min-rating == k + 1 ? 0 : k + 1;
-                                root.changed();
+                height: 2 * Theme.bar-h - Theme.s2;
+                background: Theme.panel-header;
+                VerticalLayout {
+                    padding: Theme.s2;
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    spacing: Theme.s2;
+                    HorizontalLayout {
+                        spacing: 1px;
+                        for s[k] in 5: Rectangle {
+                            width: 16px;
+                            Text {
+                                text: "★";
+                                font-size: 13px;
+                                color: k < root.min-rating ? #e0b030 : Theme.dim;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                clicked => {
+                                    // Clicking the active minimum clears it.
+                                    root.min-rating = root.min-rating == k + 1 ? 0 : k + 1;
+                                    root.changed();
+                                }
                             }
                         }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: root.count-text; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
                     }
-                    Rectangle { width: 10px; }
-                    Chip {
-                        text: root.flag == 1 ? "Flag: Pick" : root.flag == 2 ? "Flag: Reject" : root.flag == 3 ? "Flag: None" : "Flag: Any";
-                        on: root.flag != 0;
-                        clicked => { root.flag = Math.mod(root.flag + 1, 4); root.changed(); }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Chip {
+                            text: root.flag == 1 ? "Pick" : root.flag == 2 ? "Reject" : root.flag == 3 ? "Unflagged" : "Flag";
+                            on: root.flag != 0;
+                            clicked => { root.flag = Math.mod(root.flag + 1, 4); root.changed(); }
+                        }
+                        Chip {
+                            text: root.label == 0 ? "Label" : "";
+                            dot: root.label-color(root.label);
+                            on: root.label != 0;
+                            clicked => { root.label = Math.mod(root.label + 1, 6); root.changed(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Chip {
+                            text: root.sort == 1 ? "Date" : root.sort == 2 ? "Rating" : "Name";
+                            clicked => { root.sort = Math.mod(root.sort + 1, 3); root.changed(); }
+                        }
+                        IconButton {
+                            width: 22px;
+                            icon: root.descending ? Icons.sort-descending : Icons.sort-ascending;
+                            clicked => { root.descending = !root.descending; root.changed(); }
+                        }
                     }
-                    Chip {
-                        text: root.label == 0 ? "Label: Any" : root.label == 1 ? "Label: Red" : root.label == 2 ? "Label: Yellow" : root.label == 3 ? "Label: Green" : root.label == 4 ? "Label: Blue" : "Label: Purple";
-                        on: root.label != 0;
-                        clicked => { root.label = Math.mod(root.label + 1, 6); root.changed(); }
-                    }
-                    Rectangle { width: 10px; }
-                    Chip {
-                        text: root.sort == 1 ? "Sort: Date" : root.sort == 2 ? "Sort: Rating" : "Sort: Name";
-                        clicked => { root.sort = Math.mod(root.sort + 1, 3); root.changed(); }
-                    }
-                    Chip {
-                        text: root.descending ? "↓ Desc" : "↑ Asc";
-                        clicked => { root.descending = !root.descending; root.changed(); }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    Text { text: root.count-text; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
                 }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
             }
-            // Strip
+            // Thumbnails, top to bottom
             sv := ScrollView {
-                horizontal-scrollbar-policy: as-needed;
-                vertical-scrollbar-policy: always-off;
-                HorizontalLayout {
-                    padding: 8px;
-                    spacing: 6px;
+                horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: as-needed;
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s3;
                     alignment: start;
                     for g[i] in root.items: Rectangle {
-                        width: 112px;
-                        height: 80px;
+                        height: root.thumb-h;
                         background: Theme.viewer;
                         clip: true;
                         opacity: g.flag == -1 ? 0.55 : 1.0;

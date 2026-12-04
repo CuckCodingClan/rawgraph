@@ -1,0 +1,17 @@
+import { Theme } from "types.slint";
+import { PanelHeader } from "widgets.slint";
+
+// Slot at the bottom of the Gallery column for the gallery/metadata workers: capture info + keywords.
+export component GalleryInfo inherits Rectangle {
+    background: Theme.panel;
+    PanelHeader { y: 0px; title: "Info"; icon: @image-url("../../../assets/icons/info.svg"); }
+    Text {
+        y: Theme.header-h;
+        height: parent.height - Theme.header-h;
+        text: "Capture info · Keywords";
+        color: Theme.dim;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

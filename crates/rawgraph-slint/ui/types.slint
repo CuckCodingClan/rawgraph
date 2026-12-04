@@ -1,11 +1,35 @@
 export global Theme {
+    // Colours
     out property <color> bg: #15161a;
     out property <color> panel: #1d1e23;
+    out property <color> panel-header: #212227;
     out property <color> viewer: #0e0f12;
     out property <color> line: #2c2e35;
+    out property <color> hover: #2a2c33;
+    out property <color> selected: #2a3550;
     out property <color> text: #d8dbe0;
     out property <color> dim: #868b95;
     out property <color> accent: #8fb4ff;
+    // Spacing scale
+    out property <length> s1: 2px;
+    out property <length> s2: 4px;
+    out property <length> s3: 8px;
+    out property <length> s4: 12px;
+    out property <length> s5: 16px;
+    // Corner radii
+    out property <length> radius-s: 3px;
+    out property <length> radius-m: 5px;
+    out property <length> radius-l: 8px;
+    // Font sizes
+    out property <length> font-xs: 10px;
+    out property <length> font-s: 11px;
+    out property <length> font-m: 12px;
+    out property <length> font-l: 13px;
+    out property <length> font-xl: 16px;
+    // Chrome sizes
+    out property <length> bar-h: 30px;
+    out property <length> header-h: 26px;
+    out property <length> split-hit: 7px;
 }
 
 export struct ProjectItem { id: string, name: string, revision: int }

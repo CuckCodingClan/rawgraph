@@ -95,6 +95,21 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
   (`edit_targets`), colour picker/gradient/curve editors, angle dial, paired X/Y rows, node-specific sections (Crop, Lens, Export, …),
   group Controls (`group_controls`), tooltips/hints.
 
+## Window layout (done in code, not yet compiled or run)
+
+* Structure after egui, cleaner: top bar (project name left, toggles Gallery / Scopes / Metadata / Controls with icon + label right),
+  left Gallery column (filter bar on top, vertical thumbnails, `GalleryInfo` slot at the bottom), centre viewer over node graph,
+  right column Controls / `MetadataPanel` slot / Scopes (docked at the bottom), status bar (status, save state, home icon = Project Manager).
+  The old project-list column is gone; the picker overlay replaces it (click outside closes it once a project is open).
+* `src/layout.rs` `LayoutState` (unit-tested: toggles, clamping, Scopes + Metadata leave room for Controls) owns visibility and splitter
+  fractions (window width / body height). `main.slint` only displays them (`show-*`, `*-frac`) and reports `toggle-panel(int)` and
+  `drag-split(int, float)`. Not persisted yet: add file persistence (e.g. next to `projects.sqlite3`) later.
+* Slots for other workers: `ui/metadata.slint` (`MetadataPanel`), `ui/gallery_info.slint` (`GalleryInfo`).
+* Theme tokens (spacing `s1..s5`, `radius-*`, `font-*`, `bar-h`, `header-h`) in `ui/types.slint`; shared widgets (`Icons`, `RgIcon`,
+  `IconButton`, `PanelHeader`, `Splitter`) in `ui/widgets.slint`. SVGs are embedded via `@image-url` (`build.rs` uses `EmbedFiles`);
+  new `assets/icons/fit.svg` (graph "fit all"; replaces the missing-glyph button; registered in `rawgraph-icons`).
+* Removed: `graph-height` property (replaced by `graph-frac`). Viewer `status` text is no longer set (status is in the status bar).
+
 ## Shared vs rewritten
 
 Shared unchanged: `rawgraph-core`, `-engine`, `-io`, `-project` (library, resume selection, ThumbCache), `-scopes`,
