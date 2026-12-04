@@ -3,7 +3,8 @@ import { Theme } from "types.slint";
 import { PanelHeader } from "widgets.slint";
 
 // icon: camera lens focal exposure ev flash date size aspect orientation gps file.
-// note: small dim caption ("derived", "source"); header: group title of the full list.
+// label: short caption column (Camera, Lens, Focal, ...); note: small tag after the value ("derived").
+// header: group title of the full list.
 export struct MetaRow { icon: string, label: string, value: string, note: string, header: bool }
 
 // State of the metadata panel and the capture info. Filled by src/panels.rs (logic in src/metadata.rs).
@@ -72,33 +73,37 @@ export component CaptureInfo inherits Rectangle {
     }
 }
 
-// Summary (icon + value) with an optional "All fields" list (name | value, searchable).
+// Summary (icon | dim label | value + "derived" tag) with an optional "All fields" list (name | value,
+// searchable). "All fields" and "Raw tags" are small links in the header row. Rows are top-aligned,
+// so a short summary leaves no stretched gaps.
 export component MetadataPanel inherits Rectangle {
     background: Theme.panel;
     min-height: 120px;
-    PanelHeader { y: 0px; title: "Metadata"; icon: @image-url("../../../assets/icons/metadata.svg"); }
+    PanelHeader {
+        y: 0px;
+        title: "Metadata";
+        icon: @image-url("../../../assets/icons/metadata.svg");
+        if MetadataState.show-all: Rectangle {
+            width: raw-label.preferred-width + 12px;
+            border-radius: 3px;
+            background: MetadataState.include-raw ? Theme.selected : raw-ta.has-hover ? Theme.hover : transparent;
+            raw-label := Text { text: "Raw tags"; color: MetadataState.include-raw ? Theme.text : Theme.dim; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+            raw-ta := TouchArea { clicked => { MetadataState.set-include-raw(!MetadataState.include-raw); } }
+        }
+        Rectangle {
+            width: all-label.preferred-width + 12px;
+            border-radius: 3px;
+            background: MetadataState.show-all ? Theme.selected : all-ta.has-hover ? Theme.hover : transparent;
+            all-label := Text { text: "All fields"; color: MetadataState.show-all ? Theme.accent : Theme.dim; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+            all-ta := TouchArea { clicked => { MetadataState.set-show-all(!MetadataState.show-all); } }
+        }
+    }
     VerticalLayout {
         y: Theme.header-h;
         height: max(0px, parent.height - Theme.header-h);
         padding: 8px;
         spacing: 6px;
-        HorizontalLayout {
-            spacing: 6px;
-            Rectangle { }
-            for t[i] in ["All fields", "Raw tags"]: Rectangle {
-                width: label.preferred-width + 14px;
-                height: 20px;
-                border-radius: 4px;
-                visible: i == 0 || MetadataState.show-all;
-                background: (i == 0 ? MetadataState.show-all : MetadataState.include-raw) ? #2a3550 : ta.has-hover ? Theme.line : transparent;
-                label := Text { text: t; color: Theme.dim; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-                ta := TouchArea {
-                    clicked => {
-                        if i == 0 { MetadataState.set-show-all(!MetadataState.show-all); } else { MetadataState.set-include-raw(!MetadataState.include-raw); }
-                    }
-                }
-            }
-        }
+        alignment: start;
         if MetadataState.show-all: Rectangle {
             height: 24px;
             background: Theme.bg;
@@ -119,17 +124,34 @@ export component MetadataPanel inherits Rectangle {
         ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                alignment: start;
                 spacing: 3px;
                 if !MetadataState.show-all: VerticalLayout {
+                    alignment: start;
                     spacing: 4px;
                     for r in MetadataState.summary: HorizontalLayout {
                         spacing: 8px;
                         MetaIcon { name: r.icon; }
-                        Text { text: r.value; color: Theme.text; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
-                        if r.note != "": Text { text: r.note; color: Theme.dim; font-size: 10px; font-italic: true; vertical-alignment: top; }
+                        Text { text: r.label; color: Theme.dim; font-size: 11px; width: 4.2rem; vertical-alignment: center; overflow: elide; }
+                        // The value, then the small "derived" tag right after it (not at the far edge).
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            spacing: 6px;
+                            Text { text: r.value; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                            if r.note != "": Rectangle {
+                                width: tag.preferred-width + 8px;
+                                height: 14px;
+                                y: 1px;
+                                border-radius: 3px;
+                                background: Theme.bg;
+                                tag := Text { text: r.note; color: Theme.dim; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
                     }
                 }
                 if MetadataState.show-all: VerticalLayout {
+                    alignment: start;
                     spacing: 2px;
                     for r in MetadataState.detail: HorizontalLayout {
                         spacing: 6px;

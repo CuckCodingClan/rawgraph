@@ -23,6 +23,7 @@ mod panels;
 mod provider;
 mod render;
 mod scopes;
+mod source_controls;
 mod thumbs;
 
 use std::cell::RefCell;
@@ -94,6 +95,7 @@ fn refresh_params(ui: &MainWindow, app: &App) {
         .collect();
     ui.set_params(ModelRc::new(VecModel::from(items)));
     editors::refresh(ui, app);
+    source_controls::refresh(ui, app);
     let mode = app.mode_info();
     ui.set_mode_shown(mode.shown);
     ui.set_individual(mode.individual);
@@ -713,6 +715,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move |down| ctx.borrow_mut().app.gesture = down
     });
     editors::wire(&ui, &ctx);
+    source_controls::wire(&ui, &ctx);
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {

@@ -9,24 +9,79 @@ import { RgColorPicker } from "color_picker.slint";
 import { RgAngleDial } from "angle_dial.slint";
 import { CapturePanel, CaptureState } from "capture.slint";
 
-// Small on/off switch.
+// Small on/off switch (large enough to hit comfortably).
 component RgSwitch inherits Rectangle {
     in property <bool> checked;
     callback toggled(bool);
-    width: 2rem;
-    height: 1.05rem;
+    width: 2.6rem;
+    height: 1.4rem;
     border-radius: self.height / 2;
     background: root.checked ? Theme.accent : Theme.line;
     Rectangle {
-        width: parent.height - 0.2rem;
+        width: parent.height - 0.3rem;
         height: self.width;
         border-radius: self.width / 2;
         background: Theme.text;
-        y: 0.1rem;
-        x: root.checked ? parent.width - self.width - 0.1rem : 0.1rem;
+        y: 0.15rem;
+        x: root.checked ? parent.width - self.width - 0.15rem : 0.15rem;
         animate x { duration: 80ms; }
     }
     TouchArea { clicked => { root.toggled(!root.checked); } }
+}
+
+// Controls state that is not a parameter row: the Source folder card and the note of kinds whose
+// editor is not ported yet. Filled by src/source_controls.rs.
+export global ControlsState {
+    in property <bool> source-shown;
+    in property <string> source-name;
+    in property <string> source-path;
+    in property <string> source-count;
+    in property <bool> source-has-folder;
+    in property <string> note;
+    callback source-pick();
+    callback source-clear();
+}
+
+// Folder icon drawn as a path (no asset for it).
+component FolderGlyph inherits Path {
+    in property <color> tint: Theme.dim;
+    width: 1.1rem;
+    height: 1.1rem;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    commands: "M2 4 h4 l1.5 2 h6.5 v7 h-12 z";
+    stroke: root.tint;
+    stroke-width: 1.2px;
+    fill: transparent;
+}
+
+// Source node: the folder it shows, pick/clear, and how many images it holds.
+component SourceCard inherits Rectangle {
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.25rem;
+        HorizontalLayout {
+            spacing: 0.4rem;
+            FolderGlyph { tint: ControlsState.source-has-folder ? Theme.text : Theme.dim; y: 0.2rem; }
+            Text { text: ControlsState.source-name; color: Theme.text; font-size: 1rem; font-weight: 700; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            Rectangle {
+                width: 4.4rem;
+                height: 1.5rem;
+                border-radius: 0.25rem;
+                background: pick.has-hover ? Theme.line : Theme.panel;
+                Text { text: "Choose…"; color: Theme.text; font-size: 0.85rem; horizontal-alignment: center; vertical-alignment: center; }
+                pick := TouchArea { clicked => { ControlsState.source-pick(); } }
+            }
+            if ControlsState.source-has-folder: IconButton {
+                icon: @image-url("../../../assets/icons/delete.svg");
+                clicked => { ControlsState.source-clear(); }
+            }
+        }
+        if ControlsState.source-path != "": Text { text: ControlsState.source-path; color: Theme.dim; font-size: 0.8rem; overflow: elide; }
+        Text { text: ControlsState.source-count; color: #82beaf; font-size: 0.85rem; }
+    }
 }
 
 // All | Individual, as in the egui inspector.
@@ -85,8 +140,9 @@ component ParamView inherits VerticalLayout {
         }
     }
     if root.p.kind == 2: HorizontalLayout {
-        spacing: 0.4rem;
-        Text { text: root.p.label; color: Theme.text; font-size: 0.95rem; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+        spacing: 0.7rem;
+        alignment: start;
+        Text { text: root.p.label; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; overflow: elide; }
         RgSwitch {
             checked: root.p.value >= 0.5;
             toggled(on) => { root.edited(on ? 1 : 0); }
@@ -202,6 +258,7 @@ export component Controls inherits Rectangle {
                 alignment: start;
                 spacing: 0.8rem;
                 if CaptureState.shown: CapturePanel { }
+                if ControlsState.source-shown: SourceCard { }
                 for g[i] in root.group-items: VerticalLayout {
                     spacing: 0.15rem;
                     // Section header: name (click folds), power = bypass of that node.
@@ -234,9 +291,7 @@ export component Controls inherits Rectangle {
                         text-edited(t) => { root.group-set-param-text(i, t); }
                         gesture(gs) => { root.gesture(gs); }
                     }
-                    // HOOK (left as placeholder): EditorState/editors.rs only target the selected node (`app.node`), not a child
-                    // Curves node inside the group, so CurveEditor cannot be wired here without a node-target parameter.
-                    if g.kind == 2: Text { text: "Curve editor"; color: Theme.dim; font-size: 0.9rem; }
+                    if g.kind == 2: CurveEditor { side: min(root.width - 2rem, 22rem); }
                     if g.kind == 3: HorizontalLayout {
                         spacing: 0.3rem;
                         Text { text: g.label; color: Theme.text; font-size: 0.95rem; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
@@ -250,8 +305,9 @@ export component Controls inherits Rectangle {
                     text-edited(t) => { root.set-param-text(i, t); }
                     gesture(g) => { root.gesture(g); }
                 }
-                if EditorState.kind == 1: CurveEditor { side: min(root.width - 2rem, 22rem); }
+                if EditorState.kind == 1 && !root.group-shown: CurveEditor { side: min(root.width - 2rem, 22rem); }
                 if EditorState.kind == 2: GradientEditor { }
+                if ControlsState.note != "": Text { text: ControlsState.note; color: Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
             }
         }
         Text { text: root.save-state; color: Theme.dim; font-size: 0.8rem; }

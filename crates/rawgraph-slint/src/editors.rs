@@ -45,9 +45,15 @@ fn now_ms(st: &State) -> u64 {
     st.start.elapsed().as_millis() as u64
 }
 
+/// The node the editors work on: the selected node, or for a selected group the Curves node
+/// whose section the group shows (the curve editor then edits that child).
+fn target(app: &App) -> Option<NodeId> {
+    app.group_curve_node().or(app.node)
+}
+
 /// Which editor the selected node shows: 1 curves, 2 gradient, 0 none.
 pub fn editor_kind(app: &App) -> i32 {
-    let (Some(g), Some(id), Some(image)) = (app.graph(), app.node, app.image) else { return 0 };
+    let (Some(g), Some(id), Some(image)) = (app.graph(), target(app), app.image) else { return 0 };
     match g.node(id) {
         Some(n) if crate::controls::has_editor(n.kind, n.choice("type", image)) => i32::from(n.kind == NodeKind::PointCurve) + 2 * i32::from(n.kind == NodeKind::Generator),
         _ => 0,
@@ -56,7 +62,7 @@ pub fn editor_kind(app: &App) -> i32 {
 
 /// Runs `f` on the selected node and the current image; marks the project edited when `f` says so.
 fn edit<R>(app: &mut App, f: impl FnOnce(&mut Node, ImageId) -> (R, bool)) -> Option<R> {
-    let (id, image) = (app.node?, app.image?);
+    let (id, image) = (target(app)?, app.image?);
     let n = app.project.as_mut()?.graph.node_mut(id)?;
     let (r, changed) = f(n, image);
     if changed {
@@ -86,13 +92,14 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     es.set_kind(kind);
     ST.with(|st| {
         let mut st = st.borrow_mut();
-        if st.node != app.node {
-            st.node = app.node;
+        let tid = target(app);
+        if st.node != tid {
+            st.node = tid;
             st.curve = cl::Interaction::default();
             st.grad = el::GradInteraction::default();
             st.message = None;
         }
-        if let (Some(g), Some(id), Some(image)) = (app.graph(), app.node, app.image) {
+        if let (Some(g), Some(id), Some(image)) = (app.graph(), tid, app.image) {
             if let Some(n) = g.node(id) {
                 if kind == 1 {
                     push_curve(&es, n, image, &st);
@@ -164,7 +171,7 @@ fn push_gradient(es: &EditorState<'_>, n: &Node, image: ImageId, st: &mut State)
 
 fn curve_event(ui: &MainWindow, c: &mut crate::Ctx, code: i32, x: f32, y: f32, w: f32, h: f32) {
     let Some(ev) = Event::from_code(code) else { return };
-    let (Some(id), Some(image)) = (c.app.node, c.app.image) else { return };
+    let (Some(id), Some(image)) = (target(&c.app), c.app.image) else { return };
     let Some((channel, mut points)) = c.app.graph().and_then(|g| g.node(id)).map(|n| {
         let ch = cl::visible_channel(n, image);
         (ch, cl::curve_for(n, image, ch))

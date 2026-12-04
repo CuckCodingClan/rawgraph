@@ -180,7 +180,7 @@ pub fn summary_rows(entry: &ImageEntry, data: Option<&InspectedMetadata>) -> Vec
         rows.push(row("lens", "Lens", t, false));
     }
     if let Some(t) = format_focal(c.focal_mm, c.focal_35mm) {
-        rows.push(row("focal", "Focal length", t, false));
+        rows.push(row("focal", "Focal", t, false));
     }
     if let Some(t) = exposure_text(c) {
         rows.push(row("exposure", "Exposure", t, false));
@@ -194,14 +194,14 @@ pub fn summary_rows(entry: &ImageEntry, data: Option<&InspectedMetadata>) -> Vec
         None => {}
     }
     if let Some(ms) = c.captured_unix_ms {
-        rows.push(row("date", "Taken", format_date(ms), false));
+        rows.push(row("date", "Date", format_date(ms), false));
     }
     if let Some(data) = data {
         let dims = field(data, "Image", "Displayed source dimensions").or_else(|| field(data, "Image", "Stored dimensions")).and_then(parse_dims);
         if let Some((w, h)) = dims {
-            rows.push(row("size", "Source size", format!("{w} × {h} px"), false));
+            rows.push(row("size", "Size", format!("{w} × {h} px"), false));
             if let Some(a) = aspect_text(w, h) {
-                rows.push(row("aspect", "Aspect (long/short)", a, true));
+                rows.push(row("aspect", "Aspect", a, true));
             }
             if let Some(o) = orientation_text(w, h) {
                 rows.push(row("orientation", "Orientation", o, true));
@@ -433,11 +433,11 @@ mod tests {
         assert_eq!(get("Camera").unwrap().value, "Canon EOS R5");
         assert_eq!(get("Exposure").unwrap().value, "1/250 s · f/2.8 · ISO 400");
         assert!(get("EV100").unwrap().derived);
-        assert_eq!(get("Source size").unwrap().value, "6000 × 4000 px");
-        assert_eq!(get("Aspect (long/short)").unwrap().value, "1.5 (3:2)");
-        assert!(get("Aspect (long/short)").unwrap().derived);
+        assert_eq!(get("Size").unwrap().value, "6000 × 4000 px");
+        assert_eq!(get("Aspect").unwrap().value, "1.5 (3:2)");
+        assert!(get("Aspect").unwrap().derived);
         assert_eq!(get("Orientation").unwrap().value, "Landscape");
-        assert!(get("Latitude").is_some() && get("Longitude").is_none() && get("Lens").is_none() && get("Flash").is_none() && get("Taken").is_none());
+        assert!(get("Latitude").is_some() && get("Longitude").is_none() && get("Lens").is_none() && get("Flash").is_none() && get("Date").is_none());
         assert_eq!(get("File").unwrap().value, "RAW · 24.1 MiB");
     }
 

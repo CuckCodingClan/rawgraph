@@ -51,7 +51,7 @@ pub enum Kind {
     Header = 0,
     /// A parameter row (`param` is set): in a section or a single published slider.
     Param = 1,
-    /// Placeholder of the curve editor of a Curves node.
+    /// Place of the curve editor of a Curves node.
     Curve = 2,
     /// Edit mode: one published entry with its remove button.
     Edit = 3,
@@ -95,8 +95,8 @@ pub fn rows(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi) -> Vec<Group
                     }
                 }
                 if node.kind == NodeKind::PointCurve {
-                    // HOOK: the curve editor (component `CurveEditor`, ported by another worker) replaces the
-                    // placeholder in `ui/controls.slint` for rows of this kind; `node` identifies the curve node.
+                    // The CurveEditor of `ui/controls.slint` sits here; src/editors.rs points it at this node
+                    // (`App::group_curve_node`).
                     out.push(row(Kind::Curve, "Curve editor", true, None));
                 }
             }
@@ -129,6 +129,17 @@ impl App {
     fn selected_group(&self) -> Option<NodeId> {
         let id = self.node?;
         self.graph()?.node(id)?.group().map(|_| id)
+    }
+
+    /// The Curves node whose editor the selected group shows in its Controls (the first published
+    /// whole Curves node; none while the group is in edit mode). The curve editor edits this child.
+    pub fn group_curve_node(&self) -> Option<NodeId> {
+        let (id, g) = (self.selected_group()?, self.graph()?);
+        if self.groups.editing(id) {
+            return None;
+        }
+        let def = g.node(id)?.group()?;
+        def.published.iter().find(|p| p.param.is_none() && g.node(p.node).is_some_and(|n| n.kind == NodeKind::PointCurve)).map(|p| p.node)
     }
 
     /// The Controls of the selected node when it is a group.
