@@ -42,10 +42,10 @@ export component RgDropdown inherits Rectangle {
     changed active => {
         if (root.open && root.active >= 0) {
             // Keep the highlighted row in view.
-            if (DropdownLogic.visible-index(root.choices, root.active, root.query) * root.row-height < -list.viewport-y) {
-                list.viewport-y = -DropdownLogic.visible-index(root.choices, root.active, root.query) * root.row-height;
-            } else if ((DropdownLogic.visible-index(root.choices, root.active, root.query) + 1) * root.row-height > -list.viewport-y + list.height) {
-                list.viewport-y = list.height - (DropdownLogic.visible-index(root.choices, root.active, root.query) + 1) * root.row-height;
+            if (DropdownLogic.visible-index(root.choices, root.active, root.query) * root.row-height < -list.content-y) {
+                list.content-y = -DropdownLogic.visible-index(root.choices, root.active, root.query) * root.row-height;
+            } else if ((DropdownLogic.visible-index(root.choices, root.active, root.query) + 1) * root.row-height > -list.content-y + list.height) {
+                list.content-y = list.height - (DropdownLogic.visible-index(root.choices, root.active, root.query) + 1) * root.row-height;
             }
         }
     }
@@ -89,7 +89,9 @@ export component RgDropdown inherits Rectangle {
         Rectangle {
             // Always present (the scroll-into-view code needs `list`); collapsed while closed.
             visible: root.open;
-            height: root.open ? min(list.viewport-height, 14rem) : 0px;
+            // Height from the number of matching rows, not from the list's own content height
+            // (that made a layout binding loop: height -> list.height -> content-height -> height).
+            height: root.open ? min(DropdownLogic.visible-index(root.choices, root.choices.length, root.query) * root.row-height, 14rem) : 0px;
             background: Theme.bg;
             border-radius: 0.25rem;
             clip: true;
