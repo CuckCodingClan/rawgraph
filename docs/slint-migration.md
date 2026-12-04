@@ -49,10 +49,23 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
    (`Graph::connect_ports`, invalid = no change + status text), click wire + Delete, Delete node, Ctrl+D bypass,
    right-click add-node list (type to filter, Enter adds the top hit at the cursor), wheel zoom at cursor, drag-empty /
    middle-drag pan, fit-all button, groups drawn as one box.
-   Remaining: group open/inner editing, create/ungroup, multi-select + box select, copy/paste, undo/redo history,
-   snapping/insert-on-wire, parameter inputs and Layer add/remove ports, node-kind icons and category colours,
-   Source folder picking on a new Source, marching-dash wires, keyboard Space-pan, boundary stubs of open groups,
-   viewer follow of a different image on node add.
+   *Second increment (graph usability, not yet compiled or run):* split into `graph_view.rs` (geometry, view, fit,
+   visuals), `graph_input.rs` (selection + pointer state machine), `graph_nav.rs` (open-group path/breadcrumb),
+   `graph_edit.rs` (paste/group/ungroup/insert-on-wire), `history.rs` (snapshot undo/redo) and `graph_glue.rs`
+   (Slint wiring; `main.rs` only registers callbacks). Fit-all on project open and on panel resize until the user
+   pans/zooms; fit never goes below 70 % zoom (bigger graphs start at the top-left and are panned). Node cards are
+   150 px wide, 13 px bold title, egui category colours (`kind_accent`), round letter badge as icon. Double-click a
+   group (or context menu "Open group") shows its members with boundary stubs; breadcrumb at the top, Esc goes up.
+   Ctrl+G groups, context menu ungroups. Shift/Ctrl-click toggles, left-drag on empty canvas box-selects, pan is
+   middle-drag or Space+drag; dragging one of several selected boxes moves all. Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo
+   and redo (snapshots of the `Graph`; committed after each discrete edit and by the 250 ms timer, skipped while a
+   gesture is active). Controls code needs nothing: any param edit is caught by that timer and is one step; it can
+   also call `History::commit(&graph)` directly. Ctrl+C/V copy/paste with remapped internal wires (internal
+   clipboard, not the system one; pasted under the pointer, else shifted 48 px per repeat), Ctrl+A select all,
+   Ctrl+D bypass on all selected. Drop a free node on a direct wire (highlighted green) to splice it in.
+   Marching-dash wires (60 ms timer). Remaining: system-clipboard text copy/paste (egui format), cut, snapping,
+   parameter inputs and Layer add/remove ports, Source folder picking on a new Source, viewer follow of a
+   different image on node add, undo of selection/pan, Ctrl+Z while a text field has focus (not routed).
 
 4. **Remaining panels and tools.** Curves, crop handles, brush, gradient editor, export, keywords, metadata,
    rename, recipes, settings, multi-monitor workspaces. Choice/Toggle/Group controls get proper widgets.

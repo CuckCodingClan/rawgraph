@@ -237,6 +237,26 @@ impl App {
         true
     }
 
+    /// Runs a graph edit that rolls itself back on `Err` (see `graph_edit.rs`). An `Ok` marks the
+    /// project dirty.
+    pub fn edit_graph<R>(&mut self, f: impl FnOnce(&mut Graph) -> Result<R, String>) -> Result<R, String> {
+        let p = self.project.as_mut().ok_or("No project open")?;
+        let r = f(&mut p.graph)?;
+        self.touch();
+        Ok(r)
+    }
+
+    /// Puts a graph from the undo history in place of the live one; the selected node falls back
+    /// to a default one when it no longer exists.
+    pub fn replace_graph(&mut self, graph: Graph) {
+        let Some(p) = self.project.as_mut() else { return };
+        p.graph = graph;
+        if self.node.is_none_or(|n| p.graph.node(n).is_none()) {
+            self.node = default_node(&p.graph);
+        }
+        self.touch();
+    }
+
     /// Ctrl+D: a group is bypassed through the nodes inside it.
     pub fn toggle_bypass(&mut self, id: NodeId) -> bool {
         let Some(p) = self.project.as_mut().filter(|p| p.graph.node(id).is_some()) else { return false };
