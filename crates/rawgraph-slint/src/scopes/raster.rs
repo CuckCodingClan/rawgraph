@@ -66,6 +66,19 @@ pub fn inner_scale(channels: &[&[u32]]) -> u32 {
     }
 }
 
+/// Clipped end bins of the histogram: (low end, high end) is true when the end bin of any
+/// channel is taller than the scale the picture is drawn with (so it runs off the top).
+pub fn clipped_ends(channels: &[&[u32]]) -> (bool, bool) {
+    let scale = inner_scale(channels);
+    let over = |first: bool| {
+        channels.iter().any(|c| {
+            let v = if first { c.first() } else { c.last() };
+            c.len() >= 2 && v.is_some_and(|&v| v > scale)
+        })
+    };
+    (over(true), over(false))
+}
+
 fn clamped(v: &[u32], max: u32) -> Vec<u32> {
     v.iter().map(|&c| c.min(max)).collect()
 }
@@ -140,6 +153,17 @@ mod tests {
         assert_eq!(inner_scale(&[&[100, 0, 0, 0, 40]]), 100);
         assert_eq!(inner_scale(&[&[9, 9]]), 9);
         assert_eq!(inner_scale(&[]), 0);
+    }
+
+    #[test]
+    fn clipped_end_bins_are_reported() {
+        assert_eq!(clipped_ends(&[&[100, 5, 10, 3, 4]]), (true, false));
+        assert_eq!(clipped_ends(&[&[1, 5, 10, 3, 100]]), (false, true));
+        assert_eq!(clipped_ends(&[&[1, 5, 0, 0, 0], &[0, 0, 0, 0, 50]]), (false, true));
+        assert_eq!(clipped_ends(&[&[1, 5, 10, 3, 4]]), (false, false));
+        // Only end bins have counts: they set the scale, nothing runs off.
+        assert_eq!(clipped_ends(&[&[100, 0, 0, 0, 40]]), (false, false));
+        assert_eq!(clipped_ends(&[]), (false, false));
     }
 
     #[test]
