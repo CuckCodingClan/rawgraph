@@ -123,7 +123,7 @@ impl Default for ExportSettings {
             long_edge: None,
             on_conflict: OnConflict::Skip,
             display: DisplayTransform::default(),
-            generator_view_tone: rawgraph_scopes::ToneMap::AcesFit,
+            generator_view_tone: rawgraph_scopes::ToneMap::Aces2,
             embed_profile: true,
             copy_metadata: true,
             space: OutputSpace::Srgb,

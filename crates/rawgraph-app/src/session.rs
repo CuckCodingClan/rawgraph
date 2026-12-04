@@ -70,7 +70,7 @@ impl ViewTone {
         match self {
             ViewTone::Clip => "Clip",
             ViewTone::Soft => "Soft highlights",
-            ViewTone::Aces => "ACES (approx.)",
+            ViewTone::Aces => "ACES 2.0",
         }
     }
 
@@ -78,7 +78,7 @@ impl ViewTone {
         match self {
             ViewTone::Clip => ToneMap::Clip,
             ViewTone::Soft => ToneMap::SoftHighlights,
-            ViewTone::Aces => ToneMap::AcesFit,
+            ViewTone::Aces => ToneMap::Aces2,
         }
     }
 }

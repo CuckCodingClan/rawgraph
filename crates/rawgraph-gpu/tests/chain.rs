@@ -88,7 +88,7 @@ fn max_code_diff(a: &[u8], b: &[u8]) -> u8 {
 fn display_diff(ctx: &GpuContext, gpu: &ImageBuf, cpu: &ImageBuf) -> u8 {
     let up = GpuImage::upload(ctx, gpu).unwrap();
     let mut worst = 0;
-    for (gt, ct) in [(GpuToneMap::Clip, ToneMap::Clip), (GpuToneMap::SoftHighlights, ToneMap::SoftHighlights), (GpuToneMap::AcesFit, ToneMap::AcesFit)] {
+    for (gt, ct) in [(GpuToneMap::Clip, ToneMap::Clip), (GpuToneMap::SoftHighlights, ToneMap::SoftHighlights), (GpuToneMap::Aces2, ToneMap::Aces2)] {
         for ev in [-1.5f32, 0.0, 1.0] {
             let g = display_rgba8(ctx, &up, ev, gt).unwrap();
             let c = DisplayTransform { exposure_ev: ev, tone_map: ct }.apply_with_rgba8(cpu).1;

@@ -521,7 +521,7 @@ mod tests {
         assert_ne!(rev0, rev1);
         let out = render(&g, exp, &provider).unwrap();
         assert_eq!((out.width(), out.height()), (4, 2));
-        let shown = rawgraph_scopes::DisplayTransform { exposure_ev: 0.0, tone_map: rawgraph_scopes::ToneMap::AcesFit }.apply(&out);
+        let shown = rawgraph_scopes::DisplayTransform { exposure_ev: 0.0, tone_map: rawgraph_scopes::ToneMap::Aces2 }.apply(&out);
         assert!(shown.rgb.iter().all(|v| (v - 1.0).abs() < 2e-3), "captured white is shown as white through Exposure 0");
         // The members of the graph are exactly the stable generated image.
         let members = g.members(exp, 0, &rawgraph_core::graph::Catalog { images: &[], capture: &|_| None, memo: None });
@@ -529,7 +529,7 @@ mod tests {
         // A newer frame changes the picture and the revision; the image id stays the same.
         provider.set_live(image, Arc::new(frame_to_image(&frame(4, 2, |_, _| [0, 0, 0])).unwrap()));
         assert_ne!(rawgraph_engine::ImageProvider::revision(&provider, image), rev1);
-        let black = rawgraph_scopes::DisplayTransform { exposure_ev: 0.0, tone_map: rawgraph_scopes::ToneMap::AcesFit }.apply(&render(&g, exp, &provider).unwrap());
+        let black = rawgraph_scopes::DisplayTransform { exposure_ev: 0.0, tone_map: rawgraph_scopes::ToneMap::Aces2 }.apply(&render(&g, exp, &provider).unwrap());
         assert!(black.rgb.iter().all(|v| *v < 2e-3), "captured black is shown as black");
         provider.clear_live(image);
         assert!(render(&g, exp, &provider).is_err(), "cleared on Stop");

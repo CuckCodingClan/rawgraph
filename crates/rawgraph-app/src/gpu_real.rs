@@ -239,7 +239,7 @@ mod tests {
         ];
         let mut session = GpuSession::new(RealBackend::headless(ctx), RendererMode::Auto, None);
         let key = BaseKey { image: ImageId(1), fingerprint: 5, preview: 97, revision: 0 };
-        for tone in [rawgraph_scopes::ToneMap::Clip, rawgraph_scopes::ToneMap::SoftHighlights, rawgraph_scopes::ToneMap::AcesFit] {
+        for tone in [rawgraph_scopes::ToneMap::Clip, rawgraph_scopes::ToneMap::SoftHighlights, rawgraph_scopes::ToneMap::Aces2] {
             let display = DisplayArgs { exposure_ev: 0.25, tone: crate::gpu_session::gpu_tone(tone) };
             match session.begin(&key, 1, 0) {
                 Begin::Cpu { reason, .. } => panic!("unexpected CPU: {reason}"),
@@ -266,7 +266,7 @@ mod tests {
         let base = synthetic(97, 61);
         let mut session = GpuSession::new(RealBackend::headless(ctx), RendererMode::Auto, None);
         let key = BaseKey { image: ImageId(1), fingerprint: 5, preview: 97, revision: 0 };
-        let tone = rawgraph_scopes::ToneMap::AcesFit;
+        let tone = rawgraph_scopes::ToneMap::Aces2;
         let display = DisplayArgs { exposure_ev: 0.25, tone: crate::gpu_session::gpu_tone(tone) };
         assert!(!matches!(session.begin(&key, 1, 0), Begin::Cpu { .. }));
         let shown = session.show(&key, Some(&base), ops, display, 1, 0);

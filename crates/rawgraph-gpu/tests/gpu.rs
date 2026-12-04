@@ -267,7 +267,7 @@ fn tone_pairs() -> [(GpuToneMap, ToneMap); 3] {
     [
         (GpuToneMap::Clip, ToneMap::Clip),
         (GpuToneMap::SoftHighlights, ToneMap::SoftHighlights),
-        (GpuToneMap::AcesFit, ToneMap::AcesFit),
+        (GpuToneMap::Aces2, ToneMap::Aces2),
     ]
 }
 
@@ -416,10 +416,10 @@ fn display_texture_has_the_same_content_as_display_rgba8() {
     let (ctx, _gpu) = gpu!();
     let img = test_image(65, 33);
     let src = GpuImage::upload(ctx, &img).unwrap();
-    let tex = display_texture(ctx, &src, 0.5, GpuToneMap::AcesFit).unwrap();
+    let tex = display_texture(ctx, &src, 0.5, GpuToneMap::Aces2).unwrap();
     assert_eq!(tex.format(), wgpu::TextureFormat::Rgba8Unorm);
     assert_eq!((tex.width(), tex.height()), (65, 33));
-    let bytes = display_rgba8(ctx, &src, 0.5, GpuToneMap::AcesFit).unwrap();
+    let bytes = display_rgba8(ctx, &src, 0.5, GpuToneMap::Aces2).unwrap();
     assert_eq!(bytes.len(), 65 * 33 * 4);
     assert!(bytes.chunks_exact(4).all(|p| p[3] == 255));
 }
@@ -485,7 +485,7 @@ fn pipelines_are_cached_per_op_kind_sequence() {
     // The display shader is one pipeline for every exposure and tone map.
     display_rgba8(&ctx, &src, 0.0, GpuToneMap::Clip).unwrap();
     assert_eq!(ctx.pipelines_created(), 3);
-    display_rgba8(&ctx, &src, 2.0, GpuToneMap::AcesFit).unwrap();
+    display_rgba8(&ctx, &src, 2.0, GpuToneMap::Aces2).unwrap();
     display_texture(&ctx, &src, -1.0, GpuToneMap::SoftHighlights).unwrap();
     assert_eq!(ctx.pipelines_created(), 3);
 }
@@ -533,7 +533,7 @@ fn into_variants_reuse_targets_and_check_sizes() {
         Err(GpuError::SizeMismatch { .. })
     ));
     let tex = display_texture(ctx, &src, 0.0, GpuToneMap::Clip).unwrap();
-    rawgraph_gpu::display_into(ctx, &src, &tex, 1.0, GpuToneMap::AcesFit).unwrap();
+    rawgraph_gpu::display_into(ctx, &src, &tex, 1.0, GpuToneMap::Aces2).unwrap();
     let small = display_texture(ctx, &wrong, 0.0, GpuToneMap::Clip).unwrap();
     assert!(matches!(
         rawgraph_gpu::display_into(ctx, &src, &small, 1.0, GpuToneMap::Clip),
@@ -648,7 +648,7 @@ fn render_into_creates_no_pipelines_or_allocations_after_the_first_call() {
     assert_eq!(p0, 2, "one op pipeline and one display pipeline");
     for i in 0..5 {
         let ops = if i % 2 == 0 { &b } else { &a };
-        render_into(&ctx, &base, &scratch, &target, ops, i as f32 * 0.25, GpuToneMap::AcesFit).unwrap();
+        render_into(&ctx, &base, &scratch, &target, ops, i as f32 * 0.25, GpuToneMap::Aces2).unwrap();
     }
     render_into(&ctx, &base, &scratch, &target, &[], 2.0, GpuToneMap::Clip).unwrap();
     ctx.wait_idle();
@@ -940,7 +940,7 @@ fn display_samples_reuse_their_targets() {
     display_samples(&ctx, &src, 0.0, GpuToneMap::Clip, 2).unwrap();
     let (p, a) = (ctx.pipelines_created(), ctx.allocations_created());
     for ev in [0.5f32, 1.0, -1.0] {
-        display_samples(&ctx, &src, ev, GpuToneMap::AcesFit, 2).unwrap();
+        display_samples(&ctx, &src, ev, GpuToneMap::Aces2, 2).unwrap();
     }
     assert_eq!((ctx.pipelines_created(), ctx.allocations_created()), (p, a), "same size: nothing new");
     display_samples(&ctx, &src, 0.0, GpuToneMap::Clip, 3).unwrap();
@@ -960,7 +960,7 @@ fn scopes_on_decimated_gpu_samples_agree_with_the_cpu_scopes() {
     let (ctx, _gpu) = gpu!();
     let img = test_image(101, 67);
     let src = GpuImage::upload(ctx, &img).unwrap();
-    for (gt, ct) in [(GpuToneMap::Clip, ToneMap::Clip), (GpuToneMap::AcesFit, ToneMap::AcesFit)] {
+    for (gt, ct) in [(GpuToneMap::Clip, ToneMap::Clip), (GpuToneMap::Aces2, ToneMap::Aces2)] {
         let t = DisplayTransform { exposure_ev: 0.5, tone_map: ct };
         let cpu_display: DisplayImage = t.apply(&img);
         for step in [1usize, 2, 3] {
@@ -1423,7 +1423,7 @@ fn pipeline_cache_and_tables_with_the_new_ops() {
     for i in 0..6 {
         let t = 0.1 * i as f32;
         let ops = chain(if i % 2 == 0 { curve_1.clone() } else { curve_3.clone() }, curve_2.clone(), t, -0.1 * i as f32);
-        render_into(&ctx, &src, &scratch, &target, &ops, 0.0, GpuToneMap::AcesFit).unwrap();
+        render_into(&ctx, &src, &scratch, &target, &ops, 0.0, GpuToneMap::Aces2).unwrap();
     }
     ctx.wait_idle();
     assert_eq!(ctx.pipelines_created(), p0, "no new pipeline while dragging");

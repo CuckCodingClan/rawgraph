@@ -272,7 +272,7 @@ fn each_wave8_op_matches_the_cpu_after_the_display_transform() {
     let (ctx, _gpu) = gpu!();
     let img = image(257, 131);
     let src = GpuImage::upload(ctx, &img).unwrap();
-    let pairs = [(GpuToneMap::Clip, ToneMap::Clip), (GpuToneMap::SoftHighlights, ToneMap::SoftHighlights), (GpuToneMap::AcesFit, ToneMap::AcesFit)];
+    let pairs = [(GpuToneMap::Clip, ToneMap::Clip), (GpuToneMap::SoftHighlights, ToneMap::SoftHighlights), (GpuToneMap::Aces2, ToneMap::Aces2)];
     let mut worst = [0u8; 3];
     let mut worst_over1 = 0usize;
     for (name, op) in cases() {
@@ -392,7 +392,7 @@ fn chains_with_the_new_ops_cache_pipelines_and_tables() {
     let (p0, a0) = (ctx.pipelines_created(), ctx.allocations_created());
     for i in 0..6 {
         let ops = if i % 2 == 0 { chain(0.1 * i as f32) } else { b.clone() };
-        render_into(&ctx, &src, &scratch, &target, &ops, 0.0, GpuToneMap::AcesFit).unwrap();
+        render_into(&ctx, &src, &scratch, &target, &ops, 0.0, GpuToneMap::Aces2).unwrap();
     }
     ctx.wait_idle();
     assert_eq!(ctx.pipelines_created(), p0, "no new pipeline while dragging");
@@ -408,7 +408,7 @@ fn render_into_with_the_new_ops_matches_the_cpu_display() {
     let target = DisplayTarget::new(ctx, 257, 131).unwrap();
     let ops = chain(1.0);
     let cpu_img = cpu_apply(&img, &ops);
-    for (gt, ct) in [(GpuToneMap::Clip, ToneMap::Clip), (GpuToneMap::SoftHighlights, ToneMap::SoftHighlights), (GpuToneMap::AcesFit, ToneMap::AcesFit)] {
+    for (gt, ct) in [(GpuToneMap::Clip, ToneMap::Clip), (GpuToneMap::SoftHighlights, ToneMap::SoftHighlights), (GpuToneMap::Aces2, ToneMap::Aces2)] {
         render_into(ctx, &base, &scratch, &target, &ops, 0.0, gt).unwrap();
         let got = target.read_rgba8(ctx).unwrap();
         let two_step = display_rgba8(ctx, &apply_point_ops(ctx, &base, &ops).unwrap(), 0.0, gt).unwrap();

@@ -127,7 +127,7 @@ pub fn gpu_tone(tone: ToneMap) -> GpuToneMap {
     match tone {
         ToneMap::Clip => GpuToneMap::Clip,
         ToneMap::SoftHighlights => GpuToneMap::SoftHighlights,
-        ToneMap::AcesFit => GpuToneMap::AcesFit,
+        ToneMap::Aces2 => GpuToneMap::Aces2,
     }
 }
 
@@ -623,7 +623,7 @@ mod tests {
     }
 
     fn disp() -> DisplayArgs {
-        DisplayArgs { exposure_ev: 0.0, tone: GpuToneMap::AcesFit }
+        DisplayArgs { exposure_ev: 0.0, tone: GpuToneMap::Aces2 }
     }
 
     fn session() -> GpuSession<FakeBackend> {
@@ -678,7 +678,7 @@ mod tests {
             assert_eq!(point_ops(std::slice::from_ref(op)).len(), 1);
         }
         assert!(point_ops(&[]).is_empty());
-        assert_eq!(gpu_tone(ToneMap::AcesFit), GpuToneMap::AcesFit);
+        assert_eq!(gpu_tone(ToneMap::Aces2), GpuToneMap::Aces2);
         assert_eq!(gpu_tone(ToneMap::Clip), GpuToneMap::Clip);
         assert_eq!(gpu_tone(ToneMap::SoftHighlights), GpuToneMap::SoftHighlights);
     }

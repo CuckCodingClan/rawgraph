@@ -23,7 +23,7 @@ fn key(fingerprint: u64) -> BaseKey {
 }
 
 fn display() -> DisplayArgs {
-    DisplayArgs { exposure_ev: 0.0, tone: GpuToneMap::AcesFit }
+    DisplayArgs { exposure_ev: 0.0, tone: GpuToneMap::Aces2 }
 }
 
 fn grid() -> Arc<LocalToneGrid> {
@@ -237,12 +237,12 @@ impl Rig {
                 _ => None,
             });
         }
-        let args = DisplayArgs { exposure_ev: 0.25, tone: gpu_tone(ToneMap::AcesFit) };
+        let args = DisplayArgs { exposure_ev: 0.25, tone: gpu_tone(ToneMap::Aces2) };
         let shown = self.session.show_with(&k, base.as_deref(), &plan.ops, &grids, args, self.generation, 0);
         assert!(matches!(shown, Shown::Gpu(_)), "{shown:?}");
         let gpu = self.session.read_current().expect("readback");
         let cpu_img = Evaluator::new().eval_image(g, out, IMG, &self.provider, &cancel).expect("cpu frame");
-        let (_, cpu) = DisplayTransform { exposure_ev: 0.25, tone_map: ToneMap::AcesFit }.apply_with_rgba8(&cpu_img);
+        let (_, cpu) = DisplayTransform { exposure_ev: 0.25, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&cpu_img);
         assert_eq!(gpu.len(), cpu.len());
         (gpu.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0), plan)
     }
@@ -390,7 +390,7 @@ fn slider_to_frame_cpu_against_gpu() {
             for (i, op) in plan.ops.iter().enumerate() {
                 grids.push(matches!(op, TailOp::LocalTone { .. }).then(|| rig.ev.tail_grid(&g, &plan, i, IMG, &rig.provider, &cancel).unwrap()));
             }
-            let args = DisplayArgs { exposure_ev: 0.0, tone: gpu_tone(ToneMap::AcesFit) };
+            let args = DisplayArgs { exposure_ev: 0.0, tone: gpu_tone(ToneMap::Aces2) };
             let _ = rig.session.begin(&k, rig.generation, 0);
             let shown = rig.session.show_with(&k, None, &plan.ops, &grids, args, rig.generation, 0);
             assert!(matches!(shown, Shown::Gpu(_)), "{shown:?}");

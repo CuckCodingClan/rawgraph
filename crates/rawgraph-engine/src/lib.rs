@@ -167,7 +167,7 @@ const MAX_GRIDS: usize = 16;
 
 impl Default for Evaluator {
     fn default() -> Self {
-        Self { cache: HashMap::new(), view_tone: ToneMap::AcesFit, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new() }
+        Self { cache: HashMap::new(), view_tone: ToneMap::Aces2, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new() }
     }
 }
 
@@ -1931,7 +1931,7 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
     let id = node.id;
     let param = |name: &str| node.param(name, image);
     let images = provider.images();
-    let env = Env { provider, images: &images, view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() }; // membership only
+    let env = Env { provider, images: &images, view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() }; // membership only
     let masked = (0..node.input_len()).any(|port| node.is_control_input(port) && env.control_edge(graph, id, port, image).is_some());
     match node.kind {
         NodeKind::Output | NodeKind::Export | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge => {
@@ -3029,7 +3029,7 @@ mod tests {
         let port = g.expose_parameter(dev, "ev", PortType::Images).unwrap();
         g.connect(maps, dev, port).unwrap();
         assert_eq!(*plain, *run(&g, dev, A, &p, &mut ev));
-        let env = Env { provider: &p, images: &[A, B, c], view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() };
+        let env = Env { provider: &p, images: &[A, B, c], view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() };
         assert!(env.control_edge(&g, dev, port, A).is_none());
         assert_eq!(env.cat(|catalog| g.members(dev, 0, catalog)), vec![A, B, c]);
     }
@@ -3046,7 +3046,7 @@ mod tests {
         let mut ev = Evaluator::new();
         let cancel = CancelToken::new();
         let mut previous = None;
-        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit] {
+        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2] {
             ev.set_view_tone(tone);
             let plan = ev.plan_tail(&g, generator, id, &p).unwrap();
             assert_eq!(plan.base, generator);
@@ -3098,7 +3098,7 @@ mod tests {
         let p = Live(frame.clone());
         let mut ev = Evaluator::new();
         let mut previous = None;
-        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit] {
+        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2] {
             ev.set_view_tone(tone);
             let fp = ev.plan_tail(&g, live, id, &p).unwrap().base_fingerprint;
             if let Some(old) = previous { assert_ne!(old, fp, "the view tone is part of the result"); }
@@ -3111,7 +3111,7 @@ mod tests {
                 }
             }
         }
-        let env = Env { provider: &p, images: &[], view_tone: ToneMap::AcesFit, control: true, memo: &QueryMemo::default() };
+        let env = Env { provider: &p, images: &[], view_tone: ToneMap::Aces2, control: true, memo: &QueryMemo::default() };
         let (_, Value::Images(control)) = ev.eval_node(&g, live, id, &env, &CancelToken::new(), &mut vec![], &mut FingerprintMemo::new()).unwrap();
         assert_eq!(*control, *frame, "intensity maps get the frame itself");
     }
@@ -3336,7 +3336,7 @@ mod tests {
         *p.catalog.lock().unwrap() = vec![A, B];
         p.paths.lock().unwrap().insert(A.0, "/a/yes.jpg".into());
         p.paths.lock().unwrap().insert(B.0, "/b/no.jpg".into());
-        let env = Env { provider: &p, images: &[A, B], view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() };
+        let env = Env { provider: &p, images: &[A, B], view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() };
         assert_eq!(g.node(depth).unwrap().kind.output(), Some(PortType::Images));
         assert_eq!(env.cat(|c| g.members(depth, 0, c)), vec![A]);
         assert!(env.contains_output(&g, depth, 0, A));
@@ -3364,7 +3364,7 @@ mod tests {
         *p.catalog.lock().unwrap() = vec![A, B];
         p.paths.lock().unwrap().insert(A.0, "/a/b/one.jpg".into());
         p.paths.lock().unwrap().insert(B.0, "/a/two.jpg".into());
-        let env = Env { provider: &p, images: &[A, B], view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() };
+        let env = Env { provider: &p, images: &[A, B], view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() };
         assert_eq!(env.cat(|c| g.members(out, 0, c)), vec![A, B]);
         assert_eq!(env.input_edge(&g, out, 0, A), Some((first, 0)));
         assert_eq!(env.input_edge(&g, out, 0, B), Some((second, 0)));
@@ -3422,7 +3422,7 @@ mod tests {
 
     fn fingerprint_of(g: &Graph, n: NodeId, img: ImageId, p: &dyn ImageProvider) -> u64 {
         let images = p.images();
-        node_fingerprint(g, n, img, &Env { provider: p, images: &images, view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() }, &mut FingerprintMemo::new(), &mut Vec::new()).unwrap()
+        node_fingerprint(g, n, img, &Env { provider: p, images: &images, view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() }, &mut FingerprintMemo::new(), &mut Vec::new()).unwrap()
     }
 
     fn set(g: &mut Graph, n: NodeId, name: &str, img: ImageId, v: f32) {
@@ -6699,7 +6699,7 @@ mod lut_tests {
         let f = d.join("id.cube");
         std::fs::write(&f, cube(17, |v| v)).unwrap();
         let src = Flat.image(A).unwrap();
-        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit] {
+        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2] {
             for space in [0.0, 1.0, 2.0, 3.0] {
                 let (g, lut) = graph(Some(&f), space, 1.0);
                 let mut ev = Evaluator::new();
@@ -6825,7 +6825,7 @@ mod lut_tests {
         let mut ev = Evaluator::new();
         ev.set_view_tone(ToneMap::Clip);
         let a = eval(&mut ev, &g, lut, A);
-        ev.set_view_tone(ToneMap::AcesFit);
+        ev.set_view_tone(ToneMap::Aces2);
         let b = eval(&mut ev, &g, lut, A);
         assert!(max_diff(&a, &b) > 1e-3, "a new view tone is a new result");
         let _ = std::fs::remove_dir_all(&d);
@@ -6938,7 +6938,7 @@ mod colour_range_tests {
     #[test]
     fn selects_stored_values_of_data_maps_independent_of_view_tone() {
         // A flat Normal Map is stored as (0.5, 0.5, 1.0): hue 240, saturation 0.5.
-        for tone in [ToneMap::AcesFit, ToneMap::Clip] {
+        for tone in [ToneMap::Aces2, ToneMap::Clip] {
             let mut g = Graph::new();
             let gen = solid(&mut g, [0.5, 0.5, 0.5]);
             let normals = g.add_node(NodeKind::NormalMap, [0.0; 2]);

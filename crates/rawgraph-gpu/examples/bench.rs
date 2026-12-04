@@ -104,7 +104,7 @@ fn main() {
         let warm_up = || -> Result<(), rawgraph_gpu::GpuError> {
             let src = GpuImage::upload(&ctx, &img)?;
             let warm = apply_point_ops(&ctx, &src, &ops_list)?;
-            display_texture(&ctx, &warm, 0.0, GpuToneMap::AcesFit)?;
+            display_texture(&ctx, &warm, 0.0, GpuToneMap::Aces2)?;
             ctx.wait_idle();
             Ok(())
         };
@@ -140,7 +140,7 @@ fn main() {
             }));
             cells.push(stats(|| {
                 timed(|| {
-                    let t = display_texture(&ctx, &src, 0.5, GpuToneMap::AcesFit).unwrap();
+                    let t = display_texture(&ctx, &src, 0.5, GpuToneMap::Aces2).unwrap();
                     ctx.wait_idle();
                     drop(t);
                 })
@@ -148,14 +148,14 @@ fn main() {
             cells.push(stats(|| {
                 timed(|| {
                     let out = apply_point_ops(&ctx, &src, &ops_list).unwrap();
-                    let t = display_texture(&ctx, &out, 0.5, GpuToneMap::AcesFit).unwrap();
+                    let t = display_texture(&ctx, &out, 0.5, GpuToneMap::Aces2).unwrap();
                     ctx.wait_idle();
                     drop((out, t));
                 })
             }));
             cells.push(stats(|| {
                 timed(|| {
-                    let bytes = display_rgba8(&ctx, &src, 0.5, GpuToneMap::AcesFit).unwrap();
+                    let bytes = display_rgba8(&ctx, &src, 0.5, GpuToneMap::Aces2).unwrap();
                     std::hint::black_box(bytes);
                 })
             }));
@@ -188,7 +188,7 @@ fn main() {
                 cells.push(stats(|| {
                     timed(|| {
                         for _ in 0..N {
-                            display_into(&ctx, &src, &shown, 0.5, GpuToneMap::AcesFit).unwrap();
+                            display_into(&ctx, &src, &shown, 0.5, GpuToneMap::Aces2).unwrap();
                         }
                         ctx.wait_idle();
                     }) / N as f64
@@ -197,7 +197,7 @@ fn main() {
                     timed(|| {
                         for _ in 0..N {
                             apply_point_ops_into(&ctx, &src, &dst, &ops_list).unwrap();
-                            display_into(&ctx, &dst, &shown, 0.5, GpuToneMap::AcesFit).unwrap();
+                            display_into(&ctx, &dst, &shown, 0.5, GpuToneMap::Aces2).unwrap();
                         }
                         ctx.wait_idle();
                     }) / N as f64
@@ -206,7 +206,7 @@ fn main() {
         } else {
             cells.extend([(f64::NAN, f64::NAN); 9]);
         }
-        let t = DisplayTransform { exposure_ev: 0.5, tone_map: ToneMap::AcesFit };
+        let t = DisplayTransform { exposure_ev: 0.5, tone_map: ToneMap::Aces2 };
         let mut cpu_ops = Vec::new();
         let mut cpu_disp = Vec::new();
         for _ in 0..RUNS {

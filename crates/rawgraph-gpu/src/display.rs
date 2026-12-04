@@ -116,7 +116,7 @@ fn lut_row(i: u32) -> vec3<f32> {
 fn aces2_lut(v: vec3<f32>) -> vec3<f32> {
     let n = LUT_N;
     let nm1 = f32(n - 1u);
-    let t = clamp((vec3<f32>(cct_enc(clamp(v.x, 0.0, 1.0e30)), cct_enc(clamp(v.y, 0.0, 1.0e30)), cct_enc(clamp(v.z, 0.0, 1.0e30))) - vec3<f32>(U.smin)) * U.sinv, vec3<f32>(0.0), vec3<f32>(1.0)) * nm1;
+    let t = clamp((vec3<f32>(cct_enc(clamp(nan_to_zero(v.x), 0.0, 1.0e30)), cct_enc(clamp(nan_to_zero(v.y), 0.0, 1.0e30)), cct_enc(clamp(nan_to_zero(v.z), 0.0, 1.0e30))) - vec3<f32>(U.smin)) * U.sinv, vec3<f32>(0.0), vec3<f32>(1.0)) * nm1;
     let i0 = vec3<u32>(min(u32(t.x), n - 2u), min(u32(t.y), n - 2u), min(u32(t.z), n - 2u));
     let f = t - vec3<f32>(i0);
     let base = i0.x + i0.y * n + i0.z * n * n;
@@ -255,6 +255,8 @@ fn params(exposure_ev: f32, tone: GpuToneMap) -> DisplayParams {
         pad2: [0.0; 2],
     }
 }
+
+const _: () = assert!(LUT_SIZE == 65, "LUT_N in the shader");
 
 fn lut_bytes() -> u64 {
     (LUT_SIZE * LUT_SIZE * LUT_SIZE * 3 * 4) as u64
