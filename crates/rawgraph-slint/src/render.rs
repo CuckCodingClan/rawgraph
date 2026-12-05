@@ -290,8 +290,7 @@ impl Renderer {
                     let start = Instant::now();
                     let profile = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone();
                     let secondary = secondary_worker.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(crate::display_profile::effective);
-                    if let Ok(img) = preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel)
-                        && !req.cancel.is_cancelled() {
+                    if let Some(img) = preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok().filter(|_| !req.cancel.is_cancelled()) {
                             let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
                             profile.convert_srgb8(&mut rgba);
                             let (w, h) = (img.width(), img.height());

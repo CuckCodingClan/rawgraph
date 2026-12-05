@@ -163,6 +163,7 @@ impl ScopePanel {
             parade_mode: self.style.parade_mode,
             lowpass: self.style.lowpass,
             clipping: self.style.clip_readout || self.style.clip_markers,
+            vectorscope_band: rawgraph_scopes::LumaBand::Full,
         }
     }
 

@@ -160,7 +160,7 @@ impl Panel {
     pub fn to_json(&self) -> String {
         let slots: Vec<_> = self.slots.iter().map(|s| serde_json::json!({
             "kind": s.kind.index(), "waveform": WaveformMode::ALL.iter().position(|m| *m == s.waveform_mode).unwrap_or(0),
-            "parade": [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].iter().position(|m| *m == s.parade_mode).unwrap_or(0),
+            "parade": ([ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].iter().position(|m| *m == s.parade_mode).unwrap_or(0)),
             "hist_log": s.hist_log, "hist_mode": s.hist_mode, "scale": s.scale, "freq_2d": s.freq_2d,
             "band": s.vector_band, "zoom": s.vector_zoom, "targets": s.vector_targets,
             "skin": s.vector_skin, "colourise": s.colourise, "pane_gain": s.gain,
