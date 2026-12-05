@@ -37,10 +37,12 @@ pub enum Layout {
     Grid2x2,
     FourStacked,
     Grid3x3,
+    Row4,
+    Auto,
 }
 
 impl Layout {
-    pub const ALL: [Layout; 5] = [Layout::Single, Layout::SideBySide, Layout::Grid2x2, Layout::FourStacked, Layout::Grid3x3];
+    pub const ALL: [Layout; 7] = [Layout::Single, Layout::SideBySide, Layout::Grid2x2, Layout::FourStacked, Layout::Grid3x3, Layout::Row4, Layout::Auto];
 
     pub fn index(self) -> i32 {
         self as i32
@@ -58,14 +60,28 @@ impl Layout {
             Layout::Grid2x2 => (2, 2),
             Layout::FourStacked => (1, 4),
             Layout::Grid3x3 => (3, 3),
+            Layout::Row4 => (4, 1),
+            Layout::Auto => (1, 1),
         }
     }
 
     /// Number of visible slots.
+    #[cfg(test)]
     pub fn count(self) -> usize {
         let (c, r) = self.grid();
         c * r
     }
+}
+
+/// Egui's Auto thresholds, evaluated against the available grid area in logical pixels.
+pub fn auto_grid(w: f32, h: f32) -> (usize, usize) {
+    if w >= 640.0 && h >= 440.0 { (2, 2) }
+    else if w >= 800.0 && h >= 140.0 && w / h >= 2.5 { (4, 1) }
+    else if h >= 600.0 && w >= 200.0 && h / w >= 2.2 { (1, 4) }
+    else if w >= 400.0 && h >= 150.0 && w >= h { (2, 1) }
+    else if h >= 330.0 && w >= 200.0 { (1, 2) }
+    else if w >= 400.0 && h >= 150.0 { (2, 1) }
+    else { (1, 1) }
 }
 
 /// Settings of one slot; kept when the slot is hidden by a smaller layout.
@@ -127,12 +143,16 @@ pub fn needs_reanalysis(old: &Slot, new: &Slot) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Panel {
     pub layout: Layout,
+    pub focus: Kind,
+    pub readout: bool,
+    /// Resolved Auto grid, transient and not persisted.
+    pub auto_grid: (usize, usize),
     pub slots: [Slot; MAX_SLOTS],
 }
 
 impl Default for Panel {
     fn default() -> Self {
-        Panel { layout: Layout::Grid2x2, slots: std::array::from_fn(|i| Slot::new(Kind::CLASSIC[i % 4])) }
+        Panel { layout: Layout::Grid2x2, focus: Kind::Waveform, readout: true, auto_grid: (1, 1), slots: std::array::from_fn(|i| Slot::new(Kind::CLASSIC[i % 4])) }
     }
 }
 
@@ -147,13 +167,15 @@ impl Panel {
             "graticule": s.graticule, "hover": s.hover, "frequency_chroma": s.frequency_chroma,
             "clip_markers": s.clip_markers, "glow": s.glow, "lowpass": s.lowpass
         })).collect();
-        serde_json::json!({"layout": self.layout.index(), "slots": slots}).to_string()
+        serde_json::json!({"layout": self.layout.index(), "focus": self.focus.index(), "readout": self.readout, "slots": slots}).to_string()
     }
 
     pub fn from_json(text: &str) -> Self {
         let mut panel = Self::default();
         let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return panel };
         if let Some(layout) = value["layout"].as_i64().and_then(|i| Layout::from_index(i as i32)) { panel.layout = layout; }
+        if let Some(focus) = value["focus"].as_i64().and_then(|i| Kind::from_index(i as i32)) { panel.focus = focus; }
+        panel.readout = value["readout"].as_bool().unwrap_or(true);
         if let Some(slots) = value["slots"].as_array() {
             for (s, v) in panel.slots.iter_mut().zip(slots) {
                 if let Some(kind) = v["kind"].as_i64().and_then(|i| Kind::from_index(i as i32)) { s.kind = kind; }
@@ -184,8 +206,21 @@ impl Panel {
         panel
     }
 
-    pub fn visible(&self) -> &[Slot] {
-        &self.slots[..self.layout.count()]
+    pub fn grid(&self) -> (usize, usize) {
+        if self.layout == Layout::Auto { self.auto_grid } else { self.layout.grid() }
+    }
+
+    pub fn visible(&self) -> Vec<Slot> {
+        let (cols, rows) = self.grid();
+        let count = cols * rows;
+        let mut slots = self.slots[..count].to_vec();
+        if self.layout == Layout::Auto {
+            for (i, slot) in slots.iter_mut().enumerate() {
+                slot.kind = if count >= 4 { Kind::CLASSIC[i] } else if i == 0 { self.focus }
+                    else if self.focus == Kind::Vectorscope { Kind::Waveform } else { Kind::Vectorscope };
+            }
+        }
+        slots
     }
 
     /// Settings of one pane (the same fields egui's `prepare_settings` sets per pane).
@@ -246,11 +281,33 @@ mod tests {
     #[test]
     fn layouts_map_to_grids_and_counts() {
         let got: Vec<_> = Layout::ALL.iter().map(|l| (l.grid(), l.count())).collect();
-        assert_eq!(got, [((1, 1), 1), ((2, 1), 2), ((2, 2), 4), ((1, 4), 4), ((3, 3), 9)]);
+        assert_eq!(got, [((1, 1), 1), ((2, 1), 2), ((2, 2), 4), ((1, 4), 4), ((3, 3), 9), ((4, 1), 4), ((1, 1), 1)]);
         assert_eq!(Layout::from_index(4), Some(Layout::Grid3x3));
-        assert_eq!(Layout::from_index(5), None);
+        assert_eq!(Layout::from_index(5), Some(Layout::Row4));
+        assert_eq!(Layout::from_index(6), Some(Layout::Auto));
+        assert_eq!(Layout::from_index(7), None);
         assert_eq!(Kind::from_index(-1), None);
         assert_eq!(Kind::from_index(4), Some(Kind::Frequency));
+    }
+
+    #[test]
+    fn auto_shapes_focus_and_persistence() {
+        let cases = [((260.0, 200.0), (1, 1)), ((520.0, 380.0), (2, 1)),
+            ((300.0, 400.0), (1, 2)), ((900.0, 300.0), (4, 1)),
+            ((300.0, 900.0), (1, 4)), ((1200.0, 800.0), (2, 2))];
+        let mut p = Panel { layout: Layout::Auto, focus: Kind::Frequency, readout: false, ..Panel::default() };
+        assert_eq!(Panel::from_json(&p.to_json()), p);
+        for ((w, h), grid) in cases {
+            p.auto_grid = auto_grid(w, h);
+            assert_eq!(p.grid(), grid);
+            let kinds: Vec<_> = p.visible().iter().map(|s| s.kind).collect();
+            if kinds.len() >= 4 { assert_eq!(kinds, Kind::CLASSIC); }
+            else { assert_eq!(kinds[0], Kind::Frequency); if kinds.len() == 2 { assert_eq!(kinds[1], Kind::Vectorscope); } }
+        }
+        p.focus = Kind::Vectorscope;
+        p.auto_grid = (1, 2);
+        assert_eq!(p.visible()[1].kind, Kind::Waveform);
+        assert!(Panel::from_json("{}").readout);
     }
 
     #[test]
@@ -305,6 +362,15 @@ mod tests {
         // Only the 2D flag of a frequency slot counts; mode flags of other kinds are ignored.
         let s = Panel::pane_settings(&Slot { freq_2d: true, ..Slot::new(Kind::Waveform) }, 1, false);
         assert!(!s.frequency_2d && !s.frequency);
+    }
+
+    #[test]
+    fn row_four_persists_and_exposes_four_slots() {
+        let panel = Panel { layout: Layout::Row4, ..Panel::default() };
+        let restored = Panel::from_json(&panel.to_json());
+        assert_eq!(restored, panel);
+        assert_eq!(restored.layout.grid(), (4, 1));
+        assert_eq!(restored.prepare_settings(1).panes.len(), 4);
     }
 
     #[test]

@@ -56,6 +56,11 @@ export global ScopesState {
     in property <int> layout: 2;
     in property <int> cols: 2;
     in property <int> rows: 2;
+    in property <int> focus: 0;
+    in property <bool> show-readout: true;
+    callback set-focus(int);
+    callback set-readout(bool);
+    callback set-area(float, float);
     in property <string> readout;
     // 75 % vectorscope target centres as fractions of the picture.
     in property <[float]> target-x;
