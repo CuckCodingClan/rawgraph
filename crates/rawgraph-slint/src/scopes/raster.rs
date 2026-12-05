@@ -85,12 +85,12 @@ fn clamped(v: &[u32], max: u32) -> Vec<u32> {
 
 /// Overlay (R, G, B areas + luma outline) or stacked (R, G, B, luma rows, each scaled to its own
 /// channel) histogram. End bins above the scale reach the top.
-pub fn histogram_raw(h: &PreparedHistogram, log: bool, stacked: bool) -> Raw {
+pub fn histogram_raw(h: &PreparedHistogram, log: bool, stacked: bool, colourise: bool, gain: f32) -> Raw {
     let (width, height) = HISTOGRAM_SIZE;
     if !stacked {
         let max = inner_scale(&[&h.r, &h.g, &h.b, &h.luma]);
         let (r, g, b, l) = (clamped(&h.r, max), clamped(&h.g, max), clamped(&h.b, max), clamped(&h.luma, max));
-        return Raw { width, height, rgba: histogram_to_rgba(&r, &g, &b, &l, width, height, true, log, 1.0) };
+        return Raw { width, height, rgba: histogram_to_rgba(&r, &g, &b, &l, width, height, colourise, log, gain) };
     }
     let row_h = height / 4;
     let mut rgba = Vec::with_capacity(width * row_h * 4 * 4);
@@ -105,7 +105,7 @@ pub fn histogram_raw(h: &PreparedHistogram, log: bool, stacked: bool) -> Raw {
             2 => (&zero, &zero, &c, &c),
             _ => (&c, &c, &c, &c),
         };
-        rgba.extend(histogram_to_rgba(r, g, b, l, width, row_h, true, log, 1.0));
+        rgba.extend(histogram_to_rgba(r, g, b, l, width, row_h, colourise, log, gain));
     }
     Raw { width, height: row_h * 4, rgba }
 }
@@ -171,13 +171,13 @@ mod tests {
         let bins = vec![100u32, 5, 10, 3, 100];
         let z = vec![0u32; 5];
         let h = PreparedHistogram { r: bins.clone(), g: z.clone(), b: z.clone(), luma: z };
-        let r = histogram_raw(&h, false, false);
+        let r = histogram_raw(&h, false, false, true, 1.0);
         assert_eq!((r.width, r.height, r.rgba.len()), (256, 128, 256 * 128 * 4));
         let alpha = |x: usize, y: usize| r.rgba[(y * r.width + x) * 4 + 3];
         assert!(alpha(0, 0) > 0, "clipped end bin reaches the top");
         assert!(alpha(128, 0) > 0, "inner peak (bin 2) reaches the top");
         assert_eq!(alpha(77, 0), 0, "bin 1 (5 of 10) stays below");
-        let s = histogram_raw(&h, true, true);
+        let s = histogram_raw(&h, true, true, true, 1.0);
         assert_eq!((s.width, s.height, s.rgba.len()), (256, 128, 256 * 128 * 4));
         // Stacked: the R row (first quarter) has filled bins, the empty G row only a baseline.
         let row_sum = |row: usize| s.rgba[row * 32 * 256 * 4..(row + 1) * 32 * 256 * 4].iter().map(|&b| u32::from(b)).sum::<u32>();

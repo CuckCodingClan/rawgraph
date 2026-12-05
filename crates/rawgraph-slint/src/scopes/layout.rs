@@ -81,8 +81,8 @@ pub struct Slot {
     pub vector_zoom: i32,
     pub vector_targets: bool,
     pub vector_skin: bool,
-    pub vector_colour: bool,
-    pub vector_gain: i32,
+    pub colourise: bool,
+    pub gain: f32,
     pub graticule: bool,
     pub hover: bool,
     pub frequency_chroma: bool,
@@ -91,8 +91,32 @@ pub struct Slot {
 
 impl Slot {
     pub fn new(kind: Kind) -> Slot {
-        Slot { kind, waveform_mode: WaveformMode::Luma, parade_mode: ParadeMode::Rgb, hist_log: false, hist_stacked: false, freq_2d: false, vector_band: 0, vector_zoom: 0, vector_targets: false, vector_skin: true, vector_colour: true, vector_gain: 1, graticule: true, hover: true, frequency_chroma: true, clip_markers: false }
+        Slot { kind, waveform_mode: WaveformMode::Luma, parade_mode: ParadeMode::Rgb, hist_log: false, hist_stacked: false, freq_2d: false, vector_band: 0, vector_zoom: 0, vector_targets: false, vector_skin: true, colourise: true, gain: 1.0, graticule: true, hover: true, frequency_chroma: true, clip_markers: false }
     }
+}
+
+/// Whether the cached analysis lacks data needed by the changed settings.
+pub fn needs_reanalysis(old: &Slot, new: &Slot) -> bool {
+    let mut a = *old;
+    let mut b = *new;
+    a.gain = 1.0;
+    b.gain = 1.0;
+    // Luma waveform colour requires per-bin colour sums collected during analysis.
+    if !(old.kind == Kind::Waveform && old.waveform_mode == WaveformMode::Luma)
+        && !(new.kind == Kind::Waveform && new.waveform_mode == WaveformMode::Luma) {
+        a.colourise = true;
+        b.colourise = true;
+    }
+    a.graticule = true; b.graticule = true;
+    a.hover = true; b.hover = true;
+    a.vector_zoom = 0; b.vector_zoom = 0;
+    a.vector_targets = false; b.vector_targets = false;
+    a.vector_skin = false; b.vector_skin = false;
+    a.hist_log = false; b.hist_log = false;
+    a.hist_stacked = false; b.hist_stacked = false;
+    a.frequency_chroma = false; b.frequency_chroma = false;
+    a.clip_markers = false; b.clip_markers = false;
+    a != b
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,7 +138,7 @@ impl Panel {
             "parade": [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].iter().position(|m| *m == s.parade_mode).unwrap_or(0),
             "hist_log": s.hist_log, "hist_stacked": s.hist_stacked, "freq_2d": s.freq_2d,
             "band": s.vector_band, "zoom": s.vector_zoom, "targets": s.vector_targets,
-            "skin": s.vector_skin, "colour": s.vector_colour, "gain": s.vector_gain,
+            "skin": s.vector_skin, "colourise": s.colourise, "pane_gain": s.gain,
             "graticule": s.graticule, "hover": s.hover, "frequency_chroma": s.frequency_chroma,
             "clip_markers": s.clip_markers
         })).collect();
@@ -137,8 +161,10 @@ impl Panel {
                 s.vector_zoom = v["zoom"].as_i64().unwrap_or(0).clamp(0, 2) as i32;
                 s.vector_targets = v["targets"].as_bool().unwrap_or(s.vector_targets);
                 s.vector_skin = v["skin"].as_bool().unwrap_or(s.vector_skin);
-                s.vector_colour = v["colour"].as_bool().unwrap_or(s.vector_colour);
-                s.vector_gain = v["gain"].as_i64().unwrap_or(1).clamp(0, 3) as i32;
+                s.colourise = v["colourise"].as_bool().or_else(|| v["colour"].as_bool()).unwrap_or(true);
+                s.gain = v["pane_gain"].as_f64().map(|g| (g as f32).clamp(0.25, 4.0)).unwrap_or_else(|| {
+                    v["gain"].as_u64().and_then(|i| [0.5, 1.0, 2.0, 4.0].get(i as usize).copied()).unwrap_or(1.0)
+                });
                 s.graticule = v["graticule"].as_bool().unwrap_or(true);
                 s.hover = v["hover"].as_bool().unwrap_or(true);
                 s.frequency_chroma = v["frequency_chroma"].as_bool().unwrap_or(true);
@@ -164,6 +190,8 @@ impl Panel {
             frequency_2d: k == Kind::Frequency && slot.freq_2d,
             step: step.max(1),
             clipping,
+            colourise: slot.colourise,
+            gain: slot.gain,
             ..Default::default()
         };
         if k == Kind::Waveform {
@@ -172,8 +200,6 @@ impl Panel {
         }
         if k == Kind::Vectorscope {
             s.vectorscope_band = [rawgraph_scopes::LumaBand::Full, rawgraph_scopes::LumaBand::Low, rawgraph_scopes::LumaBand::Mid, rawgraph_scopes::LumaBand::High].get(slot.vector_band as usize).copied().unwrap_or_default();
-            s.colourise = slot.vector_colour;
-            s.gain = [0.5, 1.0, 2.0, 4.0].get(slot.vector_gain as usize).copied().unwrap_or(1.0);
         }
         if k == Kind::Parade {
             s.parade_mode = slot.parade_mode;
@@ -271,9 +297,18 @@ mod tests {
     #[test]
     fn settings_round_trip_hidden_vectorscope_slot() {
         let mut panel = Panel::default();
-        panel.slots[8] = Slot { vector_band: 3, vector_zoom: 2, vector_targets: true, vector_skin: false, vector_colour: false, vector_gain: 3, ..Slot::new(Kind::Vectorscope) };
+        panel.slots[8] = Slot { vector_band: 3, vector_zoom: 2, vector_targets: true, vector_skin: false, colourise: false, gain: 2.75, ..Slot::new(Kind::Vectorscope) };
         assert_eq!(Panel::from_json(&panel.to_json()), panel);
         assert_eq!(Panel::pane_settings(&panel.slots[8], 1, true).vectorscope_band, rawgraph_scopes::LumaBand::High);
+    }
+
+    #[test]
+    fn gain_never_requires_reanalysis() {
+        for kind in Kind::ALL {
+            let old = Slot::new(kind);
+            let new = Slot { gain: 3.25, ..old };
+            assert!(!needs_reanalysis(&old, &new));
+        }
     }
 
     #[test]

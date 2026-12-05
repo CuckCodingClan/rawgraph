@@ -59,8 +59,8 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
         vector_zoom: s.vector_zoom,
         vector_targets: s.vector_targets,
         vector_skin: s.vector_skin,
-        vector_colour: s.vector_colour,
-        vector_gain: s.vector_gain,
+        colourise: s.colourise,
+        gain: s.gain,
         graticule: s.graticule,
         hover: s.hover,
         frequency_chroma: s.frequency_chroma,
@@ -120,8 +120,20 @@ fn transition(panel: &Panel) -> Frame {
             for (new, old) in f.panes.iter_mut().zip(&old.panes) {
                 if new.slot.kind == old.slot.kind {
                     let slot = new.slot;
-                    *new = old.clone();
-                    new.slot = slot;
+                    if slot == old.slot {
+                        *new = old.clone();
+                    } else if !super::layout::needs_reanalysis(&old.slot, &slot) {
+                        if let Some(prepared) = &old.prepared {
+                            *new = view::rerender(&slot, prepared);
+                        } else {
+                            *new = old.clone();
+                            new.slot = slot;
+                        }
+                    } else {
+                        *new = old.clone();
+                        new.slot = slot;
+                        new.prepared = None;
+                    }
                 }
             }
             f.readout = old.readout.clone();
@@ -133,15 +145,16 @@ fn transition(panel: &Panel) -> Frame {
 
 /// Applies `change` to the panel, shows the new arrangement and asks for a new analysis.
 fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)) {
-    let panel = {
+    let (panel, reanalysis) = {
         let mut inner = shared.lock();
         let before = inner.panel.clone();
         change(&mut inner.panel);
         if inner.panel == before {
             return;
         }
-        inner.sched.rerun();
-        inner.panel.clone()
+        let reanalysis = before.layout != inner.panel.layout || before.visible().iter().zip(inner.panel.visible()).any(|(a, b)| super::layout::needs_reanalysis(a, b));
+        if reanalysis { inner.sched.rerun(); }
+        (inner.panel.clone(), reanalysis)
     };
     SETTINGS_PATH.with(|p| {
         if let Some(path) = p.borrow().as_ref() {
@@ -149,8 +162,8 @@ fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)
         }
     });
     show(ui, transition(&panel));
-    shared.wake.notify_one();
-    if needs_resample(shared) {
+    if reanalysis { shared.wake.notify_one(); }
+    if reanalysis && needs_resample(shared) {
         if let Some(f) = RESAMPLE.with(|r| r.borrow().clone()) {
             f();
         }
@@ -182,7 +195,17 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
         let check = check.clone();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             // A frame made for an older panel is dropped; the change already asked for a new one.
-            if check.lock().panel == frame.panel {
+            let panel = check.lock().panel.clone();
+            if panel.layout == frame.panel.layout && panel.visible().iter().zip(frame.panel.visible()).all(|(a, b)| !super::layout::needs_reanalysis(a, b)) {
+                let mut frame = frame;
+                for (pane, slot) in frame.panes.iter_mut().zip(panel.visible()) {
+                    if pane.slot != *slot {
+                        if let Some(prepared) = &pane.prepared {
+                            *pane = view::rerender(slot, prepared);
+                        }
+                    }
+                }
+                frame.panel = panel;
                 crate::capture::note_scopes();
                 show(&ui, frame);
             }
@@ -226,8 +249,7 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
                     6 => s.vector_zoom = value.clamp(0, 2),
                     7 => s.vector_targets = on,
                     8 => s.vector_skin = on,
-                    9 => s.vector_colour = on,
-                    10 => s.vector_gain = value.clamp(0, 3),
+                    9 => s.colourise = on,
                     11 => s.graticule = on,
                     12 => s.hover = on,
                     13 => s.frequency_chroma = on,
@@ -236,6 +258,33 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
                     _ => {}
                 }
             });
+        }
+    });
+    st.on_set_gain({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |slot, gain| {
+            if !gain.is_finite() { return; }
+            if let Some(ui) = weak.upgrade() {
+                update(&ui, &shared, |p| {
+                    if let Some(s) = usize::try_from(slot).ok().and_then(|i| p.slots.get_mut(i)) {
+                        s.gain = gain.clamp(0.25, 4.0);
+                    }
+                });
+            }
+        }
+    });
+    st.on_set_gain_text({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |slot, text| {
+            let Ok(gain) = text.trim().parse::<f32>() else { return };
+            if !gain.is_finite() { return; }
+            if let Some(ui) = weak.upgrade() {
+                update(&ui, &shared, |p| {
+                    if let Some(s) = usize::try_from(slot).ok().and_then(|i| p.slots.get_mut(i)) {
+                        s.gain = gain.clamp(0.25, 4.0);
+                    }
+                });
+            }
         }
     });
     st.on_freq_hover(|slot, tx| {

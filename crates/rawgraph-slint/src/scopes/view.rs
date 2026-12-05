@@ -13,6 +13,7 @@ use super::raster::{clipped_ends, hconcat, histogram_raw, Raw};
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaneView {
     pub slot: Slot,
+    pub prepared: Option<std::sync::Arc<PreparedScopes>>,
     pub picture: Option<Raw>,
     /// Parade columns.
     pub planes: i32,
@@ -34,6 +35,7 @@ impl PaneView {
     pub fn empty(slot: Slot) -> PaneView {
         PaneView {
             slot,
+            prepared: None,
             picture: None,
             planes: 3,
             curves: Default::default(),
@@ -165,7 +167,7 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
             });
         }
         Kind::Histogram => {
-            v.picture = p.histogram.as_ref().map(|h| histogram_raw(h, slot.hist_log, slot.hist_stacked));
+            v.picture = p.histogram.as_ref().map(|h| histogram_raw(h, slot.hist_log, slot.hist_stacked, slot.colourise, slot.gain));
             if let Some(h) = &p.histogram {
                 v.hist_clip = clipped_ends(&[&h.r, &h.g, &h.b, &h.luma]);
             }
@@ -187,9 +189,28 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
     v
 }
 
+pub fn rerender(slot: &Slot, prepared: &std::sync::Arc<PreparedScopes>) -> PaneView {
+    let mut v = if let Some(analysis) = &prepared.analysis {
+        let mut settings = prepared.settings.clone();
+        settings.gain = slot.gain;
+        settings.colourise = slot.colourise;
+        let mut pixels = rawgraph_scope_prep::prepare(analysis, &settings);
+        pixels.frequency = prepared.frequency.clone();
+        pane_view(slot, &pixels)
+    } else {
+        pane_view(slot, prepared)
+    };
+    v.prepared = Some(prepared.clone());
+    v
+}
+
 /// Frame of an analysis made with `panel.prepare_settings(..)`.
 pub fn frame_from(panel: &Panel, prepared: &PreparedScopes) -> Frame {
-    let panes = panel.visible().iter().zip(&prepared.panes).map(|(s, p)| pane_view(s, p)).collect();
+    let panes = panel.visible().iter().zip(&prepared.panes).map(|(s, p)| {
+        let mut v = pane_view(s, p);
+        v.prepared = Some(p.clone());
+        v
+    }).collect();
     let clipping = prepared.clipping.or_else(|| prepared.panes.iter().find_map(|p| p.clipping));
     let saturation = prepared.mean_saturation.or_else(|| prepared.panes.iter().find_map(|p| p.mean_saturation));
     Frame { panel: panel.clone(), panes, readout: readout_text(clipping, saturation), spans: readout_spans(clipping, saturation) }
@@ -243,6 +264,23 @@ mod tests {
         let dy = ((v - 0.5) * 2.0 + 0.5) * VECTORSCOPE_SIZE as f32;
         assert!(dx >= 0.0 && dx < VECTORSCOPE_SIZE as f32 && dy >= 0.0 && dy < VECTORSCOPE_SIZE as f32);
         assert_eq!(picture.rgba[((dy as usize * VECTORSCOPE_SIZE + dx as usize) * 4) + 3], 255);
+    }
+
+    #[test]
+    fn cached_analysis_rerenders_gain_and_colour() {
+        for kind in [Kind::Waveform, Kind::Parade, Kind::Vectorscope, Kind::Histogram] {
+            let mut panel = Panel { layout: Layout::Single, ..Panel::default() };
+            panel.slots[0] = Slot::new(kind);
+            let original = frame(&panel, 128);
+            let cached = original.panes[0].prepared.as_ref().unwrap();
+            let slot = Slot { gain: 0.25, ..panel.slots[0] };
+            let rendered = rerender(&slot, cached);
+            assert_ne!(original.panes[0].picture, rendered.picture, "{kind:?}");
+            if kind != Kind::Waveform {
+                let slot = Slot { colourise: false, ..panel.slots[0] };
+                assert_ne!(original.panes[0].picture, rerender(&slot, cached).picture, "{kind:?}");
+            }
+        }
     }
 
     #[test]
