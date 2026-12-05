@@ -62,6 +62,23 @@ fn names(project: &Project, ids: &[ImageId]) -> Vec<String> {
 }
 
 #[test]
+fn folder_fingerprint_tracks_add_rename_and_modify() {
+    let t = Tmp::new();
+    let fingerprint = || fingerprint_folder(&t.0, false, &supported).unwrap();
+    let empty = fingerprint();
+    assert_eq!(empty, fingerprint());
+    t.write("a.raw", "a");
+    let added = fingerprint();
+    assert_ne!(empty, added);
+    assert_eq!(added, fingerprint());
+    fs::rename(t.path("a.raw"), t.path("b.raw")).unwrap();
+    let renamed = fingerprint();
+    assert_ne!(added, renamed);
+    t.write("b.raw", "longer");
+    assert_ne!(renamed, fingerprint());
+}
+
+#[test]
 fn new_project_has_connected_source_and_output() {
     let p = Project::new();
     let kinds: Vec<NodeKind> = p.graph.nodes().map(|n| n.kind).collect();

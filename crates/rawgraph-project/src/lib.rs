@@ -17,6 +17,7 @@
 //! so scanning stays fast on network storage; it is used to recognise a moved
 //! or renamed file, not to prove two files are byte-identical.
 
+mod fingerprint;
 mod history;
 pub mod library;
 mod ids;
@@ -52,6 +53,7 @@ use std::sync::mpsc;
 use rawgraph_core::{CaptureInfo, Graph, ImageId, NodeId, NodeKind};
 use serde::{Deserialize, Serialize};
 
+pub use fingerprint::{fingerprint_folder, FolderFingerprint};
 pub use history::HistoryEntry;
 pub use keywords::{add_to_list as add_keywords_to_list, count_keywords, remove_from_list as remove_keyword_from_list, KeywordCount, KeywordMatch};
 pub use recovery::{discard_recovery, list_recoveries, load_recovery, RecoveryInfo};
