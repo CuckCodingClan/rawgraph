@@ -29,6 +29,7 @@ pub struct PrepareSettings {
     pub waveform: bool,
     pub parade: bool,
     pub vectorscope: bool,
+    pub vectorscope_band: rawgraph_scopes::LumaBand,
     pub histogram: bool,
     /// Waveform shows the additive R/G/B overlay (needs the parade data at waveform width).
     /// Same as `waveform_mode == WaveformMode::Rgb`; either one switches the overlay on.
@@ -62,6 +63,7 @@ impl Default for PrepareSettings {
             waveform: true,
             parade: true,
             vectorscope: true,
+            vectorscope_band: rawgraph_scopes::LumaBand::Full,
             histogram: true,
             rgb_overlay: false,
             gain: 1.0,
@@ -379,7 +381,7 @@ pub fn prepare(set: &ScopeSet, settings: &PrepareSettings) -> PreparedScopes {
 
 /// Analyse and prepare visible panes, sharing equal keys within this frame only.
 pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSettings, presampled: bool) -> PreparedScopes {
-    let mut requests = Vec::<(ScopeRequest, ScopeSet)>::new();
+    let mut requests = Vec::<((ScopeRequest, rawgraph_scopes::LumaBand), ScopeSet)>::new();
     let mut prepared = Vec::<(PrepareSettings, std::sync::Arc<PreparedScopes>)>::new();
     let mut panes = Vec::new();
     for pane in settings.panes.iter().take(9) {
@@ -389,10 +391,11 @@ pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSe
         }
         let mut request = pane.request();
         if presampled { request.step = 1; }
-        let index = match requests.iter().position(|(key, _)| *key == request) {
+        let key = (request, pane.vectorscope_band);
+        let index = match requests.iter().position(|(existing, _)| *existing == key) {
             Some(index) => index,
             None => {
-                requests.push((request, rawgraph_scopes::analyze(image, &request)));
+                requests.push((key, rawgraph_scopes::analyze_band(image, &request, pane.vectorscope_band)));
                 requests.len() - 1
             }
         };
@@ -407,7 +410,7 @@ pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSe
     let mut out = if settings.panes.is_empty() {
         let mut request = settings.request();
         if presampled { request.step = 1; }
-        prepare(&rawgraph_scopes::analyze(image, &request), settings)
+        prepare(&rawgraph_scopes::analyze_band(image, &request, settings.vectorscope_band), settings)
     } else {
         prepare(&ScopeSet::default(), settings)
     };

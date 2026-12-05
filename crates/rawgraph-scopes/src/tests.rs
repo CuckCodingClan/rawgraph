@@ -320,6 +320,19 @@ fn assert_analyze_matches(img: &DisplayImage) {
 }
 
 #[test]
+fn vectorscope_luma_bands_count_only_matching_pixels() {
+    let img = DisplayImage { width: 5, height: 1, rgb: vec![
+        0.1, 0.1, 0.1, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5,
+        0.75, 0.75, 0.75, 0.9, 0.9, 0.9,
+    ] };
+    let request = ScopeRequest { vectorscope: Some(64), ..Default::default() };
+    for (band, expected) in [(LumaBand::Full, 5), (LumaBand::Low, 1), (LumaBand::Mid, 3), (LumaBand::High, 1)] {
+        let count: u32 = analyze_band(&img, &request, band).vectorscope.unwrap().counts.iter().sum();
+        assert_eq!(count, expected, "{band:?}");
+    }
+}
+
+#[test]
 fn analyze_step_one_equals_single_scopes() {
     assert_analyze_matches(&nasty());
     assert_analyze_matches(&color_bars(640, 64, 0.75));
