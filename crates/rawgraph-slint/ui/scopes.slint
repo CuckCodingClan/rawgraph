@@ -118,6 +118,10 @@ component ScopeTile inherits Rectangle {
                     current: root.slot.parade-mode;
                     picked(i) => { ScopesState.set-mode(root.index, 1, i); }
                 }
+                if root.slot.kind == 0 || root.slot.kind == 1: HorizontalLayout {
+                    Pill { label: "Glow"; active: root.slot.glow; clicked => { ScopesState.set-mode(root.index, 16, root.slot.glow ? 0 : 1); } }
+                    Pill { label: "Low-pass"; active: root.slot.lowpass; clicked => { ScopesState.set-mode(root.index, 17, root.slot.lowpass ? 0 : 1); } }
+                }
                 if root.slot.kind == 2: VerticalLayout {
                     spacing: 3px;
                     HorizontalLayout {

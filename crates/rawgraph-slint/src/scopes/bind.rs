@@ -65,6 +65,8 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
         hover: s.hover,
         frequency_chroma: s.frequency_chroma,
         clip_markers: s.clip_markers,
+        glow: s.glow,
+        lowpass: s.lowpass,
         planes: p.planes,
         hist_clip_lo: p.hist_clip.0,
         hist_clip_hi: p.hist_clip.1,
@@ -143,7 +145,12 @@ fn transition(panel: &Panel) -> Frame {
     f
 }
 
-/// Applies `change` to the panel, shows the new arrangement and asks for a new analysis.
+/// A layout change or changed visible analysis settings requires fresh analysis.
+pub(super) fn needs_reanalysis(before: &Panel, after: &Panel) -> bool {
+    before.layout != after.layout || before.visible().iter().zip(after.visible()).any(|(a, b)| super::layout::needs_reanalysis(a, b))
+}
+
+/// Applies `change` to the panel, shows the new arrangement and schedules its update.
 fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)) {
     let (panel, reanalysis) = {
         let mut inner = shared.lock();
@@ -152,8 +159,8 @@ fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)
         if inner.panel == before {
             return;
         }
-        let reanalysis = before.layout != inner.panel.layout || before.visible().iter().zip(inner.panel.visible()).any(|(a, b)| super::layout::needs_reanalysis(a, b));
-        if reanalysis { inner.sched.rerun(); }
+        let reanalysis = needs_reanalysis(&before, &inner.panel);
+        if reanalysis { inner.sched.rerun(); } else { inner.redraw = true; }
         (inner.panel.clone(), reanalysis)
     };
     SETTINGS_PATH.with(|p| {
@@ -162,7 +169,7 @@ fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)
         }
     });
     show(ui, transition(&panel));
-    if reanalysis { shared.wake.notify_one(); }
+    shared.wake.notify_one();
     if reanalysis && needs_resample(shared) {
         if let Some(f) = RESAMPLE.with(|r| r.borrow().clone()) {
             f();
@@ -255,6 +262,8 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
                     13 => s.frequency_chroma = on,
                     14 => *s = super::layout::Slot::new(s.kind),
                     15 => s.clip_markers = on,
+                    16 => s.glow = on,
+                    17 => s.lowpass = on,
                     _ => {}
                 }
             });
@@ -299,6 +308,16 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glow_redraws_but_lowpass_reanalyses() {
+        let before = Panel::default();
+        let mut after = before.clone();
+        after.slots[0].glow = false;
+        assert!(!needs_reanalysis(&before, &after));
+        after.slots[0].lowpass = true;
+        assert!(needs_reanalysis(&before, &after));
+    }
 
     #[test]
     fn same_length_updates_rows_in_place() {
