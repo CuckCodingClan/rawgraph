@@ -95,10 +95,16 @@ export component KeywordsPanel inherits Rectangle {
             alignment: start;
             for s in KeywordsState.offers: Rectangle {
                 height: 20px;
-                width: min(110px, t.preferred-width + 12px);
+                min-width: 20px;
+                max-width: 96px;
+                horizontal-stretch: 0;
                 border-radius: 4px;
                 background: ta.has-hover ? #2a3550 : Theme.bg;
-                t := Text { text: s; color: Theme.accent; font-size: 11px; overflow: elide; horizontal-alignment: center; vertical-alignment: center; }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    t := Text { text: s; color: Theme.accent; font-size: 11px; overflow: elide; horizontal-alignment: center; vertical-alignment: center; }
+                }
                 ta := TouchArea { clicked => { KeywordsState.add(s); } }
             }
         }
