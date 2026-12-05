@@ -19,12 +19,13 @@ component LevelLines inherits Rectangle {
 // 10-bit code values in the gutter left of the plot, right-aligned (mirrors src/scopes/axis.rs):
 // every 128 when tall, every 256 when tight, only the ends when tiny.
 component CodeLabels inherits Rectangle {
+    in property <bool> percent;
     for code[i] in [0, 128, 256, 384, 512, 640, 768, 896, 1023]: Text {
-        visible: root.height >= 130px || (root.height >= 56px && mod(i, 2) == 0) || i == 0 || i == 8;
+        visible: (root.percent ? ((root.height >= 56px && mod(i, 2) == 0) || i == 0 || i == 8) : (root.height >= 130px || (root.height >= 56px && mod(i, 2) == 0) || i == 0 || i == 8));
         width: root.width;
         horizontal-alignment: right;
         y: max(0px, min((1 - code / 1023) * root.height - 5px, root.height - 10px));
-        text: "\{code}";
+        text: root.percent ? "\{Math.round(code * 100 / 1023)} %" : "\{code}";
         color: #b0b5be;
         font-size: 10px;
     }
@@ -108,6 +109,11 @@ component ScopeTile inherits Rectangle {
                     label: "Clip markers"; active: root.slot.clip-markers;
                     clicked => { ScopesState.set-mode(root.index, 15, root.slot.clip-markers ? 0 : 1); }
                 }
+                if root.slot.kind == 0 || root.slot.kind == 1 || root.slot.kind == 3: Segmented {
+                    options: ScopesState.scale-modes;
+                    current: root.slot.scale-percent ? 1 : 0;
+                    picked(i) => { ScopesState.set-mode(root.index, 18, i); }
+                }
                 if root.slot.kind == 0: Segmented {
                     options: ["Luma", "RGB", "R", "G", "B"];
                     current: root.slot.waveform-mode;
@@ -147,18 +153,15 @@ component ScopeTile inherits Rectangle {
                         text-edited(t) => { ScopesState.set-gain-text(root.index, t); }
                     }
                 }
-                if root.slot.kind == 3: HorizontalLayout {
-                    spacing: 2px;
-                    Pill {
-                        label: "Log";
-                        active: root.slot.hist-log;
-                        clicked => { ScopesState.set-mode(root.index, 2, root.slot.hist-log ? 0 : 1); }
-                    }
-                    Pill {
-                        label: "Stacked";
-                        active: root.slot.hist-stacked;
-                        clicked => { ScopesState.set-mode(root.index, 3, root.slot.hist-stacked ? 0 : 1); }
-                    }
+                if root.slot.kind == 3: Pill {
+                    label: "Log";
+                    active: root.slot.hist-log;
+                    clicked => { ScopesState.set-mode(root.index, 2, root.slot.hist-log ? 0 : 1); }
+                }
+                if root.slot.kind == 3: Segmented {
+                    options: ScopesState.histogram-modes;
+                    current: root.slot.hist-mode;
+                    picked(i) => { ScopesState.set-mode(root.index, 3, i); }
                 }
                 if root.slot.kind == 0 || root.slot.kind == 1 || root.slot.kind == 3: Pill {
                     label: "Colorize"; active: root.slot.colourise;
@@ -209,23 +212,23 @@ component ScopeTile inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             if root.slot.kind == 0: Rectangle {
-                CodeLabels { visible: root.show-axes && root.slot.graticule; x: 0px; width: 25px; height: parent.height; }
+                CodeLabels { percent: root.slot.scale-percent; visible: root.show-axes && root.slot.graticule; x: 0px; width: root.slot.scale-percent ? 37px : 25px; height: parent.height; }
                 PlotBox {
-                    x: root.show-axes ? 28px : 0px;
+                    x: root.show-axes ? (root.slot.scale-percent ? 40px : 28px) : 0px;
                     width: parent.width - self.x;
                     height: parent.height;
                     picture: root.slot.picture;
                     LevelLines { visible: root.slot.graticule; width: parent.width; height: parent.height; }
                     Hover {
                         enabled: root.slot.hover;
-                        text(hx, hy) => { "code \{Math.round((1 - hy) * 1023)}" }
+                        text(hx, hy) => { root.slot.scale-percent ? "\{Math.round((1 - hy) * 100)} %" : "code \{Math.round((1 - hy) * 1023)}" }
                     }
                 }
             }
             if root.slot.kind == 1: Rectangle {
-                CodeLabels { visible: root.show-axes && root.slot.graticule; x: 0px; width: 25px; height: parent.height; }
+                CodeLabels { percent: root.slot.scale-percent; visible: root.show-axes && root.slot.graticule; x: 0px; width: root.slot.scale-percent ? 37px : 25px; height: parent.height; }
                 PlotBox {
-                    x: root.show-axes ? 28px : 0px;
+                    x: root.show-axes ? (root.slot.scale-percent ? 40px : 28px) : 0px;
                     width: parent.width - self.x;
                     height: parent.height;
                     picture: root.slot.picture;
@@ -242,7 +245,7 @@ component ScopeTile inherits Rectangle {
                         text(hx, hy) => {
                             (root.slot.parade-mode == 2 ? (hx * 3 < 1 ? "Y" : (hx * 3 < 2 ? "Cb" : "Cr"))
                              : (root.slot.parade-mode == 1 ? (hx * 4 < 1 ? "Y" : (hx * 4 < 2 ? "R" : (hx * 4 < 3 ? "G" : "B")))
-                             : (hx * 3 < 1 ? "R" : (hx * 3 < 2 ? "G" : "B")))) + " code \{Math.round((1 - hy) * 1023)}"
+                             : (hx * 3 < 1 ? "R" : (hx * 3 < 2 ? "G" : "B")))) + (root.slot.scale-percent ? " \{Math.round((1 - hy) * 100)} %" : " code \{Math.round((1 - hy) * 1023)}")
                         }
                     }
                 }
@@ -315,7 +318,7 @@ component ScopeTile inherits Rectangle {
                         height: parent.height;
                         background: #ffffff20;
                     }
-                    for r in (root.slot.hist-stacked && root.slot.graticule ? 3 : 0): Rectangle {
+                    for r in (root.slot.hist-mode == 1 && root.slot.graticule ? 3 : 0): Rectangle {
                         y: (r + 1) * parent.height / 4;
                         width: parent.width;
                         height: 1px;
@@ -344,7 +347,7 @@ component ScopeTile inherits Rectangle {
                     }
                     Hover {
                         enabled: root.slot.hover;
-                        text(hx, hy) => { "code \{Math.round(hx * 1023)}" }
+                        text(hx, hy) => { root.slot.scale-percent ? "\{Math.round(hx * 100)} %" : "code \{Math.round(hx * 1023)}" }
                     }
                 }
                 // Bottom axis below the plot; the last label is right-aligned inside the plot width (2 px padding).
@@ -352,7 +355,7 @@ component ScopeTile inherits Rectangle {
                     visible: root.show-axes && root.slot.graticule;
                     x: max(0px, min(code / 1023 * parent.width - self.preferred-width / 2, parent.width - self.preferred-width - 2px));
                     y: parent.height - 12px;
-                    text: "\{code}";
+                    text: root.slot.scale-percent ? "\{Math.round(code * 100 / 1023)} %" : "\{code}";
                     color: #b0b5be;
                     font-size: 10px;
                 }

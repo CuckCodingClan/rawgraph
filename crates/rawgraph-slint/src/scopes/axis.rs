@@ -41,6 +41,14 @@ pub fn label_x(code: i32, width: f32, label_w: f32) -> f32 {
     left.clamp(0.0, (width - label_w).max(0.0))
 }
 
+/// Text for a code tick in either display scale.
+pub fn tick_text(code: i32, scale: rawgraph_scope_prep::ScaleKind) -> String {
+    match scale {
+        rawgraph_scope_prep::ScaleKind::TenBit => code.to_string(),
+        rawgraph_scope_prep::ScaleKind::Percent => format!("{} %", (code as f32 * 100.0 / CODE_MAX).round() as i32),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +64,14 @@ mod tests {
             let ys: Vec<f32> = codes.iter().map(|&c| label_y(c, h, LABEL_PX)).collect();
             assert!(ys.windows(2).all(|w| w[0] - w[1] >= LABEL_PX), "{h}: {ys:?}");
         }
+    }
+
+    #[test]
+    fn quarter_tick_labels_cover_both_scales() {
+        use rawgraph_scope_prep::ScaleKind;
+        let ticks = axis_codes(100.0);
+        assert_eq!(ticks.iter().map(|&c| tick_text(c, ScaleKind::TenBit)).collect::<Vec<_>>(), ["0", "256", "512", "768", "1023"]);
+        assert_eq!(ticks.iter().map(|&c| tick_text(c, ScaleKind::Percent)).collect::<Vec<_>>(), ["0 %", "25 %", "50 %", "75 %", "100 %"]);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rawgraph_scope_prep::{ParadeMode, WaveformMode};
+use rawgraph_scope_prep::{HistogramMode, ParadeMode, ScaleKind, WaveformMode};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use super::layout::{Kind, Layout, Panel};
@@ -53,7 +53,8 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
         waveform_mode: WaveformMode::ALL.iter().position(|m| *m == s.waveform_mode).unwrap_or(0) as i32,
         parade_mode: [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].iter().position(|m| *m == s.parade_mode).unwrap_or(0) as i32,
         hist_log: s.hist_log,
-        hist_stacked: s.hist_stacked,
+        hist_mode: HistogramMode::ALL.iter().position(|m| *m == s.hist_mode).unwrap_or(0) as i32,
+        scale_percent: s.scale == ScaleKind::Percent,
         freq_2d: s.freq_2d,
         vector_band: s.vector_band,
         vector_zoom: s.vector_zoom,
@@ -182,6 +183,8 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
     let panel = std::fs::read_to_string(&path).map(|s| Panel::from_json(&s)).unwrap_or_default();
     SETTINGS_PATH.with(|p| *p.borrow_mut() = Some(path));
     let st = ui.global::<ScopesState>();
+    st.set_histogram_modes(ModelRc::new(VecModel::from(HistogramMode::ALL.iter().map(|m| SharedString::from(m.label())).collect::<Vec<_>>())));
+    st.set_scale_modes(ModelRc::new(VecModel::from([ScaleKind::TenBit, ScaleKind::Percent].iter().map(|m| SharedString::from(m.label())).collect::<Vec<_>>())));
     let targets = view::target_positions(0.75);
     st.set_target_x(ModelRc::new(VecModel::from(targets.iter().map(|t| t.0).collect::<Vec<f32>>())));
     st.set_target_y(ModelRc::new(VecModel::from(targets.iter().map(|t| t.1).collect::<Vec<f32>>())));
@@ -250,7 +253,7 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
                     0 => s.waveform_mode = WaveformMode::ALL.get(value as usize).copied().unwrap_or_default(),
                     1 => s.parade_mode = [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].get(value as usize).copied().unwrap_or_default(),
                     2 => s.hist_log = on,
-                    3 => s.hist_stacked = on,
+                    3 => s.hist_mode = HistogramMode::ALL.get(value as usize).copied().unwrap_or_default(),
                     4 => s.freq_2d = on,
                     5 => s.vector_band = value.clamp(0, 3),
                     6 => s.vector_zoom = value.clamp(0, 2),
@@ -264,6 +267,7 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
                     15 => s.clip_markers = on,
                     16 => s.glow = on,
                     17 => s.lowpass = on,
+                    18 => s.scale = if on { ScaleKind::Percent } else { ScaleKind::TenBit },
                     _ => {}
                 }
             });
