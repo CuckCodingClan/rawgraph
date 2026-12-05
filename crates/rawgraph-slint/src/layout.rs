@@ -85,7 +85,7 @@ impl Default for LayoutState {
             scopes: true,
             metadata: true,
             controls: true,
-            gallery_frac: 0.15,
+            gallery_frac: 0.17,
             right_frac: 0.22,
             graph_frac: 0.30,
             // Right column: Controls ~35 % (the rest), Metadata 20 %, Scopes 45 %.

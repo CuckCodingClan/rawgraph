@@ -49,10 +49,10 @@ component PanelToggle inherits Rectangle {
         padding-left: Theme.s3;
         padding-right: Theme.s3;
         spacing: Theme.s2;
-        RgIcon { source: root.icon; width: 1rem; tint: root.on ? Theme.accent : Theme.dim; }
+        RgIcon { source: root.icon; width: 1rem; tint: root.on ? Theme.accent : #6b7080; }
         Text {
             text: root.text;
-            color: root.on ? Theme.text : Theme.dim;
+            color: root.on ? Theme.text : #6b7080;
             font-size: Theme.font-m;
             vertical-alignment: center;
         }
@@ -85,7 +85,7 @@ export component MainWindow inherits Window {
     in property <bool> show-scopes: true;
     in property <bool> show-metadata: true;
     in property <bool> show-controls: true;
-    in property <float> gallery-frac: 0.15;
+    in property <float> gallery-frac: 0.17;
     in property <float> right-frac: 0.22;
     in property <float> graph-frac: 0.30;
     in property <float> scopes-frac: 0.45;
@@ -149,7 +149,7 @@ export component MainWindow inherits Window {
                 padding-top: 3px;
                 padding-bottom: 3px;
                 spacing: Theme.s2;
-                RgIcon { source: Icons.home; width: 1rem; tint: Theme.dim; }
+                RgIcon { source: Icons.home; width: 16px; height: 16px; tint: Theme.dim; }
                 Text {
                     text: root.project-name == "" ? "RawGraph" : root.project-name;
                     color: Theme.text;
