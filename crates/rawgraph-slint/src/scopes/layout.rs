@@ -37,10 +37,11 @@ pub enum Layout {
     Grid2x2,
     FourStacked,
     Grid3x3,
+    Row4,
 }
 
 impl Layout {
-    pub const ALL: [Layout; 5] = [Layout::Single, Layout::SideBySide, Layout::Grid2x2, Layout::FourStacked, Layout::Grid3x3];
+    pub const ALL: [Layout; 6] = [Layout::Single, Layout::SideBySide, Layout::Grid2x2, Layout::FourStacked, Layout::Grid3x3, Layout::Row4];
 
     pub fn index(self) -> i32 {
         self as i32
@@ -58,6 +59,7 @@ impl Layout {
             Layout::Grid2x2 => (2, 2),
             Layout::FourStacked => (1, 4),
             Layout::Grid3x3 => (3, 3),
+            Layout::Row4 => (4, 1),
         }
     }
 
@@ -204,9 +206,10 @@ mod tests {
     #[test]
     fn layouts_map_to_grids_and_counts() {
         let got: Vec<_> = Layout::ALL.iter().map(|l| (l.grid(), l.count())).collect();
-        assert_eq!(got, [((1, 1), 1), ((2, 1), 2), ((2, 2), 4), ((1, 4), 4), ((3, 3), 9)]);
+        assert_eq!(got, [((1, 1), 1), ((2, 1), 2), ((2, 2), 4), ((1, 4), 4), ((3, 3), 9), ((4, 1), 4)]);
         assert_eq!(Layout::from_index(4), Some(Layout::Grid3x3));
-        assert_eq!(Layout::from_index(5), None);
+        assert_eq!(Layout::from_index(5), Some(Layout::Row4));
+        assert_eq!(Layout::from_index(6), None);
         assert_eq!(Kind::from_index(-1), None);
         assert_eq!(Kind::from_index(4), Some(Kind::Frequency));
     }

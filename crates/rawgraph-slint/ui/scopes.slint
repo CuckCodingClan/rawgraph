@@ -354,17 +354,25 @@ export component ScopesPanel inherits Rectangle {
         if root.height >= 120px: HorizontalLayout {
             height: 22px;
             spacing: 2px;
-            for icon[i] in [@image-url("../../../assets/icons/layout-single.svg"), @image-url("../../../assets/icons/layout-side-by-side.svg"), @image-url("../../../assets/icons/layout-2x2.svg"), @image-url("../../../assets/icons/layout-four-stacked.svg"), @image-url("../../../assets/icons/layout-3x3.svg")]: Rectangle {
+            for icon[i] in [@image-url("../../../assets/icons/layout-single.svg"), @image-url("../../../assets/icons/layout-side-by-side.svg"), @image-url("../../../assets/icons/layout-2x2.svg"), @image-url("../../../assets/icons/layout-four-stacked.svg"), @image-url("../../../assets/icons/layout-3x3.svg"), @image-url("../../../assets/icons/layout-four-stacked.svg")]: Rectangle {
                 width: 26px;
                 border-radius: 3px;
                 border-width: ScopesState.layout == i ? 1px : 0px;
                 border-color: Theme.accent;
                 background: ScopesState.layout == i ? #8fb4ff30 : (ta.has-hover ? #ffffff10 : transparent);
                 Image {
+                    visible: i != 5;
                     source: icon;
                     colorize: ScopesState.layout == i ? Theme.accent : Theme.dim;
                     width: 16px;
                     height: 16px;
+                }
+                if i == 5: Path {
+                    width: 16px; height: 16px;
+                    viewbox-width: 16; viewbox-height: 16;
+                    commands: "M 1 3 L 4 3 L 4 13 L 1 13 Z M 5 3 L 8 3 L 8 13 L 5 13 Z M 9 3 L 12 3 L 12 13 L 9 13 Z M 13 3 L 15 3 L 15 13 L 13 13 Z";
+                    stroke: ScopesState.layout == i ? Theme.accent : Theme.dim;
+                    stroke-width: 1px;
                 }
                 ta := TouchArea {
                     clicked => { ScopesState.set-layout(i); }
@@ -374,7 +382,7 @@ export component ScopesPanel inherits Rectangle {
             // Name of the layout under the pointer (stands in for a tooltip).
             Rectangle { width: 6px; }
             Text {
-                text: root.hovered-layout >= 0 ? ["Single", "Side by side", "2 × 2 grid", "Four stacked", "3 × 3 grid"][root.hovered-layout] : "";
+                text: root.hovered-layout >= 0 ? ["Single", "Side by side", "2 × 2 grid", "Four stacked", "3 × 3 grid", "Row of four"][root.hovered-layout] : "";
                 color: Theme.dim;
                 font-size: 10px;
                 vertical-alignment: center;
