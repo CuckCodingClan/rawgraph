@@ -15,8 +15,10 @@ fn job(index: usize) -> Job {
 }
 
 #[test]
-fn p3_cache_never_reuses_srgb_entries() {
-    assert_ne!(CACHE_KEY, SIZE | (1 << 24));
+fn rec2020_cache_never_reuses_older_entries() {
+    assert_eq!(THUMB_SPACE, rawgraph_core::OutputSpace::Rec2020);
+    assert_ne!(CACHE_KEY, SIZE | (1 << 24), "sRGB entries");
+    assert_ne!(CACHE_KEY, SIZE | (2 << 24), "Display P3 entries");
 }
 
 #[test]

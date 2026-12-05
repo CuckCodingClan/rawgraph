@@ -11,8 +11,12 @@ use rawgraph_engine::ImageProvider as _;
 use rawgraph_project::ThumbCache;
 
 pub const SIZE: u32 = 256;
-/// Display P3 cache entries use a separate key from the older sRGB entries.
-pub const CACHE_KEY: u32 = SIZE | (2 << 24);
+/// Colour space of the cached and retained thumbnail pixels (8-bit). Rec. 2020 contains sRGB,
+/// Display P3 and Adobe RGB, so no monitor's gamut is clipped in the cache; each tile is converted
+/// to the monitor when it is shown.
+pub const THUMB_SPACE: rawgraph_core::OutputSpace = rawgraph_core::OutputSpace::Rec2020;
+/// Rec. 2020 cache entries use their own key (1 = the old sRGB entries, 2 = the short-lived P3 ones).
+pub const CACHE_KEY: u32 = SIZE | (3 << 24);
 /// JPEG quality of the thumbnails kept on disk.
 pub const CACHE_QUALITY: u8 = 85;
 /// Size budget of the thumbnail cache on disk (1 GiB).
@@ -31,7 +35,7 @@ pub fn set_window(window: slint::Weak<crate::MainWindow>) {
     WINDOW.with(|w| *w.borrow_mut() = Some(window));
 }
 
-/// Replace the monitor transform and recolour retained gallery tiles from their original P3 bytes.
+/// Replace the monitor transform and recolour retained gallery tiles from their original Rec. 2020 bytes.
 pub fn set_display_profile(p: rawgraph_core::color::DisplayProfile) {
     DISPLAY.with(|v| *v.borrow_mut() = p);
     WINDOW.with(|w| {
@@ -53,7 +57,7 @@ pub fn set_display_profile(p: rawgraph_core::color::DisplayProfile) {
 fn image(rgba: &Rgba) -> slint::Image {
     let (w, h, bytes) = rgba;
     let mut converted = bytes.clone();
-    DISPLAY.with(|p| p.borrow().convert_space8(&mut converted, rawgraph_core::OutputSpace::DisplayP3));
+    DISPLAY.with(|p| p.borrow().convert_space8(&mut converted, THUMB_SPACE));
     slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&converted, *w, *h))
 }
 
@@ -192,7 +196,7 @@ impl Pool {
     /// The real pool: files decoded by `rawgraph_io::load_thumbnail` behind the disk cache.
     pub fn new(cache: Option<Arc<ThumbCache>>, deliver: Deliver) -> Self {
         let decoder: Decoder = Arc::new(move |job| {
-            fetch(cache.as_deref(), &job.hash, || rawgraph_io::load_thumbnail_in(&job.path, SIZE, rawgraph_core::OutputSpace::DisplayP3).map_err(|e| e.to_string()))
+            fetch(cache.as_deref(), &job.hash, || rawgraph_io::load_thumbnail_in(&job.path, SIZE, THUMB_SPACE).map_err(|e| e.to_string()))
         });
         Self::with_decoder(worker_count(), decoder, deliver)
     }
@@ -301,7 +305,7 @@ pub fn render_graph_thumbs(
             .eval_image(graph, node, id, &small, &rawgraph_engine::CancelToken::new())
             .map(|img| {
                 let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
-                rawgraph_io::srgb8_to_space(&mut rgba, rawgraph_core::OutputSpace::DisplayP3);
+                rawgraph_io::srgb8_to_space(&mut rgba, THUMB_SPACE);
                 (img.width(), img.height(), rgba)
             })
             .map_err(|e| e.to_string());
