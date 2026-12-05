@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rawgraph_scope_prep::{ParadeMode, WaveformMode};
+use rawgraph_scope_prep::{HistogramMode, ParadeMode, ScaleKind, WaveformMode};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use super::layout::{Kind, Layout, Panel};
@@ -21,6 +21,7 @@ thread_local! {
     /// mode popup.
     static SLOTS: RefCell<Option<Rc<VecModel<ScopeSlot>>>> = const { RefCell::new(None) };
     static PLOT_SIZES: RefCell<Vec<(f32, f32)>> = const { RefCell::new(Vec::new()) };
+    static SETTINGS_PATH: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
 }
 
 /// Puts `rows` into `model` in place: same length -> row updates only (the repeater keeps its
@@ -53,8 +54,21 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
         waveform_mode: WaveformMode::ALL.iter().position(|m| *m == s.waveform_mode).unwrap_or(0) as i32,
         parade_mode: [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].iter().position(|m| *m == s.parade_mode).unwrap_or(0) as i32,
         hist_log: s.hist_log,
-        hist_stacked: s.hist_stacked,
+        hist_mode: HistogramMode::ALL.iter().position(|m| *m == s.hist_mode).unwrap_or(0) as i32,
+        scale_percent: s.scale == ScaleKind::Percent,
         freq_2d: s.freq_2d,
+        vector_band: s.vector_band,
+        vector_zoom: s.vector_zoom,
+        vector_targets: s.vector_targets,
+        vector_skin: s.vector_skin,
+        colourise: s.colourise,
+        gain: s.gain,
+        graticule: s.graticule,
+        hover: s.hover,
+        frequency_chroma: s.frequency_chroma,
+        clip_markers: s.clip_markers,
+        glow: s.glow,
+        lowpass: s.lowpass,
         planes: p.planes,
         hist_clip_lo: p.hist_clip.0,
         hist_clip_hi: p.hist_clip.1,
@@ -77,7 +91,9 @@ fn show(ui: &MainWindow, mut frame: Frame) {
         }
     });
     let st = ui.global::<ScopesState>();
-    let (cols, rows) = frame.panel.layout.grid();
+    let (cols, rows) = frame.panel.grid();
+    st.set_focus(frame.panel.focus.index());
+    st.set_show_readout(frame.panel.readout);
     st.set_layout(frame.panel.layout.index());
     st.set_cols(cols as i32);
     st.set_rows(rows as i32);
@@ -112,8 +128,20 @@ fn transition(panel: &Panel) -> Frame {
             for (new, old) in f.panes.iter_mut().zip(&old.panes) {
                 if new.slot.kind == old.slot.kind {
                     let slot = new.slot;
-                    *new = old.clone();
-                    new.slot = slot;
+                    if slot == old.slot {
+                        *new = old.clone();
+                    } else if !super::layout::needs_reanalysis(&old.slot, &slot) {
+                        if let Some(prepared) = &old.prepared {
+                            *new = view::rerender(&slot, prepared);
+                        } else {
+                            *new = old.clone();
+                            new.slot = slot;
+                        }
+                    } else {
+                        *new = old.clone();
+                        new.slot = slot;
+                        new.prepared = None;
+                    }
                 }
             }
             f.readout = old.readout.clone();
@@ -123,21 +151,32 @@ fn transition(panel: &Panel) -> Frame {
     f
 }
 
-/// Applies `change` to the panel, shows the new arrangement and asks for a new analysis.
+/// A layout change or changed visible analysis settings requires fresh analysis.
+pub(super) fn needs_reanalysis(before: &Panel, after: &Panel) -> bool {
+    before.layout != after.layout || before.grid() != after.grid() || before.visible().iter().zip(after.visible()).any(|(a, b)| super::layout::needs_reanalysis(a, &b))
+}
+
+/// Applies `change` to the panel, shows the new arrangement and schedules its update.
 fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)) {
-    let panel = {
+    let (panel, reanalysis) = {
         let mut inner = shared.lock();
         let before = inner.panel.clone();
         change(&mut inner.panel);
         if inner.panel == before {
             return;
         }
-        inner.sched.rerun();
-        inner.panel.clone()
+        let reanalysis = needs_reanalysis(&before, &inner.panel);
+        if reanalysis { inner.sched.rerun(); } else { inner.redraw = true; }
+        (inner.panel.clone(), reanalysis)
     };
+    SETTINGS_PATH.with(|p| {
+        if let Some(path) = p.borrow().as_ref() {
+            if let Err(e) = std::fs::write(path, panel.to_json()) { eprintln!("scope settings not saved ({}): {e}", path.display()); }
+        }
+    });
     show(ui, transition(&panel));
     shared.wake.notify_one();
-    if needs_resample(shared) {
+    if reanalysis && needs_resample(shared) {
         if let Some(f) = RESAMPLE.with(|r| r.borrow().clone()) {
             f();
         }
@@ -145,11 +184,18 @@ fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)
 }
 
 /// Starts the scope thread and wires the panel callbacks. Call once with the window.
-pub fn init(ui: &MainWindow) {
+pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
+    let panel = std::fs::read_to_string(&path).map(|s| Panel::from_json(&s)).unwrap_or_default();
+    SETTINGS_PATH.with(|p| *p.borrow_mut() = Some(path));
     let st = ui.global::<ScopesState>();
-    let targets = view::target_positions();
+    st.set_histogram_modes(ModelRc::new(VecModel::from(HistogramMode::ALL.iter().map(|m| SharedString::from(m.label())).collect::<Vec<_>>())));
+    st.set_scale_modes(ModelRc::new(VecModel::from([ScaleKind::TenBit, ScaleKind::Percent].iter().map(|m| SharedString::from(m.label())).collect::<Vec<_>>())));
+    let targets = view::target_positions(0.75);
     st.set_target_x(ModelRc::new(VecModel::from(targets.iter().map(|t| t.0).collect::<Vec<f32>>())));
     st.set_target_y(ModelRc::new(VecModel::from(targets.iter().map(|t| t.1).collect::<Vec<f32>>())));
+    let targets = view::target_positions(1.0);
+    st.set_target_100_x(ModelRc::new(VecModel::from(targets.iter().map(|t| t.0).collect::<Vec<f32>>())));
+    st.set_target_100_y(ModelRc::new(VecModel::from(targets.iter().map(|t| t.1).collect::<Vec<f32>>())));
 
     let shared = Arc::new(Shared::new());
     if super::HANDLE.set(shared.clone()).is_err() {
@@ -179,7 +225,8 @@ pub fn init(ui: &MainWindow) {
             }
         }
     });
-    show(ui, view::empty_frame(&Panel::default()));
+    shared.lock().panel = panel.clone();
+    show(ui, view::empty_frame(&panel));
 
     let weak = ui.as_weak();
     let check = shared.clone();
@@ -187,13 +234,45 @@ pub fn init(ui: &MainWindow) {
         let check = check.clone();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             // A frame made for an older panel is dropped; the change already asked for a new one.
-            if check.lock().panel == frame.panel {
+            let panel = check.lock().panel.clone();
+            if !needs_reanalysis(&panel, &frame.panel) {
+                let mut frame = frame;
+                for (pane, slot) in frame.panes.iter_mut().zip(panel.visible()) {
+                    if pane.slot != slot {
+                        if let Some(prepared) = &pane.prepared {
+                            *pane = view::rerender(&slot, prepared);
+                        }
+                    }
+                }
+                frame.panel = panel;
                 crate::capture::note_scopes();
                 show(&ui, frame);
             }
         });
     });
 
+    st.on_set_area({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |w, h| {
+            if let Some(ui) = weak.upgrade() {
+                update(&ui, &shared, |p| p.auto_grid = super::layout::auto_grid(w, h));
+            }
+        }
+    });
+    st.on_set_focus({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |i| {
+            if let (Some(ui), Some(kind)) = (weak.upgrade(), Kind::from_index(i)) {
+                update(&ui, &shared, |p| p.focus = kind);
+            }
+        }
+    });
+    st.on_set_readout({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |on| {
+            if let Some(ui) = weak.upgrade() { update(&ui, &shared, |p| p.readout = on); }
+        }
+    });
     st.on_set_layout({
         let (shared, weak) = (shared.clone(), ui.as_weak());
         move |i| {
@@ -225,11 +304,51 @@ pub fn init(ui: &MainWindow) {
                     0 => s.waveform_mode = WaveformMode::ALL.get(value as usize).copied().unwrap_or_default(),
                     1 => s.parade_mode = [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].get(value as usize).copied().unwrap_or_default(),
                     2 => s.hist_log = on,
-                    3 => s.hist_stacked = on,
+                    3 => s.hist_mode = HistogramMode::ALL.get(value as usize).copied().unwrap_or_default(),
                     4 => s.freq_2d = on,
+                    5 => s.vector_band = value.clamp(0, 3),
+                    6 => s.vector_zoom = value.clamp(0, 2),
+                    7 => s.vector_targets = on,
+                    8 => s.vector_skin = on,
+                    9 => s.colourise = on,
+                    11 => s.graticule = on,
+                    12 => s.hover = on,
+                    13 => s.frequency_chroma = on,
+                    14 => *s = super::layout::Slot::new(s.kind),
+                    15 => s.clip_markers = on,
+                    16 => s.glow = on,
+                    17 => s.lowpass = on,
+                    18 => s.scale = if on { ScaleKind::Percent } else { ScaleKind::TenBit },
                     _ => {}
                 }
             });
+        }
+    });
+    st.on_set_gain({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |slot, gain| {
+            if !gain.is_finite() { return; }
+            if let Some(ui) = weak.upgrade() {
+                update(&ui, &shared, |p| {
+                    if let Some(s) = usize::try_from(slot).ok().and_then(|i| p.slots.get_mut(i)) {
+                        s.gain = gain.clamp(0.25, 4.0);
+                    }
+                });
+            }
+        }
+    });
+    st.on_set_gain_text({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |slot, text| {
+            let Ok(gain) = text.trim().parse::<f32>() else { return };
+            if !gain.is_finite() { return; }
+            if let Some(ui) = weak.upgrade() {
+                update(&ui, &shared, |p| {
+                    if let Some(s) = usize::try_from(slot).ok().and_then(|i| p.slots.get_mut(i)) {
+                        s.gain = gain.clamp(0.25, 4.0);
+                    }
+                });
+            }
         }
     });
     st.on_freq_hover(|slot, tx| {
@@ -244,6 +363,16 @@ pub fn init(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glow_redraws_but_lowpass_reanalyses() {
+        let before = Panel::default();
+        let mut after = before.clone();
+        after.slots[0].glow = false;
+        assert!(!needs_reanalysis(&before, &after));
+        after.slots[0].lowpass = true;
+        assert!(needs_reanalysis(&before, &after));
+    }
 
     #[test]
     fn same_length_updates_rows_in_place() {

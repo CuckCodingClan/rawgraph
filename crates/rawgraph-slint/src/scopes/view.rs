@@ -13,6 +13,7 @@ use super::raster::{clipped_ends, hconcat, histogram_raw, Raw};
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaneView {
     pub slot: Slot,
+    pub prepared: Option<std::sync::Arc<PreparedScopes>>,
     pub picture: Option<Raw>,
     /// Parade columns.
     pub planes: i32,
@@ -35,6 +36,7 @@ impl PaneView {
     pub fn empty(slot: Slot) -> PaneView {
         PaneView {
             slot,
+            prepared: None,
             picture: None,
             planes: 3,
             radial: Default::default(),
@@ -116,20 +118,84 @@ pub fn readout_text(clipping: Option<ClipStats>, saturation: Option<f32>) -> Str
     parts.join(" \u{b7} ")
 }
 
+fn mark_edges(raw: &mut Raw, traces: &[rawgraph_scope_prep::PreparedTrace]) {
+    use rawgraph_scope_prep::render::{EDGE_HIGH, EDGE_LOW};
+    let mut offset = 0;
+    for trace in traces {
+        for (x, flags) in trace.edges.iter().copied().enumerate().take(trace.width) {
+            for (flag, y) in [(EDGE_HIGH, 0), (EDGE_LOW, raw.height - 1)] {
+                if flags & flag != 0 {
+                    let i = (y * raw.width + offset + x) * 4;
+                    raw.rgba[i..i + 4].copy_from_slice(&[255, 64, 64, 255]);
+                }
+            }
+        }
+        offset += trace.width;
+    }
+}
+
 fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
     let mut v = PaneView::empty(*slot);
     match slot.kind {
-        Kind::Waveform => v.picture = p.waveform.as_ref().and_then(Raw::from_trace),
+        Kind::Waveform => {
+            v.picture = p.waveform.as_ref().and_then(Raw::from_trace);
+            if slot.glow {
+                if let Some(raw) = &mut v.picture { raw.glow(); }
+            }
+            if slot.clip_markers {
+                if let (Some(raw), Some(trace)) = (&mut v.picture, &p.waveform) {
+                    mark_edges(raw, std::slice::from_ref(trace));
+                }
+            }
+        }
         Kind::Parade => {
             let traces = p.parade_traces();
             v.planes = traces.map_or(3, |t| t.len() as i32);
-            v.picture = traces.and_then(hconcat);
+            v.picture = traces.and_then(|traces| {
+                if !slot.glow { return hconcat(traces); }
+                let glowing: Vec<_> = traces.iter().map(|trace| {
+                    let mut trace = trace.clone();
+                    if let Some(mut raw) = Raw::from_trace(&trace) {
+                        raw.glow();
+                        trace.rgba = raw.rgba;
+                    }
+                    trace
+                }).collect();
+                hconcat(&glowing)
+            });
+            if slot.clip_markers {
+                if let (Some(raw), Some(traces)) = (&mut v.picture, traces) {
+                    mark_edges(raw, traces);
+                }
+            }
         }
-        Kind::Vectorscope => v.picture = p.vectorscope.as_ref().and_then(Raw::from_trace),
+        Kind::Vectorscope => {
+            v.picture = p.vectorscope.as_ref().and_then(Raw::from_trace).map(|raw| {
+                let zoom = [1, 2, 4].get(slot.vector_zoom as usize).copied().unwrap_or(1);
+                if zoom == 1 { return raw; }
+                let mut out = raw.clone();
+                for y in 0..raw.height {
+                    for x in 0..raw.width {
+                        let sx = raw.width / 2 - raw.width / (2 * zoom) + x / zoom;
+                        let sy = raw.height / 2 - raw.height / (2 * zoom) + y / zoom;
+                        let src = (sy * raw.width + sx) * 4;
+                        let dst = (y * raw.width + x) * 4;
+                        out.rgba[dst..dst + 4].copy_from_slice(&raw.rgba[src..src + 4]);
+                    }
+                }
+                out
+            });
+        }
         Kind::Histogram => {
-            v.picture = p.histogram.as_ref().map(|h| histogram_raw(h, slot.hist_log, slot.hist_stacked));
+            v.picture = p.histogram.as_ref().map(|h| histogram_raw(h, slot.hist_log, slot.hist_mode, slot.colourise, slot.gain));
             if let Some(h) = &p.histogram {
-                v.hist_clip = clipped_ends(&[&h.r, &h.g, &h.b, &h.luma]);
+                v.hist_clip = match slot.hist_mode {
+                    rawgraph_scope_prep::HistogramMode::Luma => clipped_ends(&[&h.luma]),
+                    rawgraph_scope_prep::HistogramMode::Stacked => {
+                        [&h.r, &h.g, &h.b, &h.luma].iter().map(|c| clipped_ends(&[c.as_slice()])).fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1))
+                    }
+                    rawgraph_scope_prep::HistogramMode::Overlay => clipped_ends(&[&h.r, &h.g, &h.b, &h.luma]),
+                };
             }
         }
         Kind::Frequency => {
@@ -149,21 +215,38 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
     v
 }
 
+pub fn rerender(slot: &Slot, prepared: &std::sync::Arc<PreparedScopes>) -> PaneView {
+    let mut v = if let Some(analysis) = &prepared.analysis {
+        let mut settings = prepared.settings.clone();
+        settings.gain = slot.gain;
+        settings.colourise = slot.colourise;
+        let mut pixels = rawgraph_scope_prep::prepare(analysis, &settings);
+        pixels.frequency = prepared.frequency.clone();
+        pane_view(slot, &pixels)
+    } else {
+        pane_view(slot, prepared)
+    };
+    v.prepared = Some(prepared.clone());
+    v
+}
+
 /// Frame of an analysis made with `panel.prepare_settings(..)`.
 pub fn frame_from(panel: &Panel, prepared: &PreparedScopes) -> Frame {
-    let panes = panel.visible().iter().zip(&prepared.panes).map(|(s, p)| pane_view(s, p)).collect();
+    let panes = panel.visible().iter().zip(&prepared.panes).map(|(s, p)| {
+        rerender(s, p)
+    }).collect();
     let clipping = prepared.clipping.or_else(|| prepared.panes.iter().find_map(|p| p.clipping));
     let saturation = prepared.mean_saturation.or_else(|| prepared.panes.iter().find_map(|p| p.mean_saturation));
     Frame { panel: panel.clone(), panes, readout: readout_text(clipping, saturation), spans: readout_spans(clipping, saturation) }
 }
 
 /// Centres of the six 75 % vectorscope targets as fractions (x, y) of the scope picture.
-pub fn target_positions() -> Vec<(f32, f32)> {
+pub fn target_positions(level: f32) -> Vec<(f32, f32)> {
     let size = VECTORSCOPE_SIZE;
     vectorscope_targets()
         .iter()
         .map(|&(_, cb, cr)| {
-            let (x, y) = vectorscope_bin(cb * 0.75, cr * 0.75, size);
+            let (x, y) = vectorscope_bin(cb * level, cr * level, size);
             ((x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32)
         })
         .collect()
@@ -183,10 +266,45 @@ mod tests {
 
     #[test]
     fn targets_are_inside_the_picture() {
-        let t = target_positions();
+        let t = target_positions(0.75);
         assert_eq!(t.len(), 6);
         assert!(t.iter().all(|&(x, y)| (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y)));
         assert!(t[0].1 < 0.5);
+    }
+
+    #[test]
+    fn zoomed_target_matches_zoomed_trace_pixel() {
+        let slot = Slot { vector_zoom: 1, ..Slot::new(Kind::Vectorscope) };
+        let (u, v) = target_positions(0.25)[0];
+        let x = (u * VECTORSCOPE_SIZE as f32) as usize;
+        let y = (v * VECTORSCOPE_SIZE as f32) as usize;
+        let mut rgba = vec![0; VECTORSCOPE_SIZE * VECTORSCOPE_SIZE * 4];
+        rgba[(y * VECTORSCOPE_SIZE + x) * 4 + 3] = 255;
+        let trace = rawgraph_scope_prep::PreparedTrace { width: VECTORSCOPE_SIZE, height: VECTORSCOPE_SIZE, rgba, edges: vec![] };
+        let mut prepared = rawgraph_scope_prep::prepare(&rawgraph_scopes::ScopeSet::default(), &Default::default());
+        prepared.vectorscope = Some(trace);
+        let picture = pane_view(&slot, &prepared).picture.unwrap();
+        let dx = ((u - 0.5) * 2.0 + 0.5) * VECTORSCOPE_SIZE as f32;
+        let dy = ((v - 0.5) * 2.0 + 0.5) * VECTORSCOPE_SIZE as f32;
+        assert!(dx >= 0.0 && dx < VECTORSCOPE_SIZE as f32 && dy >= 0.0 && dy < VECTORSCOPE_SIZE as f32);
+        assert_eq!(picture.rgba[((dy as usize * VECTORSCOPE_SIZE + dx as usize) * 4) + 3], 255);
+    }
+
+    #[test]
+    fn cached_analysis_rerenders_gain_and_colour() {
+        for kind in [Kind::Waveform, Kind::Parade, Kind::Vectorscope, Kind::Histogram] {
+            let mut panel = Panel { layout: Layout::Single, ..Panel::default() };
+            panel.slots[0] = Slot::new(kind);
+            let original = frame(&panel, 128);
+            let cached = original.panes[0].prepared.as_ref().unwrap();
+            let slot = Slot { gain: 0.25, ..panel.slots[0] };
+            let rendered = rerender(&slot, cached);
+            assert_ne!(original.panes[0].picture, rendered.picture, "{kind:?}");
+            if kind != Kind::Waveform {
+                let slot = Slot { colourise: false, ..panel.slots[0] };
+                assert_ne!(original.panes[0].picture, rerender(&slot, cached).picture, "{kind:?}");
+            }
+        }
     }
 
     #[test]

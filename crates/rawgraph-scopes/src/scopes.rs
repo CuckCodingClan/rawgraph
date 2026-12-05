@@ -175,6 +175,30 @@ pub fn parade(img: &DisplayImage, columns: usize, levels: usize) -> [Waveform; 3
     [it.next().unwrap(), it.next().unwrap(), it.next().unwrap()]
 }
 
+/// Luma boundaries in display-encoded Rec.709 values.
+pub const VECTOR_LOW_MAX: f32 = 0.25;
+pub const VECTOR_HIGH_MIN: f32 = 0.75;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LumaBand {
+    #[default]
+    Full,
+    Low,
+    Mid,
+    High,
+}
+
+impl LumaBand {
+    fn contains(self, y: f32) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Low => y < VECTOR_LOW_MAX,
+            Self::Mid => (VECTOR_LOW_MAX..=VECTOR_HIGH_MIN).contains(&y),
+            Self::High => y > VECTOR_HIGH_MIN,
+        }
+    }
+}
+
 /// `counts[y * size + x]`; x grows with Cb, y = 0 is the top (Cr = +0.5).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Vectorscope {
@@ -700,6 +724,11 @@ fn lowpass_row(
 /// Compute every requested scope in ONE pass over the pixels. With `step = 1` and
 /// default additions each result equals the corresponding single-scope function.
 pub fn analyze(img: &DisplayImage, request: &ScopeRequest) -> ScopeSet {
+    analyze_band(img, request, LumaBand::Full)
+}
+
+/// Analyze scopes, filtering only the vectorscope by encoded display luma.
+pub fn analyze_band(img: &DisplayImage, request: &ScopeRequest, band: LumaBand) -> ScopeSet {
     let step = request.step.max(1);
     let w = img.width as usize;
     let h = img.height as usize;
@@ -821,7 +850,7 @@ pub fn analyze(img: &DisplayImage, request: &ScopeRequest) -> ScopeSet {
                                     }
                                 }
                             }
-                            if let Some(s) = vs_size {
+                            if let Some(s) = vs_size.filter(|_| band.contains(y)) {
                                 let (cb, cr) = cbcr([r, g, b]);
                                 let (vx, vy) = vectorscope_bin(cb, cr, s);
                                 a.vs[vy * s + vx] += 1;

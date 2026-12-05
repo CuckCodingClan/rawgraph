@@ -9,8 +9,21 @@ export struct ScopeSlot {
     waveform-mode: int,
     parade-mode: int,
     hist-log: bool,
-    hist-stacked: bool,
+    hist-mode: int,
+    scale-percent: bool,
     freq-2d: bool,
+    vector-band: int,
+    vector-zoom: int,
+    vector-targets: bool,
+    vector-skin: bool,
+    colourise: bool,
+    gain: float,
+    graticule: bool,
+    hover: bool,
+    frequency-chroma: bool,
+    clip-markers: bool,
+    glow: bool,
+    lowpass: bool,
     // Parade columns (3 or 4).
     planes: int,
     // Histogram: the low / high end bin runs off the top of the plot.
@@ -36,21 +49,32 @@ export struct ReadoutSpan {
 // State of the panel, set by src/scopes/mod.rs. `slots` holds only the visible slots; the
 // settings of hidden slots stay in Rust.
 export global ScopesState {
+    in property <[string]> histogram-modes;
+    in property <[string]> scale-modes;
     in property <[ScopeSlot]> slots;
     in property <[ReadoutSpan]> spans;
     in property <int> layout: 2;
     in property <int> cols: 2;
     in property <int> rows: 2;
+    in property <int> focus: 0;
+    in property <bool> show-readout: true;
+    callback set-focus(int);
+    callback set-readout(bool);
+    callback set-area(float, float);
     in property <string> readout;
     // 75 % vectorscope target centres as fractions of the picture.
     in property <[float]> target-x;
     in property <[float]> target-y;
+    in property <[float]> target-100-x;
+    in property <[float]> target-100-y;
     callback set-layout(int);
     callback set-kind(int, int);
-    // which: 0 waveform mode, 1 parade mode, 2 histogram log (0/1), 3 histogram stacked (0/1),
-    // 4 frequency 2D (0/1).
+    // 0 waveform, 1 parade, 2 histogram log, 3 histogram mode, 4 frequency 2D;
+    // 15 clip markers, 16 scale (10-bit/percent).
     callback set-mode(int, int, int);
     callback plot-size(int, float, float);
+    callback set-gain(int, float);
+    callback set-gain-text(int, string);
     pure callback freq-hover(int, float) -> string;
 }
 

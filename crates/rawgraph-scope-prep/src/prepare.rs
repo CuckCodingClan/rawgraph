@@ -29,6 +29,7 @@ pub struct PrepareSettings {
     pub waveform: bool,
     pub parade: bool,
     pub vectorscope: bool,
+    pub vectorscope_band: rawgraph_scopes::LumaBand,
     pub histogram: bool,
     /// Waveform shows the additive R/G/B overlay (needs the parade data at waveform width).
     /// Same as `waveform_mode == WaveformMode::Rgb`; either one switches the overlay on.
@@ -62,6 +63,7 @@ impl Default for PrepareSettings {
             waveform: true,
             parade: true,
             vectorscope: true,
+            vectorscope_band: rawgraph_scopes::LumaBand::Full,
             histogram: true,
             rgb_overlay: false,
             gain: 1.0,
@@ -181,6 +183,8 @@ pub struct PreparedScopes {
     pub panes: Vec<std::sync::Arc<PreparedScopes>>,
     /// The settings this data was prepared with.
     pub settings: PrepareSettings,
+    /// Original analysis for display-only re-rendering, when produced by analyze_panes.
+    pub analysis: Option<std::sync::Arc<ScopeSet>>,
     pub waveform: Option<PreparedTrace>,
     /// The RGB parade ([`ParadeMode::Rgb`]); other modes fill `parade_planes`.
     pub parade: Option<[PreparedTrace; 3]>,
@@ -249,6 +253,7 @@ pub fn prepare(set: &ScopeSet, settings: &PrepareSettings) -> PreparedScopes {
     let mut out = PreparedScopes {
         panes: Vec::new(),
         settings: s.clone(),
+        analysis: None,
         waveform: None,
         parade: None,
         parade_planes: None,
@@ -293,12 +298,12 @@ pub fn prepare(set: &ScopeSet, settings: &PrepareSettings) -> PreparedScopes {
                 });
             }
         } else if let Some(w) = &set.waveform {
-            let tint = match s.waveform_mode {
+            let tint = if !s.colourise { LUMA_TINT } else { match s.waveform_mode {
                 WaveformMode::Red => CHANNEL_TINTS[0],
                 WaveformMode::Green => CHANNEL_TINTS[1],
                 WaveformMode::Blue => CHANNEL_TINTS[2],
                 _ => LUMA_TINT,
-            };
+            }};
             let layers = [Layer { counts: &w.counts, tint }];
             // Colorize: every bin takes the mean colour of the pixels behind it.
             let colours = set
@@ -321,7 +326,7 @@ pub fn prepare(set: &ScopeSet, settings: &PrepareSettings) -> PreparedScopes {
     }
     if s.parade {
         if let Some(planes) = set.parade_columns() {
-            let tints = plane_tints(mode);
+            let tints = if s.colourise { plane_tints(mode) } else { vec![LUMA_TINT; planes.len()] };
             let layers: Vec<Layer<'_>> = planes
                 .iter()
                 .enumerate()
@@ -379,7 +384,7 @@ pub fn prepare(set: &ScopeSet, settings: &PrepareSettings) -> PreparedScopes {
 
 /// Analyse and prepare visible panes, sharing equal keys within this frame only.
 pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSettings, presampled: bool) -> PreparedScopes {
-    let mut requests = Vec::<(ScopeRequest, ScopeSet)>::new();
+    let mut requests = Vec::<((ScopeRequest, rawgraph_scopes::LumaBand), std::sync::Arc<ScopeSet>)>::new();
     let mut prepared = Vec::<(PrepareSettings, std::sync::Arc<PreparedScopes>)>::new();
     let mut panes = Vec::new();
     for pane in settings.panes.iter().take(9) {
@@ -389,14 +394,16 @@ pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSe
         }
         let mut request = pane.request();
         if presampled { request.step = 1; }
-        let index = match requests.iter().position(|(key, _)| *key == request) {
+        let key = (request, pane.vectorscope_band);
+        let index = match requests.iter().position(|(existing, _)| *existing == key) {
             Some(index) => index,
             None => {
-                requests.push((request, rawgraph_scopes::analyze(image, &request)));
+                requests.push((key, std::sync::Arc::new(rawgraph_scopes::analyze_band(image, &request, pane.vectorscope_band))));
                 requests.len() - 1
             }
         };
         let mut result = prepare(&requests[index].1, pane);
+        result.analysis = Some(requests[index].1.clone());
         if pane.frequency {
             result.frequency = prepare_frequency(image, pane.frequency_2d);
         }
@@ -407,7 +414,7 @@ pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSe
     let mut out = if settings.panes.is_empty() {
         let mut request = settings.request();
         if presampled { request.step = 1; }
-        prepare(&rawgraph_scopes::analyze(image, &request), settings)
+        prepare(&rawgraph_scopes::analyze_band(image, &request, settings.vectorscope_band), settings)
     } else {
         prepare(&ScopeSet::default(), settings)
     };
