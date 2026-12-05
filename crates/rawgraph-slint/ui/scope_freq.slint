@@ -94,7 +94,7 @@ export component FreqView inherits Rectangle {
             visible: !root.compact;
             x: -root.gutter + 2px;
             width: root.gutter - 6px;
-            y: min(max((1 - i / 4) * parent.height - self.preferred-height / 2, -6px), parent.height + 1px - self.preferred-height);
+            y: min(max((1 - i / 4) * parent.height - self.preferred-height / 2, -6px), parent.height + root.footer + root.readout-h + 1px - self.preferred-height);
             horizontal-alignment: right;
             text: amp;
             color: #b0b5be;
