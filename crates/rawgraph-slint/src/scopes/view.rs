@@ -131,6 +131,9 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
     match slot.kind {
         Kind::Waveform => {
             v.picture = p.waveform.as_ref().and_then(Raw::from_trace);
+            if slot.glow {
+                if let Some(raw) = &mut v.picture { raw.glow(); }
+            }
             if slot.clip_markers {
                 if let (Some(raw), Some(trace)) = (&mut v.picture, &p.waveform) {
                     mark_edges(raw, std::slice::from_ref(trace));
@@ -140,7 +143,18 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
         Kind::Parade => {
             let traces = p.parade_traces();
             v.planes = traces.map_or(3, |t| t.len() as i32);
-            v.picture = traces.and_then(hconcat);
+            v.picture = traces.and_then(|traces| {
+                if !slot.glow { return hconcat(traces); }
+                let glowing: Vec<_> = traces.iter().map(|trace| {
+                    let mut trace = trace.clone();
+                    if let Some(mut raw) = Raw::from_trace(&trace) {
+                        raw.glow();
+                        trace.rgba = raw.rgba;
+                    }
+                    trace
+                }).collect();
+                hconcat(&glowing)
+            });
             if slot.clip_markers {
                 if let (Some(raw), Some(traces)) = (&mut v.picture, traces) {
                     mark_edges(raw, traces);

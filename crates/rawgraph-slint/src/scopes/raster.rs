@@ -22,6 +22,21 @@ impl Raw {
             .then(|| Raw { width: t.width, height: t.height, rgba: t.rgba.clone() })
     }
 
+    /// Add the same glow kernel as the scope renderer to a prepared trace, preserving hue.
+    pub fn glow(&mut self) {
+        let brightness: Vec<f32> = self.rgba.chunks_exact(4).map(|p| f32::from(p[3]) / 255.0).collect();
+        let (filtered, sources) = rawgraph_scope_prep::render::glow_filter_src(&brightness, self.width, self.height);
+        let original = self.rgba.clone();
+        for (i, (&value, &source)) in filtered.iter().zip(&sources).enumerate() {
+            if brightness[i] > 0.0 || value <= 0.0 { continue; }
+            let source = source as usize;
+            let scale = value / brightness[source];
+            for channel in 0..4 {
+                self.rgba[i * 4 + channel] = (f32::from(original[source * 4 + channel]) * scale + 0.5) as u8;
+            }
+        }
+    }
+
     /// Premultiplied buffer for `Image::from_rgba8_premultiplied`.
     pub fn to_buffer(&self) -> SharedPixelBuffer<Rgba8Pixel> {
         SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&self.rgba, self.width as u32, self.height as u32)
@@ -116,6 +131,18 @@ mod tests {
 
     fn trace(w: usize, h: usize, fill: u8) -> PreparedTrace {
         PreparedTrace { width: w, height: h, rgba: vec![fill; w * h * 4], edges: Vec::new() }
+    }
+
+    #[test]
+    fn glow_spreads_premultiplied_colour_without_changing_trace() {
+        let mut raw = Raw { width: 5, height: 5, rgba: vec![0; 5 * 5 * 4] };
+        let center = (2 * 5 + 2) * 4;
+        raw.rgba[center..center + 4].copy_from_slice(&[200, 100, 50, 200]);
+        raw.glow();
+        assert_eq!(&raw.rgba[center..center + 4], &[200, 100, 50, 200]);
+        let above = (5 + 2) * 4;
+        assert_eq!(&raw.rgba[above..above + 2], &[70, 35]);
+        assert_eq!(raw.rgba[above + 3], 70);
     }
 
     #[test]

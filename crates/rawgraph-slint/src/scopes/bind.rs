@@ -65,6 +65,8 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
         hover: s.hover,
         frequency_chroma: s.frequency_chroma,
         clip_markers: s.clip_markers,
+        glow: s.glow,
+        lowpass: s.lowpass,
         planes: p.planes,
         hist_clip_lo: p.hist_clip.0,
         hist_clip_hi: p.hist_clip.1,
@@ -131,7 +133,16 @@ fn transition(panel: &Panel) -> Frame {
     f
 }
 
-/// Applies `change` to the panel, shows the new arrangement and asks for a new analysis.
+/// Glow alone is display-only; all other changes keep the existing reanalysis behaviour.
+pub(super) fn needs_reanalysis(before: &Panel, after: &Panel) -> bool {
+    let mut without_glow = after.clone();
+    for (new, old) in without_glow.slots.iter_mut().zip(&before.slots) {
+        new.glow = old.glow;
+    }
+    &without_glow != before
+}
+
+/// Applies `change` to the panel, shows the new arrangement and schedules its update.
 fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)) {
     let panel = {
         let mut inner = shared.lock();
@@ -140,7 +151,11 @@ fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)
         if inner.panel == before {
             return;
         }
-        inner.sched.rerun();
+        if needs_reanalysis(&before, &inner.panel) {
+            inner.sched.rerun();
+        } else {
+            inner.redraw = true;
+        }
         inner.panel.clone()
     };
     SETTINGS_PATH.with(|p| {
@@ -233,6 +248,8 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
                     13 => s.frequency_chroma = on,
                     14 => *s = super::layout::Slot::new(s.kind),
                     15 => s.clip_markers = on,
+                    16 => s.glow = on,
+                    17 => s.lowpass = on,
                     _ => {}
                 }
             });
@@ -250,6 +267,16 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glow_redraws_but_lowpass_reanalyses() {
+        let before = Panel::default();
+        let mut after = before.clone();
+        after.slots[0].glow = false;
+        assert!(!needs_reanalysis(&before, &after));
+        after.slots[0].lowpass = true;
+        assert!(needs_reanalysis(&before, &after));
+    }
 
     #[test]
     fn same_length_updates_rows_in_place() {

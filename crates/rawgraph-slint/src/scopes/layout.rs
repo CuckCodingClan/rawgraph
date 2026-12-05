@@ -87,11 +87,13 @@ pub struct Slot {
     pub hover: bool,
     pub frequency_chroma: bool,
     pub clip_markers: bool,
+    pub glow: bool,
+    pub lowpass: bool,
 }
 
 impl Slot {
     pub fn new(kind: Kind) -> Slot {
-        Slot { kind, waveform_mode: WaveformMode::Luma, parade_mode: ParadeMode::Rgb, hist_log: false, hist_stacked: false, freq_2d: false, vector_band: 0, vector_zoom: 0, vector_targets: false, vector_skin: true, vector_colour: true, vector_gain: 1, graticule: true, hover: true, frequency_chroma: true, clip_markers: false }
+        Slot { kind, waveform_mode: WaveformMode::Luma, parade_mode: ParadeMode::Rgb, hist_log: false, hist_stacked: false, freq_2d: false, vector_band: 0, vector_zoom: 0, vector_targets: false, vector_skin: true, vector_colour: true, vector_gain: 1, graticule: true, hover: true, frequency_chroma: true, clip_markers: false, glow: true, lowpass: false }
     }
 }
 
@@ -116,7 +118,7 @@ impl Panel {
             "band": s.vector_band, "zoom": s.vector_zoom, "targets": s.vector_targets,
             "skin": s.vector_skin, "colour": s.vector_colour, "gain": s.vector_gain,
             "graticule": s.graticule, "hover": s.hover, "frequency_chroma": s.frequency_chroma,
-            "clip_markers": s.clip_markers
+            "clip_markers": s.clip_markers, "glow": s.glow, "lowpass": s.lowpass
         })).collect();
         serde_json::json!({"layout": self.layout.index(), "slots": slots}).to_string()
     }
@@ -143,6 +145,8 @@ impl Panel {
                 s.hover = v["hover"].as_bool().unwrap_or(true);
                 s.frequency_chroma = v["frequency_chroma"].as_bool().unwrap_or(true);
                 s.clip_markers = v["clip_markers"].as_bool().unwrap_or(false);
+                s.glow = v["glow"].as_bool().unwrap_or(true);
+                s.lowpass = v["lowpass"].as_bool().unwrap_or(false);
             }
         }
         panel
@@ -164,6 +168,9 @@ impl Panel {
             frequency_2d: k == Kind::Frequency && slot.freq_2d,
             step: step.max(1),
             clipping,
+            // Glow is applied to the cached trace by the view, not by analysis.
+            glow: false,
+            lowpass: matches!(k, Kind::Waveform | Kind::Parade) && slot.lowpass,
             ..Default::default()
         };
         if k == Kind::Waveform {
@@ -274,6 +281,23 @@ mod tests {
         panel.slots[8] = Slot { vector_band: 3, vector_zoom: 2, vector_targets: true, vector_skin: false, vector_colour: false, vector_gain: 3, ..Slot::new(Kind::Vectorscope) };
         assert_eq!(Panel::from_json(&panel.to_json()), panel);
         assert_eq!(Panel::pane_settings(&panel.slots[8], 1, true).vectorscope_band, rawgraph_scopes::LumaBand::High);
+    }
+
+    #[test]
+    fn glow_and_lowpass_round_trip_and_reach_requests() {
+        let mut panel = Panel::default();
+        panel.slots[0].glow = false;
+        panel.slots[0].lowpass = true;
+        panel.slots[8] = Slot { glow: false, lowpass: true, ..Slot::new(Kind::Parade) };
+        let restored = Panel::from_json(&panel.to_json());
+        assert_eq!(restored, panel);
+        for slot in [&restored.slots[0], &restored.slots[8]] {
+            let settings = Panel::pane_settings(slot, 1, true);
+            assert!(settings.lowpass && settings.request().lowpass);
+            assert!(!settings.glow);
+        }
+        let old = Panel::from_json(r#"{"slots":[{}]}"#);
+        assert!(old.slots[0].glow && !old.slots[0].lowpass);
     }
 
     #[test]

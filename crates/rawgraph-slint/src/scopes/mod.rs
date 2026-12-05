@@ -38,6 +38,7 @@ pub struct Sampled {
 struct Inner {
     sched: Scheduler<Sampled>,
     panel: Panel,
+    redraw: bool,
 }
 
 struct Shared {
@@ -47,7 +48,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Shared {
-        Shared { inner: Mutex::new(Inner { sched: Scheduler::default(), panel: Panel::default() }), wake: Condvar::new() }
+        Shared { inner: Mutex::new(Inner { sched: Scheduler::default(), panel: Panel::default(), redraw: false }), wake: Condvar::new() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -87,8 +88,21 @@ fn spawn_thread(shared: Arc<Shared>, deliver: impl Fn(view::Frame) + Send + 'sta
             // Last analysis: (frame pointer, panel). A refinement of a frame that was sampled
             // already (step > 1) with the same panel cannot give a different picture.
             let mut done: Option<(usize, Panel)> = None;
+            let mut cached: Option<(Panel, rawgraph_scope_prep::PreparedScopes)> = None;
             let mut inner = shared.lock();
             loop {
+                if inner.redraw {
+                    inner.redraw = false;
+                    if let Some((cached_panel, prepared)) = &cached {
+                        if !bind::needs_reanalysis(cached_panel, &inner.panel) {
+                            let panel = inner.panel.clone();
+                            drop(inner);
+                            deliver(view::frame_from(&panel, prepared));
+                            inner = shared.lock();
+                            continue;
+                        }
+                    }
+                }
                 let now = Instant::now();
                 let fast = inner.panel.sample_step(FAST_STEP);
                 match inner.sched.poll(now, fast) {
@@ -101,8 +115,14 @@ fn spawn_thread(shared: Arc<Shared>, deliver: impl Fn(view::Frame) + Send + 'sta
                         drop(inner);
                         let prepared = analyze_panes(&item.image, &panel.prepare_settings(step), item.step > 1);
                         deliver(view::frame_from(&panel, &prepared));
+                        cached = Some((panel.clone(), prepared));
                         done = Some((ptr, panel));
                         inner = shared.lock();
+                        if let Some((cached_panel, _)) = &cached {
+                            if cached_panel != &inner.panel && !bind::needs_reanalysis(cached_panel, &inner.panel) {
+                                inner.redraw = true;
+                            }
+                        }
                     }
                     Poll::WaitUntil(at) => {
                         inner = shared.wake.wait_timeout(inner, at.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0;
