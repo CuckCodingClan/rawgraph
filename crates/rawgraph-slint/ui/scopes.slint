@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "types.slint";
 import { ScopeSlot, ScopesState, PlotBox, Hover, Pill, Segmented } from "scope_parts.slint";
 import { FreqView } from "scope_freq.slint";
@@ -59,6 +60,7 @@ component KindButton inherits Rectangle {
 component ScopeTile inherits Rectangle {
     in property <ScopeSlot> slot;
     in property <int> index;
+    in property <length> panel-height;
     property <[string]> kinds: ["Waveform", "Parade", "Vectorscope", "Histogram", "Frequency"];
     // Small cells drop the selector row (below 36 px) and the axis strips / labels (below 70 px). Derived from the
     // tile size, which the grid sets explicitly, so there is no layout loop.
@@ -86,14 +88,15 @@ component ScopeTile inherits Rectangle {
         }
     }
     mode-popup := PopupWindow {
-        x: max(0px, root.width - (root.slot.kind == 2 ? 210px : 170px));
+        x: max(0px, root.width - 220px);
         y: 20px;
-        width: root.slot.kind == 2 ? 208px : 168px;
-        height: root.slot.kind == 2 ? 200px : (root.slot.kind == 4 ? 95px : 72px);
+        width: 220px;
+        height: min(root.panel-height, root.slot.kind == 2 ? 200px : (root.slot.kind == 4 ? 95px : 72px));
         Rectangle {
             background: Theme.panel;
             border-width: 1px;
             border-color: Theme.line;
+            ScrollView {
             VerticalLayout {
                 padding: 5px;
                 HorizontalLayout {
@@ -153,6 +156,7 @@ component ScopeTile inherits Rectangle {
                 }
                 if root.slot.kind == 4: Pill { label: "Chroma"; active: root.slot.frequency-chroma; clicked => { ScopesState.set-mode(root.index, 13, root.slot.frequency-chroma ? 0 : 1); } }
                 Pill { label: "Reset pane settings"; clicked => { ScopesState.set-mode(root.index, 14, 1); } }
+            }
             }
         }
     }
@@ -386,6 +390,7 @@ export component ScopesPanel inherits Rectangle {
             for s[i] in ScopesState.slots: ScopeTile {
                 slot: s;
                 index: i;
+                panel-height: root.height;
                 width: (area.width - (ScopesState.cols - 1) * root.gap) / ScopesState.cols;
                 height: (area.height - (ScopesState.rows - 1) * root.gap) / ScopesState.rows;
                 x: mod(i, ScopesState.cols) * (self.width + root.gap);
