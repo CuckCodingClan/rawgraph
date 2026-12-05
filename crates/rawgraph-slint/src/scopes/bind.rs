@@ -81,7 +81,9 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
 /// Shows `frame`; keeps it for the hover texts and for the next layout / mode change.
 fn show(ui: &MainWindow, frame: Frame) {
     let st = ui.global::<ScopesState>();
-    let (cols, rows) = frame.panel.layout.grid();
+    let (cols, rows) = frame.panel.grid();
+    st.set_focus(frame.panel.focus.index());
+    st.set_show_readout(frame.panel.readout);
     st.set_layout(frame.panel.layout.index());
     st.set_cols(cols as i32);
     st.set_rows(rows as i32);
@@ -188,6 +190,28 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
         });
     });
 
+    st.on_set_area({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |w, h| {
+            if let Some(ui) = weak.upgrade() {
+                update(&ui, &shared, |p| p.auto_grid = super::layout::auto_grid(w, h));
+            }
+        }
+    });
+    st.on_set_focus({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |i| {
+            if let (Some(ui), Some(kind)) = (weak.upgrade(), Kind::from_index(i)) {
+                update(&ui, &shared, |p| p.focus = kind);
+            }
+        }
+    });
+    st.on_set_readout({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |on| {
+            if let Some(ui) = weak.upgrade() { update(&ui, &shared, |p| p.readout = on); }
+        }
+    });
     st.on_set_layout({
         let (shared, weak) = (shared.clone(), ui.as_weak());
         move |i| {

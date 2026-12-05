@@ -348,13 +348,38 @@ export component ScopesPanel inherits Rectangle {
     property <length> gap: 4px;
     property <int> hovered-layout: -1;
 
+    focus-popup := PopupWindow {
+        x: max(0px, root.width - 200px); y: 24px; width: 90px; height: 96px;
+        Rectangle {
+            background: Theme.panel; border-width: 1px; border-color: Theme.line;
+            VerticalLayout {
+                padding: 3px;
+                for name[i] in ["Wave", "Parade", "Vector", "Hist", "Freq"]: Pill {
+                    label: name; active: ScopesState.focus == i;
+                    clicked => { ScopesState.set-focus(i); focus-popup.close(); }
+                }
+            }
+        }
+    }
+    panel-popup := PopupWindow {
+        x: max(0px, root.width - 205px); y: 24px; width: 203px; height: 26px;
+        Rectangle {
+            background: Theme.panel; border-width: 1px; border-color: Theme.line;
+            Pill {
+                label: (ScopesState.show-readout ? "✓ " : "  ") + "Clip + saturation readout";
+                active: ScopesState.show-readout;
+                clicked => { ScopesState.set-readout(!ScopesState.show-readout); panel-popup.close(); }
+            }
+        }
+    }
+
     VerticalLayout {
         spacing: 4px;
         // Layout selector row: hidden when the panel is very short (the grid needs the room).
         if root.height >= 120px: HorizontalLayout {
             height: 22px;
             spacing: 2px;
-            for icon[i] in [@image-url("../../../assets/icons/layout-single.svg"), @image-url("../../../assets/icons/layout-side-by-side.svg"), @image-url("../../../assets/icons/layout-2x2.svg"), @image-url("../../../assets/icons/layout-four-stacked.svg"), @image-url("../../../assets/icons/layout-3x3.svg"), @image-url("../../../assets/icons/layout-four-stacked.svg")]: Rectangle {
+            for icon[i] in [@image-url("../../../assets/icons/layout-single.svg"), @image-url("../../../assets/icons/layout-side-by-side.svg"), @image-url("../../../assets/icons/layout-2x2.svg"), @image-url("../../../assets/icons/layout-four-stacked.svg"), @image-url("../../../assets/icons/layout-3x3.svg"), @image-url("../../../assets/icons/layout-four-stacked.svg"), @image-url("../../../assets/icons/layout-2x2.svg")]: Rectangle {
                 width: 26px;
                 border-radius: 3px;
                 border-width: ScopesState.layout == i ? 1px : 0px;
@@ -374,6 +399,7 @@ export component ScopesPanel inherits Rectangle {
                     stroke: ScopesState.layout == i ? Theme.accent : Theme.dim;
                     stroke-width: 1px;
                 }
+                if i == 6: Text { x: 16px; y: 10px; text: "A"; color: Theme.accent; font-size: 9px; }
                 ta := TouchArea {
                     clicked => { ScopesState.set-layout(i); }
                     changed has-hover => { root.hovered-layout = self.has-hover ? i : (root.hovered-layout == i ? -1 : root.hovered-layout); }
@@ -382,14 +408,27 @@ export component ScopesPanel inherits Rectangle {
             // Name of the layout under the pointer (stands in for a tooltip).
             Rectangle { width: 6px; }
             Text {
-                text: root.hovered-layout >= 0 ? ["Single", "Side by side", "2 × 2 grid", "Four stacked", "3 × 3 grid", "Row of four"][root.hovered-layout] : "";
+                text: root.hovered-layout >= 0 ? ["Single", "Side by side", "2 × 2 grid", "Four stacked", "3 × 3 grid", "Row of four", "Auto"][root.hovered-layout] : "";
                 color: Theme.dim;
                 font-size: 10px;
                 vertical-alignment: center;
             }
             Rectangle { }
+            if ScopesState.layout == 6: KindButton {
+                width: 65px;
+                label: ["Wave", "Parade", "Vector", "Hist", "Freq"][ScopesState.focus];
+                clicked => { focus-popup.show(); }
+            }
+            Rectangle {
+                width: 22px;
+                background: menu-touch.has-hover ? #ffffff20 : transparent;
+                Text { text: "⋯"; color: Theme.text; font-size: 17px; horizontal-alignment: center; vertical-alignment: center; }
+                menu-touch := TouchArea { clicked => { panel-popup.show(); } }
+            }
         }
         area := Rectangle {
+            changed width => { ScopesState.set-area(self.width / 1px, self.height / 1px); }
+            changed height => { ScopesState.set-area(self.width / 1px, self.height / 1px); }
             vertical-stretch: 1;
             for s[i] in ScopesState.slots: ScopeTile {
                 slot: s;
@@ -402,7 +441,7 @@ export component ScopesPanel inherits Rectangle {
         }
         // Clipping / saturation readout: coloured pieces; hidden when the panel is short.
         // Shown from the panel height (not the grid area: that would be a layout loop).
-        if root.height >= 160px: HorizontalLayout {
+        if root.height >= 160px && ScopesState.show-readout: HorizontalLayout {
             height: 14px;
             spacing: 0px;
             for s in ScopesState.spans: Text {
@@ -415,6 +454,6 @@ export component ScopesPanel inherits Rectangle {
             Rectangle { }
         }
         // 4 px above the status bar.
-        if root.height >= 160px: Rectangle { height: 4px; }
+        if root.height >= 160px && ScopesState.show-readout: Rectangle { height: 4px; }
     }
 }
