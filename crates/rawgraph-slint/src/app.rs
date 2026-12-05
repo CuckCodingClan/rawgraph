@@ -454,6 +454,25 @@ mod tests {
     }
 
     #[test]
+    fn setting_source_folder_does_not_scan_on_the_calling_thread() {
+        let dir = scratch("source-async");
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("new.jpg"), b"not an image").unwrap();
+        let (lib, id) = seeded(&dir, &photos);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let source = app.graph().unwrap().nodes().find(|n| n.kind == NodeKind::Source).unwrap().id;
+        let before = app.project.as_ref().unwrap().images().len();
+        assert!(app.set_source_folder_for(source, Some(other.to_string_lossy().into_owned())));
+        assert_eq!(app.project.as_ref().unwrap().images().len(), before);
+        assert_eq!(crate::source_controls::folder_of(app.graph().unwrap().node(source).unwrap()).0.as_deref(), other.to_str());
+        assert!(app.dirty);
+    }
+
+    #[test]
     fn exposure_edit_changes_the_graph_the_viewer_renders() {
         use rawgraph_engine::{CancelToken, Evaluator};
         let dir = scratch("edit-pixels");
