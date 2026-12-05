@@ -107,6 +107,8 @@ export component MainWindow inherits Window {
     callback open-project(string);
     callback select-image(int);
     callback gallery-key(string) -> bool;
+    // Wheel over the viewer: step the selection by +1 / -1 in gallery order.
+    callback viewer-navigate(int);
     callback gallery-filter(int, int, int, int, bool);
     callback gallery-visible-range(int, int);
     in property <bool> mode-shown;
@@ -232,6 +234,7 @@ export component MainWindow inherits Window {
                     photo: root.photo;
                     image-id: root.gallery-selected;
                     key(t) => { root.gallery-key(t) }
+                    navigate(step) => { root.viewer-navigate(step); }
                 }
                 GraphPanel {
                     x: 0px;
