@@ -77,6 +77,10 @@ impl App {
     /// yet is scanned into it (on this thread, like a small import).
     pub fn set_source_folder(&mut self, folder: Option<String>) -> bool {
         let Some(id) = self.node else { return false };
+        self.set_source_folder_for(id, folder)
+    }
+
+    pub fn set_source_folder_for(&mut self, id: rawgraph_core::NodeId, folder: Option<String>) -> bool {
         let recursive = self.graph().and_then(|g| g.node(id)).is_some_and(folder_of_recursive);
         let Some(p) = self.project.as_mut() else { return false };
         if !p.graph.node_mut(id).is_some_and(|n| write_folder(n, folder.clone())) {

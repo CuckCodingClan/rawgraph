@@ -7,6 +7,7 @@ mod curve_logic;
 pub mod display_profile;
 mod editor_logic;
 mod editors;
+mod file_drop;
 mod gallery;
 mod gpu;
 mod graph_edit;
@@ -459,6 +460,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         visible: 0..0,
         thumb_epoch: Arc::new(AtomicU64::new(0)),
     }));
+    file_drop::install(&ui, &ctx);
     render::set_render_hook({
         let ctx = Rc::downgrade(&ctx);
         move || {

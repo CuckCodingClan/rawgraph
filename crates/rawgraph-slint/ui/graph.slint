@@ -4,6 +4,11 @@ import { RgIcon, Icons } from "widgets.slint";
 // Everything the node graph canvas exchanges with Rust (src/graph_glue.rs, src/graph_view.rs).
 // Pointer coordinates are canvas-local; pan, zoom and hit testing live in Rust.
 export global GraphState {
+    in-out property <bool> drop-hover;
+    in-out property <length> canvas-x;
+    in-out property <length> canvas-y;
+    in-out property <length> canvas-w;
+    in-out property <length> canvas-h;
     in property <[GNode]> nodes;
     in property <[GPort]> ports;
     in property <[GWire]> wires;
@@ -45,9 +50,25 @@ export component GraphPanel inherits Rectangle {
     background: #17181c;
     clip: true;
     in-out property <bool> help-open: false;
-    changed width => { GraphState.resized(root.width, root.height); }
-    changed height => { GraphState.resized(root.width, root.height); }
-    init => { GraphState.resized(root.width, root.height); }
+    function report-canvas() {
+        GraphState.canvas-x = root.absolute-position.x;
+        GraphState.canvas-y = root.absolute-position.y;
+        GraphState.canvas-w = root.width;
+        GraphState.canvas-h = root.height;
+    }
+    if GraphState.drop-hover: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: #4aab6640;
+        border-width: 2px;
+        border-color: #78e68c;
+    }
+    changed absolute-position => { root.report-canvas(); }
+    changed width => { root.report-canvas(); GraphState.resized(root.width, root.height); }
+    changed height => { root.report-canvas(); GraphState.resized(root.width, root.height); }
+    init => { root.report-canvas(); GraphState.resized(root.width, root.height); }
 
     function button-id(b: PointerEventButton) -> int {
         return b == PointerEventButton.left ? 0 : b == PointerEventButton.middle ? 1 : b == PointerEventButton.right ? 2 : 3;

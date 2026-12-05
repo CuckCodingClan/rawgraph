@@ -522,6 +522,68 @@ fn add_node(ui: &MainWindow, c: &mut Ctx, kind: NodeKind, pos: [f32; 2]) {
     graph_edited(ui, c);
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum DropAction {
+    SetSourceFolder,
+    NewSource,
+    Ignore,
+}
+
+fn drop_action(hit: Option<NodeKind>, is_dir: bool) -> DropAction {
+    if !is_dir {
+        return DropAction::Ignore;
+    }
+    match hit {
+        Some(NodeKind::Source) => DropAction::SetSourceFolder,
+        Some(_) => DropAction::Ignore,
+        None => DropAction::NewSource,
+    }
+}
+
+/// Import folders at a canvas-local position, using the same Source path as the picker.
+pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], position: [f32; 2]) {
+    use graph_view::Hit;
+    let hit = match c.graph.geo.hit(&c.graph.inter.view, position) {
+        Hit::Node(id) | Hit::Port { node: id, .. } => Some(id),
+        _ => None,
+    };
+    let kind = hit.and_then(|id| c.app.graph()?.node(id).map(|node| node.kind));
+    let at = c.graph.inter.view.to_graph(position);
+    let mut created = 0;
+    let mut changed = false;
+    for path in paths {
+        let folder = Some(path.to_string_lossy().into_owned());
+        match drop_action(kind, path.is_dir()) {
+            DropAction::SetSourceFolder => {
+                if let Some(id) = hit {
+                    changed |= c.app.set_source_folder_for(id, folder);
+                }
+            }
+            DropAction::NewSource => {
+                let Some(id) = c.app.add_node(NodeKind::Source, [at[0], at[1] + created as f32 * 160.0]) else { continue };
+                if let Some(group) = c.graph.nav.level() {
+                    if let Err(e) = c.app.edit_graph(|g| g.adopt(group, &[id]).map_err(|e| e.to_string())) {
+                        say(ui, c, e);
+                    }
+                }
+                c.app.set_source_folder_for(id, folder);
+                c.graph.sel.replace(id);
+                created += 1;
+                changed = true;
+            }
+            DropAction::Ignore => {}
+        }
+    }
+    if changed {
+        graph_edited(ui, c);
+        if created > 0 {
+            sync_primary(ui, c);
+        }
+        crate::refresh_gallery(ui, c);
+        request_render(c);
+    }
+}
+
 /// Project opened: level, selection, history and view start over.
 pub fn project_opened(c: &mut Ctx) {
     c.graph.wire = None;
@@ -538,5 +600,18 @@ pub fn project_opened(c: &mut Ctx) {
     c.graph.inter.pan_key = false;
     if let Some(g) = c.app.project.as_ref().map(|p| &p.graph) {
         c.graph.history.reset(g);
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn folder_action_respects_node_kind_and_file_type() {
+        assert_eq!(drop_action(Some(NodeKind::Source), true), DropAction::SetSourceFolder);
+        assert_eq!(drop_action(None, true), DropAction::NewSource);
+        assert_eq!(drop_action(Some(NodeKind::Exposure), true), DropAction::Ignore);
+        assert_eq!(drop_action(None, false), DropAction::Ignore);
     }
 }
