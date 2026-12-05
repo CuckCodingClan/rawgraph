@@ -20,6 +20,7 @@ thread_local! {
     /// would rebuild every tile 30 times a second during Live Capture and close an open kind or
     /// mode popup.
     static SLOTS: RefCell<Option<Rc<VecModel<ScopeSlot>>>> = const { RefCell::new(None) };
+    static PLOT_SIZES: RefCell<Vec<(f32, f32)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Puts `rows` into `model` in place: same length -> row updates only (the repeater keeps its
@@ -69,24 +70,27 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
 }
 
 /// Shows `frame`; keeps it for the hover texts and for the next layout / mode change.
-fn show(ui: &MainWindow, frame: Frame) {
+fn show(ui: &MainWindow, mut frame: Frame) {
+    PLOT_SIZES.with(|sizes| {
+        for (pane, &(w, h)) in frame.panes.iter_mut().zip(sizes.borrow().iter()) {
+            pane.resize_curves(w, h);
+        }
+    });
     let st = ui.global::<ScopesState>();
     let (cols, rows) = frame.panel.layout.grid();
     st.set_layout(frame.panel.layout.index());
     st.set_cols(cols as i32);
     st.set_rows(rows as i32);
+    LAST.with(|l| *l.borrow_mut() = Some(frame.clone()));
     let rows: Vec<ScopeSlot> = frame.panes.iter().map(slot_of).collect();
-    SLOTS.with(|m| {
-        let mut m = m.borrow_mut();
-        match m.as_ref() {
-            Some(model) => update_rows(model, rows),
-            None => {
-                let model = Rc::new(VecModel::from(rows));
-                st.set_slots(ModelRc::from(model.clone()));
-                *m = Some(model);
-            }
-        }
-    });
+    let model = SLOTS.with(|m| m.borrow().clone());
+    if let Some(model) = model {
+        update_rows(&model, rows);
+    } else {
+        let model = Rc::new(VecModel::from(rows));
+        SLOTS.with(|m| *m.borrow_mut() = Some(model.clone()));
+        st.set_slots(ModelRc::from(model));
+    }
     st.set_readout(SharedString::from(frame.readout.as_str()));
     let spans: Vec<ReadoutSpan> = frame
         .spans
@@ -97,7 +101,6 @@ fn show(ui: &MainWindow, frame: Frame) {
         })
         .collect();
     st.set_spans(ModelRc::new(VecModel::from(spans)));
-    LAST.with(|l| *l.borrow_mut() = Some(frame));
 }
 
 /// The frame to show right after a panel change: new slots, pictures of the previous frame kept
@@ -152,6 +155,30 @@ pub fn init(ui: &MainWindow) {
     if super::HANDLE.set(shared.clone()).is_err() {
         return;
     }
+    st.on_plot_size(|slot, w, h| {
+        let Ok(i) = usize::try_from(slot) else { return };
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 || i >= 9 { return; }
+        let changed = PLOT_SIZES.with(|sizes| {
+            let mut sizes = sizes.borrow_mut();
+            if sizes.len() <= i { sizes.resize(i + 1, (1.0, 1.0)); }
+            if sizes[i] == (w, h) { return false; }
+            sizes[i] = (w, h);
+            true
+        });
+        if !changed { return; }
+        let row = LAST.with(|last| {
+            let mut last = last.borrow_mut();
+            let pane = last.as_mut()?.panes.get_mut(i)?;
+            pane.resize_curves(w, h);
+            Some(slot_of(pane))
+        });
+        if let Some(row) = row {
+            let model = SLOTS.with(|slots| slots.borrow().clone());
+            if let Some(model) = model {
+                if i < model.row_count() { model.set_row_data(i, row); }
+            }
+        }
+    });
     show(ui, view::empty_frame(&Panel::default()));
 
     let weak = ui.as_weak();

@@ -30,10 +30,13 @@ pub fn line_pairs(share: f32, width: u32, height: u32) -> f32 {
     share * 0.5 * width.max(height) as f32
 }
 
-/// Polyline of a radial spectrum in a plot of `w` x `h` pixels (y down): ring centres over
-/// the share of Nyquist, amplitudes on the log axis.
+/// Polyline of a radial spectrum in a plot of `w` x `h` pixels (y down): first and last
+/// bins span the share of Nyquist, amplitudes on the log axis.
 pub fn curve_points(values: &[f32], w: f32, h: f32) -> Vec<(f32, f32)> {
-    values.iter().enumerate().map(|(i, &v)| (ring_x(i, values.len()) * w, (1.0 - amp_to_t(v)) * h)).collect()
+    values.iter().enumerate().map(|(i, &v)| {
+        let x = if values.len() > 1 { i as f32 * w / (values.len() - 1) as f32 } else { 0.0 };
+        (x, ((1.0 - amp_to_t(v)) * h).min((h - 1.0).max(0.0)))
+    }).collect()
 }
 
 /// The polyline as SVG path commands.
@@ -57,15 +60,10 @@ pub fn noise_text(noise: [Option<f32>; 3]) -> String {
 /// "Resolution 72 % of Nyquist · measured at 2560×1707".
 pub fn resolution_text(resolution: Option<f32>, width: u32, height: u32) -> String {
     let r = match resolution {
-        Some(r) => format!("Resolution {:.0} % of Nyquist", r * 100.0),
+        Some(r) => format!("Resolution {:.0} % of Nyquist ({:.0} lp)", r * 100.0, line_pairs(r, width, height)),
         None => "Resolution –".to_owned(),
     };
-    format!("{r} · measured at {width}×{height}")
-}
-
-/// Label at the right end of the x axis ("100 % · 1280 lp").
-pub fn axis_end_label(width: u32, height: u32) -> String {
-    if width == 0 { "100 %".to_owned() } else { format!("100 % · {:.0} lp", line_pairs(1.0, width, height)) }
+    format!("{r} · Nyquist {:.0} lp · measured at {width}×{height}", line_pairs(1.0, width, height))
 }
 
 /// Hover text on the curve.
@@ -132,27 +130,15 @@ mod tests {
 
     #[test]
     fn curve_polyline_coordinates() {
-        // 4 rings: x at 1/8, 3/8, 5/8, 7/8 of the viewbox; 1 code = one decade above the floor.
-        let pts = curve_points(&[0.1, 1.0, 10.0, 1000.0], 1000.0, 1000.0);
-        let xs: Vec<f32> = pts.iter().map(|p| p.0).collect();
-        assert_eq!(xs, [125.0, 375.0, 625.0, 875.0]);
-        assert!((pts[0].1 - 1000.0).abs() < 1e-3, "floor at the bottom");
-        assert!((pts[1].1 - 750.0).abs() < 1e-2, "{:?}", pts[1]);
-        assert!((pts[2].1 - 500.0).abs() < 1e-2);
-        assert!(pts[3].1.abs() < 1e-3, "1000 codes at the top");
-        assert_eq!(curve_commands(&[0.1, 1000.0], 1000.0, 1000.0), "M 250.0 1000.0 L 750.0 0.0");
+        assert_eq!(curve_commands(&[1000.0, 0.1], 600.0, 188.0), "M 0.0 0.0 L 600.0 187.0");
         assert_eq!(curve_commands(&[], 10.0, 10.0), "");
-        // Non-square plot: x and y scale independently.
-        assert_eq!(curve_commands(&[0.1, 1000.0], 200.0, 50.0), "M 50.0 50.0 L 150.0 0.0");
     }
 
     #[test]
     fn texts_match_egui() {
         assert_eq!(noise_text([Some(2.14), None, Some(0.91)]), "Noise Y 2.1 · Cb – · Cr 0.9 codes");
-        assert_eq!(resolution_text(Some(0.724), 2560, 1707), "Resolution 72 % of Nyquist · measured at 2560×1707");
-        assert_eq!(resolution_text(None, 8, 4), "Resolution – · measured at 8×4");
-        assert_eq!(axis_end_label(2560, 1707), "100 % · 1280 lp");
-        assert_eq!(axis_end_label(0, 0), "100 %");
+        assert_eq!(resolution_text(Some(0.25), 1548, 1032), "Resolution 25 % of Nyquist (194 lp) · Nyquist 774 lp · measured at 1548×1032");
+        assert_eq!(resolution_text(None, 8, 4), "Resolution – · Nyquist 4 lp · measured at 8×4");
         assert_eq!(spectrum_hover_text(0.5, 0.5), "fx +0 %  fy +0 % Nyquist");
         let h = FreqHover { luma: vec![3.0; 10], width: 2560, height: 1707 };
         // x = 0.5 lies in ring 5 of 10, whose centre is 55 % (same as egui's freq_view).

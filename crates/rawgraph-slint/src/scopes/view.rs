@@ -16,7 +16,8 @@ pub struct PaneView {
     pub picture: Option<Raw>,
     /// Parade columns.
     pub planes: i32,
-    /// Frequency curves (SVG path commands in a 1000 x 1000 box).
+    /// Radial amplitudes retained so the UI can regenerate paths for each plot size.
+    pub radial: [Vec<f32>; 3],
     pub curves: [String; 3],
     /// Fractions of the plot, -1 when absent.
     pub noise_line: f32,
@@ -36,6 +37,7 @@ impl PaneView {
             slot,
             picture: None,
             planes: 3,
+            radial: Default::default(),
             curves: Default::default(),
             noise_line: -1.0,
             res_line: -1.0,
@@ -45,6 +47,10 @@ impl PaneView {
             hover: FreqHover::default(),
             hist_clip: (false, false),
         }
+    }
+
+    pub fn resize_curves(&mut self, w: f32, h: f32) {
+        self.curves = self.radial.each_ref().map(|values| freq::curve_commands(values, w, h));
     }
 }
 
@@ -129,10 +135,10 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
         Kind::Frequency => {
             if let Some(f) = &p.frequency {
                 let a = &f.analysis;
-                v.curves = [0, 1, 2].map(|c| freq::curve_commands(&a.radial[c], 1000.0, 1000.0));
+                v.radial = a.radial.clone();
+                v.resize_curves(1000.0, 1000.0);
                 v.noise_line = a.noise[0].filter(|n| *n > 0.0).map_or(-1.0, |n| 1.0 - freq::amp_to_t(n));
                 v.res_line = a.resolution.unwrap_or(-1.0);
-                v.axis_end = freq::axis_end_label(a.width, a.height);
                 v.noise_text = freq::noise_text(a.noise);
                 v.res_text = freq::resolution_text(a.resolution, a.width, a.height);
                 v.hover = FreqHover { luma: a.radial[0].clone(), width: a.width, height: a.height };
@@ -212,10 +218,22 @@ mod tests {
         assert!(curve.curves[0].starts_with("M ") && curve.picture.is_none());
         assert!(curve.noise_text.starts_with("Noise Y "), "{}", curve.noise_text);
         assert!(curve.res_text.contains("measured at 256×64"), "{}", curve.res_text);
-        assert!(curve.axis_end.starts_with("100 % · "));
+        assert_eq!(curve.axis_end, "100 %");
         assert!(!curve.hover.luma.is_empty());
         let s = two_d.picture.as_ref().expect("2D spectrum");
         assert_eq!(s.width, s.height);
+    }
+
+    #[test]
+    fn resizing_one_pane_regenerates_only_its_curves() {
+        let mut panes = [PaneView::empty(Slot::new(Kind::Frequency)), PaneView::empty(Slot::new(Kind::Frequency))];
+        panes[0].radial[0] = vec![1000.0, 0.1];
+        panes[1].radial[0] = vec![1000.0, 0.1];
+        panes[0].resize_curves(600.0, 188.0);
+        panes[1].resize_curves(200.0, 50.0);
+        panes[0].resize_curves(300.0, 100.0);
+        assert_eq!(panes[0].curves[0], "M 0.0 0.0 L 300.0 99.0");
+        assert_eq!(panes[1].curves[0], "M 0.0 0.0 L 200.0 49.0");
     }
 
     #[test]
