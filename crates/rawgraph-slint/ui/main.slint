@@ -340,7 +340,7 @@ export component MainWindow inherits Window {
             width: root.width;
             height: Theme.status-h;
             background: Theme.panel;
-            Rectangle { height: 1px; background: Theme.line; }
+            Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.line; }
             HorizontalLayout {
                 padding-left: Theme.s4;
                 padding-right: Theme.s3;
@@ -349,7 +349,7 @@ export component MainWindow inherits Window {
                 if root.status-warn: RgIcon { source: Icons.info; width: 1rem; tint: Theme.warn; }
                 Text {
                     text: root.status;
-                    color: root.status-warn ? Theme.warn : Theme.dim;
+                    color: root.status-warn ? Theme.warn : #a9aeb8;
                     font-size: Theme.font-s;
                     vertical-alignment: center;
                     overflow: elide;
@@ -359,9 +359,9 @@ export component MainWindow inherits Window {
                 // Project Manager
                 IconButton {
                     icon: Icons.home;
-                    icon-size: 1rem;
-                    width: 1.8rem;
-                    height: parent.height - 4px;
+                    icon-size: 20px;
+                    width: 30px;
+                    height: parent.height - 6px;
                     clicked => { root.show-picker(); }
                 }
             }
