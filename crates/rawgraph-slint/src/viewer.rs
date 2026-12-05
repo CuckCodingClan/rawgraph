@@ -65,13 +65,13 @@ pub fn wheel_scale(scale: f32, delta: f32, fit: f32, dpr: f32) -> f32 {
     clamp_scale(scale * wheel_factor(delta), fit, dpr)
 }
 
-/// Readout: "Fit · 23 %" while fitted, otherwise "100 %".
+/// Readout: "Fit · 23%" while fitted, otherwise "100%".
 pub fn readout(fitted: bool, scale: f32, dpr: f32) -> String {
     let pct = (scale * dpr * 100.0).round() as i32;
     if fitted {
-        format!("Fit · {pct} %")
+        format!("Fit · {pct}%")
     } else {
-        format!("{pct} %")
+        format!("{pct}%")
     }
 }
 
@@ -120,8 +120,8 @@ mod tests {
 
     #[test]
     fn readout_text() {
-        assert_eq!(readout(true, 0.23, 1.0), "Fit · 23 %");
-        assert_eq!(readout(false, 0.5, 2.0), "100 %");
-        assert_eq!(readout(false, 1.0, 1.5), "150 %");
+        assert_eq!(readout(true, 0.23, 1.0), "Fit · 23%");
+        assert_eq!(readout(false, 0.5, 2.0), "100%");
+        assert_eq!(readout(false, 1.0, 1.5), "150%");
     }
 }

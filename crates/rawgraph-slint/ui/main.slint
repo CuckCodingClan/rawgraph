@@ -163,7 +163,7 @@ export component MainWindow inherits Window {
                 padding-top: 3px;
                 padding-bottom: 3px;
                 spacing: Theme.s2;
-                RgIcon { source: Icons.home; width: 16px; height: 16px; tint: Theme.dim; }
+                // The status bar's home icon opens the project picker; no duplicate glyph here.
                 Text {
                     text: root.project-name == "" ? "RawGraph" : root.project-name;
                     color: Theme.text;
