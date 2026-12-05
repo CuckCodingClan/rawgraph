@@ -206,6 +206,7 @@ component ScopeTile inherits Rectangle {
                     picture: root.slot.picture;
                     LevelLines { visible: root.slot.graticule; width: parent.width; height: parent.height; }
                     for k in root.slot.planes - 1: Rectangle {
+                        visible: root.slot.graticule;
                         x: parent.width * (k + 1) / root.slot.planes;
                         width: 1px;
                         height: parent.height;
