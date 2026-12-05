@@ -83,11 +83,14 @@ pub struct Slot {
     pub vector_skin: bool,
     pub vector_colour: bool,
     pub vector_gain: i32,
+    pub graticule: bool,
+    pub hover: bool,
+    pub frequency_chroma: bool,
 }
 
 impl Slot {
     pub fn new(kind: Kind) -> Slot {
-        Slot { kind, waveform_mode: WaveformMode::Luma, parade_mode: ParadeMode::Rgb, hist_log: false, hist_stacked: false, freq_2d: false, vector_band: 0, vector_zoom: 0, vector_targets: false, vector_skin: true, vector_colour: true, vector_gain: 1 }
+        Slot { kind, waveform_mode: WaveformMode::Luma, parade_mode: ParadeMode::Rgb, hist_log: false, hist_stacked: false, freq_2d: false, vector_band: 0, vector_zoom: 0, vector_targets: false, vector_skin: true, vector_colour: true, vector_gain: 1, graticule: true, hover: true, frequency_chroma: true }
     }
 }
 
@@ -110,7 +113,8 @@ impl Panel {
             "parade": [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].iter().position(|m| *m == s.parade_mode).unwrap_or(0),
             "hist_log": s.hist_log, "hist_stacked": s.hist_stacked, "freq_2d": s.freq_2d,
             "band": s.vector_band, "zoom": s.vector_zoom, "targets": s.vector_targets,
-            "skin": s.vector_skin, "colour": s.vector_colour, "gain": s.vector_gain
+            "skin": s.vector_skin, "colour": s.vector_colour, "gain": s.vector_gain,
+            "graticule": s.graticule, "hover": s.hover, "frequency_chroma": s.frequency_chroma
         })).collect();
         serde_json::json!({"layout": self.layout.index(), "slots": slots}).to_string()
     }
@@ -133,6 +137,9 @@ impl Panel {
                 s.vector_skin = v["skin"].as_bool().unwrap_or(s.vector_skin);
                 s.vector_colour = v["colour"].as_bool().unwrap_or(s.vector_colour);
                 s.vector_gain = v["gain"].as_i64().unwrap_or(1).clamp(0, 3) as i32;
+                s.graticule = v["graticule"].as_bool().unwrap_or(true);
+                s.hover = v["hover"].as_bool().unwrap_or(true);
+                s.frequency_chroma = v["frequency_chroma"].as_bool().unwrap_or(true);
             }
         }
         panel

@@ -22,18 +22,21 @@ export component FreqView inherits Rectangle {
         height: root.plot-h;
         PlotBox {
             for amp[i] in ["0.1", "1", "10", "100", "1000"]: Rectangle {
+                visible: root.slot.graticule;
                 y: min((1 - i / 4) * parent.height, parent.height - 1px);
                 width: parent.width;
                 height: 1px;
                 background: #ffffff28;
             }
             for i in 5: Rectangle {
+                visible: root.slot.graticule;
                 x: min(i * parent.width / 4, parent.width - 1px);
                 width: 1px;
                 height: parent.height;
                 background: (i == 0 || i == 4) ? #ffffff50 : #ffffff28;
             }
             Path {
+                visible: root.slot.frequency-chroma;
                 width: parent.width;
                 height: parent.height;
                 viewbox-width: 1000;
@@ -43,6 +46,7 @@ export component FreqView inherits Rectangle {
                 stroke-width: 1px;
             }
             Path {
+                visible: root.slot.frequency-chroma;
                 width: parent.width;
                 height: parent.height;
                 viewbox-width: 1000;
@@ -79,6 +83,7 @@ export component FreqView inherits Rectangle {
                 stroke-width: 1.4px;
             }
             Hover {
+                enabled: root.slot.hover;
                 text(fx, fy) => { ScopesState.freq-hover(root.index, fx) }
             }
         }
@@ -111,6 +116,7 @@ export component FreqView inherits Rectangle {
             Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: #ffffff40; }
             Rectangle { y: parent.height / 2; width: parent.width; height: 1px; background: #ffffff40; }
             Hover {
+                enabled: root.slot.hover;
                 text(fx, fy) => { "fx \{Math.round((fx - 0.5) * 200)} %  fy \{Math.round((fy - 0.5) * 200)} % Nyquist" }
             }
         }

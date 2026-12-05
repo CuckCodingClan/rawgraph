@@ -61,6 +61,9 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
         vector_skin: s.vector_skin,
         vector_colour: s.vector_colour,
         vector_gain: s.vector_gain,
+        graticule: s.graticule,
+        hover: s.hover,
+        frequency_chroma: s.frequency_chroma,
         planes: p.planes,
         hist_clip_lo: p.hist_clip.0,
         hist_clip_hi: p.hist_clip.1,
@@ -224,6 +227,10 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
                     8 => s.vector_skin = on,
                     9 => s.vector_colour = on,
                     10 => s.vector_gain = value.clamp(0, 3),
+                    11 => s.graticule = on,
+                    12 => s.hover = on,
+                    13 => s.frequency_chroma = on,
+                    14 => *s = super::layout::Slot::new(s.kind),
                     _ => {}
                 }
             });

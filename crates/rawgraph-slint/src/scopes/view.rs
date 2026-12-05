@@ -200,6 +200,24 @@ mod tests {
     }
 
     #[test]
+    fn zoomed_target_matches_zoomed_trace_pixel() {
+        let slot = Slot { vector_zoom: 1, ..Slot::new(Kind::Vectorscope) };
+        let (u, v) = target_positions(0.25)[0];
+        let x = (u * VECTORSCOPE_SIZE as f32) as usize;
+        let y = (v * VECTORSCOPE_SIZE as f32) as usize;
+        let mut rgba = vec![0; VECTORSCOPE_SIZE * VECTORSCOPE_SIZE * 4];
+        rgba[(y * VECTORSCOPE_SIZE + x) * 4 + 3] = 255;
+        let trace = rawgraph_scope_prep::PreparedTrace { width: VECTORSCOPE_SIZE, height: VECTORSCOPE_SIZE, rgba, edges: vec![] };
+        let mut prepared = rawgraph_scope_prep::prepare(&rawgraph_scopes::ScopeSet::default(), &Default::default());
+        prepared.vectorscope = Some(trace);
+        let picture = pane_view(&slot, &prepared).picture.unwrap();
+        let dx = ((u - 0.5) * 2.0 + 0.5) * VECTORSCOPE_SIZE as f32;
+        let dy = ((v - 0.5) * 2.0 + 0.5) * VECTORSCOPE_SIZE as f32;
+        assert!(dx >= 0.0 && dx < VECTORSCOPE_SIZE as f32 && dy >= 0.0 && dy < VECTORSCOPE_SIZE as f32);
+        assert_eq!(picture.rgba[((dy as usize * VECTORSCOPE_SIZE + dx as usize) * 4) + 3], 255);
+    }
+
+    #[test]
     fn default_panel_gives_four_pictures_and_a_readout() {
         let f = frame(&Panel::default(), 256);
         assert_eq!(f.panes.len(), 4);
