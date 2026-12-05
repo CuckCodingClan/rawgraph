@@ -4,6 +4,9 @@
 //! Matrices are derived in f64 from primaries instead of being pasted in, and
 //! the tests pin them against published values.
 
+mod display_profile;
+pub use display_profile::{DisplayProfile, DISPLAY_LUT_SIZE};
+
 pub type Mat3 = [[f64; 3]; 3];
 
 /// ACEScg (AP1) RGB -> CIE XYZ, ACES white.
