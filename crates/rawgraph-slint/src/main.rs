@@ -443,6 +443,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         visible: 0..0,
         thumb_epoch: Arc::new(AtomicU64::new(0)),
     }));
+    render::set_render_hook({
+        let ctx = Rc::downgrade(&ctx);
+        move || {
+            if let Some(ctx) = ctx.upgrade() {
+                if let Ok(c) = ctx.try_borrow() { request_render(&c); }
+            }
+        }
+    });
+    display_profile::on_change(|p| render::set_viewer_profile(p.clone()));
     // Choosing a frequency scope needs every pixel: render the current image again.
     scopes::set_resample_hook({
         let ctx = ctx.clone();
