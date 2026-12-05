@@ -107,7 +107,7 @@ export component MetadataPanel inherits Rectangle {
         height: max(0px, parent.height - Theme.header-h);
         padding: 8px;
         spacing: 6px;
-        alignment: start;
+        // Stretch (default): the ScrollView takes the rest; `start` would clip it to its preferred size.
         if MetadataState.show-all: Rectangle {
             height: 24px;
             background: Theme.bg;

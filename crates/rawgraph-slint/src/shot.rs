@@ -13,6 +13,13 @@ const DELAY: Duration = Duration::from_secs(5);
 
 /// Starts the one-shot timer. Keep the returned timer alive until `run()` ends.
 pub fn install(ui: &MainWindow, path: PathBuf) -> slint::Timer {
+    // Without a window manager (Xvfb) the window would come up at the platform default size.
+    let size = std::env::var("RAWGRAPH_SHOT_SIZE").ok().and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
+    });
+    let (w, h) = size.unwrap_or((1600.0, 900.0));
+    ui.window().set_size(slint::LogicalSize::new(w, h));
     let timer = slint::Timer::default();
     let weak = ui.as_weak();
     timer.start(slint::TimerMode::SingleShot, DELAY, move || {

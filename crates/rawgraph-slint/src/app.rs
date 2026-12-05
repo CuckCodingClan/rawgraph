@@ -395,7 +395,11 @@ mod tests {
         // Source -> Exposure -> Output, so there is a node with a slider to edit.
         let ids = p.graph.children(None);
         let (source, output) = (ids[0], ids[1]);
-        let exposure = p.graph.add_node(rawgraph_core::NodeKind::Exposure, [150.0, 0.0]);
+        // Spaced for the 196-unit node width (egui and Slint): Source at 0, Exposure, Output.
+        let exposure = p.graph.add_node(rawgraph_core::NodeKind::Exposure, [260.0, 0.0]);
+        if let Some(n) = p.graph.node_mut(output) {
+            n.pos = [520.0, 0.0];
+        }
         p.graph.connect(source, exposure, 0).unwrap();
         p.graph.connect(exposure, output, 0).unwrap();
         lib.save(&mut p, "seed").unwrap();
