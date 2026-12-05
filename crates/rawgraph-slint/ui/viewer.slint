@@ -15,8 +15,8 @@ export global ViewerLogic {
     pure callback clamp-scale(float, float, float) -> float;
     // scale, wheel delta, fit, dpr -> scale
     pure callback wheel-scale(float, float, float, float) -> float;
-    // fitted, scale, dpr -> text
-    pure callback readout(bool, float, float) -> string;
+    // fitted, scale, dpr, fit, percent -> text
+    pure callback readout(bool, float, float, float, bool) -> string;
 }
 
 // Zoom is a multiple of Fit (so a new preview resolution keeps the picture the same size);
@@ -27,7 +27,9 @@ export component Viewer inherits Rectangle {
     in property <string> status;
     // Changes when another photo is selected: back to Fit.
     in property <int> image-id: -1;
-    in property <float> click-zoom: 2;
+    in-out property <float> click-zoom: 2;
+    in-out property <bool> zoom-percent: false;
+    callback zoom-settings-changed(bool, float);
     callback key(string) -> bool;
     // Plain wheel over the viewer: step to the next (+1) / previous (-1) photo in gallery order.
     callback navigate(int);
@@ -192,10 +194,10 @@ export component Viewer inherits Rectangle {
         }
     }
 
-    // Zoom toolbar: Fit icon, 100 / 200 / 400 % presets, readout. Semi-transparent pill, top right.
+    // Zoom toolbar: presets, readout, and unit switch.
     Rectangle {
         visible: root.pw > 0;
-        width: 290px;
+        width: root.zoom-percent ? 316px : 280px;
         height: root.toolbar-h * 1px;
         x: root.width - self.width - 10px;
         y: 8px;
@@ -219,33 +221,65 @@ export component Viewer inherits Rectangle {
                 Rectangle { x: parent.width - 1px; y: 3px; width: 1px; height: parent.height - 6px; background: #ffffff2e; }
             }
             // Presets: one segment each
-            for p in [1.0, 2.0, 4.0]: Rectangle {
-                width: 56px;
+            for p[i] in [2.0, 3.0, 4.0]: Rectangle {
+                property <float> value: root.zoom-percent ? (i == 0 ? 1 : i == 1 ? 2 : 4) : p;
+                property <bool> selected: abs((root.zoom-percent ? root.scale * ViewerLogic.dpr : root.zoom) - self.value) < 0.005;
+                width: root.zoom-percent ? 56px : 44px;
                 Rectangle {
                     x: 2px;
                     width: parent.width - 5px;
                     height: 22px;
                     border-radius: Theme.radius-s;
-                    background: abs(root.scale * ViewerLogic.dpr - p) < 0.005 ? Theme.selected : pta.has-hover ? Theme.hover : transparent;
+                    background: parent.selected ? Theme.selected : pta.has-hover ? Theme.hover : transparent;
                     Text {
-                        text: "\{round(p * 100)}%";
-                        color: abs(root.scale * ViewerLogic.dpr - p) < 0.005 ? Theme.accent : pta.has-hover ? Theme.text : #c4c8d0;
+                        text: root.zoom-percent ? "\{round((i == 0 ? 1 : i == 1 ? 2 : 4) * 100)}%" : "\{round(p)}×";
+                        color: abs((root.zoom-percent ? root.scale * ViewerLogic.dpr - (i == 0 ? 1 : i == 1 ? 2 : 4) : root.zoom - p)) < 0.005 ? Theme.accent : pta.has-hover ? Theme.text : #c4c8d0;
                         font-size: 12px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
+                Rectangle {
+                    visible: !root.zoom-percent && root.click-zoom == p;
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - 2px;
+                    width: 14px; height: 2px;
+                    background: Theme.accent;
+                }
                 Rectangle { x: parent.width - 1px; y: 3px; width: 1px; height: parent.height - 6px; background: #ffffff2e; }
-                pta := TouchArea { clicked => { root.zoom-to(p / ViewerLogic.dpr, 0px, 0px); } }
+                pta := TouchArea { clicked => {
+                    if root.zoom-percent {
+                        root.zoom-to(parent.value / ViewerLogic.dpr, 0px, 0px);
+                    } else {
+                        root.click-zoom = p;
+                        root.zoom-settings-changed(root.zoom-percent, root.click-zoom);
+                        root.zoom-to(root.fit * p, 0px, 0px);
+                    }
+                } }
             }
             // Readout
             Text {
                 horizontal-stretch: 1;
-                text: ViewerLogic.readout(root.fitted, root.scale, ViewerLogic.dpr);
+                text: ViewerLogic.readout(root.fitted, root.scale, ViewerLogic.dpr, root.fit, root.zoom-percent);
                 color: #c4c8d0;
                 font-size: 12px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+            }
+            Rectangle {
+                width: 26px;
+                Rectangle { x: 0px; y: 3px; width: 1px; height: parent.height - 6px; background: #ffffff2e; }
+                Text {
+                    text: root.zoom-percent ? "%" : "×";
+                    color: unit-area.has-hover ? Theme.text : #c4c8d0;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                unit-area := TouchArea { clicked => {
+                    root.zoom-percent = !root.zoom-percent;
+                    root.zoom-settings-changed(root.zoom-percent, root.click-zoom);
+                } }
             }
         }
     }
