@@ -22,7 +22,9 @@ pub fn install(ui: &MainWindow, path: PathBuf) -> slint::Timer {
     ui.window().set_size(slint::LogicalSize::new(w, h));
     let timer = slint::Timer::default();
     let weak = ui.as_weak();
-    timer.start(slint::TimerMode::SingleShot, DELAY, move || {
+    // RAWGRAPH_SHOT_DELAY (seconds) lets scripted reviews click through the window first.
+    let delay = std::env::var("RAWGRAPH_SHOT_DELAY").ok().and_then(|s| s.parse::<u64>().ok()).map_or(DELAY, Duration::from_secs);
+    timer.start(slint::TimerMode::SingleShot, delay, move || {
         if let Some(ui) = weak.upgrade() {
             match ui.window().take_snapshot() {
                 Ok(buf) => match std::fs::write(&path, encode_png(buf.width(), buf.height(), buf.as_bytes())) {

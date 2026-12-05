@@ -13,7 +13,7 @@ use rawgraph_core::color::DisplayProfile;
 use std::time::Instant;
 
 use rawgraph_core::{Graph, ImageId, NodeId};
-use rawgraph_engine::{CancelToken, Evaluator};
+use rawgraph_engine::{CancelToken, Evaluator, ImageProvider};
 use rawgraph_gpu::GpuContext;
 use rawgraph_scopes::{DisplayTransform, ToneMap};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
@@ -35,7 +35,15 @@ fn viewer_profile() -> &'static Mutex<DisplayProfile> {
 }
 
 pub fn set_viewer_profile(p: DisplayProfile) {
-    *viewer_profile().lock().unwrap_or_else(PoisonError::into_inner) = p;
+    {
+        let mut current = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner);
+        // The watcher reports the profile once at start (and on every poll that sees a change):
+        // the same profile again must not restart the render that is running.
+        if *current == p {
+            return;
+        }
+        *current = p;
+    }
     RENDER_HOOK.with(|hook| {
         if let Some(hook) = hook.borrow().as_ref() { hook(); }
     });
@@ -66,8 +74,27 @@ pub struct Request {
     cancel: CancelToken,
 }
 
+/// Everything a finished frame depends on. A request equal to the previous one is dropped: timers
+/// (Live Capture frames of another node, the display-profile watcher, the clean feed) asked for the
+/// same picture again, and each repeat cancelled the full-resolution render before it finished, so
+/// the viewer stayed on the preview and the scopes never got a frame.
+#[derive(Clone, PartialEq)]
+struct RequestKey {
+    graph: Graph,
+    node: NodeId,
+    image: ImageId,
+    /// Changes with every Live Capture frame of `image` (0 for a photo).
+    revision: u64,
+    profile: DisplayProfile,
+    secondary: Option<DisplayProfile>,
+    /// Scope sampling step (a frequency scope needs every pixel: a new render).
+    step: usize,
+}
+
 pub struct Renderer {
     tx: mpsc::Sender<Request>,
+    last: Mutex<Option<RequestKey>>,
+    provider: Arc<Provider>,
     generation: Arc<AtomicU64>,
     /// Node and image of the newest request (an older frame of the same picture may still be shown).
     wanted: Arc<Mutex<Option<(NodeId, ImageId)>>>,
@@ -83,6 +110,10 @@ pub struct Renderer {
 /// superseded frame showed nothing until the mouse stopped. A frame of another node/image is dropped.
 pub fn should_deliver(shown: &AtomicU64, latest: u64, generation: u64, same_target: bool) -> bool {
     same_target && generation <= latest && shown.fetch_max(generation, Ordering::SeqCst) <= generation
+}
+
+fn is_new_request(last: Option<&RequestKey>, next: &RequestKey) -> bool {
+    last != Some(next)
 }
 
 fn replace_cancel(slot: &Mutex<Option<CancelToken>>, next: CancelToken) {
@@ -265,6 +296,7 @@ impl Renderer {
     /// on the CPU only.
     pub fn spawn(provider: Arc<Provider>, ui: slint::Weak<MainWindow>, gpu: Option<Arc<GpuContext>>) -> Self {
         let (tx, rx) = mpsc::channel::<Request>();
+        let provider_key = provider.clone();
         let generation = Arc::new(AtomicU64::new(0));
         let latest = generation.clone();
         let wanted: Arc<Mutex<Option<(NodeId, ImageId)>>> = Arc::new(Mutex::new(None));
@@ -290,7 +322,9 @@ impl Renderer {
                     let start = Instant::now();
                     let profile = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone();
                     let secondary = secondary_worker.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(crate::display_profile::effective);
-                    if let Some(img) = preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok().filter(|_| !req.cancel.is_cancelled()) {
+                    // A Live Capture frame is small and arrives 30 times a second: no preview stage.
+                    let live = provider.revision(req.image) != 0;
+                    if let Some(img) = (!live).then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten().filter(|_| !req.cancel.is_cancelled()) {
                             let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
                             profile.convert_srgb8(&mut rgba);
                             let (w, h) = (img.width(), img.height());
@@ -357,7 +391,7 @@ impl Renderer {
                 }
             })
             .expect("spawn render thread");
-        Self { tx, generation, wanted: wanted_ui, secondary, cancel: Mutex::new(None), ui: ui_request, stages: stages_ui }
+        Self { tx, last: Mutex::new(None), provider: provider_key, generation, wanted: wanted_ui, secondary, cancel: Mutex::new(None), ui: ui_request, stages: stages_ui }
     }
 
     #[allow(dead_code)] // Called by the clean-feed window when integrated.
@@ -366,6 +400,7 @@ impl Renderer {
     }
 
     pub fn clear_target(&self) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = None;
         if let Some(token) = self.cancel.lock().unwrap_or_else(PoisonError::into_inner).take() { token.cancel(); }
         if let Some(ui) = self.ui.upgrade() { ui.set_photo(Image::default()); }
@@ -373,6 +408,23 @@ impl Renderer {
 
     /// Latest request wins: older queued or running ones are discarded.
     pub fn request(&self, graph: Graph, node: NodeId, image: ImageId) {
+        let key = RequestKey {
+            revision: self.provider.revision(image),
+            profile: viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            secondary: self.secondary.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            step: crate::scopes::sample_step(),
+            graph,
+            node,
+            image,
+        };
+        {
+            let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+            if !is_new_request(last.as_ref(), &key) {
+                return;
+            }
+            *last = Some(key.clone());
+        }
+        let graph = key.graph;
         let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
         let changed = *wanted != Some((node, image));
         *wanted = Some((node, image));
@@ -407,6 +459,25 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_request_is_dropped_but_any_change_renders() {
+        let mut graph = Graph::default();
+        let node = graph.add_node(rawgraph_core::NodeKind::Exposure, [0.0, 0.0]);
+        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2 };
+        assert!(is_new_request(None, &key));
+        assert!(!is_new_request(Some(&key), &key.clone()), "same picture again: keep the running render");
+        assert!(is_new_request(Some(&key), &RequestKey { image: ImageId(2), ..key.clone() }));
+        assert!(is_new_request(Some(&key), &RequestKey { revision: 7, ..key.clone() }), "a new Live Capture frame");
+        assert!(is_new_request(Some(&key), &RequestKey { step: 1, ..key.clone() }), "frequency scope needs every pixel");
+        let mut p3 = DisplayProfile::srgb();
+        p3.name = "P3".into();
+        p3.matrix[0][1] = 0.1;
+        assert!(is_new_request(Some(&key), &RequestKey { profile: p3, ..key.clone() }));
+        let mut edited = graph;
+        edited.node_mut(node).unwrap().set_param("ev", ImageId(1), 1.0);
+        assert!(is_new_request(Some(&key), &RequestKey { graph: edited, ..key.clone() }), "an edit");
+    }
 
     #[test]
     fn no_secondary_profile_produces_no_secondary_pixels() {
