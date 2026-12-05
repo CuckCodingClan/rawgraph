@@ -448,6 +448,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn exposure_edit_changes_the_graph_the_viewer_renders() {
+        use rawgraph_engine::{CancelToken, Evaluator};
+        let dir = scratch("edit-pixels");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let (node, image) = (app.node.unwrap(), app.image.unwrap());
+        assert_eq!(app.graph().unwrap().node(node).unwrap().kind, NodeKind::Exposure, "the seeded selection is the Exposure node");
+        let provider = crate::provider::Provider::default();
+        provider.set_images(app.project.as_ref().unwrap().images());
+        let render = |g: &Graph| Evaluator::new().eval_image(g, node, image, &provider, &CancelToken::new()).unwrap().data().to_vec();
+        let plan = |g: &Graph| Evaluator::new().plan_tail_gpu(g, node, image, &provider).unwrap();
+        let (before_graph, before_plan) = (app.graph().unwrap().clone(), plan(app.graph().unwrap()));
+        let before = render(&before_graph);
+        // First row of Exposure is "ev" (shown value = stored value).
+        let stored = app.set_row(0, 2.0).expect("the row is stored").value;
+        assert!((stored - 2.0).abs() < 1e-6);
+        let after_graph = app.graph().unwrap().clone();
+        assert_ne!(before_graph, after_graph, "the graph that goes into the render request changed");
+        let after_plan = plan(&after_graph);
+        // The edit lives in the tail (a gain), so the cached GPU base stays valid and the tail differs.
+        assert_eq!(before_plan.base_fingerprint, after_plan.base_fingerprint);
+        assert_ne!(format!("{:?}", before_plan.ops), format!("{:?}", after_plan.ops), "the tail carries the edit");
+        let after = render(&after_graph);
+        assert_ne!(before, after, "the viewed node's pixels differ after the edit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn all_mode_edit_applies_to_every_image_individual_to_one() {
+        let dir = scratch("edit-mode");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let node = app.node.unwrap();
+        let ids: Vec<ImageId> = app.project.as_ref().unwrap().images().iter().map(|e| e.id).collect();
+        app.image = Some(ids[0]);
+        app.set_row(0, 1.5).unwrap();
+        let ev = |app: &App, i: ImageId| app.graph().unwrap().node(node).unwrap().param("ev", i);
+        assert_eq!((ev(&app, ids[0]), ev(&app, ids[1])), (1.5, 1.5), "All mode sets the shared value");
+        assert!(app.set_individual(true));
+        app.set_row(0, -1.0).unwrap();
+        assert_eq!((ev(&app, ids[0]), ev(&app, ids[1])), (-1.0, 1.5), "Individual mode sets one image");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn three_photos(dir: &std::path::Path) -> (Library, String) {
         let photos = dir.join("photos");
         std::fs::create_dir_all(&photos).unwrap();

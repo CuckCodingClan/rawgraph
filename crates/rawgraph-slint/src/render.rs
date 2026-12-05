@@ -6,7 +6,7 @@
 //! Results come back through the Slint event loop.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use rawgraph_core::{Graph, ImageId, NodeId};
@@ -29,6 +29,20 @@ pub struct Request {
 pub struct Renderer {
     tx: mpsc::Sender<Request>,
     generation: Arc<AtomicU64>,
+    /// Node and image of the newest request (an older frame of the same picture may still be shown).
+    wanted: Arc<Mutex<Option<(NodeId, ImageId)>>>,
+}
+
+/// Whether a finished frame may replace the picture. The newest request always may. An older frame
+/// of the SAME node and image may too, but never one older than what is already shown: while a
+/// slider is dragged every request is superseded before its frame is done, and dropping every
+/// superseded frame showed nothing until the mouse stopped. A frame of another node/image is dropped.
+pub fn should_deliver(shown: &AtomicU64, latest: u64, generation: u64, same_target: bool) -> bool {
+    if generation == latest {
+        shown.fetch_max(generation, Ordering::SeqCst);
+        return true;
+    }
+    same_target && generation < latest && shown.fetch_max(generation, Ordering::SeqCst) <= generation
 }
 
 /// After this many GPU failures in a row the worker stays on the CPU.
@@ -187,6 +201,9 @@ impl Renderer {
         let (tx, rx) = mpsc::channel::<Request>();
         let generation = Arc::new(AtomicU64::new(0));
         let latest = generation.clone();
+        let wanted: Arc<Mutex<Option<(NodeId, ImageId)>>> = Arc::new(Mutex::new(None));
+        let shown_gen = Arc::new(AtomicU64::new(0));
+        let wanted_ui = wanted.clone();
         std::thread::Builder::new()
             .name("rawgraph-render".into())
             .spawn(move || {
@@ -201,9 +218,10 @@ impl Renderer {
                     let start = Instant::now();
                     let result = worker.render(&req, provider.as_ref());
                     let ms = start.elapsed().as_millis();
-                    let (gate, generation) = (latest.clone(), req.generation);
+                    let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image));
                     let _ = ui.upgrade_in_event_loop(move |ui| {
-                        if gate.load(Ordering::SeqCst) != generation {
+                        let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
+                        if !should_deliver(&shown, gate.load(Ordering::SeqCst), generation, same) {
                             return;
                         }
                         ui.set_status_warn(false);
@@ -233,11 +251,12 @@ impl Renderer {
                 }
             })
             .expect("spawn render thread");
-        Self { tx, generation }
+        Self { tx, generation, wanted: wanted_ui }
     }
 
     /// Latest request wins: older queued or running ones are discarded.
     pub fn request(&self, graph: Graph, node: NodeId, image: ImageId) {
+        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = Some((node, image));
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.tx.send(Request { generation, graph, node, image });
     }
@@ -251,6 +270,16 @@ mod tests {
     fn status_names_the_path_and_the_time() {
         assert_eq!(status_line(3840, 2560, Path::Gpu, 12, None), "3840 × 2560 · GPU 12 ms");
         assert_eq!(status_line(10, 20, Path::Cpu, 5, Some("GPU failed: x")), "10 × 20 · CPU 5 ms (GPU failed: x)");
+    }
+
+    #[test]
+    fn superseded_frames_of_the_same_picture_are_shown_in_order() {
+        let shown = AtomicU64::new(0);
+        assert!(should_deliver(&shown, 5, 3, true), "a slider drag keeps showing frames");
+        assert!(should_deliver(&shown, 5, 4, true));
+        assert!(!should_deliver(&shown, 5, 3, true), "never go back to an older frame");
+        assert!(!should_deliver(&shown, 6, 5, false), "another image or node is dropped");
+        assert!(should_deliver(&shown, 6, 6, false), "the newest request always wins");
     }
 
     #[test]
