@@ -67,3 +67,40 @@ impl Worker {
         changed
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_output_group_and_empty_members() {
+        let ids = [ImageId(1), ImageId(2)];
+        let captures = HashMap::from([
+            (ids[0], CaptureInfo { iso: Some(100.0), ..Default::default() }),
+            (ids[1], CaptureInfo { iso: Some(800.0), ..Default::default() }),
+        ]);
+        let mut graph = Graph::new();
+        let source = graph.add_node(NodeKind::Source, [0.0, 0.0]);
+        let filter = graph.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        let output = graph.add_node(NodeKind::Output, [0.0, 0.0]);
+        let empty = graph.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        graph.connect(source, filter, 0).unwrap();
+        graph.connect(filter, output, 0).unwrap();
+        graph.node_mut(filter).unwrap().set_param("max", ImageId(0), 400.0);
+        let expected = HashSet::from([ids[0]]);
+        assert_eq!(collection_members(&graph, &ids, &captures, output), expected);
+        assert!(collection_members(&graph, &ids, &captures, empty).is_empty());
+        let group = graph.group_nodes(&[filter], "filter").unwrap();
+        assert_eq!(collection_members(&graph, &ids, &captures, group), expected);
+    }
+
+    #[test]
+    fn cached_result_is_only_visible_for_its_node() {
+        let mut worker = Worker::new();
+        let a = NodeId(1);
+        let b = NodeId(2);
+        worker.result = Some((a, HashSet::from([ImageId(1)])));
+        assert!(worker.members(Some(a)).is_some());
+        assert!(worker.members(Some(b)).is_none());
+    }
+}

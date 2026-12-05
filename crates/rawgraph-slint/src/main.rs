@@ -215,6 +215,15 @@ fn gallery_row(app: &App, id: ImageId) -> Option<GalleryItem> {
 /// Rebuilds the gallery from the filter/sort and restarts the thumbnail queue (a cache hit is cheap).
 fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
     c.rows = c.app.visible();
+    if c.app.collection.as_ref().is_some_and(|(node, _)| Some(*node) == c.app.node)
+        && c.app.image != c.rows.first().copied()
+        && c.app.image.is_none_or(|id| !c.rows.contains(&id)) {
+        c.app.image = c.rows.first().copied();
+        c.app.touch();
+        refresh_params(ui, &c.app);
+        panels::refresh(ui, &c.app, &mut c.panels);
+        request_render(c);
+    }
     let Some(p) = c.app.project.as_ref() else { return };
     let items: Vec<GalleryItem> = c.rows.iter().filter_map(|id| gallery_row(&c.app, *id)).collect();
     ui.set_gallery(ModelRc::new(VecModel::from(items)));

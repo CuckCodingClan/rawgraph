@@ -544,6 +544,7 @@ mod tests {
         app.open(&id, "Smoke").unwrap();
         let ids: Vec<ImageId> = app.project.as_ref().unwrap().images().iter().map(|e| e.id).collect();
         assert_eq!(ids.len(), 3);
+        app.collection = Some((app.node.unwrap(), ids.iter().copied().collect()));
         assert_eq!(app.visible().len(), 3);
         // Rate the first image 5 / pick / blue, the second 2.
         app.image = Some(ids[0]);
@@ -566,6 +567,9 @@ mod tests {
         assert!(app.visible().is_empty());
         app.view = View { sort: 2, descending: true, ..View::default() };
         assert_eq!(app.visible()[..2], [ids[0], ids[1]]);
+        app.collection = Some((app.node.unwrap(), [ids[1]].into_iter().collect()));
+        app.view = View::default();
+        assert_eq!(app.visible(), vec![ids[1]], "collection precedes gallery filters");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
