@@ -8,15 +8,16 @@
 //! revision and asks the render worker for the newest picture, so a slow render only ever drops
 //! frames (latest wins) and no `Rc` crosses a thread.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use rawgraph_capture::{rates_line, LiveCaptures, Mode, Notify, RateCounter, Status};
+use rawgraph_capture::{norm_point, rates_line, LiveCaptures, Mode, Notify, RateCounter, Region, Status};
 use rawgraph_core::graph::Catalog;
 use rawgraph_core::{Graph, ImageId, NodeId, NodeKind};
 use rawgraph_engine::Evaluator;
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::provider::Provider;
 use crate::{CaptureState, Ctx, MainWindow};
@@ -28,6 +29,14 @@ pub struct Capture {
     /// Live revision of the provider at the last render request.
     seen_rev: u64,
     tick: u32,
+    /// Nodes (and source kind) whose devices were already searched automatically.
+    auto_tried: HashSet<(NodeId, bool)>,
+    /// The device id each node last started, to be re-selected after a reload.
+    last_device: HashMap<NodeId, String>,
+    /// Anchor (preview pixels) of the region drag in progress.
+    drag_anchor: Option<[f32; 2]>,
+    /// Node and thumbnail generation currently uploaded to the preview image.
+    preview_key: Option<(NodeId, u64)>,
 }
 
 /// Pictures shown / scope readings applied per second, measured where they reach the UI.
@@ -108,7 +117,20 @@ pub fn refresh_panel(ui: &MainWindow, c: &mut Ctx) {
     let bypassed = c.app.graph().and_then(|g| g.node(id)).is_some_and(|n| n.is_bypassed());
     let (view_fps, scope_fps) = rate_pair();
     let node = c.capture.live.node_mut(id);
+    let was_listing = node.is_listing();
     node.poll_listing();
+    if was_listing && !node.is_listing() {
+        // Back on the device used before the search (else the first one the search selected).
+        let prev = c.capture.last_device.get(&id);
+        if let Some(i) = prev.and_then(|p| node.devices.iter().position(|d| &d.id == p)) {
+            node.selected = Some(i);
+        }
+    }
+    // Devices are detected by themselves: once per node and source kind, when none are known.
+    let running_now = node.is_running() || matches!(node.status(), Status::Opening);
+    if !running_now && !node.is_listing() && node.devices.is_empty() && c.capture.auto_tried.insert((id, node.mode == Mode::Monitor)) {
+        node.find_devices(notify());
+    }
     let status = node.status();
     let running = node.is_running() || matches!(status, Status::Opening);
     state.set_shown(true);
@@ -122,6 +144,57 @@ pub fn refresh_panel(ui: &MainWindow, c: &mut Ctx) {
     let live = matches!(status, Status::Running) && !bypassed;
     state.set_rates(if live { rates_line(node.capture_fps(), view_fps, scope_fps).into() } else { SharedString::new() });
     state.set_error(node.error.clone().unwrap_or_default().into());
+
+    // Region preview: the newest uncropped frame (the capture thread makes one every ~200 ms and
+    // only in monitor mode); uploaded only when it is a new one.
+    let thumb = if node.mode == Mode::Monitor { node.thumb() } else { None };
+    match &thumb {
+        Some(t) if t.width > 0 && t.height > 0 => {
+            if c.capture.preview_key != Some((id, t.generation)) {
+                c.capture.preview_key = Some((id, t.generation));
+                let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&t.rgba, t.width, t.height);
+                state.set_preview(Image::from_rgba8(buf));
+            }
+            state.set_preview_aspect(preview_aspect(t.width, t.height));
+            state.set_has_preview(true);
+        }
+        _ => {
+            c.capture.preview_key = None;
+            state.set_has_preview(false);
+        }
+    }
+    let region = node.region();
+    state.set_has_region(region.is_some());
+    let [x, y, w, h] = region.map_or([0.0; 4], |r| region_fractions(&r));
+    state.set_region_x(x);
+    state.set_region_y(y);
+    state.set_region_w(w);
+    state.set_region_h(h);
+    state.set_region_text(region_text(region.as_ref()).into());
+}
+
+/// Height / width of the preview (the preview is fitted to the panel width, aspect kept).
+pub fn preview_aspect(width: u32, height: u32) -> f32 {
+    height as f32 / width.max(1) as f32
+}
+
+/// The crop being dragged: from the press point `anchor` to the pointer `pos`, both in pixels of
+/// the preview rectangle of size `size`. `None` without a press or when the box is a mere click.
+pub fn drag_region(anchor: Option<[f32; 2]>, pos: [f32; 2], size: [f32; 2]) -> Option<Region> {
+    Region::from_drag(anchor?, norm_point(pos, [0.0, 0.0], size))
+}
+
+/// A region as (x, y, width, height) fractions of the preview rectangle (multiply by its size).
+pub fn region_fractions(r: &Region) -> [f32; 4] {
+    [r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0]
+}
+
+/// The line under the preview.
+pub fn region_text(r: Option<&Region>) -> String {
+    match r {
+        Some(r) => format!("{:.0}% x {:.0}% of the screen", (r.x1 - r.x0) * 100.0, (r.y1 - r.y0) * 100.0),
+        None => "Whole screen. Drag on the preview to crop.".to_owned(),
+    }
 }
 
 /// An action on the selected Live Capture node.
@@ -163,6 +236,8 @@ pub fn install(ui: &MainWindow, ctx: &crate::Shared) -> slint::Timer {
                 let node = c.capture.live.node_mut(id);
                 if i >= 0 && (i as usize) < node.devices.len() {
                     node.selected = Some(i as usize);
+                    let device_id = node.devices[i as usize].id.clone();
+                    c.capture.last_device.insert(id, device_id);
                 }
             }
             refresh_panel(&ui, &mut c);
@@ -181,9 +256,33 @@ pub fn install(ui: &MainWindow, ctx: &crate::Shared) -> slint::Timer {
         if node.is_running() || matches!(node.status(), Status::Opening) {
             c.capture.live.stop(id, &*provider);
         } else if let Some(device) = node.device() {
+            c.capture.last_device.insert(id, device.id.clone());
             c.capture.live.start(id, device, notify(), provider);
         }
     })));
+    state.on_clear_region(on_node(ctx, ui.as_weak(), Box::new(|c, id| {
+        c.capture.live.node_mut(id).set_region(None);
+    })));
+    {
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        // Phases: 0 press, 1 move, 2 release. Positions are inside the preview of size (w, h).
+        state.on_region_drag(move |phase, x, y, w, h| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            if let Some(id) = selected_live(&c) {
+                let (size, pos) = ([w, h], [x, y]);
+                if phase == 0 {
+                    c.capture.drag_anchor = Some(norm_point(pos, [0.0, 0.0], size));
+                } else if let Some(r) = drag_region(c.capture.drag_anchor, pos, size) {
+                    c.capture.live.node_mut(id).set_region(Some(r));
+                }
+                if phase == 2 {
+                    c.capture.drag_anchor = None;
+                }
+            }
+            refresh_panel(&ui, &mut c);
+        });
+    }
 
     let timer = slint::Timer::default();
     let (ctx, weak) = (ctx.clone(), ui.as_weak());
@@ -237,6 +336,30 @@ mod tests {
         // A plain photo node keeps showing the selected photo.
         let src = g.add_node(NodeKind::Source, [2.0; 2]);
         assert_eq!(view_image(&g, src, Some(ImageId(1)), &provider), Some(ImageId(1)));
+    }
+
+    #[test]
+    fn drag_makes_a_normalised_region() {
+        let size = [200.0, 100.0];
+        let r = drag_region(Some([0.5, 0.5]), [150.0, 90.0], size);
+        // The anchor was already normalised by the caller (0.5, 0.5); the pointer is at (0.75, 0.9).
+        assert_eq!(r, Some(Region { x0: 0.5, y0: 0.5, x1: 0.75, y1: 0.9 }));
+        // Dragging up-left and past the edge clamps to the frame.
+        let r = drag_region(Some([0.5, 0.5]), [-20.0, -5.0], size).unwrap();
+        assert_eq!((r.x0, r.y0, r.x1, r.y1), (0.0, 0.0, 0.5, 0.5));
+        // A click (no movement) and a missing press give no region.
+        assert_eq!(drag_region(Some([0.5, 0.5]), [100.0, 50.0], size), None);
+        assert_eq!(drag_region(None, [10.0, 10.0], size), None);
+    }
+
+    #[test]
+    fn region_maps_to_preview_fractions_and_text() {
+        let r = Region { x0: 0.25, y0: 0.5, x1: 0.75, y1: 1.0 };
+        assert_eq!(region_fractions(&r), [0.25, 0.5, 0.5, 0.5]);
+        assert_eq!(region_text(Some(&r)), "50% x 50% of the screen");
+        assert_eq!(region_text(None), "Whole screen. Drag on the preview to crop.");
+        assert_eq!(preview_aspect(1920, 1080), 0.5625);
+        assert_eq!(preview_aspect(0, 10), 10.0);
     }
 
     #[test]

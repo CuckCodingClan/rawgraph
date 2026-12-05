@@ -49,9 +49,10 @@ fn generator_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
 }
 
 /// Whether the All | Individual switch is shown: not inside a group (a group is all or
-/// individual as a whole), and not for a Source or Merge, whose settings are collection-level.
+/// individual as a whole), and not for a Source, Merge or Live Capture, whose settings are
+/// collection-level.
 pub fn mode_switch_shown(kind: NodeKind, in_group: bool) -> bool {
-    !in_group && !matches!(kind, NodeKind::Source | NodeKind::Merge)
+    !in_group && !matches!(kind, NodeKind::Source | NodeKind::Merge | NodeKind::LiveCapture)
 }
 
 /// The line under the mode switch while a node is Individual; empty in All mode.
@@ -271,6 +272,7 @@ mod tests {
         assert!(!mode_switch_shown(NodeKind::Exposure, true));
         assert!(!mode_switch_shown(NodeKind::Source, false));
         assert!(!mode_switch_shown(NodeKind::Merge, false));
+        assert!(!mode_switch_shown(NodeKind::LiveCapture, false));
     }
 
     #[test]
