@@ -1,5 +1,6 @@
 mod app;
 mod capture;
+mod clean_feed;
 mod controls;
 mod curve_logic;
 mod editor_logic;
@@ -482,6 +483,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let layout_path = path.with_file_name("layout.json");
     let layout = Rc::new(RefCell::new(LayoutState::load(&layout_path)));
     push_layout(&ui, &layout.borrow());
+    let _clean_feed_timer = clean_feed::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
     ui.on_toggle_panel({
         let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
         move |index| {
@@ -851,6 +853,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {
+            clean_feed::shutdown();
             if let Err(e) = ctx.borrow_mut().app.flush() {
                 eprintln!("{e}");
             }

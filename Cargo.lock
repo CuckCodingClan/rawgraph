@@ -5174,6 +5174,7 @@ dependencies = [
  "rawgraph-scope-prep",
  "rawgraph-scopes",
  "rfd",
+ "serde_json",
  "slint",
  "slint-build",
  "wgpu",
