@@ -5164,6 +5164,7 @@ version = "26.11.3"
 dependencies = [
  "image",
  "pollster",
+ "raw-window-handle",
  "rawgraph-capture",
  "rawgraph-core",
  "rawgraph-engine",
@@ -5177,6 +5178,7 @@ dependencies = [
  "slint",
  "slint-build",
  "wgpu",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5837,6 +5839,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
  "wgpu",

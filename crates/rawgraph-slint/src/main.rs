@@ -2,6 +2,7 @@ mod app;
 mod capture;
 mod controls;
 mod curve_logic;
+pub mod display_profile;
 mod editor_logic;
 mod editors;
 mod gallery;
@@ -482,6 +483,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let layout_path = path.with_file_name("layout.json");
     let layout = Rc::new(RefCell::new(LayoutState::load(&layout_path)));
     push_layout(&ui, &layout.borrow());
+    display_profile::set_enabled(layout.borrow().cm_enabled);
+    let profile_watch = Rc::new(RefCell::new(display_profile::ProfileWatch::new()));
+    ui.on_toggle_cm({
+        let (layout, path, weak, watch) = (layout.clone(), layout_path.clone(), ui.as_weak(), profile_watch.clone());
+        move || {
+            let mut l = layout.borrow_mut();
+            l.cm_enabled = !l.cm_enabled;
+            display_profile::set_enabled(l.cm_enabled);
+            l.save(&path);
+            if let Some(ui) = weak.upgrade() {
+                let watch = watch.borrow();
+                ui.set_cm_text(if l.cm_enabled { format!("Display: {}", watch.current().name).into() } else { "CM off".into() });
+                ui.set_cm_warn(l.cm_enabled && !watch.note().is_empty());
+            }
+        }
+    });
+    let cm_timer = slint::Timer::default();
+    cm_timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), {
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                let mut watch = profile_watch.borrow_mut();
+                if watch.poll(ui.window()).is_some() {
+                    ui.set_cm_text(if display_profile::enabled() { format!("Display: {}", watch.current().name).into() } else { "CM off".into() });
+                    ui.set_cm_warn(display_profile::enabled() && !watch.note().is_empty());
+                }
+            }
+        }
+    });
     ui.on_toggle_panel({
         let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
         move |index| {

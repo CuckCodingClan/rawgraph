@@ -80,6 +80,9 @@ export component MainWindow inherits Window {
     in property <image> photo;
     in property <string> status;
     in property <bool> status-warn;
+    in property <string> cm-text: "Display: sRGB";
+    in property <bool> cm-warn;
+    callback toggle-cm();
     in property <string> save-state;
     in-out property <bool> picking: true;
     // Window layout (src/layout.rs `LayoutState` owns the values; this window only shows them).
@@ -374,6 +377,14 @@ export component MainWindow inherits Window {
                     horizontal-stretch: 1;
                 }
                 Text { text: root.save-state; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                Rectangle {
+                    min-width: cm-label.preferred-width + 12px;
+                    height: parent.height - 6px;
+                    background: Theme.panel;
+                    border-radius: Theme.radius-l;
+                    Text { id: cm-label; text: root.cm-text; color: root.cm-warn ? Theme.warn : Theme.dim; font-size: Theme.font-s; vertical-alignment: center; horizontal-alignment: center; }
+                    TouchArea { clicked => { root.toggle-cm(); } }
+                }
                 // Project Manager
                 IconButton {
                     icon: Icons.home;
