@@ -73,8 +73,8 @@ fn push_layout(ui: &MainWindow, l: &LayoutState) {
     ui.set_gallery_frac(l.gallery_frac);
     ui.set_right_frac(l.right_frac);
     ui.set_graph_frac(l.graph_frac);
-    ui.set_scopes_frac(l.scopes_frac);
-    ui.set_metadata_frac(l.metadata_frac);
+    ui.set_controls_max_frac(l.controls_max_frac);
+    ui.set_meta_max_frac(l.meta_max_frac);
 }
 
 fn refresh_params(ui: &MainWindow, app: &App) {
@@ -417,6 +417,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 l.toggle(panel);
                 push_layout(&ui, &l);
                 l.save(&layout_path);
+            }
+        }
+    });
+    ui.on_distribute_right(|body, scopes, meta, controls, ctl_content, meta_content, ctl_max, meta_max| {
+        let h = layout::distribute(body, scopes, meta, controls, ctl_content, meta_content, ctl_max, meta_max);
+        RightColumn { controls: h.controls, meta: h.meta, scopes: h.scopes }
+    });
+    ui.on_set_panel_max({
+        let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
+        move |index, frac| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(split) = Split::from_index(index) {
+                let mut l = layout.borrow_mut();
+                let before = *l;
+                l.set_panel_max(split, frac);
+                push_layout(&ui, &l);
+                if *l != before {
+                    l.save(&layout_path);
+                }
             }
         }
     });

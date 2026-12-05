@@ -229,6 +229,12 @@ export component Controls inherits Rectangle {
     callback group-rename(string);
     callback group-unpublish(int);
     property <bool> info-hover;
+    // Height the panel would like without its header: padding, title, mode switch, the parameter list at its
+    // preferred height and the save line. Read by the window to size the panel (it never depends on the
+    // panel's own height, so there is no binding loop).
+    out property <length> content-h: 1.8rem + 1.6rem + 0.6rem
+        + (root.mode-shown ? 0.6rem + 1.5rem + (root.mode-note != "" ? 1.2rem : 0rem) : 0rem)
+        + inner.preferred-height + 0.6rem + 1rem;
     background: Theme.panel;
     VerticalLayout {
         padding: 0.9rem;
@@ -255,7 +261,7 @@ export component Controls inherits Rectangle {
         }
         ScrollView {
             vertical-stretch: 1;
-            VerticalLayout {
+            inner := VerticalLayout {
                 alignment: start;
                 spacing: 0.8rem;
                 if CaptureState.shown: CapturePanel { }
