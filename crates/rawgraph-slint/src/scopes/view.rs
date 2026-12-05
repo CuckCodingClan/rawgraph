@@ -85,10 +85,10 @@ pub fn readout_spans(clipping: Option<ClipStats>, saturation: Option<f32>) -> Ve
 pub fn tone_rgb(tone: readout::SpanTone) -> u32 {
     use readout::SpanTone::*;
     match tone {
-        Label => 0x868b95,
-        Zero => 0x5a5e66,
-        High => 0xf0f0f0,
-        Low => 0x9a9a9a,
+        Label => 0xb4b9c2,
+        Zero => 0x8c9199,
+        High => 0xf4f4f4,
+        Low => 0xc4c4c4,
         Red => 0xff6b6b,
         Green => 0x6bdc7b,
         Blue => 0x6b9bff,

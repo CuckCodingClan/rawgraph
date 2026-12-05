@@ -7,8 +7,8 @@ export component FreqView inherits Rectangle {
     in property <ScopeSlot> slot;
     in property <int> index;
     property <bool> two-d: root.slot.freq-2d;
-    property <length> gutter: root.two-d ? 4px : 30px;
-    property <length> footer: root.two-d ? 0px : 14px;
+    property <length> gutter: root.two-d ? 4px : 32px;
+    property <length> footer: root.two-d ? 0px : 15px;
     property <length> readout-h: root.height >= 140px ? 26px : 0px;
     property <length> plot-w: max(root.width - root.gutter - 6px, 1px);
     property <length> plot-h: max(root.height - 6px - root.footer - root.readout-h - 1px, 1px);
@@ -86,16 +86,16 @@ export component FreqView inherits Rectangle {
             y: min(max((1 - i / 4) * parent.height - 5px, 0px), parent.height - 10px);
             horizontal-alignment: right;
             text: amp;
-            color: Theme.dim;
-            font-size: 8px;
+            color: #a8adb6;
+            font-size: 9px;
         }
         for i in 5: Text {
             visible: root.plot-w >= 200px || mod(i, 2) == 0;
             x: i == 0 ? 0px : (i == 4 ? parent.width - self.preferred-width : i * parent.width / 4 - self.preferred-width / 2);
             y: parent.height + 2px;
             text: i == 0 ? "0" : (i == 4 ? root.slot.axis-end : "\{i * 25}");
-            color: Theme.dim;
-            font-size: 8px;
+            color: #a8adb6;
+            font-size: 9px;
         }
     }
     if root.two-d: Rectangle {
@@ -117,7 +117,7 @@ export component FreqView inherits Rectangle {
         height: root.readout-h;
         x: 4px;
         width: root.width - 8px;
-        Text { text: root.slot.noise-text; color: Theme.dim; font-size: 9px; overflow: elide; }
-        Text { text: root.slot.res-text; color: Theme.dim; font-size: 9px; overflow: elide; }
+        Text { text: root.slot.noise-text; color: #b4b9c2; font-size: 9px; overflow: elide; }
+        Text { text: root.slot.res-text; color: #b4b9c2; font-size: 9px; overflow: elide; }
     }
 }
