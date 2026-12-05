@@ -504,7 +504,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(split) = Split::from_index(index) {
                 let mut l = layout.borrow_mut();
-                let before = *l;
+                let before = l.clone();
                 l.set_panel_max(split, frac);
                 push_layout(&ui, &l);
                 if *l != before {
@@ -519,7 +519,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(split) = Split::from_index(index) {
                 let mut l = layout.borrow_mut();
-                let before = *l;
+                let before = l.clone();
                 l.drag(split, delta);
                 push_layout(&ui, &l);
                 // A drag fires many times: write only when the value moved (a few KB/s at most).

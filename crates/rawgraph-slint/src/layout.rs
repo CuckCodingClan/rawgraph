@@ -132,8 +132,10 @@ pub fn distribute(
     RightHeights { controls: ctl, meta, scopes }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LayoutState {
+    /// A present monitor ID means the clean feed should reopen at startup.
+    pub clean_feed_monitor: Option<String>,
     pub gallery: bool,
     pub scopes: bool,
     pub metadata: bool,
@@ -150,6 +152,7 @@ pub struct LayoutState {
 impl Default for LayoutState {
     fn default() -> Self {
         LayoutState {
+            clean_feed_monitor: None,
             gallery: true,
             scopes: true,
             metadata: true,
@@ -232,16 +235,19 @@ impl LayoutState {
     }
 
     /// Flat JSON object (no serde in this crate): booleans and fractions by field name.
-    pub fn to_json(self) -> String {
+    pub fn to_json(&self) -> String {
         format!(
-            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{}}}\n",
-            self.gallery, self.scopes, self.metadata, self.controls, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac
+            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{},\"clean_feed_monitor\":{}}}\n",
+            self.gallery, self.scopes, self.metadata, self.controls, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac,
+            serde_json::to_string(&self.clean_feed_monitor).expect("serializing a monitor id")
         )
     }
 
     /// Reads what `to_json` wrote; unknown or missing fields keep their defaults, values are clamped.
     pub fn from_json(text: &str) -> LayoutState {
         let mut s = LayoutState::default();
+        s.clean_feed_monitor = serde_json::from_str::<serde_json::Value>(text).ok()
+            .and_then(|v| v.get("clean_feed_monitor").and_then(|id| id.as_str()).map(str::to_owned));
         let body = text.trim().trim_start_matches('{').trim_end_matches('}');
         for pair in body.split(',') {
             let Some((k, v)) = pair.split_once(':') else { continue };
@@ -298,7 +304,7 @@ mod tests {
     #[test]
     fn default_is_inside_all_ranges() {
         let mut s = LayoutState::default();
-        let before = s;
+        let before = s.clone();
         s.clamp_all();
         assert_eq!(s, before);
         assert!(s.is_visible(Panel::Gallery) && s.is_visible(Panel::Controls));
@@ -341,7 +347,7 @@ mod tests {
     #[test]
     fn drag_ignores_non_finite() {
         let mut s = LayoutState::default();
-        let before = s;
+        let before = s.clone();
         s.drag(Split::Graph, f32::NAN);
         s.drag(Split::Graph, f32::INFINITY);
         assert_eq!(s, before);
@@ -448,6 +454,7 @@ mod tests {
     fn json_round_trip() {
         let mut s = LayoutState::default();
         s.toggle(Panel::Scopes);
+        s.clean_feed_monitor = Some("monitor, \\\"one\\\"".to_owned());
         s.drag(Split::Graph, 0.1);
         s.drag(Split::Gallery, -0.02);
         assert_eq!(LayoutState::from_json(&s.to_json()), s);
