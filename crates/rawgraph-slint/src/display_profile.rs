@@ -1,6 +1,7 @@
 //! Per-window display profile tracking. All callbacks run on the Slint thread.
 use rawgraph_core::color::DisplayProfile;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -13,8 +14,8 @@ pub struct MonitorInfo {
 }
 
 type Listener = Box<dyn Fn(&DisplayProfile)>;
+static ENABLED: AtomicBool = AtomicBool::new(true);
 thread_local! {
-    static ENABLED: Cell<bool> = const { Cell::new(true) };
     static LISTENERS: RefCell<Vec<Listener>> = const { RefCell::new(Vec::new()) };
     static LAST: RefCell<DisplayProfile> = RefCell::new(DisplayProfile::srgb());
 }
@@ -32,9 +33,9 @@ pub fn notify_main(profile: &DisplayProfile) {
 pub fn effective(profile: &DisplayProfile) -> DisplayProfile {
     if enabled() { profile.clone() } else { DisplayProfile::srgb() }
 }
-pub fn enabled() -> bool { ENABLED.with(Cell::get) }
+pub fn enabled() -> bool { ENABLED.load(Ordering::SeqCst) }
 pub fn set_enabled(value: bool) {
-    if ENABLED.with(|e| e.replace(value)) != value {
+    if ENABLED.swap(value, Ordering::SeqCst) != value {
         let profile = LAST.with(|p| p.borrow().clone());
         notify_main(&profile);
     }

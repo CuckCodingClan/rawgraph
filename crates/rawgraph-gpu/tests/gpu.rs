@@ -46,6 +46,34 @@ macro_rules! gpu {
     };
 }
 
+#[test]
+fn display_profile_gpu_matches_srgb_identity_and_p3_cpu() {
+    let (ctx, _lock) = gpu!();
+    let mut image = ImageBuf::new(2, 1);
+    // Rec.709 red and neutral expressed in ACEScg.
+    let m = rawgraph_core::color::to_f32(&rawgraph_core::color::rec709_to_acescg());
+    image.set_pixel(0, 0, [m[0][0], m[1][0], m[2][0], 1.0]);
+    image.set_pixel(1, 0, [0.18, 0.18, 0.18, 1.0]);
+    let src = GpuImage::upload(ctx, &image).unwrap();
+    let target = rawgraph_gpu::DisplayTarget::new(ctx, 2, 1).unwrap();
+    let srgb = rawgraph_core::color::DisplayProfile::srgb();
+    let gpu_srgb = rawgraph_gpu::GpuDisplayProfile::new(ctx, &srgb).unwrap();
+    rawgraph_gpu::display_profiled_into(ctx, &src, &target, 0.0, GpuToneMap::Clip, None).unwrap();
+    let baseline = target.read_rgba8(ctx).unwrap();
+    rawgraph_gpu::display_profiled_into(ctx, &src, &target, 0.0, GpuToneMap::Clip, Some(&gpu_srgb)).unwrap();
+    assert_eq!(baseline, target.read_rgba8(ctx).unwrap());
+    let mut p3 = srgb;
+    p3.name = "Display P3".into();
+    p3.matrix = [[0.8225, 0.1774, 0.0], [0.0332, 0.9669, 0.0], [0.0171, 0.0724, 0.9108]];
+    let gpu_p3 = rawgraph_gpu::GpuDisplayProfile::new(ctx, &p3).unwrap();
+    rawgraph_gpu::display_profiled_into(ctx, &src, &target, 0.0, GpuToneMap::Clip, Some(&gpu_p3)).unwrap();
+    let actual = target.read_rgba8(ctx).unwrap();
+    let mut expected = baseline.clone();
+    p3.convert_srgb8(&mut expected);
+    for (a, b) in actual.iter().zip(&expected) { assert!(a.abs_diff(*b) <= 1, "{actual:?} vs {expected:?}"); }
+    for i in 4..7 { assert!(actual[i].abs_diff(baseline[i]) <= 1); }
+}
+
 /// Wide value range: log ramp 2^-12..2^12 in R, -1.5..4.5 in G, saturated/HDR checker in B,
 /// varying alpha.
 fn test_image(w: u32, h: u32) -> ImageBuf {

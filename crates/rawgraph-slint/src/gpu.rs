@@ -16,7 +16,7 @@ use rawgraph_core::ops::LocalToneGrid;
 use rawgraph_core::{ImageBuf, ImageId};
 use rawgraph_engine::TailOp;
 use rawgraph_gpu::{
-    display_samples, render_chain_into, ChainScratch, DisplayTarget, FilterOp, GpuContext, GpuError, GpuImage, GpuNode, GpuToneMap, Loc,
+    display_samples, render_chain_into, ChainScratch, DisplayTarget, FilterOp, GpuContext, GpuDisplayProfile, GpuError, GpuImage, GpuNode, GpuToneMap, Loc,
     LocalToneOp, PointOp, SharpenOp,
 };
 use rawgraph_scopes::{DisplayImage, ToneMap};
@@ -107,7 +107,11 @@ pub struct GpuViewer {
     ctx: Arc<GpuContext>,
     base: Option<(BaseKey, GpuImage)>,
     scratch: ChainScratch,
+    profile: Option<(rawgraph_core::color::DisplayProfile, GpuDisplayProfile)>,
     targets: [Option<DisplayTarget>; 2],
+    secondary_targets: [Option<DisplayTarget>; 2],
+    secondary_next: usize,
+    last_display: (f32, GpuToneMap),
     next: usize,
     /// Where the float result of the last `render` lives (the scope readback samples it).
     last: Option<Loc>,
@@ -115,7 +119,15 @@ pub struct GpuViewer {
 
 impl GpuViewer {
     pub fn new(ctx: Arc<GpuContext>) -> Self {
-        Self { ctx, base: None, scratch: ChainScratch::new(), targets: [None, None], next: 0, last: None }
+        Self { ctx, base: None, scratch: ChainScratch::new(), profile: None, targets: [None, None], secondary_targets: [None, None], secondary_next: 0, last_display: (0.0, GpuToneMap::Aces2), next: 0, last: None }
+    }
+
+    pub fn set_profile(&mut self, p: &rawgraph_core::color::DisplayProfile) -> Result<(), GpuError> {
+        if p.is_srgb() { self.profile = None; }
+        else if self.profile.as_ref().is_none_or(|(old, _)| old != p) {
+            self.profile = Some((p.clone(), GpuDisplayProfile::new(&self.ctx, p)?));
+        }
+        Ok(())
     }
 
     pub fn device_lost(&self) -> bool {
@@ -145,6 +157,7 @@ impl GpuViewer {
         self.base = None;
         self.scratch.release();
         self.targets = [None, None];
+        self.secondary_targets = [None, None];
         self.last = None;
         self.ctx.clear_grid_cache();
     }
@@ -165,9 +178,29 @@ impl GpuViewer {
         let Some(target) = self.targets[slot].as_ref() else {
             return Err(GpuError::InvalidArgument("display target missing".into()));
         };
-        self.last = Some(render_chain_into(&self.ctx, base, &mut self.scratch, target, nodes, exposure_ev, tone)?);
+        self.last = Some(render_chain_into(&self.ctx, base, &mut self.scratch, target, nodes, exposure_ev, tone, self.profile.as_ref().map(|(_, p)| p))?);
+        self.last_display = (exposure_ev, tone);
         self.next = 1 - slot;
         Ok(target.texture().clone())
+    }
+
+    pub fn render_secondary(&mut self, p: &GpuDisplayProfile) -> Result<wgpu::Texture, GpuError> {
+        let (Some((_, base)), Some(loc)) = (self.base.as_ref(), self.last) else {
+            return Err(GpuError::InvalidArgument("nothing rendered".into()));
+        };
+        let size = base.size();
+        let slot = self.secondary_next;
+        if self.secondary_targets[slot].as_ref().map(DisplayTarget::size) != Some(size) {
+            self.secondary_targets[slot] = Some(DisplayTarget::new_for_ui(&self.ctx, size.0, size.1)?);
+        }
+        let target = self.secondary_targets[slot].as_ref().ok_or_else(|| GpuError::InvalidArgument("secondary target missing".into()))?;
+        rawgraph_gpu::display_profiled_into(&self.ctx, self.scratch.resolve(base, loc), target, self.last_display.0, self.last_display.1, Some(p))?;
+        self.secondary_next = 1 - slot;
+        Ok(target.texture().clone())
+    }
+
+    pub fn make_profile(&self, p: &rawgraph_core::color::DisplayProfile) -> Result<GpuDisplayProfile, GpuError> {
+        GpuDisplayProfile::new(&self.ctx, p)
     }
 
     /// The picture of the last `render`, display-encoded and sampled at every `step`-th pixel, for

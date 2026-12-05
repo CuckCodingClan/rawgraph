@@ -134,7 +134,7 @@ impl GpuGate {
 
 enum Frame {
     /// A texture rendered on the GPU (`Send`; the `Image` is built on the UI thread).
-    Gpu { texture: wgpu::Texture, width: u32, height: u32 },
+    Gpu { texture: wgpu::Texture, secondary: Option<wgpu::Texture>, width: u32, height: u32 },
     Cpu { width: u32, height: u32, rgba: Vec<u8>, secondary: Option<Vec<u8>>, note: Option<String> },
 }
 
@@ -150,13 +150,14 @@ struct Worker {
     eval: Evaluator,
     viewer: Option<GpuViewer>,
     gate: GpuGate,
+    secondary_profile: Option<(DisplayProfile, rawgraph_gpu::GpuDisplayProfile)>,
 }
 
 impl Worker {
     fn render(&mut self, req: &Request, provider: &Provider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<(Frame, Path), String> {
         let mut note = None;
-        if profile.is_srgb() && secondary.is_none() && self.viewer.is_some() && self.gate.usable() {
-            match self.render_gpu(req, provider) {
+        if self.viewer.is_some() && self.gate.usable() {
+            match self.render_gpu(req, provider, profile, secondary) {
                 GpuOutcome::Frame(f) => {
                     self.gate.success();
                     return Ok((f, Path::Gpu));
@@ -185,8 +186,17 @@ impl Worker {
         Ok(Frame::Cpu { width: img.width(), height: img.height(), rgba, secondary, note })
     }
 
-    fn render_gpu(&mut self, req: &Request, provider: &Provider) -> GpuOutcome {
+    fn render_gpu(&mut self, req: &Request, provider: &Provider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> GpuOutcome {
         let Some(viewer) = self.viewer.as_mut() else { return GpuOutcome::Fallback("no GPU".into()) };
+        if let Err(e) = viewer.set_profile(profile) { return GpuOutcome::Fallback(e.to_string()); }
+        if let Some(p) = secondary {
+            if self.secondary_profile.as_ref().is_none_or(|(old, _)| old != p) {
+                match viewer.make_profile(p) {
+                    Ok(gpu) => self.secondary_profile = Some((p.clone(), gpu)),
+                    Err(e) => return GpuOutcome::Fallback(e.to_string()),
+                }
+            }
+        } else { self.secondary_profile = None; }
         let cancel = CancelToken::new();
         let plan = match self.eval.plan_tail_gpu(&req.graph, req.node, req.image, provider) {
             Ok(p) => p,
@@ -229,7 +239,13 @@ impl Worker {
                     Ok(display) => crate::scopes::submit(display, step),
                     Err(e) => eprintln!("GPU scope readback failed (scopes not updated for this frame): {e}"),
                 }
-                GpuOutcome::Frame(Frame::Gpu { texture, width, height })
+                let secondary = if let Some((_, p)) = self.secondary_profile.as_ref() {
+                    match viewer.render_secondary(p) {
+                        Ok(texture) => Some(texture),
+                        Err(e) => return GpuOutcome::Fallback(e.to_string()),
+                    }
+                } else { None };
+                GpuOutcome::Frame(Frame::Gpu { texture, secondary, width, height })
             }
             Err(e) => GpuOutcome::Fallback(e.to_string()),
         }
@@ -251,7 +267,7 @@ impl Renderer {
         std::thread::Builder::new()
             .name("rawgraph-render".into())
             .spawn(move || {
-                let mut worker = Worker { eval: Evaluator::new(), viewer: gpu.map(GpuViewer::new), gate: GpuGate::default() };
+                let mut worker = Worker { eval: Evaluator::new(), viewer: gpu.map(GpuViewer::new), gate: GpuGate::default(), secondary_profile: None };
                 while let Ok(mut req) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
                         req = newer;
@@ -261,7 +277,7 @@ impl Renderer {
                     }
                     let start = Instant::now();
                     let profile = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone();
-                    let secondary = secondary_worker.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    let secondary = secondary_worker.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(crate::display_profile::effective);
                     let result = worker.render(&req, provider.as_ref(), &profile, secondary.as_ref());
                     let ms = start.elapsed().as_millis();
                     let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image));
@@ -272,9 +288,15 @@ impl Renderer {
                         }
                         ui.set_status_warn(false);
                         match result {
-                            Ok((Frame::Gpu { texture, width, height }, path)) => match Image::try_from(texture) {
+                            Ok((Frame::Gpu { texture, secondary, width, height }, path)) => match Image::try_from(texture) {
                                 // Slint keeps this clone of the texture alive while it shows it.
                                 Ok(image) => {
+                                    if let Some(texture) = secondary {
+                                        match Image::try_from(texture) {
+                                            Ok(image) => SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } }),
+                                            Err(e) => eprintln!("secondary GPU texture rejected by Slint: {e}"),
+                                        }
+                                    }
                                     ui.set_photo(image);
                                     crate::capture::note_view();
                                     ui.set_status(status_line(width, height, path, ms, None).into());
