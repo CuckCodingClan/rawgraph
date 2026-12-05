@@ -85,8 +85,8 @@ fn push_layout(ui: &MainWindow, l: &LayoutState) {
     ui.set_gallery_frac(l.gallery_frac);
     ui.set_right_frac(l.right_frac);
     ui.set_graph_frac(l.graph_frac);
-    ui.set_controls_max_frac(l.controls_max_frac);
     ui.set_meta_max_frac(l.meta_max_frac);
+    ui.set_scopes_frac(l.scopes_frac);
 }
 
 fn refresh_params(ui: &MainWindow, app: &App) {
@@ -494,8 +494,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    ui.on_distribute_right(|body, scopes, meta, controls, ctl_content, meta_content, ctl_max, meta_max| {
-        let h = layout::distribute(body, scopes, meta, controls, ctl_content, meta_content, ctl_max, meta_max);
+    ui.on_distribute_right(|body, scopes, meta, controls, meta_content, meta_max, scopes_frac| {
+        let h = layout::distribute(body, scopes, meta, controls, meta_content, meta_max, scopes_frac);
         RightColumn { controls: h.controls, meta: h.meta, scopes: h.scopes }
     });
     ui.on_set_panel_max({

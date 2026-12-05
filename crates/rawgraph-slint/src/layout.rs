@@ -35,9 +35,9 @@ pub enum Split {
     Right,
     /// Top edge of the node graph (fraction of body height).
     Graph,
-    /// Top edge of Scopes: sets the max height of the panel above it (Metadata, else Controls).
+    /// Top edge of Scopes: sets the height of Scopes.
     Scopes,
-    /// Top edge of Metadata: sets the max height of Controls.
+    /// Top edge of Metadata (Controls|Metadata splitter): sets the max height of Metadata.
     Metadata,
 }
 
@@ -60,15 +60,17 @@ pub const GALLERY_RANGE: (f32, f32) = (0.12, 0.30);
 pub const RIGHT_RANGE: (f32, f32) = (0.15, 0.35);
 /// Node graph height as a fraction of the centre column.
 pub const GRAPH_RANGE: (f32, f32) = (0.15, 0.60);
-/// Range of a user-set max height of Controls / Metadata (fraction of the right column height).
+/// Range of a user-set max height of Metadata (fraction of the right column height).
 pub const PANEL_MAX_RANGE: (f32, f32) = (0.10, 0.75);
-/// Default cap of Controls (no splitter dragged yet): it scrolls beyond this.
-pub const CONTROLS_CAP: f32 = 0.45;
-/// Default cap of Metadata.
-pub const METADATA_CAP: f32 = 0.30;
-/// Scopes never get less than this (px) while the other panels can still shrink.
-pub const SCOPES_MIN_PX: f32 = 140.0;
-/// Controls / Metadata are not squeezed below this (px) to make room for Scopes.
+/// Range of the user-set Scopes height (fraction of the right column height; the px minimum applies on top).
+pub const SCOPES_FRAC_RANGE: (f32, f32) = (0.10, 0.85);
+/// Default Scopes height (fraction of the column) until the splitter above it is dragged.
+pub const SCOPES_DEFAULT: f32 = 0.38;
+/// Default cap of Metadata (it hugs its content up to this and scrolls beyond).
+pub const METADATA_CAP: f32 = 0.25;
+/// Scopes never get less than this (px): a 2x2 grid of tiny scopes or one scope.
+pub const SCOPES_MIN_PX: f32 = 96.0;
+/// Controls / Metadata keep at least this (px) when Scopes grow.
 pub const PANEL_MIN_PX: f32 = 48.0;
 
 /// Heights (px) of the right column's panels.
@@ -79,57 +81,55 @@ pub struct RightHeights {
     pub scopes: f32,
 }
 
-/// Distributes the right column height `body`. Controls and Metadata take their content height, capped at the
-/// user max (`*_max_frac` > 0, set by dragging a splitter) or the default cap; Scopes get all the rest, but
-/// keep at least `SCOPES_MIN_PX` (the other panels shrink for it). Without Scopes the leftover goes to
-/// Controls (or Metadata when Controls are hidden), so the column has no gap.
-#[allow(clippy::too_many_arguments)]
+/// Distributes the right column height `body`.
+/// * Scopes get `scopes_frac` of the column (> 0, set by dragging the splitter above them) or `SCOPES_DEFAULT`,
+///   never less than `SCOPES_MIN_PX` and leaving `PANEL_MIN_PX` for every other visible panel.
+/// * Metadata hugs its content, capped at the user max (`meta_max_frac` > 0) or `METADATA_CAP`.
+/// * Controls take everything left (they scroll).
+/// * Without Controls the Scopes absorb the leftover (or Metadata fills it when the Scopes height is user-set);
+///   without Scopes the leftover goes to Controls (or Metadata), so the column never has a gap.
 pub fn distribute(
     body: f32,
     show_scopes: bool,
     show_meta: bool,
     show_controls: bool,
-    controls_content: f32,
     meta_content: f32,
-    controls_max_frac: f32,
     meta_max_frac: f32,
+    scopes_frac: f32,
 ) -> RightHeights {
     let body = if body.is_finite() { body.max(0.0) } else { 0.0 };
-    let cap = |frac: f32, default: f32| {
-        let f = if frac.is_finite() && frac > 0.0 { frac.clamp(PANEL_MAX_RANGE.0, PANEL_MAX_RANGE.1) } else { default };
-        (body * f).round()
-    };
     let content = |v: f32| if v.is_finite() { v.max(0.0).ceil() } else { 0.0 };
-    let mut ctl = if show_controls { content(controls_content).min(cap(controls_max_frac, CONTROLS_CAP)) } else { 0.0 };
-    let mut meta = if show_meta { content(meta_content).min(cap(meta_max_frac, METADATA_CAP)) } else { 0.0 };
-    if show_scopes {
-        // Make room for Scopes: shrink Controls first, then Metadata, down to PANEL_MIN_PX.
-        let avail = (body - SCOPES_MIN_PX.min(body)).max(0.0);
-        let mut excess = ctl + meta - avail;
-        if excess > 0.0 {
-            let give = (ctl - PANEL_MIN_PX).max(0.0).min(excess);
-            ctl -= give;
-            excess -= give;
-            let give = (meta - PANEL_MIN_PX).max(0.0).min(excess);
-            meta -= give;
-            excess -= give;
-            // Still too much (tiny window): squeeze below the minimum rather than overflow.
-            if excess > 0.0 {
-                let give = ctl.min(excess);
-                ctl -= give;
-                excess -= give;
-                meta = (meta - excess).max(0.0);
-            }
-        }
-        RightHeights { controls: ctl, meta, scopes: (body - ctl - meta).max(0.0) }
+    let user_scopes = scopes_frac.is_finite() && scopes_frac > 0.0;
+    let meta_cap = if meta_max_frac.is_finite() && meta_max_frac > 0.0 {
+        (body * meta_max_frac.clamp(PANEL_MAX_RANGE.0, PANEL_MAX_RANGE.1)).round()
     } else {
-        if show_controls {
-            ctl = (body - meta).max(0.0);
-        } else if show_meta {
-            meta = body;
+        (body * METADATA_CAP).round()
+    };
+    let mut meta = if show_meta { content(meta_content).min(meta_cap) } else { 0.0 };
+
+    let scopes_h = if show_scopes {
+        let want = if user_scopes { body * scopes_frac.clamp(SCOPES_FRAC_RANGE.0, SCOPES_FRAC_RANGE.1) } else { body * SCOPES_DEFAULT };
+        let others = (show_meta as u8 + show_controls as u8) as f32 * PANEL_MIN_PX;
+        want.round().min(body - others).max(SCOPES_MIN_PX).min(body)
+    } else {
+        0.0
+    };
+    let remaining = body - scopes_h;
+    let ctl;
+    if show_controls {
+        // Controls keep a minimum; Metadata gives way for it.
+        meta = meta.min((remaining - PANEL_MIN_PX).max(0.0));
+        ctl = remaining - meta;
+    } else {
+        ctl = 0.0;
+        if show_meta && (!show_scopes || user_scopes) {
+            meta = remaining;
+        } else {
+            meta = meta.min(remaining);
         }
-        RightHeights { controls: ctl, meta, scopes: 0.0 }
     }
+    let scopes = if show_scopes { (body - ctl - meta).max(0.0) } else { 0.0 };
+    RightHeights { controls: ctl, meta, scopes }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,10 +141,10 @@ pub struct LayoutState {
     pub gallery_frac: f32,
     pub right_frac: f32,
     pub graph_frac: f32,
-    /// User max height of Controls as a fraction of the right column; 0 = automatic (content, default cap).
-    pub controls_max_frac: f32,
-    /// Same for Metadata.
+    /// User max height of Metadata as a fraction of the right column; 0 = automatic (content, default cap).
     pub meta_max_frac: f32,
+    /// User height of Scopes as a fraction of the right column; 0 = automatic (`SCOPES_DEFAULT`).
+    pub scopes_frac: f32,
 }
 
 impl Default for LayoutState {
@@ -157,9 +157,9 @@ impl Default for LayoutState {
             gallery_frac: 0.17,
             right_frac: 0.22,
             graph_frac: 0.30,
-            // Right column: Controls and Metadata take their content, Scopes the rest.
-            controls_max_frac: 0.0,
+            // Right column: automatic (Scopes ~38 %, Metadata hugs content, Controls the rest).
             meta_max_frac: 0.0,
+            scopes_frac: 0.0,
         }
     }
 }
@@ -209,20 +209,23 @@ impl LayoutState {
         self.right_frac = clamp(self.right_frac, RIGHT_RANGE);
         self.graph_frac = clamp(self.graph_frac, GRAPH_RANGE);
         let max = |v: f32| if v.is_finite() && v > 0.0 { v.clamp(PANEL_MAX_RANGE.0, PANEL_MAX_RANGE.1) } else { 0.0 };
-        self.controls_max_frac = max(self.controls_max_frac);
         self.meta_max_frac = max(self.meta_max_frac);
+        self.scopes_frac = if self.scopes_frac.is_finite() && self.scopes_frac > 0.0 {
+            self.scopes_frac.clamp(SCOPES_FRAC_RANGE.0, SCOPES_FRAC_RANGE.1)
+        } else {
+            0.0
+        };
     }
 
-    /// A dragged splitter between stacked panels: the panel above it gets an explicit max height `frac` (of the
-    /// right column). `Scopes` targets Metadata when shown, else Controls; `Metadata` targets Controls.
+    /// A dragged stacked splitter sets an absolute height `frac` (of the right column): `Scopes` is the height
+    /// of the Scopes panel, `Metadata` the max height of Metadata (the Controls|Metadata splitter).
     pub fn set_panel_max(&mut self, split: Split, frac: f32) {
         if !frac.is_finite() {
             return;
         }
         match split {
-            Split::Metadata => self.controls_max_frac = frac,
-            Split::Scopes if self.metadata => self.meta_max_frac = frac,
-            Split::Scopes => self.controls_max_frac = frac,
+            Split::Metadata => self.meta_max_frac = frac,
+            Split::Scopes => self.scopes_frac = frac,
             _ => {}
         }
         self.clamp_all();
@@ -231,8 +234,8 @@ impl LayoutState {
     /// Flat JSON object (no serde in this crate): booleans and fractions by field name.
     pub fn to_json(self) -> String {
         format!(
-            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"controls_max_frac\":{},\"meta_max_frac\":{}}}\n",
-            self.gallery, self.scopes, self.metadata, self.controls, self.gallery_frac, self.right_frac, self.graph_frac, self.controls_max_frac, self.meta_max_frac
+            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{}}}\n",
+            self.gallery, self.scopes, self.metadata, self.controls, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac
         )
     }
 
@@ -253,8 +256,8 @@ impl LayoutState {
                 "gallery_frac" => s.gallery_frac = f.unwrap_or(s.gallery_frac),
                 "right_frac" => s.right_frac = f.unwrap_or(s.right_frac),
                 "graph_frac" => s.graph_frac = f.unwrap_or(s.graph_frac),
-                "controls_max_frac" => s.controls_max_frac = f.unwrap_or(s.controls_max_frac),
                 "meta_max_frac" => s.meta_max_frac = f.unwrap_or(s.meta_max_frac),
+                "scopes_frac" => s.scopes_frac = f.unwrap_or(s.scopes_frac),
                 _ => {}
             }
         }
@@ -345,83 +348,100 @@ mod tests {
     }
 
     #[test]
-    fn panel_max_targets_the_panel_above_the_splitter() {
+    fn stacked_splitters_set_scopes_height_and_metadata_max() {
         let mut s = LayoutState::default();
         s.set_panel_max(Split::Metadata, 0.5);
-        assert_eq!((s.controls_max_frac, s.meta_max_frac), (0.5, 0.0));
-        s.set_panel_max(Split::Scopes, 0.2);
-        assert_eq!((s.controls_max_frac, s.meta_max_frac), (0.5, 0.2));
-        // Without Metadata the Scopes splitter limits Controls.
-        s.toggle(Panel::Metadata);
-        s.set_panel_max(Split::Scopes, 0.3);
-        assert_eq!(s.controls_max_frac, 0.3);
-        // Clamped, non-finite ignored.
+        assert_eq!((s.meta_max_frac, s.scopes_frac), (0.5, 0.0));
+        s.set_panel_max(Split::Scopes, 0.4);
+        assert_eq!((s.meta_max_frac, s.scopes_frac), (0.5, 0.4));
+        // Clamped, non-finite ignored, 0 = automatic again.
         s.set_panel_max(Split::Metadata, 9.0);
-        assert_eq!(s.controls_max_frac, PANEL_MAX_RANGE.1);
-        s.set_panel_max(Split::Metadata, f32::NAN);
-        assert_eq!(s.controls_max_frac, PANEL_MAX_RANGE.1);
-        s.set_panel_max(Split::Metadata, 0.0);
-        assert_eq!(s.controls_max_frac, 0.0);
+        assert_eq!(s.meta_max_frac, PANEL_MAX_RANGE.1);
+        s.set_panel_max(Split::Scopes, 9.0);
+        assert_eq!(s.scopes_frac, SCOPES_FRAC_RANGE.1);
+        s.set_panel_max(Split::Scopes, f32::NAN);
+        assert_eq!(s.scopes_frac, SCOPES_FRAC_RANGE.1);
+        s.set_panel_max(Split::Scopes, 0.0);
+        assert_eq!(s.scopes_frac, 0.0);
+    }
+
+    #[test]
+    fn scopes_frac_is_restored_from_json() {
+        let mut s = LayoutState::default();
+        s.set_panel_max(Split::Scopes, 0.5);
+        assert_eq!(LayoutState::from_json(&s.to_json()).scopes_frac, 0.5);
+        assert_eq!(LayoutState::from_json("{\"scopes_frac\":NaN}").scopes_frac, 0.0);
     }
 
     const BODY: f32 = 800.0;
 
     #[test]
-    fn short_content_takes_content_height_and_scopes_get_the_rest() {
-        let h = distribute(BODY, true, true, true, 200.0, 120.0, 0.0, 0.0);
-        assert_eq!((h.controls, h.meta), (200.0, 120.0));
-        assert_eq!(h.scopes, BODY - 320.0);
-    }
-
-    #[test]
-    fn default_caps_limit_tall_content() {
-        let h = distribute(BODY, true, true, true, 5000.0, 5000.0, 0.0, 0.0);
-        assert_eq!(h.controls, (BODY * CONTROLS_CAP).round());
+    fn default_split_gives_scopes_38_percent_metadata_hugs_controls_get_the_rest() {
+        let h = distribute(BODY, true, true, true, 120.0, 0.0, 0.0);
+        assert_eq!(h.scopes, (BODY * SCOPES_DEFAULT).round());
+        assert_eq!(h.meta, 120.0);
+        assert_eq!(h.controls, BODY - h.scopes - h.meta);
+        // Tall Metadata content is capped at 25 %.
+        let h = distribute(BODY, true, true, true, 5000.0, 0.0, 0.0);
         assert_eq!(h.meta, (BODY * METADATA_CAP).round());
-        assert_eq!(h.scopes, BODY - h.controls - h.meta);
-        assert!(h.scopes >= SCOPES_MIN_PX);
+        assert_eq!(h.scopes, (BODY * SCOPES_DEFAULT).round());
+        assert_eq!(h.controls + h.meta + h.scopes, BODY);
     }
 
     #[test]
-    fn user_max_replaces_the_default_cap_but_content_still_wins() {
-        let h = distribute(BODY, true, true, true, 5000.0, 5000.0, 0.2, 0.1);
-        assert_eq!((h.controls, h.meta), (160.0, 80.0));
+    fn user_scopes_height_and_metadata_max_are_applied() {
+        let h = distribute(BODY, true, true, true, 5000.0, 0.1, 0.5);
+        assert_eq!((h.scopes, h.meta, h.controls), (400.0, 80.0, 320.0));
         // Content below the user max stays at content height.
-        let h = distribute(BODY, true, true, true, 100.0, 50.0, 0.6, 0.5);
-        assert_eq!((h.controls, h.meta), (100.0, 50.0));
+        let h = distribute(BODY, true, true, true, 50.0, 0.5, 0.5);
+        assert_eq!((h.scopes, h.meta, h.controls), (400.0, 50.0, 350.0));
     }
 
     #[test]
-    fn scopes_keep_a_minimum_by_shrinking_controls_first() {
-        let h = distribute(400.0, true, true, true, 5000.0, 5000.0, 0.75, 0.75);
+    fn scopes_minimum_is_low_and_others_keep_a_floor() {
+        let h = distribute(200.0, true, true, true, 5000.0, 0.0, 0.1);
         assert_eq!(h.scopes, SCOPES_MIN_PX);
-        assert_eq!(h.controls + h.meta + h.scopes, 400.0);
-        assert!(h.controls >= PANEL_MIN_PX && h.meta >= PANEL_MIN_PX);
-        // Controls gave way before Metadata.
-        assert_eq!(h.controls, PANEL_MIN_PX);
-        assert_eq!(h.meta, 400.0 - SCOPES_MIN_PX - PANEL_MIN_PX);
+        assert_eq!(h.controls + h.meta + h.scopes, 200.0);
+        assert!(h.controls >= PANEL_MIN_PX);
+        // A huge user height leaves the other panels their floor.
+        let h = distribute(BODY, true, true, true, 5000.0, 0.0, 0.85);
+        assert_eq!(h.scopes, (BODY * 0.85).round());
+        assert!(h.controls >= PANEL_MIN_PX && h.meta >= 0.0);
+        assert_eq!(h.controls + h.meta + h.scopes, BODY);
+        // Tiny column: Scopes never exceed it, nothing overflows.
+        let h = distribute(100.0, true, true, true, 5000.0, 0.0, 0.0);
+        assert_eq!(h.controls + h.meta + h.scopes, 100.0);
     }
 
     #[test]
     fn hidden_panels_take_nothing() {
-        let h = distribute(BODY, true, false, true, 200.0, 120.0, 0.0, 0.0);
-        assert_eq!((h.controls, h.meta, h.scopes), (200.0, 0.0, BODY - 200.0));
-        let h = distribute(BODY, true, false, false, 200.0, 120.0, 0.0, 0.0);
+        let h = distribute(BODY, true, false, true, 120.0, 0.0, 0.0);
+        assert_eq!((h.controls, h.meta, h.scopes), (BODY - 304.0, 0.0, 304.0));
+        // No Controls: Scopes absorb the leftover by default, Metadata fills it when the Scopes height is user-set.
+        let h = distribute(BODY, true, true, false, 120.0, 0.0, 0.0);
+        assert_eq!((h.controls, h.meta, h.scopes), (0.0, 120.0, BODY - 120.0));
+        let h = distribute(BODY, true, true, false, 120.0, 0.0, 0.5);
+        assert_eq!((h.controls, h.meta, h.scopes), (0.0, 400.0, 400.0));
+        let h = distribute(BODY, true, false, false, 120.0, 0.0, 0.0);
         assert_eq!((h.controls, h.meta, h.scopes), (0.0, 0.0, BODY));
     }
 
     #[test]
     fn without_scopes_the_leftover_goes_to_controls_then_metadata() {
-        let h = distribute(BODY, false, true, true, 200.0, 120.0, 0.0, 0.0);
+        let h = distribute(BODY, false, true, true, 120.0, 0.0, 0.0);
         assert_eq!((h.controls, h.meta, h.scopes), (BODY - 120.0, 120.0, 0.0));
-        let h = distribute(BODY, false, true, false, 200.0, 120.0, 0.0, 0.0);
+        let h = distribute(BODY, false, true, false, 120.0, 0.0, 0.0);
         assert_eq!((h.controls, h.meta, h.scopes), (0.0, BODY, 0.0));
     }
 
     #[test]
     fn distribute_survives_garbage() {
-        let h = distribute(f32::NAN, true, true, true, f32::NAN, -5.0, f32::NAN, 0.0);
+        let h = distribute(f32::NAN, true, true, true, -5.0, f32::NAN, f32::NAN);
         assert_eq!(h, RightHeights { controls: 0.0, meta: 0.0, scopes: 0.0 });
+        let h = distribute(BODY, true, true, true, f32::NAN, f32::NAN, f32::NAN);
+        assert_eq!(h.scopes, (BODY * SCOPES_DEFAULT).round());
+        assert_eq!(h.meta, 0.0);
+        assert_eq!(h.controls + h.meta + h.scopes, BODY);
     }
 
     #[test]
