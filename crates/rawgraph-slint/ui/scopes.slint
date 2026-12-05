@@ -101,19 +101,6 @@ component ScopeTile inherits Rectangle {
             ScrollView {
             VerticalLayout {
                 padding: 5px;
-                HorizontalLayout {
-                    Pill { label: "Graticule"; active: root.slot.graticule; clicked => { ScopesState.set-mode(root.index, 11, root.slot.graticule ? 0 : 1); } }
-                    Pill { label: "Hover"; active: root.slot.hover; clicked => { ScopesState.set-mode(root.index, 12, root.slot.hover ? 0 : 1); } }
-                }
-                if root.slot.kind == 0 || root.slot.kind == 1: Pill {
-                    label: "Clip markers"; active: root.slot.clip-markers;
-                    clicked => { ScopesState.set-mode(root.index, 15, root.slot.clip-markers ? 0 : 1); }
-                }
-                if root.slot.kind == 0 || root.slot.kind == 1 || root.slot.kind == 3: Segmented {
-                    options: ScopesState.scale-modes;
-                    current: root.slot.scale-percent ? 1 : 0;
-                    picked(i) => { ScopesState.set-mode(root.index, 18, i); }
-                }
                 if root.slot.kind == 0: Segmented {
                     options: ["Luma", "RGB", "R", "G", "B"];
                     current: root.slot.waveform-mode;
@@ -123,10 +110,6 @@ component ScopeTile inherits Rectangle {
                     options: ["RGB", "YRGB", "YCbCr"];
                     current: root.slot.parade-mode;
                     picked(i) => { ScopesState.set-mode(root.index, 1, i); }
-                }
-                if root.slot.kind == 0 || root.slot.kind == 1: HorizontalLayout {
-                    Pill { label: "Glow"; active: root.slot.glow; clicked => { ScopesState.set-mode(root.index, 16, root.slot.glow ? 0 : 1); } }
-                    Pill { label: "Low-pass"; active: root.slot.lowpass; clicked => { ScopesState.set-mode(root.index, 17, root.slot.lowpass ? 0 : 1); } }
                 }
                 if root.slot.kind == 2: VerticalLayout {
                     spacing: 3px;
@@ -142,16 +125,7 @@ component ScopeTile inherits Rectangle {
                         Text { text: "Targets"; color: Theme.dim; font-size: 10px; width: 43px; }
                         Segmented { options: ["75%", "100%"]; current: root.slot.vector-targets ? 1 : 0; picked(i) => { ScopesState.set-mode(root.index, 7, i); } }
                     }
-                    HorizontalLayout {
-                        Pill { label: "Skin line"; active: root.slot.vector-skin; clicked => { ScopesState.set-mode(root.index, 8, root.slot.vector-skin ? 0 : 1); } }
-                        Pill { label: "Colorize"; active: root.slot.colourise; clicked => { ScopesState.set-mode(root.index, 9, root.slot.colourise ? 0 : 1); } }
-                    }
-                    RgParamSlider {
-                        label: "Gain"; value: root.slot.gain; text: "\{Math.round(root.slot.gain * 100) / 100}";
-                        minimum: 0.25; maximum: 4; default-value: 1;
-                        edited(v) => { ScopesState.set-gain(root.index, v); }
-                        text-edited(t) => { ScopesState.set-gain-text(root.index, t); }
-                    }
+                    Pill { label: "Skin line"; active: root.slot.vector-skin; clicked => { ScopesState.set-mode(root.index, 8, root.slot.vector-skin ? 0 : 1); } }
                 }
                 if root.slot.kind == 3: Pill {
                     label: "Log";
@@ -163,22 +137,39 @@ component ScopeTile inherits Rectangle {
                     current: root.slot.hist-mode;
                     picked(i) => { ScopesState.set-mode(root.index, 3, i); }
                 }
-                if root.slot.kind == 0 || root.slot.kind == 1 || root.slot.kind == 3: Pill {
-                    label: "Colorize"; active: root.slot.colourise;
-                    clicked => { ScopesState.set-mode(root.index, 9, root.slot.colourise ? 0 : 1); }
-                }
-                if root.slot.kind == 0 || root.slot.kind == 1 || root.slot.kind == 3: RgParamSlider {
-                    label: "Gain"; value: root.slot.gain; text: "\{Math.round(root.slot.gain * 100) / 100}";
-                    minimum: 0.25; maximum: 4; default-value: 1;
-                    edited(v) => { ScopesState.set-gain(root.index, v); }
-                    text-edited(t) => { ScopesState.set-gain-text(root.index, t); }
-                }
                 if root.slot.kind == 4: Segmented {
                     options: ["Curve", "2D"];
                     current: root.slot.freq-2d ? 1 : 0;
                     picked(i) => { ScopesState.set-mode(root.index, 4, i); }
                 }
                 if root.slot.kind == 4: Pill { label: "Chroma"; active: root.slot.frequency-chroma; clicked => { ScopesState.set-mode(root.index, 13, root.slot.frequency-chroma ? 0 : 1); } }
+                if root.slot.kind != 4: RgParamSlider {
+                    label: "Gain"; value: root.slot.gain; text: "\{Math.round(root.slot.gain * 100) / 100}";
+                    minimum: 0.25; maximum: 4; default-value: 1;
+                    edited(v) => { ScopesState.set-gain(root.index, v); }
+                    text-edited(t) => { ScopesState.set-gain-text(root.index, t); }
+                }
+                if root.slot.kind != 4: Pill {
+                    label: "Colorize"; active: root.slot.colourise;
+                    clicked => { ScopesState.set-mode(root.index, 9, root.slot.colourise ? 0 : 1); }
+                }
+                if root.slot.kind == 0 || root.slot.kind == 1: HorizontalLayout {
+                    Pill { label: "Glow"; active: root.slot.glow; clicked => { ScopesState.set-mode(root.index, 16, root.slot.glow ? 0 : 1); } }
+                    Pill { label: "Low-pass"; active: root.slot.lowpass; clicked => { ScopesState.set-mode(root.index, 17, root.slot.lowpass ? 0 : 1); } }
+                }
+                if root.slot.kind == 0 || root.slot.kind == 1: Pill {
+                    label: "Clip markers"; active: root.slot.clip-markers;
+                    clicked => { ScopesState.set-mode(root.index, 15, root.slot.clip-markers ? 0 : 1); }
+                }
+                if root.slot.kind == 0 || root.slot.kind == 1 || root.slot.kind == 3: Segmented {
+                    options: ScopesState.scale-modes;
+                    current: root.slot.scale-percent ? 1 : 0;
+                    picked(i) => { ScopesState.set-mode(root.index, 18, i); }
+                }
+                HorizontalLayout {
+                    Pill { label: "Graticule"; active: root.slot.graticule; clicked => { ScopesState.set-mode(root.index, 11, root.slot.graticule ? 0 : 1); } }
+                    Pill { label: "Hover"; active: root.slot.hover; clicked => { ScopesState.set-mode(root.index, 12, root.slot.hover ? 0 : 1); } }
+                }
                 Pill { label: "Reset pane settings"; clicked => { ScopesState.set-mode(root.index, 14, 1); } }
             }
             }

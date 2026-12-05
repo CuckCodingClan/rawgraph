@@ -191,9 +191,9 @@ impl Panel {
                 s.vector_zoom = v["zoom"].as_i64().unwrap_or(0).clamp(0, 2) as i32;
                 s.vector_targets = v["targets"].as_bool().unwrap_or(s.vector_targets);
                 s.vector_skin = v["skin"].as_bool().unwrap_or(s.vector_skin);
-                s.colourise = v["colourise"].as_bool().or_else(|| v["colour"].as_bool()).unwrap_or(true);
+                s.colourise = v["colourise"].as_bool().or_else(|| v["vector_colour"].as_bool()).or_else(|| v["colour"].as_bool()).unwrap_or(true);
                 s.gain = v["pane_gain"].as_f64().map(|g| (g as f32).clamp(0.25, 4.0)).unwrap_or_else(|| {
-                    v["gain"].as_u64().and_then(|i| [0.5, 1.0, 2.0, 4.0].get(i as usize).copied()).unwrap_or(1.0)
+                    v["vector_gain"].as_u64().or_else(|| v["gain"].as_u64()).and_then(|i| [0.5, 1.0, 2.0, 4.0].get(i as usize).copied()).unwrap_or(1.0)
                 });
                 s.graticule = v["graticule"].as_bool().unwrap_or(true);
                 s.hover = v["hover"].as_bool().unwrap_or(true);
@@ -277,6 +277,13 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_vector_settings_migrate() {
+        let panel = Panel::from_json(r#"{"slots":[{"vector_gain":2,"vector_colour":false}]}"#);
+        assert_eq!(panel.slots[0].gain, 2.0);
+        assert!(!panel.slots[0].colourise);
+    }
 
     #[test]
     fn layouts_map_to_grids_and_counts() {

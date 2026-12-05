@@ -150,7 +150,7 @@ fn transition(panel: &Panel) -> Frame {
 
 /// A layout change or changed visible analysis settings requires fresh analysis.
 pub(super) fn needs_reanalysis(before: &Panel, after: &Panel) -> bool {
-    before.layout != after.layout || before.visible().iter().zip(after.visible()).any(|(a, b)| super::layout::needs_reanalysis(a, b))
+    before.layout != after.layout || before.grid() != after.grid() || before.visible().iter().zip(after.visible()).any(|(a, b)| super::layout::needs_reanalysis(a, &b))
 }
 
 /// Applies `change` to the panel, shows the new arrangement and schedules its update.
@@ -208,12 +208,12 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
         let _ = weak.upgrade_in_event_loop(move |ui| {
             // A frame made for an older panel is dropped; the change already asked for a new one.
             let panel = check.lock().panel.clone();
-            if panel.layout == frame.panel.layout && panel.visible().iter().zip(frame.panel.visible()).all(|(a, b)| !super::layout::needs_reanalysis(a, b)) {
+            if !needs_reanalysis(&panel, &frame.panel) {
                 let mut frame = frame;
                 for (pane, slot) in frame.panes.iter_mut().zip(panel.visible()) {
-                    if pane.slot != *slot {
+                    if pane.slot != slot {
                         if let Some(prepared) = &pane.prepared {
-                            *pane = view::rerender(slot, prepared);
+                            *pane = view::rerender(&slot, prepared);
                         }
                     }
                 }

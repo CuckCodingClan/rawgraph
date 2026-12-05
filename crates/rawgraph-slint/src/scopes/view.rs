@@ -227,9 +227,7 @@ pub fn rerender(slot: &Slot, prepared: &std::sync::Arc<PreparedScopes>) -> PaneV
 /// Frame of an analysis made with `panel.prepare_settings(..)`.
 pub fn frame_from(panel: &Panel, prepared: &PreparedScopes) -> Frame {
     let panes = panel.visible().iter().zip(&prepared.panes).map(|(s, p)| {
-        let mut v = pane_view(s, p);
-        v.prepared = Some(p.clone());
-        v
+        rerender(s, p)
     }).collect();
     let clipping = prepared.clipping.or_else(|| prepared.panes.iter().find_map(|p| p.clipping));
     let saturation = prepared.mean_saturation.or_else(|| prepared.panes.iter().find_map(|p| p.mean_saturation));
