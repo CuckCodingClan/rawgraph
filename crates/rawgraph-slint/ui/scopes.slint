@@ -86,10 +86,10 @@ component ScopeTile inherits Rectangle {
         }
     }
     mode-popup := PopupWindow {
-        x: max(0px, root.width - 170px);
+        x: max(0px, root.width - (root.slot.kind == 2 ? 210px : 170px));
         y: 20px;
-        width: 168px;
-        height: 30px;
+        width: root.slot.kind == 2 ? 208px : 168px;
+        height: root.slot.kind == 2 ? 155px : 30px;
         Rectangle {
             background: Theme.panel;
             border-width: 1px;
@@ -105,6 +105,29 @@ component ScopeTile inherits Rectangle {
                     options: ["RGB", "YRGB", "YCbCr"];
                     current: root.slot.parade-mode;
                     picked(i) => { ScopesState.set-mode(root.index, 1, i); }
+                }
+                if root.slot.kind == 2: VerticalLayout {
+                    spacing: 3px;
+                    HorizontalLayout {
+                        Text { text: "Range"; color: Theme.dim; font-size: 10px; width: 43px; }
+                        Segmented { options: ["Full", "Low", "Mid", "High"]; current: root.slot.vector-band; picked(i) => { ScopesState.set-mode(root.index, 5, i); } }
+                    }
+                    HorizontalLayout {
+                        Text { text: "Zoom"; color: Theme.dim; font-size: 10px; width: 43px; }
+                        Segmented { options: ["1×", "2×", "4×"]; current: root.slot.vector-zoom; picked(i) => { ScopesState.set-mode(root.index, 6, i); } }
+                    }
+                    HorizontalLayout {
+                        Text { text: "Targets"; color: Theme.dim; font-size: 10px; width: 43px; }
+                        Segmented { options: ["75%", "100%"]; current: root.slot.vector-targets ? 1 : 0; picked(i) => { ScopesState.set-mode(root.index, 7, i); } }
+                    }
+                    HorizontalLayout {
+                        Pill { label: "Skin line"; active: root.slot.vector-skin; clicked => { ScopesState.set-mode(root.index, 8, root.slot.vector-skin ? 0 : 1); } }
+                        Pill { label: "Colour"; active: root.slot.vector-colour; clicked => { ScopesState.set-mode(root.index, 9, root.slot.vector-colour ? 0 : 1); } }
+                    }
+                    HorizontalLayout {
+                        Text { text: "Gain"; color: Theme.dim; font-size: 10px; width: 43px; }
+                        Segmented { options: ["½", "1", "2", "4"]; current: root.slot.vector-gain; picked(i) => { ScopesState.set-mode(root.index, 10, i); } }
+                    }
                 }
                 if root.slot.kind == 3: HorizontalLayout {
                     spacing: 2px;
@@ -139,7 +162,7 @@ component ScopeTile inherits Rectangle {
                 clicked => { kind-popup.show(); }
             }
             Rectangle { }
-            if root.slot.kind != 2: Rectangle {
+            Rectangle {
                 width: 18px;
                 border-radius: 3px;
                 background: gear.has-hover ? #ffffff20 : transparent;
@@ -202,8 +225,10 @@ component ScopeTile inherits Rectangle {
                     height: parent.height;
                     picture: root.slot.picture;
                     Rectangle {
-                        width: parent.width;
-                        height: parent.height;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width * (root.slot.vector-zoom == 0 ? 1 : (root.slot.vector-zoom == 1 ? 2 : 4));
+                        height: self.width;
                         border-radius: self.width / 2;
                         border-width: 1px;
                         border-color: #ffffff50;
@@ -211,7 +236,7 @@ component ScopeTile inherits Rectangle {
                     Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: #ffffff30; }
                     Rectangle { y: parent.height / 2; width: parent.width; height: 1px; background: #ffffff30; }
                     // Skin tone line (I line, 123 degrees from +Cb).
-                    Path {
+                    if root.slot.vector-skin: Path {
                         width: parent.width;
                         height: parent.height;
                         viewbox-width: 100;
@@ -222,15 +247,20 @@ component ScopeTile inherits Rectangle {
                     }
                     // 75 % colour bar targets.
                     for tx[i] in ScopesState.target-x: Rectangle {
-                        x: tx * parent.width - 5px;
-                        y: ScopesState.target-y[i] * parent.height - 5px;
+                        x: (0.5 + ((root.slot.vector-targets ? ScopesState.target-100-x[i] : tx) - 0.5) * (root.slot.vector-zoom == 0 ? 1 : (root.slot.vector-zoom == 1 ? 2 : 4))) * parent.width - 5px;
+                        y: (0.5 + ((root.slot.vector-targets ? ScopesState.target-100-y[i] : ScopesState.target-y[i]) - 0.5) * (root.slot.vector-zoom == 0 ? 1 : (root.slot.vector-zoom == 1 ? 2 : 4))) * parent.height - 5px;
                         width: 10px;
                         height: 10px;
                         border-width: 1px;
                         border-color: #ffffffd0;
                     }
+                    if root.slot.vector-band > 0: Text {
+                        x: 4px; y: 3px;
+                        text: ["", "Low", "Mid", "High"][root.slot.vector-band];
+                        color: Theme.text; font-size: 10px;
+                    }
                     Hover {
-                        text(hx, hy) => { "Cb \{Math.round((hx - 0.5) * 100)} %  Cr \{Math.round((0.5 - hy) * 100)} %" }
+                        text(hx, hy) => { "Cb \{Math.round((hx - 0.5) * 100 / (root.slot.vector-zoom == 0 ? 1 : (root.slot.vector-zoom == 1 ? 2 : 4)))} %  Cr \{Math.round((0.5 - hy) * 100 / (root.slot.vector-zoom == 0 ? 1 : (root.slot.vector-zoom == 1 ? 2 : 4)))} %" }
                     }
                 }
             }

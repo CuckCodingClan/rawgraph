@@ -20,6 +20,7 @@ thread_local! {
     /// would rebuild every tile 30 times a second during Live Capture and close an open kind or
     /// mode popup.
     static SLOTS: RefCell<Option<Rc<VecModel<ScopeSlot>>>> = const { RefCell::new(None) };
+    static SETTINGS_PATH: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
 }
 
 /// Puts `rows` into `model` in place: same length -> row updates only (the repeater keeps its
@@ -54,6 +55,12 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
         hist_log: s.hist_log,
         hist_stacked: s.hist_stacked,
         freq_2d: s.freq_2d,
+        vector_band: s.vector_band,
+        vector_zoom: s.vector_zoom,
+        vector_targets: s.vector_targets,
+        vector_skin: s.vector_skin,
+        vector_colour: s.vector_colour,
+        vector_gain: s.vector_gain,
         planes: p.planes,
         hist_clip_lo: p.hist_clip.0,
         hist_clip_hi: p.hist_clip.1,
@@ -132,6 +139,11 @@ fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)
         inner.sched.rerun();
         inner.panel.clone()
     };
+    SETTINGS_PATH.with(|p| {
+        if let Some(path) = p.borrow().as_ref() {
+            if let Err(e) = std::fs::write(path, panel.to_json()) { eprintln!("scope settings not saved ({}): {e}", path.display()); }
+        }
+    });
     show(ui, transition(&panel));
     shared.wake.notify_one();
     if needs_resample(shared) {
@@ -142,17 +154,23 @@ fn update(ui: &MainWindow, shared: &Arc<Shared>, change: impl FnOnce(&mut Panel)
 }
 
 /// Starts the scope thread and wires the panel callbacks. Call once with the window.
-pub fn init(ui: &MainWindow) {
+pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
+    let panel = std::fs::read_to_string(&path).map(|s| Panel::from_json(&s)).unwrap_or_default();
+    SETTINGS_PATH.with(|p| *p.borrow_mut() = Some(path));
     let st = ui.global::<ScopesState>();
-    let targets = view::target_positions();
+    let targets = view::target_positions(0.75);
     st.set_target_x(ModelRc::new(VecModel::from(targets.iter().map(|t| t.0).collect::<Vec<f32>>())));
     st.set_target_y(ModelRc::new(VecModel::from(targets.iter().map(|t| t.1).collect::<Vec<f32>>())));
+    let targets = view::target_positions(1.0);
+    st.set_target_100_x(ModelRc::new(VecModel::from(targets.iter().map(|t| t.0).collect::<Vec<f32>>())));
+    st.set_target_100_y(ModelRc::new(VecModel::from(targets.iter().map(|t| t.1).collect::<Vec<f32>>())));
 
     let shared = Arc::new(Shared::new());
     if super::HANDLE.set(shared.clone()).is_err() {
         return;
     }
-    show(ui, view::empty_frame(&Panel::default()));
+    shared.lock().panel = panel.clone();
+    show(ui, view::empty_frame(&panel));
 
     let weak = ui.as_weak();
     let check = shared.clone();
@@ -200,6 +218,12 @@ pub fn init(ui: &MainWindow) {
                     2 => s.hist_log = on,
                     3 => s.hist_stacked = on,
                     4 => s.freq_2d = on,
+                    5 => s.vector_band = value.clamp(0, 3),
+                    6 => s.vector_zoom = value.clamp(0, 2),
+                    7 => s.vector_targets = on,
+                    8 => s.vector_skin = on,
+                    9 => s.vector_colour = on,
+                    10 => s.vector_gain = value.clamp(0, 3),
                     _ => {}
                 }
             });

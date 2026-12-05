@@ -77,11 +77,17 @@ pub struct Slot {
     pub hist_log: bool,
     pub hist_stacked: bool,
     pub freq_2d: bool,
+    pub vector_band: i32,
+    pub vector_zoom: i32,
+    pub vector_targets: bool,
+    pub vector_skin: bool,
+    pub vector_colour: bool,
+    pub vector_gain: i32,
 }
 
 impl Slot {
     pub fn new(kind: Kind) -> Slot {
-        Slot { kind, waveform_mode: WaveformMode::Luma, parade_mode: ParadeMode::Rgb, hist_log: false, hist_stacked: false, freq_2d: false }
+        Slot { kind, waveform_mode: WaveformMode::Luma, parade_mode: ParadeMode::Rgb, hist_log: false, hist_stacked: false, freq_2d: false, vector_band: 0, vector_zoom: 0, vector_targets: false, vector_skin: true, vector_colour: true, vector_gain: 1 }
     }
 }
 
@@ -98,6 +104,40 @@ impl Default for Panel {
 }
 
 impl Panel {
+    pub fn to_json(&self) -> String {
+        let slots: Vec<_> = self.slots.iter().map(|s| serde_json::json!({
+            "kind": s.kind.index(), "waveform": WaveformMode::ALL.iter().position(|m| *m == s.waveform_mode).unwrap_or(0),
+            "parade": [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].iter().position(|m| *m == s.parade_mode).unwrap_or(0),
+            "hist_log": s.hist_log, "hist_stacked": s.hist_stacked, "freq_2d": s.freq_2d,
+            "band": s.vector_band, "zoom": s.vector_zoom, "targets": s.vector_targets,
+            "skin": s.vector_skin, "colour": s.vector_colour, "gain": s.vector_gain
+        })).collect();
+        serde_json::json!({"layout": self.layout.index(), "slots": slots}).to_string()
+    }
+
+    pub fn from_json(text: &str) -> Self {
+        let mut panel = Self::default();
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return panel };
+        if let Some(layout) = value["layout"].as_i64().and_then(|i| Layout::from_index(i as i32)) { panel.layout = layout; }
+        if let Some(slots) = value["slots"].as_array() {
+            for (s, v) in panel.slots.iter_mut().zip(slots) {
+                if let Some(kind) = v["kind"].as_i64().and_then(|i| Kind::from_index(i as i32)) { s.kind = kind; }
+                if let Some(i) = v["waveform"].as_u64() { s.waveform_mode = WaveformMode::ALL.get(i as usize).copied().unwrap_or_default(); }
+                if let Some(i) = v["parade"].as_u64() { s.parade_mode = [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].get(i as usize).copied().unwrap_or_default(); }
+                s.hist_log = v["hist_log"].as_bool().unwrap_or(s.hist_log);
+                s.hist_stacked = v["hist_stacked"].as_bool().unwrap_or(s.hist_stacked);
+                s.freq_2d = v["freq_2d"].as_bool().unwrap_or(s.freq_2d);
+                s.vector_band = v["band"].as_i64().unwrap_or(0).clamp(0, 3) as i32;
+                s.vector_zoom = v["zoom"].as_i64().unwrap_or(0).clamp(0, 2) as i32;
+                s.vector_targets = v["targets"].as_bool().unwrap_or(s.vector_targets);
+                s.vector_skin = v["skin"].as_bool().unwrap_or(s.vector_skin);
+                s.vector_colour = v["colour"].as_bool().unwrap_or(s.vector_colour);
+                s.vector_gain = v["gain"].as_i64().unwrap_or(1).clamp(0, 3) as i32;
+            }
+        }
+        panel
+    }
+
     pub fn visible(&self) -> &[Slot] {
         &self.slots[..self.layout.count()]
     }
@@ -119,6 +159,11 @@ impl Panel {
         if k == Kind::Waveform {
             s.waveform_mode = slot.waveform_mode;
             s.rgb_overlay = slot.waveform_mode == WaveformMode::Rgb;
+        }
+        if k == Kind::Vectorscope {
+            s.vectorscope_band = [rawgraph_scopes::LumaBand::Full, rawgraph_scopes::LumaBand::Low, rawgraph_scopes::LumaBand::Mid, rawgraph_scopes::LumaBand::High].get(slot.vector_band as usize).copied().unwrap_or_default();
+            s.colourise = slot.vector_colour;
+            s.gain = [0.5, 1.0, 2.0, 4.0].get(slot.vector_gain as usize).copied().unwrap_or(1.0);
         }
         if k == Kind::Parade {
             s.parade_mode = slot.parade_mode;
@@ -211,6 +256,14 @@ mod tests {
         // Only the 2D flag of a frequency slot counts; mode flags of other kinds are ignored.
         let s = Panel::pane_settings(&Slot { freq_2d: true, ..Slot::new(Kind::Waveform) }, 1, false);
         assert!(!s.frequency_2d && !s.frequency);
+    }
+
+    #[test]
+    fn settings_round_trip_hidden_vectorscope_slot() {
+        let mut panel = Panel::default();
+        panel.slots[8] = Slot { vector_band: 3, vector_zoom: 2, vector_targets: true, vector_skin: false, vector_colour: false, vector_gain: 3, ..Slot::new(Kind::Vectorscope) };
+        assert_eq!(Panel::from_json(&panel.to_json()), panel);
+        assert_eq!(Panel::pane_settings(&panel.slots[8], 1, true).vectorscope_band, rawgraph_scopes::LumaBand::High);
     }
 
     #[test]

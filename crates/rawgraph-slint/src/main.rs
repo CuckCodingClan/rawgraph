@@ -423,7 +423,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // No adapter, or Slint refusing the device: software renderer and CPU viewer.
     let (gpu_ctx, backend_note) = select_backend();
     let ui = MainWindow::new()?;
-    scopes::init(&ui);
+    scopes::init(&ui, path.with_file_name("scopes.json"));
     eprintln!("rawgraph-slint: {backend_note}");
     let provider = Arc::new(Provider::default());
     let renderer = Renderer::spawn(provider.clone(), ui.as_weak(), gpu_ctx);

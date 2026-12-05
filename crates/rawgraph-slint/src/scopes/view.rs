@@ -119,7 +119,23 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
             v.planes = traces.map_or(3, |t| t.len() as i32);
             v.picture = traces.and_then(hconcat);
         }
-        Kind::Vectorscope => v.picture = p.vectorscope.as_ref().and_then(Raw::from_trace),
+        Kind::Vectorscope => {
+            v.picture = p.vectorscope.as_ref().and_then(Raw::from_trace).map(|raw| {
+                let zoom = [1, 2, 4].get(slot.vector_zoom as usize).copied().unwrap_or(1);
+                if zoom == 1 { return raw; }
+                let mut out = raw.clone();
+                for y in 0..raw.height {
+                    for x in 0..raw.width {
+                        let sx = raw.width / 2 - raw.width / (2 * zoom) + x / zoom;
+                        let sy = raw.height / 2 - raw.height / (2 * zoom) + y / zoom;
+                        let src = (sy * raw.width + sx) * 4;
+                        let dst = (y * raw.width + x) * 4;
+                        out.rgba[dst..dst + 4].copy_from_slice(&raw.rgba[src..src + 4]);
+                    }
+                }
+                out
+            });
+        }
         Kind::Histogram => {
             v.picture = p.histogram.as_ref().map(|h| histogram_raw(h, slot.hist_log, slot.hist_stacked));
             if let Some(h) = &p.histogram {
@@ -152,12 +168,12 @@ pub fn frame_from(panel: &Panel, prepared: &PreparedScopes) -> Frame {
 }
 
 /// Centres of the six 75 % vectorscope targets as fractions (x, y) of the scope picture.
-pub fn target_positions() -> Vec<(f32, f32)> {
+pub fn target_positions(level: f32) -> Vec<(f32, f32)> {
     let size = VECTORSCOPE_SIZE;
     vectorscope_targets()
         .iter()
         .map(|&(_, cb, cr)| {
-            let (x, y) = vectorscope_bin(cb * 0.75, cr * 0.75, size);
+            let (x, y) = vectorscope_bin(cb * level, cr * level, size);
             ((x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32)
         })
         .collect()
@@ -177,7 +193,7 @@ mod tests {
 
     #[test]
     fn targets_are_inside_the_picture() {
-        let t = target_positions();
+        let t = target_positions(0.75);
         assert_eq!(t.len(), 6);
         assert!(t.iter().all(|&(x, y)| (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y)));
         assert!(t[0].1 < 0.5);
