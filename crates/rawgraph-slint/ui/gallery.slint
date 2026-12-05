@@ -242,8 +242,8 @@ export component Gallery inherits Rectangle {
                             width: 16px;
                             Text {
                                 text: k < root.min-rating ? "★" : "☆";
-                                font-size: 14px;
-                                color: k < root.min-rating ? Theme.accent : #9aa0ad;
+                                font-size: 15px;
+                                color: k < root.min-rating ? Theme.accent : #b0b5be;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -293,7 +293,7 @@ export component Gallery inherits Rectangle {
                 min-height: 0px;
                 interactive: true;
                 content-width: self.width;
-                content-height: root.rows * root.pitch + 2 * root.pad;
+                content-height: root.rows * root.pitch + 2 * root.pad + 6px;
                 for entry[i] in root.items: Tile {
                     property <int> tile-row: floor(i / root.columns);
                     // Only tiles near the viewport are drawn.
@@ -325,6 +325,8 @@ export component Gallery inherits Rectangle {
                     background: #ffffff66;
                 }
             }
+            // Separator against whatever sits below the gallery (the INFO header).
+            Rectangle { height: 1px; background: Theme.line; }
         }
     }
 }

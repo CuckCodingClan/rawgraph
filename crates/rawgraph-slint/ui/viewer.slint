@@ -31,9 +31,13 @@ export component Viewer inherits Rectangle {
 
     property <float> pw: root.photo.width * 1.0;
     property <float> ph: root.photo.height * 1.0;
-    property <float> fit: root.pw > 0 && root.ph > 0 ? min(max(1, root.width / 1px - 2 * root.fit-margin) / root.pw, max(1, root.height / 1px - 2 * root.fit-margin) / root.ph) : 1;
-    // Breathing room around the photo in Fit.
+    property <float> fit: root.pw > 0 && root.ph > 0 ? min(max(1, root.width / 1px - 2 * root.fit-margin) / root.pw, max(1, root.height / 1px - root.fit-margin - root.fit-margin-top) / root.ph) : 1;
+    // Breathing room around the photo in Fit; the top reserves the zoom toolbar (height + 8).
     property <float> fit-margin: 12;
+    property <float> toolbar-h: 30;
+    property <float> fit-margin-top: root.toolbar-h + 8;
+    // Vertical shift of the fitted photo (centres it in the area below the toolbar); fades out between 1x and 2x Fit.
+    property <length> fit-shift: (root.fit-margin-top - root.fit-margin) / 2 * 1px * max(0, min(1, 2 - root.zoom));
     property <float> zoom: 1;
     property <length> pan-x;
     property <length> pan-y;
@@ -71,7 +75,7 @@ export component Viewer inherits Rectangle {
         width: root.img-w;
         height: root.img-h;
         x: (root.width - self.width) / 2 + root.eff-pan-x;
-        y: (root.height - self.height) / 2 + root.eff-pan-y;
+        y: (root.height - self.height) / 2 + root.eff-pan-y + root.fit-shift;
         image-fit: fill;
         image-rendering: root.scale * ViewerLogic.dpr >= 4 ? ImageRendering.pixelated : ImageRendering.smooth;
     }
@@ -154,8 +158,8 @@ export component Viewer inherits Rectangle {
     // Zoom toolbar: Fit icon, 100 / 200 / 400 % presets, readout. Semi-transparent pill, top right.
     Rectangle {
         visible: root.pw > 0;
-        width: 246px;
-        height: 30px;
+        width: 290px;
+        height: root.toolbar-h * 1px;
         x: root.width - self.width - 10px;
         y: 8px;
         background: #000000b0;
@@ -179,7 +183,7 @@ export component Viewer inherits Rectangle {
             }
             // Presets: one segment each
             for p in [1.0, 2.0, 4.0]: Rectangle {
-                width: 40px;
+                width: 56px;
                 Rectangle {
                     x: 2px;
                     width: parent.width - 5px;
@@ -188,8 +192,8 @@ export component Viewer inherits Rectangle {
                     background: abs(root.scale * ViewerLogic.dpr - p) < 0.005 ? Theme.selected : pta.has-hover ? Theme.hover : transparent;
                     Text {
                         text: "\{round(p * 100)}%";
-                        color: abs(root.scale * ViewerLogic.dpr - p) < 0.005 ? Theme.accent : pta.has-hover ? Theme.text : Theme.dim;
-                        font-size: Theme.font-s;
+                        color: abs(root.scale * ViewerLogic.dpr - p) < 0.005 ? Theme.accent : pta.has-hover ? Theme.text : #c4c8d0;
+                        font-size: 12px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -201,8 +205,8 @@ export component Viewer inherits Rectangle {
             Text {
                 horizontal-stretch: 1;
                 text: ViewerLogic.readout(root.fitted, root.scale, ViewerLogic.dpr);
-                color: Theme.text;
-                font-size: Theme.font-s;
+                color: #c4c8d0;
+                font-size: 12px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
