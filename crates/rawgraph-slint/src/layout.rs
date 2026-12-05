@@ -247,9 +247,10 @@ impl LayoutState {
 
     /// Reads what `to_json` wrote; unknown or missing fields keep their defaults, values are clamped.
     pub fn from_json(text: &str) -> LayoutState {
-        let mut s = LayoutState::default();
-        s.clean_feed_monitor = serde_json::from_str::<serde_json::Value>(text).ok()
+        let clean_feed_monitor = serde_json::from_str::<serde_json::Value>(text)
+            .ok()
             .and_then(|v| v.get("clean_feed_monitor").and_then(|id| id.as_str()).map(str::to_owned));
+        let mut s = LayoutState { clean_feed_monitor, ..LayoutState::default() };
         let body = text.trim().trim_start_matches('{').trim_end_matches('}');
         for pair in body.split(',') {
             let Some((k, v)) = pair.split_once(':') else { continue };
