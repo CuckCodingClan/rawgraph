@@ -15,6 +15,19 @@ fn job(index: usize) -> Job {
 }
 
 #[test]
+fn retained_tiles_survive_reordering_and_drop_removed_ids() {
+    clear_tiles();
+    let _ = tile_image(1, &(1, 1, vec![10, 20, 30, 255]));
+    let _ = tile_image(2, &(1, 1, vec![40, 50, 60, 255]));
+    retain_tiles(&std::collections::HashSet::from([2, 3]));
+    assert!(!has_tile(1));
+    assert!(has_tile(2));
+    assert!(retained_image(2).is_some());
+    assert!(!has_tile(3));
+    clear_tiles();
+}
+
+#[test]
 fn rec2020_cache_never_reuses_older_entries() {
     assert_eq!(THUMB_SPACE, rawgraph_core::OutputSpace::Rec2020);
     assert_ne!(CACHE_KEY, SIZE | (1 << 24), "sRGB entries");

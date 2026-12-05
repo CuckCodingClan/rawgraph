@@ -216,34 +216,63 @@ fn gallery_row(app: &App, id: ImageId) -> Option<GalleryItem> {
     })
 }
 
-/// Rebuilds the gallery from the filter/sort and restarts the thumbnail queue (a cache hit is cheap).
+#[derive(Debug, PartialEq, Eq)]
+enum GalleryDiff { Same, Changed { keep: Vec<ImageId>, add: Vec<ImageId> } }
+
+fn gallery_diff(old: &[ImageId], new: &[ImageId]) -> GalleryDiff {
+    if old == new { return GalleryDiff::Same; }
+    let previous: std::collections::HashSet<_> = old.iter().copied().collect();
+    let (keep, add) = new.iter().copied().partition(|id| previous.contains(id));
+    GalleryDiff::Changed { keep, add }
+}
+
+/// Update overlays in place when rows are unchanged, retaining decoded tiles otherwise.
 fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
-    c.rows = c.app.visible();
-    thumbs::clear_tiles();
-    if c.app.collection.as_ref().is_some_and(|(node, _)| Some(*node) == c.app.node)
-        && c.app.image != c.rows.first().copied()
-        && c.app.image.is_none_or(|id| !c.rows.contains(&id)) {
+    let rows = c.app.visible();
+    let diff = gallery_diff(&c.rows, &rows);
+    c.rows = rows;
+    if c.app.collection.as_ref().is_some_and(|(node, members)| Some(*node) == c.app.node && c.app.image.is_none_or(|id| !members.contains(&id)))
+        && c.app.image != c.rows.first().copied() {
         c.app.image = c.rows.first().copied();
         c.app.touch();
         refresh_params(ui, &c.app);
         panels::refresh(ui, &c.app, &mut c.panels);
         request_render(c);
     }
-    let Some(p) = c.app.project.as_ref() else { return };
-    let items: Vec<GalleryItem> = c.rows.iter().filter_map(|id| gallery_row(&c.app, *id)).collect();
-    ui.set_gallery(ModelRc::new(VecModel::from(items)));
     let total = c.app.collection.as_ref().filter(|(node, _)| Some(*node) == c.app.node).map_or(0, |(_, members)| members.len());
     ui.set_gallery_count(format!("{} / {}", c.rows.len(), total).into());
+    if diff == GalleryDiff::Same {
+        let gallery = ui.get_gallery();
+        for (index, id) in c.rows.iter().enumerate() {
+            if let (Some(mut row), Some(fresh)) = (gallery.row_data(index), gallery_row(&c.app, *id)) {
+                if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name {
+                    row.selected = fresh.selected;
+                    row.rating = fresh.rating;
+                    row.flag = fresh.flag;
+                    row.label = fresh.label;
+                    row.name = fresh.name;
+                    gallery.set_row_data(index, row);
+                }
+            }
+        }
+        ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
+        return;
+    }
+    let Some(p) = c.app.project.as_ref() else { return };
+    let retained: std::collections::HashSet<u64> = c.rows.iter().map(|id| id.0).collect();
+    thumbs::retain_tiles(&retained);
+    let items: Vec<GalleryItem> = c.rows.iter().filter_map(|id| {
+        let mut row = gallery_row(&c.app, *id)?;
+        if let Some(image) = thumbs::retained_image(id.0) { row.thumb = image; row.has_thumb = true; }
+        Some(row)
+    }).collect();
+    ui.set_gallery(ModelRc::new(VecModel::from(items)));
     ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
-    let jobs: Vec<thumbs::Job> = c
-        .rows
-        .iter()
-        .enumerate()
-        .filter_map(|(index, id)| {
-            let e = p.image(*id).filter(|e| !e.missing)?;
-            Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
-        })
-        .collect();
+    let jobs: Vec<thumbs::Job> = c.rows.iter().enumerate().filter_map(|(index, id)| {
+        if thumbs::has_tile(id.0) { return None; }
+        let e = p.image(*id).filter(|e| !e.missing)?;
+        Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
+    }).collect();
     c.pool.set_visible(gallery::initial_visible(c.rows.len()));
     c.pool.replace(jobs);
 }
@@ -371,6 +400,10 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
 
 fn show_project(ui: &MainWindow, c: &mut Ctx) {
     capture::stop_all(c);
+    c.pool.replace(Vec::new());
+    thumbs::clear_tiles();
+    c.rows.clear();
+    ui.set_gallery(ModelRc::new(VecModel::from(Vec::<GalleryItem>::new())));
     let Some(p) = c.app.project.as_ref() else { return };
     c.provider.set_images(p.images());
     ui.set_project_name(c.app.name.clone().into());
@@ -936,7 +969,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             graph_glue::commit(&mut c);
             if let Some(ui) = weak.upgrade() {
                 let c = &mut *c;
-                if c.collection.update(c.app.project.as_ref(), c.app.node, c.app.token) {
+                if c.collection.update(c.app.project.as_ref(), c.app.node) {
                     c.app.collection = c.collection.members(c.app.node).map(|m| (c.app.node.expect("membership has a node"), m.clone()));
                     refresh_gallery(&ui, c);
                 }
@@ -949,4 +982,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _shot_timer = screenshot.map(|p| shot::install(&ui, p));
     ui.run()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod gallery_diff_tests {
+    use super::*;
+
+    #[test]
+    fn same_rows_and_retained_ids() {
+        let a = ImageId(1);
+        let b = ImageId(2);
+        let c = ImageId(3);
+        assert_eq!(gallery_diff(&[a, b], &[a, b]), GalleryDiff::Same);
+        assert_eq!(gallery_diff(&[a, b], &[b, c]), GalleryDiff::Changed { keep: vec![b], add: vec![c] });
+    }
 }

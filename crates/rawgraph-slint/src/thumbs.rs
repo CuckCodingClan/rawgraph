@@ -66,6 +66,20 @@ pub fn tile_image(id: u64, rgba: &Rgba) -> slint::Image {
     image(rgba)
 }
 
+/// Rebuild a retained tile in the current display profile without decoding it again.
+pub fn retained_image(id: u64) -> Option<slint::Image> {
+    TILES.with(|tiles| tiles.borrow().get(&id).map(image))
+}
+
+pub fn has_tile(id: u64) -> bool {
+    TILES.with(|tiles| tiles.borrow().contains_key(&id))
+}
+
+/// Bound the retained bytes to the current gallery.
+pub fn retain_tiles(ids: &std::collections::HashSet<u64>) {
+    TILES.with(|tiles| tiles.borrow_mut().retain(|id, _| ids.contains(id)));
+}
+
 pub fn clear_tiles() {
     TILES.with(|tiles| tiles.borrow_mut().clear());
 }

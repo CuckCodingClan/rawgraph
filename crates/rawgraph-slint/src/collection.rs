@@ -1,5 +1,6 @@
 //! Background membership of the node displayed by the viewer.
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use rawgraph_core::{CaptureInfo, Catalog, Graph, ImageId, NodeId, NodeKind};
 
@@ -15,8 +16,37 @@ pub fn collection_members(graph: &Graph, ids: &[ImageId], captures: &HashMap<Ima
     }
 }
 
-#[derive(PartialEq)]
-struct Key { graph: Graph, node: Option<NodeId>, project: String, token: u64, count: usize }
+#[derive(PartialEq, Debug)]
+struct Key { graph: serde_json::Value, node: Option<NodeId>, project: String, metadata: u64, count: usize }
+
+// Keep graph wiring, ports, groups and bypass state; only these kinds use parameter/data
+// values to calculate membership. HDR/Panorama grouping also depends on their settings.
+fn membership_graph(graph: &Graph) -> serde_json::Value {
+    let mut value = serde_json::to_value(graph).expect("graph is serializable");
+    if let Some(nodes) = value.get_mut("nodes").and_then(serde_json::Value::as_object_mut) {
+        for n in graph.nodes() {
+            if let Some(object) = nodes.get_mut(&n.id.0.to_string()).and_then(serde_json::Value::as_object_mut) {
+                object.remove("pos");
+                if !matches!(n.kind, NodeKind::Source | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Group | NodeKind::Layer) {
+                    for field in ["all", "individual", "data", "individual_data", "mode"] { object.remove(field); }
+                }
+            }
+        }
+    }
+    value
+}
+
+fn key(p: &rawgraph_project::Project, node: Option<NodeId>) -> Key {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    for e in p.images() {
+        e.id.0.hash(&mut hash);
+        e.path.hash(&mut hash);
+        e.keywords.hash(&mut hash);
+        // CaptureInfo's serialized representation covers metadata used by filters and grouping.
+        serde_json::to_string(&e.capture).expect("capture is serializable").hash(&mut hash);
+    }
+    Key { graph: membership_graph(&p.graph), node, project: p.uuid().to_owned(), metadata: hash.finish(), count: p.images().len() }
+}
 struct Request { generation: u64, graph: Graph, node: NodeId, ids: Vec<ImageId>, captures: HashMap<ImageId, CaptureInfo> }
 
 pub struct Worker {
@@ -39,12 +69,9 @@ impl Worker {
     pub fn members(&self, node: Option<NodeId>) -> Option<&HashSet<ImageId>> {
         self.result.as_ref().filter(|(n, _)| Some(*n) == node).map(|(_, m)| m)
     }
-    pub fn update(&mut self, project: Option<&rawgraph_project::Project>, node: Option<NodeId>, token: u64) -> bool {
+    pub fn update(&mut self, project: Option<&rawgraph_project::Project>, node: Option<NodeId>) -> bool {
         let Some(p) = project else { self.key = None; self.result = None; self.generation += 1; return false };
-        let mut graph = p.graph.clone();
-        let nodes: Vec<_> = graph.nodes().map(|n| n.id).collect();
-        for id in nodes { if let Some(n) = graph.node_mut(id) { n.pos = [0.0, 0.0]; } }
-        let key = Key { graph, node, project: p.uuid().to_owned(), token, count: p.images().len() };
+        let key = key(p, node);
         let mut changed = false;
         if self.key.as_ref() != Some(&key) {
             if self.key.as_ref().is_none_or(|old| old.node != node || old.project != key.project) { self.result = None; changed = true; }
@@ -57,7 +84,7 @@ impl Worker {
                     capture.keywords = e.keywords.clone();
                     (e.id, capture)
                 }).collect();
-                let _ = self.tx.send(Request { generation: self.generation, graph: key.graph.clone(), node, ids, captures });
+                let _ = self.tx.send(Request { generation: self.generation, graph: p.graph.clone(), node, ids, captures });
             }
             self.key = Some(key);
         }
@@ -92,6 +119,28 @@ mod tests {
         assert!(collection_members(&graph, &ids, &captures, empty).is_empty());
         let group = graph.group_nodes(&[filter], "filter").unwrap();
         assert_eq!(collection_members(&graph, &ids, &captures, group), expected);
+    }
+
+    #[test]
+    fn collection_key_ignores_resume_selection() {
+        let mut project = rawgraph_project::Project::new();
+        let original = key(&project, None);
+        project.resume_image = Some(ImageId(17));
+        project.resume_node = Some(NodeId(1));
+        assert_eq!(key(&project, None), original);
+    }
+
+    #[test]
+    fn membership_key_ignores_pixel_edits_but_not_filters() {
+        let mut graph = Graph::new();
+        let exposure = graph.add_node(NodeKind::Exposure, [1.0, 2.0]);
+        let filter = graph.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        let original = membership_graph(&graph);
+        graph.node_mut(exposure).unwrap().set_param("exposure", ImageId(0), 2.0);
+        graph.node_mut(exposure).unwrap().pos = [50.0, 30.0];
+        assert_eq!(membership_graph(&graph), original);
+        graph.node_mut(filter).unwrap().set_param("max", ImageId(0), 400.0);
+        assert_ne!(membership_graph(&graph), original);
     }
 
     #[test]
