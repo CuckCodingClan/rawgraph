@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rawgraph_scope_prep::{ParadeMode, WaveformMode};
-use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use super::layout::{Kind, Layout, Panel};
 use super::view::{self, Frame, PaneView};
@@ -16,6 +16,22 @@ thread_local! {
     /// Newest frame shown (UI thread): pictures stay while only the layout / a mode changes.
     static LAST: RefCell<Option<Frame>> = const { RefCell::new(None) };
     static RESAMPLE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// The slots model the panel shows. It is updated row by row, never replaced: a new model
+    /// would rebuild every tile 30 times a second during Live Capture and close an open kind or
+    /// mode popup.
+    static SLOTS: RefCell<Option<Rc<VecModel<ScopeSlot>>>> = const { RefCell::new(None) };
+}
+
+/// Puts `rows` into `model` in place: same length -> row updates only (the repeater keeps its
+/// instances), other length -> the rows are replaced.
+fn update_rows<T: Clone + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+    if model.row_count() == rows.len() {
+        for (i, r) in rows.into_iter().enumerate() {
+            model.set_row_data(i, r);
+        }
+    } else {
+        model.set_vec(rows);
+    }
 }
 
 /// Called (UI thread) when the scopes need the current picture sampled finer than the last
@@ -59,7 +75,18 @@ fn show(ui: &MainWindow, frame: Frame) {
     st.set_layout(frame.panel.layout.index());
     st.set_cols(cols as i32);
     st.set_rows(rows as i32);
-    st.set_slots(ModelRc::new(VecModel::from(frame.panes.iter().map(slot_of).collect::<Vec<_>>())));
+    let rows: Vec<ScopeSlot> = frame.panes.iter().map(slot_of).collect();
+    SLOTS.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.as_ref() {
+            Some(model) => update_rows(model, rows),
+            None => {
+                let model = Rc::new(VecModel::from(rows));
+                st.set_slots(ModelRc::from(model.clone()));
+                *m = Some(model);
+            }
+        }
+    });
     st.set_readout(SharedString::from(frame.readout.as_str()));
     let spans: Vec<ReadoutSpan> = frame
         .spans
@@ -185,4 +212,18 @@ pub fn init(ui: &MainWindow) {
             pane.map(|p| p.hover.curve_text(tx)).unwrap_or_default().into()
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_length_updates_rows_in_place() {
+        let model = VecModel::from(vec![1, 2, 3, 4]);
+        update_rows(&model, vec![5, 6, 7, 8]);
+        assert_eq!(model.iter().collect::<Vec<_>>(), vec![5, 6, 7, 8]);
+        update_rows(&model, vec![9]);
+        assert_eq!(model.iter().collect::<Vec<_>>(), vec![9]);
+    }
 }
