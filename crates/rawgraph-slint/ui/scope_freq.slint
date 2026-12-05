@@ -2,7 +2,7 @@ import { Theme } from "types.slint";
 import { ScopeSlot, ScopesState, PlotBox, Hover } from "scope_parts.slint";
 
 // Frequency scope: curve view (log amplitude 0.1..1000 codes over the share of Nyquist) or the
-// 2D spectrum square. Curves arrive as SVG path commands in a 1000 x 1000 box.
+// 2D spectrum square. Curves arrive as SVG path commands in plot coordinates.
 export component FreqView inherits Rectangle {
     in property <ScopeSlot> slot;
     in property <int> index;
@@ -14,6 +14,11 @@ export component FreqView inherits Rectangle {
     property <length> readout-h: (root.height >= 140px && !root.compact) ? 26px : 0px;
     property <length> plot-w: max(root.width - root.gutter - 6px, 1px);
     property <length> plot-h: max(root.height - 6px - root.footer - root.readout-h - 1px, 1px);
+    function report-size() { ScopesState.plot-size(root.index, root.plot-w / 1px, root.plot-h / 1px); }
+    changed plot-w => { root.report-size(); }
+    changed plot-h => { root.report-size(); }
+    changed index => { root.report-size(); }
+    init => { root.report-size(); }
 
     if !root.two-d: Rectangle {
         x: root.gutter;
@@ -36,8 +41,9 @@ export component FreqView inherits Rectangle {
             Path {
                 width: parent.width;
                 height: parent.height;
-                viewbox-width: 1000;
-                viewbox-height: 1000;
+                viewbox-width: root.plot-w / 1px;
+                viewbox-height: root.plot-h / 1px;
+                fit: preserve;
                 commands: root.slot.curve-cb;
                 stroke: #4d8cffd9;
                 stroke-width: 1px;
@@ -45,8 +51,9 @@ export component FreqView inherits Rectangle {
             Path {
                 width: parent.width;
                 height: parent.height;
-                viewbox-width: 1000;
-                viewbox-height: 1000;
+                viewbox-width: root.plot-w / 1px;
+                viewbox-height: root.plot-h / 1px;
+                fit: preserve;
                 commands: root.slot.curve-cr;
                 stroke: #ff5c4dd9;
                 stroke-width: 1px;
@@ -72,8 +79,9 @@ export component FreqView inherits Rectangle {
             Path {
                 width: parent.width;
                 height: parent.height;
-                viewbox-width: 1000;
-                viewbox-height: 1000;
+                viewbox-width: root.plot-w / 1px;
+                viewbox-height: root.plot-h / 1px;
+                fit: preserve;
                 commands: root.slot.curve-y;
                 stroke: #b8ffc7;
                 stroke-width: 1.4px;
@@ -86,7 +94,7 @@ export component FreqView inherits Rectangle {
             visible: !root.compact;
             x: -root.gutter + 2px;
             width: root.gutter - 6px;
-            y: min(max((1 - i / 4) * parent.height - 5px, 0px), parent.height - 10px);
+            y: min(max((1 - i / 4) * parent.height - self.preferred-height / 2, -6px), parent.height + root.footer + root.readout-h + 1px - self.preferred-height);
             horizontal-alignment: right;
             text: amp;
             color: #b0b5be;

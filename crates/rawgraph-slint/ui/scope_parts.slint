@@ -50,6 +50,7 @@ export global ScopesState {
     // which: 0 waveform mode, 1 parade mode, 2 histogram log (0/1), 3 histogram stacked (0/1),
     // 4 frequency 2D (0/1).
     callback set-mode(int, int, int);
+    callback plot-size(int, float, float);
     pure callback freq-hover(int, float) -> string;
 }
 
