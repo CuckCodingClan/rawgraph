@@ -10,7 +10,7 @@ use rawgraph_scopes::aces2_lut::{view_lut, SIZE as LUT_SIZE};
 use crate::context::GpuContext;
 use crate::error::GpuError;
 use crate::image::{check_size, create_texture, GpuImage};
-use crate::pass::{build_pass, run_pass, Pass};
+use crate::pass::{build_pass, build_pass_inner, run_pass, run_pass_inner, Pass};
 use crate::point_ops::{apply_point_ops_into, PointOp};
 use crate::readback::{read_texture, MAX_STAGING_BYTES};
 use rawgraph_scopes::DisplayImage;
@@ -37,6 +37,25 @@ impl GpuToneMap {
     }
 }
 
+/// A display's linear Rec.709 matrix and channel encoding tables on the GPU.
+pub struct GpuDisplayProfile {
+    buffer: wgpu::Buffer,
+    matrix: [[f32; 4]; 3],
+    is_srgb: bool,
+}
+
+impl GpuDisplayProfile {
+    pub fn new(ctx: &GpuContext, p: &rawgraph_core::color::DisplayProfile) -> Result<Self, GpuError> {
+        if p.encode.len() != 3 * rawgraph_core::color::DISPLAY_LUT_SIZE {
+            return Err(GpuError::InvalidArgument("invalid display profile LUT size".into()));
+        }
+        let buffer = ctx.create_buffer("display profile LUT", (p.encode.len() * 4) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST)?;
+        ctx.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(p.encode.as_slice()));
+        let matrix = p.matrix.map(|r| [r[0], r[1], r[2], 0.0]);
+        Ok(Self { buffer, matrix, is_srgb: p.is_srgb() })
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DisplayParams {
@@ -50,6 +69,9 @@ struct DisplayParams {
     shaper_min: f32,
     shaper_inv: f32,
     pad2: [f32; 2],
+    prof_m: [[f32; 4]; 3],
+    prof_on: u32,
+    prof_pad: [u32; 3],
 }
 
 pub(crate) struct DisplayPipeline {
@@ -74,6 +96,13 @@ struct Params {
     smin: f32,
     sinv: f32,
     pad2: vec2<f32>,
+    prof_m0: vec4<f32>,
+    prof_m1: vec4<f32>,
+    prof_m2: vec4<f32>,
+    prof_on: u32,
+    prof_pad0: u32,
+    prof_pad1: u32,
+    prof_pad2: u32,
 }
 @group(0) @binding(2) var<uniform> U: Params;
 // Baked ACES 2.0 forward table (sRGB-encoded Rec.709 out), red fastest; see rawgraph_scopes::aces2_lut.
@@ -182,6 +211,18 @@ fn encode(pxin: vec4<f32>) -> vec3<f32> {
 /// 8-bit variant: quantised, alpha 1, one thread per source pixel, written to `Rgba8Unorm`.
 const WGSL_RGBA8: &str = "
 @group(0) @binding(1) var dst: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(4) var<storage, read> D: array<f32>;
+fn eotf(x: f32) -> f32 {
+    if (x <= 0.04045) { return x / 12.92; }
+    return pow((x + 0.055) / 1.055, 2.4);
+}
+fn profile_lut(x: f32, channel: u32) -> f32 {
+    let t = clamp(x, 0.0, 1.0) * 4095.0;
+    let i = min(u32(t), 4094u);
+    let a = D[channel * 4096u + i];
+    let b = D[channel * 4096u + i + 1u];
+    return a + (b - a) * (t - f32(i));
+}
 
 @compute @workgroup_size(16, 16, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -190,7 +231,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let pos = vec2<i32>(gid.xy);
-    let e = encode(textureLoad(src, pos, 0));
+    var e = encode(textureLoad(src, pos, 0));
+    if (U.prof_on == 1u) {
+        let c = clamp(e, vec3<f32>(0.0), vec3<f32>(1.0));
+        let v = vec3<f32>(eotf(c.x), eotf(c.y), eotf(c.z));
+        let p = vec3<f32>(dot(U.prof_m0.xyz, v), dot(U.prof_m1.xyz, v), dot(U.prof_m2.xyz, v));
+        e = vec3<f32>(profile_lut(p.x, 0u), profile_lut(p.y, 1u), profile_lut(p.z, 2u));
+    }
     textureStore(dst, pos, vec4<f32>(quantize(e.x), quantize(e.y), quantize(e.z), 1.0));
 }
 ";
@@ -214,13 +261,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 fn pipeline(ctx: &GpuContext) -> &DisplayPipeline {
     ctx.display_pipeline.get_or_init(|| DisplayPipeline {
-        pass: build_pass(
+        pass: build_pass_inner(
             ctx,
             "rawgraph display",
             &format!("{WGSL_COMMON}{WGSL_RGBA8}"),
             wgpu::TextureFormat::Rgba8Unorm,
             std::mem::size_of::<DisplayParams>() as u64,
             Some(lut_bytes()),
+            0,
+            true,
         ),
     })
 }
@@ -254,6 +303,9 @@ fn params(exposure_ev: f32, tone: GpuToneMap) -> DisplayParams {
         shaper_min: lut.shaper_min,
         shaper_inv: lut.shaper_inv_range(),
         pad2: [0.0; 2],
+        prof_m: [[0.0; 4]; 3],
+        prof_on: 0,
+        prof_pad: [0; 3],
     }
 }
 
@@ -311,7 +363,7 @@ pub fn display_into(
         return Err(GpuError::SizeMismatch { expected: (w, h), actual: (dst.width(), dst.height()) });
     }
     let view = dst.create_view(&wgpu::TextureViewDescriptor::default());
-    display_into_view(ctx, src.view(), &view, (w, h), exposure_ev, tone)
+    display_into_view(ctx, src.view(), &view, (w, h), exposure_ev, tone, None)
 }
 
 pub(crate) fn display_into_view(
@@ -321,10 +373,29 @@ pub(crate) fn display_into_view(
     size: (u32, u32),
     exposure_ev: f32,
     tone: GpuToneMap,
+    profile: Option<&GpuDisplayProfile>,
 ) -> Result<(), GpuError> {
     let pipe = pipeline(ctx);
-    let p = params(exposure_ev, tone);
-    run_pass(ctx, &pipe.pass, src, dst, bytemuck::bytes_of(&p), Some(lut_buffer(ctx)?), size)
+    let mut p = params(exposure_ev, tone);
+    let profile = profile.filter(|p| !p.is_srgb);
+    let buffer = if let Some(profile) = profile {
+        p.prof_m = profile.matrix;
+        p.prof_on = 1;
+        &profile.buffer
+    } else if let Some(buffer) = ctx.display_dummy.get() {
+        buffer
+    } else {
+        let buffer = ctx.create_buffer("display profile dummy", 4, wgpu::BufferUsages::STORAGE)?;
+        ctx.display_dummy.get_or_init(|| buffer)
+    };
+    run_pass_inner(ctx, &pipe.pass, src, dst, bytemuck::bytes_of(&p), Some(lut_buffer(ctx)?), &[], Some(buffer), size)
+}
+
+pub fn display_profiled_into(ctx: &GpuContext, src: &GpuImage, target: &DisplayTarget, exposure_ev: f32, tone: GpuToneMap, profile: Option<&GpuDisplayProfile>) -> Result<(), GpuError> {
+    if src.size() != target.size() {
+        return Err(GpuError::SizeMismatch { expected: src.size(), actual: target.size() });
+    }
+    display_into_view(ctx, src.view(), target.egui_view(), src.size(), exposure_ev, tone, profile)
 }
 
 /// Display transform with readback: sRGB-encoded RGBA8, 4 bytes per pixel, alpha 255.
@@ -473,10 +544,10 @@ pub fn render_into(
         return Err(GpuError::SizeMismatch { expected: (w, h), actual: target.size() });
     }
     if ops.is_empty() {
-        return display_into_view(ctx, base.view(), target.egui_view(), (w, h), exposure_ev, tone);
+        return display_into_view(ctx, base.view(), target.egui_view(), (w, h), exposure_ev, tone, None);
     }
     apply_point_ops_into(ctx, base, scratch, ops)?;
-    display_into_view(ctx, scratch.view(), target.egui_view(), (w, h), exposure_ev, tone)
+    display_into_view(ctx, scratch.view(), target.egui_view(), (w, h), exposure_ev, tone, None)
 }
 
 /// Reusable targets of [`display_samples`] for one output size.

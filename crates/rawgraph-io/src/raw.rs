@@ -1152,12 +1152,12 @@ fn upright_embedded(img: image::DynamicImage, orientation: u16) -> image::Dynami
 
 /// Extracts a camera preview without falling back to sensor decode.
 pub fn load_embedded_preview(path: &Path, max_dim: u32) -> Result<Option<PreviewPixels>, IoError> {
-    embedded_preview(path, max_dim.max(1), 1)
+    embedded_preview(path, max_dim.max(1), 1, rawgraph_core::OutputSpace::Srgb)
 }
 
 type PreviewPixels = (u32, u32, Vec<u8>);
 
-fn embedded_preview(path: &Path, max_dim: u32, min_dim: u32) -> Result<Option<PreviewPixels>, IoError> {
+fn embedded_preview(path: &Path, max_dim: u32, min_dim: u32, space: rawgraph_core::OutputSpace) -> Result<Option<PreviewPixels>, IoError> {
     guard("raw", || {
         let src = open_source(path)?;
         let decoder = rawler::get_decoder(&src).map_err(rawler_err)?;
@@ -1183,24 +1183,25 @@ fn embedded_preview(path: &Path, max_dim: u32, min_dim: u32) -> Result<Option<Pr
     }).map(|found| found.map(|(img, icc)| {
         // The preview is sRGB pixels unless its JPEG carries a profile (e.g. Adobe RGB).
         let (w, h, mut rgba) = crate::dynamic_to_thumb(img, max_dim);
-        crate::icc::thumbnail_to_srgb(icc.as_deref(), &mut rgba);
+        crate::thumbnail_to_space(icc.as_deref(), &mut rgba, space);
         (w, h, rgba)
     }))
 }
 
-pub fn load_thumbnail(path: &Path, max_dim: u32) -> Result<PreviewPixels, IoError> {
-    if let Ok(Some(img)) = embedded_preview(path, max_dim, max_dim / 2) {
+pub fn load_thumbnail_in(path: &Path, max_dim: u32, space: rawgraph_core::OutputSpace) -> Result<PreviewPixels, IoError> {
+    if let Ok(Some(img)) = embedded_preview(path, max_dim, max_dim / 2, space) {
         return Ok(img);
     }
     // No (usable) embedded preview: decode a proxy and encode it as sRGB.
     let loaded = load(path, &LoadOptions { max_dim: Some(max_dim), ..Default::default() })?;
     let (w, h) = (loaded.image.width(), loaded.image.height());
-    let m = color::to_f32(&color::acescg_to_rec709());
+    // Transform directly from the decoded working space, before clipping to the output gamut.
+    let m = color::to_f32(&color::acescg_to_output(space));
     let mut out = vec![255u8; w as usize * h as usize * 4];
     out.par_chunks_exact_mut(4).zip(loaded.image.data().par_chunks_exact(4)).for_each(|(o, s)| {
         for k in 0..3 {
             let lin = m[k][0] * s[0] + m[k][1] * s[1] + m[k][2] * s[2];
-            o[k] = (color::srgb_oetf(lin).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            o[k] = (space.encode(lin).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
     });
     Ok((w, h, out))

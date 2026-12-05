@@ -15,6 +15,13 @@ fn job(index: usize) -> Job {
 }
 
 #[test]
+fn rec2020_cache_never_reuses_older_entries() {
+    assert_eq!(THUMB_SPACE, rawgraph_core::OutputSpace::Rec2020);
+    assert_ne!(CACHE_KEY, SIZE | (1 << 24), "sRGB entries");
+    assert_ne!(CACHE_KEY, SIZE | (2 << 24), "Display P3 entries");
+}
+
+#[test]
 fn jpeg_round_trip_keeps_size() {
     let rgba: Vec<u8> = (0..16 * 8).flat_map(|i| [(i % 256) as u8, 100, 50, 255]).collect();
     let bytes = encode_jpeg(16, 8, &rgba).unwrap();

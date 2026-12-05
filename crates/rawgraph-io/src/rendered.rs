@@ -137,13 +137,15 @@ pub fn load(path: &Path, max_dim: Option<u32>) -> Result<Loaded, IoError> {
 
 /// Thumbnail in sRGB: pictures that carry a matrix/TRC profile (Adobe RGB, Display P3, ...) are
 /// converted with it after the shrink (so the cost is per thumbnail pixel, not per source pixel).
-pub fn load_thumbnail(path: &Path, max_dim: u32) -> Result<(u32, u32, Vec<u8>), IoError> {
+pub fn load_thumbnail_in(path: &Path, max_dim: u32, space: rawgraph_core::OutputSpace) -> Result<(u32, u32, Vec<u8>), IoError> {
     let (img, icc) = guard("image", || decode_oriented_with_icc(path))?;
     // 32-bit float files are linear Rec.709 by definition; a profile does not change that.
     let is_float = matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
     let (w, h, mut rgba) = crate::dynamic_to_thumb(img, max_dim);
-    if !is_float {
-        crate::icc::thumbnail_to_srgb(icc.as_deref(), &mut rgba);
+    if is_float {
+        crate::srgb8_to_space(&mut rgba, space);
+    } else {
+        crate::thumbnail_to_space(icc.as_deref(), &mut rgba, space);
     }
     Ok((w, h, rgba))
 }

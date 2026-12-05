@@ -23,6 +23,7 @@ pub struct GpuContext {
     pub(crate) display_float_pipeline: OnceLock<DisplayPipeline>,
     /// The baked ACES 2.0 forward table (storage buffer of the display shaders).
     pub(crate) display_table: OnceLock<wgpu::Buffer>,
+    pub(crate) display_dummy: OnceLock<wgpu::Buffer>,
     /// Reusable targets of `display_samples` (one size at a time).
     pub(crate) sample_targets: Mutex<Option<SampleTargets>>,
     /// Uniform buffers waiting for the next pass, by size, so a slider drag allocates none.
@@ -82,6 +83,7 @@ impl GpuContext {
             lost,
             display_float_pipeline: OnceLock::new(),
             display_table: OnceLock::new(),
+            display_dummy: OnceLock::new(),
             sample_targets: Mutex::new(None),
             uniform_pool: Mutex::new(Vec::new()),
             neigh_cache: Mutex::new(HashMap::new()),

@@ -118,7 +118,7 @@ impl Backend for RealBackend {
 
     fn render(&mut self, base: &GpuImage, class: &mut RealClass, nodes: &[GpuNode], exposure_ev: f32, tone: GpuToneMap) -> Result<(), GpuError> {
         class.result = Loc::Base;
-        let first = render_chain_into(&self.ctx, base, &mut class.scratch, &class.target, nodes, exposure_ev, tone);
+        let first = render_chain_into(&self.ctx, base, &mut class.scratch, &class.target, nodes, exposure_ev, tone, None);
         class.result = match first {
             Ok(loc) => loc,
             // Out of memory: free everything this class and the grid cache hold and try once more
@@ -126,7 +126,7 @@ impl Backend for RealBackend {
             Err(GpuError::OutOfMemory(_)) => {
                 class.scratch.release();
                 self.ctx.clear_grid_cache();
-                render_chain_into(&self.ctx, base, &mut class.scratch, &class.target, nodes, exposure_ev, tone)?
+                render_chain_into(&self.ctx, base, &mut class.scratch, &class.target, nodes, exposure_ev, tone, None)?
             }
             Err(e) => return Err(e),
         };

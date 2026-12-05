@@ -10,14 +10,65 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use rawgraph_project::ThumbCache;
 
 pub const SIZE: u32 = 256;
-/// Same as the egui app's `THUMB_CACHE_KEY`: size plus a version of the colour handling.
-pub const CACHE_KEY: u32 = SIZE | (1 << 24);
+/// Colour space of the cached and retained thumbnail pixels (8-bit). Rec. 2020 contains sRGB,
+/// Display P3 and Adobe RGB, so no monitor's gamut is clipped in the cache; each tile is converted
+/// to the monitor when it is shown.
+pub const THUMB_SPACE: rawgraph_core::OutputSpace = rawgraph_core::OutputSpace::Rec2020;
+/// Rec. 2020 cache entries use their own key (1 = the old sRGB entries, 2 = the short-lived P3 ones).
+pub const CACHE_KEY: u32 = SIZE | (3 << 24);
 /// JPEG quality of the thumbnails kept on disk.
 pub const CACHE_QUALITY: u8 = 85;
 /// Size budget of the thumbnail cache on disk (1 GiB).
 pub const CACHE_BUDGET: u64 = 1 << 30;
 
 pub type Rgba = (u32, u32, Vec<u8>);
+
+thread_local! {
+    static DISPLAY: std::cell::RefCell<rawgraph_core::color::DisplayProfile> = std::cell::RefCell::new(rawgraph_core::color::DisplayProfile::srgb());
+    static TILES: std::cell::RefCell<std::collections::HashMap<u64, Rgba>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    static WINDOW: std::cell::RefCell<Option<slint::Weak<crate::MainWindow>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Bind thumbnail recolouring to the gallery window (UI thread only).
+pub fn set_window(window: slint::Weak<crate::MainWindow>) {
+    WINDOW.with(|w| *w.borrow_mut() = Some(window));
+}
+
+/// Replace the monitor transform and recolour retained gallery tiles from their original Rec. 2020 bytes.
+pub fn set_display_profile(p: rawgraph_core::color::DisplayProfile) {
+    DISPLAY.with(|v| *v.borrow_mut() = p);
+    WINDOW.with(|w| {
+        if let Some(ui) = w.borrow().as_ref().and_then(slint::Weak::upgrade) {
+            use slint::Model;
+            let gallery = ui.get_gallery();
+            for i in 0..gallery.row_count() {
+                if let Some(mut row) = gallery.row_data(i) {
+                    if let Some(image) = TILES.with(|tiles| tiles.borrow().get(&(row.id as u64)).map(image)) {
+                        row.thumb = image;
+                        gallery.set_row_data(i, row);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn image(rgba: &Rgba) -> slint::Image {
+    let (w, h, bytes) = rgba;
+    let mut converted = bytes.clone();
+    DISPLAY.with(|p| p.borrow().convert_space8(&mut converted, THUMB_SPACE));
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&converted, *w, *h))
+}
+
+/// Keep source bytes so monitor changes never repeatedly quantise a converted tile.
+pub fn tile_image(id: u64, rgba: &Rgba) -> slint::Image {
+    TILES.with(|tiles| { tiles.borrow_mut().insert(id, rgba.clone()); });
+    image(rgba)
+}
+
+pub fn clear_tiles() {
+    TILES.with(|tiles| tiles.borrow_mut().clear());
+}
 
 #[derive(Clone, Debug)]
 pub struct Job {
@@ -144,7 +195,7 @@ impl Pool {
     /// The real pool: files decoded by `rawgraph_io::load_thumbnail` behind the disk cache.
     pub fn new(cache: Option<Arc<ThumbCache>>, deliver: Deliver) -> Self {
         let decoder: Decoder = Arc::new(move |job| {
-            fetch(cache.as_deref(), &job.hash, || rawgraph_io::load_thumbnail(&job.path, SIZE).map_err(|e| e.to_string()))
+            fetch(cache.as_deref(), &job.hash, || rawgraph_io::load_thumbnail_in(&job.path, SIZE, THUMB_SPACE).map_err(|e| e.to_string()))
         });
         Self::with_decoder(worker_count(), decoder, deliver)
     }
@@ -252,7 +303,8 @@ pub fn render_graph_thumbs(
         let result = eval
             .eval_image(graph, node, id, &small, &rawgraph_engine::CancelToken::new())
             .map(|img| {
-                let (_, rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
+                let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
+                rawgraph_io::srgb8_to_space(&mut rgba, THUMB_SPACE);
                 (img.width(), img.height(), rgba)
             })
             .map_err(|e| e.to_string());

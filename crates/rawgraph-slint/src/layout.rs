@@ -138,6 +138,7 @@ pub struct LayoutState {
     pub scopes: bool,
     pub metadata: bool,
     pub controls: bool,
+    pub cm_enabled: bool,
     pub gallery_frac: f32,
     pub right_frac: f32,
     pub graph_frac: f32,
@@ -154,6 +155,7 @@ impl Default for LayoutState {
             scopes: true,
             metadata: true,
             controls: true,
+            cm_enabled: true,
             gallery_frac: 0.17,
             right_frac: 0.22,
             graph_frac: 0.30,
@@ -234,8 +236,8 @@ impl LayoutState {
     /// Flat JSON object (no serde in this crate): booleans and fractions by field name.
     pub fn to_json(self) -> String {
         format!(
-            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{}}}\n",
-            self.gallery, self.scopes, self.metadata, self.controls, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac
+            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"cm_enabled\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{}}}\n",
+            self.gallery, self.scopes, self.metadata, self.controls, self.cm_enabled, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac
         )
     }
 
@@ -253,6 +255,7 @@ impl LayoutState {
                 "scopes" => s.scopes = b.unwrap_or(s.scopes),
                 "metadata" => s.metadata = b.unwrap_or(s.metadata),
                 "controls" => s.controls = b.unwrap_or(s.controls),
+                "cm_enabled" => s.cm_enabled = b.unwrap_or(s.cm_enabled),
                 "gallery_frac" => s.gallery_frac = f.unwrap_or(s.gallery_frac),
                 "right_frac" => s.right_frac = f.unwrap_or(s.right_frac),
                 "graph_frac" => s.graph_frac = f.unwrap_or(s.graph_frac),
