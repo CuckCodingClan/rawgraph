@@ -165,9 +165,15 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
             });
         }
         Kind::Histogram => {
-            v.picture = p.histogram.as_ref().map(|h| histogram_raw(h, slot.hist_log, slot.hist_stacked));
+            v.picture = p.histogram.as_ref().map(|h| histogram_raw(h, slot.hist_log, slot.hist_mode));
             if let Some(h) = &p.histogram {
-                v.hist_clip = clipped_ends(&[&h.r, &h.g, &h.b, &h.luma]);
+                v.hist_clip = match slot.hist_mode {
+                    rawgraph_scope_prep::HistogramMode::Luma => clipped_ends(&[&h.luma]),
+                    rawgraph_scope_prep::HistogramMode::Stacked => {
+                        [&h.r, &h.g, &h.b, &h.luma].iter().map(|c| clipped_ends(&[c.as_slice()])).fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1))
+                    }
+                    rawgraph_scope_prep::HistogramMode::Overlay => clipped_ends(&[&h.r, &h.g, &h.b, &h.luma]),
+                };
             }
         }
         Kind::Frequency => {

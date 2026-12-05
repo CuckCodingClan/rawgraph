@@ -2,7 +2,7 @@
 //! per-pane `PrepareSettings` sent to the scope thread. Mirrors egui's `ScopePanel` (see
 //! `rawgraph-scope-views/src/panel.rs`, `prepare_settings`).
 
-use rawgraph_scope_prep::{ParadeMode, PrepareSettings, WaveformMode};
+use rawgraph_scope_prep::{HistogramMode, ParadeMode, PrepareSettings, ScaleKind, WaveformMode};
 
 /// Most slots any layout shows.
 pub const MAX_SLOTS: usize = 9;
@@ -75,7 +75,8 @@ pub struct Slot {
     pub waveform_mode: WaveformMode,
     pub parade_mode: ParadeMode,
     pub hist_log: bool,
-    pub hist_stacked: bool,
+    pub hist_mode: HistogramMode,
+    pub scale: ScaleKind,
     pub freq_2d: bool,
     pub vector_band: i32,
     pub vector_zoom: i32,
@@ -91,7 +92,7 @@ pub struct Slot {
 
 impl Slot {
     pub fn new(kind: Kind) -> Slot {
-        Slot { kind, waveform_mode: WaveformMode::Luma, parade_mode: ParadeMode::Rgb, hist_log: false, hist_stacked: false, freq_2d: false, vector_band: 0, vector_zoom: 0, vector_targets: false, vector_skin: true, vector_colour: true, vector_gain: 1, graticule: true, hover: true, frequency_chroma: true, clip_markers: false }
+        Slot { kind, waveform_mode: WaveformMode::Luma, parade_mode: ParadeMode::Rgb, hist_log: false, hist_mode: HistogramMode::Overlay, scale: ScaleKind::TenBit, freq_2d: false, vector_band: 0, vector_zoom: 0, vector_targets: false, vector_skin: true, vector_colour: true, vector_gain: 1, graticule: true, hover: true, frequency_chroma: true, clip_markers: false }
     }
 }
 
@@ -112,7 +113,7 @@ impl Panel {
         let slots: Vec<_> = self.slots.iter().map(|s| serde_json::json!({
             "kind": s.kind.index(), "waveform": WaveformMode::ALL.iter().position(|m| *m == s.waveform_mode).unwrap_or(0),
             "parade": [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].iter().position(|m| *m == s.parade_mode).unwrap_or(0),
-            "hist_log": s.hist_log, "hist_stacked": s.hist_stacked, "freq_2d": s.freq_2d,
+            "hist_log": s.hist_log, "hist_mode": s.hist_mode, "scale": s.scale, "freq_2d": s.freq_2d,
             "band": s.vector_band, "zoom": s.vector_zoom, "targets": s.vector_targets,
             "skin": s.vector_skin, "colour": s.vector_colour, "gain": s.vector_gain,
             "graticule": s.graticule, "hover": s.hover, "frequency_chroma": s.frequency_chroma,
@@ -131,7 +132,10 @@ impl Panel {
                 if let Some(i) = v["waveform"].as_u64() { s.waveform_mode = WaveformMode::ALL.get(i as usize).copied().unwrap_or_default(); }
                 if let Some(i) = v["parade"].as_u64() { s.parade_mode = [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr].get(i as usize).copied().unwrap_or_default(); }
                 s.hist_log = v["hist_log"].as_bool().unwrap_or(s.hist_log);
-                s.hist_stacked = v["hist_stacked"].as_bool().unwrap_or(s.hist_stacked);
+                s.hist_mode = serde_json::from_value(v["hist_mode"].clone()).unwrap_or_else(|_| {
+                    if v["hist_stacked"].as_bool().or_else(|| v["stacked"].as_bool()).unwrap_or(false) { HistogramMode::Stacked } else { HistogramMode::Overlay }
+                });
+                s.scale = serde_json::from_value(v["scale"].clone()).unwrap_or_default();
                 s.freq_2d = v["freq_2d"].as_bool().unwrap_or(s.freq_2d);
                 s.vector_band = v["band"].as_i64().unwrap_or(0).clamp(0, 3) as i32;
                 s.vector_zoom = v["zoom"].as_i64().unwrap_or(0).clamp(0, 2) as i32;
@@ -274,6 +278,20 @@ mod tests {
         panel.slots[8] = Slot { vector_band: 3, vector_zoom: 2, vector_targets: true, vector_skin: false, vector_colour: false, vector_gain: 3, ..Slot::new(Kind::Vectorscope) };
         assert_eq!(Panel::from_json(&panel.to_json()), panel);
         assert_eq!(Panel::pane_settings(&panel.slots[8], 1, true).vectorscope_band, rawgraph_scopes::LumaBand::High);
+    }
+
+    #[test]
+    fn settings_round_trip_scale_and_histogram_modes_and_migrate_stacked() {
+        let mut panel = Panel::default();
+        panel.slots[0].scale = ScaleKind::Percent;
+        panel.slots[8].hist_mode = HistogramMode::Luma;
+        panel.slots[8].scale = ScaleKind::Percent;
+        assert_eq!(Panel::from_json(&panel.to_json()), panel);
+        for key in ["hist_stacked", "stacked"] {
+            let json = format!("{{\"slots\":[{{\"{key}\":true}}]}}");
+            assert_eq!(Panel::from_json(&json).slots[0].hist_mode, HistogramMode::Stacked);
+        }
+        assert_eq!(Panel::from_json("{}").slots[0].scale, ScaleKind::TenBit);
     }
 
     #[test]

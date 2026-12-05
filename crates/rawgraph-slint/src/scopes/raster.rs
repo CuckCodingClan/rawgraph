@@ -2,7 +2,7 @@
 //! and the histogram rasters (overlay / stacked, linear / log, scaled to the tallest inner bin).
 
 use rawgraph_scope_prep::render::histogram_to_rgba;
-use rawgraph_scope_prep::{PreparedHistogram, PreparedTrace};
+use rawgraph_scope_prep::{HistogramMode, PreparedHistogram, PreparedTrace};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 /// Raster size of the histogram picture (stacked: four rows of a quarter of the height).
@@ -85,9 +85,15 @@ fn clamped(v: &[u32], max: u32) -> Vec<u32> {
 
 /// Overlay (R, G, B areas + luma outline) or stacked (R, G, B, luma rows, each scaled to its own
 /// channel) histogram. End bins above the scale reach the top.
-pub fn histogram_raw(h: &PreparedHistogram, log: bool, stacked: bool) -> Raw {
+pub fn histogram_raw(h: &PreparedHistogram, log: bool, mode: HistogramMode) -> Raw {
     let (width, height) = HISTOGRAM_SIZE;
-    if !stacked {
+    if mode == HistogramMode::Luma {
+        let max = inner_scale(&[&h.luma]);
+        let l = clamped(&h.luma, max);
+        // Equal RGB areas produce a neutral fill; retain the shared luma outline.
+        return Raw { width, height, rgba: histogram_to_rgba(&l, &l, &l, &l, width, height, true, log, 1.0) };
+    }
+    if mode == HistogramMode::Overlay {
         let max = inner_scale(&[&h.r, &h.g, &h.b, &h.luma]);
         let (r, g, b, l) = (clamped(&h.r, max), clamped(&h.g, max), clamped(&h.b, max), clamped(&h.luma, max));
         return Raw { width, height, rgba: histogram_to_rgba(&r, &g, &b, &l, width, height, true, log, 1.0) };
@@ -167,17 +173,29 @@ mod tests {
     }
 
     #[test]
+    fn luma_mode_ignores_rgb_channels() {
+        let mut h = PreparedHistogram { r: vec![0, 100, 0, 0], g: vec![0; 4], b: vec![0; 4], luma: vec![0, 0, 10, 0] };
+        let luma = histogram_raw(&h, false, HistogramMode::Luma);
+        assert_ne!(luma, histogram_raw(&h, false, HistogramMode::Overlay));
+        h.r = vec![900; 4];
+        h.g = vec![400; 4];
+        assert_eq!(luma, histogram_raw(&h, false, HistogramMode::Luma));
+        let pixel = &luma.rgba[(100 * luma.width + 140) * 4..][..4];
+        assert!(pixel[0] > 0 && pixel[0] == pixel[1] && pixel[1] == pixel[2]);
+    }
+
+    #[test]
     fn histogram_is_scaled_to_the_inner_peak() {
         let bins = vec![100u32, 5, 10, 3, 100];
         let z = vec![0u32; 5];
         let h = PreparedHistogram { r: bins.clone(), g: z.clone(), b: z.clone(), luma: z };
-        let r = histogram_raw(&h, false, false);
+        let r = histogram_raw(&h, false, HistogramMode::Overlay);
         assert_eq!((r.width, r.height, r.rgba.len()), (256, 128, 256 * 128 * 4));
         let alpha = |x: usize, y: usize| r.rgba[(y * r.width + x) * 4 + 3];
         assert!(alpha(0, 0) > 0, "clipped end bin reaches the top");
         assert!(alpha(128, 0) > 0, "inner peak (bin 2) reaches the top");
         assert_eq!(alpha(77, 0), 0, "bin 1 (5 of 10) stays below");
-        let s = histogram_raw(&h, true, true);
+        let s = histogram_raw(&h, true, HistogramMode::Stacked);
         assert_eq!((s.width, s.height, s.rgba.len()), (256, 128, 256 * 128 * 4));
         // Stacked: the R row (first quarter) has filled bins, the empty G row only a baseline.
         let row_sum = |row: usize| s.rgba[row * 32 * 256 * 4..(row + 1) * 32 * 256 * 4].iter().map(|&b| u32::from(b)).sum::<u32>();

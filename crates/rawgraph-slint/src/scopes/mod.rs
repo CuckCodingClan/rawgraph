@@ -87,6 +87,7 @@ fn spawn_thread(shared: Arc<Shared>, deliver: impl Fn(view::Frame) + Send + 'sta
             // Last analysis: (frame pointer, panel). A refinement of a frame that was sampled
             // already (step > 1) with the same panel cannot give a different picture.
             let mut done: Option<(usize, Panel)> = None;
+            let mut cached: Option<(Arc<Sampled>, rawgraph_scope_prep::PrepareSettings, rawgraph_scope_prep::PreparedScopes)> = None;
             let mut inner = shared.lock();
             loop {
                 let now = Instant::now();
@@ -99,8 +100,14 @@ fn spawn_thread(shared: Arc<Shared>, deliver: impl Fn(view::Frame) + Send + 'sta
                             continue;
                         }
                         drop(inner);
-                        let prepared = analyze_panes(&item.image, &panel.prepare_settings(step), item.step > 1);
-                        deliver(view::frame_from(&panel, &prepared));
+                        let settings = panel.prepare_settings(step);
+                        if !cached.as_ref().is_some_and(|(old, s, _)| Arc::ptr_eq(old, &item) && *s == settings) {
+                            let prepared = analyze_panes(&item.image, &settings, item.step > 1);
+                            cached = Some((item.clone(), settings, prepared));
+                        }
+                        if let Some((_, _, prepared)) = &cached {
+                            deliver(view::frame_from(&panel, prepared));
+                        }
                         done = Some((ptr, panel));
                         inner = shared.lock();
                     }
