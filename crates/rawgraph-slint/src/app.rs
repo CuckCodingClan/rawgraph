@@ -97,19 +97,23 @@ pub struct App {
     pub status: String,
     /// Gallery filter/sort (not saved).
     pub view: View,
+    /// Cached collection for the viewer's node, absent while the first query runs.
+    pub collection: Option<(NodeId, std::collections::HashSet<ImageId>)>,
     /// Group Controls: open sections and edit mode (not saved).
     pub groups: crate::group_controls::GroupUi,
 }
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, node: None, live: LiveSave::default(), dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), groups: Default::default() }
+        Self { library, project: None, name: String::new(), image: None, node: None, live: LiveSave::default(), dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default() }
     }
 
     /// Images of the open project that pass the gallery filter, in the gallery's sort order.
     pub fn visible(&self) -> Vec<ImageId> {
         let Some(p) = self.project.as_ref() else { return Vec::new() };
+        let Some(members) = self.collection.as_ref().filter(|(node, _)| Some(*node) == self.node).map(|(_, members)| members) else { return Vec::new() };
         let mut ids = p.filter(&self.view.filter());
+        ids.retain(|id| members.contains(id));
         if let Some(label) = self.view.label_filter() {
             ids.retain(|id| p.image(*id).is_some_and(|e| e.color_label == Some(label)));
         }
@@ -166,6 +170,7 @@ impl App {
         self.image = project.resume_image.filter(|i| project.image(*i).is_some()).or_else(|| project.images().first().map(|e| e.id));
         self.node = project.resume_node.filter(|n| project.graph.node(*n).is_some()).or_else(|| default_node(&project.graph));
         self.name = name.to_owned();
+        self.collection = None;
         self.project = Some(project);
         self.dirty = false;
         self.live = LiveSave::default();

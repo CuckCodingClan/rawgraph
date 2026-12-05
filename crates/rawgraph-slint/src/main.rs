@@ -1,5 +1,6 @@
 mod app;
 mod capture;
+mod collection;
 mod controls;
 mod curve_logic;
 mod editor_logic;
@@ -49,6 +50,7 @@ slint::include_modules!();
 
 struct Ctx {
     app: App,
+    collection: collection::Worker,
     renderer: Renderer,
     provider: Arc<Provider>,
     /// Background thumbnail generation (cache first, then the file); `replace` on every gallery rebuild.
@@ -216,7 +218,8 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
     let Some(p) = c.app.project.as_ref() else { return };
     let items: Vec<GalleryItem> = c.rows.iter().filter_map(|id| gallery_row(&c.app, *id)).collect();
     ui.set_gallery(ModelRc::new(VecModel::from(items)));
-    ui.set_gallery_count(format!("{} / {}", c.rows.len(), p.images().len()).into());
+    let total = c.app.collection.as_ref().filter(|(node, _)| Some(*node) == c.app.node).map_or(0, |(_, members)| members.len());
+    ui.set_gallery_count(format!("{} / {}", c.rows.len(), total).into());
     ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
     let jobs: Vec<thumbs::Job> = c
         .rows
@@ -430,6 +433,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = thumb_pool(&ui, cache);
     let ctx: Shared = Rc::new(RefCell::new(Ctx {
         app: App::new(library),
+        collection: collection::Worker::new(),
         renderer,
         provider,
         pool: pool.clone(),
@@ -867,6 +871,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             graph_glue::commit(&mut c);
             if let Some(ui) = weak.upgrade() {
                 let c = &mut *c;
+                if c.collection.update(c.app.project.as_ref(), c.app.node, c.app.token) {
+                    c.app.collection = c.collection.members(c.app.node).map(|m| (c.app.node.expect("membership has a node"), m.clone()));
+                    refresh_gallery(&ui, c);
+                }
                 panels::tick(&ui, &c.app, &mut c.panels);
                 ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
                 refresh_thumbs(&ui, c);
