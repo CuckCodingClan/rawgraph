@@ -25,13 +25,18 @@ rawgraph-scope-prep = { path = "../rawgraph-scope-prep" }
 rawgraph-scopes = { path = "../rawgraph-scopes" }
 # Same codec and features as rawgraph-io (JPEG thumbnails of the shared disk cache).
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
-slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "renderer-femtovg-wgpu", "unstable-wgpu-30", "compat-1-2"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "renderer-femtovg-wgpu", "unstable-wgpu-30", "compat-1-2", "raw-window-handle-06"] }
+
 # The very wgpu rawgraph-gpu and Slint (wgpu 30) share: one crate in the lock file, so the
 # Device/Queue/Texture types are the same on both sides.
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan"] }
 pollster = "1"
 # Folder picker of the Source Controls (same crate and version as rawgraph-app).
 rfd = "0.18.0"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"
