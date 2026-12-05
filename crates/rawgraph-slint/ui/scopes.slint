@@ -23,8 +23,8 @@ component CodeLabels inherits Rectangle {
         horizontal-alignment: right;
         y: max(0px, min((1 - code / 1023) * root.height - 5px, root.height - 10px));
         text: "\{code}";
-        color: #a8adb6;
-        font-size: 9px;
+        color: #b0b5be;
+        font-size: 10px;
     }
 }
 
@@ -235,7 +235,7 @@ component ScopeTile inherits Rectangle {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
-                    height: max(1px, parent.height - 13px);
+                    height: max(1px, parent.height - 14px);
                     picture: root.slot.picture;
                     for f in [0.25, 0.5, 0.75]: Rectangle {
                         x: f * parent.width;
@@ -274,13 +274,13 @@ component ScopeTile inherits Rectangle {
                         text(hx, hy) => { "code \{Math.round(hx * 1023)}" }
                     }
                 }
-                // Bottom axis below the plot.
+                // Bottom axis below the plot; the last label is right-aligned inside the plot width (2 px padding).
                 for code[i] in [0, 256, 512, 768, 1023]: Text {
-                    x: max(0px, min(code / 1023 * parent.width - self.preferred-width / 2, parent.width - self.preferred-width));
-                    y: parent.height - 11px;
+                    x: max(0px, min(code / 1023 * parent.width - self.preferred-width / 2, parent.width - self.preferred-width - 2px));
+                    y: parent.height - 12px;
                     text: "\{code}";
-                    color: #a8adb6;
-                    font-size: 9px;
+                    color: #b0b5be;
+                    font-size: 10px;
                 }
             }
             if root.slot.kind == 4: FreqView {
@@ -349,11 +349,13 @@ export component ScopesPanel inherits Rectangle {
             for s in ScopesState.spans: Text {
                 text: s.text;
                 color: s.color;
-                font-size: 10px;
+                font-size: 10.5px;
                 vertical-alignment: center;
                 overflow: clip;
             }
             Rectangle { }
         }
+        // 4 px above the status bar.
+        if root.height >= 160px: Rectangle { height: 4px; }
     }
 }

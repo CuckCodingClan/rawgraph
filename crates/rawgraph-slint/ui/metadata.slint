@@ -78,7 +78,12 @@ export component CaptureInfo inherits Rectangle {
 // so a short summary leaves no stretched gaps.
 export component MetadataPanel inherits Rectangle {
     background: Theme.panel;
-    min-height: 120px;
+    // Height the panel would like (header included): read by the window to size the panel. Depends only on the
+    // rows, never on the panel height, so there is no binding loop.
+    out property <length> content-h: Theme.header-h + 16px + rows.preferred-height + 6px
+        + (MetadataState.show-all ? 30px : 0px)
+        + (!MetadataState.has-image ? 24px : 0px)
+        + (MetadataState.status != "" ? 20px : 0px);
     PanelHeader {
         x: 0px;
         width: parent.width;
@@ -127,7 +132,7 @@ export component MetadataPanel inherits Rectangle {
         if MetadataState.status != "": Text { text: MetadataState.status; color: Theme.dim; font-size: 11px; wrap: word-wrap; }
         ScrollView {
             vertical-stretch: 1;
-            VerticalLayout {
+            rows := VerticalLayout {
                 alignment: start;
                 spacing: 3px;
                 if !MetadataState.show-all: VerticalLayout {
@@ -145,11 +150,11 @@ export component MetadataPanel inherits Rectangle {
                             Text { text: r.value; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
                             if r.note != "": Rectangle {
                                 width: tag.preferred-width + 8px;
-                                height: 14px;
-                                y: 1px;
+                                height: 15px;
+                                y: 0px;
                                 border-radius: 3px;
                                 background: Theme.bg;
-                                tag := Text { text: r.note; color: Theme.dim; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
+                                tag := Text { text: r.note; color: #b0b5be; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
                             }
                         }
                     }

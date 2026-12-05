@@ -62,6 +62,9 @@ component PanelToggle inherits Rectangle {
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
+// Heights of the right column's panels (filled by `distribute-right`, implemented in src/layout.rs).
+export struct RightColumn { controls: length, meta: length, scopes: length }
+
 export component MainWindow inherits Window {
     title: "RawGraph";
     preferred-width: 1400px;
@@ -88,8 +91,15 @@ export component MainWindow inherits Window {
     in property <float> gallery-frac: 0.17;
     in property <float> right-frac: 0.22;
     in property <float> graph-frac: 0.30;
-    in property <float> scopes-frac: 0.45;
-    in property <float> metadata-frac: 0.20;
+    // User max heights of Controls / Metadata as a fraction of the right column (0 = automatic: content height).
+    in property <float> controls-max-frac: 0.0;
+    in property <float> meta-max-frac: 0.0;
+    // Right column split (src/layout.rs `distribute`): Controls and Metadata take their content height up to a cap,
+    // Scopes get the rest. Args: column height, show scopes / metadata / controls, content heights of Controls and
+    // Metadata (header included), user max fractions of Controls and Metadata.
+    pure callback distribute-right(length, bool, bool, bool, length, length, float, float) -> RightColumn;
+    // A dragged stacked splitter (3 Scopes edge, 4 Metadata edge): new max height of the panel above, as a fraction.
+    callback set-panel-max(int, float);
     // Panel index as in layout.rs: 0 Gallery, 1 Scopes, 2 Metadata, 3 Controls.
     callback toggle-panel(int);
     // Split index (0 Gallery, 1 Right, 2 Graph, 3 Scopes, 4 Metadata) and the growth of that panel as a fraction.
@@ -127,9 +137,13 @@ export component MainWindow inherits Window {
     property <length> centre-w: max(0px, root.width - root.gallery-w - root.right-w);
     property <length> graph-h: round((root.body-h * root.graph-frac) / 1px) * 1px;
     property <length> viewer-h: max(0px, root.body-h - root.graph-h);
-    property <length> scopes-h: !root.show-scopes ? 0px : (root.show-controls || root.show-metadata) ? round((root.body-h * root.scopes-frac) / 1px) * 1px : root.body-h;
-    property <length> meta-h: !root.show-metadata ? 0px : root.show-controls ? round((root.body-h * root.metadata-frac) / 1px) * 1px : max(0px, root.body-h - root.scopes-h);
-    property <length> controls-h: !root.show-controls ? 0px : max(0px, root.body-h - root.scopes-h - root.meta-h);
+    // Content heights come from the preferred height of the panels' inner layouts (they do not depend on the
+    // panel height, so no binding loop).
+    property <RightColumn> rc: root.distribute-right(root.body-h, root.show-scopes, root.show-metadata, root.show-controls,
+        ctl.content-h + Theme.header-h, meta.content-h, root.controls-max-frac, root.meta-max-frac);
+    property <length> scopes-h: root.rc.scopes;
+    property <length> meta-h: root.rc.meta;
+    property <length> controls-h: root.rc.controls;
     property <length> info-h: round((root.body-h * 0.26) / 1px) * 1px;
 
     // Top bar, body and status bar are placed explicitly from the window height (no stretch layout:
@@ -243,7 +257,7 @@ export component MainWindow inherits Window {
                     background: Theme.panel;
                     clip: true;
                     PanelHeader { x: 0px; width: parent.width; y: 0px; title: "Controls"; icon: Icons.controls; }
-                    Controls {
+                    ctl := Controls {
                         x: 0px;
                         y: Theme.header-h;
                         width: parent.width;
@@ -271,7 +285,7 @@ export component MainWindow inherits Window {
                         group-unpublish(i) => { root.group-unpublish(i); }
                     }
                 }
-                MetadataPanel {
+                meta := MetadataPanel {
                     x: 0px;
                     y: root.controls-h;
                     width: parent.width;
@@ -322,7 +336,8 @@ export component MainWindow inherits Window {
                 y: root.body-h - root.scopes-h - Theme.split-hit / 2;
                 width: root.right-w;
                 height: Theme.split-hit;
-                dragged(d) => { root.drag-split(3, -d / max(1px, root.body-h)); }
+                // The panel above (Metadata, else Controls) gets a new max height.
+                dragged(d) => { root.set-panel-max(3, (((root.show-metadata ? root.meta-h : root.controls-h) + d) / max(1px, root.body-h))); }
             }
             if root.show-metadata && root.show-controls: Splitter {
                 bar-is-vertical: false;
@@ -330,7 +345,7 @@ export component MainWindow inherits Window {
                 y: root.controls-h - Theme.split-hit / 2;
                 width: root.right-w;
                 height: Theme.split-hit;
-                dragged(d) => { root.drag-split(4, -d / max(1px, root.body-h)); }
+                dragged(d) => { root.set-panel-max(4, ((root.controls-h + d) / max(1px, root.body-h))); }
             }
         }
 
