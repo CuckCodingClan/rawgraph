@@ -1,3 +1,5 @@
+import { CleanFeedWindow } from "clean_feed.slint";
+export { CleanFeedWindow }
 import { ScrollView } from "std-widgets.slint";
 import { Theme, ProjectItem, GalleryItem, ParamItem, GroupItem } from "types.slint";
 import { Controls, ControlsState } from "controls.slint";
@@ -63,6 +65,7 @@ component PanelToggle inherits Rectangle {
 }
 
 // Heights of the right column's panels (filled by `distribute-right`, implemented in src/layout.rs).
+export struct FeedMonitor { id: string, label: string }
 export struct RightColumn { controls: length, meta: length, scopes: length }
 
 export component MainWindow inherits Window {
@@ -104,6 +107,11 @@ export component MainWindow inherits Window {
     // A dragged stacked splitter (3 Scopes edge: Scopes height, 4 Metadata edge: Metadata max), as a fraction.
     callback set-panel-max(int, float);
     // Panel index as in layout.rs: 0 Gallery, 1 Scopes, 2 Metadata, 3 Controls.
+    in property <[FeedMonitor]> feed-monitors;
+    in property <bool> feed-open;
+    callback feed-menu;
+    callback feed-select(string);
+    callback feed-close;
     callback toggle-panel(int);
     // Split index (0 Gallery, 1 Right, 2 Graph, 3 Scopes, 4 Metadata) and the growth of that panel as a fraction.
     callback drag-split(int, float);
@@ -176,6 +184,29 @@ export component MainWindow inherits Window {
                     vertical-alignment: center;
                     overflow: elide;
                     horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 110px;
+                    PanelToggle { text: "Clean feed"; icon: Icons.clean-feed; on: root.feed-open; clicked => { root.feed-menu(); feed-popup.show(); } }
+                    feed-popup := PopupWindow {
+                        y: Theme.bar-h;
+                        width: 300px;
+                        height: min(320px, 68px + root.feed-monitors.length * 28px);
+                        Rectangle {
+                            background: Theme.panel;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            VerticalLayout {
+                                padding: 4px;
+                                Row { text: "Open default display"; clicked => { root.feed-select(""); feed-popup.close(); } }
+                                if root.feed-open: Row { text: "Close clean feed"; clicked => { root.feed-close(); feed-popup.close(); } }
+                                for monitor in root.feed-monitors: Row {
+                                    text: monitor.label;
+                                    clicked => { root.feed-select(monitor.id); feed-popup.close(); }
+                                }
+                            }
+                        }
+                    }
                 }
                 PanelToggle { text: "Gallery"; icon: Icons.gallery; on: root.show-gallery; clicked => { root.toggle-panel(0); } }
                 PanelToggle { text: "Controls"; icon: Icons.controls; on: root.show-controls; clicked => { root.toggle-panel(3); } }

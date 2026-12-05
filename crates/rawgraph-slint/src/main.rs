@@ -1,5 +1,6 @@
 mod app;
 mod capture;
+mod clean_feed;
 mod controls;
 mod curve_logic;
 pub mod display_profile;
@@ -523,6 +524,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    let _clean_feed_timer = clean_feed::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
     ui.on_toggle_panel({
         let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
         move |index| {
@@ -545,7 +547,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(split) = Split::from_index(index) {
                 let mut l = layout.borrow_mut();
-                let before = *l;
+                let before = l.clone();
                 l.set_panel_max(split, frac);
                 push_layout(&ui, &l);
                 if *l != before {
@@ -560,7 +562,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(split) = Split::from_index(index) {
                 let mut l = layout.borrow_mut();
-                let before = *l;
+                let before = l.clone();
                 l.drag(split, delta);
                 push_layout(&ui, &l);
                 // A drag fires many times: write only when the value moved (a few KB/s at most).
@@ -892,6 +894,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {
+            clean_feed::shutdown();
             if let Err(e) = ctx.borrow_mut().app.flush() {
                 eprintln!("{e}");
             }
