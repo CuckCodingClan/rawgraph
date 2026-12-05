@@ -33,7 +33,7 @@ icons! {
     Scopes => "scopes", Metadata => "metadata", Controls => "controls",
     SortAscending => "sort-ascending", SortDescending => "sort-descending", Home => "home",
     Settings => "settings", Edit => "edit", Power => "power", Info => "info", Drag => "drag", Input => "input",
-    Hide => "hide", Fit => "fit",
+    Hide => "hide", Fit => "fit", Reload => "reload",
     LayoutSingle => "layout-single", LayoutSideBySide => "layout-side-by-side",
     Layout2x2 => "layout-2x2", LayoutFourStacked => "layout-four-stacked", Layout3x3 => "layout-3x3",
 }

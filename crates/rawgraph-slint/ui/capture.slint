@@ -1,5 +1,6 @@
 import { Theme } from "types.slint";
 import { RgDropdown } from "dropdown.slint";
+import { Icons, IconButton } from "widgets.slint";
 
 // State of the Live Capture section of the Controls panel; src/capture.rs fills it and handles the
 // callbacks. Nothing is captured until `toggle` (Start) is invoked by the user.
@@ -16,10 +17,25 @@ export global CaptureState {
     in property <string> status;
     in property <string> rates;
     in property <string> error;
+    // Uncropped monitor preview (a few fps, small) and the current crop, as fractions of it.
+    in property <bool> has-preview;
+    in property <image> preview;
+    // Height / width of the preview.
+    in property <float> preview-aspect: 0.5625;
+    in property <bool> has-region;
+    in property <float> region-x;
+    in property <float> region-y;
+    in property <float> region-w;
+    in property <float> region-h;
+    in property <string> region-text;
     callback mode-picked(int);
+    // Reload the device list (devices are also searched automatically).
     callback find();
     callback device-picked(int);
     callback toggle();
+    // Drag on the preview: phase 0 press, 1 move, 2 release; position and preview size in px.
+    callback region-drag(int, length, length, length, length);
+    callback clear-region();
 }
 
 component CaptureButton inherits Rectangle {
@@ -59,6 +75,81 @@ component Picker inherits VerticalLayout {
     }
 }
 
+// Small reload icon button with a tooltip-like hint on hover (drawn to its left).
+component ReloadButton inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 24px;
+    height: 22px;
+    IconButton {
+        icon: Icons.reload;
+        icon-size: 16px;
+        width: parent.width;
+        height: parent.height;
+        on: ta.has-hover && root.enabled;
+        opacity: root.enabled ? 1.0 : 0.35;
+    }
+    Rectangle {
+        visible: ta.has-hover && root.enabled;
+        x: -self.width - 4px;
+        y: (parent.height - self.height) / 2;
+        width: hint.preferred-width + 12px;
+        height: 18px;
+        background: Theme.line;
+        border-radius: 3px;
+        hint := Text { text: "Reload devices"; color: Theme.text; font-size: 0.75rem; }
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// The uncropped monitor preview fitted to the available width; drag to draw the crop rectangle.
+component RegionPreview inherits Rectangle {
+    in property <image> source;
+    in property <float> aspect: 0.5625;
+    // Width the preview is fitted to (the panel's, so the height does not depend on its own layout).
+    in property <length> fit-width;
+    in property <bool> has-region;
+    in property <float> rx;
+    in property <float> ry;
+    in property <float> rw;
+    in property <float> rh;
+    callback drag(int, length, length, length, length);
+    min-height: root.fit-width * root.aspect;
+    preferred-height: root.fit-width * root.aspect;
+    max-height: root.fit-width * root.aspect;
+    background: #000000;
+    Image {
+        source: root.source;
+        width: parent.width;
+        height: parent.height;
+        image-fit: fill;
+    }
+    if root.has-region: Rectangle {
+        x: root.rx * root.width;
+        y: root.ry * root.height;
+        width: root.rw * root.width;
+        height: root.rh * root.height;
+        background: transparent;
+        border-width: 2px;
+        border-color: #ffd25a;
+    }
+    TouchArea {
+        mouse-cursor: crosshair;
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                root.drag(0, self.mouse-x, self.mouse-y, root.width, root.height);
+            } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                root.drag(2, self.mouse-x, self.mouse-y, root.width, root.height);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.drag(1, self.mouse-x, self.mouse-y, root.width, root.height);
+            }
+        }
+    }
+}
+
 // Start/Stop, source kind, device picker and the measured rates of the selected Live Capture node.
 export component CapturePanel inherits VerticalLayout {
     spacing: 0.35rem;
@@ -75,16 +166,27 @@ export component CapturePanel inherits VerticalLayout {
         current: CaptureState.mode;
         picked(i) => { CaptureState.mode-picked(i); }
     }
-    CaptureButton {
-        text: CaptureState.searching ? "Searching..." : CaptureState.devices.length == 0 ? "Find devices" : "Refresh devices";
-        enabled: !CaptureState.running && !CaptureState.searching;
-        clicked => { CaptureState.find(); }
-    }
-    if CaptureState.devices.length > 0: Picker {
-        locked: CaptureState.running;
-        choices: CaptureState.devices;
-        current: CaptureState.device;
-        picked(i) => { CaptureState.device-picked(i); }
+    HorizontalLayout {
+        spacing: 0.3rem;
+        if CaptureState.searching: Text {
+            text: "Searching…";
+            color: Theme.dim;
+            font-size: 0.9rem;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if !CaptureState.searching && CaptureState.devices.length > 0: Picker {
+            horizontal-stretch: 1;
+            locked: CaptureState.running;
+            choices: CaptureState.devices;
+            current: CaptureState.device;
+            picked(i) => { CaptureState.device-picked(i); }
+        }
+        if !CaptureState.searching && CaptureState.devices.length == 0: Rectangle { horizontal-stretch: 1; }
+        ReloadButton {
+            enabled: !CaptureState.running && !CaptureState.searching;
+            clicked => { CaptureState.find(); }
+        }
     }
     CaptureButton {
         text: CaptureState.running ? "Stop" : "Start";
@@ -95,4 +197,36 @@ export component CapturePanel inherits VerticalLayout {
     Text { text: CaptureState.status; color: Theme.text; font-size: 0.85rem; wrap: word-wrap; }
     if CaptureState.rates != "": Text { text: CaptureState.rates; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
     if CaptureState.error != "": Text { text: CaptureState.error; color: #ff786e; font-size: 0.85rem; wrap: word-wrap; }
+    if CaptureState.mode == 1: VerticalLayout {
+        spacing: 0.35rem;
+        Text { text: "Region"; color: Theme.text; font-size: 0.95rem; font-weight: 600; }
+        if !CaptureState.has-preview: Text {
+            text: "Start the monitor to drag a region over its preview.";
+            color: Theme.dim;
+            font-size: 0.8rem;
+            wrap: word-wrap;
+        }
+        if CaptureState.has-preview: RegionPreview {
+            source: CaptureState.preview;
+            fit-width: root.width;
+            aspect: CaptureState.preview-aspect;
+            has-region: CaptureState.has-region;
+            rx: CaptureState.region-x;
+            ry: CaptureState.region-y;
+            rw: CaptureState.region-w;
+            rh: CaptureState.region-h;
+            drag(phase, x, y, w, h) => { CaptureState.region-drag(phase, x, y, w, h); }
+        }
+        if CaptureState.has-preview: Text {
+            text: CaptureState.region-text;
+            color: Theme.dim;
+            font-size: 0.8rem;
+            wrap: word-wrap;
+        }
+        if CaptureState.has-preview: CaptureButton {
+            text: "Clear crop";
+            enabled: CaptureState.has-region;
+            clicked => { CaptureState.clear-region(); }
+        }
+    }
 }
