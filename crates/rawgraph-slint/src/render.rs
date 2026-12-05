@@ -63,6 +63,7 @@ pub struct Request {
     pub graph: Graph,
     pub node: NodeId,
     pub image: ImageId,
+    cancel: CancelToken,
 }
 
 pub struct Renderer {
@@ -71,6 +72,9 @@ pub struct Renderer {
     /// Node and image of the newest request (an older frame of the same picture may still be shown).
     wanted: Arc<Mutex<Option<(NodeId, ImageId)>>>,
     secondary: Arc<Mutex<Option<DisplayProfile>>>,
+    cancel: Mutex<Option<CancelToken>>,
+    ui: slint::Weak<MainWindow>,
+    stages: Arc<Mutex<(u64, u8)>>,
 }
 
 /// Whether a finished frame may replace the picture. The newest request always may. An older frame
@@ -78,11 +82,15 @@ pub struct Renderer {
 /// slider is dragged every request is superseded before its frame is done, and dropping every
 /// superseded frame showed nothing until the mouse stopped. A frame of another node/image is dropped.
 pub fn should_deliver(shown: &AtomicU64, latest: u64, generation: u64, same_target: bool) -> bool {
-    if generation == latest {
-        shown.fetch_max(generation, Ordering::SeqCst);
-        return true;
-    }
-    same_target && generation < latest && shown.fetch_max(generation, Ordering::SeqCst) <= generation
+    same_target && generation <= latest && shown.fetch_max(generation, Ordering::SeqCst) <= generation
+}
+
+fn replace_cancel(slot: &Mutex<Option<CancelToken>>, next: CancelToken) {
+    if let Some(old) = slot.lock().unwrap_or_else(PoisonError::into_inner).replace(next) { old.cancel(); }
+}
+
+fn accept_stage(shown: (u64, u8), generation: u64, stage: u8, same_target: bool) -> bool {
+    same_target && (generation, stage) >= shown
 }
 
 /// After this many GPU failures in a row the worker stays on the CPU.
@@ -178,7 +186,7 @@ impl Worker {
     }
 
     fn render_cpu(&mut self, req: &Request, provider: &Provider, note: Option<String>, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<Frame, String> {
-        let img = self.eval.eval_image(&req.graph, req.node, req.image, provider, &CancelToken::new()).map_err(|e| e.to_string())?;
+        let img = self.eval.eval_image(&req.graph, req.node, req.image, provider, &req.cancel).map_err(|e| e.to_string())?;
         let (display, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
         crate::scopes::submit(display, 1);
         let secondary = secondary_pixels(secondary, &rgba);
@@ -197,14 +205,14 @@ impl Worker {
                 }
             }
         } else { self.secondary_profile = None; }
-        let cancel = CancelToken::new();
+        let cancel = &req.cancel;
         let plan = match self.eval.plan_tail_gpu(&req.graph, req.node, req.image, provider) {
             Ok(p) => p,
             Err(e) => return GpuOutcome::Error(e.to_string()),
         };
         let key = BaseKey { image: req.image, fingerprint: plan.base_fingerprint };
         if !viewer.has_base(&key) {
-            let base = match self.eval.eval_base(&req.graph, &plan, req.image, provider, &cancel) {
+            let base = match self.eval.eval_base(&req.graph, &plan, req.image, provider, cancel) {
                 Ok(b) => b,
                 Err(e) => return GpuOutcome::Error(e.to_string()),
             };
@@ -216,7 +224,7 @@ impl Worker {
         let mut grids = Vec::with_capacity(plan.ops.len());
         for (i, op) in plan.ops.iter().enumerate() {
             if matches!(op, rawgraph_engine::TailOp::LocalTone { .. }) {
-                match self.eval.tail_grid(&req.graph, &plan, i, req.image, provider, &cancel) {
+                match self.eval.tail_grid(&req.graph, &plan, i, req.image, provider, cancel) {
                     Ok(g) => grids.push(Some(g)),
                     Err(e) => return GpuOutcome::Error(e.to_string()),
                 }
@@ -264,10 +272,14 @@ impl Renderer {
         let wanted_ui = wanted.clone();
         let secondary = Arc::new(Mutex::new(None::<DisplayProfile>));
         let secondary_worker = secondary.clone();
+        let ui_request = ui.clone();
+        let stage_shown = Arc::new(Mutex::new((0u64, 0u8)));
+        let stages_ui = stage_shown.clone();
         std::thread::Builder::new()
             .name("rawgraph-render".into())
             .spawn(move || {
                 let mut worker = Worker { eval: Evaluator::new(), viewer: gpu.map(GpuViewer::new), gate: GpuGate::default(), secondary_profile: None };
+                let mut preview_eval = Evaluator::new();
                 while let Ok(mut req) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
                         req = newer;
@@ -278,13 +290,36 @@ impl Renderer {
                     let start = Instant::now();
                     let profile = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone();
                     let secondary = secondary_worker.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(crate::display_profile::effective);
+                    if let Ok(img) = preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel)
+                        && !req.cancel.is_cancelled() {
+                            let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
+                            profile.convert_srgb8(&mut rgba);
+                            let (w, h) = (img.width(), img.height());
+                            let (target, key, generation, stages) = (wanted.clone(), (req.node, req.image), req.generation, stage_shown.clone());
+                            let _ = ui.upgrade_in_event_loop(move |ui| {
+                                let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
+                                let mut shown = stages.lock().unwrap_or_else(PoisonError::into_inner);
+                                if accept_stage(*shown, generation, 1, same) {
+                                    *shown = (generation, 1);
+                                    ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)));
+                                }
+                            });
+                    }
+                    if req.cancel.is_cancelled() { continue; }
                     let result = worker.render(&req, provider.as_ref(), &profile, secondary.as_ref());
+                    if req.cancel.is_cancelled() { continue; }
                     let ms = start.elapsed().as_millis();
                     let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image));
+                    let stages = stage_shown.clone();
                     let _ = ui.upgrade_in_event_loop(move |ui| {
                         let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
                         if !should_deliver(&shown, gate.load(Ordering::SeqCst), generation, same) {
                             return;
+                        }
+                        if result.is_ok() {
+                            let mut shown = stages.lock().unwrap_or_else(PoisonError::into_inner);
+                            if !accept_stage(*shown, generation, 2, same) { return; }
+                            *shown = (generation, 2);
                         }
                         ui.set_status_warn(false);
                         match result {
@@ -323,7 +358,7 @@ impl Renderer {
                 }
             })
             .expect("spawn render thread");
-        Self { tx, generation, wanted: wanted_ui, secondary }
+        Self { tx, generation, wanted: wanted_ui, secondary, cancel: Mutex::new(None), ui: ui_request, stages: stages_ui }
     }
 
     #[allow(dead_code)] // Called by the clean-feed window when integrated.
@@ -331,11 +366,42 @@ impl Renderer {
         *self.secondary.lock().unwrap_or_else(PoisonError::into_inner) = profile;
     }
 
+    pub fn clear_target(&self) {
+        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        if let Some(token) = self.cancel.lock().unwrap_or_else(PoisonError::into_inner).take() { token.cancel(); }
+        if let Some(ui) = self.ui.upgrade() { ui.set_photo(Image::default()); }
+    }
+
     /// Latest request wins: older queued or running ones are discarded.
     pub fn request(&self, graph: Graph, node: NodeId, image: ImageId) {
-        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = Some((node, image));
+        let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = *wanted != Some((node, image));
+        *wanted = Some((node, image));
+        drop(wanted);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let _ = self.tx.send(Request { generation, graph, node, image });
+        let cancel = CancelToken::new();
+        replace_cancel(&self.cancel, cancel.clone());
+        if changed {
+            use slint::Model;
+            if let Some(ui) = self.ui.upgrade() {
+                let gallery = ui.get_gallery();
+                let thumb = (0..gallery.row_count()).filter_map(|i| gallery.row_data(i)).find(|r| r.id as u64 == image.0 && r.has_thumb).map(|r| r.thumb);
+                if let Some(thumb) = thumb {
+                    ui.set_photo(thumb);
+                    *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 0);
+                } else {
+                    let weak = self.ui.clone();
+                    let target = self.wanted.clone();
+                    let stages = self.stages.clone();
+                    slint::Timer::single_shot(std::time::Duration::from_millis(150), move || {
+                        if *target.lock().unwrap_or_else(PoisonError::into_inner) == Some((node, image)) && *stages.lock().unwrap_or_else(PoisonError::into_inner) < (generation, 0) {
+                            if let Some(ui) = weak.upgrade() { ui.set_photo(Image::default()); }
+                        }
+                    });
+                }
+            }
+        }
+        let _ = self.tx.send(Request { generation, graph, node, image, cancel });
     }
 }
 
@@ -362,7 +428,23 @@ mod tests {
         assert!(should_deliver(&shown, 5, 4, true));
         assert!(!should_deliver(&shown, 5, 3, true), "never go back to an older frame");
         assert!(!should_deliver(&shown, 6, 5, false), "another image or node is dropped");
-        assert!(should_deliver(&shown, 6, 6, false), "the newest request always wins");
+        assert!(!should_deliver(&shown, 6, 6, false), "even the newest generation must match the wanted target");
+        assert!(should_deliver(&shown, 6, 6, true));
+    }
+
+    #[test]
+    fn stages_and_cancellation_follow_the_current_request() {
+        assert!(accept_stage((3, 0), 3, 1, true));
+        assert!(!accept_stage((3, 0), 3, 1, false));
+        assert!(accept_stage((3, 1), 3, 2, true));
+        assert!(!accept_stage((3, 2), 3, 1, true));
+        let slot = Mutex::new(None);
+        let first = CancelToken::new();
+        replace_cancel(&slot, first.clone());
+        let second = CancelToken::new();
+        replace_cancel(&slot, second.clone());
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
     }
 
     #[test]
