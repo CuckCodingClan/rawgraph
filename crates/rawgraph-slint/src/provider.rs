@@ -14,6 +14,22 @@ use rawgraph_project::ImageEntry;
 pub const PROXY: u32 = 2560;
 const CACHED: usize = 4;
 
+/// Separate provider identity and evaluator cache for the small first render.
+pub struct PreviewProvider<'a>(pub &'a Provider);
+
+impl ImageProvider for PreviewProvider<'_> {
+    fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        if let Some(frame) = self.0.live_frame(id) { return Ok(frame); }
+        let path = self.0.entry(id, |e| e.1.clone()).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        Ok(Arc::new(rawgraph_io::load(&path, Some(1600)).map_err(|e| e.to_string())?.image))
+    }
+    fn revision(&self, id: ImageId) -> u64 { self.0.revision(id) }
+    fn capture(&self, id: ImageId) -> Option<CaptureInfo> { self.0.capture(id) }
+    fn images(&self) -> Vec<ImageId> { self.0.images() }
+    fn full_size(&self, id: ImageId) -> Option<(u32, u32)> { self.0.full_size(id) }
+}
+
+
 #[derive(Default)]
 pub struct Provider {
     paths: RwLock<Vec<(ImageId, PathBuf, CaptureInfo)>>,
@@ -78,7 +94,7 @@ impl ImageProvider for Provider {
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
-        let image = Arc::new(rawgraph_io::load(&path, Some(PROXY)).map_err(|e| e.to_string())?.image);
+        let image = Arc::new(rawgraph_io::load(&path, None).map_err(|e| e.to_string())?.image);
         let mut cache = self.cache.lock().map_err(|_| "image cache unavailable".to_owned())?;
         if cache.len() >= CACHED {
             cache.remove(0);

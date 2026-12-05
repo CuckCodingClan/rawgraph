@@ -354,8 +354,10 @@ fn put_thumb_by_id(ui: &MainWindow, id: ImageId, rgba: &thumbs::Rgba) {
 fn request_render(c: &Ctx) {
     if let (Some(g), Some(node)) = (c.app.graph(), c.app.node) {
         // A Live Capture view shows its own generated picture, not the selected photo.
-        let Some(image) = capture::view_image(g, node, c.app.image, &c.provider) else { return };
+        let Some(image) = capture::view_image(g, node, c.app.image, &c.provider) else { c.renderer.clear_target(); return };
         c.renderer.request(g.clone(), node, image);
+    } else {
+        c.renderer.clear_target();
     }
 }
 
