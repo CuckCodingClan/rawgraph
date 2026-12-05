@@ -30,7 +30,7 @@ pub mod rendered;
 
 pub use export::{decode_webp8, encode_heic8, encode_heic8_detailed, encode_rgb, encode_webp8, save_avif8, save_heic8, save_webp8, save_exr, save_srgb16_with, save_srgb8, save_srgb8_with, SaveOptions};
 pub use heic::{embedded_icc, heic_available, HeicEncoded, HeicImage, HEIC_MIN_SIDE, HEIC_MISSING_MESSAGE};
-pub use icc::{icc_profile, srgb_icc_profile};
+pub use icc::{display_profile_from_icc, icc_profile, srgb8_to_space, srgb_icc_profile, thumbnail_to_space};
 pub use lens::read_lens_profile;
 /// Decodes a HEIC file with the operating system (Export preview and tests; not an import path).
 pub fn decode_heic8(bytes: &[u8]) -> Result<HeicImage, IoError> {

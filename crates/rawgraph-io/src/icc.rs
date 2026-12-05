@@ -417,6 +417,56 @@ pub(crate) fn parse(profile: &[u8]) -> Parsed {
     Parsed::Matrix(MatrixProfile { description: read_description(profile), colorants, curves: [rc, gc, bc] })
 }
 
+/// Parse a matrix/TRC display profile into a Rec.709-to-display transform.
+pub fn display_profile_from_icc(icc: &[u8]) -> Result<color::DisplayProfile, String> {
+    if icc.get(20..24) != Some(b"XYZ ") {
+        return Err("display profile PCS is not XYZ".into());
+    }
+    let size = be32(icc, 0).ok_or("truncated ICC header")? as usize;
+    if size < 132 || size > icc.len() {
+        return Err("invalid ICC profile size".into());
+    }
+    let p = match parse(&icc[..size]) {
+        Parsed::Matrix(p) => p,
+        Parsed::Unsupported(reason) => return Err(reason),
+    };
+    let m = mul(&color::invert(&p.colorants), &mul(&adaptation(xy_to_xyz(color::D65_XY), ICC_D50), &color::REC709_TO_XYZ));
+    if m.iter().flatten().any(|v| !v.is_finite() || v.abs() > 1e6) {
+        return Err("degenerate display colorants".into());
+    }
+    let mut encode = Vec::with_capacity(3 * color::DISPLAY_LUT_SIZE);
+    for curve in &p.curves {
+        if let Curve::Gamma(g) = curve {
+            if *g <= 0.0 { return Err("invalid display gamma".into()); }
+            encode.extend((0..color::DISPLAY_LUT_SIZE).map(|i| (i as f64 / (color::DISPLAY_LUT_SIZE - 1) as f64).powf(1.0 / g) as f32));
+            continue;
+        }
+        // A cumulative maximum turns small reversals in measured TRCs into a monotone curve.
+        const SAMPLES: usize = 65536;
+        let mut forward = Vec::with_capacity(SAMPLES);
+        let mut high = 0.0f64;
+        for i in 0..SAMPLES {
+            high = high.max(curve.eval(i as f64 / (SAMPLES - 1) as f64).clamp(0.0, 1.0));
+            forward.push(high);
+        }
+        if forward[SAMPLES - 1] - forward[0] < 1e-6 {
+            return Err("flat display tone curve".into());
+        }
+        for i in 0..color::DISPLAY_LUT_SIZE {
+            let y = i as f64 / (color::DISPLAY_LUT_SIZE - 1) as f64;
+            let upper = forward.partition_point(|v| *v < y);
+            let x = if upper == 0 { 0.0 } else if upper == SAMPLES { 1.0 } else {
+                let a = forward[upper - 1];
+                let b = forward[upper];
+                let frac = if b > a { (y - a) / (b - a) } else { 0.0 };
+                (upper as f64 - 1.0 + frac) / (SAMPLES - 1) as f64
+            };
+            encode.push(x as f32);
+        }
+    }
+    Ok(color::DisplayProfile { name: p.description, matrix: color::to_f32(&m), encode: std::sync::Arc::new(encode) })
+}
+
 /// sRGB colorants (D50) and curve, for recognising sRGB profiles.
 fn srgb_reference() -> Mat3 {
     colorants_d50([(0.64, 0.33), (0.30, 0.60), (0.15, 0.06)], color::D65_XY)
@@ -472,36 +522,40 @@ pub(crate) fn resolve_input(icc: Option<&[u8]>) -> (Option<InputTransform>, Inpu
     }
 }
 
-/// Linear light (0..=1, 8192 steps) -> sRGB code value, shared by the thumbnail conversion.
-fn srgb_code_table() -> &'static [u8] {
-    static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
-    TABLE.get_or_init(|| (0..8192).map(|i| (color::srgb_oetf(i as f32 / 8191.0).clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect())
+/// Convert sRGB RGBA8 to the requested output space, preserving alpha.
+pub fn srgb8_to_space(rgba: &mut [u8], space: OutputSpace) {
+    thumbnail_to_space(None, rgba, space);
 }
 
-/// Converts RGBA8 pixels coded in the embedded profile `icc` to sRGB codes, in place (the
-/// thumbnail and provisional-preview counterpart of the full decode: same curves, same primaries
-/// and Bradford adaptation as [`resolve_input`], same ACEScg working space in between). Returns
-/// whether anything was changed: no profile, an sRGB profile and unusable profiles leave the
-/// pixels alone (as the full decode reads them as sRGB). Out-of-gamut colours are clamped.
-pub(crate) fn thumbnail_to_srgb(icc: Option<&[u8]>, rgba: &mut [u8]) -> bool {
-    let (Some(xf), _) = resolve_input(icc) else { return false };
-    let lut = [xf.lut(0, 256), xf.lut(1, 256), xf.lut(2, 256)];
-    let out = color::to_f32(&color::acescg_to_rec709());
-    let mut m = [[0.0f32; 3]; 3];
-    for (r, row) in m.iter_mut().enumerate() {
-        for (c, v) in row.iter_mut().enumerate() {
-            *v = (0..3).map(|k| out[r][k] * xf.matrix[k][c]).sum();
+/// Convert embedded-profile RGBA8 to an output space, treating unsupported profiles as sRGB.
+pub fn thumbnail_to_space(icc: Option<&[u8]>, rgba: &mut [u8], space: OutputSpace) -> bool {
+    let (xf, _) = resolve_input(icc);
+    if xf.is_none() && space == OutputSpace::Srgb { return false; }
+    let lut: [Vec<f32>; 3] = match &xf {
+        Some(xf) => std::array::from_fn(|c| xf.lut(c, 256)),
+        None => std::array::from_fn(|_| (0..256).map(|i| color::srgb_eotf(i as f32 / 255.0)).collect()),
+    };
+    let m = if let Some(xf) = &xf {
+        let input = xf.matrix.map(|row| row.map(f64::from));
+        color::to_f32(&mul(&color::acescg_to_output(space), &input))
+    } else {
+        color::to_f32(&color::rec709_to_output(space))
+    };
+    static TABLES: [OnceLock<Vec<u8>>; 4] = [const { OnceLock::new() }; 4];
+    let table = TABLES[space.index()].get_or_init(|| (0..8192).map(|i| (space.encode(i as f32 / 8191.0).clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect());
+    for p in rgba.as_chunks_mut::<4>().0 {
+        let rgb = [lut[0][p[0] as usize], lut[1][p[1] as usize], lut[2][p[2] as usize]];
+        for c in 0..3 {
+            let v = m[c][0] * rgb[0] + m[c][1] * rgb[1] + m[c][2] * rgb[2];
+            p[c] = table[(v.clamp(0.0, 1.0) * 8191.0 + 0.5) as usize];
         }
     }
-    let table = srgb_code_table();
-    let code = |lin: f32| table[(lin.clamp(0.0, 1.0) * 8191.0 + 0.5) as usize];
-    for p in rgba.as_chunks_mut::<4>().0 {
-        let (r, g, b) = (lut[0][p[0] as usize], lut[1][p[1] as usize], lut[2][p[2] as usize]);
-        p[0] = code(m[0][0] * r + m[0][1] * g + m[0][2] * b);
-        p[1] = code(m[1][0] * r + m[1][1] * g + m[1][2] * b);
-        p[2] = code(m[2][0] * r + m[2][1] * g + m[2][2] * b);
-    }
     true
+}
+
+/// Converts thumbnails for the existing sRGB-only decode paths.
+pub(crate) fn thumbnail_to_srgb(icc: Option<&[u8]>, rgba: &mut [u8]) -> bool {
+    thumbnail_to_space(icc, rgba, OutputSpace::Srgb)
 }
 
 /// Most header bytes of a preview JPEG that are read looking for its ICC profile.
@@ -653,6 +707,38 @@ mod tests {
 
     /// Published sRGB D50-adapted colorants (Bradford), from the sRGB IEC61966-2.1 profile / Lindbloom.
     const PUBLISHED: [[f64; 3]; 3] = [[0.4360747, 0.3850649, 0.1430804], [0.2225045, 0.7168786, 0.0606169], [0.0139322, 0.0971045, 0.7141733]];
+
+    #[test]
+    fn display_profiles_and_thumbnail_spaces() {
+        let srgb = display_profile_from_icc(icc_profile(OutputSpace::Srgb)).unwrap();
+        assert!(srgb.is_srgb());
+        let p3 = display_profile_from_icc(icc_profile(OutputSpace::DisplayP3)).unwrap();
+        let red = p3.from_rec709_linear([1.0, 0.0, 0.0]);
+        for (v, expected) in red.into_iter().zip([0.9175, 0.2003, 0.1386]) {
+            assert!((v - expected).abs() < 0.003, "{v} vs {expected}");
+        }
+        let adobe = display_profile_from_icc(icc_profile(OutputSpace::AdobeRgb)).unwrap();
+        let white = adobe.from_rec709_linear([1.0; 3]);
+        assert!(white.iter().all(|v| (v - 1.0).abs() < 0.001));
+        let grey = adobe.from_rec709_linear([0.18; 3]);
+        assert!((grey[0] - grey[1]).abs() < 0.001 && (grey[1] - grey[2]).abs() < 0.001);
+        assert!(display_profile_from_icc(b"garbage").is_err());
+        let mut lut = icc_profile(OutputSpace::Srgb).to_vec();
+        let n = be32(&lut, 128).unwrap() as usize;
+        for i in 0..n {
+            let at = 132 + i * 12;
+            if &lut[at..at + 4] == b"rXYZ" { lut[at..at + 4].copy_from_slice(b"A2B0"); }
+        }
+        assert!(display_profile_from_icc(&lut).is_err());
+        let mut pixels = [255, 0, 0, 23, 128, 128, 128, 45];
+        assert!(thumbnail_to_space(None, &mut pixels, OutputSpace::DisplayP3));
+        assert!(pixels[0] < 255 && pixels[1] > 0 && pixels[2] > 0);
+        assert!((pixels[4] as i16 - 128).abs() <= 1 && (pixels[5] as i16 - 128).abs() <= 1 && (pixels[6] as i16 - 128).abs() <= 1);
+        assert_eq!((pixels[3], pixels[7]), (23, 45));
+        let before = pixels;
+        p3.convert_space8(&mut pixels, OutputSpace::DisplayP3);
+        assert!(pixels.iter().zip(before).all(|(a, b)| (*a as i16 - b as i16).abs() <= 1));
+    }
 
     #[test]
     fn profile_structure_is_valid() {
