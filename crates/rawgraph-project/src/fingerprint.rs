@@ -7,6 +7,14 @@ use std::time::SystemTime;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderFingerprint(Vec<(PathBuf, u64, Option<SystemTime>)>);
 
+impl FolderFingerprint {
+    /// For tests and callers that already listed the files: (relative path, size, mtime).
+    pub fn from_entries(mut files: Vec<(PathBuf, u64, Option<SystemTime>)>) -> Self {
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Self(files)
+    }
+}
+
 /// Walk a folder off the UI thread. Symlinks to directories are not followed.
 pub fn fingerprint_folder(folder: &Path, recursive: bool, supported: &dyn Fn(&Path) -> bool) -> io::Result<FolderFingerprint> {
     let mut pending = vec![folder.to_path_buf()];

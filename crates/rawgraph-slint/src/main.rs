@@ -404,56 +404,89 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
     request_render(c);
 }
 
-fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
-    if let Some(result) = c.folder_sync.poll() {
-        if let Some(p) = c.app.project.as_mut().filter(|p| p.uuid() == result.before.uuid()) {
-            let changed = p.apply_scan_diff(&result.before, &result.scanned);
-            if !changed.is_empty() {
-                c.provider.set_images(p.images());
-                c.app.touch();
-                c.pool.replace(Vec::new());
-                thumbs::invalidate_tiles(&changed);
-                let gallery = ui.get_gallery();
-                for (index, id) in c.rows.iter().enumerate() {
-                    if changed.contains(id) {
-                        if let Some(mut row) = gallery.row_data(index) {
-                            row.thumb = Image::default();
-                            row.has_thumb = false;
-                            gallery.set_row_data(index, row);
-                        }
-                    }
-                }
-                refresh_gallery(ui, c);
-                if let Some(p) = c.app.project.as_ref() {
-                    let jobs = c.rows.iter().enumerate().filter_map(|(index, id)| {
-                        if thumbs::has_tile(id.0) { return None; }
-                        let e = p.image(*id).filter(|e| !e.missing)?;
-                        Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
-                    }).collect();
-                    c.pool.replace(jobs);
-                }
-                refresh_params(ui, &c.app);
-                panels::refresh(ui, &c.app, &mut c.panels);
-                request_render(c);
+/// Folders the project draws from: scanned folders plus the folder of every Source node.
+fn source_folders(p: &rawgraph_project::Project) -> Vec<folder_sync::Folder> {
+    let mut folders: Vec<folder_sync::Folder> = p.folders().iter().map(|f| (f.path.clone(), f.recursive)).collect();
+    for node in p.graph.nodes().filter(|n| n.kind == rawgraph_core::NodeKind::Source) {
+        if let Some(folder) = source_controls::folder_of(node).0 {
+            let item = (PathBuf::from(folder), source_controls::folder_of_recursive(node));
+            if !folders.contains(&item) {
+                folders.push(item);
             }
-            ui.set_status(if result.summary.is_empty() { "Up to date".into() } else { result.summary.into() });
         }
     }
-    if !c.folder_sync.busy && c.folder_check.elapsed() >= Duration::from_secs(3) {
-        c.folder_check = std::time::Instant::now();
-        if let Some(p) = c.app.project.as_ref() {
-            let mut folders: Vec<_> = p.folders().iter().map(|f| (f.path.clone(), f.recursive)).collect();
-            for node in p.graph.nodes().filter(|n| n.kind == rawgraph_core::NodeKind::Source) {
-                if let Some(folder) = source_controls::folder_of(node).0 {
-                    let item = (PathBuf::from(folder), source_controls::folder_of_recursive(node));
-                    if !folders.contains(&item) { folders.push(item); }
+    folders
+}
+
+/// Applies a finished background scan to the live project and refreshes what depends on paths.
+fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanResult) {
+    let Some(p) = c.app.project.as_mut().filter(|p| p.uuid() == result.before.uuid()) else { return };
+    // `missing` comes from the worker's refresh_missing: no file is touched on the UI thread.
+    let changed = p.apply_scan_diff(&result.before, &result.scanned);
+    if !changed.is_empty() {
+        c.provider.set_images(p.images());
+        c.app.touch();
+        thumbs::invalidate_tiles(&changed);
+        let gallery = ui.get_gallery();
+        for (index, id) in c.rows.iter().enumerate() {
+            if changed.contains(id) {
+                if let Some(mut row) = gallery.row_data(index) {
+                    row.thumb = Image::default();
+                    row.has_thumb = false;
+                    gallery.set_row_data(index, row);
                 }
             }
-            if !folders.is_empty() {
-                ui.set_status("Scanning source folders…".into());
-            }
-            c.folder_sync.submit(p, folders);
         }
+        refresh_gallery(ui, c);
+        if let Some(p) = c.app.project.as_ref() {
+            let jobs = c
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(index, id)| {
+                    if thumbs::has_tile(id.0) {
+                        return None;
+                    }
+                    let e = p.image(*id).filter(|e| !e.missing)?;
+                    Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
+                })
+                .collect();
+            c.pool.replace(jobs);
+        }
+        refresh_params(ui, &c.app);
+        panels::refresh(ui, &c.app, &mut c.panels);
+        if c.app.image.is_some_and(|id| changed.contains(&id)) {
+            request_render(c);
+        }
+    }
+    let text = folder_sync::summary(result);
+    if !text.is_empty() {
+        ui.set_status(text.into());
+    }
+}
+
+/// Keeps Source folders in sync (UI timer). The UI never scans: the worker checks fingerprints
+/// every few seconds (or at once when the folder list changed: a folder was dropped or chosen)
+/// and scans only folders that changed.
+fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
+    match c.folder_sync.poll() {
+        Some(folder_sync::Reply::Changed { project, folders }) => {
+            if let Some(p) = c.app.project.as_ref().filter(|p| p.uuid() == project && !folders.is_empty()) {
+                ui.set_status(format!("Scanning {} source folder{}…", folders.len(), if folders.len() == 1 { "" } else { "s" }).into());
+                c.folder_sync.scan(p, folders);
+            }
+        }
+        Some(folder_sync::Reply::Scanned(result)) => apply_folder_scan(ui, c, &result),
+        None => {}
+    }
+    if c.folder_sync.busy {
+        return;
+    }
+    let Some(p) = c.app.project.as_ref() else { return };
+    let folders = source_folders(p);
+    if folders != c.folder_sync.last || c.folder_check.elapsed() >= Duration::from_secs(3) {
+        c.folder_check = std::time::Instant::now();
+        c.folder_sync.check(p.uuid(), folders);
     }
 }
 
