@@ -88,8 +88,8 @@ export component MainWindow inherits Window {
     in property <float> gallery-frac: 0.15;
     in property <float> right-frac: 0.22;
     in property <float> graph-frac: 0.30;
-    in property <float> scopes-frac: 0.34;
-    in property <float> metadata-frac: 0.22;
+    in property <float> scopes-frac: 0.45;
+    in property <float> metadata-frac: 0.20;
     // Panel index as in layout.rs: 0 Gallery, 1 Scopes, 2 Metadata, 3 Controls.
     callback toggle-panel(int);
     // Split index (0 Gallery, 1 Right, 2 Graph, 3 Scopes, 4 Metadata) and the growth of that panel as a fraction.
@@ -287,10 +287,10 @@ export component MainWindow inherits Window {
                     clip: true;
                     PanelHeader { x: 0px; width: parent.width; y: 0px; title: "Scopes"; icon: Icons.scopes; }
                     ScopesPanel {
-                        x: Theme.s3;
-                        y: Theme.header-h + Theme.s3;
-                        width: max(0px, parent.width - 2 * Theme.s3);
-                        height: max(0px, parent.height - Theme.header-h - 2 * Theme.s3);
+                        x: 4px;
+                        y: Theme.header-h + 4px;
+                        width: max(0px, parent.width - 8px);
+                        height: max(0px, parent.height - Theme.header-h - 8px);
                     }
                 }
             }

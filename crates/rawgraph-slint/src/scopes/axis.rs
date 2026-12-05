@@ -4,10 +4,10 @@
 /// Highest 10-bit code.
 pub const CODE_MAX: f32 = 1023.0;
 /// Label height in pixels (font size of the axis labels).
-pub const LABEL_PX: f32 = 8.0;
+pub const LABEL_PX: f32 = 9.0;
 /// Width of the left gutter of waveform and parade.
 #[allow(dead_code)] // documents the gutter the Slint plot reserves
-pub const GUTTER_PX: f32 = 24.0;
+pub const GUTTER_PX: f32 = 28.0;
 
 const FULL: [i32; 9] = [0, 128, 256, 384, 512, 640, 768, 896, 1023];
 const SPARSE: [i32; 5] = [0, 256, 512, 768, 1023];
