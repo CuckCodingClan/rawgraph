@@ -141,6 +141,8 @@ pub struct LayoutState {
     pub metadata: bool,
     pub controls: bool,
     pub cm_enabled: bool,
+    pub zoom_percent: bool,
+    pub click_zoom: f32,
     pub gallery_frac: f32,
     pub right_frac: f32,
     pub graph_frac: f32,
@@ -159,6 +161,8 @@ impl Default for LayoutState {
             metadata: true,
             controls: true,
             cm_enabled: true,
+            zoom_percent: false,
+            click_zoom: 2.0,
             gallery_frac: 0.17,
             right_frac: 0.22,
             graph_frac: 0.30,
@@ -210,6 +214,9 @@ impl LayoutState {
 
     /// Brings every fraction back into its allowed range (a panel max <= 0 or NaN means automatic).
     pub fn clamp_all(&mut self) {
+        if !matches!(self.click_zoom, 2.0 | 3.0 | 4.0) {
+            self.click_zoom = 2.0;
+        }
         self.gallery_frac = clamp(self.gallery_frac, GALLERY_RANGE);
         self.right_frac = clamp(self.right_frac, RIGHT_RANGE);
         self.graph_frac = clamp(self.graph_frac, GRAPH_RANGE);
@@ -239,8 +246,8 @@ impl LayoutState {
     /// Flat JSON object (no serde in this crate): booleans and fractions by field name.
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"cm_enabled\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{},\"clean_feed_monitor\":{}}}\n",
-            self.gallery, self.scopes, self.metadata, self.controls, self.cm_enabled, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac,
+            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"cm_enabled\":{},\"zoom_percent\":{},\"click_zoom\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{},\"clean_feed_monitor\":{}}}\n",
+            self.gallery, self.scopes, self.metadata, self.controls, self.cm_enabled, self.zoom_percent, self.click_zoom, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac,
             serde_json::to_string(&self.clean_feed_monitor).expect("serializing a monitor id")
         )
     }
@@ -262,6 +269,8 @@ impl LayoutState {
                 "metadata" => s.metadata = b.unwrap_or(s.metadata),
                 "controls" => s.controls = b.unwrap_or(s.controls),
                 "cm_enabled" => s.cm_enabled = b.unwrap_or(s.cm_enabled),
+                "zoom_percent" => s.zoom_percent = b.unwrap_or(s.zoom_percent),
+                "click_zoom" => s.click_zoom = f.unwrap_or(s.click_zoom),
                 "gallery_frac" => s.gallery_frac = f.unwrap_or(s.gallery_frac),
                 "right_frac" => s.right_frac = f.unwrap_or(s.right_frac),
                 "graph_frac" => s.graph_frac = f.unwrap_or(s.graph_frac),
@@ -457,12 +466,19 @@ mod tests {
     fn json_round_trip() {
         let mut s = LayoutState::default();
         s.toggle(Panel::Scopes);
+        s.zoom_percent = true;
+        s.click_zoom = 4.0;
+        s.cm_enabled = false;
         s.clean_feed_monitor = Some("monitor, \\\"one\\\"".to_owned());
         s.drag(Split::Graph, 0.1);
         s.drag(Split::Gallery, -0.02);
         assert_eq!(LayoutState::from_json(&s.to_json()), s);
         assert_eq!(LayoutState::from_json("garbage"), LayoutState::default());
         assert_eq!(LayoutState::from_json("{\"graph_frac\":9}").graph_frac, GRAPH_RANGE.1);
+        assert_eq!(LayoutState::from_json("{\"click_zoom\":3}").click_zoom, 3.0);
+        for value in ["1", "2.5", "99", "NaN", "null"] {
+            assert_eq!(LayoutState::from_json(&format!("{{\"click_zoom\":{value}}}")).click_zoom, 2.0);
+        }
     }
 
     #[test]
