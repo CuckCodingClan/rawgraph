@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use rawgraph_core::ImageId;
 use rawgraph_project::library::Library;
-use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use app::App;
 use graph_view::GraphUi;
@@ -213,6 +213,7 @@ fn gallery_row(app: &App, id: ImageId) -> Option<GalleryItem> {
 /// Rebuilds the gallery from the filter/sort and restarts the thumbnail queue (a cache hit is cheap).
 fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
     c.rows = c.app.visible();
+    thumbs::clear_tiles();
     let Some(p) = c.app.project.as_ref() else { return };
     let items: Vec<GalleryItem> = c.rows.iter().filter_map(|id| gallery_row(&c.app, *id)).collect();
     ui.set_gallery(ModelRc::new(VecModel::from(items)));
@@ -238,8 +239,7 @@ fn put_thumb(ui: &MainWindow, job: &thumbs::Job, rgba: &thumbs::Rgba) {
         if row.id as u64 != job.id {
             return;
         }
-        let (w, h, data) = rgba;
-        row.thumb = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(data, *w, *h));
+        row.thumb = thumbs::tile_image(job.id, rgba);
         row.has_thumb = true;
         gallery.set_row_data(job.index, row);
     }
@@ -326,8 +326,7 @@ fn put_thumb_by_id(ui: &MainWindow, id: ImageId, rgba: &thumbs::Rgba) {
     for index in 0..gallery.row_count() {
         if let Some(mut row) = gallery.row_data(index) {
             if row.id as u64 == id.0 {
-                let (w, h, data) = rgba;
-                row.thumb = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(data, *w, *h));
+                row.thumb = thumbs::tile_image(id.0, rgba);
                 row.has_thumb = true;
                 gallery.set_row_data(index, row);
                 return;
@@ -426,6 +425,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("rawgraph-slint: {backend_note}");
     let provider = Arc::new(Provider::default());
     let renderer = Renderer::spawn(provider.clone(), ui.as_weak(), gpu_ctx);
+    thumbs::set_window(ui.as_weak());
+    crate::display_profile::on_change(|p| thumbs::set_display_profile(p.clone()));
     let cache = thumbs::open_cache(&app::thumbs_dir(&path));
     let pool = thumb_pool(&ui, cache);
     let ctx: Shared = Rc::new(RefCell::new(Ctx {

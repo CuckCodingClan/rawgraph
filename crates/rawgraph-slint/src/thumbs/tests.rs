@@ -15,6 +15,11 @@ fn job(index: usize) -> Job {
 }
 
 #[test]
+fn p3_cache_never_reuses_srgb_entries() {
+    assert_ne!(CACHE_KEY, SIZE | (1 << 24));
+}
+
+#[test]
 fn jpeg_round_trip_keeps_size() {
     let rgba: Vec<u8> = (0..16 * 8).flat_map(|i| [(i % 256) as u8, 100, 50, 255]).collect();
     let bytes = encode_jpeg(16, 8, &rgba).unwrap();
