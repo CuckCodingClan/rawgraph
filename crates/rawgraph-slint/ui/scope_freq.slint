@@ -88,7 +88,7 @@ export component FreqView inherits Rectangle {
             }
         }
         for amp[i] in ["0.1", "1", "10", "100", "1000"]: Text {
-            visible: !root.compact;
+            visible: !root.compact && root.slot.graticule;
             x: -root.gutter + 2px;
             width: root.gutter - 6px;
             y: min(max((1 - i / 4) * parent.height - 5px, 0px), parent.height - 10px);
@@ -98,7 +98,7 @@ export component FreqView inherits Rectangle {
             font-size: 10px;
         }
         for i in 5: Text {
-            visible: !root.compact && (root.plot-w >= 200px || mod(i, 2) == 0);
+            visible: !root.compact && root.slot.graticule && (root.plot-w >= 200px || mod(i, 2) == 0);
             x: i == 0 ? 0px : (i == 4 ? parent.width - self.preferred-width - 2px : i * parent.width / 4 - self.preferred-width / 2);
             y: parent.height + 2px;
             text: i == 0 ? "0" : (i == 4 ? root.slot.axis-end : "\{i * 25}");
@@ -113,8 +113,8 @@ export component FreqView inherits Rectangle {
         height: self.width;
         PlotBox {
             picture: root.slot.picture;
-            Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: #ffffff40; }
-            Rectangle { y: parent.height / 2; width: parent.width; height: 1px; background: #ffffff40; }
+            Rectangle { visible: root.slot.graticule; x: parent.width / 2; width: 1px; height: parent.height; background: #ffffff40; }
+            Rectangle { visible: root.slot.graticule; y: parent.height / 2; width: parent.width; height: 1px; background: #ffffff40; }
             Hover {
                 enabled: root.slot.hover;
                 text(fx, fy) => { "fx \{Math.round((fx - 0.5) * 200)} %  fy \{Math.round((fy - 0.5) * 200)} % Nyquist" }
