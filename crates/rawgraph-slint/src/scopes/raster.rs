@@ -24,7 +24,7 @@ impl Raw {
 
     /// Add the same glow kernel as the scope renderer to a prepared trace, preserving hue.
     pub fn glow(&mut self) {
-        let brightness: Vec<f32> = self.rgba.chunks_exact(4).map(|p| f32::from(p[3]) / 255.0).collect();
+        let brightness: Vec<f32> = self.rgba.as_chunks::<4>().0.iter().map(|p| f32::from(p[3]) / 255.0).collect();
         let (filtered, sources) = rawgraph_scope_prep::render::glow_filter_src(&brightness, self.width, self.height);
         let original = self.rgba.clone();
         for (i, (&value, &source)) in filtered.iter().zip(&sources).enumerate() {
