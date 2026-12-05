@@ -136,6 +136,7 @@ fn sync_primary(ui: &MainWindow, c: &mut Ctx) {
     if let Some(p) = c.graph.sel.primary() {
         if c.app.node != Some(p) {
             c.app.select(None, Some(p));
+            crate::refresh_gallery(ui, c);
             ui.set_node_title(c.app.node_title().into());
             refresh_graph(ui, c);
             refresh_params(ui, &c.app);
