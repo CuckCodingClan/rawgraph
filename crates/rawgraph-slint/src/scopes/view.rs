@@ -110,14 +110,42 @@ pub fn readout_text(clipping: Option<ClipStats>, saturation: Option<f32>) -> Str
     parts.join(" \u{b7} ")
 }
 
+fn mark_edges(raw: &mut Raw, traces: &[rawgraph_scope_prep::PreparedTrace]) {
+    use rawgraph_scope_prep::render::{EDGE_HIGH, EDGE_LOW};
+    let mut offset = 0;
+    for trace in traces {
+        for (x, flags) in trace.edges.iter().copied().enumerate().take(trace.width) {
+            for (flag, y) in [(EDGE_HIGH, 0), (EDGE_LOW, raw.height - 1)] {
+                if flags & flag != 0 {
+                    let i = (y * raw.width + offset + x) * 4;
+                    raw.rgba[i..i + 4].copy_from_slice(&[255, 64, 64, 255]);
+                }
+            }
+        }
+        offset += trace.width;
+    }
+}
+
 fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
     let mut v = PaneView::empty(*slot);
     match slot.kind {
-        Kind::Waveform => v.picture = p.waveform.as_ref().and_then(Raw::from_trace),
+        Kind::Waveform => {
+            v.picture = p.waveform.as_ref().and_then(Raw::from_trace);
+            if slot.clip_markers {
+                if let (Some(raw), Some(trace)) = (&mut v.picture, &p.waveform) {
+                    mark_edges(raw, std::slice::from_ref(trace));
+                }
+            }
+        }
         Kind::Parade => {
             let traces = p.parade_traces();
             v.planes = traces.map_or(3, |t| t.len() as i32);
             v.picture = traces.and_then(hconcat);
+            if slot.clip_markers {
+                if let (Some(raw), Some(traces)) = (&mut v.picture, traces) {
+                    mark_edges(raw, traces);
+                }
+            }
         }
         Kind::Vectorscope => {
             v.picture = p.vectorscope.as_ref().and_then(Raw::from_trace).map(|raw| {

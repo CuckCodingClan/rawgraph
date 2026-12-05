@@ -64,6 +64,7 @@ fn slot_of(p: &PaneView) -> ScopeSlot {
         graticule: s.graticule,
         hover: s.hover,
         frequency_chroma: s.frequency_chroma,
+        clip_markers: s.clip_markers,
         planes: p.planes,
         hist_clip_lo: p.hist_clip.0,
         hist_clip_hi: p.hist_clip.1,
@@ -231,6 +232,7 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
                     12 => s.hover = on,
                     13 => s.frequency_chroma = on,
                     14 => *s = super::layout::Slot::new(s.kind),
+                    15 => s.clip_markers = on,
                     _ => {}
                 }
             });

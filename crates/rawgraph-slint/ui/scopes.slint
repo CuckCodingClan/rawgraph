@@ -103,6 +103,10 @@ component ScopeTile inherits Rectangle {
                     Pill { label: "Graticule"; active: root.slot.graticule; clicked => { ScopesState.set-mode(root.index, 11, root.slot.graticule ? 0 : 1); } }
                     Pill { label: "Hover"; active: root.slot.hover; clicked => { ScopesState.set-mode(root.index, 12, root.slot.hover ? 0 : 1); } }
                 }
+                if root.slot.kind == 0 || root.slot.kind == 1: Pill {
+                    label: "Clip markers"; active: root.slot.clip-markers;
+                    clicked => { ScopesState.set-mode(root.index, 15, root.slot.clip-markers ? 0 : 1); }
+                }
                 if root.slot.kind == 0: Segmented {
                     options: ["Luma", "RGB", "R", "G", "B"];
                     current: root.slot.waveform-mode;
