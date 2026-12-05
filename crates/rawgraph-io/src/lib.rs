@@ -191,10 +191,15 @@ fn exif_date(s: &str) -> Option<i64> {
 /// Small sRGB preview for filmstrips: the embedded preview if the file has one, otherwise a
 /// decoded proxy. Returns (width, height, RGBA8), orientation applied, long edge <= `max_dim`.
 pub fn load_thumbnail(path: &Path, max_dim: u32) -> Result<(u32, u32, Vec<u8>), IoError> {
+    load_thumbnail_in(path, max_dim, rawgraph_core::OutputSpace::Srgb)
+}
+
+/// Decode a thumbnail directly into the requested output space, preserving embedded gamut.
+pub fn load_thumbnail_in(path: &Path, max_dim: u32, space: rawgraph_core::OutputSpace) -> Result<(u32, u32, Vec<u8>), IoError> {
     let max_dim = max_dim.max(1);
     match kind_or_err(path)? {
-        SourceKind::Raw => raw::load_thumbnail(path, max_dim),
-        SourceKind::Rendered => rendered::load_thumbnail(path, max_dim),
+        SourceKind::Raw => raw::load_thumbnail_in(path, max_dim, space),
+        SourceKind::Rendered => rendered::load_thumbnail_in(path, max_dim, space),
     }
 }
 
