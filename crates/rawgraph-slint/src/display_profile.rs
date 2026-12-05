@@ -103,8 +103,7 @@ mod platform {
     unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
         if let Some(info) = info(monitor) {
             let id = text(&info.szDevice);
-            let mut device = DISPLAY_DEVICEW::default();
-            device.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+            let mut device = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
             let name = if unsafe { EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut device, 0) } != 0 {
                 text(&device.DeviceString)
             } else { id.clone() };
