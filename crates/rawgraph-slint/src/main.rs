@@ -89,6 +89,8 @@ fn push_layout(ui: &MainWindow, l: &LayoutState) {
     ui.set_graph_frac(l.graph_frac);
     ui.set_meta_max_frac(l.meta_max_frac);
     ui.set_scopes_frac(l.scopes_frac);
+    ui.set_zoom_percent(l.zoom_percent);
+    ui.set_click_zoom(l.click_zoom);
 }
 
 fn refresh_params(ui: &MainWindow, app: &App) {
@@ -494,6 +496,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let layout_path = path.with_file_name("layout.json");
     let layout = Rc::new(RefCell::new(LayoutState::load(&layout_path)));
     push_layout(&ui, &layout.borrow());
+    ui.on_zoom_settings_changed({
+        let (layout, path) = (layout.clone(), layout_path.clone());
+        move |percent, zoom| {
+            let mut l = layout.borrow_mut();
+            l.zoom_percent = percent;
+            l.click_zoom = zoom;
+            l.clamp_all();
+            l.save(&path);
+        }
+    });
     display_profile::set_enabled(layout.borrow().cm_enabled);
     let profile_watch = Rc::new(RefCell::new(display_profile::ProfileWatch::new()));
     ui.on_toggle_cm({

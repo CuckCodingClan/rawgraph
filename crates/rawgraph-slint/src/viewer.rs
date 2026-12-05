@@ -61,9 +61,9 @@ pub fn zoom_pan(pan: f32, cursor: f32, old: f32, new: f32) -> f32 {
     cursor - (cursor - pan) * (new / old)
 }
 
-/// Lower bound is Fit, upper bound 800 % of the physical pixels (never below Fit).
+/// Lower bound is Fit; allow at least 4× Fit even for small photos.
 pub fn clamp_scale(scale: f32, fit: f32, dpr: f32) -> f32 {
-    let max = (MAX_PHYSICAL / dpr.max(0.01)).max(fit);
+    let max = (MAX_PHYSICAL / dpr.max(0.01)).max(fit * 4.0);
     scale.clamp(fit, max)
 }
 
@@ -84,7 +84,7 @@ pub fn wire(ui: &crate::MainWindow) {
     logic.on_wheel_scale(wheel_scale);
     logic.on_nav_accum(|a, dx, dy| accumulate_navigation(a, dx, dy).0);
     logic.on_nav_step(|a, dx, dy| accumulate_navigation(a, dx, dy).1);
-    logic.on_readout(|fitted, scale, dpr| readout(fitted, scale, dpr).into());
+    logic.on_readout(|fitted, scale, dpr, fit, percent| readout(fitted, scale, dpr, fit, percent).into());
     // The window can move to another display; follow its scale factor.
     let weak = ui.as_weak();
     let timer = slint::Timer::default();
@@ -105,14 +105,19 @@ pub fn wheel_scale(scale: f32, delta: f32, fit: f32, dpr: f32) -> f32 {
     clamp_scale(scale * wheel_factor(delta), fit, dpr)
 }
 
-/// Readout: "Fit · 23%" while fitted, otherwise "100%".
-pub fn readout(fitted: bool, scale: f32, dpr: f32) -> String {
-    let pct = (scale * dpr * 100.0).round() as i32;
-    if fitted {
-        format!("Fit · {pct}%")
-    } else {
-        format!("{pct}%")
+/// Readout in physical pixels (%) or multiples of Fit (×).
+pub fn readout(fitted: bool, scale: f32, dpr: f32, fit: f32, percent: bool) -> String {
+    if !percent {
+        if fitted { return "Fit".to_owned(); }
+        let zoom = scale / fit.max(f32::MIN_POSITIVE);
+        return if (zoom - zoom.round()).abs() < 0.005 {
+            format!("{zoom:.0}×")
+        } else {
+            format!("{zoom:.1}×")
+        };
     }
+    let pct = (scale * dpr * 100.0).round() as i32;
+    if fitted { format!("Fit · {pct}%") } else { format!("{pct}%") }
 }
 
 #[cfg(test)]
@@ -189,7 +194,7 @@ mod tests {
         assert_eq!(clamp_scale(0.01, 0.2, 1.0), 0.2);
         assert_eq!(clamp_scale(100.0, 0.2, 1.0), 8.0);
         assert_eq!(clamp_scale(100.0, 0.2, 2.0), 4.0);
-        assert_eq!(clamp_scale(1.0, 9.0, 1.0), 9.0, "a tiny photo fitted above the cap stays at Fit");
+        assert_eq!(clamp_scale(100.0, 9.0, 1.0), 36.0, "small photos still reach 4× Fit");
     }
 
     #[test]
@@ -203,8 +208,12 @@ mod tests {
 
     #[test]
     fn readout_text() {
-        assert_eq!(readout(true, 0.23, 1.0), "Fit · 23%");
-        assert_eq!(readout(false, 0.5, 2.0), "100%");
-        assert_eq!(readout(false, 1.0, 1.5), "150%");
+        assert_eq!(readout(true, 0.23, 1.0, 0.23, true), "Fit · 23%");
+        assert_eq!(readout(false, 0.5, 2.0, 0.23, true), "100%");
+        assert_eq!(readout(false, 1.0, 1.5, 0.23, true), "150%");
+        assert_eq!(readout(true, 0.23, 1.0, 0.23, false), "Fit");
+        assert_eq!(readout(false, 0.4, 1.0, 0.2, false), "2×");
+        assert_eq!(readout(false, 0.54, 1.0, 0.2, false), "2.7×");
+        assert_eq!(readout(false, 0.4006, 1.0, 0.2, false), "2×");
     }
 }
