@@ -446,6 +446,46 @@ impl Project {
         merged
     }
 
+    /// Merge a completed background scan without overwriting edits made while it ran.
+    /// Existing entries are matched by stable UUID and only changed when their file
+    /// identity still matches the snapshot. New entries always receive a fresh id.
+    pub fn apply_scan_diff(&mut self, before: &Project, scanned: &Project) -> Vec<ImageId> {
+        let mut changed = Vec::new();
+        let mut paths: std::collections::HashSet<String> = self.images.iter()
+            .map(|entry| util::path_key(&entry.path)).collect();
+        for entry in &scanned.images {
+            if let Some(old) = before.image(entry.id).filter(|old| old.uuid == entry.uuid) {
+                if old.path == entry.path && old.content_hash == entry.content_hash
+                    && old.file_size == entry.file_size && old.modified_unix_ms == entry.modified_unix_ms
+                    && old.capture == entry.capture && old.missing == entry.missing {
+                    continue;
+                }
+                if let Some(current) = self.image_mut(entry.id) {
+                    if current.uuid != old.uuid || current.path != old.path
+                        || current.content_hash != old.content_hash || current.file_size != old.file_size
+                        || current.modified_unix_ms != old.modified_unix_ms {
+                        continue;
+                    }
+                    paths.remove(&util::path_key(&current.path));
+                    paths.insert(util::path_key(&entry.path));
+                    current.path.clone_from(&entry.path);
+                    current.content_hash.clone_from(&entry.content_hash);
+                    current.file_size = entry.file_size;
+                    current.modified_unix_ms = entry.modified_unix_ms;
+                    current.capture = entry.capture.clone();
+                    current.missing = entry.missing;
+                    changed.push(current.id);
+                }
+            } else if paths.insert(util::path_key(&entry.path)) {
+                let mut new = entry.clone();
+                new.id = self.alloc_id();
+                changed.push(new.id);
+                self.images.push(new);
+            }
+        }
+        changed
+    }
+
     /// Records `folder` as scanned (what a scan does first), for a project that
     /// is saved while the scan is still running.
     pub fn note_scanned_folder(&mut self, folder: &Path, recursive: bool) {

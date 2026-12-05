@@ -118,6 +118,38 @@ fn renamed_file_is_relinked_with_its_settings() {
 }
 
 #[test]
+fn background_scan_merge_keeps_live_edits_and_allocates_fresh_ids() {
+    let t = Tmp::new();
+    t.write("a.raw", "original");
+    let mut live = Project::new();
+    scan(&mut live, &t.0, false);
+    let id = live.images()[0].id;
+    let before = live.clone();
+    fs::rename(t.path("a.raw"), t.path("renamed.raw")).unwrap();
+    t.write("new.raw", "new content");
+    let mut scanned = before.clone();
+    scan(&mut scanned, &t.0, false);
+    live.image_mut(id).unwrap().rating = 4;
+    live.image_mut(id).unwrap().keywords = vec!["Nature".into()];
+    let other = Tmp::new();
+    other.write("other.raw", "other content");
+    scan(&mut live, &other.0, false);
+    let existing = live.images()[1].id;
+    let changed = live.apply_scan_diff(&before, &scanned);
+    assert!(changed.contains(&id));
+    let renamed = live.image(id).unwrap();
+    assert_eq!(renamed.file_name(), "renamed.raw");
+    assert_eq!(renamed.rating, 4);
+    assert_eq!(renamed.keywords, ["Nature"]);
+    let added = live.images().iter().find(|e| e.file_name() == "new.raw").unwrap();
+    assert_ne!(added.id, existing);
+    assert_ne!(added.id, id);
+    fs::remove_file(t.path("renamed.raw")).unwrap();
+    assert_eq!(live.refresh_missing(), 1);
+    assert!(live.image(id).unwrap().missing);
+}
+
+#[test]
 fn copy_of_a_present_file_is_a_new_image() {
     let t = Tmp::new();
     let a = t.write("a.raw", "same bytes");
