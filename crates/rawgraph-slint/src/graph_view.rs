@@ -3,7 +3,7 @@
 //! tested. Positions are `[x, y]` in logical pixels: *graph* units are the stored `Node::pos`
 //! space, *screen* units are canvas-local pixels (`screen = graph * zoom + pan`).
 
-use rawgraph_core::{Edge, End, Graph, NodeId, NodeKind, Subgraph};
+use rawgraph_core::{Edge, End, Graph, ImageId, NodeData, NodeId, NodeKind, ParamKind, Subgraph};
 
 use crate::graph_input::{Interaction, Selection};
 use crate::graph_nav::Nav;
@@ -18,13 +18,15 @@ pub const ROW_H: f32 = 21.0;
 /// Gap between the title bar and the first port row (egui `TITLE_H + 6.0`).
 pub const BODY_GAP: f32 = 6.0;
 pub const PAD: f32 = 8.0;
+/// Height of the one-line parameter summary under the port rows (egui `PARAM_H`).
+pub const SUMMARY_H: f32 = 16.0;
 pub const PORT_R: f32 = 5.0;
 /// Lowest zoom the wheel reaches.
 pub const MIN_ZOOM: f32 = 0.4;
 /// Fit-all never shrinks below this: a bigger graph is scrolled (panned) instead, labels stay readable.
 pub const FIT_MIN_ZOOM: f32 = 0.8;
 /// Fit-all magnifies small graphs up to this, so they use the panel.
-pub const FIT_MAX_ZOOM: f32 = 1.5;
+pub const FIT_MAX_ZOOM: f32 = 2.0;
 pub const MAX_ZOOM: f32 = 2.5;
 /// Size of a group boundary stub (an input or output of the open group).
 pub const STUB_W: f32 = 110.0;
@@ -40,7 +42,7 @@ pub const PASTE_STEP: f32 = 48.0;
 pub const WIRE_HIT: f32 = 6.0;
 /// A node drag starts after the pointer moved this far (screen px).
 pub const DRAG_SLOP: f32 = 3.0;
-pub const FIT_MARGIN: f32 = 32.0;
+pub const FIT_MARGIN: f32 = 24.0;
 const CURVE_STEPS: usize = 32;
 
 fn sub(a: P, b: P) -> P {
@@ -110,9 +112,57 @@ impl View {
 // ------------------------------------------------------------------ node layout
 
 /// Size of a node box (graph units) with the given port counts.
-pub fn node_size(inputs: usize, outputs: usize) -> P {
+pub fn node_size(inputs: usize, outputs: usize, summary: bool) -> P {
     let rows = inputs.max(outputs).max(1);
-    [NODE_W, TITLE_H + BODY_GAP + rows as f32 * ROW_H + PAD]
+    [NODE_W, TITLE_H + BODY_GAP + rows as f32 * ROW_H + if summary { SUMMARY_H } else { 0.0 } + PAD]
+}
+
+/// Top of the parameter summary line, relative to the node top (graph units).
+pub fn summary_top(inputs: usize, outputs: usize) -> f32 {
+    TITLE_H + BODY_GAP + inputs.max(outputs).max(1) as f32 * ROW_H
+}
+
+fn compact(v: f32) -> String {
+    if (v - v.round()).abs() < 1e-3 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+/// One-line parameter summary of a box (like the egui box rows, on one line): a Source shows its
+/// folder, other nodes the first settings that differ from their defaults. Empty when none.
+fn node_summary(n: &rawgraph_core::Node) -> String {
+    let image = ImageId(0);
+    if n.group().is_some() {
+        return String::new();
+    }
+    if n.kind == NodeKind::Source {
+        return match n.data(image) {
+            Some(NodeData::Folder(f)) if !f.is_empty() => {
+                let t = f.trim_end_matches(['/', '\\']);
+                t.rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).unwrap_or(t).to_owned()
+            }
+            _ => "All images".to_owned(),
+        };
+    }
+    n.kind
+        .params()
+        .iter()
+        .filter(|s| (n.param(s.name, image) - s.default).abs() > 1e-6)
+        .take(2)
+        .map(|s| {
+            let v = n.param(s.name, image);
+            let unit = if s.unit.is_empty() { String::new() } else if s.unit == "%" || s.unit == "°" { s.unit.to_owned() } else { format!(" {}", s.unit) };
+            match s.kind {
+                ParamKind::Choice(opts) => format!("{} {}", s.label, opts.get(v.round().max(0.0) as usize).copied().unwrap_or("?")),
+                ParamKind::Toggle => format!("{} {}", s.label, if v >= 0.5 { "on" } else { "off" }),
+                ParamKind::Continuous if s.min < 0.0 => format!("{} {v:+.2}{}", s.label, unit),
+                ParamKind::Continuous => format!("{} {}{}", s.label, compact(v), unit),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("  ·  ")
 }
 
 /// Centre of port `index` of a node at `pos` (graph units). All inputs sit on the left edge, all
@@ -204,11 +254,13 @@ pub struct NodeGeom {
     /// Input port labels (one per input) and output port labels.
     pub in_labels: Vec<String>,
     pub out_labels: Vec<String>,
+    /// One-line parameter summary (empty: none, no extra height).
+    pub summary: String,
 }
 
 impl NodeGeom {
     pub fn size(&self) -> P {
-        node_size(self.inputs, self.outputs)
+        node_size(self.inputs, self.outputs, !self.summary.is_empty())
     }
 
     pub fn port(&self, output: bool, index: usize) -> P {
@@ -299,6 +351,7 @@ fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
         accent,
         in_labels,
         out_labels,
+        summary: node_summary(n),
     })
 }
 
@@ -634,6 +687,8 @@ pub const LABEL_FONT: f32 = 14.0;
 /// Port label font at zoom 1 (egui 11.5).
 pub const PORT_FONT: f32 = 12.0;
 pub const MIN_FONT: f32 = 8.0;
+/// Parameter summary font at zoom 1.
+pub const SUMMARY_FONT: f32 = 11.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisNode {
@@ -649,6 +704,11 @@ pub struct VisNode {
     pub bypassed: bool,
     /// 0 normal, 1 source, 2 sink, 3 group.
     pub role: i32,
+    pub summary: String,
+    /// Top and height of the summary line inside the node (screen px).
+    pub summary_y: f32,
+    pub summary_h: f32,
+    pub summary_font: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -735,6 +795,10 @@ impl GraphUi {
                     Role::Sink => 2,
                     Role::Group => 3,
                 },
+                summary: n.summary.clone(),
+                summary_y: summary_top(n.inputs, n.outputs) * z,
+                summary_h: SUMMARY_H * z,
+                summary_font: (SUMMARY_FONT * z).max(MIN_FONT),
             });
             for (output, labels) in [(false, &n.in_labels), (true, &n.out_labels)] {
                 for (i, label) in labels.iter().enumerate() {

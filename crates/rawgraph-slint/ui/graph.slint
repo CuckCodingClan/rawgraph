@@ -158,11 +158,16 @@ export component GraphPanel inherits Rectangle {
             opacity: n.bypassed ? 0.45 : 1.0;
             clip: true;
             Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
                 height: n.title-h;
                 background: n.accent;
                 Text {
                     x: 10px;
+                    y: 0px;
                     width: parent.width - 16px;
+                    height: parent.height;
                     text: n.label;
                     color: #ffffff;
                     font-size: n.font;
@@ -170,6 +175,17 @@ export component GraphPanel inherits Rectangle {
                     vertical-alignment: center;
                     overflow: elide;
                 }
+            }
+            if n.summary != "": Text {
+                x: 10px;
+                y: n.summary-y;
+                width: parent.width - 20px;
+                height: n.summary-h;
+                text: n.summary;
+                color: #8a90a0;
+                font-size: n.summary-font;
+                vertical-alignment: center;
+                overflow: elide;
             }
         }
 
@@ -187,11 +203,13 @@ export component GraphPanel inherits Rectangle {
         for p in GraphState.ports: Text {
             visible: p.label != "" && p.font >= 9px;
             x: p.output ? p.x - p.r * 2 - 4px - p.label-w : p.x + p.r * 2 + 4px;
-            y: p.y - self.preferred-height / 2;
+            y: p.y - p.font;
             width: p.label-w;
+            height: p.font * 2;
             text: p.label;
             color: #b4b9c6;
             font-size: p.font;
+            vertical-alignment: center;
             horizontal-alignment: p.output ? right : left;
             overflow: elide;
         }
@@ -242,18 +260,18 @@ export component GraphPanel inherits Rectangle {
         }
         // Shortcuts: a small '?' button opens a popup instead of a run-on line.
         Rectangle {
-            x: 6px;
-            y: root.height - 30px;
-            width: 24px;
+            x: root.width - 66px;
+            y: 6px;
+            width: 28px;
             height: 24px;
-            border-radius: 12px;
-            background: help-ta.has-hover ? Theme.line : #000000aa;
-            Text { text: "?"; color: Theme.dim; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            border-radius: 4px;
+            background: help-ta.has-hover || root.help-open ? Theme.line : #00000088;
+            Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: "?"; color: help-ta.has-hover || root.help-open ? Theme.text : Theme.dim; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
             help-ta := TouchArea { clicked => { root.help-open = !root.help-open; } }
         }
         if root.help-open: Rectangle {
-            x: 6px;
-            y: root.height - 36px - self.height;
+            x: root.width - self.width - 6px;
+            y: 36px;
             width: 270px;
             height: help-text.preferred-height + 20px;
             background: Theme.panel;

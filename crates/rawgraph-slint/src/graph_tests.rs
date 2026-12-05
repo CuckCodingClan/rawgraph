@@ -1,6 +1,6 @@
 //! Tests of the canvas logic: view/fit, geometry, hit testing, selection and pointer gestures.
 
-use rawgraph_core::{Graph, NodeId, NodeKind};
+use rawgraph_core::{Graph, ImageId, NodeId, NodeKind};
 
 use crate::graph_input::{Action, Button, Drag, Interaction, Mods, Selection};
 use crate::graph_view::*;
@@ -68,9 +68,28 @@ fn ports_follow_egui_layout_inputs_left_outputs_right_one_row_each() {
         assert!(p[1] < nd.size()[1], "inside the box, not on the bottom edge");
     }
     assert!(near(nd.port(true, 0)[0], NODE_W));
-    assert!(near2(node_size(1, 1), [NODE_W, TITLE_H + BODY_GAP + ROW_H + PAD]));
-    assert!(near(node_size(3, 1)[1] - node_size(1, 1)[1], 2.0 * ROW_H), "one row per extra port");
+    assert!(near2(node_size(1, 1, false), [NODE_W, TITLE_H + BODY_GAP + ROW_H + PAD]));
+    assert!(near(node_size(1, 1, true)[1] - node_size(1, 1, false)[1], SUMMARY_H), "summary line adds its height");
+    assert!(near(node_size(3, 1, false)[1] - node_size(1, 1, false)[1], 2.0 * ROW_H), "one row per extra port");
+    assert!(near(summary_top(1, 1), TITLE_H + BODY_GAP + ROW_H), "summary sits right under the port rows");
+    assert!(near(node_size(1, 1, true)[1], summary_top(1, 1) + SUMMARY_H + PAD), "card fits title + rows + summary");
     assert!(near(NODE_W, 196.0) && near(ROW_H, 21.0), "egui proportions");
+}
+
+#[test]
+fn nodes_carry_a_one_line_summary_and_fit_uses_the_full_height() {
+    let (mut g, a, b) = chain();
+    g.node_mut(b).unwrap().set_param("ev", ImageId(0), 1.0);
+    let geo = Geometry::from_graph(&g, None, &[]);
+    assert_eq!(geo.node(a).unwrap().summary, "All images");
+    let s = &geo.node(b).unwrap().summary;
+    assert!(s.contains("+1.00"), "got {s:?}");
+    let (min, max) = geo.bounds().unwrap();
+    assert!(near(max[1] - min[1], node_size(1, 1, true)[1]), "bounds include the summary line");
+    let canvas = [1600.0, 900.0];
+    let v = View::fit(Some((min, max)), canvas);
+    let (p, q) = (v.to_screen(min), v.to_screen(max));
+    assert!(near(v.zoom, FIT_MAX_ZOOM) && (p[1] > 0.0 && q[1] < canvas[1]));
 }
 
 #[test]
@@ -197,7 +216,7 @@ fn drop_target_needs_a_free_node_with_both_ports_near_a_direct_wire() {
     let wire_mid = bezier_at(&curve(port_pos([0.0, 0.0], true, 0), port_pos([600.0, 0.0], false, 0)), 0.5);
     let n = g.add_node(NodeKind::Saturation, [0.0, 0.0]);
     let place = |g: &mut Graph, id: NodeId, centre: P| {
-        let s = node_size(1, 1);
+        let s = node_size(1, 1, true);
         g.node_mut(id).unwrap().pos = [centre[0] - s[0] / 2.0, centre[1] - s[1] / 2.0];
     };
     place(&mut g, n, wire_mid);

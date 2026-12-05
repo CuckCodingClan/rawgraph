@@ -55,6 +55,10 @@ pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
                 selected: n.selected,
                 bypassed: n.bypassed,
                 role: n.role,
+                summary: n.summary.into(),
+                summary_y: n.summary_y,
+                summary_h: n.summary_h,
+                summary_font: n.summary_font,
             })
             .collect::<Vec<_>>(),
     )));
