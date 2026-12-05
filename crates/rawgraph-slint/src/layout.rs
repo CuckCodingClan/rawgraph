@@ -208,8 +208,8 @@ impl LayoutState {
         self.gallery_frac = clamp(self.gallery_frac, GALLERY_RANGE);
         self.right_frac = clamp(self.right_frac, RIGHT_RANGE);
         self.graph_frac = clamp(self.graph_frac, GRAPH_RANGE);
-        let max = |v: f32| if v.is_finite() && v > 0.0 { v.clamp(PANEL_MAX_RANGE.0, PANEL_MAX_RANGE.1) } else { 0.0 };
-        self.meta_max_frac = max(self.meta_max_frac);
+        let m = self.meta_max_frac;
+        self.meta_max_frac = if m.is_finite() && m > 0.0 { m.clamp(PANEL_MAX_RANGE.0, PANEL_MAX_RANGE.1) } else { 0.0 };
         self.scopes_frac = if self.scopes_frac.is_finite() && self.scopes_frac > 0.0 {
             self.scopes_frac.clamp(SCOPES_FRAC_RANGE.0, SCOPES_FRAC_RANGE.1)
         } else {

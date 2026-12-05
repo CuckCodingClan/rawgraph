@@ -7,7 +7,6 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use rawgraph_engine::ImageProvider as _;
 use rawgraph_project::ThumbCache;
 
 pub const SIZE: u32 = 256;
