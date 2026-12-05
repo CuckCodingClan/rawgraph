@@ -269,6 +269,15 @@ mod tests {
     }
 
     #[test]
+    fn row_four_persists_and_exposes_four_slots() {
+        let panel = Panel { layout: Layout::Row4, ..Panel::default() };
+        let restored = Panel::from_json(&panel.to_json());
+        assert_eq!(restored, panel);
+        assert_eq!(restored.layout.grid(), (4, 1));
+        assert_eq!(restored.prepare_settings(1).panes.len(), 4);
+    }
+
+    #[test]
     fn settings_round_trip_hidden_vectorscope_slot() {
         let mut panel = Panel::default();
         panel.slots[8] = Slot { vector_band: 3, vector_zoom: 2, vector_targets: true, vector_skin: false, vector_colour: false, vector_gain: 3, ..Slot::new(Kind::Vectorscope) };
