@@ -559,6 +559,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             select_row(&ui, &mut c, index.max(0) as usize);
         }
     });
+    ui.on_viewer_navigate({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |step| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let current = c.app.image.and_then(|id| c.rows.iter().position(|r| *r == id));
+            if let Some(next) = viewer::step_index(current, step, c.rows.len()) {
+                if Some(next) != current {
+                    select_row(&ui, &mut c, next);
+                }
+            }
+        }
+    });
     ui.on_gallery_key({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |text| {
