@@ -553,11 +553,6 @@ pub fn thumbnail_to_space(icc: Option<&[u8]>, rgba: &mut [u8], space: OutputSpac
     true
 }
 
-/// Converts thumbnails for the existing sRGB-only decode paths.
-pub(crate) fn thumbnail_to_srgb(icc: Option<&[u8]>, rgba: &mut [u8]) -> bool {
-    thumbnail_to_space(icc, rgba, OutputSpace::Srgb)
-}
-
 /// Most header bytes of a preview JPEG that are read looking for its ICC profile.
 const PREVIEW_HEADER_LIMIT: usize = 256 * 1024;
 

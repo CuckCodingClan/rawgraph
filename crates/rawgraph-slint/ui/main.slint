@@ -413,7 +413,7 @@ export component MainWindow inherits Window {
                     height: parent.height - 6px;
                     background: Theme.panel;
                     border-radius: Theme.radius-l;
-                    Text { id: cm-label; text: root.cm-text; color: root.cm-warn ? Theme.warn : Theme.dim; font-size: Theme.font-s; vertical-alignment: center; horizontal-alignment: center; }
+                    cm-label := Text { text: root.cm-text; color: root.cm-warn ? Theme.warn : Theme.dim; font-size: Theme.font-s; vertical-alignment: center; horizontal-alignment: center; }
                     TouchArea { clicked => { root.toggle-cm(); } }
                 }
                 // Project Manager
