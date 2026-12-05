@@ -22,19 +22,21 @@ thread_local! {
 pub fn on_change(f: impl Fn(&DisplayProfile) + 'static) {
     LISTENERS.with(|listeners| listeners.borrow_mut().push(Box::new(f)));
 }
-fn notify(profile: &DisplayProfile) {
-    let effective = effective(profile, enabled());
+pub fn notify_main(profile: &DisplayProfile) {
+    LAST.with(|p| *p.borrow_mut() = profile.clone());
+    let effective = effective(profile);
     LISTENERS.with(|listeners| {
         for listener in listeners.borrow().iter() { listener(&effective); }
     });
 }
-fn effective(profile: &DisplayProfile, enabled: bool) -> DisplayProfile {
-    if enabled { profile.clone() } else { DisplayProfile::srgb() }
+pub fn effective(profile: &DisplayProfile) -> DisplayProfile {
+    if enabled() { profile.clone() } else { DisplayProfile::srgb() }
 }
 pub fn enabled() -> bool { ENABLED.with(Cell::get) }
 pub fn set_enabled(value: bool) {
     if ENABLED.with(|e| e.replace(value)) != value {
-        LAST.with(|p| notify(&p.borrow()));
+        let profile = LAST.with(|p| p.borrow().clone());
+        notify_main(&profile);
     }
 }
 
@@ -75,9 +77,7 @@ impl ProfileWatch {
         if self.key.as_ref() == Some(&next) { return None; }
         self.key = Some(next);
         (self.profile, self.note) = read_profile(path);
-        LAST.with(|p| *p.borrow_mut() = self.profile.clone());
-        notify(&self.profile);
-        Some(effective(&self.profile, enabled()))
+        Some(self.profile.clone())
     }
 }
 
@@ -171,7 +171,10 @@ mod tests {
     fn disabled_uses_srgb() {
         let mut profile = DisplayProfile::srgb();
         profile.name = "custom".into();
-        assert_eq!(effective(&profile, true).name, "custom");
-        assert!(effective(&profile, false).is_srgb());
+        set_enabled(true);
+        assert_eq!(effective(&profile).name, "custom");
+        set_enabled(false);
+        assert!(effective(&profile).is_srgb());
+        set_enabled(true);
     }
 }

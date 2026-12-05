@@ -515,7 +515,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move || {
             if let Some(ui) = weak.upgrade() {
                 let mut watch = profile_watch.borrow_mut();
-                if watch.poll(ui.window()).is_some() {
+                if let Some(p) = watch.poll(ui.window()) {
+                    display_profile::notify_main(&p);
                     ui.set_cm_text(if display_profile::enabled() { format!("Display: {}", watch.current().name).into() } else { "CM off".into() });
                     ui.set_cm_warn(display_profile::enabled() && !watch.note().is_empty());
                 }
