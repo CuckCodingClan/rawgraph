@@ -469,6 +469,14 @@ fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanRes
 /// every few seconds (or at once when the folder list changed: a folder was dropped or chosen)
 /// and scans only folders that changed.
 fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
+    // Safety net: the renderer must know every project image. A list that lags behind (images
+    // added by any path that forgot set_images) made new images look "filtered out" at a Source.
+    if let Some(p) = c.app.project.as_ref() {
+        if c.provider.image_count() != p.images().len() {
+            c.provider.set_images(p.images());
+            request_render(c);
+        }
+    }
     match c.folder_sync.poll() {
         Some(folder_sync::Reply::Changed { project, folders }) => {
             if let Some(p) = c.app.project.as_ref().filter(|p| p.uuid() == project && !folders.is_empty()) {

@@ -70,6 +70,11 @@ impl Provider {
         }
     }
 
+    /// How many project images the renderer knows (a mismatch with the project means a stale list).
+    pub fn image_count(&self) -> usize {
+        self.paths.read().map(|p| p.len()).unwrap_or(0)
+    }
+
     /// Changes whenever any live frame is published or dropped.
     pub fn live_revision(&self) -> u64 {
         self.live_rev.load(Ordering::Relaxed)

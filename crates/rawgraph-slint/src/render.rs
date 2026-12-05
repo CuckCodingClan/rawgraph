@@ -343,6 +343,7 @@ impl Renderer {
                     if req.cancel.is_cancelled() { continue; }
                     let ms = start.elapsed().as_millis();
                     let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image));
+                    let viewed = req.graph.node(req.node).map_or("this", |n| n.kind.label());
                     let stages = stage_shown.clone();
                     let _ = ui.upgrade_in_event_loop(move |ui| {
                         let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
@@ -382,7 +383,11 @@ impl Renderer {
                             }
                             Err(e) => {
                                 // Engine wording ("not part of the collection at node N") is jargon: say what it means.
-                                let text = if e.to_string().contains("not part of the collection") { "This image is filtered out before this node, so there is nothing to show".to_string() } else { e.to_string() };
+                                let text = if e.contains("not part of the collection") {
+                                    format!("This image is not in the collection of the {viewed} node (outside a Source folder, or filtered out on the way)")
+                                } else {
+                                    e
+                                };
                                 ui.set_status_warn(true);
                                 ui.set_status(text.into());
                             }
