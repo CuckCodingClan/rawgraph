@@ -323,7 +323,7 @@ impl Renderer {
                     let profile = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone();
                     let secondary = secondary_worker.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(crate::display_profile::effective);
                     // A Live Capture frame is small and arrives 30 times a second: no preview stage.
-                    let live = provider.revision(req.image) != 0;
+                    let live = provider.revision(req.image) & (1 << 63) != 0;
                     if let Some(img) = (!live).then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten().filter(|_| !req.cancel.is_cancelled()) {
                             let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
                             profile.convert_srgb8(&mut rgba);

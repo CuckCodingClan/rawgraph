@@ -80,6 +80,13 @@ pub fn retain_tiles(ids: &std::collections::HashSet<u64>) {
     TILES.with(|tiles| tiles.borrow_mut().retain(|id, _| ids.contains(id)));
 }
 
+pub fn invalidate_tiles(ids: &[rawgraph_core::ImageId]) {
+    TILES.with(|tiles| {
+        let mut tiles = tiles.borrow_mut();
+        for id in ids { tiles.remove(&id.0); }
+    });
+}
+
 pub fn clear_tiles() {
     TILES.with(|tiles| tiles.borrow_mut().clear());
 }
@@ -276,7 +283,7 @@ struct SmallProvider(Arc<crate::provider::Provider>);
 impl rawgraph_engine::ImageProvider for SmallProvider {
     fn image(&self, id: rawgraph_core::ImageId) -> Result<Arc<rawgraph_core::ImageBuf>, String> {
         // A live frame is already in memory (revision is non-zero for it).
-        if self.0.revision(id) != 0 {
+        if self.0.revision(id) & (1 << 63) != 0 {
             return self.0.image(id);
         }
         let path = self.0.capture(id).and_then(|c| c.path).ok_or_else(|| format!("image {} is not part of the project", id.0))?;

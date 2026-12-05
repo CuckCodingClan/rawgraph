@@ -37,10 +37,12 @@ pub struct Provider {
     /// Newest frame of every Live Capture node (memory only); wins over the file lookup.
     live: RwLock<HashMap<ImageId, Arc<ImageBuf>>>,
     live_rev: AtomicU64,
+    file_rev: AtomicU64,
 }
 
 impl Provider {
     pub fn set_images(&self, images: &[ImageEntry]) {
+        self.file_rev.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut p) = self.paths.write() {
             *p = images
                 .iter()
@@ -104,8 +106,7 @@ impl ImageProvider for Provider {
     }
 
     fn revision(&self, id: ImageId) -> u64 {
-        // A live picture changes with every published frame; a still keeps its revision.
-        if self.live_frame(id).is_some() { (1 << 63) | self.live_rev.load(Ordering::Relaxed) } else { 0 }
+        if self.live_frame(id).is_some() { (1 << 63) | self.live_rev.load(Ordering::Relaxed) } else { self.file_rev.load(Ordering::Relaxed) }
     }
 
     fn full_size(&self, id: ImageId) -> Option<(u32, u32)> {

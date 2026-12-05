@@ -2,8 +2,6 @@
 //! count) and the one-line note of kinds whose egui editor is not ported yet (`controls::note`).
 //! Ported from `rawgraph-app/src/node_ui.rs::source_section`. UI state is `ControlsState`.
 
-use std::path::Path;
-
 use rawgraph_core::graph::path_in_folder;
 use rawgraph_core::{ImageId, Mode, Node, NodeData, NodeKind};
 use slint::ComponentHandle;
@@ -73,28 +71,23 @@ impl App {
         })
     }
 
-    /// Chooses (or clears) the folder of the selected Source; a folder the project does not know
-    /// yet is scanned into it (on this thread, like a small import).
+    /// Chooses (or clears) the folder; the sync worker discovers it asynchronously.
     pub fn set_source_folder(&mut self, folder: Option<String>) -> bool {
         let Some(id) = self.node else { return false };
         self.set_source_folder_for(id, folder)
     }
 
     pub fn set_source_folder_for(&mut self, id: rawgraph_core::NodeId, folder: Option<String>) -> bool {
-        let recursive = self.graph().and_then(|g| g.node(id)).is_some_and(folder_of_recursive);
         let Some(p) = self.project.as_mut() else { return false };
         if !p.graph.node_mut(id).is_some_and(|n| write_folder(n, folder.clone())) {
             return false;
-        }
-        if let Some(f) = &folder {
-            p.scan_folder(Path::new(f), recursive, &rawgraph_io::is_supported, &|path| rawgraph_io::read_capture_info(path).ok());
         }
         self.touch();
         true
     }
 }
 
-fn folder_of_recursive(node: &Node) -> bool {
+pub(crate) fn folder_of_recursive(node: &Node) -> bool {
     let mut all = node.clone();
     all.mode = Mode::All;
     all.toggle("subfolders", ImageId(0))

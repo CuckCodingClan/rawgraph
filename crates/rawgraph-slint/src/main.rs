@@ -8,6 +8,7 @@ pub mod display_profile;
 mod editor_logic;
 mod editors;
 mod file_drop;
+mod folder_sync;
 mod gallery;
 mod gpu;
 mod graph_edit;
@@ -54,6 +55,8 @@ slint::include_modules!();
 struct Ctx {
     app: App,
     collection: collection::Worker,
+    folder_sync: folder_sync::Worker,
+    folder_check: std::time::Instant,
     renderer: Renderer,
     provider: Arc<Provider>,
     /// Background thumbnail generation (cache first, then the file); `replace` on every gallery rebuild.
@@ -208,7 +211,7 @@ fn gallery_row(app: &App, id: ImageId) -> Option<GalleryItem> {
     Some(GalleryItem {
         thumb: Image::default(),
         has_thumb: false,
-        name: e.file_name().into(),
+        name: if e.missing { format!("{} (missing)", e.file_name()).into() } else { e.file_name().into() },
         selected: app.image == Some(id),
         id: id.0 as i32,
         rating: i32::from(e.rating),
@@ -401,6 +404,59 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
     request_render(c);
 }
 
+fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
+    if let Some(result) = c.folder_sync.poll() {
+        if let Some(p) = c.app.project.as_mut().filter(|p| p.uuid() == result.before.uuid()) {
+            let changed = p.apply_scan_diff(&result.before, &result.scanned);
+            if !changed.is_empty() {
+                c.provider.set_images(p.images());
+                c.app.touch();
+                c.pool.replace(Vec::new());
+                thumbs::invalidate_tiles(&changed);
+                let gallery = ui.get_gallery();
+                for (index, id) in c.rows.iter().enumerate() {
+                    if changed.contains(id) {
+                        if let Some(mut row) = gallery.row_data(index) {
+                            row.thumb = Image::default();
+                            row.has_thumb = false;
+                            gallery.set_row_data(index, row);
+                        }
+                    }
+                }
+                refresh_gallery(ui, c);
+                if let Some(p) = c.app.project.as_ref() {
+                    let jobs = c.rows.iter().enumerate().filter_map(|(index, id)| {
+                        if thumbs::has_tile(id.0) { return None; }
+                        let e = p.image(*id).filter(|e| !e.missing)?;
+                        Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
+                    }).collect();
+                    c.pool.replace(jobs);
+                }
+                refresh_params(ui, &c.app);
+                panels::refresh(ui, &c.app, &mut c.panels);
+                request_render(c);
+            }
+            ui.set_status(if result.summary.is_empty() { "Up to date".into() } else { result.summary.into() });
+        }
+    }
+    if !c.folder_sync.busy && c.folder_check.elapsed() >= Duration::from_secs(3) {
+        c.folder_check = std::time::Instant::now();
+        if let Some(p) = c.app.project.as_ref() {
+            let mut folders: Vec<_> = p.folders().iter().map(|f| (f.path.clone(), f.recursive)).collect();
+            for node in p.graph.nodes().filter(|n| n.kind == rawgraph_core::NodeKind::Source) {
+                if let Some(folder) = source_controls::folder_of(node).0 {
+                    let item = (PathBuf::from(folder), source_controls::folder_of_recursive(node));
+                    if !folders.contains(&item) { folders.push(item); }
+                }
+            }
+            if !folders.is_empty() {
+                ui.set_status("Scanning source folders…".into());
+            }
+            c.folder_sync.submit(p, folders);
+        }
+    }
+}
+
 fn show_project(ui: &MainWindow, c: &mut Ctx) {
     capture::stop_all(c);
     c.pool.replace(Vec::new());
@@ -484,6 +540,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ctx: Shared = Rc::new(RefCell::new(Ctx {
         app: App::new(library),
         collection: collection::Worker::new(),
+        folder_sync: folder_sync::Worker::new(),
+        folder_check: std::time::Instant::now() - Duration::from_secs(3),
         renderer,
         provider,
         pool: pool.clone(),
@@ -973,6 +1031,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             graph_glue::commit(&mut c);
             if let Some(ui) = weak.upgrade() {
                 let c = &mut *c;
+                sync_folders(&ui, c);
                 if c.collection.update(c.app.project.as_ref(), c.app.node) {
                     c.app.collection = c.collection.members(c.app.node).map(|m| (c.app.node.expect("membership has a node"), m.clone()));
                     refresh_gallery(&ui, c);

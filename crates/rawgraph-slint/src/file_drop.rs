@@ -58,6 +58,13 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         let Some(ui) = weak.upgrade() else { return EventResult::Propagate };
         let mut state = pending.borrow_mut();
         match event {
+            WindowEvent::Focused(true) => {
+                if let Some(ctx) = ctx.upgrade() {
+                    if let Ok(mut c) = ctx.try_borrow_mut() {
+                        c.folder_check = std::time::Instant::now() - Duration::from_secs(3);
+                    }
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 state.cursor = Some(logical([position.x, position.y], window.scale_factor() as f64));
                 ui.global::<GraphState>().set_drop_hover(state.hovering && canvas_position(&ui, state.cursor).is_some());
