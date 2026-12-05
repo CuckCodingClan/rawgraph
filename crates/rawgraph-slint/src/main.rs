@@ -60,7 +60,19 @@ struct Ctx {
     panels: panels::PanelState,
     /// Live Capture runtime (never saved).
     capture: capture::Capture,
+    /// A Controls edit waits to refresh the gallery thumbnails: when it happened and whether it
+    /// touched every image (All mode) or only the current one.
+    thumb_edit: Option<(std::time::Instant, bool)>,
+    /// Gallery rows on screen (refreshed first after an All-mode edit).
+    visible: std::ops::Range<usize>,
+    /// Bumped for every refresh batch; an older batch stops and its results are dropped.
+    thumb_epoch: Arc<AtomicU64>,
 }
+
+/// Quiet time after the last Controls edit before the thumbnails are re-rendered.
+const THUMB_QUIET: Duration = Duration::from_millis(400);
+/// Most tiles re-rendered per batch (the visible ones; the rest follow when scrolled to).
+const THUMB_BATCH: usize = 60;
 
 type Shared = Rc<RefCell<Ctx>>;
 
@@ -265,6 +277,65 @@ fn update_row(ui: &MainWindow, c: &Ctx, id: ImageId) {
     }
 }
 
+/// Remembers that a Controls edit changed the pictures: the thumbnails are re-rendered once the
+/// edits stop (All mode: every image, Individual: the current one).
+fn thumbs_stale(c: &mut Ctx) {
+    let all = c.app.node.and_then(|n| c.app.graph()?.node(n)).is_none_or(|n| n.mode == rawgraph_core::Mode::All);
+    let all = all || c.thumb_edit.is_some_and(|(_, a)| a);
+    c.thumb_edit = Some((std::time::Instant::now(), all));
+}
+
+/// Starts the re-render of the stale thumbnails when the quiet time is over (UI thread, from the
+/// timer). The work runs on its own thread at thumbnail size; each tile is replaced as it is done.
+fn refresh_thumbs(ui: &MainWindow, c: &mut Ctx) {
+    let Some((when, all)) = c.thumb_edit else { return };
+    if c.app.gesture || when.elapsed() < THUMB_QUIET {
+        return;
+    }
+    c.thumb_edit = None;
+    let (Some(g), Some(node)) = (c.app.graph().cloned(), c.app.node) else { return };
+    let mut ids: Vec<ImageId> = if all {
+        let end = c.visible.end.min(c.rows.len());
+        let start = c.visible.start.min(end);
+        let shown = &c.rows[start..end];
+        let mut v: Vec<ImageId> = c.app.image.into_iter().filter(|i| c.rows.contains(i)).collect();
+        v.extend(shown.iter().copied().filter(|i| Some(*i) != c.app.image));
+        v
+    } else {
+        c.app.image.into_iter().collect()
+    };
+    ids.truncate(THUMB_BATCH);
+    if ids.is_empty() {
+        return;
+    }
+    let epoch = c.thumb_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let (latest, provider, weak) = (c.thumb_epoch.clone(), c.provider.clone(), ui.as_weak());
+    let _ = std::thread::Builder::new().name("rawgraph-thumb-edit".into()).spawn(move || {
+        let cancelled = || latest.load(Ordering::SeqCst) != epoch;
+        thumbs::render_graph_thumbs(&g, node, &ids, provider, &cancelled, &mut |id, result| {
+            if let Ok(t) = result {
+                let _ = weak.upgrade_in_event_loop(move |ui| put_thumb_by_id(&ui, id, &t));
+            }
+        });
+    });
+}
+
+/// Replaces the picture of the tile of image `id` (it may have moved since the work started).
+fn put_thumb_by_id(ui: &MainWindow, id: ImageId, rgba: &thumbs::Rgba) {
+    let gallery = ui.get_gallery();
+    for index in 0..gallery.row_count() {
+        if let Some(mut row) = gallery.row_data(index) {
+            if row.id as u64 == id.0 {
+                let (w, h, data) = rgba;
+                row.thumb = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(data, *w, *h));
+                row.has_thumb = true;
+                gallery.set_row_data(index, row);
+                return;
+            }
+        }
+    }
+}
+
 fn request_render(c: &Ctx) {
     if let (Some(g), Some(node)) = (c.app.graph(), c.app.node) {
         // A Live Capture view shows its own generated picture, not the selected photo.
@@ -366,6 +437,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         graph: GraphUi::default(),
         panels: panels::PanelState::default(),
         capture: capture::Capture::default(),
+        thumb_edit: None,
+        visible: 0..0,
+        thumb_epoch: Arc::new(AtomicU64::new(0)),
     }));
     // Choosing a frequency scope needs every pixel: render the current image again.
     scopes::set_resample_hook({
@@ -513,7 +587,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     // Rows on screen first (the Gallery component reports them while scrolling or resizing).
-    ui.on_gallery_visible_range(move |first, last| pool.set_visible(first.max(0) as usize..last.max(0) as usize));
+    ui.on_gallery_visible_range({
+        let ctx = ctx.clone();
+        move |first, last| {
+            let range = first.max(0) as usize..last.max(0) as usize;
+            pool.set_visible(range.clone());
+            if let Ok(mut c) = ctx.try_borrow_mut() {
+                c.visible = range;
+            }
+        }
+    });
     ui.on_gallery_filter({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |min_rating, flag, label, sort, descending| {
@@ -620,6 +703,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     update_param_row(&ui, index as usize, &row);
                 }
                 request_render(&c);
+                thumbs_stale(&mut c);
             }
         }
     });
@@ -640,6 +724,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     update_param_row(&ui, index as usize, &row);
                 }
                 request_render(&c);
+                thumbs_stale(&mut c);
             }
         }
     });
@@ -653,6 +738,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     update_group_row(&ui, index as usize, &row);
                 }
                 request_render(&c);
+                thumbs_stale(&mut c);
             }
         })
     };
@@ -770,6 +856,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let c = &mut *c;
                 panels::tick(&ui, &c.app, &mut c.panels);
                 ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
+                refresh_thumbs(&ui, c);
             }
         }
     });

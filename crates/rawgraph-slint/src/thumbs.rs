@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
+use rawgraph_engine::ImageProvider as _;
 use rawgraph_project::ThumbCache;
 
 pub const SIZE: u32 = 256;
@@ -201,6 +202,62 @@ fn worker(shared: &Shared, decode: &(dyn Fn(&Job) -> Result<Rgba, String> + Send
         if lock(shared).epoch == epoch {
             deliver(job, outcome);
         }
+    }
+}
+
+/// The project provider with small pictures: Source nodes decode at thumbnail size, everything else
+/// (membership, metadata, live frames) is answered by the real provider.
+struct SmallProvider(Arc<crate::provider::Provider>);
+
+impl rawgraph_engine::ImageProvider for SmallProvider {
+    fn image(&self, id: rawgraph_core::ImageId) -> Result<Arc<rawgraph_core::ImageBuf>, String> {
+        // A live frame is already in memory (revision is non-zero for it).
+        if self.0.revision(id) != 0 {
+            return self.0.image(id);
+        }
+        let path = self.0.capture(id).and_then(|c| c.path).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        rawgraph_io::load(std::path::Path::new(&path), Some(SIZE)).map(|l| Arc::new(l.image)).map_err(|e| e.to_string())
+    }
+    fn revision(&self, id: rawgraph_core::ImageId) -> u64 {
+        self.0.revision(id)
+    }
+    fn capture(&self, id: rawgraph_core::ImageId) -> Option<rawgraph_core::CaptureInfo> {
+        self.0.capture(id)
+    }
+    fn images(&self) -> Vec<rawgraph_core::ImageId> {
+        self.0.images()
+    }
+    fn full_size(&self, id: rawgraph_core::ImageId) -> Option<(u32, u32)> {
+        self.0.full_size(id)
+    }
+}
+
+/// Renders `images` through `graph` up to `node` at thumbnail size (CPU, small input) and hands
+/// each result to `emit`. Stops early when `cancelled` says so. An image the node does not carry
+/// (filtered out) is reported as an error: the tile then keeps the picture it has.
+pub fn render_graph_thumbs(
+    graph: &rawgraph_core::Graph,
+    node: rawgraph_core::NodeId,
+    images: &[rawgraph_core::ImageId],
+    provider: Arc<crate::provider::Provider>,
+    cancelled: &dyn Fn() -> bool,
+    emit: &mut dyn FnMut(rawgraph_core::ImageId, Result<Rgba, String>),
+) {
+    use rawgraph_scopes::{DisplayTransform, ToneMap};
+    let small = SmallProvider(provider);
+    let mut eval = rawgraph_engine::Evaluator::new();
+    for &id in images {
+        if cancelled() {
+            return;
+        }
+        let result = eval
+            .eval_image(graph, node, id, &small, &rawgraph_engine::CancelToken::new())
+            .map(|img| {
+                let (_, rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
+                (img.width(), img.height(), rgba)
+            })
+            .map_err(|e| e.to_string());
+        emit(id, result);
     }
 }
 
