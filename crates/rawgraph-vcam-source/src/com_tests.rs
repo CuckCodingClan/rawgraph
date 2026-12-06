@@ -79,8 +79,8 @@ fn index_of(w: u32, h: u32, fps: u32, f: Format) -> u32 {
     mode_list().iter().position(|m| (m.width, m.height, m.fps, m.format) == (w, h, fps, f)).unwrap() as u32
 }
 
-/// Shuts a source down when dropped (the real Frame Server always calls Shutdown; without it the
-/// source <-> stream reference cycle, as in the Microsoft sample, would keep objects alive).
+/// Shuts a source down when dropped (the real Frame Server normally calls Shutdown; the stream
+/// holds its source only weakly, so objects are freed without it too, see the test further down).
 struct ShutOnDrop(IMFMediaSourceEx);
 impl Drop for ShutOnDrop {
     fn drop(&mut self) {
@@ -482,8 +482,7 @@ fn start_with_a_foreign_media_type_fails_cleanly() {
 fn objects_release_and_the_dll_can_unload() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     drop(_serial);
-    // Objects of other tests that never called Shutdown (source <-> stream cycle, as in the
-    // Microsoft sample) stay alive, so compare against the counter before this test.
+    // Compare against the counter before this test (objects of other tests may still be alive).
     let base = {
         let _e = env("unload-base");
         LIVE.load(Ordering::SeqCst)
@@ -523,7 +522,9 @@ fn a_second_instance_stopping_does_not_cancel_the_request_of_the_streaming_one()
     assert!(a.producer.shared().request().is_some());
     unsafe { srcb.Stop().unwrap() };
     assert!(a.producer.shared().request().is_none(), "instance B's stop cleared the shared request");
-    // Instance A is still streaming: its next sample announces the request again.
+    // Instance A is still streaming: once the re-assert interval has passed, its next sample
+    // announces the request again.
+    std::thread::sleep(Duration::from_millis(1100));
     a.producer.shared().producer_heartbeat(tick_ms());
     pull(&a, &token());
     let r = a.producer.shared().request().expect("request re-asserted by the streaming instance");
@@ -549,6 +550,23 @@ fn a_stream_released_without_shutdown_stops_its_worker_and_clears_the_request() 
     drop(stream);
     assert!(producer.shared().request().is_none(), "the request must be withdrawn");
     assert_eq!(LIVE.load(Ordering::SeqCst), base, "the pacer thread must have ended");
+}
+
+#[test]
+fn a_source_released_without_shutdown_frees_stream_and_worker() {
+    // Real initialize path: the source creates and initialises its stream with itself as parent.
+    let e = env("dropsource");
+    let producer = Mapping::create_or_open(&e.name).unwrap();
+    let base = LIVE.load(Ordering::SeqCst);
+    let (act, src, stream) = begin((640, 360, 30, Format::Nv12), Alloc::Mf);
+    assert!(producer.shared().request().is_some());
+    assert!(LIVE.load(Ordering::SeqCst) > base);
+    // The stream reaches its source while the source lives ...
+    unsafe { assert!(stream.GetMediaSource().is_ok()) };
+    // ... and the Frame Server releases everything without Stop or Shutdown.
+    drop((stream, src, act));
+    assert!(producer.shared().request().is_none(), "the request must be withdrawn");
+    assert_eq!(LIVE.load(Ordering::SeqCst), base, "source, stream and pacer thread must all be gone");
 }
 
 #[test]

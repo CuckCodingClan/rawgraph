@@ -42,6 +42,15 @@ pub fn pick_image(graph: &Graph, node: NodeId, selected: Option<ImageId>, provid
 /// library behind the provider may change without the graph changing).
 const REPICK_AFTER: Duration = Duration::from_secs(1);
 
+/// How long a failed version is left alone before it is tried once more (a provider error may be
+/// transient, e.g. "not decoded yet").
+const RETRY_FAILED_AFTER: Duration = Duration::from_secs(1);
+
+/// Whether the failure memo (`version`, when it failed) still blocks rendering `version` at `now`.
+fn failure_blocks(failed: Option<(u64, Instant)>, version: u64, now: Instant) -> bool {
+    failed.is_some_and(|(v, at)| v == version && now.saturating_duration_since(at) < RETRY_FAILED_AFTER)
+}
+
 /// Remembers the last [`pick_image`] result: the UI asks every tick, but the answer (an engine
 /// membership query) only changes when the graph or the selected image does. Graph comparison is
 /// cheap: nodes are shared copy-on-write, so equal graphs compare by pointer.
@@ -80,8 +89,8 @@ pub struct GraphSource {
     snap: Mutex<Snapshot>,
     eval: Mutex<Evaluator>,
     problem: Mutex<Option<String>>,
-    /// Version whose render failed: it is not retried until a new snapshot arrives.
-    failed: Mutex<Option<u64>>,
+    /// Version whose render failed and when: not retried for a second, or until a new snapshot arrives.
+    failed: Mutex<Option<(u64, Instant)>>,
     cancel: CancelToken,
 }
 
@@ -116,12 +125,27 @@ impl GraphSource {
 
 impl VcamSource for GraphSource {
     fn frame(&self, long_edge: u32, since: Option<u64>) -> Option<(u64, Rgba)> {
+        self.frame_at(long_edge, since, Instant::now())
+    }
+
+    fn problem(&self) -> Option<String> {
+        self.problem.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn cancel(&self) {
+        self.cancel.cancel();
+    }
+}
+
+impl GraphSource {
+    /// [`VcamSource::frame`] with the clock passed in (tests).
+    fn frame_at(&self, long_edge: u32, since: Option<u64>, now: Instant) -> Option<(u64, Rgba)> {
         let (graph, node, image, version) = {
             let s = self.snap.lock().unwrap_or_else(PoisonError::into_inner);
             if s.paused || since == Some(s.version) || self.cancel.is_cancelled() {
                 return None;
             }
-            if *self.failed.lock().unwrap_or_else(PoisonError::into_inner) == Some(s.version) {
+            if failure_blocks(*self.failed.lock().unwrap_or_else(PoisonError::into_inner), s.version, now) {
                 return None;
             }
             (s.graph.clone(), s.node, s.image?, s.version)
@@ -138,19 +162,12 @@ impl VcamSource for GraphSource {
             Err(_) if self.cancel.is_cancelled() => None,
             Err(e) => {
                 *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.to_string());
-                // The failed snapshot is not retried until something changes (the camera asks every frame).
-                *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(version);
+                // The failed snapshot is not retried at once (the camera asks every frame), only
+                // after a second or when something changes.
+                *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some((version, now));
                 None
             }
         }
-    }
-
-    fn problem(&self) -> Option<String> {
-        self.problem.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    fn cancel(&self) {
-        self.cancel.cancel();
     }
 }
 
@@ -234,6 +251,28 @@ mod tests {
         src.update(&g, cam, Some(generated_image(live)), 2, false);
         assert!(src.frame(8, None).is_none());
         assert!(calls() > first);
+    }
+
+    #[test]
+    fn a_failed_version_is_retried_after_a_second() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        assert!(!failure_blocks(None, 1, t0));
+        assert!(failure_blocks(Some((1, t0)), 1, ms(999)));
+        assert!(!failure_blocks(Some((1, t0)), 1, ms(1000)));
+        assert!(!failure_blocks(Some((1, t0)), 2, ms(10)), "another version is never blocked");
+        // End to end with a fake clock.
+        let (g, live, cam) = graph();
+        let provider = Arc::new(Failing(Default::default()));
+        let src = GraphSource::new(provider.clone(), &g, cam);
+        src.update(&g, cam, Some(generated_image(live)), 1, false);
+        let calls = || provider.0.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(src.frame_at(8, None, t0).is_none());
+        let first = calls();
+        assert!(src.frame_at(8, None, ms(500)).is_none());
+        assert_eq!(calls(), first);
+        assert!(src.frame_at(8, None, ms(1100)).is_none());
+        assert!(calls() > first, "retried after a second");
     }
 
     #[test]

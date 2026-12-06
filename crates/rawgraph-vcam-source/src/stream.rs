@@ -11,8 +11,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rawgraph_vcam_proto::Format;
-use windows::core::{implement, Error, IUnknown, Interface, Ref, Result, GUID};
+use rawgraph_vcam_proto::{Format, CONSUMER_TIMEOUT_MS};
+use windows::core::{implement, Error, IUnknown, Interface, Ref, Result, Weak, GUID};
 use windows::Win32::Foundation::{E_POINTER, E_UNEXPECTED, S_OK};
 use windows::Win32::Media::KernelStreaming::PINNAME_VIDEO_CAPTURE;
 use windows::Win32::Media::MediaFoundation::*;
@@ -29,6 +29,18 @@ const ALLOCATOR_FRAMES: u32 = 10;
 /// How often a missing mapping is tried again while streaming.
 const MAPPING_RETRY: Duration = Duration::from_secs(1);
 
+/// Minimum distance between two re-assertions of the request (see `should_reassert`).
+const REASSERT_EVERY: Duration = Duration::from_secs(1);
+
+/// Whether a streaming instance should write its request into the shared mapping again: only if
+/// the request is empty (another instance stopped and cleared it) or the request still there is
+/// stale (its consumer heartbeat is older than the timeout), and at most once per second. Two
+/// instances streaming different modes therefore do not overwrite each other every frame.
+fn should_reassert(request_empty: bool, consumer_heartbeat_ms: u64, now_ms: u64, since_last: Duration) -> bool {
+    let stale = now_ms.saturating_sub(consumer_heartbeat_ms) > CONSUMER_TIMEOUT_MS;
+    (request_empty || stale) && since_last >= REASSERT_EVERY
+}
+
 /// What is running right now: negotiated type plus the open mapping. The mapping is optional:
 /// if it cannot be created (e.g. a security descriptor problem) the camera still opens and shows
 /// the grey "no signal" frame; creation is retried now and then.
@@ -39,6 +51,8 @@ struct Run {
     next_due: Instant,
     mapping: Option<Mapping>,
     retry_at: Instant,
+    /// When this instance last wrote its request (start or re-assertion).
+    asserted_at: Instant,
     selector: FrameSelector,
 }
 
@@ -68,7 +82,9 @@ fn open_mapping(name: &str, key: Key, fps: u32) -> Option<Mapping> {
 
 struct State {
     shut: bool,
-    parent: Option<IMFMediaSource>,
+    /// Weak: a strong reference would form a cycle with the source (which holds the stream), so a
+    /// release without `Shutdown` would never free either of them.
+    parent: Option<Weak<IMFMediaSource>>,
     queue: Option<IMFMediaEventQueue>,
     attrs: Option<IMFAttributes>,
     desc: Option<IMFStreamDescriptor>,
@@ -214,7 +230,7 @@ impl MediaStream {
             g.queue = Some(queue);
             g.desc = Some(desc);
         }
-        g.parent = parent.cloned();
+        g.parent = parent.and_then(|p| p.downgrade().ok());
         Ok(())
     }
 
@@ -323,7 +339,7 @@ fn start_locked(core: &Arc<Core>, g: &mut MutexGuard<'_, State>, send_event: boo
         let mapping = open_mapping(&core.mapping_name, want.key, want.fps);
         let period = Duration::from_nanos(1_000_000_000 / want.fps as u64);
         let now = Instant::now();
-        g.run = Some(Run { key: want.key, fps: want.fps, period, next_due: now, mapping, retry_at: now + MAPPING_RETRY, selector: FrameSelector::new() });
+        g.run = Some(Run { key: want.key, fps: want.fps, period, next_due: now, mapping, retry_at: now + MAPPING_RETRY, asserted_at: now, selector: FrameSelector::new() });
         g.generation += 1;
         let gen = g.generation;
         let core = Arc::clone(core);
@@ -408,20 +424,29 @@ fn worker(core: Arc<Core>, gen: u64) {
         let now = Instant::now();
         let due = g.run.as_ref().map(|r| r.next_due).unwrap_or(now);
         if !g.tokens.is_empty() && now >= due && g.stream_state == MF_STREAM_STATE_RUNNING {
-            let token = g.tokens.pop_front().flatten();
+            let mut token = g.tokens.pop_front().flatten();
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| produce(&mut g, &core.mapping_name, token.as_ref())));
-            let ok = matches!(r, Ok(Ok(())));
+            let sample = match r {
+                Ok(Ok(s)) => Some(s),
+                _ => None,
+            };
             let now = Instant::now();
             if let Some(run) = g.run.as_mut() {
-                if ok {
+                if sample.is_some() {
                     let next = run.next_due + run.period;
                     run.next_due = if next < now { now } else { next };
                 } else {
                     // e.g. every allocator sample still in use: retry shortly
                     run.next_due = now + Duration::from_millis(10);
-                    g.tokens.push_front(token);
+                    g.tokens.push_front(token.take());
                 }
             }
+            // Release the COM objects after unlocking: dropping one may run arbitrary code (in the
+            // worst case the last reference to this stream, whose `Drop` takes the state lock).
+            drop(g);
+            drop(token);
+            drop(sample);
+            g = lock(&core.state);
             continue;
         }
         // Nothing to answer, or paused: sleep until a request or a state change wakes us (a
@@ -436,7 +461,7 @@ fn worker(core: Arc<Core>, gen: u64) {
 }
 
 /// One sample: heartbeat, pick the frame, copy it into an allocator sample, queue it.
-fn produce(g: &mut State, mapping_name: &str, token: Option<&IUnknown>) -> Result<()> {
+fn produce(g: &mut State, mapping_name: &str, token: Option<&IUnknown>) -> Result<IMFSample> {
     let st = &mut *g;
     let run = st.run.as_mut().ok_or_else(|| Error::from(E_UNEXPECTED))?;
     let alloc = st.allocator.as_ref().ok_or_else(|| Error::from(E_UNEXPECTED))?;
@@ -445,15 +470,20 @@ fn produce(g: &mut State, mapping_name: &str, token: Option<&IUnknown>) -> Resul
     if run.mapping.is_none() && Instant::now() >= run.retry_at {
         run.retry_at = Instant::now() + MAPPING_RETRY;
         run.mapping = open_mapping(mapping_name, run.key, run.fps);
+        run.asserted_at = Instant::now();
     }
     let px: &[u8] = match &run.mapping {
         Some(m) => {
             let shared = m.shared();
             // Another source instance (FrameServerMonitor + FrameServer) sharing the mapping may
             // have cleared our request when it stopped: announce it again.
-            let announced = shared.request().is_some_and(|r| (r.width, r.height, r.fps, r.format) == (run.key.width, run.key.height, run.fps, run.key.format));
-            if !announced {
+            let (empty, hb) = match shared.request() {
+                Some(r) => (false, r.consumer_heartbeat_ms),
+                None => (true, 0),
+            };
+            if should_reassert(empty, hb, now, run.asserted_at.elapsed()) {
                 shared.set_request(Some((run.key.width, run.key.height, run.fps, run.key.format)));
+                run.asserted_at = Instant::now();
             }
             // A sample was requested, so a client is streaming.
             shared.consumer_heartbeat(now);
@@ -499,8 +529,8 @@ fn produce(g: &mut State, mapping_name: &str, token: Option<&IUnknown>) -> Resul
             sample.SetUnknown(&MFSampleExtension_Token, t)?;
         }
         queue.QueueEventParamUnk(MEMediaSample.0 as u32, &GUID::zeroed(), S_OK, &sample)?;
+        Ok(sample)
     }
-    Ok(())
 }
 
 // IMFMediaEventGenerator ---------------------------------------------------------------
@@ -545,7 +575,7 @@ impl IMFMediaStream_Impl for MediaStream_Impl {
         guard(|| {
             let g = lock(&self.core.state);
             check_live(&g)?;
-            g.parent.clone().ok_or_else(|| Error::from(MF_E_SHUTDOWN))
+            g.parent.as_ref().and_then(|w| w.upgrade()).ok_or_else(|| Error::from(MF_E_SHUTDOWN))
         })
     }
     fn GetStreamDescriptor(&self) -> Result<IMFStreamDescriptor> {
@@ -605,3 +635,26 @@ impl IMFMediaStream2_Impl for MediaStream_Impl {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reassert_only_when_the_request_is_empty_or_stale_and_at_most_once_a_second() {
+        let long = Duration::from_secs(5);
+        let short = Duration::from_millis(200);
+        // Another instance's live request (fresh heartbeat) is left alone, however long ago.
+        assert!(!should_reassert(false, 10_000, 10_100, long));
+        // Empty request: re-assert, but not more than once per second.
+        assert!(should_reassert(true, 0, 10_000, long));
+        assert!(!should_reassert(true, 0, 10_000, short));
+        assert!(should_reassert(true, 0, 10_000, REASSERT_EVERY));
+        // Stale heartbeat: re-assert (rate limited as well).
+        assert!(should_reassert(false, 1_000, 1_000 + CONSUMER_TIMEOUT_MS + 1, long));
+        assert!(!should_reassert(false, 1_000, 1_000 + CONSUMER_TIMEOUT_MS, long));
+        assert!(!should_reassert(false, 1_000, 1_000 + CONSUMER_TIMEOUT_MS + 1, short));
+        // Clock before the heartbeat does not underflow.
+        assert!(!should_reassert(false, 5_000, 4_000, long));
+    }
+}
