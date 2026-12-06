@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use rawgraph_project::ThumbCache;
@@ -26,6 +27,7 @@ pub type Rgba = (u32, u32, Vec<u8>);
 thread_local! {
     static DISPLAY: std::cell::RefCell<rawgraph_core::color::DisplayProfile> = std::cell::RefCell::new(rawgraph_core::color::DisplayProfile::srgb());
     static TILES: std::cell::RefCell<std::collections::HashMap<u64, Rgba>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    static RECOLOUR: slint::Timer = slint::Timer::default();
     static WINDOW: std::cell::RefCell<Option<slint::Weak<crate::MainWindow>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -34,14 +36,35 @@ pub fn set_window(window: slint::Weak<crate::MainWindow>) {
     WINDOW.with(|w| *w.borrow_mut() = Some(window));
 }
 
-/// Replace the monitor transform and recolour retained gallery tiles from their original Rec. 2020 bytes.
+/// Tiles recoloured per timer tick (a few ms of work, the window stays responsive).
+const RECOLOUR_CHUNK: usize = 16;
+
+/// True when `new` differs from the profile the tiles were last coloured with.
+fn profile_changed(current: &rawgraph_core::color::DisplayProfile, new: &rawgraph_core::color::DisplayProfile) -> bool {
+    current != new
+}
+
+/// Replace the monitor transform and recolour retained gallery tiles from their original Rec. 2020
+/// bytes. The same profile again (the watcher reports once at start) does nothing; a change is
+/// applied a chunk of tiles per timer tick instead of freezing the UI for thousands of tiles. A
+/// newer change restarts the pass.
 pub fn set_display_profile(p: rawgraph_core::color::DisplayProfile) {
-    DISPLAY.with(|v| *v.borrow_mut() = p);
-    WINDOW.with(|w| {
-        if let Some(ui) = w.borrow().as_ref().and_then(slint::Weak::upgrade) {
+    let changed = DISPLAY.with(|v| {
+        let changed = profile_changed(&v.borrow(), &p);
+        if changed { *v.borrow_mut() = p; }
+        changed
+    });
+    if !changed { return; }
+    let Some(weak) = WINDOW.with(|w| w.borrow().clone()) else { return };
+    let mut next = 0usize;
+    RECOLOUR.with(|timer| {
+        timer.stop();
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(4), move || {
+            let Some(ui) = weak.upgrade() else { RECOLOUR.with(slint::Timer::stop); return };
             use slint::Model;
             let gallery = ui.get_gallery();
-            for i in 0..gallery.row_count() {
+            let end = (next + RECOLOUR_CHUNK).min(gallery.row_count());
+            for i in next..end {
                 if let Some(mut row) = gallery.row_data(i) {
                     if let Some(image) = TILES.with(|tiles| tiles.borrow().get(&(row.id as u64)).map(image)) {
                         row.thumb = image;
@@ -49,7 +72,9 @@ pub fn set_display_profile(p: rawgraph_core::color::DisplayProfile) {
                     }
                 }
             }
-        }
+            next = end;
+            if next >= gallery.row_count() { RECOLOUR.with(slint::Timer::stop); }
+        });
     });
 }
 
@@ -100,6 +125,14 @@ pub struct Job {
     pub path: PathBuf,
     /// Content hash of the entry (the cache key); empty = not cacheable.
     pub hash: String,
+    /// Project generation the job was made for (`main::Ctx::project_gen`); a result of another one is dropped.
+    pub project: u64,
+}
+
+/// Whether a result made for `tag` may still be shown: nothing newer than `tag` happened (`now` is
+/// the counter that was bumped by the newer event).
+pub fn is_current(tag: u64, now: &AtomicU64) -> bool {
+    now.load(Ordering::SeqCst) == tag
 }
 
 pub enum Outcome {
@@ -286,8 +319,11 @@ impl rawgraph_engine::ImageProvider for SmallProvider {
         if self.0.revision(id) & (1 << 63) != 0 {
             return self.0.image(id);
         }
-        let path = self.0.capture(id).and_then(|c| c.path).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
-        rawgraph_io::load(std::path::Path::new(&path), Some(SIZE)).map(|l| Arc::new(l.image)).map_err(|e| e.to_string())
+        let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        let loaded = rawgraph_io::load(&path, Some(SIZE)).map_err(|e| e.to_string())?;
+        // The upright size of the file is known now (Source geometry, crops and lens math need it).
+        self.0.note_full_size(id, generation, loaded.full_size);
+        Ok(Arc::new(loaded.image))
     }
     fn revision(&self, id: rawgraph_core::ImageId) -> u64 {
         self.0.revision(id)
@@ -300,6 +336,9 @@ impl rawgraph_engine::ImageProvider for SmallProvider {
     }
     fn full_size(&self, id: rawgraph_core::ImageId) -> Option<(u32, u32)> {
         self.0.full_size(id)
+    }
+    fn lens_profile(&self, id: rawgraph_core::ImageId) -> Option<rawgraph_core::LensProfile> {
+        self.0.lens_profile(id)
     }
 }
 

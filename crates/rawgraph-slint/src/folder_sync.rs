@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rawgraph_project::{fingerprint_folder, FolderFingerprint, Project};
 
@@ -33,6 +34,9 @@ pub struct ScanResult {
     pub relinked: usize,
     pub updated: usize,
     pub failed: usize,
+    /// Folders scanned cleanly and unchanged meanwhile. They become "known" only when the UI applied
+    /// this result (`Worker::accept`); a discarded result leaves them unknown so the next check rescans.
+    pub confirmed: Vec<(Folder, FolderFingerprint)>,
 }
 
 /// Which folders need a scan: unknown ones and those whose fingerprint differs.
@@ -58,9 +62,10 @@ pub fn summary(r: &ScanResult) -> String {
     if parts.is_empty() { String::new() } else { format!("Source folders updated: {}", parts.join(", ")) }
 }
 
-fn scan(known: &mut Known, project: Project, folders: Vec<(Folder, FolderFingerprint)>) -> ScanResult {
+fn scan(project: Project, folders: Vec<(Folder, FolderFingerprint)>) -> ScanResult {
     let mut scanned = project.clone();
     let (mut added, mut relinked, mut updated, mut failed) = (0, 0, 0, 0);
+    let mut confirmed = Vec::new();
     for ((folder, recursive), fp) in folders {
         let report = scanned.scan_folder_with(&folder, recursive, &rawgraph_io::is_supported, &|path| rawgraph_io::read_capture_info(path).ok(), &mut |_| true);
         added += report.added.len();
@@ -71,11 +76,11 @@ fn scan(known: &mut Known, project: Project, folders: Vec<(Folder, FolderFingerp
         // next check scans it again.
         let still = fingerprint_folder(&folder, recursive, &rawgraph_io::is_supported).ok();
         if report.failed.is_empty() && !report.cancelled && still.as_ref() == Some(&fp) {
-            known.insert((project.uuid().to_owned(), (folder, recursive)), fp);
+            confirmed.push(((folder, recursive), fp));
         }
     }
     scanned.refresh_missing();
-    ScanResult { before: project, scanned, added, relinked, updated, failed }
+    ScanResult { before: project, scanned, added, relinked, updated, failed, confirmed }
 }
 
 pub struct Worker {
@@ -85,17 +90,23 @@ pub struct Worker {
     pub busy: bool,
     /// The folder list of the last check: a different list (a folder dropped or chosen) is checked at once.
     pub last: Vec<Folder>,
+    /// Fingerprints of folders as they were when last scanned completely and applied.
+    known: Arc<Mutex<Known>>,
+}
+
+fn lock(known: &Mutex<Known>) -> MutexGuard<'_, Known> {
+    known.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Worker {
     pub fn new() -> Self {
         let (tx, requests) = mpsc::channel::<Request>();
         let (replies, rx) = mpsc::channel::<Reply>();
+        let known = Arc::new(Mutex::new(Known::new()));
+        let shared = Arc::clone(&known);
         std::thread::Builder::new()
             .name("rawgraph-folder-sync".into())
             .spawn(move || {
-                // Fingerprints of folders as they were when last scanned completely.
-                let mut known = Known::new();
                 while let Ok(request) = requests.recv() {
                     let reply = match request {
                         Request::Check { project, folders } => {
@@ -106,9 +117,9 @@ impl Worker {
                                     Some((f, fp))
                                 })
                                 .collect();
-                            Reply::Changed { folders: changed_folders(&known, &project, measured), project }
+                            Reply::Changed { folders: changed_folders(&lock(&shared), &project, measured), project }
                         }
-                        Request::Scan { project, folders } => Reply::Scanned(Box::new(scan(&mut known, *project, folders))),
+                        Request::Scan { project, folders } => Reply::Scanned(Box::new(scan(*project, folders))),
                     };
                     if replies.send(reply).is_err() {
                         break;
@@ -116,7 +127,7 @@ impl Worker {
                 }
             })
             .expect("spawn folder sync thread");
-        Self { tx, rx, busy: false, last: Vec::new() }
+        Self { tx, rx, busy: false, last: Vec::new(), known }
     }
 
     /// Asks which of `folders` changed (cheap for the UI: only paths are sent).
@@ -131,6 +142,20 @@ impl Worker {
     /// Scans the changed folders of a snapshot.
     pub fn scan(&mut self, project: &Project, folders: Vec<(Folder, FolderFingerprint)>) {
         self.busy = self.tx.send(Request::Scan { project: Box::new(project.clone()), folders }).is_ok();
+    }
+
+    /// Called by the UI for a finished scan. Only when the result belongs to the project that is
+    /// open (`live`) its folders are remembered; otherwise nothing is marked and false is returned.
+    pub fn accept(&self, live: Option<&str>, result: &ScanResult) -> bool {
+        let uuid = result.before.uuid();
+        if live != Some(uuid) {
+            return false;
+        }
+        let mut known = lock(&self.known);
+        for (folder, fp) in &result.confirmed {
+            known.insert((uuid.to_owned(), folder.clone()), fp.clone());
+        }
+        true
     }
 
     pub fn poll(&mut self) -> Option<Reply> {
@@ -161,9 +186,25 @@ mod tests {
     #[test]
     fn summary_names_what_changed_and_is_empty_otherwise() {
         let p = Project::default();
-        let r = |added, relinked, updated, failed| ScanResult { before: p.clone(), scanned: p.clone(), added, relinked, updated, failed };
+        let r = |added, relinked, updated, failed| ScanResult { before: p.clone(), scanned: p.clone(), added, relinked, updated, failed, confirmed: Vec::new() };
         assert_eq!(summary(&r(0, 0, 0, 0)), "");
         assert_eq!(summary(&r(3, 1, 0, 0)), "Source folders updated: 3 new, 1 renamed or moved");
         assert_eq!(summary(&r(0, 0, 2, 1)), "Source folders updated: 2 changed, 1 unreadable");
+    }
+
+    #[test]
+    fn discarded_scan_result_does_not_mark_the_folder_known() {
+        let worker = Worker::new();
+        let folder: Folder = (std::env::temp_dir().join("f"), false);
+        let fp = FolderFingerprint::from_entries(vec![(PathBuf::from("x.jpg"), 1, None)]);
+        let project = Project::default();
+        let uuid = project.uuid().to_owned();
+        let result = ScanResult { before: project.clone(), scanned: project, added: 1, relinked: 0, updated: 0, failed: 0, confirmed: vec![(folder.clone(), fp.clone())] };
+        let measured = || vec![(folder.clone(), fp.clone())];
+        assert!(!worker.accept(Some("another project"), &result), "result for a project that is not open is dropped");
+        assert!(!worker.accept(None, &result));
+        assert_eq!(changed_folders(&lock(&worker.known), &uuid, measured()).len(), 1, "still unknown, next check rescans");
+        assert!(worker.accept(Some(&uuid), &result));
+        assert!(changed_folders(&lock(&worker.known), &uuid, measured()).is_empty(), "applied result marks it known");
     }
 }

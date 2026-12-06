@@ -8,7 +8,7 @@ import { GradientEditor } from "gradient_editor.slint";
 import { RgColorPicker } from "color_picker.slint";
 import { RgAngleDial } from "angle_dial.slint";
 import { CapturePanel, CaptureState } from "capture.slint";
-import { IconButton } from "widgets.slint";
+import { IconButton, RgIcon, Icons } from "widgets.slint";
 
 // Small on/off switch (large enough to hit comfortably).
 component RgSwitch inherits Rectangle {
@@ -178,7 +178,7 @@ component ParamView inherits VerticalLayout {
         spacing: 0.4rem;
         alignment: start;
         Text { text: root.p.label; color: Theme.text; font-size: 0.95rem; width: 30%; vertical-alignment: top; overflow: elide; }
-        RgColorPicker { target: 0; picker: EditorState.solid; }
+        RgColorPicker { target: 0; picker: EditorState.solid; in-rows: true; row-gesture(g) => { root.gesture(g); } }
     }
 }
 
@@ -271,7 +271,7 @@ export component Controls inherits Rectangle {
                     // Section header: name (click folds), power = bypass of that node.
                     if g.kind == 0: HorizontalLayout {
                         spacing: 0.3rem;
-                        Text { text: g.open ? "▾" : "▸"; color: Theme.dim; font-size: 0.9rem; vertical-alignment: center; }
+                        RgIcon { source: g.open ? Icons.chevron-down : Icons.chevron-right; tint: Theme.dim; width: 0.8rem; height: 0.8rem; }
                         Rectangle {
                             horizontal-stretch: 1;
                             Text {
@@ -298,7 +298,7 @@ export component Controls inherits Rectangle {
                         text-edited(t) => { root.group-set-param-text(i, t); }
                         gesture(gs) => { root.gesture(gs); }
                     }
-                    if g.kind == 2: CurveEditor { side: min(root.width - 2rem, 22rem); }
+                    if g.kind == 2: CurveEditor { side: min(root.width - 2rem, 22rem); in-rows: true; row-gesture(gs) => { root.gesture(gs); } }
                     if g.kind == 3: HorizontalLayout {
                         spacing: 0.3rem;
                         Text { text: g.label; color: Theme.text; font-size: 0.95rem; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }

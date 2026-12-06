@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, GalleryItem } from "types.slint";
-import { IconButton, Icons, PanelHeader } from "widgets.slint";
+import { IconButton, Icons, PanelHeader, RgIcon } from "widgets.slint";
 
 component Chip inherits Rectangle {
     in property <string> text;
@@ -20,7 +20,7 @@ component Chip inherits Rectangle {
         alignment: center;
         if root.dot != transparent: Rectangle { width: 8px; height: 8px; y: (parent.height - self.height) / 2; border-radius: 4px; background: root.dot; }
         Text { text: root.text; color: root.on ? Theme.accent : Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
-        if root.arrow: Text { text: "▾"; color: root.on ? Theme.accent : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+        if root.arrow: RgIcon { source: Icons.chevron-down; tint: root.on ? Theme.accent : Theme.dim; width: 9px; height: 9px; y: (parent.height - self.height) / 2; }
     }
     ta := TouchArea { clicked => { root.clicked(); } }
 }

@@ -75,6 +75,8 @@ struct Ctx {
     visible: std::ops::Range<usize>,
     /// Bumped for every refresh batch; an older batch stops and its results are dropped.
     thumb_epoch: Arc<AtomicU64>,
+    /// Bumped by `show_project`; pool results and edit-thumbnail batches of an older project are dropped.
+    project_gen: Arc<AtomicU64>,
 }
 
 /// Quiet time after the last Controls edit before the thumbnails are re-rendered.
@@ -99,7 +101,56 @@ fn push_layout(ui: &MainWindow, l: &LayoutState) {
     ui.set_click_zoom(l.click_zoom);
 }
 
+thread_local! {
+    /// Drag state of the Controls widgets and of the editors, to end a Controls gesture whose widget was destroyed.
+    static GESTURES: std::cell::Cell<controls::Gestures> = std::cell::Cell::new(controls::Gestures::default());
+}
+
+pub(crate) fn guard_update<R>(f: impl FnOnce(&mut controls::Gestures) -> R) -> R {
+    GESTURES.with(|g| {
+        let mut v = g.get();
+        let r = f(&mut v);
+        g.set(v);
+        r
+    })
+}
+
+/// A Controls widget reported a drag start/end (`gesture(bool)`): updates the app flag and the guard.
+pub(crate) fn controls_gesture(c: &mut Ctx, down: bool) {
+    guard_update(|g| g.controls_gesture(down));
+    c.app.gesture = guard_update(|g| g.any_down());
+}
+
+/// An editor (curve, gradient, colour picker) reported a drag start/end: only the app flag; a
+/// rebuild of the Controls models cannot orphan it.
+pub(crate) fn editor_gesture(c: &mut Ctx, down: bool) {
+    guard_update(|g| g.editor_gesture(down));
+    c.app.gesture = guard_update(|g| g.any_down());
+}
+
+/// Ends a Controls drag whose widget a model replacement destroyed (no release will arrive).
+fn release_orphaned_gesture(c: &mut Ctx) {
+    if guard_update(|g| g.take_orphaned_controls()) {
+        c.app.gesture = guard_update(|g| g.any_down());
+    }
+}
+
+/// Updates the values of all rows in place when the row count is unchanged (a colour picker keeps
+/// its drag: replacing the model would destroy the widget under the pointer), else rebuilds.
+fn refresh_param_values(ui: &MainWindow, app: &App) {
+    let rows = app.params();
+    if rows.len() != ui.get_params().row_count() {
+        refresh_params(ui, app);
+        return;
+    }
+    for (i, row) in rows.iter().enumerate() {
+        update_param_row(ui, i, row);
+    }
+    editors::refresh(ui, app);
+}
+
 fn refresh_params(ui: &MainWindow, app: &App) {
+    guard_update(|g| g.controls_replaced());
     let items: Vec<ParamItem> = app
         .params()
         .into_iter()
@@ -129,6 +180,7 @@ fn refresh_params(ui: &MainWindow, app: &App) {
 
 /// The Controls of the selected group (empty and hidden for any other node).
 fn refresh_group(ui: &MainWindow, app: &App) {
+    guard_update(|g| g.controls_replaced());
     let Some(view) = app.group_view() else {
         ui.set_group_shown(false);
         ui.set_group_items(ModelRc::new(VecModel::from(Vec::<GroupItem>::new())));
@@ -187,6 +239,35 @@ fn update_param_row(ui: &MainWindow, index: usize, row: &app::ParamRow) {
     }
 }
 
+/// Applies a Controls edit to row `index` (shown units). A Choice/Toggle that hides or shows other
+/// parameters (Blur kernel, Generator type, Metadata measure, Normal Map source) rebuilds the
+/// whole list, otherwise the row indices the widgets send back would address another parameter;
+/// a plain value only updates its row (a slider keeps its drag position).
+fn edit_param_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
+    let (before, editor) = (c.app.row_signature(), editors::editor_kind(&c.app));
+    let Some(row) = c.app.set_row(index, value) else { return };
+    if controls::row_edit_action(controls::row_set_changed(&before, &c.app.row_signature()) || editor != editors::editor_kind(&c.app), row.is_some()) == controls::RowEdit::Rebuild {
+        refresh_params(ui, &c.app);
+    } else if let Some(row) = &row {
+        update_param_row(ui, index, row);
+    }
+    request_render(c);
+    thumbs_stale(c);
+}
+
+/// Same for a row of the group Controls.
+fn edit_group_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
+    let before = c.app.group_signature();
+    let Some(row) = c.app.set_group_row(index, value) else { return };
+    if controls::row_edit_action(controls::row_set_changed(&before, &c.app.group_signature()), row.is_some()) == controls::RowEdit::Rebuild {
+        refresh_group(ui, &c.app);
+    } else if let Some(row) = &row {
+        update_group_row(ui, index, row);
+    }
+    request_render(c);
+    thumbs_stale(c);
+}
+
 fn mark_gallery(ui: &MainWindow, app: &App, rows: &[ImageId]) {
     let gallery = ui.get_gallery();
     for (i, id) in rows.iter().enumerate() {
@@ -231,14 +312,37 @@ fn gallery_diff(old: &[ImageId], new: &[ImageId]) -> GalleryDiff {
 }
 
 /// Update overlays in place when rows are unchanged, retaining decoded tiles otherwise.
+/// Updates selection, rating, flag, label and name of the shown rows in place.
+fn refresh_overlays(ui: &MainWindow, c: &Ctx) {
+    let gallery = ui.get_gallery();
+    for (index, id) in c.rows.iter().enumerate() {
+        if let (Some(mut row), Some(fresh)) = (gallery.row_data(index), gallery_row(&c.app, *id)) {
+            if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name {
+                row.selected = fresh.selected;
+                row.rating = fresh.rating;
+                row.flag = fresh.flag;
+                row.label = fresh.label;
+                row.name = fresh.name;
+                gallery.set_row_data(index, row);
+            }
+        }
+    }
+    ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
+}
+
 fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
+    // The viewer's node changed and its members are still being computed: keep the rows and the
+    // decoded tiles on screen (only selection/overlays update) instead of flashing an empty strip.
+    if c.app.members_pending() && !c.rows.is_empty() {
+        refresh_overlays(ui, c);
+        return;
+    }
     let rows = c.app.visible();
     let diff = gallery_diff(&c.rows, &rows);
     c.rows = rows;
     if c.app.collection.as_ref().is_some_and(|(node, members)| Some(*node) == c.app.node && c.app.image.is_none_or(|id| !members.contains(&id)))
         && c.app.image != c.rows.first().copied() {
-        c.app.image = c.rows.first().copied();
-        c.app.touch();
+        c.app.select_image(c.rows.first().copied());
         refresh_params(ui, &c.app);
         panels::refresh(ui, &c.app, &mut c.panels);
         request_render(c);
@@ -246,20 +350,7 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
     let total = c.app.collection.as_ref().filter(|(node, _)| Some(*node) == c.app.node).map_or(0, |(_, members)| members.len());
     ui.set_gallery_count(format!("{} / {}", c.rows.len(), total).into());
     if diff == GalleryDiff::Same {
-        let gallery = ui.get_gallery();
-        for (index, id) in c.rows.iter().enumerate() {
-            if let (Some(mut row), Some(fresh)) = (gallery.row_data(index), gallery_row(&c.app, *id)) {
-                if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name {
-                    row.selected = fresh.selected;
-                    row.rating = fresh.rating;
-                    row.flag = fresh.flag;
-                    row.label = fresh.label;
-                    row.name = fresh.name;
-                    gallery.set_row_data(index, row);
-                }
-            }
-        }
-        ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
+        refresh_overlays(ui, c);
         return;
     }
     let Some(p) = c.app.project.as_ref() else { return };
@@ -272,10 +363,11 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
     }).collect();
     ui.set_gallery(ModelRc::new(VecModel::from(items)));
     ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
+    let project = c.project_gen.load(Ordering::SeqCst);
     let jobs: Vec<thumbs::Job> = c.rows.iter().enumerate().filter_map(|(index, id)| {
         if thumbs::has_tile(id.0) { return None; }
         let e = p.image(*id).filter(|e| !e.missing)?;
-        Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
+        Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone(), project })
     }).collect();
     c.pool.set_visible(gallery::initial_visible(c.rows.len()));
     c.pool.replace(jobs);
@@ -295,14 +387,19 @@ fn put_thumb(ui: &MainWindow, job: &thumbs::Job, rgba: &thumbs::Rgba) {
 }
 
 /// The background pool that fills the gallery; results hop to the UI thread.
-fn thumb_pool(ui: &MainWindow, cache: Option<Arc<rawgraph_project::ThumbCache>>) -> Arc<thumbs::Pool> {
+fn thumb_pool(ui: &MainWindow, cache: Option<Arc<rawgraph_project::ThumbCache>>, project_gen: Arc<AtomicU64>) -> Arc<thumbs::Pool> {
     let weak = ui.as_weak();
     let failures = Arc::new(AtomicU64::new(0));
     Arc::new(thumbs::Pool::new(
         cache,
         Arc::new(move |job, outcome| match outcome {
             thumbs::Outcome::Ready(t) => {
-                let _ = weak.upgrade_in_event_loop(move |ui| put_thumb(&ui, &job, &t));
+                let project_gen = project_gen.clone();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if thumbs::is_current(job.project, &project_gen) {
+                        put_thumb(&ui, &job, &t);
+                    }
+                });
             }
             thumbs::Outcome::Failed(e) => {
                 // Visible in the console; the tile keeps its file name.
@@ -328,7 +425,7 @@ fn update_row(ui: &MainWindow, c: &Ctx, id: ImageId) {
 
 /// Remembers that a Controls edit changed the pictures: the thumbnails are re-rendered once the
 /// edits stop (All mode: every image, Individual: the current one).
-fn thumbs_stale(c: &mut Ctx) {
+pub(crate) fn thumbs_stale(c: &mut Ctx) {
     let all = c.app.node.and_then(|n| c.app.graph()?.node(n)).is_none_or(|n| n.mode == rawgraph_core::Mode::All);
     let all = all || c.thumb_edit.is_some_and(|(_, a)| a);
     c.thumb_edit = Some((std::time::Instant::now(), all));
@@ -359,11 +456,19 @@ fn refresh_thumbs(ui: &MainWindow, c: &mut Ctx) {
     }
     let epoch = c.thumb_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     let (latest, provider, weak) = (c.thumb_epoch.clone(), c.provider.clone(), ui.as_weak());
+    let project = c.project_gen.load(Ordering::SeqCst);
+    let project_gen = c.project_gen.clone();
     let _ = std::thread::Builder::new().name("rawgraph-thumb-edit".into()).spawn(move || {
         let cancelled = || latest.load(Ordering::SeqCst) != epoch;
         thumbs::render_graph_thumbs(&g, node, &ids, provider, &cancelled, &mut |id, result| {
             if let Ok(t) = result {
-                let _ = weak.upgrade_in_event_loop(move |ui| put_thumb_by_id(&ui, id, &t));
+                let (latest, project_gen) = (latest.clone(), project_gen.clone());
+                // Checked again on the UI thread: a project switch may have happened while the tile was in flight.
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if thumbs::is_current(epoch, &latest) && thumbs::is_current(project, &project_gen) {
+                        put_thumb_by_id(&ui, id, &t);
+                    }
+                });
             }
         });
     });
@@ -420,7 +525,15 @@ fn source_folders(p: &rawgraph_project::Project) -> Vec<folder_sync::Folder> {
 
 /// Applies a finished background scan to the live project and refreshes what depends on paths.
 fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanResult) {
-    let Some(p) = c.app.project.as_mut().filter(|p| p.uuid() == result.before.uuid()) else { return };
+    let live = c.app.project.as_ref().map(|p| p.uuid().to_owned());
+    // A "Scanning ..." status ends with the scan, applied or not, changed or not.
+    if ui.get_status().starts_with("Scanning ") {
+        ui.set_status("".into());
+    }
+    if !c.folder_sync.accept(live.as_deref(), result) {
+        return;
+    }
+    let Some(p) = c.app.project.as_mut() else { return };
     // `missing` comes from the worker's refresh_missing: no file is touched on the UI thread.
     let changed = p.apply_scan_diff(&result.before, &result.scanned);
     if !changed.is_empty() {
@@ -439,6 +552,7 @@ fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanRes
         }
         refresh_gallery(ui, c);
         if let Some(p) = c.app.project.as_ref() {
+            let project = c.project_gen.load(Ordering::SeqCst);
             let jobs = c
                 .rows
                 .iter()
@@ -448,7 +562,7 @@ fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanRes
                         return None;
                     }
                     let e = p.image(*id).filter(|e| !e.missing)?;
-                    Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
+                    Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone(), project })
                 })
                 .collect();
             c.pool.replace(jobs);
@@ -499,6 +613,14 @@ fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
 }
 
 fn show_project(ui: &MainWindow, c: &mut Ctx) {
+    // Pending/running thumbnail re-renders belong to the old project's graph; ImageIds repeat
+    // between projects, so a late result would land on the wrong picture.
+    c.thumb_epoch.fetch_add(1, Ordering::SeqCst);
+    c.project_gen.fetch_add(1, Ordering::SeqCst);
+    c.thumb_edit = None;
+    // Widgets of the old project are gone: no drag of theirs will report its end.
+    guard_update(|g| *g = controls::Gestures::default());
+    c.app.gesture = false;
     capture::stop_all(c);
     c.pool.replace(Vec::new());
     thumbs::clear_tiles();
@@ -577,7 +699,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     thumbs::set_window(ui.as_weak());
     crate::display_profile::on_change(|p| thumbs::set_display_profile(p.clone()));
     let cache = thumbs::open_cache(&app::thumbs_dir(&path));
-    let pool = thumb_pool(&ui, cache);
+    let project_gen = Arc::new(AtomicU64::new(0));
+    let pool = thumb_pool(&ui, cache, project_gen.clone());
     let ctx: Shared = Rc::new(RefCell::new(Ctx {
         app: App::new(library),
         collection: collection::Worker::new(),
@@ -593,6 +716,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         thumb_edit: None,
         visible: 0..0,
         thumb_epoch: Arc::new(AtomicU64::new(0)),
+        project_gen,
     }));
     file_drop::install(&ui, &ctx);
     render::set_render_hook({
@@ -907,20 +1031,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {
             if let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) {
-                graph_glue::tick(&ui, &mut c);
+                // Nobody sees the dashes of a minimised or hidden window: no model rebuild then.
+                if graph_glue::animation_wanted(ui.window().is_visible(), ui.window().is_minimized()) {
+                    graph_glue::tick(&ui, &mut c);
+                }
             }
         }
     });
     ui.on_set_param({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |index, value| {
-            let mut c = ctx.borrow_mut();
-            if let Some(row) = c.app.set_row(index as usize, value) {
-                if let Some(ui) = weak.upgrade() {
-                    update_param_row(&ui, index as usize, &row);
-                }
-                request_render(&c);
-                thumbs_stale(&mut c);
+            if let Some(ui) = weak.upgrade() {
+                edit_param_row(&ui, &mut ctx.borrow_mut(), index as usize, value);
             }
         }
     });
@@ -935,13 +1057,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return;
             };
-            let mut c = ctx.borrow_mut();
-            if let Some(row) = c.app.set_row(index as usize, value) {
-                if let Some(ui) = weak.upgrade() {
-                    update_param_row(&ui, index as usize, &row);
-                }
-                request_render(&c);
-                thumbs_stale(&mut c);
+            if let Some(ui) = weak.upgrade() {
+                edit_param_row(&ui, &mut ctx.borrow_mut(), index as usize, value);
             }
         }
     });
@@ -949,13 +1066,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let group_edit = {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         Rc::new(move |index: i32, value: f32| {
-            let mut c = ctx.borrow_mut();
-            if let Some(row) = c.app.set_group_row(index as usize, value) {
-                if let Some(ui) = weak.upgrade() {
-                    update_group_row(&ui, index as usize, &row);
-                }
-                request_render(&c);
-                thumbs_stale(&mut c);
+            if let Some(ui) = weak.upgrade() {
+                edit_group_row(&ui, &mut ctx.borrow_mut(), index as usize, value);
             }
         })
     };
@@ -1047,7 +1159,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     ui.on_gesture({
         let ctx = ctx.clone();
-        move |down| ctx.borrow_mut().app.gesture = down
+        move |down| controls_gesture(&mut ctx.borrow_mut(), down)
     });
     editors::wire(&ui, &ctx);
     viewer::wire(&ui);
@@ -1068,12 +1180,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {
             let mut c = ctx.borrow_mut();
+            release_orphaned_gesture(&mut c);
             c.app.live_step();
             graph_glue::commit(&mut c);
             if let Some(ui) = weak.upgrade() {
                 let c = &mut *c;
                 sync_folders(&ui, c);
-                if c.collection.update(c.app.project.as_ref(), c.app.node) {
+                if c.collection.update(c.app.project.as_ref(), c.app.node, c.app.token) {
                     c.app.collection = c.collection.members(c.app.node).map(|m| (c.app.node.expect("membership has a node"), m.clone()));
                     refresh_gallery(&ui, c);
                 }

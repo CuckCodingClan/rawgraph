@@ -11,7 +11,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn job(index: usize) -> Job {
-    Job { index, id: index as u64 + 1, path: PathBuf::from(format!("/x/{index}.nef")), hash: String::new() }
+    Job { index, id: index as u64 + 1, path: PathBuf::from(format!("/x/{index}.nef")), hash: String::new(), project: 0 }
 }
 
 #[test]
@@ -140,4 +140,23 @@ fn a_replaced_queue_drops_stale_results() {
     }
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 7, "the result of the old generation is dropped");
     assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn only_a_different_display_profile_recolours_the_tiles() {
+    use rawgraph_core::color::DisplayProfile;
+    let srgb = DisplayProfile::srgb();
+    assert!(!profile_changed(&srgb, &DisplayProfile::srgb()), "the watcher's first report of the same profile is a no-op");
+    let mut p3 = DisplayProfile::srgb();
+    p3.name = "P3".into();
+    p3.matrix[0][1] = 0.1;
+    assert!(profile_changed(&srgb, &p3));
+}
+
+#[test]
+fn a_result_of_an_older_epoch_or_project_is_not_current() {
+    let now = AtomicU64::new(3);
+    assert!(is_current(3, &now));
+    now.fetch_add(1, Ordering::SeqCst);
+    assert!(!is_current(3, &now), "a project switch or newer batch drops the late tile");
 }

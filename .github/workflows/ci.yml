@@ -34,12 +34,13 @@ jobs:
         # winit (x11 + wayland), xkbcommon, GL/Vulkan loaders for wgpu. rfd 0.18 uses
         # neither GTK nor the xdg portal here (Cargo.lock has no gtk/ashpd), so no GTK.
         # mesa-vulkan-drivers provides the llvmpipe software adapter (lavapipe).
+        # fontconfig + freetype: Slint's font backend (yeslogic-fontconfig-sys).
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
             libxrandr-dev libxi-dev libxcb1-dev libgl1-mesa-dev libegl1-mesa-dev \
-            libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri
+            libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri libfontconfig1-dev libfreetype-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
