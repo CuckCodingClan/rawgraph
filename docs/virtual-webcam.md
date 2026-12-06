@@ -12,25 +12,42 @@ source graded through the graph, selectable in Teams, Zoom, OBS and browsers. Tw
 
 Add a Virtual Webcam node (Input/Output) behind the picture you want to publish and select it.
 
-1. **Install camera driver** (only shown while the DLL is not registered): runs `regsvr32 /s rawgraph_vcam_source.dll`
-   elevated; Windows asks you to confirm. The DLL must sit next to the RawGraph executable. RawGraph never elevates silently.
+1. **Install camera driver** (shown while no driver is registered; **Update camera driver** when the registered one is not the
+   current copy; **Uninstall camera driver** when one is registered). Install is one elevated step that Windows asks you to
+   confirm (RawGraph never elevates silently): it copies `rawgraph_vcam_source.dll` (which must sit next to the RawGraph
+   executable) to `%ProgramFiles%\RawGraph\VirtualCamera\` and registers that copy with `regsvr32`. The Frame Server (a
+   service) loads the DLL, so it must not stay in a user-writable folder. The step is `%SystemRoot%\System32\cmd.exe /c` with
+   the full paths of `regsvr32.exe` and both DLLs, all quoted (no bare program names); RawGraph waits for its exit code and shows
+   a failure, e.g. when an app still uses the old DLL (close it and try again). Uninstall unregisters and deletes the copy. The
+   driver counts as installed only when `InProcServer32` points at that copy and the file exists; an older registration (next
+   to the executable, or an older build of the copy by size and time) is shown as outdated and keeps working until updated.
 2. **Start** creates the camera (`MFCreateVirtualCamera`, session lifetime, current user: no admin rights needed). **Stop**
-   removes it. It also ends on project switch, node removal and app exit.
+   removes it (`Remove`, then `Shutdown`). It also ends on project switch, node removal and app exit. Only one RawGraph process
+   publishes (a named mutex `Local\RawGraphVirtualCameraProducer`); a second one reports that another RawGraph window already
+   publishes the camera.
 3. In the video app, choose the camera "RawGraph".
 
 Settings: **Fit** (whole picture with black bars, or Fill that crops the overhang) and **Mirror** (left-right flip).
 
-How it works: while started, a thread writes a producer heartbeat once a second and opens the mapping when it appears (it
-appears only when a client app opens the camera). While a client streams, frames are rendered from a snapshot of the graph
+How it works: while started, a thread opens the mapping when it appears and a separate small thread writes the producer heartbeat
+(every 250 ms, independent of rendering, so a slow render never turns the picture dark mid-stream). The mapping
+appears only when a client app opens the camera. While a client streams, frames are rendered from a snapshot of the graph
 (the node's input with the viewer's ACES display transform), scaled, converted to NV12 (BT.709, limited range) or BGRA as
 requested, and written at the requested rate. No client means no rendering. If no new picture exists nothing is written and the
 camera repeats the last frame; without a producer heartbeat for 2 s the camera shows a dark frame. The render runs on the
-publisher thread, never on the UI thread; only the newest state is rendered.
+publisher thread, never on the UI thread; only the newest state is rendered. A render that fails is not repeated for every camera
+frame: the failed snapshot waits until the graph or the live picture changes. Stop cancels a render that is running, so the camera
+is removed at once. The UI pushes the graph every tick but the engine query for the shown image only reruns when the graph or the
+selection changes (and once a second).
 
-Limits: Windows 11 (build 22000+; `mfsensorgroup.dll` is loaded dynamically, older systems get a message instead of a crash),
+Limits: Windows 11 (build 22000+). `mfsensorgroup.dll` also exists on Windows 10; only `MFCreateVirtualCamera` is missing there. It
+is looked up dynamically in System32, so older systems get the message "Virtual Webcam needs Windows 11 (build 22000)" instead of a crash;
 one camera per session, SDR, at most 1920 x 1080, sizes 1920x1080@30, 1280x720@30/60, 640x360@30. The picture is the
 evaluator's preview-size image of the node (a photo is not rendered at full resolution). The monitor's colour profile is not
 applied. macOS and Linux: Start reports "Virtual Webcam is only implemented on Windows 11".
 
 Status texts: Stopped, Starting the camera, Waiting for an app, Streaming WxH @ fps (plus frames/s actually sent), or an
-error such as "RawGraph camera driver not installed".
+error such as "RawGraph camera driver not installed". Media Foundation and COM are started once per camera and shut down again when
+it ends.
+
+The saved graph format is unchanged (no version bump for the `VirtualWebcam` kind; older builds cannot open graphs containing it).

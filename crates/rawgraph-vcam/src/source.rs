@@ -4,6 +4,7 @@
 //! only the newest snapshot is ever rendered (latest wins).
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use rawgraph_core::graph::Catalog;
 use rawgraph_core::{Graph, ImageId, NodeId};
@@ -21,6 +22,8 @@ pub trait VcamSource: Send + Sync {
     fn problem(&self) -> Option<String> {
         None
     }
+    /// Ends a render that is running right now and refuses further ones (the camera is stopping).
+    fn cancel(&self) {}
 }
 
 /// The image the node shows: the selected photo while the node's collection carries it, else the
@@ -33,6 +36,33 @@ pub fn pick_image(graph: &Graph, node: NodeId, selected: Option<ImageId>, provid
     }
     let standalone = Catalog { images: &[], capture: &|_| None, memo: None };
     graph.members(node, 0, &standalone).first().copied().or(selected)
+}
+
+/// How long a pick stays valid while the graph and the selected image do not change (the
+/// library behind the provider may change without the graph changing).
+const REPICK_AFTER: Duration = Duration::from_secs(1);
+
+/// Remembers the last [`pick_image`] result: the UI asks every tick, but the answer (an engine
+/// membership query) only changes when the graph or the selected image does. Graph comparison is
+/// cheap: nodes are shared copy-on-write, so equal graphs compare by pointer.
+#[derive(Default)]
+pub struct PickCache {
+    last: Option<(Graph, Option<ImageId>, Option<ImageId>, Instant)>,
+}
+
+impl PickCache {
+    /// The cached image while `graph` and `selected` are unchanged and `now` is within a second
+    /// of the last real pick; otherwise `compute` runs and its answer is remembered.
+    pub fn pick(&mut self, graph: &Graph, selected: Option<ImageId>, now: Instant, compute: impl FnOnce() -> Option<ImageId>) -> Option<ImageId> {
+        if let Some((g, sel, image, at)) = &self.last {
+            if *sel == selected && now.saturating_duration_since(*at) < REPICK_AFTER && g == graph {
+                return *image;
+            }
+        }
+        let image = compute();
+        self.last = Some((graph.clone(), selected, image, now));
+        image
+    }
 }
 
 struct Snapshot {
@@ -50,6 +80,9 @@ pub struct GraphSource {
     snap: Mutex<Snapshot>,
     eval: Mutex<Evaluator>,
     problem: Mutex<Option<String>>,
+    /// Version whose render failed: it is not retried until a new snapshot arrives.
+    failed: Mutex<Option<u64>>,
+    cancel: CancelToken,
 }
 
 impl GraphSource {
@@ -59,6 +92,8 @@ impl GraphSource {
             snap: Mutex::new(Snapshot { graph: graph.clone(), node, image: None, revision: 0, paused: false, version: 1 }),
             eval: Mutex::new(Evaluator::new()),
             problem: Mutex::new(None),
+            failed: Mutex::new(None),
+            cancel: CancelToken::new(),
         }
     }
 
@@ -83,12 +118,15 @@ impl VcamSource for GraphSource {
     fn frame(&self, long_edge: u32, since: Option<u64>) -> Option<(u64, Rgba)> {
         let (graph, node, image, version) = {
             let s = self.snap.lock().unwrap_or_else(PoisonError::into_inner);
-            if s.paused || since == Some(s.version) {
+            if s.paused || since == Some(s.version) || self.cancel.is_cancelled() {
+                return None;
+            }
+            if *self.failed.lock().unwrap_or_else(PoisonError::into_inner) == Some(s.version) {
                 return None;
             }
             (s.graph.clone(), s.node, s.image?, s.version)
         };
-        let result = self.eval.lock().unwrap_or_else(PoisonError::into_inner).eval_image(&graph, node, image, &*self.provider, &CancelToken::new());
+        let result = self.eval.lock().unwrap_or_else(PoisonError::into_inner).eval_image(&graph, node, image, &*self.provider, &self.cancel);
         match result {
             Ok(img) => {
                 *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -96,9 +134,12 @@ impl VcamSource for GraphSource {
                 let rgba = Rgba { width: img.width(), height: img.height(), data };
                 Some((version, reduce_to_long_edge(&rgba, long_edge)))
             }
+            // A render cut short by `cancel` is not a failure of the graph.
+            Err(_) if self.cancel.is_cancelled() => None,
             Err(e) => {
                 *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.to_string());
-                // The failed snapshot is not retried until something changes.
+                // The failed snapshot is not retried until something changes (the camera asks every frame).
+                *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(version);
                 None
             }
         }
@@ -106,6 +147,10 @@ impl VcamSource for GraphSource {
 
     fn problem(&self) -> Option<String> {
         self.problem.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn cancel(&self) {
+        self.cancel.cancel();
     }
 }
 
@@ -158,6 +203,76 @@ mod tests {
         // A new live revision is a new frame.
         assert!(src.update(&g, cam, Some(generated_image(live)), 2, false));
         assert!(src.frame(8, Some(v)).is_some());
+    }
+
+    /// Counts how often the picture is fetched; every fetch fails.
+    struct Failing(std::sync::atomic::AtomicU32);
+    impl ImageProvider for Failing {
+        fn image(&self, _: ImageId) -> Result<Arc<ImageBuf>, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("broken".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_failed_render_is_not_retried_until_something_changes() {
+        let (g, live, cam) = graph();
+        let provider = Arc::new(Failing(Default::default()));
+        let src = GraphSource::new(provider.clone(), &g, cam);
+        src.update(&g, cam, Some(generated_image(live)), 1, false);
+        let calls = || provider.0.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(src.frame(8, None).is_none());
+        assert!(src.problem().is_some(), "the failure is shown");
+        let first = calls();
+        assert!(first >= 1);
+        // The camera asks again for every frame: nothing is rendered again.
+        for _ in 0..5 {
+            assert!(src.frame(8, None).is_none());
+        }
+        assert_eq!(calls(), first, "the failed version is not retried");
+        // A new snapshot (new live revision) gets one new attempt.
+        src.update(&g, cam, Some(generated_image(live)), 2, false);
+        assert!(src.frame(8, None).is_none());
+        assert!(calls() > first);
+    }
+
+    #[test]
+    fn cancel_ends_rendering_without_reporting_a_failure() {
+        let (g, live, cam) = graph();
+        let src = GraphSource::new(Arc::new(Flat(0.5)), &g, cam);
+        src.update(&g, cam, Some(generated_image(live)), 1, false);
+        src.cancel();
+        assert!(src.frame(8, None).is_none());
+        assert!(src.problem().is_none());
+    }
+
+    #[test]
+    fn the_pick_is_remembered_until_the_graph_the_selection_or_a_second_changes() {
+        let (mut g, live, cam) = graph();
+        let image = Some(generated_image(live));
+        let mut cache = PickCache::default();
+        let runs = std::cell::Cell::new(0);
+        let t0 = Instant::now();
+        let pick = |cache: &mut PickCache, g: &Graph, sel: Option<ImageId>, at: Instant| {
+            cache.pick(g, sel, at, || {
+                runs.set(runs.get() + 1);
+                image
+            })
+        };
+        assert_eq!(pick(&mut cache, &g, None, t0), image);
+        // Every following UI tick with the same graph and selection costs nothing.
+        for ms in [10, 40, 400, 900] {
+            assert_eq!(pick(&mut cache, &g, None, t0 + Duration::from_millis(ms)), image);
+        }
+        assert_eq!(runs.get(), 1);
+        // A new selection, an edited graph, and the passing second each ask again.
+        pick(&mut cache, &g, Some(ImageId(3)), t0 + Duration::from_millis(950));
+        assert_eq!(runs.get(), 2);
+        g.node_mut(cam).unwrap().pos = [5.0, 5.0];
+        pick(&mut cache, &g, Some(ImageId(3)), t0 + Duration::from_millis(960));
+        assert_eq!(runs.get(), 3);
+        pick(&mut cache, &g, Some(ImageId(3)), t0 + Duration::from_millis(2000));
+        assert_eq!(runs.get(), 4);
     }
 
     #[test]

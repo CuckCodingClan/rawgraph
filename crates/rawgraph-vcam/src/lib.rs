@@ -10,7 +10,7 @@ pub mod source;
 pub mod stream;
 
 pub use convert::{Fit, Rgba};
-pub use platform::{driver_dll_path, driver_installed, install_driver, DRIVER_DLL};
+pub use platform::{driver_dll_path, driver_installed, driver_state, install_driver, uninstall_driver, DriverState, DRIVER_DLL};
 pub use publisher::{settings_of, Panel, Publisher, Status, Vcam};
-pub use source::{pick_image, GraphSource, VcamSource};
+pub use source::{pick_image, GraphSource, PickCache, VcamSource};
 pub use stream::{Phase, Settings, Streamer};

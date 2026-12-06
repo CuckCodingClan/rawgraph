@@ -334,7 +334,7 @@ fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
     let n = graph.node(id)?;
     let role = match n.kind {
         NodeKind::Source | NodeKind::LiveCapture => Role::Source,
-        NodeKind::Output | NodeKind::Export => Role::Sink,
+        NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => Role::Sink,
         NodeKind::Group => Role::Group,
         _ => Role::Normal,
     };

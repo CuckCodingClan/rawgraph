@@ -420,7 +420,7 @@ impl App {
 /// Export/Output, otherwise any node.
 fn default_node(g: &Graph) -> Option<NodeId> {
     let ids = g.children(None);
-    ids.iter().rev().copied().find(|id| g.node(*id).is_some_and(|n| !matches!(n.kind, rawgraph_core::NodeKind::Export | rawgraph_core::NodeKind::Output))).or_else(|| ids.first().copied())
+    ids.iter().rev().copied().find(|id| g.node(*id).is_some_and(|n| !matches!(n.kind, rawgraph_core::NodeKind::Export | rawgraph_core::NodeKind::Output | rawgraph_core::NodeKind::VirtualWebcam))).or_else(|| ids.first().copied())
 }
 
 #[cfg(test)]
@@ -675,6 +675,18 @@ mod tests {
         app.view = View::default();
         assert_eq!(app.visible(), vec![ids[1]], "collection precedes gallery filters");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sink_is_never_the_default_node() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        let exp = g.add_node(NodeKind::Exposure, [200.0, 0.0]);
+        let cam = g.add_node(NodeKind::VirtualWebcam, [400.0, 0.0]);
+        g.add_node(NodeKind::Output, [600.0, 0.0]);
+        g.connect(src, exp, 0).unwrap();
+        g.connect(exp, cam, 0).unwrap();
+        assert_eq!(default_node(&g), Some(exp), "the last node that is not a sink");
     }
 
     #[test]

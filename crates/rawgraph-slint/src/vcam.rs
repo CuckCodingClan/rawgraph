@@ -40,6 +40,9 @@ pub fn refresh_panel(ui: &MainWindow, c: &mut Ctx) {
     state.set_running(panel.running);
     state.set_can_start(panel.can_start);
     state.set_install_shown(panel.install_shown);
+    state.set_install_label(panel.install_label.into());
+    state.set_uninstall_shown(panel.uninstall_shown);
+    state.set_elevated_busy(panel.elevated_busy);
     state.set_status(panel.status.into());
     state.set_rate(panel.rate.into());
     state.set_error(panel.error.into());
@@ -76,11 +79,21 @@ pub fn install(ui: &MainWindow, ctx: &crate::Shared) -> slint::Timer {
             refresh_panel(&ui, &mut c);
         });
     }
+    {
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        state.on_uninstall(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            c.vcam.vcam.uninstall_driver();
+            refresh_panel(&ui, &mut c);
+        });
+    }
     let timer = slint::Timer::default();
     let (ctx, weak) = (ctx.clone(), ui.as_weak());
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
         let Some(ui) = weak.upgrade() else { return };
-        let mut c = ctx.borrow_mut();
+        // A tick that lands while the context is busy (a handler running) is skipped, never a panic.
+        let Ok(mut c) = ctx.try_borrow_mut() else { return };
         step(&ui, &mut c);
     });
     timer
