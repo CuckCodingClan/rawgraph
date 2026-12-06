@@ -50,5 +50,7 @@ export struct ParamItem { label: string, unit: string, kind: int, value: float, 
     // Shown value text (decimals as in the egui editors), the Choice labels, log-scaled track.
     text: string, choices: [string], logarithmic: bool }
 // Group Controls (src/group_controls.rs). kind: 0 section header, 1 parameter row, 2 curve editor placeholder,
-// 3 edit-mode entry. `published` indexes the group's published list. `param` is only filled for kind 1.
-export struct GroupItem { kind: int, label: string, open: bool, bypassed: bool, published: int, param: ParamItem }
+// 3 edit-mode entry, 4 edit-mode slider input row. `published` indexes the group's published list. `param` is only filled for kind 1.
+export struct GroupItem { kind: int, label: string, open: bool, bypassed: bool, published: int, param: ParamItem,
+    // Edit mode: intensity-map input of the slider (-1 none possible, 0 not added, 1 added), kinds 3 and 4.
+    input: int }

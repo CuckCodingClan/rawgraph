@@ -215,7 +215,7 @@ fn group_item(r: &group_controls::GroupRow) -> GroupItem {
         || ParamItem { label: "".into(), unit: "".into(), kind: 0, value: 0.0, minimum: 0.0, maximum: 1.0, default_value: 0.0, choice: "".into(), text: "".into(), choices: ModelRc::new(VecModel::from(Vec::<SharedString>::new())), logarithmic: false },
         param_item,
     );
-    GroupItem { kind: r.kind as i32, label: r.label.clone().into(), open: r.open, bypassed: r.bypassed, published: r.published as i32, param }
+    GroupItem { kind: r.kind as i32, label: r.label.clone().into(), open: r.open, bypassed: r.bypassed, published: r.published as i32, param, input: r.input }
 }
 
 /// Updates one group Controls row in place (the slider keeps its drag position).
@@ -253,6 +253,7 @@ fn edit_param_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
     } else if let Some(row) = &row {
         update_param_row(ui, index, row);
     }
+    source_controls::after_row(ui, &c.app);
     request_render(c);
     thumbs_stale(c);
 }

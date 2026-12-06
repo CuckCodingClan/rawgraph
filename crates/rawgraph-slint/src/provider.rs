@@ -98,6 +98,8 @@ pub struct Provider {
     live: RwLock<HashMap<ImageId, Arc<ImageBuf>>>,
     live_rev: AtomicU64,
     file_rev: AtomicU64,
+    /// Lens profiles being read by `request_lens` right now.
+    lens_inflight: Mutex<HashSet<ImageId>>,
     /// Bumped by `set_images` (a project switch): a decode that started before it must not store
     /// its result under an id that now belongs to another project.
     generation: AtomicU64,
@@ -120,6 +122,37 @@ impl Provider {
             live_rev: AtomicU64::new(0),
             file_rev: AtomicU64::new(0),
             generation: AtomicU64::new(0),
+            lens_inflight: Mutex::default(),
+        }
+    }
+
+    /// The lens profile of `id` if it has been read already: `Some(None)` means the file has none,
+    /// `None` that nobody has looked yet. Never touches the disk, so the UI thread may call it.
+    pub fn lens_known(&self, id: ImageId) -> Option<Option<LensProfile>> {
+        self.lens.read().ok()?.get(&id).cloned()
+    }
+
+    /// Reads the lens profile of `id` on a background thread (once); `lens_known` has it afterwards.
+    pub fn request_lens(self: &Arc<Self>, id: ImageId) {
+        if self.lens_known(id).is_some() {
+            return;
+        }
+        let Ok(mut inflight) = self.lens_inflight.lock() else { return };
+        if !inflight.insert(id) {
+            return;
+        }
+        drop(inflight);
+        let this = self.clone();
+        let spawned = std::thread::Builder::new().name("rawgraph-lens".into()).spawn(move || {
+            let _ = this.lens_profile(id);
+            if let Ok(mut inflight) = this.lens_inflight.lock() {
+                inflight.remove(&id);
+            }
+        });
+        if spawned.is_err() {
+            if let Ok(mut inflight) = self.lens_inflight.lock() {
+                inflight.remove(&id);
+            }
         }
     }
 

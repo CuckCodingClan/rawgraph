@@ -1,0 +1,527 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme, ParamItem } from "types.slint";
+import { RgParamSlider } from "slider.slint";
+import { RgDropdown } from "dropdown.slint";
+import { EditorState } from "editor_types.slint";
+import { RgColorPicker } from "color_picker.slint";
+import { RgAngleDial } from "angle_dial.slint";
+
+// Node-specific Controls sections (LUT, Layer, Metadata Filter / Split, Draw, capture info, publish).
+// Pure views: every value comes in as a property and every edit leaves as a callback; the wiring
+// is in `ControlsState` (controls.slint) and src/node_sections.rs.
+
+// Layer stack row (src/node_sections.rs). `pos` is the layer's position (0 is the bottom).
+export struct LayerItem { pos: int, title: string, active: bool, blend: int, fit: int, filter: int, opacity: float, opacity-text: string, modified: bool, bottom: bool, removable: bool }
+// Split by Metadata range row; lo/hi are the text of the minimum / maximum.
+export struct RangeItem { name: string, lo: string, hi: string }
+// Key / value line of the capture info card.
+export struct InfoRow { key: string, value: string }
+
+// Small on/off switch (large enough to hit comfortably).
+export component RgSwitch inherits Rectangle {
+    in property <bool> checked;
+    callback toggled(bool);
+    width: 2.6rem;
+    height: 1.4rem;
+    border-radius: self.height / 2;
+    background: root.checked ? Theme.accent : Theme.line;
+    Rectangle {
+        width: parent.height - 0.3rem;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.text;
+        y: 0.15rem;
+        x: root.checked ? parent.width - self.width - 0.15rem : 0.15rem;
+        animate x { duration: 80ms; }
+    }
+    TouchArea { clicked => { root.toggled(!root.checked); } }
+}
+
+// Quiet text button.
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 1.5rem;
+    preferred-width: lbl.preferred-width + 1rem;
+    horizontal-stretch: 0;
+    border-radius: 0.25rem;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: root.enabled && ta.has-hover ? Theme.line : transparent;
+    lbl := Text {
+        text: root.text;
+        color: root.enabled ? Theme.text : Theme.dim;
+        font-size: 0.85rem;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Bin icon button.
+export component DeleteButton inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 1.6rem;
+    height: 1.5rem;
+    border-radius: 0.25rem;
+    background: root.enabled && ta.has-hover ? Theme.line : transparent;
+    Image {
+        source: @image-url("../../../assets/icons/delete.svg");
+        colorize: root.enabled ? (ta.has-hover ? Theme.text : Theme.dim) : Theme.line;
+        width: 1.1rem;
+        height: 1.1rem;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Text field that commits on Enter and when it loses focus (one graph edit, not one per key).
+// `text` is what the project stores; the field shows it again whenever it changes.
+export component CommitEdit inherits Rectangle {
+    in property <string> text;
+    in property <string> placeholder;
+    callback committed(string);
+    height: 1.8rem;
+    le := LineEdit {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        placeholder-text: root.placeholder;
+        accepted(t) => { root.committed(t); }
+        changed has-focus => {
+            if (!self.has-focus && self.text != root.text) {
+                root.committed(self.text);
+            }
+        }
+    }
+    changed text => { le.text = root.text; }
+}
+
+// Heading of a Lift / Gamma / Gain group: a swatch with the direction of the tint (grey: no tint), the
+// title, and Reset while something differs from the default. r/g/b are the channel values; `span` is
+// the largest value a channel slider takes (same rule as egui groups::tint_rgb).
+export component WheelHeading inherits HorizontalLayout {
+    in property <string> label;
+    in property <float> r;
+    in property <float> g;
+    in property <float> b;
+    in property <float> span;
+    in property <bool> modified;
+    callback reset;
+    property <float> mean: (root.r + root.g + root.b) / 3;
+    property <float> s: Math.max(Math.abs(root.r - root.mean), Math.max(Math.abs(root.g - root.mean), Math.abs(root.b - root.mean)));
+    property <bool> neutral: root.s < 0.0001 || root.span <= 0;
+    property <float> strength: Math.min(1, Math.max(0, 0.45 + 0.55 * Math.sqrt(Math.min(1, Math.max(0, root.s / root.span)))));
+    pure function chan(v: float) -> int {
+        return Math.round(Math.min(255, Math.max(0, 128 + 127 * ((v - root.mean) / root.s) * root.strength)));
+    }
+    spacing: 0.4rem;
+    Rectangle {
+        width: 1rem;
+        Rectangle {
+            x: 0;
+            y: (parent.height - self.height) / 2;
+            width: 0.9rem;
+            height: 0.9rem;
+            border-radius: 0.2rem;
+            border-width: 1px;
+            border-color: Theme.dim;
+            background: root.neutral ? rgb(128, 128, 128) : rgb(root.chan(root.r), root.chan(root.g), root.chan(root.b));
+        }
+    }
+    Text {
+        text: root.label;
+        color: root.modified ? Theme.warn : Theme.text;
+        font-size: 1rem;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Rectangle { horizontal-stretch: 1; }
+    if root.modified: TextButton { text: "Reset"; clicked => { root.reset(); } }
+}
+
+// One parameter as its widget: two-line slider, dropdown or switch. Shared by the node Controls, the
+// group Controls and the extra sections.
+export component ParamView inherits VerticalLayout {
+    in property <ParamItem> p;
+    // The colour picker (kind 4) edits the selected node through EditorState: only node rows may use it.
+    in property <bool> allow-picker;
+    callback edited(float);
+    callback text-edited(string);
+    callback gesture(bool);
+    // Heading rows (kind 5, Lift / Gamma / Gain): Reset of that group.
+    callback reset;
+    spacing: 0.15rem;
+    if root.p.kind == 0 || (root.p.kind == 4 && !root.allow-picker): RgParamSlider {
+        label: root.p.label;
+        text: root.p.text;
+        value: root.p.value;
+        minimum: root.p.minimum;
+        maximum: root.p.maximum;
+        default-value: root.p.default-value;
+        logarithmic: root.p.logarithmic;
+        edited(v) => { root.edited(v); }
+        text-edited(t) => { root.text-edited(t); }
+        gesture(g) => { root.gesture(g); }
+    }
+    if root.p.kind == 1: VerticalLayout {
+        spacing: 0.15rem;
+        Text { text: root.p.label; color: Theme.text; font-size: 0.95rem; overflow: elide; }
+        RgDropdown {
+            choices: root.p.choices;
+            current: Math.round(root.p.value);
+            picked(c) => { root.edited(c); }
+        }
+    }
+    if root.p.kind == 2: HorizontalLayout {
+        spacing: 0.7rem;
+        alignment: start;
+        Text { text: root.p.label; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; overflow: elide; }
+        RgSwitch {
+            checked: root.p.value >= 0.5;
+            toggled(on) => { root.edited(on ? 1 : 0); }
+        }
+    }
+    if root.p.kind == 3: HorizontalLayout {
+        spacing: 0.4rem;
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0;
+            Text {
+                width: parent.width;
+                text: root.p.label;
+                color: Theme.text;
+                font-size: 0.95rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea { double-clicked => { root.edited(root.p.default-value); } }
+        }
+        Text { text: root.p.text + "\u{b0}"; color: Theme.dim; font-size: 0.95rem; vertical-alignment: center; }
+        RgAngleDial {
+            value: root.p.value;
+            minimum: root.p.minimum;
+            maximum: root.p.maximum;
+            default-value: root.p.default-value;
+            edited(v) => { root.edited(v); }
+            gesture(g) => { root.gesture(g); }
+        }
+    }
+    if root.p.kind == 4 && root.allow-picker: HorizontalLayout {
+        spacing: 0.4rem;
+        alignment: start;
+        Text { text: root.p.label; color: Theme.text; font-size: 0.95rem; width: 30%; vertical-alignment: top; overflow: elide; }
+        RgColorPicker { target: 0; picker: EditorState.solid; in-rows: true; row-gesture(g) => { root.gesture(g); } }
+    }
+    // kind 5: Lift / Gamma / Gain heading. value = slider range, minimum / maximum / default-value = the
+    // red / green / blue channel values, text "1" while the group differs from its defaults.
+    if root.p.kind == 5: WheelHeading {
+        label: root.p.label;
+        r: root.p.minimum;
+        g: root.p.maximum;
+        b: root.p.default-value;
+        span: root.p.value;
+        modified: root.p.text == "1";
+        reset => { root.reset(); }
+    }
+}
+
+// LUT node: the .cube file, Choose / Reload / Clear and what loading it said.
+export component LutCard inherits Rectangle {
+    in property <string> file;
+    in property <bool> has-file;
+    in property <string> status;
+    in property <bool> warn;
+    in property <string> note;
+    callback pick;
+    callback reload;
+    callback clear;
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.3rem;
+        Text { text: "LUT file"; color: Theme.text; font-size: 1rem; font-weight: 700; }
+        Text {
+            text: root.has-file ? root.file : "No file chosen (the image passes through)";
+            color: Theme.dim;
+            font-size: 0.85rem;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            alignment: start;
+            TextButton { text: "Choose\u{2026}"; clicked => { root.pick(); } }
+            TextButton { text: "Reload"; enabled: root.has-file; clicked => { root.reload(); } }
+            TextButton { text: "Clear"; enabled: root.has-file; clicked => { root.clear(); } }
+        }
+        if root.status != "": Text { text: root.status; color: root.warn ? Theme.warn : #82beaf; font-size: 0.85rem; wrap: word-wrap; }
+        if root.note != "": Text { text: root.note; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+    }
+}
+
+// Metadata Filter: the keyword text (Keyword measure only) and what the node keeps.
+export component FilterCard inherits Rectangle {
+    in property <bool> keyword;
+    in property <string> text;
+    in property <string> hint;
+    callback committed(string);
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.25rem;
+        if root.keyword: Text { text: "Keyword"; color: Theme.text; font-size: 0.95rem; }
+        if root.keyword: CommitEdit {
+            text: root.text;
+            placeholder: "keyword to look for (empty: any keyword)";
+            committed(t) => { root.committed(t); }
+        }
+        Text { text: root.hint; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+    }
+}
+
+// Split by Metadata: the named ranges (or keywords).
+export component SplitCard inherits Rectangle {
+    in property <bool> keyword;
+    in property <[RangeItem]> rows;
+    in property <string> message;
+    in property <string> hint;
+    in property <bool> can-add;
+    callback edit(int, int, string);
+    callback add;
+    callback remove(int);
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.3rem;
+        Text { text: root.keyword ? "Keywords" : "Ranges"; color: Theme.text; font-size: 1rem; font-weight: 700; }
+        Text { text: root.hint; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+        for r[i] in root.rows: VerticalLayout {
+            spacing: 0.15rem;
+            HorizontalLayout {
+                spacing: 0.3rem;
+                CommitEdit {
+                    horizontal-stretch: 1;
+                    text: r.name;
+                    placeholder: root.keyword ? "Keyword" : "Name";
+                    committed(t) => { root.edit(i, 0, t); }
+                }
+                DeleteButton { clicked => { root.remove(i); } }
+            }
+            if !root.keyword: HorizontalLayout {
+                spacing: 0.3rem;
+                Text { text: "Min"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
+                CommitEdit { horizontal-stretch: 1; text: r.lo; committed(t) => { root.edit(i, 1, t); } }
+                Text { text: "Max"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
+                CommitEdit { horizontal-stretch: 1; text: r.hi; committed(t) => { root.edit(i, 2, t); } }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            TextButton { text: root.keyword ? "Add keyword" : "Add range"; enabled: root.can-add; clicked => { root.add(); } }
+        }
+        if root.message != "": Text { text: root.message; color: Theme.warn; font-size: 0.85rem; wrap: word-wrap; }
+    }
+}
+
+// One layer of a Layer node. The bottom layer defines the canvas: only its opacity applies.
+component LayerCard inherits Rectangle {
+    in property <LayerItem> l;
+    in property <[string]> blends;
+    in property <[string]> fits;
+    in property <[string]> filters;
+    callback change(int, float);
+    callback typed(string);
+    callback reset;
+    callback remove;
+    callback gesture(bool);
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.3rem;
+        HorizontalLayout {
+            spacing: 0.4rem;
+            RgSwitch { checked: root.l.active; toggled(on) => { root.change(0, on ? 1 : 0); } }
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.l.title;
+                    color: root.l.modified ? Theme.warn : Theme.text;
+                    font-size: 0.95rem;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                TouchArea { double-clicked => { root.reset(); } }
+            }
+            DeleteButton { enabled: root.l.removable; clicked => { root.remove(); } }
+        }
+        if root.l.active && !root.l.bottom: VerticalLayout {
+            spacing: 0.15rem;
+            Text { text: "Blend mode"; color: Theme.text; font-size: 0.95rem; }
+            RgDropdown { choices: root.blends; current: root.l.blend; picked(c) => { root.change(1, c); } }
+        }
+        if root.l.active: RgParamSlider {
+            label: "Opacity";
+            text: root.l.opacity-text;
+            value: root.l.opacity;
+            minimum: 0;
+            maximum: 1;
+            default-value: 1;
+            edited(v) => { root.change(2, v); }
+            text-edited(t) => { root.typed(t); }
+            gesture(g) => { root.gesture(g); }
+        }
+        if root.l.active && !root.l.bottom: VerticalLayout {
+            spacing: 0.15rem;
+            Text { text: "Fit"; color: Theme.text; font-size: 0.95rem; }
+            RgDropdown { choices: root.fits; current: root.l.fit; picked(c) => { root.change(3, c); } }
+            Text { text: "Filter"; color: Theme.text; font-size: 0.95rem; }
+            RgDropdown { choices: root.filters; current: root.l.filter; picked(c) => { root.change(4, c); } }
+        }
+        if root.l.bottom: Text {
+            text: "The bottom layer defines the canvas: its size is the size of the result, and nothing lies below it to blend with.";
+            color: Theme.dim;
+            font-size: 0.75rem;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// Layer node: the stack (top layer first) and Add layer.
+export component LayersSection inherits VerticalLayout {
+    in property <[LayerItem]> layers;
+    in property <[string]> blends;
+    in property <[string]> fits;
+    in property <[string]> filters;
+    in property <string> note;
+    in property <bool> warn;
+    callback change(int, int, float);
+    callback typed(int, string);
+    callback reset(int);
+    callback remove(int);
+    callback add;
+    callback gesture(bool);
+    spacing: 0.4rem;
+    if root.note != "": Text { text: root.note; color: root.warn ? Theme.warn : Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
+    for l[i] in root.layers: LayerCard {
+        l: l;
+        blends: root.blends;
+        fits: root.fits;
+        filters: root.filters;
+        change(field, v) => { root.change(l.pos, field, v); }
+        typed(t) => { root.typed(l.pos, t); }
+        reset => { root.reset(l.pos); }
+        remove => { root.remove(l.pos); }
+        gesture(g) => { root.gesture(g); }
+    }
+    HorizontalLayout {
+        alignment: start;
+        TextButton { text: "Add layer"; clicked => { root.add(); } }
+    }
+}
+
+// Draw node: brush settings, stroke count, Undo last / Clear all. The brush tool itself paints in the viewer.
+export component DrawCard inherits Rectangle {
+    in property <[ParamItem]> params;
+    in property <string> count;
+    in property <string> note;
+    in property <bool> note-warn;
+    in property <bool> can-undo;
+    in property <bool> confirm;
+    in property <string> hint;
+    callback change(int, float);
+    callback change-text(int, string);
+    callback undo;
+    callback clear;
+    callback clear-yes;
+    callback clear-cancel;
+    callback gesture(bool);
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.35rem;
+        Text { text: "Brush"; color: Theme.text; font-size: 1rem; font-weight: 700; }
+        if root.note != "": Text { text: root.note; color: root.note-warn ? Theme.warn : Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+        for p[i] in root.params: ParamView {
+            p: p;
+            edited(v) => { root.change(i, v); }
+            text-edited(t) => { root.change-text(i, t); }
+            gesture(g) => { root.gesture(g); }
+        }
+        Text { text: root.count; color: #82beaf; font-size: 0.85rem; }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            alignment: start;
+            TextButton { text: "Undo last stroke"; enabled: root.can-undo; clicked => { root.undo(); } }
+            TextButton { text: "Clear all\u{2026}"; enabled: root.can-undo && !root.confirm; clicked => { root.clear(); } }
+        }
+        if root.confirm: VerticalLayout {
+            spacing: 0.25rem;
+            Text { text: "Remove all strokes of this image?"; color: Theme.warn; font-size: 0.85rem; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 0.3rem;
+                alignment: start;
+                TextButton { text: "Yes, clear"; clicked => { root.clear-yes(); } }
+                TextButton { text: "Cancel"; clicked => { root.clear-cancel(); } }
+            }
+        }
+        Text { text: root.hint; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+    }
+}
+
+// Capture EV node: what the file says (ISO, shutter, aperture, flash) and the absolute EV100 of the image.
+export component CaptureInfoCard inherits Rectangle {
+    in property <[InfoRow]> rows;
+    in property <[ParamItem]> ev;
+    in property <string> line;
+    in property <bool> warn;
+    callback ev-set(float);
+    callback ev-text(string);
+    callback gesture(bool);
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.25rem;
+        Text { text: "Capture exposure value"; color: Theme.text; font-size: 1rem; font-weight: 700; }
+        for r in root.rows: HorizontalLayout {
+            spacing: 0.4rem;
+            Text { text: r.key; color: Theme.dim; font-size: 0.85rem; width: 40%; overflow: elide; }
+            Text { text: r.value; color: Theme.text; font-size: 0.85rem; overflow: elide; }
+        }
+        for p in root.ev: ParamView {
+            p: p;
+            edited(v) => { root.ev-set(v); }
+            text-edited(t) => { root.ev-text(t); }
+            gesture(g) => { root.gesture(g); }
+        }
+        Text { text: root.line; color: root.warn ? Theme.warn : Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+    }
+}
+
+// A node inside a group: publish one of its parameters (or the whole node) on the group, or take one
+// back. The first entry is the heading of the list (picking it does nothing).
+export component PublishCard inherits Rectangle {
+    in property <[string]> choices;
+    callback picked(int);
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        RgDropdown { choices: root.choices; current: 0; picked(c) => { root.picked(c); } }
+    }
+}

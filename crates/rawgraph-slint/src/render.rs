@@ -89,6 +89,8 @@ struct RequestKey {
     secondary: Option<DisplayProfile>,
     /// Scope sampling step (a frequency scope needs every pixel: a new render).
     step: usize,
+    /// Moves when a LUT file was loaded, changed on disk or reloaded (`rawgraph_core::lut::generation`).
+    lut: u64,
 }
 
 pub struct Renderer {
@@ -439,6 +441,7 @@ impl Renderer {
             profile: viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone(),
             secondary: self.secondary.lock().unwrap_or_else(PoisonError::into_inner).clone(),
             step: crate::scopes::sample_step(),
+            lut: rawgraph_core::lut::generation(),
             graph,
             node,
             image,
@@ -489,12 +492,13 @@ mod tests {
     fn a_repeated_request_is_dropped_but_any_change_renders() {
         let mut graph = Graph::default();
         let node = graph.add_node(rawgraph_core::NodeKind::Exposure, [0.0, 0.0]);
-        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2 };
+        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2, lut: 0 };
         assert!(is_new_request(None, &key));
         assert!(!is_new_request(Some(&key), &key.clone()), "same picture again: keep the running render");
         assert!(is_new_request(Some(&key), &RequestKey { image: ImageId(2), ..key.clone() }));
         assert!(is_new_request(Some(&key), &RequestKey { revision: 7, ..key.clone() }), "a new Live Capture frame");
         assert!(is_new_request(Some(&key), &RequestKey { step: 1, ..key.clone() }), "frequency scope needs every pixel");
+        assert!(is_new_request(Some(&key), &RequestKey { lut: 3, ..key.clone() }), "a LUT file was loaded or reloaded");
         let mut p3 = DisplayProfile::srgb();
         p3.name = "P3".into();
         p3.matrix[0][1] = 0.1;

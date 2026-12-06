@@ -1,6 +1,14 @@
 //! Controls extras that are not parameter rows: the Source folder card (folder, picker, image
-//! count) and the one-line note of kinds whose egui editor is not ported yet (`controls::note`).
-//! Ported from `rawgraph-app/src/node_ui.rs::source_section`. UI state is `ControlsState`.
+//! count, include subfolders) and the one-line note of kinds whose egui editor is not ported yet
+//! (`controls::note`). The other node sections (LUT, Layer, Metadata Filter / Split, Draw, Capture
+//! EV, Lens / Merge notes, publish to group) are in `sections.rs`; the range table rules in
+//! `ranges_logic.rs`. Ported from `rawgraph-app/src/node_ui.rs::source_section`. UI state is
+//! `ControlsState`.
+
+mod ranges_logic;
+mod sections;
+
+pub use sections::after_row;
 
 use rawgraph_core::graph::path_in_folder;
 use rawgraph_core::{ImageId, Mode, Node, NodeData, NodeKind};
@@ -103,11 +111,13 @@ pub fn refresh(ui: &MainWindow, app: &App) {
             s.set_source_path(v.path.into());
             s.set_source_count(v.count.into());
             s.set_source_has_folder(v.has_folder);
+            s.set_source_recursive(app.graph().zip(app.node).and_then(|(g, id)| g.node(id)).is_some_and(folder_of_recursive));
         }
         None => s.set_source_shown(false),
     }
     let note = app.node.and_then(|id| app.graph()?.node(id)).filter(|n| n.group().is_none()).and_then(|n| controls::note(n.kind));
     s.set_note(note.unwrap_or("").into());
+    sections::refresh(ui, app);
 }
 
 fn after_change(ui: &MainWindow, c: &mut Ctx) {
@@ -118,6 +128,7 @@ fn after_change(ui: &MainWindow, c: &mut Ctx) {
 }
 
 pub fn wire(ui: &MainWindow, ctx: &Shared) {
+    sections::wire(ui, ctx);
     let s = ui.global::<ControlsState>();
     s.on_source_pick({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
