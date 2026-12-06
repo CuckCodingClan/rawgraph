@@ -163,7 +163,7 @@ fn search_from_key(ui: &MainWindow, c: &mut Ctx, ctrl: bool) {
     open_search(ui, c, p, c.graph.inter.view.to_graph(p), None, None);
 }
 
-fn say(ui: &MainWindow, c: &mut Ctx, text: String) {
+pub fn say(ui: &MainWindow, c: &mut Ctx, text: String) {
     c.app.status = text.clone();
     ui.set_status(text.into());
 }
@@ -327,7 +327,7 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
     }
 }
 
-fn open_group(ui: &MainWindow, c: &mut Ctx, id: NodeId) {
+pub fn open_group(ui: &MainWindow, c: &mut Ctx, id: NodeId) {
     let Some(g) = c.app.graph() else { return };
     if !c.graph.nav.open(g, id) {
         return;
@@ -419,6 +419,8 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
         } else if let Some(up) = c.graph.nav.depth().checked_sub(1) {
             go_to_depth(ui, c, up);
         }
+    } else if text == "\n" || text == "\r" {
+        open_selected_group(ui, c);
     } else if ctrl {
         match ctrl_letter(text) {
             Some('d') => bypass_selection(ui, c),
@@ -427,19 +429,59 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
             Some('y') => redo(ui, c),
             Some('c') => copy_selection(ui, c),
             Some('v') => paste(ui, c),
+            Some('g') if shift => ungroup_selection(ui, c),
             Some('g') => group_selection(ui, c),
-            Some('a') => {
-                let ids: Vec<NodeId> = c.graph.geo.nodes.iter().map(|n| n.id).collect();
-                c.graph.sel.set(ids);
-                refresh_graph(ui, c);
-                sync_primary(ui, c);
-            }
+            Some('x') => cut_selection(ui, c),
+            Some('a') => select_all(ui, c),
             _ => {}
         }
     }
 }
 
-fn delete_selection(ui: &MainWindow, c: &mut Ctx) {
+/// Copies the selected boxes, then removes them.
+pub fn cut_selection(ui: &MainWindow, c: &mut Ctx) {
+    copy_selection(ui, c);
+    delete_selection(ui, c);
+}
+
+/// Selects every box of the open level (Ctrl+A, Edit menu).
+pub fn select_all(ui: &MainWindow, c: &mut Ctx) {
+    let ids: Vec<NodeId> = c.graph.geo.nodes.iter().map(|n| n.id).collect();
+    c.graph.sel.set(ids);
+    refresh_graph(ui, c);
+    sync_primary(ui, c);
+}
+
+/// Dissolves the selected group (Graph menu); says why when the selection is not one group.
+pub fn ungroup_selection(ui: &MainWindow, c: &mut Ctx) {
+    let Some(id) = c.graph.sel.primary().filter(|id| c.app.graph().and_then(|g| g.node(*id)).is_some_and(|n| n.group().is_some())) else {
+        return say(ui, c, "Select a group to ungroup".into());
+    };
+    match c.app.edit_graph(|g| graph_edit::ungroup(g, id)) {
+        Ok(members) => {
+            c.graph.sel.set(members);
+            graph_edited(ui, c);
+        }
+        Err(e) => say(ui, c, e),
+    }
+}
+
+/// Opens the selected group (Graph menu, Enter); says why when the selection is not one group.
+pub fn open_selected_group(ui: &MainWindow, c: &mut Ctx) {
+    match c.graph.sel.primary().filter(|id| c.app.graph().and_then(|g| g.node(*id)).is_some_and(|n| n.group().is_some())) {
+        Some(id) => open_group(ui, c, id),
+        None => say(ui, c, "Select a group to open".into()),
+    }
+}
+
+/// Leaves the open group (Graph menu, Esc).
+pub fn up_one_level(ui: &MainWindow, c: &mut Ctx) {
+    if let Some(up) = c.graph.nav.depth().checked_sub(1) {
+        go_to_depth(ui, c, up);
+    }
+}
+
+pub fn delete_selection(ui: &MainWindow, c: &mut Ctx) {
     if let Some(edge) = c.graph.wire.take() {
         if c.app.disconnect(edge) {
             graph_edited(ui, c);
@@ -457,7 +499,7 @@ fn delete_selection(ui: &MainWindow, c: &mut Ctx) {
     }
 }
 
-fn bypass_selection(ui: &MainWindow, c: &mut Ctx) {
+pub fn bypass_selection(ui: &MainWindow, c: &mut Ctx) {
     // All selected boxes get the opposite of the primary one's state.
     let ids = c.graph.sel.ids().to_vec();
     let Some(now) = c.graph.sel.primary().and_then(|p| c.app.graph().map(|g| g.is_bypassed(p))) else { return };
@@ -473,7 +515,7 @@ fn bypass_selection(ui: &MainWindow, c: &mut Ctx) {
     }
 }
 
-fn undo(ui: &MainWindow, c: &mut Ctx) {
+pub fn undo(ui: &MainWindow, c: &mut Ctx) {
     // Edits not yet committed (a slider moved a moment ago) become their own step first.
     if let Some(g) = c.app.project.as_ref().map(|p| &p.graph) {
         c.graph.history.commit(g);
@@ -487,7 +529,7 @@ fn undo(ui: &MainWindow, c: &mut Ctx) {
     }
 }
 
-fn redo(ui: &MainWindow, c: &mut Ctx) {
+pub fn redo(ui: &MainWindow, c: &mut Ctx) {
     match c.graph.history.redo() {
         Some(g) => {
             c.app.replace_graph(g);
@@ -504,7 +546,7 @@ fn graph_edited_restored(ui: &MainWindow, c: &mut Ctx) {
     request_render(c);
 }
 
-fn copy_selection(ui: &MainWindow, c: &mut Ctx) {
+pub fn copy_selection(ui: &MainWindow, c: &mut Ctx) {
     let Some(g) = c.app.graph() else { return };
     match graph_edit::copy(g, c.graph.sel.ids()) {
         Some(sub) => {
@@ -517,7 +559,7 @@ fn copy_selection(ui: &MainWindow, c: &mut Ctx) {
     }
 }
 
-fn paste(ui: &MainWindow, c: &mut Ctx) {
+pub fn paste(ui: &MainWindow, c: &mut Ctx) {
     let Some(sub) = c.graph.clip.clone() else { return say(ui, c, "Nothing copied".into()) };
     // Under the pointer when it is over the canvas, else shifted from the originals.
     let inside = c.graph.mouse.filter(|m| m[0] >= 0.0 && m[1] >= 0.0 && m[0] <= c.graph.canvas[0] && m[1] <= c.graph.canvas[1]);
@@ -535,7 +577,7 @@ fn paste(ui: &MainWindow, c: &mut Ctx) {
     }
 }
 
-fn group_selection(ui: &MainWindow, c: &mut Ctx) {
+pub fn group_selection(ui: &MainWindow, c: &mut Ctx) {
     let ids = c.graph.sel.ids().to_vec();
     match c.app.edit_graph(|g| graph_edit::group(g, &ids)) {
         Ok(id) => {

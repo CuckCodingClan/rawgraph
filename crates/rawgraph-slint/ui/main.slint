@@ -7,6 +7,7 @@ import { DropdownLogic } from "dropdown.slint";
 import { Viewer, ViewerLogic } from "viewer.slint";
 import { ScopesPanel, ScopesState } from "scopes.slint";
 import { ScopeSlot, ReadoutSpan } from "scope_parts.slint";
+import { AppMenuBar, TopMenu, TopMenuItem } from "menubar.slint";
 import { Gallery } from "gallery.slint";
 import { GalleryInfo } from "gallery_info.slint";
 import { MetadataPanel } from "metadata.slint";
@@ -17,7 +18,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState }
+export { TopMenu, TopMenuItem, ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -113,6 +114,9 @@ export component MainWindow inherits Window {
     callback feed-select(string);
     callback feed-close;
     callback toggle-panel(int);
+    // Top menu bar (src/menu.rs builds the entries and dispatches the clicked id).
+    in property <[TopMenu]> menus;
+    callback menu-action(string);
     // Split index (0 Gallery, 1 Right, 2 Graph, 3 Scopes, 4 Metadata) and the growth of that panel as a fraction.
     callback drag-split(int, float);
     callback open-project(string);
@@ -179,6 +183,15 @@ export component MainWindow inherits Window {
                 padding-top: 3px;
                 padding-bottom: 3px;
                 spacing: Theme.s2;
+                AppMenuBar {
+                    menus: root.menus;
+                    show-gallery: root.show-gallery;
+                    show-scopes: root.show-scopes;
+                    show-metadata: root.show-metadata;
+                    show-controls: root.show-controls;
+                    feed-open: root.feed-open;
+                    action(id) => { root.menu-action(id); }
+                }
                 // The status bar's home icon opens the project picker; no duplicate glyph here.
                 Text {
                     text: root.project-name == "" ? "RawGraph" : root.project-name;
