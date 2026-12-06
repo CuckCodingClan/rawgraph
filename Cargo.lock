@@ -5162,6 +5162,7 @@ dependencies = [
 name = "rawgraph-slint"
 version = "26.11.3"
 dependencies = [
+ "arboard",
  "image",
  "pollster",
  "raw-window-handle",

@@ -110,6 +110,8 @@ pub struct App {
     pub project: Option<Project>,
     pub name: String,
     pub image: Option<ImageId>,
+    /// Ctrl/Shift selection of gallery images (session only); see `gallery::effective_selection`.
+    pub sel: std::collections::BTreeSet<ImageId>,
     pub node: Option<NodeId>,
     pub live: LiveSave,
     pub dirty: bool,
@@ -129,7 +131,7 @@ pub struct App {
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default() }
+        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default() }
     }
 
     /// True while the members of the viewer's node are not known yet (a node was just selected and
@@ -142,51 +144,79 @@ impl App {
     pub fn visible(&self) -> Vec<ImageId> {
         let Some(p) = self.project.as_ref() else { return Vec::new() };
         let Some(members) = self.collection.as_ref().filter(|(node, _)| Some(*node) == self.node).map(|(_, members)| members) else { return Vec::new() };
-        let mut ids = p.filter(&self.view.filter());
-        ids.retain(|id| members.contains(id));
-        if let Some(label) = self.view.label_filter() {
-            ids.retain(|id| p.image(*id).is_some_and(|e| e.color_label == Some(label)));
-        }
-        p.sorted(&ids, self.view.sort_key(), self.view.descending)
+        self.view.select(p, members)
     }
 
-    /// Sets the rating (0..=5) of the current image. True when it changed.
+    /// The images edits and the keyword panel work on: the Ctrl/Shift selection while the viewed
+    /// image is in it, otherwise the viewed image.
+    pub fn selection(&self) -> Vec<ImageId> {
+        let Some(p) = self.project.as_ref() else { return Vec::new() };
+        let mut ids = crate::gallery::effective_selection(self.image, &self.sel);
+        ids.retain(|id| p.image(*id).is_some());
+        ids
+    }
+
+    /// Runs `f` on every selected entry; true (and the project is dirty) when one of them changed.
+    fn edit_selection(&mut self, f: impl Fn(&mut rawgraph_project::ImageEntry) -> bool) -> bool {
+        let ids = self.selection();
+        let Some(p) = self.project.as_mut() else { return false };
+        let mut changed = false;
+        for id in ids {
+            if let Some(e) = p.image_mut(id) {
+                changed |= f(e);
+            }
+        }
+        if changed {
+            self.touch();
+        }
+        changed
+    }
+
+    /// Sets the rating (0..=5) of the selected images. True when something changed.
     pub fn set_rating(&mut self, rating: u8) -> bool {
         let rating = rating.min(5);
-        let Some(e) = self.image.and_then(|id| self.project.as_mut()?.image_mut(id)) else { return false };
-        if e.rating == rating {
-            return false;
-        }
-        e.rating = rating;
-        self.touch();
-        true
+        self.edit_selection(|e| std::mem::replace(&mut e.rating, rating) != rating)
     }
 
     pub fn set_flag(&mut self, flag: Flag) -> bool {
-        let Some(e) = self.image.and_then(|id| self.project.as_mut()?.image_mut(id)) else { return false };
-        if e.flag == flag {
-            return false;
-        }
-        e.flag = flag;
-        self.touch();
-        true
+        self.edit_selection(|e| std::mem::replace(&mut e.flag, flag) != flag)
     }
 
-    /// Sets the label of the current image, or clears it when it already has that label.
+    /// Sets the label of the selected images, or clears it when every one of them has it already.
     pub fn toggle_label(&mut self, label: ColorLabel) -> bool {
-        let Some(e) = self.image.and_then(|id| self.project.as_mut()?.image_mut(id)) else { return false };
-        e.color_label = if e.color_label == Some(label) { None } else { Some(label) };
-        self.touch();
-        true
+        let target = {
+            let Some(p) = self.project.as_ref() else { return false };
+            crate::gallery::label_target(self.selection().into_iter().filter_map(|id| p.image(id)).map(|e| e.color_label), label)
+        };
+        self.edit_selection(|e| std::mem::replace(&mut e.color_label, target) != target)
     }
 
-    /// Runs an edit on the current image; true when something changed.
+    pub fn clear_label(&mut self) -> bool {
+        self.edit_selection(|e| e.color_label.take().is_some())
+    }
+
+    /// Runs an edit on the selected images; true when something changed.
     pub fn apply(&mut self, cmd: Command) -> bool {
         match cmd {
             Command::Rating(r) => self.set_rating(r),
             Command::Flag(f) => self.set_flag(f),
             Command::ToggleLabel(l) => self.toggle_label(l),
+            Command::ClearLabel => self.clear_label(),
         }
+    }
+
+    /// Removes the selected images whose file is missing from the project (files are never touched; a
+    /// present file would come back with the next folder sync). Returns the removed ones.
+    pub fn remove_selected(&mut self) -> Vec<ImageId> {
+        let Some(p) = self.project.as_ref() else { return Vec::new() };
+        let ids: Vec<ImageId> = self.selection().into_iter().filter(|id| p.image(*id).is_some_and(|e| e.missing)).collect();
+        let Some(p) = self.project.as_mut() else { return Vec::new() };
+        if ids.is_empty() || p.remove_images(&ids) == 0 {
+            return Vec::new();
+        }
+        self.sel.clear();
+        self.touch();
+        ids
     }
 
     pub fn list(&self) -> Result<Vec<ProjectInfo>, String> {
@@ -208,6 +238,7 @@ impl App {
         self.node = project.resume_node.filter(|n| project.graph.node(*n).is_some()).or_else(|| default_node(&project.graph));
         self.name = name.to_owned();
         self.collection = None;
+        self.sel.clear();
         self.project = Some(project);
         self.dirty = false;
         self.resume_dirty = false;
@@ -732,7 +763,7 @@ mod tests {
         assert_eq!(app.visible(), vec![ids[0]]);
         app.view = View { label: 1, ..View::default() };
         assert!(app.visible().is_empty());
-        app.view = View { sort: 2, descending: true, ..View::default() };
+        app.view = View { sort: 5, descending: true, ..View::default() };
         assert_eq!(app.visible()[..2], [ids[0], ids[1]]);
         app.collection = Some((app.node.unwrap(), [ids[1]].into_iter().collect()));
         app.view = View::default();

@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, GalleryItem } from "types.slint";
 import { IconButton, Icons, PanelHeader, RgIcon } from "widgets.slint";
+import { GalleryState } from "gallery_state.slint";
 
 component Chip inherits Rectangle {
     in property <string> text;
@@ -19,21 +20,69 @@ component Chip inherits Rectangle {
         spacing: Theme.s2;
         alignment: center;
         if root.dot != transparent: Rectangle { width: 8px; height: 8px; y: (parent.height - self.height) / 2; border-radius: 4px; background: root.dot; }
-        Text { text: root.text; color: root.on ? Theme.accent : Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+        Text { text: root.text; color: root.on ? Theme.accent : Theme.dim; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; }
         if root.arrow: RgIcon { source: Icons.chevron-down; tint: root.on ? Theme.accent : Theme.dim; width: 9px; height: 9px; y: (parent.height - self.height) / 2; }
     }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
+// Row of a popup list: text, optional check mark, optional right-aligned note.
+component PopRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <bool> danger;
+    in property <string> note;
+    in property <length> indent: 0px;
+    callback clicked;
+    height: 22px;
+    border-radius: Theme.radius-s;
+    background: root.enabled && pa.has-hover ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: Theme.s3 + root.indent;
+        padding-right: Theme.s3;
+        spacing: Theme.s2;
+        Text { text: root.checked ? "✓" : ""; width: 12px; color: Theme.accent; font-size: Theme.font-s; vertical-alignment: center; }
+        Text {
+            text: root.text;
+            color: !root.enabled ? Theme.dim : root.danger ? #e07070 : Theme.text;
+            opacity: root.enabled ? 1.0 : 0.6;
+            font-size: Theme.font-s;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.note != "": Text { text: root.note; color: Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+    }
+    pa := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Small text button of the context menu rows (rating numbers, flag names).
+component MiniButton inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Theme.text;
+    callback clicked;
+    height: 22px;
+    min-width: 22px;
+    border-radius: Theme.radius-s;
+    background: ma.has-hover ? Theme.hover : transparent;
+    Text { text: root.text; color: root.tint; font-size: Theme.font-s; horizontal-alignment: center; vertical-alignment: center; }
+    ma := TouchArea { clicked => { root.clicked(); } }
+}
+
 // One thumbnail: picture fills the tile (aspect kept), name on hover (or while there is no picture),
 // flag top left, colour label top right, stars bottom left, accent border when selected.
+// A missing file shows a dimmed tile with a MISSING badge.
 component Tile inherits Rectangle {
     in property <GalleryItem> item;
-    callback clicked;
+    // Left press with (Ctrl or Cmd, Shift) held.
+    callback clicked(bool, bool);
+    // Right press at a position in window coordinates.
+    callback context(length, length);
     background: Theme.viewer;
     border-radius: 3px;
     clip: true;
-    opacity: root.item.flag == -1 ? 0.55 : 1.0;
+    opacity: root.item.flag == -1 || root.item.missing ? 0.55 : 1.0;
 
     pure function label-color(l: int) -> color {
         return l == 1 ? #e05555 : l == 2 ? #e0c040 : l == 3 ? #4cb860 : l == 4 ? #4c8ce0 : l == 5 ? #a060d8 : transparent;
@@ -58,6 +107,15 @@ component Tile inherits Rectangle {
         overflow: elide;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+    if root.item.missing: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(root.width - 8px, 64px);
+        height: 16px;
+        border-radius: 3px;
+        background: #b04030;
+        Text { text: "MISSING"; color: white; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
     }
     // Name on hover, bottom strip
     if ta.has-hover && root.item.has-thumb: Rectangle {
@@ -117,14 +175,22 @@ component Tile inherits Rectangle {
         border-width: root.item.selected ? 2px : 0px;
         border-color: Theme.accent;
     }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    ta := TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                if e.button == PointerEventButton.left {
+                    root.clicked(e.modifiers.control || e.modifiers.meta, e.modifiers.shift);
+                } else if e.button == PointerEventButton.right {
+                    root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
 }
 
-// Vertical thumbnail grid with a compact two-row filter + sort bar. Place it in a column of any width and height
+// Vertical thumbnail grid with a compact filter + sort bar. Place it in a column of any width and height
 // (width and height come from the parent): 1 tile per row when narrower than 200 px, 2 up to 320 px, else 3.
-// Filter state lives here; every change is reported with filter-changed (integers as in gallery.rs):
-// rating 0..5 (minimum), flag 0 any / 1 pick / 2 reject / 3 unflagged, label 0 any / 1..5,
-// sort 0 name / 1 capture date / 2 rating.
+// The filter values live in GalleryState (src/gallery_glue.rs reads them on `filter-changed`).
 // visible-range(first, last) reports the rows on screen (last exclusive) so thumbnails load visible-first.
 export component Gallery inherits Rectangle {
     in property <[GalleryItem]> items;
@@ -136,14 +202,7 @@ export component Gallery inherits Rectangle {
     out property <int> columns: root.width < 200px ? 1 : root.width < 320px ? 2 : 3;
     callback select(int);
     callback key(string) -> bool;
-    callback filter-changed(int, int, int, int, bool);
     callback visible-range(int, int);
-
-    in-out property <int> min-rating: 0;
-    in-out property <int> flag: 0;
-    in-out property <int> label: 0;
-    in-out property <int> sort: 0;
-    in-out property <bool> descending: false;
 
     // Geometry derives from root.width only (never from the scroll view): no layout loop.
     property <length> pad: 8px;
@@ -156,16 +215,26 @@ export component Gallery inherits Rectangle {
     property <int> shown-rows: ceil(sv.height / root.pitch) + 1;
     property <int> first-visible: root.first-row * root.columns;
     property <int> last-visible: min(root.items.length, (root.first-row + root.shown-rows) * root.columns);
+    // Filter bar: three rows of 24 px.
+    property <length> bar-h: 3 * 24px + 2 * Theme.s2 + 2 * Theme.s2;
+    // Context menu state (set when it opens).
+    property <length> menu-x: 0px;
+    property <length> menu-y: 0px;
+    property <string> menu-name;
+    property <bool> menu-missing;
 
     pure function label-color(l: int) -> color {
         return l == 1 ? #e05555 : l == 2 ? #e0c040 : l == 3 ? #4cb860 : l == 4 ? #4c8ce0 : l == 5 ? #a060d8 : transparent;
+    }
+    pure function sort-name(i: int) -> string {
+        return i == 1 ? "Modified" : i == 2 ? "Captured" : i == 3 ? "ISO" : i == 4 ? "EV100" : i == 5 ? "Rating" : "Name";
     }
 
     background: Theme.panel;
     clip: true;
 
     function changed() {
-        root.filter-changed(root.min-rating, root.flag, root.label, root.sort, root.descending);
+        GalleryState.filter-changed();
     }
     function reveal() {
         if (root.selected-index < 0) {
@@ -194,6 +263,11 @@ export component Gallery inherits Rectangle {
         width: root.width;
         height: root.height;
         key-pressed(event) => {
+            // Ctrl+A selects every listed image (Linux delivers "a", Windows the control character).
+            if (event.modifiers.control && (event.text == "a" || event.text == "A" || event.text == "\u{1}")) {
+                GalleryState.select-all();
+                return accept;
+            }
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
                 return reject;
             }
@@ -227,9 +301,9 @@ export component Gallery inherits Rectangle {
                 icon: Icons.gallery;
                 Text { text: root.count-text; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
             }
-            // Filter bar: two compact rows (stars; flag / label / sort chips + direction icon).
+            // Filter bar: stars + flash + clear; flag / label / keywords; sort key + direction.
             if root.show-filters: Rectangle {
-                height: 2 * Theme.bar-h - Theme.s2;
+                height: root.bar-h;
                 background: Theme.panel-header;
                 VerticalLayout {
                     padding: Theme.s2;
@@ -238,49 +312,76 @@ export component Gallery inherits Rectangle {
                     spacing: Theme.s2;
                     HorizontalLayout {
                         spacing: 1px;
+                        height: 24px;
                         for s[k] in 5: Rectangle {
                             width: 16px;
                             Text {
-                                text: k < root.min-rating ? "★" : "☆";
+                                text: k < GalleryState.min-rating ? "★" : "☆";
                                 font-size: 15px;
-                                color: k < root.min-rating ? Theme.accent : #b0b5be;
+                                color: k < GalleryState.min-rating ? Theme.accent : #b0b5be;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                             TouchArea {
                                 clicked => {
                                     // Clicking the active minimum clears it.
-                                    root.min-rating = root.min-rating == k + 1 ? 0 : k + 1;
+                                    GalleryState.min-rating = GalleryState.min-rating == k + 1 ? 0 : k + 1;
                                     root.changed();
                                 }
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
+                        Chip {
+                            text: GalleryState.flash == 1 ? "Flash" : GalleryState.flash == 2 ? "No flash" : "Flash: any";
+                            arrow: false;
+                            on: GalleryState.flash != 0;
+                            clicked => { GalleryState.flash = Math.mod(GalleryState.flash + 1, 3); root.changed(); }
+                        }
+                        Rectangle {
+                            width: 26px;
+                            opacity: GalleryState.filters-active ? 1.0 : 0.35;
+                            IconButton {
+                                x: 2px;
+                                icon: Icons.reset;
+                                clicked => { if GalleryState.filters-active { GalleryState.clear-filters(); } }
+                            }
+                        }
                     }
                     HorizontalLayout {
                         spacing: Theme.s2;
+                        height: 24px;
                         Chip {
-                            text: root.flag == 1 ? "Pick" : root.flag == 2 ? "Reject" : root.flag == 3 ? "Unflagged" : "Flag";
-                            on: root.flag != 0;
-                            clicked => { root.flag = Math.mod(root.flag + 1, 4); root.changed(); }
+                            text: GalleryState.flag == 1 ? "Pick" : GalleryState.flag == 2 ? "Reject" : GalleryState.flag == 3 ? "Unflagged" : "Flag";
+                            on: GalleryState.flag != 0;
+                            clicked => { GalleryState.flag = Math.mod(GalleryState.flag + 1, 4); root.changed(); }
                         }
                         Chip {
-                            text: root.label == 0 ? "Label" : root.label == 1 ? "Red" : root.label == 2 ? "Yellow" : root.label == 3 ? "Green" : root.label == 4 ? "Blue" : "Purple";
-                            dot: root.label-color(root.label);
-                            on: root.label != 0;
-                            clicked => { root.label = Math.mod(root.label + 1, 6); root.changed(); }
+                            text: GalleryState.label == 0 ? "Label" : GalleryState.label == 1 ? "Red" : GalleryState.label == 2 ? "Yellow" : GalleryState.label == 3 ? "Green" : GalleryState.label == 4 ? "Blue" : "Purple";
+                            dot: root.label-color(GalleryState.label);
+                            on: GalleryState.label != 0;
+                            clicked => { GalleryState.label = Math.mod(GalleryState.label + 1, 6); root.changed(); }
                         }
+                        Chip {
+                            text: GalleryState.keyword-summary;
+                            on: GalleryState.keyword-active;
+                            horizontal-stretch: 1;
+                            clicked => { GalleryState.keyword-open(); kw-popup.show(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        height: 24px;
                         Rectangle { horizontal-stretch: 1; }
-                        // Sort group, right-aligned: label, key chip, direction.
                         if root.width >= 230px: Text { text: "Sort"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
                         Chip {
-                            text: root.sort == 1 ? "Date" : root.sort == 2 ? "Rating" : "Name";
-                            clicked => { root.sort = Math.mod(root.sort + 1, 3); root.changed(); }
+                            text: root.sort-name(GalleryState.sort);
+                            min-width: 70px;
+                            clicked => { sort-popup.show(); }
                         }
                         IconButton {
                             width: 22px;
-                            icon: root.descending ? Icons.sort-descending : Icons.sort-ascending;
-                            clicked => { root.descending = !root.descending; root.changed(); }
+                            icon: GalleryState.descending ? Icons.sort-descending : Icons.sort-ascending;
+                            clicked => { GalleryState.descending = !GalleryState.descending; root.changed(); }
                         }
                     }
                 }
@@ -294,6 +395,15 @@ export component Gallery inherits Rectangle {
                 interactive: true;
                 content-width: self.width;
                 content-height: root.rows * root.pitch + 2 * root.pad + 6px;
+                if root.items.length == 0: Text {
+                    x: root.pad;
+                    y: root.pad;
+                    width: sv.width - 2 * root.pad;
+                    text: GalleryState.empty-text;
+                    color: Theme.dim;
+                    font-size: Theme.font-s;
+                    wrap: word-wrap;
+                }
                 for entry[i] in root.items: Tile {
                     property <int> tile-row: floor(i / root.columns);
                     // Only tiles near the viewport are drawn.
@@ -303,7 +413,21 @@ export component Gallery inherits Rectangle {
                     width: root.tile-w;
                     height: root.tile-h;
                     item: entry;
-                    clicked => { root.select(i); fs.focus(); }
+                    clicked(ctrl, shift) => {
+                        GalleryState.tile-click(i, ctrl, shift);
+                        fs.focus();
+                    }
+                    context(px, py) => {
+                        // A right click outside the selection selects that tile first.
+                        if !entry.selected {
+                            GalleryState.tile-click(i, false, false);
+                        }
+                        root.menu-x = min(px - root.absolute-position.x, root.width - 196px);
+                        root.menu-y = py - root.absolute-position.y;
+                        root.menu-name = entry.name;
+                        root.menu-missing = entry.missing;
+                        ctx-popup.show();
+                    }
                 }
                 // Thin scrollbar (always shown while the content overflows): 6 px track + thumb, min thumb 32 px.
                 Rectangle {
@@ -327,6 +451,141 @@ export component Gallery inherits Rectangle {
             }
             // Separator against whatever sits below the gallery (the INFO header).
             Rectangle { height: 1px; background: Theme.line; }
+        }
+    }
+
+    // ---- popups (direct children of the root, never inside the tile repeater or a layout)
+    sort-popup := PopupWindow {
+        x: max(0px, root.width - 140px - Theme.s3);
+        y: Theme.header-h + root.bar-h - 2px;
+        width: 140px;
+        height: 6 * 22px + 8px;
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-m;
+            VerticalLayout {
+                padding: 3px;
+                for i in 6: PopRow {
+                    text: root.sort-name(i);
+                    checked: GalleryState.sort == i;
+                    clicked => { GalleryState.sort = i; root.changed(); sort-popup.close(); }
+                }
+            }
+        }
+    }
+
+    kw-popup := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: Theme.s3;
+        y: Theme.header-h + root.bar-h - 2px;
+        width: min(240px, max(160px, root.width - 2 * Theme.s3));
+        height: min(330px, max(160px, root.height - Theme.header-h - root.bar-h - 4px));
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-m;
+            VerticalLayout {
+                padding: 6px;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    height: 24px;
+                    Chip { text: "Any of them"; arrow: false; on: !GalleryState.keyword-all; horizontal-stretch: 1; clicked => { GalleryState.set-keyword-all(false); } }
+                    Chip { text: "All of them"; arrow: false; on: GalleryState.keyword-all; horizontal-stretch: 1; clicked => { GalleryState.set-keyword-all(true); } }
+                }
+                PopRow {
+                    text: "No keywords";
+                    checked: GalleryState.no-keywords;
+                    clicked => { GalleryState.set-no-keywords(!GalleryState.no-keywords); }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                if GalleryState.keyword-rows.length == 0: Text { text: "No image has keywords yet."; color: Theme.dim; font-size: Theme.font-s; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    VerticalLayout {
+                        spacing: 1px;
+                        for r in GalleryState.keyword-rows: PopRow {
+                            text: r.name;
+                            checked: r.on;
+                            indent: r.depth * 12px;
+                            note: "\{r.below}";
+                            clicked => { GalleryState.keyword-toggle(r.path); }
+                        }
+                    }
+                }
+                PopRow {
+                    text: "Clear keyword filter";
+                    enabled: GalleryState.keyword-active;
+                    clicked => { GalleryState.clear-keywords(); }
+                }
+            }
+        }
+    }
+
+    // Right-click menu of a tile: acts on the selection (a tile outside it was selected first).
+    ctx-popup := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 196px;
+        height: 8px + 22px + 3 * 28px + 9px + 2 * 22px + (root.menu-missing ? 2 * 22px : 0px);
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-m;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 0px;
+                Text {
+                    height: 22px;
+                    text: GalleryState.selected-count > 1 ? "\{GalleryState.selected-count} images" : root.menu-name;
+                    color: Theme.dim;
+                    font-size: Theme.font-xs;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 1px;
+                    alignment: center;
+                    for r in 6: MiniButton {
+                        text: r == 0 ? "–" : "\{r}★";
+                        width: 28px;
+                        tint: r == 0 ? Theme.dim : #e0b030;
+                        clicked => { GalleryState.menu-action(100 + r); ctx-popup.close(); }
+                    }
+                }
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 2px;
+                    alignment: center;
+                    MiniButton { text: "Pick"; width: 56px; tint: #4cb860; clicked => { GalleryState.menu-action(110); ctx-popup.close(); } }
+                    MiniButton { text: "Reject"; width: 56px; tint: #e07070; clicked => { GalleryState.menu-action(111); ctx-popup.close(); } }
+                    MiniButton { text: "Unflag"; width: 56px; clicked => { GalleryState.menu-action(112); ctx-popup.close(); } }
+                }
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 2px;
+                    alignment: center;
+                    for l in 5: MiniButton {
+                        text: "●";
+                        width: 24px;
+                        tint: root.label-color(l + 1);
+                        clicked => { GalleryState.menu-action(121 + l); ctx-popup.close(); }
+                    }
+                    MiniButton { text: "×"; width: 24px; tint: Theme.dim; clicked => { GalleryState.menu-action(120); ctx-popup.close(); } }
+                }
+                Rectangle { height: 9px; Rectangle { y: 4px; height: 1px; background: Theme.line; } }
+                PopRow { text: "Show in file manager"; clicked => { GalleryState.menu-action(200); ctx-popup.close(); } }
+                if root.menu-missing: PopRow { text: "Locate file…"; enabled: false; note: "soon"; }
+                if root.menu-missing: PopRow { text: "Relink folder…"; enabled: false; note: "soon"; }
+                PopRow { text: "Remove from project"; danger: true; clicked => { GalleryState.menu-action(210); ctx-popup.close(); } }
+            }
         }
     }
 }

@@ -257,10 +257,26 @@ pub fn detail_rows(data: &InspectedMetadata, search: &str, include_raw: bool) ->
     out
 }
 
-/// Plain text of the visible rows for the clipboard-style copy ("group<TAB>name<TAB>value").
-#[cfg(test)]
+/// Plain text of the rows for the clipboard, like the egui Copy: "group<TAB>name<TAB>value" per field
+/// (header rows set the group; summary rows have none and give "name<TAB>value").
 pub fn copy_text(rows: &[Row]) -> String {
-    rows.iter().filter(|r| !r.header).map(|r| format!("{}\t{}", r.label, r.value)).collect::<Vec<_>>().join("\n")
+    let mut group = "";
+    let mut lines = Vec::new();
+    for r in rows {
+        if r.header {
+            group = &r.label;
+        } else if group.is_empty() {
+            lines.push(format!("{}\t{}", r.label, r.value));
+        } else {
+            lines.push(format!("{group}\t{}\t{}", r.label, r.value));
+        }
+    }
+    lines.join("\n")
+}
+
+/// Puts `text` on the system clipboard.
+pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_owned())).map_err(|e| format!("Cannot copy: {e}"))
 }
 
 // ---------------------------------------------------------------- cache of inspected files
@@ -544,7 +560,8 @@ mod tests {
         let hit = detail_rows(&data, " EOS ", false);
         assert!(names(&hit).contains(&"EXIF: Image".to_owned()), "a search opens the raw groups");
         assert!(!names(&hit).contains(&"Lens".to_owned()));
-        assert_eq!(copy_text(&detail_rows(&data, "rf 50", false)), "Lens\tRF 50");
+        assert_eq!(copy_text(&detail_rows(&data, "rf 50", false)), "Lens\tLens\tRF 50");
+        assert_eq!(copy_text(&[row("", "Aperture", "f/2.8", false)]), "Aperture\tf/2.8");
     }
 
     #[test]
