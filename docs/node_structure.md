@@ -286,6 +286,17 @@ GPU preview: runs in the GPU tail unless an Amount map is connected (then the no
 | Clarity | `clarity` | 0 | -1 to 1 |
 | Texture | `texture` | 0 | -1 to 1 |
 
+### Dehaze (`Dehaze`)
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** Images: Images
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Amount | `amount` | 0 | -100 to 100 |
+
+Dark channel prior on scene-linear data: atmospheric light from the brightest 0.1 % of the patch dark channel, transmission `t = 1 - 0.95 * amount/100 * dark(I / A)` refined with a guided filter and clamped to 0.1 to 1, `J = (I - A) / t + A`. A negative amount blends uniformly toward the atmospheric light (adds haze, up to 60 %). Estimation runs on a reduced grid (about 960 px on the long edge, radii are fractions of the long edge), so preview and export agree. Amount 0 passes the image through unchanged. CPU base node (no GPU tail). Added without a graph format change: older files simply do not contain the kind.
+
 ## Develop
 
 ### Develop preset group
