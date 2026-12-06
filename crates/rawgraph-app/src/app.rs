@@ -3650,6 +3650,7 @@ impl eframe::App for App {
         self.poll_scan(&ctx);
         self.poll_capture_refresh();
         self.session.live.sync(&self.session.project.graph, &self.session.provider);
+        crate::vcam_ui::step(&mut self.session, &ctx);
         self.poll_export();
         self.advance_export_queue(&ctx);
         self.poll_dialog(&ctx);
@@ -3772,6 +3773,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         // A clean quit: the recovery copies of this session are not needed any more.
         rawgraph_engine::onnx::unload_models();
+        self.session.vcam.shutdown();
         self.shutdown();
     }
 

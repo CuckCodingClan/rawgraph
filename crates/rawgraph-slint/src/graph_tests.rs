@@ -330,6 +330,18 @@ fn dragging_between_ports_connects_in_either_direction_and_right_click_opens_men
     assert_eq!(i.press(&geo, &none, [60.0, 15.0], Button::Right, Mods::default(), 0), Action::NodeMenu(a, [60.0, 15.0]));
 }
 
+#[test]
+fn sink_nodes_are_drawn_as_sinks() {
+    let mut g = Graph::new();
+    let s = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let cam = g.add_node(NodeKind::VirtualWebcam, [300.0, 0.0]);
+    let out = g.add_node(NodeKind::Output, [600.0, 0.0]);
+    let geo = Geometry::from_graph(&g, None, &[]);
+    assert_eq!(geo.node(s).unwrap().role, Role::Source);
+    assert_eq!(geo.node(cam).unwrap().role, Role::Sink, "the Virtual Webcam only consumes");
+    assert_eq!(geo.node(out).unwrap().role, Role::Sink);
+}
+
 fn wire_mid(geo: &Geometry) -> P {
     bezier_at(&geo.wire_curve(0).unwrap(), 0.5)
 }

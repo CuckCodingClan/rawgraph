@@ -52,7 +52,7 @@ fn generator_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
 /// individual as a whole), and not for a Source, Merge or Live Capture, whose settings are
 /// collection-level.
 pub fn mode_switch_shown(kind: NodeKind, in_group: bool) -> bool {
-    !in_group && !matches!(kind, NodeKind::Source | NodeKind::Merge | NodeKind::LiveCapture)
+    !in_group && !matches!(kind, NodeKind::Source | NodeKind::Merge | NodeKind::LiveCapture | NodeKind::VirtualWebcam)
 }
 
 /// The line under the mode switch while a node is Individual; empty in All mode.
@@ -531,6 +531,7 @@ mod tests {
         assert!(!mode_switch_shown(NodeKind::Source, false));
         assert!(!mode_switch_shown(NodeKind::Merge, false));
         assert!(!mode_switch_shown(NodeKind::LiveCapture, false));
+        assert!(!mode_switch_shown(NodeKind::VirtualWebcam, false));
     }
 
     #[test]

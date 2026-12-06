@@ -23,6 +23,7 @@ rawgraph-io = { path = "../rawgraph-io" }
 rawgraph-project = { path = "../rawgraph-project" }
 rawgraph-scope-prep = { path = "../rawgraph-scope-prep" }
 rawgraph-scopes = { path = "../rawgraph-scopes" }
+rawgraph-vcam = { path = "../rawgraph-vcam" }
 # Same codec and features as rawgraph-io (JPEG thumbnails of the shared disk cache).
 arboard = { version = "3", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }

@@ -8,6 +8,7 @@ import { GradientEditor } from "gradient_editor.slint";
 import { RgColorPicker } from "color_picker.slint";
 import { RgAngleDial } from "angle_dial.slint";
 import { CapturePanel, CaptureState } from "capture.slint";
+import { VcamPanel, VcamState } from "vcam.slint";
 import { IconButton, RgIcon, Icons } from "widgets.slint";
 import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, FilterCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, LayerItem, RangeItem, InfoRow } from "node_sections.slint";
 
@@ -260,6 +261,7 @@ export component Controls inherits Rectangle {
                 alignment: start;
                 spacing: 0.8rem;
                 if CaptureState.shown: CapturePanel { }
+                if VcamState.shown: VcamPanel { }
                 if ControlsState.source-shown: SourceCard { }
                 if ControlsState.extra-note != "": Text { text: ControlsState.extra-note; color: ControlsState.extra-warn ? Theme.warn : Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
                 if ControlsState.lut-shown: LutCard {
