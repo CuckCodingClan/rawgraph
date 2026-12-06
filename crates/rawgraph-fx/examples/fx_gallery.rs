@@ -69,7 +69,7 @@ fn pair(name: &str, before: &ImageBuf, after: &ImageBuf) {
 
 
 fn stroke(points: &[[f32; 2]], radius: f32, hardness: f32, flow: f32, erase: bool) -> BrushStroke {
-    BrushStroke { points: points.to_vec(), radius, hardness, flow, erase }
+    BrushStroke { points: points.to_vec().into(), radius, hardness, flow, erase }
 }
 
 /// Soft S-shaped stroke, hard stroke crossing it, erase stroke through both, dabs.

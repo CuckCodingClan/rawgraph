@@ -255,8 +255,8 @@ fn brush_node(id: u64, invert: bool) -> Value {
 
 fn old_brush(w: u32, h: u32, invert: bool) -> Vec<f32> {
     let strokes = vec![
-        BrushStroke { points: vec![[0.2, 0.3], [0.7, 0.6]], radius: 0.12, hardness: 0.4, flow: 1.0, erase: false },
-        BrushStroke { points: vec![[0.5, 0.45]], radius: 0.05, hardness: 1.0, flow: 1.0, erase: true },
+        BrushStroke { points: vec![[0.2, 0.3], [0.7, 0.6]].into(), radius: 0.12, hardness: 0.4, flow: 1.0, erase: false },
+        BrushStroke { points: vec![[0.5, 0.45]].into(), radius: 0.05, hardness: 1.0, flow: 1.0, erase: true },
     ];
     fx::stroke_mask(w, h, &strokes, invert).data
 }

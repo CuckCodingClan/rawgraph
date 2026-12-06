@@ -12,6 +12,7 @@ mod brush;
 mod colour_range;
 mod color;
 mod curve;
+mod dehaze;
 mod geometry;
 mod grain;
 mod hdr;
@@ -29,6 +30,7 @@ mod util;
 pub use brush::stroke_mask;
 pub use color::color_wheels;
 pub use colour_range::{colour_range_mask, ColourRange};
+pub use dehaze::dehaze;
 pub use curve::{curve_eval, point_curve, CurveChannel};
 pub use geometry::{
     lens_manual, transform, transform_input_to_output, transform_output_to_input, transform_size, TransformParams,

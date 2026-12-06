@@ -233,6 +233,122 @@ mod memory_tests {
         assert!(h.redo().is_some());
     }
 
+    fn stroke(i: usize) -> BrushStroke {
+        BrushStroke { points: (0..40).map(|p| [(i % 89) as f32 / 89.0, p as f32 / 40.0]).collect(), radius: 0.01, hardness: 0.5, flow: 1.0, erase: false }
+    }
+
+    /// Adds stroke number `i` to the Draw node (image 1 for even, image 2 for odd `i`: the limit is
+    /// 2,000 strokes per image), the way the brush tool does it: read the list, push, store.
+    fn add_stroke(g: &mut Graph, draw: rawgraph_core::NodeId, i: usize) {
+        let image = ImageId(1 + (i % 2) as u64);
+        let mut list = match g.node(draw).unwrap().data(image) {
+            Some(NodeData::Strokes(v)) => v.clone(),
+            _ => Vec::new(),
+        };
+        list.push(stroke(i));
+        assert!(g.node_mut(draw).unwrap().set_data(image, Some(NodeData::Strokes(list))));
+    }
+
+    fn stroke_count(g: &Graph, draw: rawgraph_core::NodeId) -> usize {
+        [ImageId(1), ImageId(2)].into_iter().map(|im| if let Some(NodeData::Strokes(s)) = g.node(draw).unwrap().data(im) { s.len() } else { 0 }).sum()
+    }
+
+    /// `(unique, all)` point bytes held by the history: every point allocation once, and as if each
+    /// snapshot owned private copies (the old behaviour), plus the stroke list spine of all snapshots.
+    fn point_bytes(h: &History, draw: rawgraph_core::NodeId) -> (usize, usize, usize) {
+        let mut seen = HashSet::new();
+        let (mut unique, mut all, mut spine) = (0, 0, 0);
+        for g in snapshots(h) {
+            for im in [ImageId(1), ImageId(2)] {
+                let Some(NodeData::Strokes(list)) = g.node(draw).unwrap().data(im) else { continue };
+                spine += list.len() * std::mem::size_of::<BrushStroke>();
+                for k in list {
+                    all += k.points.len() * 8;
+                    if seen.insert(k.points.identity()) {
+                        unique += k.points.len() * 8;
+                    }
+                }
+            }
+        }
+        (unique, all, spine)
+    }
+
+    #[test]
+    fn three_thousand_single_stroke_steps_share_the_points() {
+        let mut g = Graph::new();
+        let draw = g.add_node(NodeKind::Draw, [0.0, 0.0]);
+        let mut h = History::new(&g);
+        for i in 0..3000 {
+            add_stroke(&mut g, draw, i);
+            assert!(h.commit_if_changed(&g, false));
+        }
+        assert_eq!(h.undo_len(), MAX_STEPS);
+        let (unique, all, spine) = point_bytes(&h, draw);
+        eprintln!("undo memory, 3000 strokes x 40 points added one per step, {MAX_STEPS} steps kept: points before (private copies) {all} bytes, after (shared) {unique} bytes, factor {:.0}; stroke list spines {spine} bytes", all as f64 / unique as f64);
+        assert_eq!(unique, 3000 * 40 * 8, "every stroke's points exist once");
+        assert!(all > unique * 50, "private copies would hold {all} bytes");
+        // The stroke before the last one is the very same allocation in the live graph and in the step before.
+        let before = h.undo.back().unwrap();
+        let (live, old) = (g.node(draw).unwrap().data(ImageId(1)), before.node(draw).unwrap().data(ImageId(1)));
+        let (Some(NodeData::Strokes(live)), Some(NodeData::Strokes(old))) = (live, old) else { panic!("no strokes") };
+        let old_stroke = old.last().unwrap();
+        assert!(live.iter().any(|k| k.points.identity() == old_stroke.points.identity()), "the prefix is shared");
+        assert_eq!(live.len(), 1500);
+    }
+
+    #[test]
+    fn undo_all_restores_the_original_redo_all_the_final_and_a_branch_drops_the_tail() {
+        let mut g = Graph::new();
+        let draw = g.add_node(NodeKind::Draw, [0.0, 0.0]);
+        let original = g.clone();
+        let mut h = History::new(&g);
+        let mut states = vec![g.clone()];
+        for i in 0..120 {
+            add_stroke(&mut g, draw, i);
+            assert!(h.commit_if_changed(&g, false));
+            states.push(g.clone());
+        }
+        let final_graph = g.clone();
+        let mut at = 120;
+        while let Some(prev) = h.undo() {
+            at -= 1;
+            assert_eq!(prev, states[at], "undo step to {at}");
+            assert_eq!(stroke_count(&prev, draw), at);
+        }
+        assert_eq!(at, 0);
+        assert_eq!(h.baseline, original);
+        while let Some(next) = h.redo() {
+            at += 1;
+            assert_eq!(next, states[at]);
+        }
+        assert_eq!(h.baseline, final_graph);
+        assert_eq!(serde_json::to_string(&h.baseline).unwrap(), serde_json::to_string(&final_graph).unwrap());
+        // Undo 10 steps, then a new edit: the redo tail is gone.
+        for _ in 0..10 {
+            g = h.undo().unwrap();
+        }
+        assert!(h.can_redo());
+        add_stroke(&mut g, draw, 999);
+        assert!(h.commit_if_changed(&g, false));
+        assert!(!h.can_redo() && h.redo().is_none());
+        assert_eq!(stroke_count(&g, draw), 111);
+    }
+
+    #[test]
+    fn shared_points_serialise_as_a_plain_list_and_copy_on_write() {
+        let a = stroke(1);
+        let mut b = a.clone();
+        assert_eq!(a.points.identity(), b.points.identity());
+        b.points.push([0.5, 0.5]);
+        assert_ne!(a.points.identity(), b.points.identity(), "writing copies shared points");
+        assert_eq!(a.points.len(), 40);
+        let json = serde_json::to_value(&a).unwrap();
+        assert!(json["points"].is_array() && json["points"].as_array().unwrap().len() == 40);
+        assert_eq!(json["points"][1], serde_json::json!([a.points[1][0], a.points[1][1]]));
+        let back: BrushStroke = serde_json::from_value(json).unwrap();
+        assert_eq!(back, a);
+    }
+
     #[test]
     fn an_edit_copies_only_the_node_it_changes() {
         let mut g = Graph::new();

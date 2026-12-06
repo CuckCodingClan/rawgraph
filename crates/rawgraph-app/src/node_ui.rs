@@ -127,6 +127,7 @@ pub fn cpu_stage(graph: &Graph, node: NodeId) -> Option<&'static str> {
             NodeKind::NoiseReduction => Some("noise reduction"),
             NodeKind::Sharpen => Some("sharpen"),
             NodeKind::Clarity => Some("clarity"),
+            NodeKind::Dehaze => Some("dehaze"),
             NodeKind::Transform => Some("crop / rotate"),
             _ => None,
         };
