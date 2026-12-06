@@ -1,0 +1,222 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { ModalCard } from "modal.slint";
+import { TextButton, CommitEdit, RgSwitch } from "node_sections.slint";
+
+// Export nodes: the destination card of the Controls column and File > Run Export nodes.
+// Pure views; the state is pushed from src/export_nodes.rs and every edit leaves as a callback.
+
+// One Export node of the Run Export nodes list. `problem` is why it cannot run (empty: it can).
+export struct ExportRow { label: string, problem: string, checked: bool }
+
+export global ExportNodesState {
+    // ---- Controls card of the selected Export node
+    in property <bool> card-shown;
+    in property <string> card-folder;
+    in property <string> card-template;
+    in property <string> card-artist;
+    in property <string> card-copyright;
+    in property <string> card-description;
+    in property <string> card-help;
+    // Colour space / format conflict or EXR note (grey), and why the node cannot run (warning).
+    in property <string> card-note;
+    in property <bool> card-note-warn;
+    in property <string> card-blocker;
+    // field: 0 folder, 1 file name, 2 artist, 3 copyright, 4 description.
+    callback card-commit(int, string);
+    callback card-pick-folder();
+    callback card-run();
+
+    // ---- Run Export nodes dialog. phase: 0 choose, 1 running, 2 report.
+    in-out property <bool> open;
+    in property <int> phase;
+    in property <[ExportRow]> entries;
+    in property <int> scope;
+    in property <bool> can-start;
+    in property <string> status;
+    in property <float> progress;
+    in property <[string]> report;
+    callback toggled(int, bool);
+    callback scope-picked(int);
+    callback start();
+    callback cancel();
+    callback close();
+}
+
+component FieldLabel inherits Text {
+    color: Theme.text;
+    font-size: 0.95rem;
+}
+
+// Destination, file name and metadata text of an Export node. Format, quality, size, colour space and
+// the other settings are the generic parameter rows above.
+export component ExportCard inherits Rectangle {
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.3rem;
+        Text { text: "Destination"; color: Theme.text; font-size: 1rem; font-weight: 700; }
+        Text {
+            text: ExportNodesState.card-folder != "" ? ExportNodesState.card-folder : "No output folder chosen";
+            color: ExportNodesState.card-folder != "" ? Theme.dim : Theme.warn;
+            font-size: 0.85rem;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            alignment: start;
+            TextButton { text: "Choose folder\u{2026}"; clicked => { ExportNodesState.card-pick-folder(); } }
+        }
+        FieldLabel { text: "File name"; }
+        CommitEdit {
+            text: ExportNodesState.card-template;
+            placeholder: "{name}";
+            committed(t) => { ExportNodesState.card-commit(1, t); }
+        }
+        Text { text: ExportNodesState.card-help; color: Theme.dim; font-size: 0.75rem; wrap: word-wrap; }
+        FieldLabel { text: "Artist"; }
+        CommitEdit {
+            text: ExportNodesState.card-artist;
+            placeholder: "empty: keep the artist of the file";
+            committed(t) => { ExportNodesState.card-commit(2, t); }
+        }
+        FieldLabel { text: "Copyright"; }
+        CommitEdit {
+            text: ExportNodesState.card-copyright;
+            placeholder: "empty: keep the copyright of the file";
+            committed(t) => { ExportNodesState.card-commit(3, t); }
+        }
+        FieldLabel { text: "Description"; }
+        CommitEdit {
+            text: ExportNodesState.card-description;
+            placeholder: "empty: none";
+            committed(t) => { ExportNodesState.card-commit(4, t); }
+        }
+        if ExportNodesState.card-note != "": Text {
+            text: ExportNodesState.card-note;
+            color: ExportNodesState.card-note-warn ? Theme.warn : Theme.dim;
+            font-size: 0.8rem;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            TextButton {
+                text: "Run this node\u{2026}";
+                enabled: ExportNodesState.card-blocker == "";
+                clicked => { ExportNodesState.card-run(); }
+            }
+        }
+        if ExportNodesState.card-blocker != "": Text {
+            text: ExportNodesState.card-blocker;
+            color: Theme.warn;
+            font-size: 0.85rem;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// File > Run Export nodes: every Export node with a check switch, the scope, progress and the report.
+export component RunExportWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Run Export nodes";
+        card-w: 640px;
+        card-h: 560px;
+        close => { ExportNodesState.close(); }
+        Rectangle {
+            vertical-stretch: 1;
+            ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 0.4rem;
+                    if ExportNodesState.phase == 0 && ExportNodesState.entries.length == 0: Text {
+                        text: "The graph has no Export node. Add one from the node menu and connect it.";
+                        color: Theme.dim;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                    }
+                    if ExportNodesState.phase == 0: VerticalLayout {
+                        spacing: 0.4rem;
+                        for e[i] in ExportNodesState.entries: VerticalLayout {
+                            spacing: 0.1rem;
+                            HorizontalLayout {
+                                spacing: 0.6rem;
+                                RgSwitch {
+                                    checked: e.checked;
+                                    toggled(on) => { ExportNodesState.toggled(i, on); }
+                                }
+                                Text {
+                                    text: e.label;
+                                    color: e.problem == "" ? Theme.text : Theme.dim;
+                                    font-size: Theme.font-s;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            if e.problem != "": Text { text: e.problem; color: Theme.warn; font-size: 0.8rem; wrap: word-wrap; }
+                        }
+                        if ExportNodesState.entries.length > 0: VerticalLayout {
+                            spacing: 0.3rem;
+                            Text { text: "Images of each node's collection"; color: Theme.dim; font-size: 0.85rem; }
+                            HorizontalLayout {
+                                spacing: 0.3rem;
+                                alignment: start;
+                                for name[i] in ["Selected image", "Filtered list", "All images"]: TextButton {
+                                    text: (ExportNodesState.scope == i ? "\u{2713} " : "") + name;
+                                    clicked => { ExportNodesState.scope-picked(i); }
+                                }
+                            }
+                        }
+                    }
+                    if ExportNodesState.phase != 0: Text {
+                        text: ExportNodesState.status;
+                        color: Theme.text;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                    }
+                    if ExportNodesState.phase == 1: Rectangle {
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Theme.line;
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width * min(1, max(0, ExportNodesState.progress));
+                            border-radius: 4px;
+                            background: Theme.accent;
+                        }
+                    }
+                    if ExportNodesState.phase == 2: VerticalLayout {
+                        spacing: 0.15rem;
+                        for l in ExportNodesState.report: Text {
+                            text: l;
+                            color: Theme.text;
+                            font-size: 0.85rem;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.4rem;
+            alignment: end;
+            if ExportNodesState.phase == 0: TextButton {
+                text: "Run";
+                enabled: ExportNodesState.can-start;
+                clicked => { ExportNodesState.start(); }
+            }
+            if ExportNodesState.phase == 1: TextButton { text: "Cancel"; clicked => { ExportNodesState.cancel(); } }
+            TextButton { text: ExportNodesState.phase == 1 ? "Hide" : "Close"; clicked => { ExportNodesState.close(); } }
+        }
+    }
+}

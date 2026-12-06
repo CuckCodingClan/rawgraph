@@ -10,6 +10,7 @@ mod curve_logic;
 pub mod display_profile;
 mod editor_logic;
 mod editors;
+mod export_nodes;
 mod file_drop;
 mod folder_sync;
 mod gallery;
@@ -18,6 +19,7 @@ mod gpu;
 mod graph_edit;
 mod graph_glue;
 mod graph_input;
+mod export;
 mod graph_nav;
 #[cfg(test)]
 mod graph_tests;
@@ -1160,6 +1162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     overlay::wire(&ui, &ctx);
     viewer::wire(&ui);
     source_controls::wire(&ui, &ctx);
+    export_nodes::wire(&ui, &ctx);
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {
@@ -1173,6 +1176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let _capture_timer = capture::install(&ui, &ctx);
     let _vcam_timer = vcam::install(&ui, &ctx);
+    let _export_timer = export::install(&ui, &ctx);
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());

@@ -11,6 +11,7 @@ import { CapturePanel, CaptureState } from "capture.slint";
 import { VcamPanel, VcamState } from "vcam.slint";
 import { IconButton, RgIcon, Icons } from "widgets.slint";
 import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, FilterCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, LayerItem, RangeItem, InfoRow } from "node_sections.slint";
+import { ExportCard, ExportNodesState } from "export_nodes.slint";
 
 // Controls state that is not a parameter row: the Source folder card and the note of kinds whose
 // editor is not ported yet. Filled by src/source_controls.rs.
@@ -396,6 +397,7 @@ export component Controls inherits Rectangle {
                     choices: ControlsState.publish-choices;
                     picked(i) => { ControlsState.publish-picked(i); }
                 }
+                if ExportNodesState.card-shown: ExportCard { }
                 if EditorState.kind == 1 && !root.group-shown: CurveEditor { side: min(root.width - 2rem, 22rem); }
                 if EditorState.kind == 2: GradientEditor { }
                 if ControlsState.note != "": Text { text: ControlsState.note; color: Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
