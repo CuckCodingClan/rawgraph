@@ -1,0 +1,388 @@
+// File > Export… dialog and the export report. Values and callbacks live in `ExportUi`; src/export.rs owns them.
+// The export runs on a worker thread: this file only shows `frac` / `progress-text` and calls start / cancel.
+import { ScrollView, LineEdit, Slider } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { ModalCard } from "modal.slint";
+
+export struct ReportLine { label: string, value: string }
+
+export global ExportUi {
+    in-out property <bool> open;
+    in-out property <bool> report-open;
+    in property <bool> running;
+    // Scope: 0 viewed image, 1 gallery selection, 2 whole collection (with their image counts).
+    in property <int> n-image;
+    in property <int> n-selection;
+    in property <int> n-collection;
+    in property <string> node-text;
+    in property <int> scope;
+    in property <[string]> formats;
+    in property <int> format;
+    in property <int> quality;
+    in property <bool> show-quality;
+    in property <bool> show-lossless;
+    in property <bool> lossless;
+    in property <[string]> sizes;
+    in property <int> size;
+    in property <[string]> spaces;
+    in property <int> space;
+    // 0 skip, 1 rename, 2 overwrite
+    in property <int> conflict;
+    in property <bool> profile-enabled;
+    in property <bool> embed-profile;
+    in property <bool> copy-metadata;
+    in property <bool> tone-map;
+    // Two-way: typed by the user, set by the folder picker.
+    in-out property <string> dir;
+    in-out property <string> template;
+    // The first file names, one per line, and what stops the export (empty: nothing).
+    in property <string> preview;
+    in property <string> problem;
+    in property <string> warning;
+    in property <bool> can-start;
+    in property <string> start-text;
+    // Progress of the running export: 0..1 and the text.
+    in property <float> frac;
+    in property <string> progress-text;
+    // Report
+    in property <[ReportLine]> report-rows;
+    in property <[string]> report-failed;
+    in property <int> retry-count;
+    in property <string> report-folder;
+    in property <string> report-summary;
+
+    callback choose-scope(int);
+    callback choose-format(int);
+    callback choose-quality(int);
+    callback choose-lossless(bool);
+    callback choose-size(int);
+    callback choose-space(int);
+    callback choose-conflict(int);
+    callback choose-embed(bool);
+    callback choose-metadata(bool);
+    callback choose-tone(bool);
+    callback template-edited(string);
+    callback dir-edited(string);
+    callback pick-folder();
+    callback start();
+    callback cancel();
+    callback close();
+    callback retry();
+    callback open-folder();
+    callback close-report();
+}
+
+component Label inherits Text {
+    color: Theme.dim;
+    font-size: Theme.font-m;
+    width: 112px;
+    vertical-alignment: top;
+}
+
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    callback clicked;
+    height: 28px;
+    min-width: bl.preferred-width + 24px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.primary && root.enabled ? Theme.accent : Theme.line;
+    background: ba.has-hover && root.enabled ? Theme.hover : transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
+    bl := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.primary ? Theme.accent : Theme.text;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ba := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Options `first` .. `last - 1` of `options` as one row of choices.
+component Chips inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    in property <int> first: 0;
+    in property <int> last: 100;
+    callback picked(int);
+    height: 26px;
+    min-width: row.preferred-width;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    row := HorizontalLayout {
+        for o[i] in root.options: Rectangle {
+            visible: i >= root.first && i < root.last;
+            width: i >= root.first && i < root.last ? t.preferred-width + 20px : 0px;
+            background: i == root.current ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+            t := Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                text: o;
+                color: i == root.current ? Theme.accent : Theme.text;
+                font-size: Theme.font-m;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            ta := TouchArea { clicked => { root.picked(i); } }
+        }
+    }
+}
+
+component Check inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    height: 22px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    HorizontalLayout {
+        spacing: Theme.s3;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: Theme.radius-s;
+            border-width: 1px;
+            border-color: root.on ? Theme.accent : Theme.line;
+            background: root.on ? Theme.accent.with-alpha(0.35) : transparent;
+        }
+        Text { text: root.text; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.toggled(!root.on); } }
+}
+
+component Bar inherits Rectangle {
+    in property <float> frac;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.line;
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width * max(0, min(1, root.frac));
+        height: parent.height;
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+}
+
+export component ExportWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Export";
+        card-w: 640px;
+        card-h: 680px;
+        // While an export runs the window only closes through Cancel: a stray click must not hide the progress.
+        close => { if (!ExportUi.running) { ExportUi.close(); } }
+        Rectangle {
+            vertical-stretch: 1;
+            ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: Theme.s4;
+                    padding-right: Theme.s4;
+                    Text {
+                        text: "Exports the output of: \{ExportUi.node-text}";
+                        color: Theme.dim;
+                        font-size: Theme.font-s;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Images"; }
+                        Chips {
+                            options: ["Viewed image (\{ExportUi.n-image})", "Selection (\{ExportUi.n-selection})", "Collection (\{ExportUi.n-collection})"];
+                            current: ExportUi.scope;
+                            picked(i) => { ExportUi.choose-scope(i); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Format"; }
+                        VerticalLayout {
+                            spacing: Theme.s2;
+                            Chips { options: ExportUi.formats; current: ExportUi.format; first: 0; last: 4; picked(i) => { ExportUi.choose-format(i); } }
+                            Chips { options: ExportUi.formats; current: ExportUi.format; first: 4; last: 8; picked(i) => { ExportUi.choose-format(i); } }
+                            if ExportUi.show-lossless: Check { text: "Lossless WebP"; on: ExportUi.lossless; toggled(v) => { ExportUi.choose-lossless(v); } }
+                            if ExportUi.format == 2 || ExportUi.format == 4: Text { text: "16 bits per channel."; color: Theme.dim; font-size: Theme.font-s; }
+                            if ExportUi.format == 7: Text { text: "HEIC needs the HEVC encoder of this computer; the export reports it when it is missing."; color: Theme.dim; font-size: Theme.font-s; wrap: word-wrap; }
+                        }
+                    }
+                    if ExportUi.show-quality: HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Quality"; }
+                        Slider {
+                            minimum: 1;
+                            maximum: 100;
+                            value: ExportUi.quality;
+                            edited(v) => { ExportUi.choose-quality(Math.round(v)); }
+                            horizontal-stretch: 1;
+                        }
+                        Text { text: "\{ExportUi.quality}"; color: Theme.text; font-size: Theme.font-m; width: 32px; vertical-alignment: center; horizontal-alignment: right; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Size (long edge)"; }
+                        Chips { options: ExportUi.sizes; current: ExportUi.size; picked(i) => { ExportUi.choose-size(i); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Colour space"; }
+                        Chips { options: ExportUi.spaces; current: ExportUi.space; picked(i) => { ExportUi.choose-space(i); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Output folder"; }
+                        LineEdit {
+                            text <=> ExportUi.dir;
+                            placeholder-text: "choose a folder";
+                            edited(t) => { ExportUi.dir-edited(t); }
+                            horizontal-stretch: 1;
+                        }
+                        Button { text: "Browse…"; clicked => { ExportUi.pick-folder(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "File name"; }
+                        LineEdit {
+                            text <=> ExportUi.template;
+                            placeholder-text: "{name}";
+                            edited(t) => { ExportUi.template-edited(t); }
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: ""; }
+                        Text {
+                            text: "{name} source name · {index} / {index:04} position · {id} image id · {keywords} · with a caption sheet {sheet_name} {caption} {no}";
+                            color: Theme.dim;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Existing files"; }
+                        Chips { options: ["Skip", "Rename", "Overwrite"]; current: ExportUi.conflict; picked(i) => { ExportUi.choose-conflict(i); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Files"; }
+                        VerticalLayout {
+                            spacing: Theme.s2;
+                            Check { text: "Embed colour profile"; on: ExportUi.embed-profile; enabled: ExportUi.profile-enabled; toggled(v) => { ExportUi.choose-embed(v); } }
+                            Check { text: "Copy capture metadata (camera, lens, exposure, date, copyright)"; on: ExportUi.copy-metadata; enabled: ExportUi.profile-enabled; toggled(v) => { ExportUi.choose-metadata(v); } }
+                            if !ExportUi.profile-enabled: Text { text: "EXR files are linear and carry no profile or capture metadata."; color: Theme.dim; font-size: Theme.font-s; wrap: word-wrap; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Look"; }
+                        VerticalLayout {
+                            spacing: Theme.s2;
+                            Check { text: "Apply view tone map"; on: ExportUi.tone-map; toggled(v) => { ExportUi.choose-tone(v); } }
+                            Text { text: "The viewing exposure is never exported. EXR is always linear."; color: Theme.dim; font-size: Theme.font-s; wrap: word-wrap; }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.line; }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "First files"; }
+                        Text {
+                            text: ExportUi.preview == "" ? "—" : ExportUi.preview;
+                            color: Theme.text;
+                            font-size: Theme.font-s;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    if ExportUi.warning != "": Text { text: ExportUi.warning; color: Theme.warn; font-size: Theme.font-s; wrap: word-wrap; }
+                    if ExportUi.problem != "": Text { text: ExportUi.problem; color: #ff9678; font-size: Theme.font-s; wrap: word-wrap; }
+                }
+            }
+        }
+        // Progress (while running) and the buttons.
+        if ExportUi.running: VerticalLayout {
+            spacing: Theme.s2;
+            Bar { frac: ExportUi.frac; }
+            Text { text: ExportUi.progress-text; color: Theme.dim; font-size: Theme.font-s; overflow: elide; }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Rectangle { horizontal-stretch: 1; }
+            if !ExportUi.running: Button { text: "Close"; clicked => { ExportUi.close(); } }
+            if ExportUi.running: Button { text: "Cancel export"; clicked => { ExportUi.cancel(); } }
+            Button { text: ExportUi.start-text; primary: true; enabled: ExportUi.can-start; clicked => { ExportUi.start(); } }
+        }
+    }
+}
+
+// The report of a finished export: counts, failed images with their reasons, Retry failed, Open folder.
+export component ExportReportWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Export report";
+        card-w: 580px;
+        card-h: 460px;
+        close => { ExportUi.close-report(); }
+        Text { text: ExportUi.report-summary; color: Theme.dim; font-size: Theme.font-s; wrap: word-wrap; }
+        VerticalLayout {
+            spacing: Theme.s2;
+            for r in ExportUi.report-rows: HorizontalLayout {
+                height: 20px;
+                Text { text: r.label; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: r.value; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; horizontal-alignment: right; width: 60px; }
+            }
+        }
+        Text { text: "Folder: \{ExportUi.report-folder}"; color: Theme.dim; font-size: Theme.font-s; overflow: elide; }
+        Rectangle {
+            vertical-stretch: 1;
+            if ExportUi.report-failed.length > 0: ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: Theme.s2;
+                    padding-right: Theme.s4;
+                    Text { text: "FAILED IMAGES"; color: Theme.dim; font-size: Theme.font-xs; font-weight: 600; }
+                    for line in ExportUi.report-failed: Text { text: line; color: #ff9678; font-size: Theme.font-s; wrap: word-wrap; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Button { text: "Retry failed (\{ExportUi.retry-count})"; enabled: ExportUi.retry-count > 0; clicked => { ExportUi.retry(); } }
+            Button { text: "Open output folder"; clicked => { ExportUi.open-folder(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Close"; primary: true; clicked => { ExportUi.close-report(); } }
+        }
+    }
+}

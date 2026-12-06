@@ -221,6 +221,7 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
     let name = c.app.image.and_then(|id| project?.image(id)).map(|e| e.file_name()).unwrap_or_default();
     s.set_image_name(name.into());
     s.set_rendering(c.renderer.pending());
+    s.set_export_text(crate::export::status_text().into());
 
     match c.folder_sync.progress.snapshot() {
         Some((done, total)) => {

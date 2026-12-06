@@ -59,8 +59,8 @@ pub static MENUS: &[Menu] = &[
             off("file.open-folder", "Open folder…", ""),
             off("file.import", "Import…", ""),
             off("file.import-xmp", "Import ratings and keywords from XMP…", ""),
-            off("file.export", "Export…", ""),
-            off("file.run-export", "Run Export nodes…", ""),
+            act("file.export", "Export…", "Ctrl+E"),
+            act("file.run-export", "Run Export nodes…", ""),
             off("file.rename-files", "Rename files…", ""),
             off("file.undo-rename", "Undo last rename", ""),
             off("file.demo", "Open demo images", ""),
@@ -143,6 +143,7 @@ pub enum Action {
     NewProject,
     ProjectLibrary,
     Save,
+    Export,
     Quit,
     Undo,
     Redo,
@@ -165,6 +166,7 @@ pub enum Action {
     Settings,
     Shortcuts,
     About,
+    RunExport,
 }
 
 /// The pure dispatch table: menu id -> command (`None` for disabled or unknown ids).
@@ -173,6 +175,7 @@ pub fn parse(id: &str) -> Option<Action> {
         "file.new-project" => Action::NewProject,
         "project-library" => Action::ProjectLibrary,
         "file.save" => Action::Save,
+        "file.export" => Action::Export,
         "file.quit" => Action::Quit,
         "edit.undo" => Action::Undo,
         "edit.redo" => Action::Redo,
@@ -198,6 +201,7 @@ pub fn parse(id: &str) -> Option<Action> {
         "view.settings" => Action::Settings,
         "help.shortcuts" => Action::Shortcuts,
         "help.about" => Action::About,
+        "file.run-export" => Action::RunExport,
         _ => return None,
     })
 }
@@ -268,10 +272,16 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::shortcuts::open(ui);
         return;
     }
+    // Opens the dialog, which borrows the context itself.
+    if action == Action::RunExport {
+        crate::export_nodes::open(ui, ctx, None);
+        return;
+    }
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
-        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts => {}
+        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts | Action::RunExport => {}
+        Action::Export => crate::export::open(ui, c),
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::MaskOverlay => crate::overlay::toggle(ui, c),
         Action::NewProject => {
