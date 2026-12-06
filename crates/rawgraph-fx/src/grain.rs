@@ -85,11 +85,17 @@ fn mix32(mut h: u32) -> u32 {
     h ^ (h >> 16)
 }
 
-/// Lattice value at integer cell (`ix`, `iy`): uniform in +-sqrt(3).
+/// Lattice values of integer cell (`ix`, `iy`) for `N` lanes (channels): one hash, 10 bits per
+/// lane, each uniform in +-sqrt(3) (unit variance).
 #[inline]
-fn lattice(ix: i32, iy: i32, key: u32) -> f32 {
-    let h = mix32(mix32(key ^ (ix as u32).wrapping_mul(0x85EB_CA6B)) ^ (iy as u32).wrapping_mul(0xC2B2_AE35));
-    ((h >> 8) as f32 * (1.0 / 16_777_216.0) * 2.0 - 1.0) * SQRT3
+fn lattice<const N: usize>(ix: i32, iy: i32, key: u32) -> [f32; N] {
+    let h = mix32(key ^ (ix as u32).wrapping_mul(0x85EB_CA6B).wrapping_add((iy as u32).wrapping_mul(0xC2B2_AE35)));
+    let mut out = [0.0; N];
+    for (lane, o) in out.iter_mut().enumerate() {
+        let v = ((h >> (10 * lane)) & 1023) as f32;
+        *o = ((v + 0.5) * (1.0 / 512.0) - 1.0) * SQRT3;
+    }
+    out
 }
 
 #[inline]
@@ -97,66 +103,93 @@ fn fade(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Smooth value noise at lattice position (`qx`, `qy`), about unit variance.
+/// Smooth value noise at lattice position (`qx`, `qy`), about unit variance, per lane.
 #[inline]
-fn value_noise(qx: f32, qy: f32, key: u32) -> f32 {
+fn value_noise<const N: usize>(qx: f32, qy: f32, key: u32) -> [f32; N] {
     let (fx, fy) = (qx.floor(), qy.floor());
     let (tx, ty) = (fade(qx - fx), fade(qy - fy));
     // `as i32` saturates, so absurd positions cannot panic.
     let (ix, iy) = (fx as i32, fy as i32);
-    let a = lattice(ix, iy, key);
-    let b = lattice(ix.wrapping_add(1), iy, key);
-    let c = lattice(ix, iy.wrapping_add(1), key);
-    let d = lattice(ix.wrapping_add(1), iy.wrapping_add(1), key);
-    let top = a + (b - a) * tx;
-    let bottom = c + (d - c) * tx;
-    (top + (bottom - top) * ty) * VALUE_NOISE_NORM
+    let a = lattice::<N>(ix, iy, key);
+    let b = lattice::<N>(ix.wrapping_add(1), iy, key);
+    let c = lattice::<N>(ix, iy.wrapping_add(1), key);
+    let d = lattice::<N>(ix.wrapping_add(1), iy.wrapping_add(1), key);
+    let mut out = [0.0; N];
+    for l in 0..N {
+        let top = a[l] + (b[l] - a[l]) * tx;
+        let bottom = c[l] + (d[l] - c[l]) * tx;
+        out[l] = (top + (bottom - top) * ty) * VALUE_NOISE_NORM;
+    }
+    out
 }
 
-/// Grain field at the full-resolution position (`x`, `y`) for the channel key `key`.
+/// Grain field at the full-resolution position (`x`, `y`), `N` independent lanes.
 #[inline]
-fn field(x: f32, y: f32, size: f32, rough: f32, key: u32) -> f32 {
+fn field<const N: usize>(x: f32, y: f32, size: f32, rough: f32, key: u32) -> [f32; N] {
     // Rotated lattices (3-4-5 triangle) spread the sampling phases, so the standard deviation
     // does not depend on whether `size` happens to divide the pixel grid.
     let inv = 1.0 / size;
-    let n1 = value_noise((0.8 * x + 0.6 * y) * inv, (-0.6 * x + 0.8 * y) * inv, key);
+    let n1 = value_noise::<N>((0.8 * x + 0.6 * y) * inv, (-0.6 * x + 0.8 * y) * inv, key);
     if rough <= 0.0 {
         return n1;
     }
     let inv2 = 2.0 * inv;
-    let n2 = value_noise((0.28 * x + 0.96 * y) * inv2, (-0.96 * x + 0.28 * y) * inv2, key ^ SALT_ROUGH);
-    (n1 + rough * n2) / (1.0 + rough * rough).sqrt()
+    let n2 = value_noise::<N>((0.28 * x + 0.96 * y) * inv2, (-0.96 * x + 0.28 * y) * inv2, key ^ SALT_ROUGH);
+    let norm = 1.0 / (1.0 + rough * rough).sqrt();
+    let mut out = [0.0; N];
+    for l in 0..N {
+        out[l] = (n1[l] + rough * n2[l]) * norm;
+    }
+    out
 }
 
-/// Variance of the mean of the grain over a `scale x scale` box of full-resolution pixels.
-/// The autocorrelation of the smoothstep value noise is modelled per axis as a Gaussian whose
-/// integral is `1.37 size` (measured); the box mean of a separable field has the product of the
-/// per-axis variances. The second octave is half as wide.
-fn box_variance(size: f32, rough: f32, scale: f32) -> f32 {
-    let axis = |a: f32| -> f32 {
-        // (2 / L^2) * integral_0^L (L - u) rho(u) du, midpoint rule.
-        const STEPS: usize = 128;
-        let du = scale / STEPS as f32;
-        let sum: f32 = (0..STEPS)
-            .map(|i| {
-                let u = (i as f32 + 0.5) * du;
-                (scale - u) * (-std::f32::consts::PI * (u / a) * (u / a)).exp()
-            })
-            .sum();
-        2.0 * sum * du / (scale * scale)
+/// Normalised autocorrelation of smoothstep value noise at lag `t` (in lattice cells, 0..2):
+/// the phase-averaged overlap of the interpolation kernel `fade(1 - |u|)` with itself.
+fn value_noise_autocorrelation(t: f32) -> f32 {
+    const STEPS: usize = 48;
+    let kernel = |u: f32| if u.abs() < 1.0 { fade(1.0 - u.abs()) } else { 0.0 };
+    let overlap = |t: f32| -> f32 {
+        let du = 2.0 / STEPS as f32;
+        (0..STEPS).map(|i| {
+            let u = -1.0 + (i as f32 + 0.5) * du;
+            kernel(u) * kernel(u + t)
+        }).sum::<f32>() * du
     };
-    let (v1, v2) = (axis(1.37 * size), axis(0.685 * size));
+    overlap(t) / overlap(0.0)
+}
+
+/// Variance of the mean of the grain over a `scale x scale` box of full-resolution pixels (unit
+/// variance grain). The export is the grain sampled at whole pixels, so per axis the box mean has
+/// `(1 / L^2) * sum over pixel lags k of (L - |k|) rho(k)` with the autocorrelation `rho` of the
+/// value noise (a grain narrower than a pixel is then just white noise); the box mean of the
+/// (approximately separable) field has the product of the per-axis variances. The second octave
+/// is half as wide.
+fn box_variance(size: f32, rough: f32, scale: f32) -> f32 {
+    let axis = |cell: f32| -> f32 {
+        let reach = (2.0 * cell).min(scale);
+        let mut sum = scale; // lag 0
+        let mut k = 1.0f32;
+        while k < reach {
+            sum += 2.0 * (scale - k) * value_noise_autocorrelation(k / cell);
+            k += 1.0;
+        }
+        sum / (scale * scale)
+    };
+    let (v1, v2) = (axis(size), axis(0.5 * size));
     (v1 * v1 + rough * rough * v2 * v2) / (1.0 + rough * rough)
 }
 
 /// Sum of the `sub x sub` noise samples of the pixel whose full-resolution corner is (`x0`, `y0`).
 #[inline]
-fn averaged(x0: f32, y0: f32, step: f32, sub: u32, size: f32, rough: f32, key: u32) -> f32 {
-    let mut sum = 0.0;
+fn averaged<const N: usize>(x0: f32, y0: f32, step: f32, sub: u32, size: f32, rough: f32, key: u32) -> [f32; N] {
+    let mut sum = [0.0; N];
     for sy in 0..sub {
         let fy = y0 + (sy as f32 + 0.5) * step;
         for sx in 0..sub {
-            sum += field(x0 + (sx as f32 + 0.5) * step, fy, size, rough, key);
+            let f = field::<N>(x0 + (sx as f32 + 0.5) * step, fy, size, rough, key);
+            for l in 0..N {
+                sum[l] += f[l];
+            }
         }
     }
     sum
@@ -169,7 +202,7 @@ fn averaged_variance(size: f32, rough: f32, scale: f32, sub: u32, key: u32, inv_
     let (mut sum, mut sum2) = (0.0f64, 0.0f64);
     for iy in 0..32 {
         for ix in 0..32 {
-            let n = averaged(ix as f32 * 7.31 * scale, iy as f32 * 7.31 * scale, step, sub, size, rough, key) * inv_n;
+            let n = averaged::<1>(ix as f32 * 7.31 * scale, iy as f32 * 7.31 * scale, step, sub, size, rough, key)[0] * inv_n;
             sum += n as f64;
             sum2 += (n * n) as f64;
         }
@@ -195,10 +228,8 @@ pub fn grain(img: &mut ImageBuf, p: &GrainParams) {
     let sub = (scale - 1.0e-3).ceil().clamp(1.0, MAX_SUB as f32) as u32;
     let step = scale / sub as f32;
     let base_key = mix32(p.seed.wrapping_add(0x9E37_79B9));
-    let keys = [base_key, mix32(base_key ^ 0x0100_0193), mix32(base_key ^ 0x0200_03A7)];
-    let channels = if p.colour { 3 } else { 1 };
     let mut inv_n = 1.0 / (sub * sub) as f32;
-    let mut var = averaged_variance(size, rough, scale, sub, keys[0], inv_n);
+    let mut var = averaged_variance(size, rough, scale, sub, base_key, inv_n);
     if scale > sub as f32 && var > 0.0 {
         // More pixels covered than sampled: the samples are (nearly) independent, so their mean is
         // too loud; scale it to what averaging every covered pixel would leave.
@@ -207,6 +238,30 @@ pub fn grain(img: &mut ImageBuf, p: &GrainParams) {
         var *= comp * comp;
     }
 
+    let ctx = Ctx { w, size, rough, scale, k, sub, step, inv_n, var, key: base_key };
+    if p.colour {
+        apply::<3>(img, &ctx);
+    } else {
+        apply::<1>(img, &ctx);
+    }
+}
+
+struct Ctx {
+    w: usize,
+    size: f32,
+    rough: f32,
+    scale: f32,
+    k: f32,
+    sub: u32,
+    step: f32,
+    inv_n: f32,
+    var: f32,
+    key: u32,
+}
+
+/// Applies the grain with `N` noise lanes (1: monochrome, 3: one per channel).
+fn apply<const N: usize>(img: &mut ImageBuf, c: &Ctx) {
+    let &Ctx { w, size, rough, scale, k, sub, step, inv_n, var, key } = c;
     img.data_mut().par_chunks_exact_mut(w * 4).enumerate().for_each(|(y, row)| {
         for (x, px) in row.chunks_exact_mut(4).enumerate() {
             let (r, g, b) = (px[0], px[1], px[2]);
@@ -216,10 +271,7 @@ pub fn grain(img: &mut ImageBuf, p: &GrainParams) {
             if r <= 0.0 && g <= 0.0 && b <= 0.0 {
                 continue;
             }
-            let mut noise = [0.0f32; 3];
-            for (n, &key) in noise.iter_mut().zip(&keys).take(channels) {
-                *n = averaged(x as f32 * scale, y as f32 * scale, step, sub, size, rough, key) * inv_n;
-            }
+            let noise = averaged::<N>(x as f32 * scale, y as f32 * scale, step, sub, size, rough, key);
             let t = {
                 let yv = luma(r.max(0.0), g.max(0.0), b.max(0.0));
                 yv / (yv + 0.18)
@@ -231,7 +283,7 @@ pub fn grain(img: &mut ImageBuf, p: &GrainParams) {
                 if *v <= 0.0 {
                     continue;
                 }
-                let n = if p.colour { noise[c] } else { noise[0] };
+                let n = noise[c % N] * inv_n;
                 let out = ((*v + EPS) * (kw * n - correction).exp() - EPS).max(0.0);
                 if out.is_finite() {
                     *v = out;
@@ -404,15 +456,32 @@ mod tests {
     #[test]
     fn thumbnail_scales_keep_the_box_downscaled_amplitude() {
         for size in [1.0, 2.0] {
-            let p = GrainParams { amount: 100.0, size, roughness: 50.0, colour: false, seed: 3, scale: 1.0 };
-            let full = with(p, flat(1024, 1024, [0.18; 3]));
+            let p = GrainParams { amount: 30.0, size, roughness: 50.0, colour: false, seed: 3, scale: 1.0 };
+            let full = with(p, flat(2048, 2048, [0.18; 3]));
             for k in [8u32, 16] {
                 let expect = mean_var(&plane(&box_down(&full, k))).1;
-                let n = 1024 / k;
+                let n = 2048 / k;
                 let preview = with(GrainParams { scale: k as f32, ..p }, flat(n, n, [0.18; 3]));
                 let got = mean_var(&plane(&preview)).1;
                 assert!((got / expect - 1.0).abs() < 0.15, "size {size}, scale {k}: {got} vs {expect}");
             }
+        }
+    }
+
+    /// `cargo test -p rawgraph-fx --release grain_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn grain_timing() {
+        for (w, h, scale, name) in [(2560u32, 1707u32, 2.34f32, "preview 2560x1707 scale 2.34"), (6000, 4000, 1.0, "export 6000x4000 scale 1")] {
+            let mut img = flat(w, h, [0.18; 3]);
+            let p = GrainParams { amount: 50.0, size: 1.0, roughness: 50.0, colour: true, seed: 1, scale };
+            grain(&mut img, &p); // warm up the thread pool
+            let t = std::time::Instant::now();
+            let runs = 3;
+            for _ in 0..runs {
+                grain(&mut img, &p);
+            }
+            println!("grain {name}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0 / runs as f64);
         }
     }
 
