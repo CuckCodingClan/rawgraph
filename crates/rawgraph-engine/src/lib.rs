@@ -2480,6 +2480,14 @@ fn compute(
             }
             Ok(Value::Images(Arc::new(fx::local_contrast(&src, clarity, texture))))
         }
+        NodeKind::Dehaze => {
+            let src = input_image(inputs, 0, id)?;
+            let amount = param("amount");
+            if amount == 0.0 {
+                return Ok(Value::Images(src));
+            }
+            Ok(Value::Images(Arc::new(fx::dehaze(&src, amount))))
+        }
         NodeKind::Merge => match inputs.iter().flatten().next() {
             Some(v) => Ok(v.clone()),
             None => Err(EvalError::NotInCollection { node: id }),
@@ -4352,7 +4360,7 @@ mod tests {
     }
 
     fn stroke() -> rawgraph_core::BrushStroke {
-        rawgraph_core::BrushStroke { points: vec![[0.2, 0.2], [0.6, 0.5]], radius: 0.1, hardness: 0.5, flow: 1.0, erase: false }
+        rawgraph_core::BrushStroke { points: vec![[0.2, 0.2], [0.6, 0.5]].into(), radius: 0.1, hardness: 0.5, flow: 1.0, erase: false }
     }
 
     #[test]
@@ -4453,7 +4461,7 @@ mod tests {
         g.node_mut(brush).unwrap().mode = rawgraph_core::Mode::Individual;
         set_data(&mut g, brush, A, Some(NodeData::Strokes(vec![stroke()])));
         let mut other = stroke();
-        other.points = vec![[0.8, 0.8], [0.9, 0.7]];
+        other.points = vec![[0.8, 0.8], [0.9, 0.7]].into();
         set_data(&mut g, brush, B, Some(NodeData::Strokes(vec![other])));
         let mut ev = Evaluator::new();
         let a1 = run(&g, exp, A, &p, &mut ev);
@@ -5096,10 +5104,10 @@ mod tests {
         a[0].erase = false;
         assert_eq!(d(&a), base);
         // Splitting the same points into strokes differently must not collide.
-        let joined = vec![rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 4], ..stroke() }];
+        let joined = vec![rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 4].into(), ..stroke() }];
         let split = vec![
-            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2], ..stroke() },
-            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2], ..stroke() },
+            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2].into(), ..stroke() },
+            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2].into(), ..stroke() },
         ];
         assert_ne!(d(&joined), d(&split));
         let curve = NodeData::Curve(vec![[0.0, 0.0], [1.0, 1.0]]);
@@ -5213,6 +5221,19 @@ mod tests {
         let got = run(&g, n, A, &p, &mut ev);
         assert_eq!(*got, expect);
         assert!(*got != *base);
+    }
+
+    #[test]
+    fn dehaze_matches_fx_and_identity() {
+        let (mut g, src, n) = one(NodeKind::Dehaze);
+        let (p, mut ev) = (TestProvider::default(), Evaluator::new());
+        p.texture.store(true, Ordering::Relaxed);
+        let base = run(&g, src, A, &p, &mut ev);
+        assert!(Arc::ptr_eq(&base, &run(&g, n, A, &p, &mut ev)), "amount 0 returns the input Arc");
+        for amount in [60.0, -40.0] {
+            set(&mut g, n, "amount", A, amount);
+            assert_eq!(*run(&g, n, A, &p, &mut ev), fx::dehaze(&base, amount), "amount {amount}");
+        }
     }
 
     #[test]
