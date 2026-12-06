@@ -64,7 +64,7 @@ Reihenfolge nach meinem Vorschlag; Details im [Fahrplan](roadmap.md).
 6. **GPU-Rechenweg ausbauen:** Masken, Layer, Rauschminderung, Lens Correction, Geometrie, Scopes; Filter mit Radius-Karte.
 7. **Lokale Werkzeuge:** Fleckenentfernung.
 8. **Graph-Bedienung:** Kommentare, Ausrichten.
-9. **Weitere Nodes:** Körnung; KI-Masken (Motiv, Himmel), importiertes Bild.
+9. **Weitere Nodes:** KI-Masken (Motiv, Himmel), importiertes Bild.
 10. **Mehrbild-Funktionen:** Fokus-Stapel; HDR-Ausrichtung mit Drehung/Subpixel; Gruppen per Auswahl in der Galerie bilden.
 11. **Bibliothek:** Stapel, Analyse-Filter (Helligkeit); Stichwörter in HEIC-Dateien.
 12. **Zusammenarbeit:** Zusammenführen gleichzeitiger Änderungen, Sperren, Rechte (Frage 29).

@@ -119,7 +119,7 @@ the CPU for that frame; the status bar then says why.
 | Filter: Gaussian and Box, low and high pass | neighbourhood node | separable passes; radii from 16 px on use the same box-downscaled approximation as the CPU |
 | Sharpen | neighbourhood node | log-luminance guide, true Gaussian below 4 px, box blur above, soft limiter |
 | Filter with a connected radius map, Filter Lens/Motion/Radial/Diamond/Median/Bilateral, Sharpen with an amount map | CPU base | |
-| Clarity, Dehaze, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, Colour Range, Pixel Sort, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
+| Clarity, Dehaze, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, Colour Range, Pixel Sort, Grain, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
 
 Measured on an RTX 3070 with the headless `slider_to_frame_cpu_against_gpu` test (1280 px
 picture, median of nine slider moves, evaluator time for the CPU, plan + chain + display for the
