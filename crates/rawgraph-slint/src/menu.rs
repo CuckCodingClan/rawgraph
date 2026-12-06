@@ -113,7 +113,7 @@ pub static MENUS: &[Menu] = &[
             check("view.clean-feed", "Clean feed (default display)"),
             off("view.compare", "Compare", ""),
             off("view.fit", "Fit", ""),
-            off("view.mask-overlay", "Show mask overlay", ""),
+            Item { id: "view.mask-overlay", label: "Show mask overlay", shortcut: "M", kind: Kind::Check },
             check("view.missing-only", "Show missing files only"),
             off("view.scopes-position", "Scopes position", ""),
             SEP,
@@ -160,6 +160,7 @@ pub enum Action {
     TogglePanel(Panel),
     CleanFeed,
     MissingOnly,
+    MaskOverlay,
     ResetLayout,
     Settings,
     Shortcuts,
@@ -192,6 +193,7 @@ pub fn parse(id: &str) -> Option<Action> {
         "view.scopes" => Action::TogglePanel(Panel::Scopes),
         "view.clean-feed" => Action::CleanFeed,
         "view.missing-only" => Action::MissingOnly,
+        "view.mask-overlay" => Action::MaskOverlay,
         "view.reset-layout" => Action::ResetLayout,
         "view.settings" => Action::Settings,
         "help.shortcuts" => Action::Shortcuts,
@@ -271,6 +273,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
     match action {
         Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts => {}
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
+        Action::MaskOverlay => crate::overlay::toggle(ui, c),
         Action::NewProject => {
             if let Err(e) = c.app.flush() {
                 return ui.set_status(e.into());

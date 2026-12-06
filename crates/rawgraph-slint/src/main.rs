@@ -3,6 +3,8 @@ mod capture;
 mod clean_feed;
 mod collection;
 mod controls;
+mod crop;
+mod crop_logic;
 mod curve_logic;
 pub mod display_profile;
 mod editor_logic;
@@ -26,6 +28,7 @@ mod layout;
 mod live_save;
 mod menu;
 mod metadata;
+mod overlay;
 mod panels;
 mod provider;
 mod projects;
@@ -176,6 +179,7 @@ fn refresh_params(ui: &MainWindow, app: &App) {
         .collect();
     ui.set_params(ModelRc::new(VecModel::from(items)));
     editors::refresh(ui, app);
+    crop::refresh(ui, app);
     source_controls::refresh(ui, app);
     let mode = app.mode_info();
     ui.set_mode_shown(mode.shown);
@@ -258,6 +262,7 @@ fn edit_param_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
         update_param_row(ui, index, row);
     }
     source_controls::after_row(ui, &c.app);
+    crop::push(ui, &c.app);
     request_render(c);
     thumbs_stale(c);
 }
@@ -504,7 +509,9 @@ fn request_render(c: &Ctx) {
     if let (Some(g), Some(node)) = (c.app.graph(), c.app.node) {
         // A Live Capture view shows its own generated picture, not the selected photo.
         let Some(image) = capture::view_image(g, node, c.app.image, &c.provider) else { c.renderer.clear_target(); return };
-        c.renderer.request(g.clone(), node, image);
+        // The crop tool shows the picture uncropped; the mask overlay names the port to tint.
+        let shown = crop::view_graph(g, node, image);
+        c.renderer.request(shown, node, image, overlay::request_port(g, node));
     } else {
         c.renderer.clear_target();
     }
@@ -1144,6 +1151,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move |down| controls_gesture(&mut ctx.borrow_mut(), down)
     });
     editors::wire(&ui, &ctx);
+    crop::wire(&ui, &ctx);
+    overlay::wire(&ui, &ctx);
     viewer::wire(&ui);
     source_controls::wire(&ui, &ctx);
     ui.window().on_close_requested({
