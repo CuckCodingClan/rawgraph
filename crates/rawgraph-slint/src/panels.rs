@@ -49,12 +49,9 @@ pub fn refresh_metadata(ui: &MainWindow, app: &App, st: &mut PanelState) {
     };
     g.set_has_image(true);
     g.set_capture_lines(ModelRc::new(VecModel::from(meta::capture_lines(entry).into_iter().map(SharedString::from).collect::<Vec<_>>())));
-    let key = meta::key_of(&entry.path);
-    let data = st.meta.cache.get(&key);
-    if data.is_none() && st.meta.inflight.as_ref() != Some(&key) {
-        st.meta.inflight = Some(key.clone());
-        meta::spawn_read(st.meta.cache.clone(), key, || {});
-    }
+    // The reader thread stats and reads the file; meanwhile the UI shows what is cached for the path.
+    let data = st.meta.cache.get_path(&entry.path);
+    st.meta.request(&entry.path);
     // The summary shows the catalog's facts at once; the file's dimensions/GPS follow when read.
     g.set_summary(rows_model(meta::summary_rows(entry, data.as_deref())));
     match data.as_deref() {
@@ -69,9 +66,15 @@ pub fn refresh_metadata(ui: &MainWindow, app: &App, st: &mut PanelState) {
     }
 }
 
+/// Entries of the selected images (the Ctrl/Shift selection, else the viewed image).
+fn c_selection(app: &App) -> Vec<&rawgraph_project::ImageEntry> {
+    let Some(p) = app.project.as_ref() else { return Vec::new() };
+    app.selection().into_iter().filter_map(|id| p.image(id)).collect()
+}
+
 pub fn refresh_keywords(ui: &MainWindow, app: &App, st: &mut PanelState) {
     let g = ui.global::<KeywordsState>();
-    let sel: Vec<&rawgraph_project::ImageEntry> = app.image.and_then(|id| app.project.as_ref()?.image(id)).into_iter().collect();
+    let sel: Vec<&rawgraph_project::ImageEntry> = c_selection(app);
     g.set_enabled(!sel.is_empty());
     g.set_header(kw::selection_text(sel.len()).into());
     let rows: Vec<KeywordRow> = kw::rows(&sel)
@@ -93,10 +96,12 @@ pub fn refresh_keywords(ui: &MainWindow, app: &App, st: &mut PanelState) {
 
 /// Called every 250 ms: shows a finished background read.
 pub fn tick(ui: &MainWindow, app: &App, st: &mut PanelState) {
-    let Some(key) = st.meta.inflight.clone() else { return };
-    if st.meta.cache.get(&key).is_some() {
-        st.meta.inflight = None;
+    if st.meta.finished().is_some() {
         refresh_metadata(ui, app, st);
+    }
+    // The selected file is stat-checked again every few seconds (on the reader thread).
+    if let Some(entry) = app.image.and_then(|id| app.project.as_ref()?.image(id)) {
+        st.meta.request(&entry.path);
     }
 }
 
@@ -107,12 +112,18 @@ fn after_edit(ui: &MainWindow, c: &mut Ctx, changed: &[ImageId]) {
             c.provider.set_keywords(p.images().iter().filter(|e| changed.contains(&e.id)));
         }
         c.app.touch();
+        // The provider revision moved: Metadata nodes that filter on keywords must be evaluated again.
+        crate::request_render(c);
     }
     refresh_keywords(ui, &c.app, &mut c.panels);
+    // A keyword filter or the keyword list of the filter popup depends on the keywords.
+    if !changed.is_empty() && c.app.view.keyword_filter_active() {
+        crate::refresh_gallery(ui, c);
+    }
 }
 
 fn current(c: &Ctx) -> Vec<ImageId> {
-    c.app.image.into_iter().collect()
+    c.app.selection()
 }
 
 pub fn wire(ui: &MainWindow, ctx: &Rc<RefCell<Ctx>>) {
@@ -156,9 +167,44 @@ pub fn wire(ui: &MainWindow, ctx: &Rc<RefCell<Ctx>>) {
             let mut c = ctx.borrow_mut();
             let c = &mut *c;
             if let Some(e) = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)) {
-                c.panels.meta.cache.forget(&meta::key_of(&e.path));
+                c.panels.meta.cache.forget_path(&e.path);
+                c.panels.meta.requested = None;
             }
             refresh_metadata(&ui, &c.app, &mut c.panels);
+        }
+    });
+
+    m.on_copy_all({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let c = &mut *c;
+            let Some(e) = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)) else { return };
+            let data = c.panels.meta.cache.get(&meta::key_of(&e.path));
+            let rows = match data.as_deref() {
+                Some(d) if c.panels.meta.show_all => meta::detail_rows(d, &c.panels.meta.search, c.panels.meta.include_raw),
+                other => meta::summary_rows(e, other),
+            };
+            let text = meta::copy_text(&rows);
+            let note = match meta::copy_to_clipboard(&text) {
+                Ok(()) => format!("Copied {} line{}", text.lines().count(), if text.lines().count() == 1 { "" } else { "s" }),
+                Err(e) => e,
+            };
+            c.app.status = note.clone();
+            ui.set_status(note.into());
+        }
+    });
+    m.on_copy_value({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |value| {
+            let Some(ui) = weak.upgrade() else { return };
+            let note = match meta::copy_to_clipboard(&value) {
+                Ok(()) => "Copied value".to_owned(),
+                Err(e) => e,
+            };
+            ctx.borrow_mut().app.status = note.clone();
+            ui.set_status(note.into());
         }
     });
 

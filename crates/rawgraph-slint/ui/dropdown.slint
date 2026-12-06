@@ -1,4 +1,5 @@
 import { Theme } from "types.slint";
+import { RgIcon, Icons } from "widgets.slint";
 
 // Type-ahead rules live in src/controls.rs (Slint has no string search); main.rs wires them.
 export global DropdownLogic {
@@ -67,14 +68,13 @@ export component RgDropdown inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
-            Text {
-                x: parent.width - 1.2rem;
-                width: 1rem;
-                text: root.open ? "▴" : "▾";
-                color: Theme.dim;
-                font-size: 0.8rem;
-                vertical-alignment: center;
-                horizontal-alignment: center;
+            RgIcon {
+                x: parent.width - 1.1rem;
+                y: (parent.height - self.height) / 2;
+                width: 0.8rem;
+                height: 0.8rem;
+                source: root.open ? Icons.chevron-up : Icons.chevron-down;
+                tint: Theme.dim;
             }
             head := TouchArea {
                 clicked => {

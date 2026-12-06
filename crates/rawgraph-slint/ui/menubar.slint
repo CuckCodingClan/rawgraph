@@ -2,6 +2,7 @@
 // MenuBar (that one follows the OS/style palette and registers its own shortcuts, which would fire next to the
 // canvas key handler). The entries come from src/menu.rs; every click reports the entry id to `action`.
 import { Theme } from "types.slint";
+import { GalleryState } from "gallery_state.slint";
 
 export struct TopMenuItem { id: string, label: string, shortcut: string, enabled: bool, separator: bool, check: bool }
 // `height`: popup height in px (src/menu.rs sums the rows).
@@ -90,6 +91,7 @@ export component AppMenuBar inherits Rectangle {
     in property <bool> show-metadata;
     in property <bool> show-controls;
     in property <bool> feed-open;
+    in property <bool> mask-on;
     callback action(string);
     pure function is-checked(id: string) -> bool {
         return id == "view.gallery" ? root.show-gallery
@@ -97,6 +99,8 @@ export component AppMenuBar inherits Rectangle {
             : id == "view.metadata" ? root.show-metadata
             : id == "view.scopes" ? root.show-scopes
             : id == "view.clean-feed" ? root.feed-open
+            : id == "view.missing-only" ? GalleryState.missing-only
+            : id == "view.mask-overlay" ? root.mask-on
             : false;
     }
     min-width: row.preferred-width;

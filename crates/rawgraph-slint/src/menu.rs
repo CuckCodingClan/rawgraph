@@ -10,7 +10,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::graph_glue;
 use crate::layout::{LayoutState, Panel};
-use crate::{Shared, MainWindow, ProjectItem, TopMenu, TopMenuItem};
+use crate::{Shared, MainWindow, TopMenu, TopMenuItem};
 
 /// What a menu entry does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,12 +113,12 @@ pub static MENUS: &[Menu] = &[
             check("view.clean-feed", "Clean feed (default display)"),
             off("view.compare", "Compare", ""),
             off("view.fit", "Fit", ""),
-            off("view.mask-overlay", "Show mask overlay", ""),
-            off("view.missing-only", "Show missing files only", ""),
+            Item { id: "view.mask-overlay", label: "Show mask overlay", shortcut: "M", kind: Kind::Check },
+            check("view.missing-only", "Show missing files only"),
             off("view.scopes-position", "Scopes position", ""),
             SEP,
             act("view.reset-layout", "Reset layout", ""),
-            off("view.settings", "Settings…", ""),
+            act("view.settings", "Settings…", ""),
         ],
     },
     Menu {
@@ -131,7 +131,7 @@ pub static MENUS: &[Menu] = &[
     Menu {
         title: "Help",
         items: &[
-            off("help.shortcuts", "Shortcuts", ""),
+            act("help.shortcuts", "Shortcuts", ""),
             act("help.about", "About", ""),
         ],
     },
@@ -159,7 +159,11 @@ pub enum Action {
     FrameAll,
     TogglePanel(Panel),
     CleanFeed,
+    MissingOnly,
+    MaskOverlay,
     ResetLayout,
+    Settings,
+    Shortcuts,
     About,
 }
 
@@ -188,7 +192,11 @@ pub fn parse(id: &str) -> Option<Action> {
         "view.metadata" => Action::TogglePanel(Panel::Metadata),
         "view.scopes" => Action::TogglePanel(Panel::Scopes),
         "view.clean-feed" => Action::CleanFeed,
+        "view.missing-only" => Action::MissingOnly,
+        "view.mask-overlay" => Action::MaskOverlay,
         "view.reset-layout" => Action::ResetLayout,
+        "view.settings" => Action::Settings,
+        "help.shortcuts" => Action::Shortcuts,
         "help.about" => Action::About,
         _ => return None,
     })
@@ -233,14 +241,9 @@ pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, p
     });
 }
 
+/// Keeps the project manager's list current (the new project appears in it).
 fn show_projects(ui: &MainWindow, c: &crate::Ctx) {
-    match c.app.list() {
-        Ok(list) => {
-            let items: Vec<ProjectItem> = list.into_iter().map(|p| ProjectItem { id: p.id.into(), name: p.name.into(), revision: p.revision as i32 }).collect();
-            ui.set_projects(ModelRc::new(VecModel::from(items)));
-        }
-        Err(e) => ui.set_status(e.into()),
-    }
+    crate::projects::refresh(ui, c);
 }
 
 fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &std::path::Path, action: Action) {
@@ -257,10 +260,20 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         }
         return;
     }
+    if action == Action::Settings {
+        ui.global::<crate::SettingsState>().set_open(true);
+        return;
+    }
+    if action == Action::Shortcuts {
+        crate::shortcuts::open(ui);
+        return;
+    }
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
-        Action::ProjectLibrary | Action::CleanFeed => {}
+        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts => {}
+        Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
+        Action::MaskOverlay => crate::overlay::toggle(ui, c),
         Action::NewProject => {
             if let Err(e) = c.app.flush() {
                 return ui.set_status(e.into());

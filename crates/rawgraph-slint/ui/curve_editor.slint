@@ -31,6 +31,9 @@ component CurveTab inherits Rectangle {
 // far out of the plot or double-click it to delete it, double-click empty space resets the channel
 // (src/editors.rs decides everything; this component draws and forwards pointer events).
 export component CurveEditor inherits VerticalLayout {
+    // Placed inside the group rows (rebuilt with the row model): see RgColorPicker.in-rows.
+    in property <bool> in-rows: false;
+    callback row-gesture(bool);
     // Side of the square plot. Set by the parent from its own width (reading this layout's own
     // width here would be a binding loop through the scroll view's content width).
     in property <length> side: 18rem;
@@ -97,12 +100,12 @@ export component CurveEditor inherits VerticalLayout {
                 if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
                     EditorState.curve-event(4, self.mouse-x / 1px, self.mouse-y / 1px, parent.width / 1px, parent.height / 1px);
                 } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
-                    EditorState.gesture(true);
+                    if (root.in-rows) { root.row-gesture(true); } else { EditorState.gesture(true); }
                     EditorState.curve-event(0, self.mouse-x / 1px, self.mouse-y / 1px, parent.width / 1px, parent.height / 1px);
                 } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
                     if (e.button == PointerEventButton.left) {
                         EditorState.curve-event(2, self.mouse-x / 1px, self.mouse-y / 1px, parent.width / 1px, parent.height / 1px);
-                        EditorState.gesture(false);
+                        if (root.in-rows) { root.row-gesture(false); } else { EditorState.gesture(false); }
                     }
                 }
             }

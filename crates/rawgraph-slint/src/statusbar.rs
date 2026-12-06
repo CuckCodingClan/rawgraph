@@ -1,0 +1,341 @@
+//! Status line logic (egui `status_details`): the text, tooltip and colour of every part is decided here by
+//! pure functions (tested below); `frame_done` / `frame_cleared` are called by the render worker's delivery on
+//! the UI thread, `tick` runs from the 250 ms timer for everything else (image name, scan progress, model
+//! download, migrated-graph notes, validation warning, Live Save tooltip, scope time). Slint only shows
+//! `StatusState` (ui/statusbar.slint). Nothing here scans, decodes or clones the project.
+
+use std::cell::RefCell;
+use std::time::Duration;
+
+use rawgraph_engine::onnx::{model_status, ModelStatus};
+use slint::{ComponentHandle, SharedString};
+
+use crate::render::Path;
+use crate::{Ctx, MainWindow, Shared, StatusState};
+
+// ---- pure formatting ----
+
+/// "3840 × 2560"
+pub fn size_text(width: u32, height: u32) -> String {
+    format!("{width} × {height}")
+}
+
+/// What the path label of a frame shows. `kind`: 1 GPU, 2 CPU, 3 CPU after a GPU problem (warning colour).
+#[derive(Debug, PartialEq, Eq)]
+pub struct PathLabel {
+    pub text: String,
+    pub tip: String,
+    pub kind: i32,
+}
+
+/// `note` is the render worker's "GPU failed: reason" for a frame that fell back to the CPU.
+pub fn path_label(path: Path, note: Option<&str>, cpu_only: bool, gpu_present: bool) -> PathLabel {
+    match (path, note) {
+        (Path::Gpu, _) => PathLabel {
+            text: "GPU".into(),
+            tip: "This picture was made on the GPU: the base image stays cached and only the last pointwise nodes plus the display transform run on every change.".into(),
+            kind: 1,
+        },
+        (Path::Cpu, Some(n)) => PathLabel {
+            text: "CPU \u{2014} GPU failed".into(),
+            tip: format!("The GPU could not make this picture, so the CPU did: {}.", n.strip_prefix("GPU failed: ").unwrap_or(n)),
+            kind: 3,
+        },
+        (Path::Cpu, None) => {
+            let why = if cpu_only {
+                "The renderer is set to CPU only (View > Settings)."
+            } else if !gpu_present {
+                "There is no GPU renderer in this session (software backend)."
+            } else {
+                "This picture was made on the CPU."
+            };
+            PathLabel { text: "CPU".into(), tip: why.into(), kind: 2 }
+        }
+    }
+}
+
+/// "eval 12 ms"
+pub fn eval_text(ms: u128) -> String {
+    format!("eval {ms} ms")
+}
+
+/// "scopes 8 ms"; empty before the first analysis.
+pub fn scope_text(ms: u32) -> String {
+    if ms == 0 { String::new() } else { format!("scopes {ms} ms") }
+}
+
+/// 12345 -> "12,345"
+pub fn with_thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Text and bar fraction of a running folder scan; a negative fraction means the folder is still being listed.
+#[derive(Debug, PartialEq)]
+pub struct ScanLabel {
+    pub text: String,
+    pub frac: f32,
+}
+
+pub fn scan_label(done: usize, total: usize, cancelling: bool) -> ScanLabel {
+    let frac = if total == 0 { -1.0 } else { (done as f32 / total as f32).clamp(0.0, 1.0) };
+    let text = if cancelling {
+        "Stopping scan…".to_owned()
+    } else if total == 0 {
+        "Scanning folders…".to_owned()
+    } else {
+        format!("Scanning {} / {}", with_thousands(done), with_thousands(total))
+    };
+    ScanLabel { text, frac }
+}
+
+/// The message of the right-hand slot when there is no transient message: migration notes (click to dismiss)
+/// before the first graph problem, like egui.
+#[derive(Debug, PartialEq, Eq, Default)]
+pub struct Hint {
+    pub text: String,
+    pub tip: String,
+    pub click: bool,
+}
+
+pub fn hint(notes: &[String], notes_dismissed: bool, issue: Option<&str>) -> Hint {
+    if let (Some(first), false) = (notes.first(), notes_dismissed) {
+        let more = notes.len() - 1;
+        let text = if more > 0 { format!("Migrated graph: {first} (+{more} more)") } else { format!("Migrated graph: {first}") };
+        return Hint { text, tip: format!("{}\n\nClick to dismiss", notes.join("\n")), click: true };
+    }
+    match issue {
+        Some(message) => Hint { text: format!("Warning: {message}"), tip: String::new(), click: false },
+        None => Hint::default(),
+    }
+}
+
+/// "just now", "40 s ago", "3 min ago", "2 h ago"
+pub fn ago_text(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..=4 => "just now".to_owned(),
+        5..=59 => format!("{s} s ago"),
+        60..=3599 => format!("{} min ago", s / 60),
+        _ => format!("{} h ago", s / 3600),
+    }
+}
+
+/// Tooltip of the save state (egui's autosave label): Live Save, the last write, unsaved edits.
+pub fn save_tip(last: Option<(Duration, &str)>, dirty: bool, live_save: bool) -> String {
+    let mut lines = vec![if live_save {
+        "Live Save is on: the project is saved a moment after you stop editing. Switching projects and closing always save first.".to_owned()
+    } else {
+        "Live Save is off (View > Settings): save with File > Save. Switching projects and closing still save first.".to_owned()
+    }];
+    match last {
+        Some((ago, rev)) => lines.push(format!("Last save: {rev}, {}.", ago_text(ago))),
+        None => lines.push("Nothing saved in this session yet.".to_owned()),
+    }
+    if dirty {
+        lines.push("There are unsaved changes.".to_owned());
+    }
+    lines.join("\n")
+}
+
+/// Text of a model download / load (Depth Map) and whether it failed; `None` while idle or ready.
+pub fn model_label(status: &ModelStatus) -> Option<(String, bool)> {
+    match status {
+        ModelStatus::Idle | ModelStatus::Ready { .. } => None,
+        ModelStatus::Failed { .. } => Some((status.to_string(), true)),
+        _ => Some((status.to_string(), false)),
+    }
+}
+
+// ---- Slint glue (UI thread) ----
+
+#[derive(Default)]
+struct State {
+    /// Project whose migration notes the user dismissed.
+    dismissed: Option<String>,
+    /// Project that is open (for the dismiss click).
+    current: Option<String>,
+    /// (project, edit counter) of the last graph validation, and its first problem.
+    validated: Option<(Option<String>, u64)>,
+    issue: Option<String>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+/// A picture was delivered to the viewer.
+pub fn frame_done(ui: &MainWindow, width: u32, height: u32, path: Path, ms: u128, note: Option<&str>) {
+    let s = ui.global::<StatusState>();
+    let label = path_label(path, note, crate::render::cpu_only(), crate::render::gpu_present());
+    s.set_size_text(size_text(width, height).into());
+    s.set_path_text(label.text.into());
+    s.set_path_tip(label.tip.into());
+    s.set_path_kind(label.kind);
+    s.set_eval_text(eval_text(ms).into());
+}
+
+/// The viewer shows another picture or none: size, path and time of the old one no longer apply.
+pub fn frame_cleared(ui: &MainWindow) {
+    let s = ui.global::<StatusState>();
+    s.set_size_text(SharedString::default());
+    s.set_path_text(SharedString::default());
+    s.set_path_tip(SharedString::default());
+    s.set_path_kind(0);
+    s.set_eval_text(SharedString::default());
+}
+
+pub fn install(ui: &MainWindow, ctx: &Shared) {
+    let progress = ctx.borrow().folder_sync.progress.clone();
+    let s = ui.global::<StatusState>();
+    s.on_cancel_scan(move || progress.cancel());
+    s.on_dismiss_hint({
+        let weak = ui.as_weak();
+        move || {
+            STATE.with(|st| {
+                let mut st = st.borrow_mut();
+                st.dismissed = st.current.clone();
+            });
+            if let Some(ui) = weak.upgrade() {
+                let s = ui.global::<StatusState>();
+                s.set_hint_text(SharedString::default());
+                s.set_hint_tip(SharedString::default());
+                s.set_hint_click(false);
+            }
+        }
+    });
+}
+
+/// From the 250 ms timer: everything of the status line that is not tied to a frame. Cheap: a few atomics,
+/// one validation when the graph changed, no project clone.
+pub fn tick(ui: &MainWindow, c: &Ctx) {
+    let s = ui.global::<StatusState>();
+    let project = c.app.project.as_ref();
+    let name = c.app.image.and_then(|id| project?.image(id)).map(|e| e.file_name()).unwrap_or_default();
+    s.set_image_name(name.into());
+    s.set_rendering(c.renderer.pending());
+
+    match c.folder_sync.progress.snapshot() {
+        Some((done, total)) => {
+            let label = scan_label(done, total, c.folder_sync.progress.cancelling());
+            s.set_scan_text(label.text.into());
+            s.set_scan_frac(label.frac);
+            s.set_scan_cancelling(c.folder_sync.progress.cancelling());
+        }
+        None => {
+            s.set_scan_text(SharedString::default());
+            s.set_scan_cancelling(false);
+        }
+    }
+
+    match model_label(&model_status()) {
+        Some((text, failed)) => {
+            s.set_model_text(text.into());
+            s.set_model_warn(failed);
+        }
+        None => s.set_model_text(SharedString::default()),
+    }
+
+    let uuid = project.map(|p| p.uuid().to_owned());
+    let h = STATE.with(|st| {
+        let mut st = st.borrow_mut();
+        st.current.clone_from(&uuid);
+        let key = (uuid.clone(), c.app.token);
+        if st.validated.as_ref() != Some(&key) {
+            st.issue = project.and_then(|p| p.graph.validate().first().map(|i| i.message.clone()));
+            st.validated = Some(key);
+        }
+        let dismissed = uuid.is_some() && st.dismissed == uuid;
+        hint(project.map_or(&[][..], |p| p.migration_notes()), dismissed, st.issue.as_deref())
+    });
+    s.set_hint_text(h.text.into());
+    s.set_hint_tip(h.tip.into());
+    s.set_hint_click(h.click);
+
+    let last = c.app.last_save.as_ref().map(|(at, rev)| (at.elapsed(), rev.as_str()));
+    s.set_save_tip(save_tip(last, c.app.dirty, c.app.live_enabled).into());
+    let scopes = if ui.get_show_scopes() { scope_text(crate::scopes::last_ms()) } else { String::new() };
+    s.set_scope_text(scopes.into());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_and_times() {
+        assert_eq!(size_text(3840, 2560), "3840 × 2560");
+        assert_eq!(eval_text(12), "eval 12 ms");
+        assert_eq!(scope_text(0), "");
+        assert_eq!(scope_text(8), "scopes 8 ms");
+    }
+
+    #[test]
+    fn path_label_explains_the_cpu() {
+        let gpu = path_label(Path::Gpu, None, false, true);
+        assert_eq!((gpu.text.as_str(), gpu.kind), ("GPU", 1));
+        let failed = path_label(Path::Cpu, Some("GPU failed: out of memory"), false, true);
+        assert_eq!(failed.kind, 3);
+        assert!(failed.tip.ends_with("out of memory."), "{}", failed.tip);
+        assert!(path_label(Path::Cpu, None, true, true).tip.contains("CPU only"));
+        assert!(path_label(Path::Cpu, None, false, false).tip.contains("software backend"));
+        let plain = path_label(Path::Cpu, None, false, true);
+        assert_eq!((plain.text.as_str(), plain.kind), ("CPU", 2));
+    }
+
+    #[test]
+    fn thousands_are_grouped() {
+        assert_eq!(with_thousands(0), "0");
+        assert_eq!(with_thousands(999), "999");
+        assert_eq!(with_thousands(1000), "1,000");
+        assert_eq!(with_thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn scan_label_counts_lists_and_stops() {
+        assert_eq!(scan_label(0, 0, false), ScanLabel { text: "Scanning folders…".into(), frac: -1.0 });
+        assert_eq!(scan_label(250, 1000, false), ScanLabel { text: "Scanning 250 / 1,000".into(), frac: 0.25 });
+        assert_eq!(scan_label(5, 4, false).frac, 1.0, "never past the end");
+        assert_eq!(scan_label(250, 1000, true).text, "Stopping scan…");
+    }
+
+    #[test]
+    fn notes_come_before_the_first_issue_and_can_be_dismissed() {
+        let notes = vec!["Hue Mask (node 4): kept".to_owned(), "Layer: two layers".to_owned()];
+        let h = hint(&notes, false, Some("Export: no output folder set"));
+        assert_eq!(h.text, "Migrated graph: Hue Mask (node 4): kept (+1 more)");
+        assert!(h.click && h.tip.ends_with("Click to dismiss") && h.tip.contains("Layer: two layers"));
+        assert_eq!(hint(&notes[..1], false, None).text, "Migrated graph: Hue Mask (node 4): kept");
+        let dismissed = hint(&notes, true, Some("Export: no output folder set"));
+        assert_eq!((dismissed.text.as_str(), dismissed.click), ("Warning: Export: no output folder set", false));
+        assert_eq!(hint(&[], false, None), Hint::default());
+    }
+
+    #[test]
+    fn ago_and_save_tip() {
+        assert_eq!(ago_text(Duration::from_secs(2)), "just now");
+        assert_eq!(ago_text(Duration::from_secs(40)), "40 s ago");
+        assert_eq!(ago_text(Duration::from_secs(180)), "3 min ago");
+        assert_eq!(ago_text(Duration::from_secs(7300)), "2 h ago");
+        let tip = save_tip(Some((Duration::from_secs(90), "r12")), true, true);
+        assert!(tip.contains("Live Save is on") && tip.contains("Last save: r12, 1 min ago.") && tip.contains("unsaved changes"), "{tip}");
+        let off = save_tip(None, false, false);
+        assert!(off.contains("Live Save is off") && off.contains("Nothing saved") && !off.contains("unsaved changes"), "{off}");
+    }
+
+    #[test]
+    fn only_a_running_or_failed_model_shows() {
+        assert_eq!(model_label(&ModelStatus::Idle), None);
+        assert_eq!(model_label(&ModelStatus::Ready { name: "depth" }), None);
+        let (text, failed) = model_label(&ModelStatus::Downloading { name: "depth", done: 1 << 20, total: 4 << 20 }).unwrap();
+        assert!(text.contains("Downloading model depth") && !failed, "{text}");
+        assert!(model_label(&ModelStatus::Failed { name: "depth", message: "offline".into() }).unwrap().1);
+    }
+}

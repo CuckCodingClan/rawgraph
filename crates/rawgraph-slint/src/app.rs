@@ -76,6 +76,28 @@ pub fn param_row(n: &rawgraph_core::Node, s: &'static rawgraph_core::ParamSpec, 
     }
 }
 
+/// Heading row of a Lift / Gamma / Gain group (kind 5): `value` is the largest channel value, `min` /
+/// `max` / `default` the red / green / blue values (tint swatch), `text` is "1" while the group
+/// differs from its defaults (Reset shows). `name` is the group's parameter prefix.
+fn wheel_heading(n: &rawgraph_core::Node, image: ImageId, title: &str, prefix: &'static str) -> ParamRow {
+    let w = controls::wheel_state(n, image, prefix);
+    ParamRow {
+        name: prefix,
+        label: title.to_owned(),
+        unit: "",
+        kind: 5,
+        value: w.range,
+        min: w.rgb[0],
+        max: w.rgb[1],
+        default: w.rgb[2],
+        choice: String::new(),
+        text: if w.changed { "1" } else { "0" }.to_owned(),
+        choices: Vec::new(),
+        logarithmic: false,
+        scale: 1.0,
+    }
+}
+
 /// What the Controls panel shows above the parameters.
 pub struct ModeInfo {
     pub shown: bool,
@@ -88,9 +110,13 @@ pub struct App {
     pub project: Option<Project>,
     pub name: String,
     pub image: Option<ImageId>,
+    /// Ctrl/Shift selection of gallery images (session only); see `gallery::effective_selection`.
+    pub sel: std::collections::BTreeSet<ImageId>,
     pub node: Option<NodeId>,
     pub live: LiveSave,
     pub dirty: bool,
+    /// Only the image/node selection changed: stored with `Library::set_resume`, no revision.
+    pub resume_dirty: bool,
     /// Changes with every edit (Live Save quiet-time bookkeeping).
     pub token: u64,
     pub gesture: bool,
@@ -101,62 +127,100 @@ pub struct App {
     pub collection: Option<(NodeId, std::collections::HashSet<ImageId>)>,
     /// Group Controls: open sections and edit mode (not saved).
     pub groups: crate::group_controls::GroupUi,
+    /// Live Save on/off (Settings window); off: only File > Save, switching projects and closing write.
+    pub live_enabled: bool,
+    /// When and as which revision the last write succeeded (status bar tooltip).
+    pub last_save: Option<(Instant, String)>,
 }
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, node: None, live: LiveSave::default(), dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default() }
+        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), live_enabled: true, last_save: None }
+    }
+
+    /// True while the members of the viewer's node are not known yet (a node was just selected and
+    /// the collection worker is still running). `visible()` is empty then; the gallery keeps its rows.
+    pub fn members_pending(&self) -> bool {
+        self.project.is_some() && self.node.is_some() && !self.collection.as_ref().is_some_and(|(node, _)| Some(*node) == self.node)
     }
 
     /// Images of the open project that pass the gallery filter, in the gallery's sort order.
     pub fn visible(&self) -> Vec<ImageId> {
         let Some(p) = self.project.as_ref() else { return Vec::new() };
         let Some(members) = self.collection.as_ref().filter(|(node, _)| Some(*node) == self.node).map(|(_, members)| members) else { return Vec::new() };
-        let mut ids = p.filter(&self.view.filter());
-        ids.retain(|id| members.contains(id));
-        if let Some(label) = self.view.label_filter() {
-            ids.retain(|id| p.image(*id).is_some_and(|e| e.color_label == Some(label)));
-        }
-        p.sorted(&ids, self.view.sort_key(), self.view.descending)
+        self.view.select(p, members)
     }
 
-    /// Sets the rating (0..=5) of the current image. True when it changed.
+    /// The images edits and the keyword panel work on: the Ctrl/Shift selection while the viewed
+    /// image is in it, otherwise the viewed image.
+    pub fn selection(&self) -> Vec<ImageId> {
+        let Some(p) = self.project.as_ref() else { return Vec::new() };
+        let mut ids = crate::gallery::effective_selection(self.image, &self.sel);
+        ids.retain(|id| p.image(*id).is_some());
+        ids
+    }
+
+    /// Runs `f` on every selected entry; true (and the project is dirty) when one of them changed.
+    fn edit_selection(&mut self, f: impl Fn(&mut rawgraph_project::ImageEntry) -> bool) -> bool {
+        let ids = self.selection();
+        let Some(p) = self.project.as_mut() else { return false };
+        let mut changed = false;
+        for id in ids {
+            if let Some(e) = p.image_mut(id) {
+                changed |= f(e);
+            }
+        }
+        if changed {
+            self.touch();
+        }
+        changed
+    }
+
+    /// Sets the rating (0..=5) of the selected images. True when something changed.
     pub fn set_rating(&mut self, rating: u8) -> bool {
         let rating = rating.min(5);
-        let Some(e) = self.image.and_then(|id| self.project.as_mut()?.image_mut(id)) else { return false };
-        if e.rating == rating {
-            return false;
-        }
-        e.rating = rating;
-        self.touch();
-        true
+        self.edit_selection(|e| std::mem::replace(&mut e.rating, rating) != rating)
     }
 
     pub fn set_flag(&mut self, flag: Flag) -> bool {
-        let Some(e) = self.image.and_then(|id| self.project.as_mut()?.image_mut(id)) else { return false };
-        if e.flag == flag {
-            return false;
-        }
-        e.flag = flag;
-        self.touch();
-        true
+        self.edit_selection(|e| std::mem::replace(&mut e.flag, flag) != flag)
     }
 
-    /// Sets the label of the current image, or clears it when it already has that label.
+    /// Sets the label of the selected images, or clears it when every one of them has it already.
     pub fn toggle_label(&mut self, label: ColorLabel) -> bool {
-        let Some(e) = self.image.and_then(|id| self.project.as_mut()?.image_mut(id)) else { return false };
-        e.color_label = if e.color_label == Some(label) { None } else { Some(label) };
-        self.touch();
-        true
+        let target = {
+            let Some(p) = self.project.as_ref() else { return false };
+            crate::gallery::label_target(self.selection().into_iter().filter_map(|id| p.image(id)).map(|e| e.color_label), label)
+        };
+        self.edit_selection(|e| std::mem::replace(&mut e.color_label, target) != target)
     }
 
-    /// Runs an edit on the current image; true when something changed.
+    pub fn clear_label(&mut self) -> bool {
+        self.edit_selection(|e| e.color_label.take().is_some())
+    }
+
+    /// Runs an edit on the selected images; true when something changed.
     pub fn apply(&mut self, cmd: Command) -> bool {
         match cmd {
             Command::Rating(r) => self.set_rating(r),
             Command::Flag(f) => self.set_flag(f),
             Command::ToggleLabel(l) => self.toggle_label(l),
+            Command::ClearLabel => self.clear_label(),
         }
+    }
+
+    /// Removes the selected images whose file is missing from the project (files are never touched; a
+    /// present file would come back with the next folder sync). Returns the removed ones.
+    pub fn remove_selected(&mut self) -> Vec<ImageId> {
+        let Some(p) = self.project.as_ref() else { return Vec::new() };
+        let ids: Vec<ImageId> = self.selection().into_iter().filter(|id| p.image(*id).is_some_and(|e| e.missing)).collect();
+        let Some(p) = self.project.as_mut() else { return Vec::new() };
+        if ids.is_empty() || p.remove_images(&ids) == 0 {
+            return Vec::new();
+        }
+        self.sel.clear();
+        self.touch();
+        ids
     }
 
     pub fn list(&self) -> Result<Vec<ProjectInfo>, String> {
@@ -165,14 +229,23 @@ impl App {
 
     /// Writes pending edits, then opens `id` and restores its remembered image and node.
     pub fn open(&mut self, id: &str, name: &str) -> Result<(), String> {
-        self.flush()?;
+        // A failing resume-only write (the selection) must not block the switch; a real edit must.
+        if self.dirty {
+            self.flush()?;
+        } else if let Err(e) = self.flush_resume() {
+            eprintln!("selection not stored: {e}");
+            // The message belongs to the project being left.
+            self.status.clear();
+        }
         let project = self.library.load(id).map_err(|e| e.to_string())?;
         self.image = project.resume_image.filter(|i| project.image(*i).is_some()).or_else(|| project.images().first().map(|e| e.id));
         self.node = project.resume_node.filter(|n| project.graph.node(*n).is_some()).or_else(|| default_node(&project.graph));
         self.name = name.to_owned();
         self.collection = None;
+        self.sel.clear();
         self.project = Some(project);
         self.dirty = false;
+        self.resume_dirty = false;
         self.live = LiveSave::default();
         let _ = self.library.set_last_opened(id);
         Ok(())
@@ -182,15 +255,29 @@ impl App {
         self.project.as_ref().map(|p| &p.graph)
     }
 
-    /// Selection changes are remembered per project (`resume_*`) without being a graph edit.
+    /// Selection changes are remembered per project (`resume_*`) without being a graph edit:
+    /// no revision, no history entry (egui's `write_resume_only`).
     pub fn select(&mut self, image: Option<ImageId>, node: Option<NodeId>) {
+        let before = (self.image, self.node);
         if image.is_some() {
             self.image = image;
         }
         if node.is_some() {
             self.node = node;
         }
-        self.touch();
+        if before != (self.image, self.node) {
+            self.resume_dirty = true;
+            self.token += 1;
+        }
+    }
+
+    /// Sets the image selection exactly (also to none) without an edit: resume only.
+    pub fn select_image(&mut self, image: Option<ImageId>) {
+        if self.image != image {
+            self.image = image;
+            self.resume_dirty = true;
+            self.token += 1;
+        }
     }
 
     pub fn touch(&mut self) {
@@ -287,11 +374,19 @@ impl App {
         let Some(n) = g.node(node) else { return Vec::new() };
         let kind = n.kind;
         let choice = |name: &str| n.choice(name, image);
-        n.param_specs()
-            .into_iter()
-            .filter(|s| !controls::hidden(kind, s.name, &choice))
-            .map(|s| param_row(n, s, image, None))
-            .collect()
+        let mut rows = Vec::new();
+        let mut wheel = None;
+        for s in n.param_specs().into_iter().filter(|s| !controls::hidden(kind, s.name, &choice) && !controls::section_param(kind, s.name)) {
+            // Lift / Gamma / Gain: a heading (tint swatch, Reset) in front of each group.
+            if kind == NodeKind::ColorWheels {
+                if let Some((title, prefix)) = controls::wheel_of(s.name).filter(|(_, p)| wheel != Some(*p)) {
+                    wheel = Some(prefix);
+                    rows.push(wheel_heading(n, image, title, prefix));
+                }
+            }
+            rows.push(param_row(n, s, image, None));
+        }
+        rows
     }
 
     /// All | Individual switch state of the selected node.
@@ -320,12 +415,14 @@ impl App {
 
     /// Sets row `index` of [`App::params`] from a shown value. Returns the row as stored (after
     /// the node's clamp), so the caller can refresh just that row.
-    pub fn set_row(&mut self, index: usize, shown: f32) -> Option<ParamRow> {
+    /// `None` when nothing was stored; `Some(None)` when it was stored but the (possibly rebuilt)
+    /// list no longer has row `index`.
+    pub fn set_row(&mut self, index: usize, shown: f32) -> Option<Option<ParamRow>> {
         let rows = self.params();
         let row = rows.get(index)?;
         let scale = if row.scale == 0.0 { 1.0 } else { row.scale };
         self.set_param(row.name, shown / scale)?;
-        self.params().into_iter().nth(index)
+        Some(self.params().into_iter().nth(index))
     }
 
     /// Sets one parameter for the current image (all images in All mode); the node clamps it.
@@ -346,10 +443,11 @@ impl App {
         n.group().map_or_else(|| n.kind.label().to_owned(), |d| d.label.clone())
     }
 
-    /// One library write (a revision), only when something changed. Mirrors the egui app.
+    /// One library write (a revision), only when something changed. A changed selection alone is
+    /// stored without a revision (`Library::set_resume`). Mirrors the egui app.
     pub fn flush(&mut self) -> Result<(), String> {
         if !self.dirty {
-            return Ok(());
+            return self.flush_resume();
         }
         let Some(project) = self.project.as_mut() else { return Ok(()) };
         project.resume_node = self.node.filter(|id| project.graph.node(*id).is_some());
@@ -357,8 +455,10 @@ impl App {
         match self.library.save(project, "Edit in Slint") {
             Ok(rev) => {
                 self.dirty = false;
+                self.resume_dirty = false;
                 self.live.saved();
                 self.status = format!("Saved · r{rev}");
+                self.last_save = Some((Instant::now(), format!("r{rev}")));
                 Ok(())
             }
             Err(e) => {
@@ -369,9 +469,35 @@ impl App {
         }
     }
 
+    fn flush_resume(&mut self) -> Result<(), String> {
+        if !self.resume_dirty {
+            return Ok(());
+        }
+        let Some(project) = self.project.as_mut() else { self.resume_dirty = false; return Ok(()) };
+        let node = self.node.filter(|id| project.graph.node(*id).is_some());
+        let image = self.image.filter(|id| project.image(*id).is_some());
+        match self.library.set_resume(project.uuid(), node, image) {
+            Ok(()) => {
+                project.resume_node = node;
+                project.resume_image = image;
+                self.resume_dirty = false;
+                self.live.saved();
+                Ok(())
+            }
+            Err(e) => {
+                self.live.failed(self.token);
+                self.status = format!("Cannot remember the selection: {e}");
+                Err(self.status.clone())
+            }
+        }
+    }
+
     /// Called by a timer: writes when Live Save says it is due.
     pub fn live_step(&mut self) {
-        if self.live.due(Instant::now(), self.dirty, self.token, self.gesture) {
+        if !self.live_enabled {
+            return;
+        }
+        if self.live.due(Instant::now(), self.dirty || self.resume_dirty, self.token, self.gesture) {
             let _ = self.flush();
         }
     }
@@ -416,6 +542,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn select_image_is_not_an_edit() {
+        let dir = scratch("selimg");
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        rawgraph_io::save_srgb8(&photos.join("a.png"), 8, 6, &[128u8; 8 * 6 * 3], 90, true).unwrap();
+        let (lib, id) = seeded(&dir, &photos);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        app.select_image(None);
+        assert!(app.image.is_none());
+        assert!(app.resume_dirty && !app.dirty, "a selection change is resume-only, not a revision");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -488,7 +629,7 @@ mod tests {
         let (before_graph, before_plan) = (app.graph().unwrap().clone(), plan(app.graph().unwrap()));
         let before = render(&before_graph);
         // First row of Exposure is "ev" (shown value = stored value).
-        let stored = app.set_row(0, 2.0).expect("the row is stored").value;
+        let stored = app.set_row(0, 2.0).flatten().expect("the row is stored").value;
         assert!((stored - 2.0).abs() < 1e-6);
         let after_graph = app.graph().unwrap().clone();
         assert_ne!(before_graph, after_graph, "the graph that goes into the render request changed");
@@ -526,6 +667,52 @@ mod tests {
             rawgraph_io::save_srgb8(&photos.join(n), 8, 6, &[128u8; 8 * 6 * 3], 90, true).unwrap();
         }
         seeded(dir, &photos)
+    }
+
+    #[test]
+    fn selecting_images_stores_resume_without_a_revision() {
+        let dir = scratch("resume");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let before = app.library.load(&id).unwrap().revision();
+        let ids: Vec<_> = app.project.as_ref().unwrap().images().iter().map(|e| e.id).collect();
+        let target = *ids.iter().find(|i| Some(**i) != app.image).unwrap();
+        app.select(Some(target), None);
+        assert!(app.resume_dirty && !app.dirty, "selection is not an edit");
+        app.select(Some(target), None);
+        let token = app.token;
+        app.select(Some(target), None);
+        assert_eq!(app.token, token, "same selection changes nothing");
+        app.flush().unwrap();
+        assert!(!app.resume_dirty && !app.dirty);
+        let stored = app.library.load(&id).unwrap();
+        assert_eq!(stored.revision(), before, "no revision for a selection");
+        assert_eq!(stored.resume_image, Some(target));
+        // An edit still makes one revision and carries the selection.
+        assert!(app.set_rating(3));
+        app.flush().unwrap();
+        assert_eq!(app.library.load(&id).unwrap().revision(), before + 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn members_are_pending_only_between_node_change_and_result() {
+        let dir = scratch("pending");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        assert!(!app.members_pending(), "no project");
+        app.open(&id, "Smoke").unwrap();
+        assert!(app.members_pending(), "first query still running");
+        let node = app.node.unwrap();
+        app.collection = Some((node, app.project.as_ref().unwrap().images().iter().map(|e| e.id).collect()));
+        assert!(!app.members_pending());
+        assert_eq!(app.visible().len(), 3);
+        let other = app.project.as_ref().unwrap().graph.children(None).into_iter().find(|n| *n != node).unwrap();
+        app.select(None, Some(other));
+        assert!(app.members_pending(), "node changed, members of the new node unknown");
+        assert!(app.visible().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -584,7 +771,7 @@ mod tests {
         assert_eq!(app.visible(), vec![ids[0]]);
         app.view = View { label: 1, ..View::default() };
         assert!(app.visible().is_empty());
-        app.view = View { sort: 2, descending: true, ..View::default() };
+        app.view = View { sort: 5, descending: true, ..View::default() };
         assert_eq!(app.visible()[..2], [ids[0], ids[1]]);
         app.collection = Some((app.node.unwrap(), [ids[1]].into_iter().collect()));
         app.view = View::default();

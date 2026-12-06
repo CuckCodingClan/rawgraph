@@ -1,5 +1,6 @@
 import { Theme } from "types.slint";
 import { Icons, IconButton } from "widgets.slint";
+import { CropOverlay, CropState } from "viewer_overlay.slint";
 
 // Rules that live in Rust (src/viewer.rs). Scales are logical px per photo pixel.
 export global ViewerLogic {
@@ -24,6 +25,9 @@ export global ViewerLogic {
 // the viewer gets, so the photo is always centred in it.
 export component Viewer inherits Rectangle {
     in property <image> photo;
+    // Red mask tint of the selected node (View > Show mask overlay), drawn over the photo.
+    in property <image> overlay;
+    callback toggle-mask();
     in property <string> status;
     // Changes when another photo is selected: back to Fit.
     in property <int> image-id: -1;
@@ -54,6 +58,11 @@ export component Viewer inherits Rectangle {
     property <length> img-h: root.ph * root.scale * 1px;
     property <length> eff-pan-x: ViewerLogic.clamp-pan(root.pan-x / 1px, root.width / 1px, root.img-w / 1px, 0) * 1px;
     property <length> eff-pan-y: ViewerLogic.clamp-pan(root.pan-y / 1px, root.height / 1px, root.img-h / 1px, root.fit-shift / 1px) * 1px;
+    // Where the photo is drawn (viewer points). The overlay layer and every tool place themselves from this.
+    property <length> img-x: (root.width - root.img-w) / 2 + root.eff-pan-x;
+    property <length> img-y: (root.height - root.img-h) / 2 + root.eff-pan-y + root.fit-shift;
+    // A tool (crop handle) owns the current press: the photo does not pan.
+    property <bool> tool-drag;
     property <length> start-x;
     property <length> start-y;
     property <length> press-x;
@@ -89,14 +98,37 @@ export component Viewer inherits Rectangle {
     }
     changed image-id => { root.fit-view(); }
 
+    // Pointer position for the active tool: x, y, then the rectangle the photo is drawn in, then the picture size.
+    function tool-event(kind: int) {
+        CropState.drag(kind, ta.mouse-x / 1px, ta.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px, root.pw, root.ph);
+    }
+    pure function tool-cursor(h: int) -> MouseCursor {
+        return h == 0 || h == 4 ? MouseCursor.nwse-resize
+            : h == 2 || h == 6 ? MouseCursor.nesw-resize
+            : h == 1 || h == 5 ? MouseCursor.ns-resize
+            : h == 3 || h == 7 ? MouseCursor.ew-resize
+            : MouseCursor.move;
+    }
+
     Image {
         source: root.photo;
         width: root.img-w;
         height: root.img-h;
-        x: (root.width - self.width) / 2 + root.eff-pan-x;
-        y: (root.height - self.height) / 2 + root.eff-pan-y + root.fit-shift;
+        x: root.img-x;
+        y: root.img-y;
         image-fit: fill;
         image-rendering: root.scale * ViewerLogic.dpr >= 4 ? ImageRendering.pixelated : ImageRendering.smooth;
+    }
+    // Mask overlay: the same rectangle as the photo.
+    Image {
+        visible: root.overlay.width > 0 && root.pw > 0;
+        source: root.overlay;
+        width: root.img-w;
+        height: root.img-h;
+        x: root.img-x;
+        y: root.img-y;
+        image-fit: fill;
+        image-rendering: ImageRendering.smooth;
     }
 
     fs := FocusScope {
@@ -123,7 +155,11 @@ export component Viewer inherits Rectangle {
             if (event.modifiers.alt) {
                 return reject;
             }
-            // Unmodified keys are the gallery's tools (arrows step, ratings, flags).
+            // Unmodified keys are the gallery's tools (arrows step, ratings, flags); M is the mask overlay.
+            if (event.text == "m" || event.text == "M") {
+                root.toggle-mask();
+                return accept;
+            }
             if (root.key(event.text)) {
                 return accept;
             }
@@ -132,7 +168,7 @@ export component Viewer inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: self.pressed && root.dragged ? MouseCursor.grabbing : root.fitted ? MouseCursor.default : MouseCursor.grab;
+        mouse-cursor: CropState.active && CropState.hot >= 0 ? root.tool-cursor(CropState.hot) : self.pressed && root.dragged ? MouseCursor.grabbing : root.fitted ? MouseCursor.default : MouseCursor.grab;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
                 root.start-x = root.eff-pan-x;
@@ -142,14 +178,25 @@ export component Viewer inherits Rectangle {
                 root.down = true;
                 root.dragged = false;
                 fs.focus();
+                // The crop tool takes a press on one of its handles (or inside a smaller crop): no pan, no click-zoom.
+                if event.button == PointerEventButton.left && CropState.active && CropState.grab(self.mouse-x / 1px, self.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px) {
+                    root.tool-drag = true;
+                    root.dragged = true;
+                }
             } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
                 root.down = false;
+                if root.tool-drag {
+                    root.tool-drag = false;
+                    root.tool-event(2);
+                }
             }
         }
         // Any button drags (left, and the middle button as in egui). Dragging from Fit keeps the
         // scale and pans (the clamp decides how far the photo can actually move).
         moved => {
-            if root.down {
+            if root.tool-drag {
+                root.tool-event(1);
+            } else if root.down {
                 let dx = self.mouse-x - root.press-x;
                 let dy = self.mouse-y - root.press-y;
                 if (abs(dx / 1px) + abs(dy / 1px) > 4) {
@@ -159,6 +206,8 @@ export component Viewer inherits Rectangle {
                     root.pan-x = root.start-x + dx;
                     root.pan-y = root.start-y + dy;
                 }
+            } else if CropState.active {
+                root.tool-event(3);
             }
         }
         // Click toggles Fit <-> click-zoom x Fit at the cursor (as the egui viewer does).
@@ -171,7 +220,11 @@ export component Viewer inherits Rectangle {
                 }
             }
         }
-        double-clicked => { root.fit-view(); }
+        double-clicked => {
+            if !CropState.active || CropState.hot < 0 {
+                root.fit-view();
+            }
+        }
         scroll-event(event) => {
             if event.modifiers.alt {
                 return reject;
@@ -282,6 +335,20 @@ export component Viewer inherits Rectangle {
                 } }
             }
         }
+    }
+    // Crop tool layer (ui/viewer_overlay.slint): above the pointer area, so its bar takes clicks;
+    // the rectangle and handles themselves have no pointer handling (the area above routes them).
+    CropOverlay {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        ix: root.img-x;
+        iy: root.img-y;
+        iw: root.img-w;
+        ih: root.img-h;
+        pw: root.pw;
+        ph: root.ph;
     }
     Text {
         x: 10px;

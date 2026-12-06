@@ -1,12 +1,12 @@
 //! Controls of a Group node. Normal mode looks like a node of its own: one collapsible section per
 //! published node (exactly that node's Controls, bypass switch in the header) and the single
-//! published sliders as plain rows under their group label. Edit mode (pencil) is minimal for now:
-//! rename the group and remove published entries. Pure data: no Slint types. The flat row list is
+//! published sliders as plain rows under their group label. Edit mode (pencil): rename the group,
+//! rename / reorder / remove published entries and switch the intensity-map input of a slider. Pure data: no Slint types. The flat row list is
 //! turned into `GroupItem`s in `main.rs`; the widgets are in `ui/controls.slint` (`GroupState`).
 //!
 //! Ported from `rawgraph-app/src/group_controls.rs`.
-//! TODO(edit mode): reorder (drag), rename single entries, intensity inputs, persist open/closed
-//! sections and edit mode with the project (they live in memory only, in [`GroupUi`]).
+//! Not done: dragging entries (the arrows move them one step), "Add node section", persisting open /
+//! closed sections and edit mode with the project (they live in memory only, in [`GroupUi`]).
 
 use std::collections::HashSet;
 
@@ -53,8 +53,10 @@ pub enum Kind {
     Param = 1,
     /// Place of the curve editor of a Curves node.
     Curve = 2,
-    /// Edit mode: one published entry with its remove button.
+    /// Edit mode: one published entry with its name field, arrows and remove button.
     Edit = 3,
+    /// Edit mode: one slider of a published whole node that can take an intensity input.
+    Input = 4,
 }
 
 pub struct GroupRow {
@@ -67,6 +69,11 @@ pub struct GroupRow {
     /// Index into the group's published list.
     pub published: usize,
     pub param: Option<ParamRow>,
+    /// Intensity-map input of the slider this row stands for: -1 the slider takes none (or the row is
+    /// no slider), 0 not added, 1 added (highlighted, click removes it).
+    pub input: i32,
+    /// Name of that slider.
+    pub slider: Option<String>,
 }
 
 /// The flat row list of group `group` for `image`. A closed section keeps only its header.
@@ -76,9 +83,24 @@ pub fn rows(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi) -> Vec<Group
     let mut out = Vec::new();
     for (i, p) in def.published.iter().enumerate() {
         let Some(node) = g.node(p.node) else { continue };
-        let row = |kind, label: &str, open, param| GroupRow { kind, label: label.to_owned(), open, bypassed: g.is_bypassed(p.node), node: p.node, published: i, param };
+        let row = |kind, label: &str, open, param| GroupRow { kind, label: label.to_owned(), open, bypassed: g.is_bypassed(p.node), node: p.node, published: i, param, input: -1, slider: None };
         if edit {
-            out.push(row(Kind::Edit, &p.label, true, None));
+            let mut entry = row(Kind::Edit, &p.label, true, None);
+            if let Some(name) = &p.param {
+                entry.input = input_state(g, group, p.node, name);
+                entry.slider = Some(name.clone());
+            }
+            out.push(entry);
+            // A whole node lists the sliders that can take an image.
+            if p.param.is_none() {
+                for name in Graph::supported_parameter_inputs(node.kind) {
+                    let Some(spec) = node.param_spec(name) else { continue };
+                    let mut r = row(Kind::Input, spec.label, true, None);
+                    r.input = input_state(g, group, p.node, name);
+                    r.slider = Some((*name).to_owned());
+                    out.push(r);
+                }
+            }
             continue;
         }
         match &p.param {
@@ -108,6 +130,14 @@ pub fn rows(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi) -> Vec<Group
         }
     }
     out
+}
+
+/// -1 when `param` of `node` takes no intensity input, else 1 when the group has one for it, 0 when not.
+fn input_state(g: &Graph, group: NodeId, node: NodeId, param: &str) -> i32 {
+    if !g.node(node).is_some_and(|n| Graph::supported_parameter_inputs(n.kind).contains(&param)) {
+        return -1;
+    }
+    i32::from(g.param_intensity_port(group, node, param).is_some())
 }
 
 /// Writes a shown value into the child node of a `Param` row, like editing the node directly
@@ -159,15 +189,22 @@ impl App {
         self.group_view().map(|v| v.rows).unwrap_or_default()
     }
 
+    /// Identity of every row of the group's flat list (kind, child node, parameter), to tell
+    /// whether an edit changed the row set (see `controls::row_set_changed`).
+    pub fn group_signature(&self) -> Vec<(u8, NodeId, &'static str)> {
+        self.group_rows().iter().map(|r| (r.kind as u8, r.node, r.param.as_ref().map_or("", |p| p.name))).collect()
+    }
+
     /// Sets row `index` of the group's flat list from a shown value; returns the row as stored.
-    pub fn set_group_row(&mut self, index: usize, shown: f32) -> Option<GroupRow> {
+    /// `None` when nothing was stored; `Some(None)` when the list no longer has row `index`.
+    pub fn set_group_row(&mut self, index: usize, shown: f32) -> Option<Option<GroupRow>> {
         let rows = self.group_rows();
         let image = self.image?;
         if !set_row(&mut self.project.as_mut()?.graph, rows.get(index)?, image, shown) {
             return None;
         }
         self.touch();
-        self.group_rows().into_iter().nth(index)
+        Some(self.group_rows().into_iter().nth(index))
     }
 
     /// Opens or closes the section whose header is row `index`.
@@ -187,6 +224,50 @@ impl App {
         let Some(group) = self.selected_group() else { return false };
         self.groups.toggle_edit(group);
         true
+    }
+
+    /// Edit mode: moves published entry `published` one step up (`dir` < 0) or down in the list.
+    pub fn move_group_entry(&mut self, published: usize, dir: i32) -> bool {
+        let Some(group) = self.selected_group() else { return false };
+        let to = if dir < 0 { published.checked_sub(1) } else { published.checked_add(1) };
+        let Some(to) = to else { return false };
+        if self.project.as_mut().is_some_and(|p| p.graph.move_published(group, published, to).is_ok()) {
+            self.touch();
+            return true;
+        }
+        false
+    }
+
+    /// Edit mode: renames published entry `published`.
+    pub fn rename_group_entry(&mut self, published: usize, label: &str) -> bool {
+        let Some(group) = self.selected_group() else { return false };
+        let same = self.graph().and_then(|g| g.node(group)?.group()?.published.get(published).map(|p| p.label == label.trim())).unwrap_or(true);
+        if same {
+            return false;
+        }
+        if self.project.as_mut().is_some_and(|p| p.graph.rename_published(group, published, label).is_ok()) {
+            self.touch();
+            return true;
+        }
+        false
+    }
+
+    /// Edit mode: adds the intensity-map input of the slider of row `index`, or removes it when it
+    /// has one. The error is the text to show.
+    pub fn toggle_group_input(&mut self, index: usize) -> Result<bool, String> {
+        let (Some(group), Some(row)) = (self.selected_group(), self.group_rows().into_iter().nth(index)) else { return Ok(false) };
+        let (Some(name), Some(p)) = (row.slider.as_deref(), self.project.as_mut()) else { return Ok(false) };
+        let g = &mut p.graph;
+        let result = match g.param_intensity_port(group, row.node, name) {
+            Some(port) => g.remove_group_port(group, true, port),
+            None => {
+                let label = g.node(row.node).and_then(|n| n.param_spec(name)).map_or_else(|| row.label.clone(), |s| s.label.to_owned());
+                g.expose_param_intensity(group, row.node, name, if row.kind == Kind::Edit { &row.label } else { &label }).map(|_| ())
+            }
+        };
+        result.map_err(|e| e.to_string())?;
+        self.touch();
+        Ok(true)
     }
 
     pub fn rename_group(&mut self, label: &str) -> bool {
@@ -292,7 +373,26 @@ mod tests {
         let mut ui = GroupUi::default();
         ui.toggle_edit(group);
         let rows = rows(&g, group, IMG, &ui);
-        assert_eq!(rows.len(), 11);
-        assert!(rows.iter().all(|r| r.kind == Kind::Edit));
+        assert_eq!(rows.iter().filter(|r| r.kind == Kind::Edit).count(), 11);
+        assert!(rows.iter().all(|r| matches!(r.kind, Kind::Edit | Kind::Input)));
+        // The Exposure entry lists its slider that takes an image, not yet added.
+        let ev = rows.iter().find(|r| r.kind == Kind::Input && r.slider.as_deref() == Some("ev")).expect("exposure slider");
+        assert_eq!(ev.input, 0);
+    }
+
+    #[test]
+    fn intensity_input_of_a_single_published_slider_is_added_and_removed() {
+        let mut g = Graph::new();
+        let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let group = g.group_nodes(&[exp], "Mine").unwrap();
+        g.publish_param(group, exp, "ev", Some("Brightness")).unwrap();
+        let mut ui = GroupUi::default();
+        ui.toggle_edit(group);
+        let row = rows(&g, group, IMG, &ui).remove(0);
+        assert_eq!((row.kind, row.input, row.slider.as_deref()), (Kind::Edit, 0, Some("ev")));
+        g.expose_param_intensity(group, exp, "ev", "Brightness").unwrap();
+        assert_eq!(rows(&g, group, IMG, &ui)[0].input, 1);
+        // A slider without an image input is marked -1.
+        assert_eq!(input_state(&g, group, exp, "nope"), -1);
     }
 }

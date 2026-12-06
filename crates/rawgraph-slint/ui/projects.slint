@@ -84,7 +84,7 @@ component Fact inherits VerticalLayout {
 
 // One project of the list; the selected one can be renamed in place.
 component ProjectRowView inherits Rectangle {
-    in property <ProjectRow> row;
+    in property <ProjectRow> project;
     in property <bool> renaming;
     in property <string> rename-text;
     callback clicked;
@@ -92,7 +92,7 @@ component ProjectRowView inherits Rectangle {
     callback commit(string);
     height: 64px;
     border-radius: Theme.radius-m;
-    background: root.row.selected ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    background: root.project.selected ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
     ta := TouchArea {
         clicked => { root.clicked(); }
         double-clicked => { root.activated(); }
@@ -105,12 +105,12 @@ component ProjectRowView inherits Rectangle {
             background: Theme.viewer;
             border-radius: Theme.radius-s;
             clip: true;
-            if root.row.has-thumb: Image {
+            if root.project.has-thumb: Image {
                 x: 0px;
                 y: 0px;
                 width: parent.width;
                 height: parent.height;
-                source: root.row.thumb;
+                source: root.project.thumb;
                 image-fit: cover;
             }
         }
@@ -121,10 +121,10 @@ component ProjectRowView inherits Rectangle {
             HorizontalLayout {
                 spacing: Theme.s3;
                 if !root.renaming: Text {
-                    text: root.row.name;
+                    text: root.project.name;
                     color: Theme.text;
                     font-size: Theme.font-l;
-                    font-weight: root.row.active ? 600 : 400;
+                    font-weight: root.project.active ? 600 : 400;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
@@ -152,7 +152,7 @@ component ProjectRowView inherits Rectangle {
                         }
                     }
                 }
-                if root.row.active && !root.renaming: Text {
+                if root.project.active && !root.renaming: Text {
                     text: "OPEN";
                     color: Theme.accent;
                     font-size: Theme.font-xs;
@@ -160,7 +160,7 @@ component ProjectRowView inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
-            Text { text: root.row.meta; color: Theme.dim; font-size: Theme.font-s; overflow: elide; }
+            Text { text: root.project.meta; color: Theme.dim; font-size: Theme.font-s; overflow: elide; }
         }
     }
 }
@@ -173,10 +173,10 @@ component ListPane inherits Rectangle {
         if (root.sel >= 0) {
             let top = root.sel * 66px;
             let bottom = top + 64px;
-            if (top < -list.viewport-y) {
-                list.viewport-y = -top;
-            } else if (bottom > -list.viewport-y + list.visible-height) {
-                list.viewport-y = -(bottom - list.visible-height);
+            if (top < -list.content-y) {
+                list.content-y = -top;
+            } else if (bottom > -list.content-y + list.visible-height) {
+                list.content-y = -(bottom - list.visible-height);
             }
         }
     }
@@ -236,7 +236,7 @@ component ListPane inherits Rectangle {
                 VerticalLayout {
                     spacing: 2px;
                     for r[i] in ProjectsState.rows: ProjectRowView {
-                        row: r;
+                        project: r;
                         renaming: ProjectsState.renaming && r.selected;
                         rename-text: ProjectsState.rename-text;
                         clicked => { ProjectsState.select(i); }

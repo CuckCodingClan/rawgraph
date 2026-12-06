@@ -39,7 +39,7 @@ export global Theme {
 export struct ProjectRow { id: string, name: string, meta: string, active: bool, selected: bool, has-thumb: bool, thumb: image }
 // id: ImageId (project images are numbered from 1, so it fits an int). rating 0..5, flag -1 reject / 0 / 1 pick,
 // label 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
-export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool, id: int, rating: int, flag: int, label: int }
+export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool, id: int, rating: int, flag: int, label: int, missing: bool }
 // Node graph canvas (screen-space, built by graph_view.rs). role: 0 normal, 1 source, 2 sink
 export struct GNode { x: length, y: length, w: length, h: length, title-h: length, font: length, label: string, accent: color, selected: bool, bypassed: bool, role: int, summary: string, summary-y: length, summary-h: length, summary-font: length }
 export struct GStub { x: length, y: length, w: length, h: length, font: length, label: string, output: bool }
@@ -50,5 +50,7 @@ export struct ParamItem { label: string, unit: string, kind: int, value: float, 
     // Shown value text (decimals as in the egui editors), the Choice labels, log-scaled track.
     text: string, choices: [string], logarithmic: bool }
 // Group Controls (src/group_controls.rs). kind: 0 section header, 1 parameter row, 2 curve editor placeholder,
-// 3 edit-mode entry. `published` indexes the group's published list. `param` is only filled for kind 1.
-export struct GroupItem { kind: int, label: string, open: bool, bypassed: bool, published: int, param: ParamItem }
+// 3 edit-mode entry, 4 edit-mode slider input row. `published` indexes the group's published list. `param` is only filled for kind 1.
+export struct GroupItem { kind: int, label: string, open: bool, bypassed: bool, published: int, param: ParamItem,
+    // Edit mode: intensity-map input of the slider (-1 none possible, 0 not added, 1 added), kinds 3 and 4.
+    input: int }

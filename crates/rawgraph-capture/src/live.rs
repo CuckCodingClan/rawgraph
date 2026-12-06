@@ -351,9 +351,16 @@ impl LiveNode {
         if let Ok(mut g) = self.shared.region.lock() { *g = r; }
     }
 
-    /// Changes the source kind; forgets devices, selection, error and region.
+    /// Changes the source kind; forgets devices, selection, error and region. Ignored while a stream
+    /// runs or opens: the mode would no longer match the open device (stop it first).
     pub fn set_mode(&mut self, mode: Mode) {
-        if self.mode == mode { return; }
+        if self.mode == mode || self.is_running() { return; }
+        if self.running {
+            // A failed stream: end it, so its error does not show under the new mode.
+            if let Ok(_gate) = self.shared.gate.lock() { self.shared.stop.store(true, Ordering::Release); }
+            self.running = false;
+            self.drag_anchor = None;
+        }
         self.mode = mode;
         self.listing = None;
         self.devices.clear();
@@ -543,6 +550,18 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::RwLock;
 
+    #[test]
+    fn mode_can_change_after_a_failed_stream_but_not_while_running() {
+        let mut n = LiveNode::new();
+        n.running = true;
+        n.shared.set_status(Status::Opening);
+        n.set_mode(Mode::Monitor);
+        assert_eq!(n.mode, Mode::Webcam, "locked while opening");
+        n.shared.set_status(Status::Failed("no device".into()));
+        n.set_mode(Mode::Monitor);
+        assert_eq!(n.mode, Mode::Monitor, "a failed stream does not lock the mode");
+    }
+
     /// Minimal provider mirroring the apps': the live frame wins and carries a high-bit revision.
     #[derive(Default)]
     struct TestProvider {
@@ -632,6 +651,17 @@ mod tests {
         g.node_mut(live).unwrap().bypassed = true;
         assert!(render(&g, exp, &provider).is_err());
         assert_eq!(g.bypass_input(live), None);
+    }
+
+    #[test]
+    fn the_source_kind_cannot_change_while_a_stream_runs() {
+        let mut node = LiveNode::new();
+        node.running = true;
+        node.set_mode(Mode::Monitor);
+        assert_eq!(node.mode, Mode::Webcam, "ignored while running");
+        node.running = false;
+        node.set_mode(Mode::Monitor);
+        assert_eq!(node.mode, Mode::Monitor);
     }
 
     #[test]

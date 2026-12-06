@@ -6,10 +6,15 @@ import { ProjectManager, ProjectsState } from "projects.slint";
 import { Controls, ControlsState } from "controls.slint";
 import { DropdownLogic } from "dropdown.slint";
 import { Viewer, ViewerLogic } from "viewer.slint";
+import { CropState } from "viewer_overlay.slint";
 import { ScopesPanel, ScopesState } from "scopes.slint";
 import { ScopeSlot, ReadoutSpan } from "scope_parts.slint";
 import { AppMenuBar, TopMenu, TopMenuItem } from "menubar.slint";
+import { StatusBar, StatusState } from "statusbar.slint";
+import { SettingsWindow, SettingsState } from "settings.slint";
+import { ShortcutsWindow, ShortcutsState, ShortcutRow } from "shortcuts.slint";
 import { Gallery } from "gallery.slint";
+import { GalleryState, KwItem } from "gallery_state.slint";
 import { GalleryInfo } from "gallery_info.slint";
 import { MetadataPanel } from "metadata.slint";
 import { GraphPanel, GraphState } from "graph.slint";
@@ -19,7 +24,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { TopMenu, TopMenuItem, ProjectRow, ProjectsState, ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState }
+export { TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState, GalleryState, KwItem }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -82,6 +87,10 @@ export component MainWindow inherits Window {
     in property <string> node-title;
     in property <[ParamItem]> params;
     in property <image> photo;
+    // Red tint of the selected node's mask (View > Show mask overlay, key M).
+    in property <image> mask-overlay;
+    in property <bool> mask-on;
+    callback toggle-mask();
     in property <string> status;
     in property <bool> status-warn;
     in property <string> cm-text: "Display: sRGB";
@@ -126,7 +135,6 @@ export component MainWindow inherits Window {
     in-out property <float> click-zoom: 2;
     callback zoom-settings-changed(bool, float);
     callback viewer-navigate(int);
-    callback gallery-filter(int, int, int, int, bool);
     callback gallery-visible-range(int, int);
     in property <bool> mode-shown;
     in property <bool> individual;
@@ -189,6 +197,7 @@ export component MainWindow inherits Window {
                     show-metadata: root.show-metadata;
                     show-controls: root.show-controls;
                     feed-open: root.feed-open;
+                    mask-on: root.mask-on;
                     action(id) => { root.menu-action(id); }
                 }
                 // The status bar's home icon opens the project picker; no duplicate glyph here.
@@ -257,7 +266,6 @@ export component MainWindow inherits Window {
                     select(i) => { root.select-image(i); }
                     key(t) => { root.gallery-key(t) }
                     visible-range(first, last) => { root.gallery-visible-range(first, last); }
-                    filter-changed(rating, flag, label, sort, descending) => { root.gallery-filter(rating, flag, label, sort, descending); }
                 }
                 GalleryInfo {
                     x: 0px;
@@ -281,6 +289,8 @@ export component MainWindow inherits Window {
                     width: parent.width;
                     height: root.viewer-h;
                     photo: root.photo;
+                    overlay: root.mask-overlay;
+                    toggle-mask() => { root.toggle-mask(); }
                     image-id: root.gallery-selected;
                     zoom-percent <=> root.zoom-percent;
                     click-zoom <=> root.click-zoom;
@@ -404,45 +414,18 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Status bar
-        Rectangle {
+        // Status bar (ui/statusbar.slint, src/statusbar.rs)
+        StatusBar {
             y: Theme.bar-h + root.body-h;
             width: root.width;
             height: Theme.status-h;
-            background: Theme.panel;
-            Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.line; }
-            HorizontalLayout {
-                padding-left: Theme.s4;
-                padding-right: Theme.s3;
-                padding-top: 1px;
-                spacing: Theme.s3;
-                if root.status-warn: RgIcon { source: Icons.info; width: 1rem; tint: Theme.warn; }
-                Text {
-                    text: root.status;
-                    color: root.status-warn ? Theme.warn : #a9aeb8;
-                    font-size: Theme.font-s;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                Text { text: root.save-state; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
-                Rectangle {
-                    min-width: cm-label.preferred-width + 12px;
-                    height: parent.height - 6px;
-                    background: Theme.panel;
-                    border-radius: Theme.radius-l;
-                    cm-label := Text { text: root.cm-text; color: root.cm-warn ? Theme.warn : Theme.dim; font-size: Theme.font-s; vertical-alignment: center; horizontal-alignment: center; }
-                    TouchArea { clicked => { root.toggle-cm(); } }
-                }
-                // Project Manager
-                IconButton {
-                    icon: Icons.home;
-                    icon-size: 20px;
-                    width: 30px;
-                    height: parent.height - 6px;
-                    clicked => { root.show-picker(); }
-                }
-            }
+            status: root.status;
+            status-warn: root.status-warn;
+            save-state: root.save-state;
+            cm-text: root.cm-text;
+            cm-warn: root.cm-warn;
+            toggle-cm => { root.toggle-cm(); }
+            show-picker => { root.show-picker(); }
         }
     }
 
@@ -455,4 +438,7 @@ export component MainWindow inherits Window {
         can-close: root.project-name != "";
         close => { root.picking = false; }
     }
+    // View > Settings, Help > Shortcuts (ui/settings.slint, ui/shortcuts.slint)
+    if SettingsState.open: SettingsWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if ShortcutsState.open: ShortcutsWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
 }
