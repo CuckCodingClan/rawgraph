@@ -62,7 +62,7 @@ Reihenfolge nach meinem Vorschlag; Details im [Fahrplan](roadmap.md).
 4. **ACES-Ausgabe und HDR:** SDR erledigt: ACES 2.0 Output Transform (100 nit, Rec.709-limitiert, Port der OpenColorIO-Referenz in `rawgraph-scopes/src/aces2.rs`; Viewer, Scopes und Export nutzen eine gebackene 97³-3D-LUT, Schaper ACEScct 0..1024, Ausgabe sRGB-kodiert; gegen OCIO 2.6 ≤0,15 % Codewert auf dem Referenzsatz; Inverse als 129³-LUT, die die Vorwärts-LUT invertiert, sodass Display-Quellen 1:1 erscheinen). Offen: HDR-Vorschau und -Export in PQ (HDR10), Scopes mit Nits-Skala (Frage 19).
 5. **Objektivdatenbank** für Verzeichnung und Vignette (Frage 27); Farbsäume aus dem Bild schätzen; Kameraprofile.
 6. **GPU-Rechenweg ausbauen:** Masken, Layer, Rauschminderung, Lens Correction, Geometrie, Scopes; Filter mit Radius-Karte.
-7. **Lokale Werkzeuge:** Dunst entfernen, Fleckenentfernung.
+7. **Lokale Werkzeuge:** Fleckenentfernung.
 8. **Graph-Bedienung:** Kommentare, Ausrichten.
 9. **Weitere Nodes:** Körnung; KI-Masken (Motiv, Himmel), importiertes Bild.
 10. **Mehrbild-Funktionen:** Fokus-Stapel; HDR-Ausrichtung mit Drehung/Subpixel; Gruppen per Auswahl in der Galerie bilden.

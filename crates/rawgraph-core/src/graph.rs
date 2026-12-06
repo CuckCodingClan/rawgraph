@@ -130,6 +130,8 @@ pub enum NodeKind {
     /// Sink: publishes its input live as a Windows virtual camera (Teams, Zoom, OBS, browsers).
     /// Start / Stop and the camera itself are session-only (never saved).
     VirtualWebcam,
+    /// Removes (or adds) atmospheric haze: dark channel prior with a guided-filter transmission.
+    Dehaze,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -379,6 +381,7 @@ const CLARITY_PARAMS: &[ParamSpec] = &[
     p("clarity", "Clarity", "", -1.0, 1.0, 0.0),
     p("texture", "Texture", "", -1.0, 1.0, 0.0),
 ];
+const DEHAZE_PARAMS: &[ParamSpec] = &[p("amount", "Amount", "", -100.0, 100.0, 0.0)];
 const MEASURE_OPTIONS: &[&str] = &Measure::LABELS;
 /// The two tests of the Keyword measure.
 pub const KEYWORD_OPS: [&str; 2] = ["contains", "does not contain"];
@@ -687,7 +690,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 37] = [
+    pub const ALL: [NodeKind; 38] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
@@ -727,6 +730,7 @@ impl NodeKind {
         NodeKind::ColourRange,
         NodeKind::LiveCapture,
         NodeKind::VirtualWebcam,
+        NodeKind::Dehaze,
     ];
 
     /// Menu group of this kind.
@@ -740,7 +744,7 @@ impl NodeKind {
             | NodeKind::PointCurve => "Tone",
             NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
             NodeKind::ColorWheels | NodeKind::Lut => "Colour",
-            NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity => "Detail",
+            NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity | NodeKind::Dehaze => "Detail",
             NodeKind::Transform | NodeKind::LensManual => "Geometry",
             NodeKind::Vignette | NodeKind::PixelSort => "Effects",
             NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => "Collection",
@@ -791,6 +795,7 @@ impl NodeKind {
             NodeKind::ColourRange => "Colour Range",
             NodeKind::LiveCapture => "Live Capture",
             NodeKind::VirtualWebcam => "Virtual Webcam",
+            NodeKind::Dehaze => "Dehaze",
         }
     }
 
@@ -826,6 +831,7 @@ impl NodeKind {
             NodeKind::MetadataSplit => METADATA_SPLIT_PARAMS,
             NodeKind::ColorWheels => COLOR_WHEELS_PARAMS,
             NodeKind::Clarity => CLARITY_PARAMS,
+            NodeKind::Dehaze => DEHAZE_PARAMS,
             NodeKind::PixelSort => PIXEL_SORT_PARAMS,
             NodeKind::NormalMap => NORMALS_PARAMS,
             NodeKind::DepthMap | NodeKind::Group | NodeKind::LiveCapture => &[],
@@ -3639,6 +3645,7 @@ mod tests {
             (NodeKind::LiveCapture, "Live Capture", "Input/Output"),
             (NodeKind::VirtualWebcam, "Virtual Webcam", "Input/Output"),
             (NodeKind::DevelopTone, "Tone", "Develop"),
+            (NodeKind::Dehaze, "Dehaze", "Detail"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
         for (kind, label, category) in labels {
@@ -3671,6 +3678,19 @@ mod tests {
         assert_eq!(serde_json::to_string(&NodeKind::VirtualWebcam).unwrap(), "\"VirtualWebcam\"");
         let back = Graph::from_json(&g.to_json()).unwrap();
         assert_eq!(back.node(cam).unwrap().kind, NodeKind::VirtualWebcam);
+    }
+
+    #[test]
+    fn dehaze_has_one_amount_and_round_trips() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let d = g.add_node(NodeKind::Dehaze, [1.0; 2]);
+        g.connect(src, d, 0).unwrap();
+        assert_eq!(NodeKind::Dehaze.params().iter().map(|s| (s.name, s.min, s.max, s.default)).collect::<Vec<_>>(), [("amount", -100.0, 100.0, 0.0)]);
+        assert_eq!(serde_json::to_string(&NodeKind::Dehaze).unwrap(), "\"Dehaze\"");
+        let back = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(back.node(d).unwrap().kind, NodeKind::Dehaze);
+        assert_eq!(back.node(d).unwrap().param("amount", A), 0.0);
     }
 
     #[test]
@@ -4174,7 +4194,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 37);
+        assert_eq!(NodeKind::ALL.len(), 38);
     }
 
     #[test]

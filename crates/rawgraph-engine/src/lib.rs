@@ -2480,6 +2480,14 @@ fn compute(
             }
             Ok(Value::Images(Arc::new(fx::local_contrast(&src, clarity, texture))))
         }
+        NodeKind::Dehaze => {
+            let src = input_image(inputs, 0, id)?;
+            let amount = param("amount");
+            if amount == 0.0 {
+                return Ok(Value::Images(src));
+            }
+            Ok(Value::Images(Arc::new(fx::dehaze(&src, amount))))
+        }
         NodeKind::Merge => match inputs.iter().flatten().next() {
             Some(v) => Ok(v.clone()),
             None => Err(EvalError::NotInCollection { node: id }),
@@ -5213,6 +5221,19 @@ mod tests {
         let got = run(&g, n, A, &p, &mut ev);
         assert_eq!(*got, expect);
         assert!(*got != *base);
+    }
+
+    #[test]
+    fn dehaze_matches_fx_and_identity() {
+        let (mut g, src, n) = one(NodeKind::Dehaze);
+        let (p, mut ev) = (TestProvider::default(), Evaluator::new());
+        p.texture.store(true, Ordering::Relaxed);
+        let base = run(&g, src, A, &p, &mut ev);
+        assert!(Arc::ptr_eq(&base, &run(&g, n, A, &p, &mut ev)), "amount 0 returns the input Arc");
+        for amount in [60.0, -40.0] {
+            set(&mut g, n, "amount", A, amount);
+            assert_eq!(*run(&g, n, A, &p, &mut ev), fx::dehaze(&base, amount), "amount {amount}");
+        }
     }
 
     #[test]
