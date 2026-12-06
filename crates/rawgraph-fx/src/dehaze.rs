@@ -4,12 +4,12 @@
 //! fixed grid of 960 px on the long edge (area-reduced, small images sampled up), so its cost does
 //! not depend on the image size and the preview (any scale) and the export see the same maps. The refined transmission is
 //! stored as per-cell guided-filter coefficients `t = a * G + b` and applied at full resolution
-//! with the full-resolution guide `G = Y / (Y + 0.18)`, so edges stay sharp.
+//! with the full-resolution guide `G = Y / (Y + 0.2 A_Y)`, so edges stay sharp.
 
 use rawgraph_core::ImageBuf;
 use rayon::prelude::*;
 
-use crate::util::{bilinear, finite_or, luma, perceptual};
+use crate::util::{bilinear, finite_or, luma};
 
 /// Long edge (pixels) of the estimation grid.
 const GRID_LONG: f32 = 960.0;
@@ -29,9 +29,9 @@ const T_MIN: f32 = 0.1;
 const ADD_MAX: f32 = 0.6;
 /// Smallest atmospheric-light channel (scene-linear), avoids division by ~0 in night scenes.
 const A_MIN: f32 = 0.05;
-/// Largest luminance of the atmospheric light (scene-linear). Haze is a veil at most about paper white;
-/// anything brighter in the dark-channel peaks is a light source, not air.
-const A_MAX: f32 = 1.5;
+/// Guide knee as a fraction of the atmospheric light's luminance: `G = Y / (Y + GUIDE_KNEE * A_Y)`.
+/// Relative to A, so the whole estimation is scale invariant (exposure does not change the result).
+const GUIDE_KNEE: f32 = 0.2;
 
 /// Sliding-window minimum (window `2r + 1`, shrinking at the borders) of `line` into `out`.
 fn min_line(line: &[f32], r: usize, out: &mut [f32]) {
@@ -109,6 +109,13 @@ fn box_mean(data: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     out
 }
 
+/// Guide value of a luminance relative to the atmospheric light's luminance.
+#[inline]
+fn cell_guide(y: f32, air_y: f32) -> f32 {
+    let y = y.max(0.0);
+    y / (y + GUIDE_KNEE * air_y)
+}
+
 /// Clean scene-linear channel value: finite and not negative.
 #[inline]
 fn clean(v: f32) -> f32 {
@@ -137,38 +144,33 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
     let gw = ((w as f32 * scale).round() as usize).max(1);
     let gh = ((h as f32 * scale).round() as usize).max(1);
     let gl = gw.max(gh) as f32;
-    // Per cell: block mean colour and block mean guide. The dark channel is built from the cell
+    // Per cell: block mean colour. The dark channel is built from the cell
     // MEANS (not the minimum of the raw pixels), so the number of noisy pixels behind a cell does
     // not change the result: a 6000 px export and a 1600 px preview give the same dark channel.
     let mut means = vec![0.0f32; gw * gh * 3];
-    let mut guide = vec![0.0f32; gw * gh];
     let data = img.data();
     means
         .par_chunks_exact_mut(gw * 3)
-        .zip(guide.par_chunks_exact_mut(gw))
         .enumerate()
-        .for_each(|(gy, (arow, grow))| {
+        .for_each(|(gy, arow)| {
             let y0 = gy * h / gh;
             let y1 = ((gy + 1) * h / gh).max(y0 + 1).min(h);
             for gx in 0..gw {
                 let x0 = gx * w / gw;
                 let x1 = ((gx + 1) * w / gw).max(x0 + 1).min(w);
                 let mut sum = [0.0f64; 3];
-                let mut gs = 0.0f64;
                 for y in y0..y1 {
                     for px in data[(y * w + x0) * 4..(y * w + x1) * 4].chunks_exact(4) {
                         let c = [clean(px[0]), clean(px[1]), clean(px[2])];
                         for k in 0..3 {
                             sum[k] += c[k] as f64;
                         }
-                        gs += perceptual(luma(c[0], c[1], c[2])) as f64;
                     }
                 }
                 let inv = 1.0 / ((x1 - x0) * (y1 - y0)) as f64;
                 for k in 0..3 {
                     arow[gx * 3 + k] = (sum[k] * inv) as f32;
                 }
-                grow[gx] = (gs * inv) as f32;
             }
         });
 
@@ -184,26 +186,30 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
     }
     let means = sm;
     let r_patch = ((PATCH_FRAC * gl).round() as usize).max(1);
-    // Atmospheric light from the brightest cells of the patch dark channel.
+    // Atmospheric light from the brightest cells of the patch dark channel. Cells brighter than the
+    // 99th percentile of the cell luminances (sun, lamps, values far above 1: light sources, not air)
+    // are not candidates, so a light source smaller than 1 % of the picture cannot raise A (t -> 1,
+    // slider dead) or drag glare into added haze. The percentile is relative, so there is no absolute
+    // limit and the result does not depend on exposure.
+    let lums: Vec<f32> = means.chunks_exact(3).map(|m| luma(m[0], m[1], m[2])).collect();
+    let mut sorted = lums.clone();
+    let k99 = ((sorted.len() as f32 * 0.99) as usize).min(sorted.len() - 1);
+    let cap = *sorted.select_nth_unstable_by(k99, |a, b| a.total_cmp(b)).1;
     let dark0: Vec<f32> = means.chunks_exact(3).map(|m| m[0].min(m[1]).min(m[2])).collect();
-    let dark = min_filter(&dark0, gw, gh, r_patch);
+    let mut dark = min_filter(&dark0, gw, gh, r_patch);
+    for (d, &l) in dark.iter_mut().zip(&lums) {
+        if l > cap {
+            *d = -1.0;
+        }
+    }
     let mut order: Vec<usize> = (0..gw * gh).collect();
     let top = ((gw * gh) as f32 * AIR_FRAC).ceil().max(1.0) as usize;
     let top = top.min(order.len());
     order.select_nth_unstable_by(top - 1, |&a, &b| dark[b].total_cmp(&dark[a]));
-    // Robust cap on the luminance of the light: the 99th percentile of the cell luminances, at most
-    // A_MAX. Bright cells (sun, lamps, values far above 1) are scaled down to it before averaging, so
-    // a few hot cells cannot push A up (t -> 1, slider dead) or drag glare into added haze.
-    let mut lums: Vec<f32> = means.chunks_exact(3).map(|m| luma(m[0], m[1], m[2])).collect();
-    let k99 = ((lums.len() as f32 * 0.99) as usize).min(lums.len() - 1);
-    let cap = lums.select_nth_unstable_by(k99, |a, b| a.total_cmp(b)).1.clamp(A_MIN, A_MAX);
     let mut air = [0.0f64; 3];
     for &i in &order[..top] {
-        let m = &means[i * 3..i * 3 + 3];
-        let l = luma(m[0], m[1], m[2]);
-        let f = if l > cap { cap / l } else { 1.0 };
         for (k, a) in air.iter_mut().enumerate() {
-            *a += (m[k] * f) as f64;
+            *a += means[i * 3 + k] as f64;
         }
     }
     let air: [f32; 3] = [0, 1, 2].map(|k| ((air[k] / top as f64) as f32).max(A_MIN));
@@ -218,6 +224,8 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
 
     // Guided filter of t0 with the guide image (fast variant: coefficients on the grid).
     let r_g = ((GUIDE_FRAC * gl).round() as usize).max(1);
+    let air_y = luma(air[0], air[1], air[2]);
+    let guide: Vec<f32> = means.chunks_exact(3).map(|m| cell_guide(luma(m[0], m[1], m[2]), air_y)).collect();
     let gg: Vec<f32> = guide.iter().map(|g| g * g).collect();
     let gt: Vec<f32> = guide.iter().zip(&t0).map(|(g, t)| g * t).collect();
     let (m_g, m_t) = (box_mean(&guide, gw, gh, r_g), box_mean(&t0, gw, gh, r_g));
@@ -244,7 +252,12 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
 ///
 /// * Removal (`J = (I - A) / t + A`): the atmospheric light `A` is the mean colour of the brightest
 ///   0.1 % of the patch dark channel, `t = 1 - w * dark(I / A)` with `w = 0.95 * amount / 100`,
-///   refined with a guided filter on the perceptual luminance and clamped to 0.1..1.
+///   refined with a guided filter (guide `Y / (Y + 0.2 A_Y)`, relative to the light, so the result does
+///   not depend on exposure) and clamped to 0.1..1.
+/// * The estimation works on the 960 px cell means smoothed over 5 x 5 cells (noise would otherwise
+///   bias the brightest dark-channel cells differently per source size). Cells above the 99th
+///   percentile of the cell luminances (relative, so no absolute limit and exposure does not matter) are
+///   light sources and never candidates for `A`.
 /// * Adding: a uniform blend toward `A` by `0.6 * |amount| / 100` (flat haze, contrast drops).
 ///
 /// All radii are fractions of the image's long edge (estimation runs on a ~960 px grid), so the
@@ -262,6 +275,7 @@ pub fn dehaze(img: &ImageBuf, amount: f32) -> ImageBuf {
     };
     let w = img.width() as usize;
     let air = maps.air;
+    let air_y = luma(air[0], air[1], air[2]);
     let mut out = img.clone();
     if removing {
         let (gw, gh) = (maps.gw, maps.gh);
@@ -270,7 +284,7 @@ pub fn dehaze(img: &ImageBuf, amount: f32) -> ImageBuf {
             let fy = (y as f32 + 0.5) * sy - 0.5;
             for (x, px) in row.chunks_exact_mut(4).enumerate() {
                 let c = [clean(px[0]), clean(px[1]), clean(px[2])];
-                let g = perceptual(luma(c[0], c[1], c[2]));
+                let g = cell_guide(luma(c[0], c[1], c[2]), air_y);
                 let m = bilinear(&maps.ab, gw, gh, (x as f32 + 0.5) * sx - 0.5, fy);
                 let t = finite_or(m[0] * g + m[1], 1.0).clamp(T_MIN, 1.0);
                 for k in 0..3 {
@@ -451,17 +465,23 @@ mod tests {
     }
 
     #[test]
-    fn a_few_hot_cells_do_not_change_the_strength() {
+    fn a_hot_area_below_one_percent_does_not_change_the_strength() {
         let (_, plain) = scene(960, 720, 0.55, [0.8, 0.85, 0.9]);
         let mut hot = plain.clone();
         let mut is_hot = vec![false; 960 * 720];
-        for (bx, by) in [(100usize, 100usize), (500, 300), (800, 600)] {
-            for y in by..by + 2 {
-                for x in bx..bx + 2 {
+        // 40 x 40 cells (a 960 px image has one cell per pixel): wider than the 13 x 13 patch, 0.23 % of the picture.
+        for (bx, by) in [(300usize, 200usize)] {
+            for y in by..by + 40 {
+                for x in bx..bx + 40 {
                     is_hot[y * 960 + x] = true;
                     hot.data_mut()[(y * 960 + x) * 4..(y * 960 + x) * 4 + 3].fill(50.0);
                 }
             }
+        }
+        let a_of = |img: &ImageBuf| estimate(img, 0.5, false).unwrap().air;
+        let (ap, ah) = (a_of(&plain), a_of(&hot));
+        for k in 0..3 {
+            assert!(((ap[k] - ah[k]) / ap[k]).abs() < 0.10, "A[{k}] {} vs {}", ap[k], ah[k]);
         }
         let change = |src: &ImageBuf, amount: f32| {
             let out = dehaze(src, amount);
@@ -477,6 +497,25 @@ mod tests {
         for amount in [80.0, -80.0] {
             let (a, b) = (change(&plain, amount), change(&hot, amount));
             assert!(((a - b) / a).abs() < 0.10, "amount {amount}: {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn result_scales_with_exposure() {
+        let (_, hazy) = scene(320, 240, 0.55, [0.8, 0.85, 0.9]);
+        let mut bright = hazy.clone();
+        for px in bright.data_mut().chunks_exact_mut(4) {
+            for v in px.iter_mut().take(3) {
+                *v *= 4.0;
+            }
+        }
+        for amount in [80.0, -60.0] {
+            let (a, b) = (dehaze(&hazy, amount), dehaze(&bright, amount));
+            for (p, q) in a.data().chunks_exact(4).zip(b.data().chunks_exact(4)) {
+                for k in 0..3 {
+                    assert!((p[k] * 4.0 - q[k]).abs() <= 1e-3 * q[k].abs().max(0.05), "amount {amount}: {} vs {}", p[k] * 4.0, q[k]);
+                }
+            }
         }
     }
 
