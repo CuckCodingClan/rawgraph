@@ -3,7 +3,7 @@
 //! in here. Ported from `rawgraph-app/src/inspector.rs` and `dropdown.rs`.
 
 use rawgraph_core::graph::ParamSpec;
-use rawgraph_core::{Measure, NodeKind};
+use rawgraph_core::{layer_of_param, CaptureInfo, ImageId, LensProfile, Measure, Node, NodeKind};
 
 /// The egui editors show at most this many decimals and drop trailing zeros.
 const MAX_DECIMALS: usize = 3;
@@ -107,10 +107,13 @@ pub fn parse_value(text: &str) -> Option<f32> {
 }
 
 /// Kinds with a section of their own instead of (only) parameter rows: the Source's folder card,
-/// the Live Capture panel and the Group's sections.
+/// the Live Capture panel, the Group's sections and the node sections of `source_controls/sections.rs`.
 #[cfg(test)]
 pub fn has_own_section(kind: NodeKind) -> bool {
-    matches!(kind, NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group)
+    matches!(
+        kind,
+        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::CaptureEv
+    )
 }
 
 /// The line the Controls show for kinds that have nothing to adjust or whose egui editor is not
@@ -120,14 +123,163 @@ pub fn note(kind: NodeKind) -> Option<&'static str> {
         NodeKind::Output => "Nothing to adjust: this node shows the final result.",
         NodeKind::DepthMap => "Depth comes from the configured local worker. This node has no settings.",
         NodeKind::Transform => "Crop handles in the viewer are not yet in Slint. Use the sliders.",
-        NodeKind::Draw => "The brush tool is not yet in Slint. Width and height set the mask size.",
         NodeKind::Export => "Destination folder and file name are not yet in Slint.",
-        NodeKind::MetadataFilter => "The keyword text is not yet editable in Slint.",
-        NodeKind::MetadataSplit => "The named ranges are not yet editable in Slint.",
-        NodeKind::Layer => "Adding and removing layers is not yet in Slint.",
-        NodeKind::Lut => "The LUT file picker is not yet in Slint.",
         _ => return None,
     })
+}
+
+/// Parameters a node section of `source_controls/sections.rs` shows itself, so the generic rows
+/// leave them out: the Source's switch lives in its folder card, the Layer's rows in the layer
+/// stack. (Group Controls keep the generic rows of a published node.)
+pub fn section_param(kind: NodeKind, name: &str) -> bool {
+    match kind {
+        NodeKind::Source => name == "subfolders",
+        NodeKind::Layer => name == "mode" || layer_of_param(name).is_some(),
+        _ => false,
+    }
+}
+
+// ---- Lift / Gamma / Gain groups ----
+
+/// The three groups of Lift / Gamma / Gain: (title, parameter prefix).
+pub const WHEELS: [(&str, &str); 3] = [("Lift", "lift"), ("Gamma", "gamma"), ("Gain", "gain")];
+
+/// The wheel group a Color Wheels parameter belongs to.
+pub fn wheel_of(name: &str) -> Option<(&'static str, &'static str)> {
+    WHEELS.iter().copied().find(|(_, p)| name == *p || name.strip_prefix(p).is_some_and(|r| r.starts_with('_')))
+}
+
+/// Master and channel parameters of a wheel group.
+pub fn wheel_names(prefix: &str) -> [String; 4] {
+    [prefix.to_owned(), format!("{prefix}_r"), format!("{prefix}_g"), format!("{prefix}_b")]
+}
+
+/// What the heading of a wheel group shows: the channel values (tint swatch), the largest value a
+/// channel slider takes, and whether anything differs from the defaults (shows Reset).
+pub struct WheelState {
+    pub rgb: [f32; 3],
+    pub range: f32,
+    pub changed: bool,
+}
+
+pub fn wheel_state(n: &Node, image: ImageId, prefix: &str) -> WheelState {
+    let rgb = ["r", "g", "b"].map(|c| n.param(&format!("{prefix}_{c}"), image));
+    let range = n.param_spec(&format!("{prefix}_b")).map_or(1.0, |s| s.max);
+    let changed = wheel_names(prefix).iter().any(|name| n.param_spec(name).is_some_and(|s| (n.param(name, image) - s.default).abs() > 1e-4));
+    WheelState { rgb, range, changed }
+}
+
+// ---- texts of the node sections (egui node_ui.rs / inspector.rs / tool_panels.rs wording) ----
+
+/// One line that says what the Merge option "Same file name" does.
+pub fn collision_note(option: usize) -> &'static str {
+    match option {
+        1 => "Of images with the same file name, only those of the lowest-numbered input that has that name stay.",
+        2 => "Of images with the same file name, only those of the highest-numbered input that has that name stay.",
+        _ => "Images with the same file name from different inputs all stay.",
+    }
+}
+
+pub const ALL_COMBINATIONS_HINT: &str = "Not available yet \u{2014} Match is used";
+
+/// Title of the layer at `pos` of `len` layers (0 is the bottom).
+pub fn layer_title(pos: usize, len: usize) -> String {
+    let n = pos + 1;
+    match (pos + 1 == len, pos == 0) {
+        (true, false) => format!("Layer {n} (top)"),
+        (_, true) => format!("Layer {n} (bottom)"),
+        _ => format!("Layer {n}"),
+    }
+}
+
+/// The text above the layer stack and whether it is a warning.
+pub fn layer_note(none_connected: bool, all_combinations: bool) -> (String, bool) {
+    let mut lines = Vec::new();
+    if all_combinations {
+        lines.push(ALL_COMBINATIONS_HINT);
+    } else {
+        lines.push("Match: layer j shows its k-th image for the k-th image of the layer with the most images.");
+    }
+    if none_connected {
+        lines.push("Connect collections to the Layer inputs. Layer 1 is the bottom layer.");
+    }
+    (lines.join("\n"), all_combinations || none_connected)
+}
+
+/// "3D 33 – Warm film" (the title is left out when the file has none).
+pub fn lut_line(describe: &str, title: Option<&str>) -> String {
+    let t = title.map(str::trim).filter(|t| !t.is_empty()).map(|t| format!(" \u{2013} {t}")).unwrap_or_default();
+    format!("{describe}{t}")
+}
+
+pub const LUT_DISPLAY_NOTE: &str = "Display mode applies the view transform on the CPU, the LUT, then its inverse.";
+
+pub fn filter_hint(keyword: bool) -> &'static str {
+    if keyword {
+        "Keeps images with a keyword that contains the text (any part of the path, upper and lower case alike), or, with \"does not contain\", images without one. Images without keywords contain nothing."
+    } else {
+        "Keeps images whose metadata value lies in the range. Images without the value follow the Missing metadata option."
+    }
+}
+
+pub fn split_hint(keyword: bool) -> &'static str {
+    if keyword {
+        "The name of a range is the keyword text to look for (upper and lower case alike, any part of the path). An image leaves through the first range it matches; the others go to Unmatched. With \"does not contain\" an image matches when it has no such keyword."
+    } else {
+        "An image leaves through the first range that contains its value; the others go to Unmatched."
+    }
+}
+
+/// The status line of a Lens Correction node in Auto mode. `profile`: what the file's lens data read
+/// as (`None`: not read yet).
+pub fn lens_status(auto_usable: bool, profile: Option<&Option<LensProfile>>) -> String {
+    const NONE: &str = "No lens data in this file (only DNG files with embedded corrections have it)";
+    if !auto_usable {
+        return "Auto needs the uncropped frame: place this node before Crop / Rotate".to_owned();
+    }
+    match profile {
+        None => "Reading the lens data of this file...".to_owned(),
+        Some(None) => NONE.to_owned(),
+        Some(Some(p)) => {
+            let mut parts: Vec<&str> = Vec::new();
+            if let Some(w) = &p.warp {
+                parts.push("distortion");
+                if w.planes.len() >= 3 {
+                    parts.push("fringe correction");
+                }
+            }
+            if p.vignette.is_some() {
+                parts.push("vignette");
+            }
+            if parts.is_empty() { NONE.to_owned() } else { format!("Lens data in file: {}", parts.join(", ")) }
+        }
+    }
+}
+
+/// Why a capture has no EV100 (names the missing fields).
+pub fn missing_fields(c: &CaptureInfo) -> Vec<&'static str> {
+    let mut m = Vec::new();
+    if c.iso.is_none_or(|v| v <= 0.0) {
+        m.push("ISO");
+    }
+    if c.shutter_s.is_none_or(|v| v <= 0.0) {
+        m.push("shutter");
+    }
+    if c.aperture.is_none_or(|v| v <= 0.0) {
+        m.push("aperture");
+    }
+    m
+}
+
+/// The `delta` of one Capture EV node that makes the absolute EV100 at that node equal `target`,
+/// given the capture EV100 and the changes upstream of the node.
+pub fn delta_for_absolute(capture_ev100: f32, upstream_delta: f32, target: f32) -> f32 {
+    target - capture_ev100 - upstream_delta
+}
+
+/// Number of strokes: "3 strokes".
+pub fn stroke_count_text(n: usize) -> String {
+    format!("{n} stroke{}", if n == 1 { "" } else { "s" })
 }
 
 /// The count line of the Source folder card.
@@ -330,6 +482,80 @@ mod tests {
         assert_eq!(source_count_text(true, false, 0), "0 images");
         assert_eq!(source_count_text(false, false, 5), "No folder selected");
         assert_eq!(source_count_text(false, true, 5), "All project images (legacy)");
+    }
+
+    #[test]
+    fn wheel_groups_are_found_by_prefix_and_report_their_tint_and_changes() {
+        assert_eq!(wheel_of("lift"), Some(("Lift", "lift")));
+        assert_eq!(wheel_of("gamma_g"), Some(("Gamma", "gamma")));
+        assert_eq!(wheel_of("gain_b").map(|w| w.1), Some("gain"));
+        assert_eq!(wheel_of("saturation"), None);
+        assert_eq!(wheel_names("lift"), ["lift", "lift_r", "lift_g", "lift_b"]);
+        let mut n = wheels_node();
+        let img = ImageId(1);
+        let w = wheel_state(&n, img, "gain");
+        assert!(!w.changed && w.rgb == [0.0; 3] && (w.range - 2.0).abs() < 1e-6);
+        n.set_param("gain_r", img, 0.5);
+        let w = wheel_state(&n, img, "gain");
+        assert!(w.changed && w.rgb[0] == 0.5);
+        assert!(!wheel_state(&n, img, "lift").changed, "another group is untouched");
+    }
+
+    fn wheels_node() -> Node {
+        let mut g = rawgraph_core::Graph::new();
+        let id = g.add_node(NodeKind::ColorWheels, [0.0, 0.0]);
+        g.node(id).unwrap().clone()
+    }
+
+    #[test]
+    fn section_params_are_left_out_of_the_generic_rows() {
+        assert!(section_param(NodeKind::Source, "subfolders"));
+        assert!(section_param(NodeKind::Layer, "mode"));
+        assert!(section_param(NodeKind::Layer, "l3_blend"));
+        assert!(!section_param(NodeKind::Exposure, "ev"));
+        assert!(!section_param(NodeKind::Merge, "collision"), "the Merge rule stays a dropdown");
+    }
+
+    #[test]
+    fn section_texts() {
+        assert!(collision_note(1).contains("lowest-numbered") && collision_note(2).contains("highest-numbered"));
+        assert_eq!(collision_note(9), collision_note(0));
+        assert_eq!(layer_title(2, 3), "Layer 3 (top)");
+        assert_eq!(layer_title(0, 3), "Layer 1 (bottom)");
+        assert_eq!(layer_title(1, 3), "Layer 2");
+        assert_eq!(layer_title(0, 1), "Layer 1 (bottom)");
+        let (text, warn) = layer_note(true, false);
+        assert!(warn && text.contains("Connect collections"));
+        let (text, warn) = layer_note(false, false);
+        assert!(!warn && text.starts_with("Match"));
+        assert_eq!(layer_note(false, true).0.lines().next(), Some(ALL_COMBINATIONS_HINT));
+        assert_eq!(lut_line("3D 33", Some(" Warm ")), "3D 33 \u{2013} Warm");
+        assert_eq!(lut_line("1D 1024", None), "1D 1024");
+        assert_eq!(lut_line("1D 1024", Some("  ")), "1D 1024");
+        assert_ne!(filter_hint(true), filter_hint(false));
+        assert_ne!(split_hint(true), split_hint(false));
+        assert_eq!(stroke_count_text(1), "1 stroke");
+        assert_eq!(stroke_count_text(3), "3 strokes");
+    }
+
+    #[test]
+    fn lens_status_follows_the_egui_wording() {
+        assert!(lens_status(false, None).starts_with("Auto needs the uncropped frame"));
+        assert!(lens_status(true, None).starts_with("Reading"));
+        assert!(lens_status(true, Some(&None)).starts_with("No lens data"));
+        let warp = rawgraph_core::WarpRectilinear { planes: vec![[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]; 3], center: [0.5, 0.5] };
+        let p = LensProfile { warp: Some(warp), vignette: None };
+        assert_eq!(lens_status(true, Some(&Some(p))), "Lens data in file: distortion, fringe correction");
+        assert!(lens_status(true, Some(&Some(LensProfile::default()))).starts_with("No lens data"));
+    }
+
+    #[test]
+    fn capture_ev_helpers() {
+        let c = CaptureInfo { iso: Some(100.0), shutter_s: None, aperture: Some(0.0), ..Default::default() };
+        assert_eq!(missing_fields(&c), ["shutter", "aperture"]);
+        assert!(missing_fields(&CaptureInfo { iso: Some(100.0), shutter_s: Some(0.01), aperture: Some(2.8), ..Default::default() }).is_empty());
+        // Absolute 12 at capture 10 with +0.5 upstream: this node adds 1.5.
+        assert!((delta_for_absolute(10.0, 0.5, 12.0) - 1.5).abs() < 1e-6);
     }
 
     const ITEMS: [&str; 4] = ["Normal", "Multiply", "Muted", "Screen"];

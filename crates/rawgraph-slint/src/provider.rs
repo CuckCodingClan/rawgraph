@@ -2,11 +2,11 @@
 //! with a small cache. Decoding happens on the render worker, never on the UI thread.
 
 use std::path::PathBuf;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use rawgraph_core::{CaptureInfo, ImageBuf, ImageId};
+use rawgraph_core::{CaptureInfo, ImageBuf, ImageId, LensProfile};
 use rawgraph_engine::ImageProvider;
 use rawgraph_project::ImageEntry;
 
@@ -27,6 +27,7 @@ impl ImageProvider for PreviewProvider<'_> {
     fn capture(&self, id: ImageId) -> Option<CaptureInfo> { self.0.capture(id) }
     fn images(&self) -> Vec<ImageId> { self.0.images() }
     fn full_size(&self, id: ImageId) -> Option<(u32, u32)> { self.0.full_size(id) }
+    fn lens_profile(&self, id: ImageId) -> Option<LensProfile> { self.0.lens_profile(id) }
 }
 
 
@@ -38,11 +39,61 @@ pub struct Provider {
     live: RwLock<HashMap<ImageId, Arc<ImageBuf>>>,
     live_rev: AtomicU64,
     file_rev: AtomicU64,
+    /// Lens data (DNG opcodes) read from the files: `Some(None)` = the file has none.
+    lens: RwLock<HashMap<ImageId, Option<LensProfile>>>,
+    lens_inflight: Mutex<HashSet<ImageId>>,
 }
 
 impl Provider {
+    /// The lens profile of `id` if it has been read already: `Some(None)` means the file has none,
+    /// `None` that nobody has looked yet. Never touches the disk, so the UI thread may call it.
+    pub fn lens_known(&self, id: ImageId) -> Option<Option<LensProfile>> {
+        self.lens.read().ok()?.get(&id).cloned()
+    }
+
+    /// Reads the lens profile of `id` (once). Blocks on the file: for worker threads only.
+    fn lens_blocking(&self, id: ImageId) -> Option<LensProfile> {
+        if let Some(known) = self.lens_known(id) {
+            return known;
+        }
+        // An image the project does not know has no lens data either (cached, so nobody polls for it).
+        let path = self.entry(id, |e| e.1.clone());
+        let profile = path.filter(|p| p.is_file()).and_then(|p| rawgraph_io::read_lens_profile(&p));
+        if let Ok(mut l) = self.lens.write() {
+            l.insert(id, profile.clone());
+        }
+        profile
+    }
+
+    /// Reads the lens profile of `id` on a background thread (once); `lens_known` has it afterwards.
+    pub fn request_lens(self: &Arc<Self>, id: ImageId) {
+        if self.lens_known(id).is_some() {
+            return;
+        }
+        let Ok(mut inflight) = self.lens_inflight.lock() else { return };
+        if !inflight.insert(id) {
+            return;
+        }
+        drop(inflight);
+        let this = self.clone();
+        let spawned = std::thread::Builder::new().name("rawgraph-lens".into()).spawn(move || {
+            let _ = this.lens_blocking(id);
+            if let Ok(mut inflight) = this.lens_inflight.lock() {
+                inflight.remove(&id);
+            }
+        });
+        if spawned.is_err() {
+            if let Ok(mut inflight) = self.lens_inflight.lock() {
+                inflight.remove(&id);
+            }
+        }
+    }
+
     pub fn set_images(&self, images: &[ImageEntry]) {
         self.file_rev.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut l) = self.lens.write() {
+            l.clear();
+        }
         if let Ok(mut p) = self.paths.write() {
             *p = images
                 .iter()
@@ -120,6 +171,10 @@ impl ImageProvider for Provider {
 
     fn capture(&self, id: ImageId) -> Option<CaptureInfo> {
         self.entry(id, |e| e.2.clone())
+    }
+
+    fn lens_profile(&self, id: ImageId) -> Option<LensProfile> {
+        self.lens_blocking(id)
     }
 
     fn images(&self) -> Vec<ImageId> {

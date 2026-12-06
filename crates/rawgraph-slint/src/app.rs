@@ -76,6 +76,28 @@ pub fn param_row(n: &rawgraph_core::Node, s: &'static rawgraph_core::ParamSpec, 
     }
 }
 
+/// Heading row of a Lift / Gamma / Gain group (kind 5): `value` is the largest channel value, `min` /
+/// `max` / `default` the red / green / blue values (tint swatch), `text` is "1" while the group
+/// differs from its defaults (Reset shows). `name` is the group's parameter prefix.
+fn wheel_heading(n: &rawgraph_core::Node, image: ImageId, title: &str, prefix: &'static str) -> ParamRow {
+    let w = controls::wheel_state(n, image, prefix);
+    ParamRow {
+        name: prefix,
+        label: title.to_owned(),
+        unit: "",
+        kind: 5,
+        value: w.range,
+        min: w.rgb[0],
+        max: w.rgb[1],
+        default: w.rgb[2],
+        choice: String::new(),
+        text: if w.changed { "1" } else { "0" }.to_owned(),
+        choices: Vec::new(),
+        logarithmic: false,
+        scale: 1.0,
+    }
+}
+
 /// What the Controls panel shows above the parameters.
 pub struct ModeInfo {
     pub shown: bool,
@@ -287,11 +309,19 @@ impl App {
         let Some(n) = g.node(node) else { return Vec::new() };
         let kind = n.kind;
         let choice = |name: &str| n.choice(name, image);
-        n.param_specs()
-            .into_iter()
-            .filter(|s| !controls::hidden(kind, s.name, &choice))
-            .map(|s| param_row(n, s, image, None))
-            .collect()
+        let mut rows = Vec::new();
+        let mut wheel = None;
+        for s in n.param_specs().into_iter().filter(|s| !controls::hidden(kind, s.name, &choice) && !controls::section_param(kind, s.name)) {
+            // Lift / Gamma / Gain: a heading (tint swatch, Reset) in front of each group.
+            if kind == NodeKind::ColorWheels {
+                if let Some((title, prefix)) = controls::wheel_of(s.name).filter(|(_, p)| wheel != Some(*p)) {
+                    wheel = Some(prefix);
+                    rows.push(wheel_heading(n, image, title, prefix));
+                }
+            }
+            rows.push(param_row(n, s, image, None));
+        }
+        rows
     }
 
     /// All | Individual switch state of the selected node.
