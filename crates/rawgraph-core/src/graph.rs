@@ -127,6 +127,9 @@ pub enum NodeKind {
     /// Inputless Images source fed by an explicitly started local webcam or monitor capture.
     /// Device, region and frames are session-only (never saved).
     LiveCapture,
+    /// Sink: publishes its input live as a Windows virtual camera (Teams, Zoom, OBS, browsers).
+    /// Start / Stop and the camera itself are session-only (never saved).
+    VirtualWebcam,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -570,6 +573,12 @@ const EXPORT_PARAMS: &[ParamSpec] = &[
     toggle("meta_software", "Software", true),
     toggle("meta_keywords", "Keywords", true),
 ];
+/// How the picture meets the camera frame when the aspect ratios differ.
+pub const VCAM_FIT_OPTIONS: &[&str] = &["Fit (bars)", "Fill (crop)"];
+const VIRTUAL_WEBCAM_PARAMS: &[ParamSpec] = &[
+    choice("fit", "Fit", VCAM_FIT_OPTIONS, 0),
+    toggle("mirror", "Mirror", false),
+];
 const DRAW_PARAMS: &[ParamSpec] = &[
     p("width", "Width", "px", 1.0, 8192.0, 1024.0),
     p("height", "Height", "px", 1.0, 8192.0, 1024.0),
@@ -678,7 +687,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 36] = [
+    pub const ALL: [NodeKind; 37] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
@@ -717,12 +726,13 @@ impl NodeKind {
         NodeKind::Panorama,
         NodeKind::ColourRange,
         NodeKind::LiveCapture,
+        NodeKind::VirtualWebcam,
     ];
 
     /// Menu group of this kind.
     pub fn category(self) -> &'static str {
         match self {
-            NodeKind::Source | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export => "Input/Output",
+            NodeKind::Source | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => "Input/Output",
             NodeKind::Develop | NodeKind::DevelopTone | NodeKind::CaptureEv => "Develop",
             NodeKind::Exposure
             | NodeKind::Contrast
@@ -780,6 +790,7 @@ impl NodeKind {
             NodeKind::Panorama => "Panorama",
             NodeKind::ColourRange => "Colour Range",
             NodeKind::LiveCapture => "Live Capture",
+            NodeKind::VirtualWebcam => "Virtual Webcam",
         }
     }
 
@@ -790,6 +801,7 @@ impl NodeKind {
             NodeKind::Merge => MERGE_PARAMS,
             NodeKind::Layer => LAYER_PARAMS,
             NodeKind::Export => EXPORT_PARAMS,
+            NodeKind::VirtualWebcam => VIRTUAL_WEBCAM_PARAMS,
             NodeKind::CaptureEv => CAPTURE_EV_PARAMS,
             NodeKind::Exposure => EXPOSURE_PARAMS,
             NodeKind::WhiteBalance => WHITE_BALANCE_PARAMS,
@@ -838,7 +850,7 @@ impl NodeKind {
     /// All output ports: none for Output and Export, one for most kinds, seven for Split by Metadata.
     pub fn outputs(self) -> &'static [OutputSpec] {
         match self {
-            NodeKind::Output | NodeKind::Export | NodeKind::Group => NO_OUTPUTS,
+            NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::Group => NO_OUTPUTS,
             NodeKind::MetadataSplit => SPLIT_OUTPUTS,
             _ => IMAGE_OUTPUTS,
         }
@@ -3567,6 +3579,7 @@ mod tests {
             (NodeKind::Panorama, "Panorama", "Collection"),
             (NodeKind::ColourRange, "Colour Range", "Generators"),
             (NodeKind::LiveCapture, "Live Capture", "Input/Output"),
+            (NodeKind::VirtualWebcam, "Virtual Webcam", "Input/Output"),
             (NodeKind::DevelopTone, "Tone", "Develop"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
@@ -3585,6 +3598,21 @@ mod tests {
         // Serialized names of existing kinds are unchanged.
         assert_eq!(serde_json::to_string(&NodeKind::Contrast).unwrap(), "\"Contrast\"");
         assert_eq!(serde_json::to_string(&NodeKind::Transform).unwrap(), "\"Transform\"");
+    }
+
+    #[test]
+    fn virtual_webcam_is_a_sink_with_fit_and_mirror() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let cam = g.add_node(NodeKind::VirtualWebcam, [1.0; 2]);
+        g.connect(src, cam, 0).unwrap();
+        let n = g.node(cam).unwrap();
+        assert_eq!((n.choice("fit", A), n.toggle("mirror", A)), (0, false));
+        assert_eq!(NodeKind::VirtualWebcam.params().iter().map(|s| s.name).collect::<Vec<_>>(), ["fit", "mirror"]);
+        assert!(NodeKind::VirtualWebcam.outputs().is_empty());
+        assert_eq!(serde_json::to_string(&NodeKind::VirtualWebcam).unwrap(), "\"VirtualWebcam\"");
+        let back = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(back.node(cam).unwrap().kind, NodeKind::VirtualWebcam);
     }
 
     #[test]
@@ -4025,7 +4053,7 @@ mod tests {
             let outs = kind.outputs();
             assert_eq!(kind.output(), outs.first().map(|o| o.ty), "{kind:?}");
             match kind {
-                NodeKind::Output | NodeKind::Export => assert!(outs.is_empty()),
+                NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => assert!(outs.is_empty()),
                 NodeKind::MetadataSplit => {
                     assert_eq!(outs.len(), 7);
                     let labels: Vec<&str> = outs.iter().map(|o| o.label).collect();
@@ -4088,7 +4116,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 36);
+        assert_eq!(NodeKind::ALL.len(), 37);
     }
 
     #[test]

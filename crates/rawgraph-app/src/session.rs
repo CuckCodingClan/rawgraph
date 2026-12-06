@@ -235,6 +235,8 @@ pub struct Session {
     pub collection: CollectionResult,
     /// Runtime of the Live Capture nodes (devices, regions, streams); never saved.
     pub live: rawgraph_capture::LiveCaptures,
+    /// The Virtual Webcam camera (one per session); never saved.
+    pub vcam: rawgraph_vcam::Vcam,
     /// Bumped whenever the set of images or their metadata changes.
     pub images_gen: u64,
     capture_cache: Option<(u64, Arc<Vec<ImageId>>, Captures)>,
@@ -293,6 +295,7 @@ impl Session {
             gallery_memory: HashMap::new(),
             collection: CollectionResult::default(),
             live: Default::default(),
+            vcam: Default::default(),
             images_gen: 1,
             capture_cache: None,
         };
@@ -310,6 +313,7 @@ impl Session {
 
     pub fn enter_demo(&mut self) {
         self.live.stop_all(&self.provider);
+        self.vcam.stop();
         let mut project = Project::new();
         project.graph = demo_graph();
         self.baseline = Baseline::of(&project);
@@ -1055,6 +1059,7 @@ impl Session {
     /// Replaces the whole document (new/opened project).
     pub fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
         self.live.stop_all(&self.provider);
+        self.vcam.stop();
         self.baseline = Baseline::of(&project);
         self.project = project;
         self.project_path = path;
@@ -1094,6 +1099,7 @@ impl Session {
     /// Replaces only the graph (import of a `.rawgraph.json`).
     pub fn set_graph(&mut self, graph: Graph) {
         self.live.stop_all(&self.provider);
+        self.vcam.stop();
         self.project.graph = graph;
         self.selected_node = None;
         self.node_sel.clear();
