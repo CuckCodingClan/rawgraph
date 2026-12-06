@@ -49,12 +49,9 @@ pub fn refresh_metadata(ui: &MainWindow, app: &App, st: &mut PanelState) {
     };
     g.set_has_image(true);
     g.set_capture_lines(ModelRc::new(VecModel::from(meta::capture_lines(entry).into_iter().map(SharedString::from).collect::<Vec<_>>())));
-    let key = meta::key_of(&entry.path);
-    let data = st.meta.cache.get(&key);
-    if data.is_none() && st.meta.inflight.as_ref() != Some(&key) {
-        st.meta.inflight = Some(key.clone());
-        meta::spawn_read(st.meta.cache.clone(), key, || {});
-    }
+    // The reader thread stats and reads the file; meanwhile the UI shows what is cached for the path.
+    let data = st.meta.cache.get_path(&entry.path);
+    st.meta.request(&entry.path);
     // The summary shows the catalog's facts at once; the file's dimensions/GPS follow when read.
     g.set_summary(rows_model(meta::summary_rows(entry, data.as_deref())));
     match data.as_deref() {
@@ -93,9 +90,7 @@ pub fn refresh_keywords(ui: &MainWindow, app: &App, st: &mut PanelState) {
 
 /// Called every 250 ms: shows a finished background read.
 pub fn tick(ui: &MainWindow, app: &App, st: &mut PanelState) {
-    let Some(key) = st.meta.inflight.clone() else { return };
-    if st.meta.cache.get(&key).is_some() {
-        st.meta.inflight = None;
+    if st.meta.inflight.is_some() && st.meta.finished().is_some() {
         refresh_metadata(ui, app, st);
     }
 }
@@ -107,6 +102,8 @@ fn after_edit(ui: &MainWindow, c: &mut Ctx, changed: &[ImageId]) {
             c.provider.set_keywords(p.images().iter().filter(|e| changed.contains(&e.id)));
         }
         c.app.touch();
+        // The provider revision moved: Metadata nodes that filter on keywords must be evaluated again.
+        crate::request_render(c);
     }
     refresh_keywords(ui, &c.app, &mut c.panels);
 }
@@ -156,7 +153,8 @@ pub fn wire(ui: &MainWindow, ctx: &Rc<RefCell<Ctx>>) {
             let mut c = ctx.borrow_mut();
             let c = &mut *c;
             if let Some(e) = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)) {
-                c.panels.meta.cache.forget(&meta::key_of(&e.path));
+                c.panels.meta.cache.forget_path(&e.path);
+                c.panels.meta.requested = None;
             }
             refresh_metadata(&ui, &c.app, &mut c.panels);
         }
