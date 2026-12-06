@@ -424,7 +424,9 @@ fn worker(core: Arc<Core>, gen: u64) {
             }
             continue;
         }
-        g = if g.tokens.is_empty() {
+        // Nothing to answer, or paused: sleep until a request or a state change wakes us (a
+        // timed wait here would spin while paused with queued requests).
+        g = if g.tokens.is_empty() || g.stream_state != MF_STREAM_STATE_RUNNING {
             core.wake.wait(g).unwrap_or_else(|e| e.into_inner())
         } else {
             let wait = due.saturating_duration_since(now);

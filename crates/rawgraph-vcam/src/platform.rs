@@ -136,18 +136,20 @@ pub fn install_command(system32: &str, source: &str, installed: &str) -> Result<
     Ok(cmd_line(system32, &format!("md {dir} 2>nul & copy /y {src} {dst} >nul && {regsvr} /s {dst}")))
 }
 
-/// Unregisters (`unregister_via` is the registered file, normally `installed`) and removes the
-/// installed copy and its folders when they are empty. Exit code 0 when unregistering worked.
-pub fn uninstall_command(system32: &str, installed: &str, unregister_via: &str) -> Result<Elevated, String> {
+/// Removes the registration and the installed copy (and its folders when empty). The key is
+/// deleted with `reg.exe`, so no DLL is loaded as administrator: an older registration may point at
+/// a file the user can change. Exit code 0 when the key is gone.
+pub fn uninstall_command(system32: &str, installed: &str, clsid: &str) -> Result<Elevated, String> {
     let dir = parent_win(installed).ok_or_else(|| "The install folder is unknown".to_owned())?;
     let vendor = parent_win(dir);
-    let (qdir, dst, via) = (cmd_quote(dir)?, cmd_quote(installed)?, cmd_quote(unregister_via)?);
-    let regsvr = cmd_quote(&join_win(system32, "regsvr32.exe"))?;
+    let (qdir, dst) = (cmd_quote(dir)?, cmd_quote(installed)?);
+    let key = cmd_quote(&format!("HKLM\\Software\\Classes\\CLSID\\{clsid}"))?;
+    let reg = cmd_quote(&join_win(system32, "reg.exe"))?;
     let mut cleanup = format!("del /f /q {dst} 2>nul & rd {qdir} 2>nul");
     if let Some(v) = vendor {
         cleanup.push_str(&format!(" & rd {} 2>nul", cmd_quote(v)?));
     }
-    Ok(cmd_line(system32, &format!("{regsvr} /u /s {via} && ({cleanup} & exit /b 0)")))
+    Ok(cmd_line(system32, &format!("{reg} delete {key} /f >nul && ({cleanup} & exit /b 0)")))
 }
 
 /// The message for a finished elevated step with a non-zero exit code.
@@ -398,10 +400,7 @@ mod win {
         let installed = installed_dll_path().ok_or("The Program Files folder is unknown")?;
         let installed_text = installed.to_str().ok_or("The Program Files path is not valid text")?.to_owned();
         let sys = system32().ok_or("The Windows system folder is unknown")?;
-        // Unregister through whichever registered file still exists (an older install elsewhere).
-        let registered = registered_path().filter(|r| Path::new(r.trim_matches('"')).is_file());
-        let via = if installed.is_file() { installed_text.clone() } else { registered.map(|r| r.trim_matches('"').to_owned()).unwrap_or_else(|| installed_text.clone()) };
-        let cmd = uninstall_command(&sys, &installed_text, &via)?;
+        let cmd = uninstall_command(&sys, &installed_text, SOURCE_CLSID)?;
         run_elevated(&cmd, false)
     }
 
@@ -707,14 +706,15 @@ mod tests {
 
     #[test]
     fn the_uninstall_step_unregisters_then_removes_the_copy() {
-        let c = uninstall_command(SYS, DST, DST).unwrap();
+        let c = uninstall_command(SYS, DST, "{6E0B6B3A-8F3C-4C59-9D7B-52A4C0F3B7E1}").unwrap();
         assert_eq!(c.program, "C:\\Windows\\System32\\cmd.exe");
-        assert!(c.params.starts_with("/d /v:off /e:on /s /c \"\"C:\\Windows\\System32\\regsvr32.exe\" /u /s \"C:\\Program Files\\"));
+        assert!(c.params.starts_with(
+            "/d /v:off /e:on /s /c \"\"C:\\Windows\\System32\\reg.exe\" delete \"HKLM\\Software\\Classes\\CLSID\\{6E0B6B3A-8F3C-4C59-9D7B-52A4C0F3B7E1}\" /f >nul && ("
+        ), "{}", c.params);
+        // No DLL is loaded as administrator.
+        assert!(!c.params.contains("regsvr32"));
         assert!(c.params.contains("&& (del /f /q \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll\" 2>nul"));
         assert!(c.params.contains("rd \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & rd \"C:\\Program Files\\RawGraph\" 2>nul & exit /b 0)\""));
-        // An older registration elsewhere is unregistered through its own file.
-        let old = uninstall_command(SYS, DST, "D:\\old build\\x.dll").unwrap();
-        assert!(old.params.contains("/u /s \"D:\\old build\\x.dll\" &&"));
     }
 
     #[test]
@@ -724,7 +724,7 @@ mod tests {
         assert!(install_command(SYS, SRC, "no_folder.dll").is_err(), "no folder");
         assert!(install_command(SYS, "C:\\r&d\\x.dll", DST).is_ok(), "& is safe inside quotes");
         assert!(install_command(SYS, "", DST).is_err());
-        assert!(uninstall_command(SYS, DST, "C:\\100%\\x.dll").is_err());
+        assert!(uninstall_command(SYS, DST, "{100%}").is_err());
     }
 
     #[test]

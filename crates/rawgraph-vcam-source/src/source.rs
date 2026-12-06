@@ -85,8 +85,6 @@ impl MediaSource {
         let mut descs = Vec::new();
         for i in 0..NUM_STREAMS {
             let s = ComObject::new(MediaStream::new(i, self.mapping_name.clone()));
-            let iface: IMFMediaStream2 = s.to_interface();
-            let _ = iface;
             s.initialize(me)?;
             descs.push(Some(s.descriptor()?));
             g.streams.push(s);
