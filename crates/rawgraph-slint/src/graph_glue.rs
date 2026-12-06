@@ -669,8 +669,9 @@ fn drop_action(hit: Option<NodeKind>, is_dir: bool) -> DropAction {
     }
     match hit {
         Some(NodeKind::Source) => DropAction::SetSourceFolder,
-        Some(_) => DropAction::Ignore,
-        None => DropAction::NewSource,
+        // On any other node (or a drop placed at the canvas centre over one): a new Source, never
+        // a silently ignored drop.
+        _ => DropAction::NewSource,
     }
 }
 
@@ -745,7 +746,7 @@ mod drop_tests {
     fn folder_action_respects_node_kind_and_file_type() {
         assert_eq!(drop_action(Some(NodeKind::Source), true), DropAction::SetSourceFolder);
         assert_eq!(drop_action(None, true), DropAction::NewSource);
-        assert_eq!(drop_action(Some(NodeKind::Exposure), true), DropAction::Ignore);
+        assert_eq!(drop_action(Some(NodeKind::Exposure), true), DropAction::NewSource);
         assert_eq!(drop_action(None, false), DropAction::Ignore);
     }
 
