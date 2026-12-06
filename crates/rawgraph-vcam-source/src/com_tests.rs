@@ -553,6 +553,27 @@ fn a_stream_released_without_shutdown_stops_its_worker_and_clears_the_request() 
 }
 
 #[test]
+fn a_foreign_request_is_left_alone_while_fresh_and_taken_over_when_it_goes_stale() {
+    let a = start("takeover", (640, 360, 30, Format::Nv12), true);
+    // Instance B asks for another mode and overwrites the request.
+    let (_actb, srcb, streamb) = begin((1280, 720, 30, Format::Nv12), Alloc::Mf);
+    let _shut_b = ShutOnDrop(srcb);
+    let mode = |a: &Started| a.producer.shared().request().map(|r| (r.width, r.height));
+    assert_eq!(mode(&a), Some((1280, 720)));
+    std::thread::sleep(Duration::from_millis(1100));
+    // B is alive (it was asked for a sample just now): A must not overwrite its request ...
+    a.producer.shared().producer_heartbeat(tick_ms());
+    pull_from(&streamb, &token());
+    pull(&a, &token());
+    assert_eq!(mode(&a), Some((1280, 720)), "a fresh foreign request is not taken over");
+    // ... and must not keep it alive either: once B is silent for the timeout, A takes over.
+    std::thread::sleep(Duration::from_millis(rawgraph_vcam_proto::CONSUMER_TIMEOUT_MS + 200));
+    a.producer.shared().producer_heartbeat(tick_ms());
+    pull(&a, &token());
+    assert_eq!(mode(&a), Some((640, 360)), "a stale foreign request is replaced by the streaming instance");
+}
+
+#[test]
 fn a_source_released_without_shutdown_frees_stream_and_worker() {
     // Real initialize path: the source creates and initialises its stream with itself as parent.
     let e = env("dropsource");

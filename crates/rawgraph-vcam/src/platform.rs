@@ -63,10 +63,15 @@ pub fn versioned_dll_name(version: &str, hash: &str) -> String {
     format!("{stem}-{version}-{hash}.dll")
 }
 
+/// The registered copy for a shipped DLL with this content hash.
+pub fn installed_versioned_path_with_hash(program_files: &Path, hash: &str) -> PathBuf {
+    let dir = installed_dll_path_in(program_files).parent().map(Path::to_path_buf).unwrap_or_default();
+    dir.join(versioned_dll_name(env!("CARGO_PKG_VERSION"), hash))
+}
+
 /// The registered copy for the shipped DLL bytes.
 pub fn installed_versioned_path_in(program_files: &Path, dll_bytes: &[u8]) -> PathBuf {
-    let dir = installed_dll_path_in(program_files).parent().map(Path::to_path_buf).unwrap_or_default();
-    dir.join(versioned_dll_name(env!("CARGO_PKG_VERSION"), &short_hash(dll_bytes)))
+    installed_versioned_path_with_hash(program_files, &short_hash(dll_bytes))
 }
 
 /// How the camera driver is registered on this machine.
@@ -153,33 +158,32 @@ fn cmd_line(system32: &str, commands: &str) -> Elevated {
     Elevated { program: join_win(system32, "cmd.exe"), params: format!("/d /v:off /e:on /s /c \"{commands}\"") }
 }
 
-/// `for` loop deleting every DLL of ours in `dir` except `keep` (a quoted path; `None` = all).
-/// Failures (a copy the Frame Server still has loaded) are ignored.
-fn delete_old(dir_quoted_pattern: &str, keep: Option<&str>) -> String {
-    match keep {
-        Some(k) => format!("(for %f in ({dir_quoted_pattern}) do @if /i not \"%f\"=={k} del /f /q \"%f\" 2>nul)"),
-        None => format!("(for %f in ({dir_quoted_pattern}) do @del /f /q \"%f\" 2>nul)"),
-    }
+/// Whether `name` is a copy of our DLL (`rawgraph_vcam_source*.dll`, any case).
+pub fn is_our_dll(name: &str) -> bool {
+    let stem = DRIVER_DLL.strip_suffix(".dll").unwrap_or(DRIVER_DLL).to_ascii_lowercase();
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with(&stem) && lower.ends_with(".dll")
 }
 
-/// `"<dir>\rawgraph_vcam_source*.dll"`, quoted.
-fn old_copies_pattern(dir: &str) -> Result<String, String> {
-    let stem = DRIVER_DLL.strip_suffix(".dll").unwrap_or(DRIVER_DLL);
-    cmd_quote(&join_win(dir, &format!("{stem}*.dll")))
-}
-
-/// The single elevated install step: create the folder, copy the DLL under its versioned name
-/// (skipped when that exact file is already there), register that copy, then delete older copies
-/// (best effort). The exit code is that of the copy / registration.
-pub fn install_command(system32: &str, source: &str, installed: &str) -> Result<Elevated, String> {
+/// The single elevated install step (no `%` anywhere, so no environment variable can be expanded
+/// into the elevated line): create the folder, put the DLL under its versioned name (copied to a
+/// temporary name and moved into place, so a partial copy never carries the final name; `reuse` =
+/// the final file is already complete and is kept, it may be loaded), register it, then delete the
+/// `old` copies, given as full paths (best effort). If the copy or registration fails the final
+/// file is removed again and the exit code is 1.
+pub fn install_command(system32: &str, source: &str, installed: &str, old: &[String], reuse: bool) -> Result<Elevated, String> {
     let dir = parent_win(installed).ok_or_else(|| "The install folder is unknown".to_owned())?;
-    let pattern = old_copies_pattern(dir)?;
-    let (dir, src, dst) = (cmd_quote(dir)?, cmd_quote(source)?, cmd_quote(installed)?);
+    let (qdir, src, dst) = (cmd_quote(dir)?, cmd_quote(source)?, cmd_quote(installed)?);
+    let tmp = cmd_quote(&format!("{installed}.tmp"))?;
     let regsvr = cmd_quote(&join_win(system32, "regsvr32.exe"))?;
-    let cleanup = delete_old(&pattern, Some(&dst));
+    let put = if reuse { "ver >nul".to_owned() } else { format!("copy /y {src} {tmp} >nul && move /y {tmp} {dst} >nul") };
+    let mut cleanup = String::new();
+    for o in old {
+        cleanup.push_str(&format!("del /f /q {} 2>nul & ", cmd_quote(o)?));
+    }
     Ok(cmd_line(
         system32,
-        &format!("md {dir} 2>nul & (if exist {dst} (ver >nul) else (copy /y {src} {dst} >nul)) && {regsvr} /s {dst} && ({cleanup} & exit /b 0)"),
+        &format!("md {qdir} 2>nul & del /f /q {tmp} 2>nul & {put} && {regsvr} /s {dst} && ({cleanup}exit /b 0) || (del /f /q {dst} 2>nul & exit /b 1)"),
     ))
 }
 
@@ -191,11 +195,12 @@ pub fn install_command(system32: &str, source: &str, installed: &str) -> Result<
 pub fn uninstall_command(system32: &str, installed: &str, clsid: &str) -> Result<Elevated, String> {
     let dir = parent_win(installed).ok_or_else(|| "The install folder is unknown".to_owned())?;
     let vendor = parent_win(dir);
-    let pattern = old_copies_pattern(dir)?;
+    let stem = DRIVER_DLL.strip_suffix(".dll").unwrap_or(DRIVER_DLL);
+    let pattern = cmd_quote(&join_win(dir, &format!("{stem}*.dll")))?;
     let qdir = cmd_quote(dir)?;
     let key = cmd_quote(&format!("HKLM\\Software\\Classes\\CLSID\\{clsid}"))?;
     let reg = cmd_quote(&join_win(system32, "reg.exe"))?;
-    let mut cleanup = format!("{} & rd {qdir} 2>nul", delete_old(&pattern, None));
+    let mut cleanup = format!("del /f /q {pattern} 2>nul & rd {qdir} 2>nul");
     if let Some(v) = vendor {
         cleanup.push_str(&format!(" & rd {} 2>nul", cmd_quote(v)?));
     }
@@ -296,7 +301,7 @@ mod win {
     use super::*;
     use rawgraph_vcam_proto::{MAPPING_NAME, MAPPING_SIZE, SOURCE_CLSID};
     use std::ffi::c_void;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
     use windows::core::{s, w, Interface, HRESULT, PCWSTR};
     use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HMODULE, WAIT_OBJECT_0};
     use windows::Win32::Media::MediaFoundation::{
@@ -342,8 +347,27 @@ mod win {
     /// Where the registered copy of the shipped DLL has to live (None when the shell cannot tell
     /// or the shipped DLL cannot be read).
     pub fn installed_dll_path() -> Option<PathBuf> {
-        let bytes = std::fs::read(driver_dll_path()?).ok()?;
-        Some(installed_versioned_path_in(&program_files()?, &bytes))
+        Some(installed_versioned_path_with_hash(&program_files()?, &shipped_hash(false)?))
+    }
+
+    /// Content hash of the shipped DLL. The file is read only when its size or modification time
+    /// changed (the state is asked for every couple of seconds); `fresh` always reads it.
+    fn shipped_hash(fresh: bool) -> Option<String> {
+        static CACHE: Mutex<Option<(u64, std::time::SystemTime, String)>> = Mutex::new(None);
+        let path = driver_dll_path()?;
+        let meta = std::fs::metadata(&path).ok()?;
+        let key = (meta.len(), meta.modified().ok()?);
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if !fresh {
+            if let Some((len, time, hash)) = cache.as_ref() {
+                if (*len, *time) == key {
+                    return Some(hash.clone());
+                }
+            }
+        }
+        let hash = short_hash(&std::fs::read(&path).ok()?);
+        *cache = Some((key.0, key.1, hash.clone()));
+        Some(hash)
     }
 
     /// Default value of `HKLM\Software\Classes\CLSID\{..}\InProcServer32`.
@@ -434,9 +458,21 @@ mod win {
     /// Copies the shipped DLL to Program Files under its versioned name and registers that copy, in one elevated step.
     pub fn install_driver() -> Result<(), String> {
         let source = driver_dll_path().filter(|p| p.is_file()).ok_or_else(|| format!("{DRIVER_DLL} not found next to RawGraph"))?;
-        let installed = installed_dll_path().ok_or("The Program Files folder is unknown")?;
+        let hash = shipped_hash(true).ok_or_else(|| format!("{DRIVER_DLL} cannot be read"))?;
+        let installed = installed_versioned_path_with_hash(&program_files().ok_or("The Program Files folder is unknown")?, &hash);
         let sys = system32().ok_or("The Windows system folder is unknown")?;
-        let cmd = install_command(&sys, source.to_str().ok_or("The RawGraph folder name is not valid text")?, installed.to_str().ok_or("The Program Files path is not valid text")?)?;
+        // The final file is kept when it is already complete (it may be loaded); other copies are listed here, not by the shell.
+        let reuse = std::fs::read(&installed).is_ok_and(|b| short_hash(&b) == hash);
+        let old: Vec<String> = installed
+            .parent()
+            .and_then(|d| std::fs::read_dir(d).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path() != installed && e.file_name().to_str().is_some_and(is_our_dll))
+            .filter_map(|e| e.path().to_str().map(str::to_owned))
+            .collect();
+        let cmd = install_command(&sys, source.to_str().ok_or("The RawGraph folder name is not valid text")?, installed.to_str().ok_or("The Program Files path is not valid text")?, &old, reuse)?;
         run_elevated(&cmd, true)
     }
 
@@ -711,7 +747,7 @@ mod win {
             assert!(installed.parent().unwrap().ends_with(Path::new("RawGraph").join("VirtualCamera")));
             assert!(installed.file_name().unwrap().to_str().unwrap().starts_with("rawgraph_vcam_source-"));
             // The command built from the real folders is well formed.
-            let cmd = install_command(&sys, "C:\\Users\\a b\\RawGraph\\x.dll", installed.to_str().unwrap()).unwrap();
+            let cmd = install_command(&sys, "C:\\Users\\a b\\RawGraph\\x.dll", installed.to_str().unwrap(), &[], false).unwrap();
             assert!(cmd.program.ends_with("\\cmd.exe") && cmd.params.contains("regsvr32.exe\" /s"));
         }
     }
@@ -737,19 +773,27 @@ mod tests {
 
     #[test]
     fn the_install_step_is_one_cmd_line_with_full_quoted_paths() {
-        let c = install_command(SYS, SRC, DST).unwrap();
+        let older = "C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source-0.1.0-aaaaaaaa.dll";
+        let c = install_command(SYS, SRC, DST, &[OLD.to_owned(), older.to_owned()], false).unwrap();
         assert_eq!(c.program, "C:\\Windows\\System32\\cmd.exe");
         let new = "\"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source-1.2.3-0a1b2c3d.dll\"";
+        let tmp = "\"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source-1.2.3-0a1b2c3d.dll.tmp\"";
         let expected = format!(
-            "/d /v:off /e:on /s /c \"md \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & (if exist {new} (ver >nul) else (copy /y \
-             \"C:\\Users\\Ann Lee\\Apps\\RawGraph\\rawgraph_vcam_source.dll\" {new} >nul)) && \"C:\\Windows\\System32\\regsvr32.exe\" /s {new} && \
-             ((for %f in (\"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source*.dll\") do @if /i not \"%f\"=={new} del /f /q \"%f\" 2>nul) & exit /b 0)\""
+            "/d /v:off /e:on /s /c \"md \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & del /f /q {tmp} 2>nul & copy /y \
+             \"C:\\Users\\Ann Lee\\Apps\\RawGraph\\rawgraph_vcam_source.dll\" {tmp} >nul && move /y {tmp} {new} >nul && \
+             \"C:\\Windows\\System32\\regsvr32.exe\" /s {new} && (del /f /q \"{OLD}\" 2>nul & del /f /q \"{older}\" 2>nul & exit /b 0) \
+             || (del /f /q {new} 2>nul & exit /b 1)\""
         );
         assert_eq!(c.params, expected);
+        // No `%` anywhere: no environment variable can be expanded into the elevated line.
+        assert!(!c.params.contains('%'));
+        // A complete copy that may be loaded is kept, not copied again.
+        let again = install_command(SYS, SRC, DST, &[], true).unwrap();
+        assert!(again.params.contains(" & ver >nul && ") && !again.params.contains("copy /y") && !again.params.contains('%'));
         // Every executable is a full path; the registered file is the copy, never the source.
         assert!(!c.params.contains(" regsvr32") && !c.params.contains("/s \"C:\\Users"));
         // A trailing backslash of the system folder does not double up.
-        assert_eq!(install_command("C:\\Windows\\System32\\", SRC, DST).unwrap().program, c.program);
+        assert_eq!(install_command("C:\\Windows\\System32\\", SRC, DST, &[], false).unwrap().program, c.program);
     }
 
     #[test]
@@ -761,25 +805,26 @@ mod tests {
         ), "{}", c.params);
         // No DLL is loaded as administrator.
         assert!(!c.params.contains("regsvr32"));
-        assert!(c.params.contains(
-            "&& ((for %f in (\"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source*.dll\") do @del /f /q \"%f\" 2>nul) & rd"
-        ));
+        assert!(c.params.contains("&& (del /f /q \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source*.dll\" 2>nul & rd"));
+        assert!(!c.params.contains('%'), "no environment variable can be expanded into the elevated line");
         assert!(c.params.contains("rd \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & rd \"C:\\Program Files\\RawGraph\" 2>nul & exit /b 0)\""));
     }
 
     #[test]
     fn paths_that_cannot_be_quoted_are_refused() {
-        assert!(install_command(SYS, "C:\\a\"b\\x.dll", DST).is_err(), "quote");
-        assert!(install_command(SYS, "C:\\%TEMP%\\x.dll", DST).is_err(), "variable expansion");
-        assert!(install_command(SYS, SRC, "no_folder.dll").is_err(), "no folder");
-        assert!(install_command(SYS, "C:\\r&d\\x.dll", DST).is_ok(), "& is safe inside quotes");
-        assert!(install_command(SYS, "", DST).is_err());
+        assert!(install_command(SYS, "C:\\a\"b\\x.dll", DST, &[], false).is_err(), "quote");
+        assert!(install_command(SYS, "C:\\%TEMP%\\x.dll", DST, &[], false).is_err(), "variable expansion");
+        assert!(install_command(SYS, SRC, "no_folder.dll", &[], false).is_err(), "no folder");
+        assert!(install_command(SYS, "C:\\r&d\\x.dll", DST, &[], false).is_ok(), "& is safe inside quotes");
+        assert!(install_command(SYS, "", DST, &[], false).is_err());
         assert!(uninstall_command(SYS, OLD, "{100%}").is_err());
     }
 
     #[test]
     fn the_copy_has_a_versioned_name_that_follows_the_bytes() {
         assert_eq!(versioned_dll_name("1.2.3", "0a1b2c3d"), "rawgraph_vcam_source-1.2.3-0a1b2c3d.dll");
+        assert!(is_our_dll("rawgraph_vcam_source.dll") && is_our_dll("RawGraph_Vcam_Source-1.2.3-0a1b2c3d.DLL"));
+        assert!(!is_our_dll("rawgraph_vcam_source-1.2.3.dll.tmp") && !is_our_dll("other.dll"));
         let (a, b) = (short_hash(b"first build"), short_hash(b"second build"));
         assert_eq!(a.len(), 8);
         assert_ne!(a, b);

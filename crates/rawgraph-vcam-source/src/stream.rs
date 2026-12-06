@@ -96,6 +96,8 @@ struct State {
     worker: Option<JoinHandle<()>>,
     /// Workers of earlier runs that were told to exit but are not joined yet.
     retired: Vec<JoinHandle<()>>,
+    /// COM objects taken out of the state; released by `join_all` after the lock is gone.
+    trash: Vec<IUnknown>,
     generation: u64,
 }
 
@@ -197,6 +199,7 @@ impl MediaStream {
             run: None,
             worker: None,
             retired: Vec::new(),
+            trash: Vec::new(),
             generation: 0,
         };
         MediaStream { core: Arc::new(Core { state: Mutex::new(st), wake: Condvar::new(), id, mapping_name }), _live: Live::new() }
@@ -210,6 +213,8 @@ impl MediaStream {
     /// `initialize` without a parent source (tests: a stream that nothing else references).
     pub(crate) fn initialize_with(&self, parent: Option<&IMFMediaSource>) -> Result<()> {
         let c = &self.core;
+        // A parent that cannot be referenced weakly is an error (a strong reference would bring the cycle back).
+        let weak_parent = parent.map(|p| p.downgrade()).transpose()?;
         let mut g = lock(&c.state);
         let types: Vec<Option<IMFMediaType>> = mode_list().iter().map(|m| make_media_type(m).map(Some)).collect::<Result<_>>()?;
         // SAFETY: MF object creation and configuration.
@@ -230,7 +235,7 @@ impl MediaStream {
             g.queue = Some(queue);
             g.desc = Some(desc);
         }
-        g.parent = parent.and_then(|p| p.downgrade().ok());
+        g.parent = weak_parent;
         Ok(())
     }
 
@@ -293,11 +298,13 @@ impl MediaStream {
             unsafe {
                 let _ = q.Shutdown();
             }
+            bin(&mut g, Some(q));
         }
         g.parent = None;
-        g.attrs = None;
-        g.desc = None;
-        g.allocator = None;
+        let (attrs, desc, allocator) = (g.attrs.take(), g.desc.take(), g.allocator.take());
+        bin(&mut g, attrs);
+        bin(&mut g, desc);
+        bin(&mut g, allocator);
         g.media_type = None;
         g.stream_state = MF_STREAM_STATE_STOPPED;
         let old = take_retired(&mut g);
@@ -378,8 +385,17 @@ fn check_live(g: &State) -> Result<()> {
     Ok(())
 }
 
-fn join_all(v: Vec<JoinHandle<()>>) {
-    for h in v {
+/// Moves a COM object into the trash (released after unlocking).
+fn bin<T: Interface>(g: &mut State, o: Option<T>) {
+    if let Some(Ok(u)) = o.map(|x| x.cast::<IUnknown>()) {
+        g.trash.push(u);
+    }
+}
+
+/// Releases the collected COM objects, then joins the retired workers (call after unlocking).
+fn join_all(v: (Vec<JoinHandle<()>>, Vec<IUnknown>)) {
+    drop(v.1);
+    for h in v.0 {
         if h.thread().id() != std::thread::current().id() {
             let _ = h.join();
         }
@@ -387,15 +403,16 @@ fn join_all(v: Vec<JoinHandle<()>>) {
 }
 
 /// Workers that were told to exit; join them after releasing the state lock.
-fn take_retired(g: &mut State) -> Vec<JoinHandle<()>> {
-    std::mem::take(&mut g.retired)
+fn take_retired(g: &mut State) -> (Vec<JoinHandle<()>>, Vec<IUnknown>) {
+    (std::mem::take(&mut g.retired), std::mem::take(&mut g.trash))
 }
 
 /// Stop streaming without an event; the worker moves to `retired` (join after unlocking).
 fn stop_locked_quiet(core: &Core, g: &mut State) {
     g.stream_state = MF_STREAM_STATE_STOPPED;
     g.run = None; // drop -> set_request(None), closes the mapping
-    g.tokens.clear();
+    let tokens: Vec<IUnknown> = g.tokens.drain(..).flatten().collect();
+    g.trash.extend(tokens);
     g.generation += 1;
     core.wake.notify_all();
     if let Some(h) = g.worker.take() {
@@ -477,16 +494,20 @@ fn produce(g: &mut State, mapping_name: &str, token: Option<&IUnknown>) -> Resul
             let shared = m.shared();
             // Another source instance (FrameServerMonitor + FrameServer) sharing the mapping may
             // have cleared our request when it stopped: announce it again.
-            let (empty, hb) = match shared.request() {
-                Some(r) => (false, r.consumer_heartbeat_ms),
-                None => (true, 0),
-            };
-            if should_reassert(empty, hb, now, run.asserted_at.elapsed()) {
-                shared.set_request(Some((run.key.width, run.key.height, run.fps, run.key.format)));
+            let own = (run.key.width, run.key.height, run.fps, run.key.format);
+            let req = shared.request();
+            let (empty, hb) = req.as_ref().map_or((true, 0), |r| (false, r.consumer_heartbeat_ms));
+            let reasserted = should_reassert(empty, hb, now, run.asserted_at.elapsed());
+            if reasserted {
+                shared.set_request(Some(own));
                 run.asserted_at = Instant::now();
             }
-            // A sample was requested, so a client is streaming.
-            shared.consumer_heartbeat(now);
+            // A sample was requested, so a client is streaming: refresh the heartbeat, but only for
+            // our own request. Another instance's request (other mode) must go stale on its own, so
+            // that we take over when that instance is gone.
+            if reasserted || req.is_some_and(|r| (r.width, r.height, r.fps, r.format) == own) {
+                shared.consumer_heartbeat(now);
+            }
             run.selector.select(shared, run.key, now).0
         }
         // No mapping (could not be created): grey "no signal" frames.

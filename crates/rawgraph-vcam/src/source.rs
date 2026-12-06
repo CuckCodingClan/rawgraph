@@ -125,7 +125,7 @@ impl GraphSource {
 
 impl VcamSource for GraphSource {
     fn frame(&self, long_edge: u32, since: Option<u64>) -> Option<(u64, Rgba)> {
-        self.frame_at(long_edge, since, Instant::now())
+        self.frame_at(long_edge, since, &Instant::now)
     }
 
     fn problem(&self) -> Option<String> {
@@ -139,7 +139,8 @@ impl VcamSource for GraphSource {
 
 impl GraphSource {
     /// [`VcamSource::frame`] with the clock passed in (tests).
-    fn frame_at(&self, long_edge: u32, since: Option<u64>, now: Instant) -> Option<(u64, Rgba)> {
+    fn frame_at(&self, long_edge: u32, since: Option<u64>, clock: &dyn Fn() -> Instant) -> Option<(u64, Rgba)> {
+        let now = clock();
         let (graph, node, image, version) = {
             let s = self.snap.lock().unwrap_or_else(PoisonError::into_inner);
             if s.paused || since == Some(s.version) || self.cancel.is_cancelled() {
@@ -163,8 +164,9 @@ impl GraphSource {
             Err(e) => {
                 *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.to_string());
                 // The failed snapshot is not retried at once (the camera asks every frame), only
-                // after a second or when something changes.
-                *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some((version, now));
+                // after a second or when something changes. The second counts from the END of the
+                // failed render, so a slow failure is not retried at once either.
+                *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some((version, clock()));
                 None
             }
         }
@@ -267,12 +269,44 @@ mod tests {
         let src = GraphSource::new(provider.clone(), &g, cam);
         src.update(&g, cam, Some(generated_image(live)), 1, false);
         let calls = || provider.0.load(std::sync::atomic::Ordering::Relaxed);
-        assert!(src.frame_at(8, None, t0).is_none());
+        let at = std::cell::Cell::new(t0);
+        let clock = || at.get();
+        assert!(src.frame_at(8, None, &clock).is_none());
         let first = calls();
-        assert!(src.frame_at(8, None, ms(500)).is_none());
+        at.set(ms(500));
+        assert!(src.frame_at(8, None, &clock).is_none());
         assert_eq!(calls(), first);
-        assert!(src.frame_at(8, None, ms(1100)).is_none());
+        at.set(ms(1100));
+        assert!(src.frame_at(8, None, &clock).is_none());
         assert!(calls() > first, "retried after a second");
+    }
+
+    /// Fails slowly: every fetch moves the test clock on by 1.5 s.
+    struct SlowFailing(Arc<std::sync::atomic::AtomicU64>, std::sync::atomic::AtomicU32);
+    impl ImageProvider for SlowFailing {
+        fn image(&self, _: ImageId) -> Result<Arc<ImageBuf>, String> {
+            self.0.fetch_add(1500, std::sync::atomic::Ordering::Relaxed);
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("slow and broken".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_slow_failing_render_is_not_retried_at_once() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (g, live, cam) = graph();
+        let elapsed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let provider = Arc::new(SlowFailing(elapsed.clone(), Default::default()));
+        let src = GraphSource::new(provider.clone(), &g, cam);
+        src.update(&g, cam, Some(generated_image(live)), 1, false);
+        let t0 = Instant::now();
+        let clock = || t0 + Duration::from_millis(elapsed.load(Relaxed));
+        assert!(src.frame_at(8, None, &clock).is_none());
+        let first = provider.1.load(Relaxed);
+        assert!(first >= 1);
+        // The render itself took 1.5 s; the memo counts from its end, so the next ask is blocked.
+        assert!(src.frame_at(8, None, &clock).is_none());
+        assert_eq!(provider.1.load(Relaxed), first, "not retried right after a slow failure");
     }
 
     #[test]
