@@ -6,6 +6,7 @@
 use std::cell::Cell;
 
 use rawgraph_core::{Graph, NodeId};
+use slint::ComponentHandle;
 
 /// The rectangle the photo is drawn in, in viewer points (the viewer's own coordinates).
 #[derive(Clone, Copy, Debug, PartialEq)]
