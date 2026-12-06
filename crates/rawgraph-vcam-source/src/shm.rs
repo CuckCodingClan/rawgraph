@@ -16,9 +16,11 @@ use windows::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
 };
 
-/// SYSTEM, LocalService (Frame Server), NetworkService, Administrators: all; interactive user
-/// and app containers: read/write. Protected DACL (no inheritance).
-pub(crate) const MAPPING_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;NS)(A;;GA;;;BA)(A;;GRGW;;;IU)(A;;GRGW;;;AC)";
+/// SYSTEM, LocalService (Frame Server), NetworkService, Administrators: all; `IU` (the
+/// "interactive users" group = EVERY interactively logged-on user of the machine, not only the one
+/// running RawGraph) read/write. No AppContainer entry: RawGraph is a desktop app. Protected DACL
+/// (no inheritance).
+pub(crate) const MAPPING_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;NS)(A;;GA;;;BA)(A;;GRGW;;;IU)";
 
 #[cfg(test)]
 thread_local! {

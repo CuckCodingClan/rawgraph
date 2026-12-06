@@ -4,7 +4,7 @@
 
 use std::sync::Mutex;
 
-use windows::core::{implement, Error, IUnknown, Interface, Ref, Result, GUID};
+use windows::core::{implement, Error, IUnknown, Interface, Ref, Result, GUID, PCWSTR};
 use windows::Win32::Foundation::{ERROR_SET_NOT_FOUND, E_INVALIDARG, E_POINTER, E_UNEXPECTED, S_OK};
 use windows::Win32::Media::KernelStreaming::{IKsControl, IKsControl_Impl, KSCAMERAPROFILE_HighFrameRate, KSCAMERAPROFILE_Legacy, KSIDENTIFIER};
 use windows::Win32::Media::MediaFoundation::*;
@@ -70,9 +70,13 @@ impl MediaSource {
             // Sensor profiles (sample: "Legacy profile is mandatory"). The Legacy profile admits
             // frame rates up to 30, HighFrameRate only >= 60.
             let coll = MFCreateSensorProfileCollection()?;
-            let legacy = MFCreateSensorProfile(&KSCAMERAPROFILE_Legacy, 0, windows::core::w!("((RES==;FRT<=30,1;SUT==))"))?;
+            // As in the sample: create the profile without constraints, then add the filter for
+            // stream 0 with AddProfileFilter.
+            let legacy = MFCreateSensorProfile(&KSCAMERAPROFILE_Legacy, 0, PCWSTR::null())?;
+            legacy.AddProfileFilter(0, windows::core::w!("((RES==;FRT<=30,1;SUT==))"))?;
             coll.AddProfile(&legacy)?;
-            let hfr = MFCreateSensorProfile(&KSCAMERAPROFILE_HighFrameRate, 0, windows::core::w!("((RES==;FRT>=60,1;SUT==))"))?;
+            let hfr = MFCreateSensorProfile(&KSCAMERAPROFILE_HighFrameRate, 0, PCWSTR::null())?;
+            hfr.AddProfileFilter(0, windows::core::w!("((RES==;FRT>=60,1;SUT==))"))?;
             coll.AddProfile(&hfr)?;
             attrs.SetUnknown(&MF_DEVICEMFT_SENSORPROFILE_COLLECTION, &coll)?;
             g.attrs = Some(attrs);

@@ -49,6 +49,15 @@ pub fn grey_payload(key: Key) -> Vec<u8> {
 /// plane). NV12: the chroma plane starts `pitch * height` bytes after the luma plane, which is
 /// the contiguous layout Media Foundation 2D buffers use (same as the Microsoft sample).
 pub fn blit(payload: &[u8], key: Key, dst: &mut [u8], pitch: usize) -> Result<(), &'static str> {
+    let pitch = isize::try_from(pitch).map_err(|_| "pitch too large")?;
+    blit_strided(payload, key, dst, 0, pitch)
+}
+
+/// Like [`blit`] for a 2D buffer as returned by `IMF2DBuffer2::Lock2DSize`: `dst` is the whole
+/// buffer, row `r` of the picture starts at `dst[scan0 + r * pitch]`. `pitch` may be negative
+/// (bottom-up buffer: `scan0` is the start of the top row, which lies at the high end). Every row
+/// is range-checked against `dst`. NV12 needs a positive pitch (planar layout is top-down).
+pub fn blit_strided(payload: &[u8], key: Key, dst: &mut [u8], scan0: isize, pitch: isize) -> Result<(), &'static str> {
     let len = key.format.payload_len(key.width, key.height).ok_or("unsupported frame size")?;
     if payload.len() != len {
         return Err("payload length does not match the frame size");
@@ -58,14 +67,21 @@ pub fn blit(payload: &[u8], key: Key, dst: &mut [u8], pitch: usize) -> Result<()
         Format::Bgra => (w * 4, h),
         Format::Nv12 => (w, h + h / 2),
     };
-    if pitch < row {
+    if key.format == Format::Nv12 && pitch < 0 {
+        return Err("bottom-up NV12 is not supported");
+    }
+    if pitch.unsigned_abs() < row {
         return Err("pitch smaller than a row");
     }
-    if dst.len() < pitch * (rows - 1) + row {
+    // First and last row start must both lie inside the buffer (rows are monotonic).
+    let span = |r: usize| scan0.checked_add(pitch.checked_mul(r as isize)?);
+    let ok = |off: Option<isize>| off.is_some_and(|o| o >= 0 && (o as usize).checked_add(row).is_some_and(|e| e <= dst.len()));
+    if !(ok(span(0)) && ok(span(rows - 1))) {
         return Err("destination buffer too small");
     }
     for r in 0..rows {
-        dst[r * pitch..r * pitch + row].copy_from_slice(&payload[r * row..(r + 1) * row]);
+        let off = span(r).unwrap_or(0) as usize;
+        dst[off..off + row].copy_from_slice(&payload[r * row..(r + 1) * row]);
     }
     Ok(())
 }
@@ -108,11 +124,16 @@ impl FrameSelector {
                 return (&self.last, Origin::Repeat);
             }
         }
+        (self.grey(key), Origin::NoSignal)
+    }
+
+    /// The dark grey "no signal" frame for `key` (also used when the mapping is unavailable).
+    pub fn grey(&mut self, key: Key) -> &[u8] {
         if self.grey_key != Some(key) {
             self.grey = grey_payload(key);
             self.grey_key = Some(key);
         }
-        (&self.grey, Origin::NoSignal)
+        &self.grey
     }
 }
 
@@ -232,5 +253,41 @@ mod tests {
         assert!(blit(&payload[1..], key, &mut dst, 12).is_err());
         assert!(blit(&payload, key, &mut dst, 4).is_err());
         assert!(blit(&payload, key, &mut dst[..10], 12).is_err());
+    }
+
+    #[test]
+    fn blit_strided_handles_bottom_up_buffers_and_checks_every_row() {
+        // BGRA 2x3, bottom-up: scan0 = start of the top row = last row in memory, pitch -12.
+        let key = Key { width: 2, height: 3, format: Format::Bgra };
+        let payload: Vec<u8> = (0..24).collect();
+        let mut dst = vec![0xEEu8; 36];
+        blit_strided(&payload, key, &mut dst, 24, -12).unwrap();
+        // picture row 0 -> memory offset 24, row 1 -> 12, row 2 -> 0
+        assert_eq!(&dst[24..32], &payload[0..8]);
+        assert_eq!(&dst[12..20], &payload[8..16]);
+        assert_eq!(&dst[0..8], &payload[16..24]);
+        assert_eq!(&dst[8..12], &[0xEE; 4], "padding untouched");
+        // scan0 too low for the last row, or too high: refused, nothing written out of range.
+        assert!(blit_strided(&payload, key, &mut dst, 12, -12).is_err());
+        assert!(blit_strided(&payload, key, &mut dst, 30, -12).is_err());
+        assert!(blit_strided(&payload, key, &mut dst, -1, 12).is_err());
+        // Positive pitch with scan0 > 0 (buffer start before the first row).
+        let mut dst = vec![0u8; 8 + 36];
+        blit_strided(&payload, key, &mut dst, 8, 12).unwrap();
+        assert_eq!(&dst[8..16], &payload[0..8]);
+        assert_eq!(&dst[32..40], &payload[16..24]);
+        // NV12 with a pitch wider than the width (chroma follows after pitch * height).
+        let k = Key { width: 4, height: 2, format: Format::Nv12 };
+        let p: Vec<u8> = (0..12).collect();
+        let mut d = vec![0xEEu8; 8 * 3];
+        blit_strided(&p, k, &mut d, 0, 8).unwrap();
+        assert_eq!(&d[16..20], &[8, 9, 10, 11]);
+        assert!(blit_strided(&p, k, &mut d, 16, -8).is_err(), "bottom-up NV12 refused");
+    }
+
+    #[test]
+    fn grey_is_available_without_a_mapping() {
+        let mut sel = FrameSelector::new();
+        assert_eq!(sel.grey(NV), grey_payload(NV).as_slice());
     }
 }

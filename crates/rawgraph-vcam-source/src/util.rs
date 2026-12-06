@@ -45,3 +45,10 @@ pub(crate) fn tick_ms() -> u64 {
     // SAFETY: plain system call without arguments.
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
 }
+
+/// Debug trace (visible in DebugView); a service must not write files by itself.
+pub(crate) fn trace(msg: &str) {
+    let w: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: NUL-terminated buffer that outlives the call.
+    unsafe { windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(windows::core::PCWSTR(w.as_ptr())) };
+}
