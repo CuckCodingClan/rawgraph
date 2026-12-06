@@ -2639,7 +2639,16 @@ fn compute(
 /// something upstream crops, which then only makes the grain a little coarser in the preview).
 fn grain_scale(provider: &dyn ImageProvider, image: ImageId, input: &ImageBuf) -> f32 {
     let Some((fw, fh)) = provider_full_size(provider, image) else { return 1.0 };
-    let (pw, ph) = provider.proxy_size(image).filter(|&(w, h)| w > 0 && h > 0).unwrap_or((input.width(), input.height()));
+    // The size of the decoded source picture (not of `input`, which a crop upstream may have made
+    // smaller). Providers that decode without a cache report it through `proxy_size`; the others
+    // answer `image()` from their cache.
+    let (pw, ph) = match provider.proxy_size(image).filter(|&(w, h)| w > 0 && h > 0) {
+        Some(s) => s,
+        None => match provider.image(image) {
+            Ok(i) => (i.width(), i.height()),
+            Err(_) => (input.width(), input.height()),
+        },
+    };
     let scale = fw.max(fh) as f32 / pw.max(ph).max(1) as f32;
     if scale.is_finite() && scale > 0.0 {
         scale

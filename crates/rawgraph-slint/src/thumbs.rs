@@ -323,6 +323,7 @@ impl rawgraph_engine::ImageProvider for SmallProvider {
         let loaded = rawgraph_io::load(&path, Some(SIZE)).map_err(|e| e.to_string())?;
         // The upright size of the file is known now (Source geometry, crops and lens math need it).
         self.0.note_full_size(id, generation, loaded.full_size);
+        self.0.note_decoded_size(id, generation, SIZE, (loaded.image.width(), loaded.image.height()));
         Ok(Arc::new(loaded.image))
     }
     fn revision(&self, id: rawgraph_core::ImageId) -> u64 {
@@ -344,7 +345,7 @@ impl rawgraph_engine::ImageProvider for SmallProvider {
         if self.0.revision(id) & (1 << 63) != 0 {
             return rawgraph_engine::ImageProvider::proxy_size(&*self.0, id);
         }
-        self.0.full_size(id).map(|full| crate::provider::fit_long_edge(full, SIZE))
+        self.0.decoded_size(id, SIZE)
     }
 }
 

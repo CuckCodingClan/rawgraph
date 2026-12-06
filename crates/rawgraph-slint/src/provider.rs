@@ -76,8 +76,9 @@ impl ImageProvider for PreviewProvider<'_> {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
         if let Some(frame) = self.0.live_frame(id) { return Ok(frame); }
         let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
-        let loaded = rawgraph_io::load(&path, Some(1600)).map_err(|e| e.to_string())?;
+        let loaded = rawgraph_io::load(&path, Some(PREVIEW_EDGE)).map_err(|e| e.to_string())?;
         self.0.note_full_size(id, generation, loaded.full_size);
+        self.0.note_decoded_size(id, generation, PREVIEW_EDGE, (loaded.image.width(), loaded.image.height()));
         Ok(Arc::new(loaded.image))
     }
     fn revision(&self, id: ImageId) -> u64 { self.0.revision(id) }
@@ -87,25 +88,21 @@ impl ImageProvider for PreviewProvider<'_> {
     fn lens_profile(&self, id: ImageId) -> Option<LensProfile> { self.0.lens_profile(id) }
     fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> {
         if let Some(f) = self.0.live_frame(id) { return Some((f.width(), f.height())); }
-        self.0.full_size(id).map(|full| fit_long_edge(full, 1600))
+        self.0.decoded_size(id, PREVIEW_EDGE)
     }
 }
 
-/// Size a decode with the long edge limited to `edge` has for a file of `full` (never enlarged).
-pub(crate) fn fit_long_edge(full: (u32, u32), edge: u32) -> (u32, u32) {
-    let long = full.0.max(full.1).max(1);
-    if long <= edge {
-        return full;
-    }
-    let k = edge as f64 / long as f64;
-    (((full.0 as f64 * k).round() as u32).max(1), ((full.1 as f64 * k).round() as u32).max(1))
-}
+/// Long edge of the small first render's decode.
+const PREVIEW_EDGE: u32 = 1600;
 
 pub struct Provider {
     paths: RwLock<Vec<(ImageId, PathBuf, CaptureInfo)>>,
     cache: Mutex<LruBytes>,
     /// Upright full-resolution size of every decoded file (the cache only keeps a proxy).
     full_sizes: RwLock<HashMap<ImageId, (u32, u32)>>,
+    /// Size of the last uncached small decode per (image, long-edge limit): the decoders round the
+    /// size, so it cannot be computed from the full size.
+    decoded_sizes: RwLock<HashMap<(ImageId, u32), (u32, u32)>>,
     /// Lens profile per image once read (`None`: the file has none).
     lens: RwLock<HashMap<ImageId, Option<LensProfile>>>,
     /// Newest frame of every Live Capture node (memory only); wins over the file lookup.
@@ -129,6 +126,7 @@ impl Provider {
             paths: RwLock::default(),
             cache: Mutex::new(LruBytes::new(bytes)),
             full_sizes: RwLock::default(),
+            decoded_sizes: RwLock::default(),
             lens: RwLock::default(),
             live: RwLock::default(),
             live_rev: AtomicU64::new(0),
@@ -148,6 +146,9 @@ impl Provider {
             }
             if let Ok(mut f) = self.full_sizes.write() {
                 f.retain(|id, _| same.contains(id));
+            }
+            if let Ok(mut d) = self.decoded_sizes.write() {
+                d.retain(|(id, _), _| same.contains(id));
             }
             *p = images
                 .iter()
@@ -212,6 +213,20 @@ impl Provider {
                 m.insert(id, size);
             }
         });
+    }
+
+    /// Records the size of an uncached decode of `id` limited to `edge` (see `decoded_size`).
+    pub(crate) fn note_decoded_size(&self, id: ImageId, generation: u64, edge: u32, size: (u32, u32)) {
+        self.if_current(generation, || {
+            if let Ok(mut m) = self.decoded_sizes.write() {
+                m.insert((id, edge), size);
+            }
+        });
+    }
+
+    /// The size an uncached decode of `id` limited to `edge` delivered, once one has run.
+    pub(crate) fn decoded_size(&self, id: ImageId, edge: u32) -> Option<(u32, u32)> {
+        self.decoded_sizes.read().ok()?.get(&(id, edge)).copied()
     }
 
     fn entry<T>(&self, id: ImageId, f: impl FnOnce(&(ImageId, PathBuf, CaptureInfo)) -> T) -> Option<T> {
@@ -357,8 +372,12 @@ mod tests {
         // The small first-render path records the size too.
         let small = Provider::default();
         small.paths.write().unwrap().push((ImageId(7), path, CaptureInfo::default()));
-        PreviewProvider(&small).image(ImageId(7)).unwrap();
+        let pp = PreviewProvider(&small);
+        assert_eq!(pp.proxy_size(ImageId(7)), None, "no size before the first small decode");
+        let first = pp.image(ImageId(7)).unwrap();
         assert_eq!(small.full_size(ImageId(7)), Some((3200, 40)));
+        // The size the decoder actually delivered (it rounds), not one computed from the full size.
+        assert_eq!(pp.proxy_size(ImageId(7)), Some((first.width(), first.height())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
