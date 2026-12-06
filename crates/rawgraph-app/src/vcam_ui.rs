@@ -26,7 +26,12 @@ pub fn section(ui: &mut egui::Ui, session: &mut Session, id: NodeId) {
     ui.label(RichText::new("Publishes this node's picture as the camera \"RawGraph\" (Windows 11, up to 1920 x 1080) once you press Start. Nothing is sent or saved.").weak());
     ui.add_space(4.0);
     let panel = session.vcam.panel(id, bypassed);
-    if panel.install_shown && ui.button("Install camera driver").on_hover_text("Registers the camera with regsvr32; Windows asks you to confirm").clicked() {
+    if panel.install_shown
+        && ui
+            .add_enabled(!panel.elevated_busy, egui::Button::new(panel.install_label.as_str()))
+            .on_hover_text("Copies the camera driver to Program Files and registers it; Windows asks you to confirm")
+            .clicked()
+    {
         session.vcam.install_driver();
     }
     let label = if panel.running { "Stop" } else { "Start" };
@@ -38,6 +43,11 @@ pub fn section(ui: &mut egui::Ui, session: &mut Session, id: NodeId) {
             let provider: Arc<crate::provider::FileProvider> = session.provider.clone();
             session.vcam.start(id, &graph, provider, session.selected);
         }
+    }
+    if panel.uninstall_shown
+        && ui.add_enabled(!panel.elevated_busy, egui::Button::new("Uninstall camera driver")).on_hover_text("Unregisters the camera and removes its copy from Program Files; Windows asks you to confirm").clicked()
+    {
+        session.vcam.uninstall_driver();
     }
     ui.label(panel.status);
     if !panel.rate.is_empty() {

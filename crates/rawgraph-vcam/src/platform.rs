@@ -1,19 +1,32 @@
 //! Operating-system side of the Virtual Webcam: the driver registration check, the elevated
 //! installer, `MFCreateVirtualCamera` (loaded dynamically, Windows 11 only) and the shared
 //! memory the camera's media source creates. Everything else is stubbed with a clear message.
+//!
+//! Driver install: the DLL is loaded by the Windows Frame Server (a service), so it must not stay
+//! in a user-writable folder. One elevated step (the user confirms the UAC prompt) copies it to
+//! `%ProgramFiles%\RawGraph\VirtualCamera\` (writable by administrators only) and registers that
+//! copy, using full paths into the system folder only (no bare program names).
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rawgraph_vcam_proto::Shared;
 
 /// File name of the media source DLL (shipped next to the executable).
 pub const DRIVER_DLL: &str = "rawgraph_vcam_source.dll";
+/// Folder below `%ProgramFiles%` the registered copy lives in.
+pub const INSTALL_SUBDIR: [&str; 2] = ["RawGraph", "VirtualCamera"];
 
 pub const UNSUPPORTED: &str = "Virtual Webcam is only implemented on Windows 11";
 pub const NOT_INSTALLED: &str = "RawGraph camera driver not installed";
+/// `MFCreateVirtualCamera` exists from Windows 11 (build 22000); `mfsensorgroup.dll` alone exists earlier.
+pub const NEEDS_11: &str = "Virtual Webcam needs Windows 11 (build 22000): MFCreateVirtualCamera is not available";
+/// Only one RawGraph process may publish the camera.
+pub const PRODUCER_MUTEX: &str = "Local\\RawGraphVirtualCameraProducer";
+pub const ALREADY_PUBLISHING: &str = "Another RawGraph window already publishes the camera";
 
-/// Where the media source DLL is expected: next to the running executable.
+/// Where the media source DLL ships: next to the running executable (the copy source).
 pub fn driver_dll_path_in(exe_dir: &Path) -> PathBuf {
     exe_dir.join(DRIVER_DLL)
 }
@@ -23,17 +36,143 @@ pub fn driver_dll_path() -> Option<PathBuf> {
     Some(driver_dll_path_in(exe.parent()?))
 }
 
+/// The registered copy: `<Program Files>\RawGraph\VirtualCamera\rawgraph_vcam_source.dll`.
+pub fn installed_dll_path_in(program_files: &Path) -> PathBuf {
+    let mut p = program_files.to_path_buf();
+    p.extend(INSTALL_SUBDIR);
+    p.join(DRIVER_DLL)
+}
+
+/// How the camera driver is registered on this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriverState {
+    /// Not registered, or registered with a file that no longer exists.
+    Missing,
+    /// Registered and its file exists, but it is not the current copy in Program Files (older
+    /// RawGraph, other location, older build). It works; an update replaces it.
+    Outdated,
+    /// The shipped DLL is installed in Program Files and registered there.
+    Installed,
+}
+
+impl DriverState {
+    /// The camera can be created (something usable is registered).
+    pub fn usable(self) -> bool {
+        self != DriverState::Missing
+    }
+}
+
+/// Compares two Windows paths the way the file system does (case, slash direction, quotes).
+pub fn same_windows_path(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> String {
+        s.trim().trim_matches('"').replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    }
+    norm(a) == norm(b)
+}
+
+/// Pure rule behind `driver_state`. `registered` is the InProcServer32 default value;
+/// `current` tells whether the installed copy equals the shipped DLL (`None` when it cannot
+/// be compared, which counts as current).
+pub fn classify_driver(registered: Option<&str>, expected: &str, registered_exists: bool, current: Option<bool>) -> DriverState {
+    let Some(reg) = registered else { return DriverState::Missing };
+    if !registered_exists {
+        return DriverState::Missing;
+    }
+    if !same_windows_path(reg, expected) || current == Some(false) {
+        DriverState::Outdated
+    } else {
+        DriverState::Installed
+    }
+}
+
+/// What the Install / Update / Uninstall buttons offer for a state: (install label, uninstall).
+pub fn driver_offers(state: DriverState, windows: bool) -> (Option<&'static str>, bool) {
+    if !windows {
+        return (None, false);
+    }
+    match state {
+        DriverState::Missing => (Some("Install camera driver"), false),
+        DriverState::Outdated => (Some("Update camera driver"), true),
+        DriverState::Installed => (None, true),
+    }
+}
+
+/// A program to start elevated (`ShellExecute` verb `runas`) with its parameter line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Elevated {
+    pub program: String,
+    pub params: String,
+}
+
+/// A path as a `cmd.exe` argument. It is wrapped in quotes, so spaces and `&` are safe; a quote
+/// or a `%` (variable expansion happens inside quotes) cannot be quoted and is refused.
+fn cmd_quote(path: &str) -> Result<String, String> {
+    if path.is_empty() || path.contains(['"', '%', '\r', '\n', '\0']) {
+        return Err(format!("The path \"{path}\" cannot be used by the installer"));
+    }
+    Ok(format!("\"{path}\""))
+}
+
+fn join_win(dir: &str, name: &str) -> String {
+    format!("{}\\{name}", dir.trim_end_matches('\\'))
+}
+
+fn parent_win(path: &str) -> Option<&str> {
+    path.rsplit_once('\\').map(|(dir, _)| dir).filter(|d| !d.is_empty())
+}
+
+/// `cmd.exe /c "<commands>"` with the system tools by full path. `/s` removes exactly the
+/// outer quotes, so every inner path keeps its own quotes.
+fn cmd_line(system32: &str, commands: &str) -> Elevated {
+    Elevated { program: join_win(system32, "cmd.exe"), params: format!("/d /v:off /e:on /s /c \"{commands}\"") }
+}
+
+/// The single elevated install step: create the folder, copy the DLL, register the copy.
+/// If the copy fails (an app still uses the old DLL) nothing is registered and the exit code is not 0.
+pub fn install_command(system32: &str, source: &str, installed: &str) -> Result<Elevated, String> {
+    let dir = parent_win(installed).ok_or_else(|| "The install folder is unknown".to_owned())?;
+    let (dir, src, dst) = (cmd_quote(dir)?, cmd_quote(source)?, cmd_quote(installed)?);
+    let regsvr = cmd_quote(&join_win(system32, "regsvr32.exe"))?;
+    Ok(cmd_line(system32, &format!("md {dir} 2>nul & copy /y {src} {dst} >nul && {regsvr} /s {dst}")))
+}
+
+/// Unregisters (`unregister_via` is the registered file, normally `installed`) and removes the
+/// installed copy and its folders when they are empty. Exit code 0 when unregistering worked.
+pub fn uninstall_command(system32: &str, installed: &str, unregister_via: &str) -> Result<Elevated, String> {
+    let dir = parent_win(installed).ok_or_else(|| "The install folder is unknown".to_owned())?;
+    let vendor = parent_win(dir);
+    let (qdir, dst, via) = (cmd_quote(dir)?, cmd_quote(installed)?, cmd_quote(unregister_via)?);
+    let regsvr = cmd_quote(&join_win(system32, "regsvr32.exe"))?;
+    let mut cleanup = format!("del /f /q {dst} 2>nul & rd {qdir} 2>nul");
+    if let Some(v) = vendor {
+        cleanup.push_str(&format!(" & rd {} 2>nul", cmd_quote(v)?));
+    }
+    Ok(cmd_line(system32, &format!("{regsvr} /u /s {via} && ({cleanup} & exit /b 0)")))
+}
+
+/// The message for a finished elevated step with a non-zero exit code.
+pub fn elevated_failure(code: u32, installing: bool) -> String {
+    if installing {
+        format!("The camera driver could not be installed (code {code}). Close apps that use the RawGraph camera and try again")
+    } else {
+        format!("The camera driver could not be removed (code {code}). Close apps that use the RawGraph camera and try again")
+    }
+}
+
 /// Mapped shared memory; the guard keeps the mapping alive.
 pub struct Link {
     pub shared: Shared,
-    _guard: Box<dyn Any + Send>,
+    _guard: Box<dyn Any + Send + Sync>,
 }
 
 impl Link {
-    pub fn new(shared: Shared, guard: Box<dyn Any + Send>) -> Self {
+    pub fn new(shared: Shared, guard: Box<dyn Any + Send + Sync>) -> Self {
         Link { shared, _guard: guard }
     }
 }
+
+/// A clock usable from another thread (the heartbeat thread).
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// What the publisher thread needs from the system (faked in tests).
 pub trait Platform: Send {
@@ -45,22 +184,32 @@ pub trait Platform: Send {
     fn open_link(&mut self) -> Option<Link>;
     /// Milliseconds on the clock the media source uses for its heartbeat.
     fn now_ms(&self) -> u64;
+    /// The same clock as a shareable closure.
+    fn clock(&self) -> Clock;
 }
 
 #[cfg(windows)]
-pub use win::{driver_installed, install_driver, system_platform};
+pub use win::{driver_installed, driver_state, install_driver, system_platform, uninstall_driver};
 #[cfg(not(windows))]
-pub use other::{driver_installed, install_driver, system_platform};
+pub use other::{driver_installed, driver_state, install_driver, system_platform, uninstall_driver};
 
 #[cfg(not(windows))]
 mod other {
     use super::*;
+
+    pub fn driver_state() -> DriverState {
+        DriverState::Missing
+    }
 
     pub fn driver_installed() -> bool {
         false
     }
 
     pub fn install_driver() -> Result<(), String> {
+        Err(UNSUPPORTED.to_owned())
+    }
+
+    pub fn uninstall_driver() -> Result<(), String> {
         Err(UNSUPPORTED.to_owned())
     }
 
@@ -79,6 +228,10 @@ mod other {
         fn now_ms(&self) -> u64 {
             self.0.elapsed().as_millis() as u64 + 1
         }
+        fn clock(&self) -> Clock {
+            let start = self.0;
+            Arc::new(move || start.elapsed().as_millis() as u64 + 1)
+        }
     }
 
     pub fn system_platform() -> Box<dyn Platform> {
@@ -91,52 +244,165 @@ mod win {
     use super::*;
     use rawgraph_vcam_proto::{MAPPING_NAME, MAPPING_SIZE, SOURCE_CLSID};
     use std::ffi::c_void;
+    use std::sync::OnceLock;
     use windows::core::{s, w, Interface, HRESULT, PCWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HMODULE, WAIT_OBJECT_0};
     use windows::Win32::Media::MediaFoundation::{
-        IMFVirtualCamera, MFStartup, MFVirtualCameraAccess, MFVirtualCameraAccess_CurrentUser, MFVirtualCameraLifetime,
+        IMFVirtualCamera, MFShutdown, MFStartup, MFVirtualCameraAccess, MFVirtualCameraAccess_CurrentUser, MFVirtualCameraLifetime,
         MFVirtualCameraLifetime_Session, MFVirtualCameraType, MFVirtualCameraType_SoftwareCameraSource, MFSTARTUP_FULL, MF_VERSION,
     };
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     use windows::Win32::System::Memory::{MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS};
-    use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
-    use windows::Win32::System::SystemInformation::GetTickCount64;
-    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    };
+    use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetTickCount64};
+    use windows::Win32::System::Threading::{CreateMutexW, GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{
+        FOLDERID_ProgramFiles, SHGetKnownFolderPath, ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// `HKLM\Software\Classes\CLSID\{..}\InProcServer32` exists (written by `regsvr32`).
-    pub fn driver_installed() -> bool {
-        let path = wide(&format!("Software\\Classes\\CLSID\\{SOURCE_CLSID}\\InProcServer32"));
-        let mut key = HKEY::default();
-        // SAFETY: `path` is NUL terminated and outlives the call; the key is closed again.
+    /// `%ProgramFiles%` of the 64-bit system, from the shell (not from an environment variable).
+    fn program_files() -> Option<PathBuf> {
+        // SAFETY: the returned string is copied and freed with `CoTaskMemFree` exactly once.
         unsafe {
-            let status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(path.as_ptr()), None, KEY_READ | KEY_WOW64_64KEY, &mut key);
-            if status.is_ok() {
-                let _ = RegCloseKey(key);
-                true
+            let p = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?;
+            let text = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const c_void));
+            text.map(PathBuf::from)
+        }
+    }
+
+    /// `%SystemRoot%\System32`, from the API.
+    fn system32() -> Option<String> {
+        let mut buf = [0u16; 260];
+        // SAFETY: the buffer is valid for its length.
+        let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+        (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
+    }
+
+    /// Where the registered copy has to live (None when the shell cannot tell).
+    pub fn installed_dll_path() -> Option<PathBuf> {
+        program_files().map(|p| installed_dll_path_in(&p))
+    }
+
+    /// Default value of `HKLM\Software\Classes\CLSID\{..}\InProcServer32`.
+    fn registered_path() -> Option<String> {
+        let sub = wide(&format!("Software\\Classes\\CLSID\\{SOURCE_CLSID}\\InProcServer32"));
+        let mut key = HKEY::default();
+        // SAFETY: NUL terminated names, buffers sized from the first query, the key is closed again.
+        unsafe {
+            if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), None, KEY_READ | KEY_WOW64_64KEY, &mut key).is_err() {
+                return None;
+            }
+            let mut ty = REG_VALUE_TYPE(0);
+            let mut size = 0u32;
+            let first = RegQueryValueExW(key, PCWSTR::null(), None, Some(&mut ty), None, Some(&mut size));
+            let result = if first.is_ok() && size > 0 && size < 65_536 {
+                let mut buf = vec![0u16; size as usize / 2 + 2];
+                let mut size2 = (buf.len() * 2) as u32;
+                let second = RegQueryValueExW(key, PCWSTR::null(), None, Some(&mut ty), Some(buf.as_mut_ptr() as *mut u8), Some(&mut size2));
+                (second.is_ok() && (ty == REG_SZ || ty == REG_EXPAND_SZ)).then(|| {
+                    let n = (size2 as usize / 2).min(buf.len());
+                    String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_owned()
+                })
             } else {
-                false
+                None
+            };
+            let _ = RegCloseKey(key);
+            result.filter(|s| !s.is_empty())
+        }
+    }
+
+    /// The installed copy equals the shipped DLL (same size and modification time: `copy` keeps both).
+    fn copy_is_current(installed: &Path) -> Option<bool> {
+        let shipped = std::fs::metadata(driver_dll_path()?).ok()?;
+        let copy = std::fs::metadata(installed).ok()?;
+        Some(shipped.len() == copy.len() && shipped.modified().ok()? == copy.modified().ok()?)
+    }
+
+    /// Registered / outdated / missing, from the registry and the files.
+    pub fn driver_state() -> DriverState {
+        let registered = registered_path();
+        let Some(reg) = registered.as_deref() else { return DriverState::Missing };
+        let expected = installed_dll_path();
+        let expected_text = expected.as_deref().and_then(Path::to_str).unwrap_or("");
+        let exists = Path::new(reg.trim_matches('"')).is_file();
+        let current = expected.as_deref().filter(|p| same_windows_path(reg, p.to_str().unwrap_or(""))).and_then(copy_is_current);
+        classify_driver(registered.as_deref(), expected_text, exists, current)
+    }
+
+    /// A usable driver is registered (an outdated one works until it is updated).
+    pub fn driver_installed() -> bool {
+        driver_state().usable()
+    }
+
+    /// Runs `cmd` elevated (the UAC prompt: the user confirms, nothing is silent) and waits for
+    /// its exit code. Blocking: call it from a worker thread.
+    fn run_elevated(cmd: &Elevated, installing: bool) -> Result<(), String> {
+        let (file, params) = (wide(&cmd.program), wide(&cmd.params));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(params.as_ptr()),
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
+        // SAFETY: `info` and the strings it points to live across the calls; the process handle is closed once.
+        unsafe {
+            ShellExecuteExW(&mut info).map_err(|e| {
+                if e.code() == HRESULT(0x800704C7u32 as i32) {
+                    "The administrator confirmation was cancelled".to_owned()
+                } else {
+                    format!("The administrator step could not start: {e}")
+                }
+            })?;
+            let process = info.hProcess;
+            if process.is_invalid() {
+                return Err("The administrator step could not be followed".to_owned());
+            }
+            let waited = WaitForSingleObject(process, 120_000);
+            let mut code = 1u32;
+            let got = waited == WAIT_OBJECT_0 && GetExitCodeProcess(process, &mut code).is_ok();
+            let _ = CloseHandle(process);
+            if !got {
+                return Err("The administrator step did not finish in time".to_owned());
+            }
+            if code == 0 {
+                Ok(())
+            } else {
+                Err(elevated_failure(code, installing))
             }
         }
     }
 
-    /// Registers the DLL with `regsvr32 /s`, elevated through the UAC prompt (never silently):
-    /// the user confirms the administrator dialog. Returns once the installer was launched.
+    /// Copies the shipped DLL to Program Files and registers that copy, in one elevated step.
     pub fn install_driver() -> Result<(), String> {
-        let dll = driver_dll_path().filter(|p| p.is_file()).ok_or_else(|| format!("{DRIVER_DLL} not found next to RawGraph"))?;
-        let params = wide(&format!("/s \"{}\"", dll.display()));
-        // SAFETY: all strings are NUL terminated and live across the call.
-        let result = unsafe { ShellExecuteW(None, w!("runas"), w!("regsvr32.exe"), PCWSTR(params.as_ptr()), None, SW_HIDE) };
-        if result.0 as isize > 32 {
-            Ok(())
-        } else {
-            Err("The administrator confirmation was cancelled or the installer could not start".to_owned())
-        }
+        let source = driver_dll_path().filter(|p| p.is_file()).ok_or_else(|| format!("{DRIVER_DLL} not found next to RawGraph"))?;
+        let installed = installed_dll_path().ok_or("The Program Files folder is unknown")?;
+        let sys = system32().ok_or("The Windows system folder is unknown")?;
+        let cmd = install_command(&sys, source.to_str().ok_or("The RawGraph folder name is not valid text")?, installed.to_str().ok_or("The Program Files path is not valid text")?)?;
+        run_elevated(&cmd, true)
+    }
+
+    /// Unregisters the driver and removes the installed copy, in one elevated step.
+    pub fn uninstall_driver() -> Result<(), String> {
+        let installed = installed_dll_path().ok_or("The Program Files folder is unknown")?;
+        let installed_text = installed.to_str().ok_or("The Program Files path is not valid text")?.to_owned();
+        let sys = system32().ok_or("The Windows system folder is unknown")?;
+        // Unregister through whichever registered file still exists (an older install elsewhere).
+        let registered = registered_path().filter(|r| Path::new(r.trim_matches('"')).is_file());
+        let via = if installed.is_file() { installed_text.clone() } else { registered.map(|r| r.trim_matches('"').to_owned()).unwrap_or_else(|| installed_text.clone()) };
+        let cmd = uninstall_command(&sys, &installed_text, &via)?;
+        run_elevated(&cmd, false)
     }
 
     type CreateFn = unsafe extern "system" fn(
@@ -150,18 +416,65 @@ mod win {
         *mut *mut c_void,
     ) -> HRESULT;
 
+    /// `MFCreateVirtualCamera`, loaded once from the system folder only (the library stays
+    /// loaded for the life of the process).
+    fn create_fn() -> Result<CreateFn, String> {
+        static CREATE: OnceLock<Result<usize, String>> = OnceLock::new();
+        let found = CREATE.get_or_init(|| {
+            // SAFETY: plain library loading from System32 and a lookup of the documented export.
+            unsafe {
+                let lib: HMODULE = LoadLibraryExW(w!("mfsensorgroup.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).map_err(|_| NEEDS_11.to_owned())?;
+                let proc = GetProcAddress(lib, s!("MFCreateVirtualCamera")).ok_or_else(|| NEEDS_11.to_owned())?;
+                Ok(proc as usize)
+            }
+        });
+        match found {
+            // SAFETY: the address is the `MFCreateVirtualCamera` export with this documented signature.
+            Ok(addr) => Ok(unsafe { std::mem::transmute::<usize, CreateFn>(*addr) }),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    /// COM + Media Foundation for the publisher thread, balanced when the thread ends.
+    struct MfRuntime {
+        com: bool,
+    }
+
+    impl MfRuntime {
+        fn start() -> Result<Self, String> {
+            // SAFETY: balanced by `Drop`; S_OK and S_FALSE both need a CoUninitialize.
+            unsafe {
+                let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+                if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
+                    if com {
+                        CoUninitialize();
+                    }
+                    return Err(format!("Media Foundation could not start: {e}"));
+                }
+                Ok(MfRuntime { com })
+            }
+        }
+    }
+
+    impl Drop for MfRuntime {
+        fn drop(&mut self) {
+            // SAFETY: pairs with the calls in `start`.
+            unsafe {
+                let _ = MFShutdown();
+                if self.com {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
     fn create_camera() -> Result<IMFVirtualCamera, String> {
-        const NEEDS_11: &str = "Virtual Webcam needs Windows 11 (mfsensorgroup.dll is not available)";
-        // SAFETY: plain library loading and calling the documented export with valid arguments.
+        let create = create_fn()?;
+        let name = wide(rawgraph_vcam_proto::FRIENDLY_NAME);
+        let clsid = wide(SOURCE_CLSID);
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        // SAFETY: documented export called with valid, NUL terminated strings and an out pointer.
         unsafe {
-            let lib: HMODULE = LoadLibraryW(w!("mfsensorgroup.dll")).map_err(|_| NEEDS_11.to_owned())?;
-            let proc = GetProcAddress(lib, s!("MFCreateVirtualCamera")).ok_or_else(|| NEEDS_11.to_owned())?;
-            let create: CreateFn = std::mem::transmute(proc);
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("Media Foundation could not start: {e}"))?;
-            let name = wide(rawgraph_vcam_proto::FRIENDLY_NAME);
-            let clsid = wide(SOURCE_CLSID);
-            let mut raw: *mut c_void = std::ptr::null_mut();
             let hr = create(
                 MFVirtualCameraType_SoftwareCameraSource,
                 MFVirtualCameraLifetime_Session,
@@ -180,12 +493,40 @@ mod win {
         }
     }
 
+    /// A named mutex that exists once per session: only one process publishes the camera.
+    struct ProducerLock(HANDLE);
+    // A mutex handle is only closed on drop.
+    unsafe impl Send for ProducerLock {}
+    impl ProducerLock {
+        fn acquire(name: &str) -> Result<Self, String> {
+            let wname = wide(name);
+            // SAFETY: NUL terminated name; the last error is read right after the call.
+            unsafe {
+                let handle = CreateMutexW(None, false, PCWSTR(wname.as_ptr())).map_err(|e| format!("Could not create the camera lock: {e}"))?;
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    let _ = CloseHandle(handle);
+                    return Err(ALREADY_PUBLISHING.to_owned());
+                }
+                Ok(ProducerLock(handle))
+            }
+        }
+    }
+    impl Drop for ProducerLock {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from `CreateMutexW` and is closed once.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
     struct View {
         handle: HANDLE,
         view: MEMORY_MAPPED_VIEW_ADDRESS,
     }
     // The view is plain shared memory; the handle is only closed on drop.
     unsafe impl Send for View {}
+    unsafe impl Sync for View {}
     impl Drop for View {
         fn drop(&mut self) {
             // SAFETY: both were returned by the OS and are released exactly once.
@@ -219,8 +560,11 @@ mod win {
         unsafe { GetTickCount64() }
     }
 
+    /// Field order is the drop order: camera first, then the lock, Media Foundation last.
     struct Windows {
         camera: Option<IMFVirtualCamera>,
+        lock: Option<ProducerLock>,
+        mf: Option<MfRuntime>,
     }
 
     // The camera object is created and used on the publisher thread only.
@@ -231,19 +575,26 @@ mod win {
             driver_installed()
         }
         fn start_camera(&mut self) -> Result<(), String> {
+            let lock = ProducerLock::acquire(PRODUCER_MUTEX)?;
+            if self.mf.is_none() {
+                self.mf = Some(MfRuntime::start()?);
+            }
             let cam = create_camera()?;
             // SAFETY: valid interface; no callback.
             unsafe { cam.Start(None) }.map_err(|e| format!("Could not start the virtual camera: {e}"))?;
             self.camera = Some(cam);
+            self.lock = Some(lock);
             Ok(())
         }
         fn stop_camera(&mut self) {
             if let Some(cam) = self.camera.take() {
-                // SAFETY: valid interface; Shutdown removes the session camera.
+                // SAFETY: valid interface; Remove deletes the session camera, then Shutdown releases it.
                 unsafe {
+                    let _ = cam.Remove();
                     let _ = cam.Shutdown();
                 }
             }
+            self.lock = None;
         }
         fn open_link(&mut self) -> Option<Link> {
             open_mapping(MAPPING_NAME)
@@ -251,17 +602,20 @@ mod win {
         fn now_ms(&self) -> u64 {
             tick_ms()
         }
+        fn clock(&self) -> Clock {
+            Arc::new(tick_ms)
+        }
     }
 
     pub fn system_platform() -> Box<dyn Platform> {
-        Box::new(Windows { camera: None })
+        Box::new(Windows { camera: None, lock: None, mf: None })
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
-        use windows::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
         use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
 
         #[test]
         fn a_mapping_created_elsewhere_is_opened_and_shared() {
@@ -292,7 +646,28 @@ mod win {
         fn the_clock_runs_and_the_registry_check_does_not_panic() {
             let a = tick_ms();
             assert!(a > 0);
+            let _ = driver_state();
             let _ = driver_installed();
+        }
+
+        #[test]
+        fn only_one_process_holds_the_producer_lock() {
+            let name = format!("Local\\RawGraphVcamLockTest{}", std::process::id());
+            let first = ProducerLock::acquire(&name).expect("first holder");
+            assert_eq!(ProducerLock::acquire(&name).err().as_deref(), Some(ALREADY_PUBLISHING), "second holder is refused");
+            drop(first);
+            assert!(ProducerLock::acquire(&name).is_ok(), "free again after release");
+        }
+
+        #[test]
+        fn the_system_folders_are_found_and_the_copy_goes_below_program_files() {
+            let sys = system32().expect("system folder");
+            assert!(Path::new(&sys).join("cmd.exe").is_file() && Path::new(&sys).join("regsvr32.exe").is_file());
+            let installed = installed_dll_path().expect("program files");
+            assert!(installed.ends_with(Path::new("RawGraph").join("VirtualCamera").join(DRIVER_DLL)));
+            // The command built from the real folders is well formed.
+            let cmd = install_command(&sys, "C:\\Users\\a b\\RawGraph\\x.dll", installed.to_str().unwrap()).unwrap();
+            assert!(cmd.program.ends_with("\\cmd.exe") && cmd.params.contains("regsvr32.exe\" /s"));
         }
     }
 }
@@ -301,10 +676,89 @@ mod win {
 mod tests {
     use super::*;
 
+    const SYS: &str = "C:\\Windows\\System32";
+    const SRC: &str = "C:\\Users\\Ann Lee\\Apps\\RawGraph\\rawgraph_vcam_source.dll";
+    const DST: &str = "C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll";
+
     #[test]
-    fn the_driver_dll_sits_next_to_the_exe() {
+    fn the_driver_dll_ships_next_to_the_exe_and_installs_below_program_files() {
         let p = driver_dll_path_in(Path::new("app"));
         assert_eq!(p.file_name().and_then(|n| n.to_str()), Some("rawgraph_vcam_source.dll"));
         assert_eq!(p.parent(), Some(Path::new("app")));
+        let i = installed_dll_path_in(Path::new("pf"));
+        assert!(i.starts_with("pf") && i.ends_with(Path::new("RawGraph").join("VirtualCamera").join(DRIVER_DLL)));
+    }
+
+    #[test]
+    fn the_install_step_is_one_cmd_line_with_full_quoted_paths() {
+        let c = install_command(SYS, SRC, DST).unwrap();
+        assert_eq!(c.program, "C:\\Windows\\System32\\cmd.exe");
+        assert_eq!(
+            c.params,
+            "/d /v:off /e:on /s /c \"md \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & copy /y \"C:\\Users\\Ann Lee\\Apps\\RawGraph\\rawgraph_vcam_source.dll\" \
+             \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll\" >nul && \"C:\\Windows\\System32\\regsvr32.exe\" /s \
+             \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll\"\""
+        );
+        // Every executable is a full path; the registered file is the copy, never the source.
+        assert!(!c.params.contains(" regsvr32") && !c.params.contains("/s \"C:\\Users"));
+        // A trailing backslash of the system folder does not double up.
+        assert_eq!(install_command("C:\\Windows\\System32\\", SRC, DST).unwrap().program, c.program);
+    }
+
+    #[test]
+    fn the_uninstall_step_unregisters_then_removes_the_copy() {
+        let c = uninstall_command(SYS, DST, DST).unwrap();
+        assert_eq!(c.program, "C:\\Windows\\System32\\cmd.exe");
+        assert!(c.params.starts_with("/d /v:off /e:on /s /c \"\"C:\\Windows\\System32\\regsvr32.exe\" /u /s \"C:\\Program Files\\"));
+        assert!(c.params.contains("&& (del /f /q \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll\" 2>nul"));
+        assert!(c.params.contains("rd \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & rd \"C:\\Program Files\\RawGraph\" 2>nul & exit /b 0)\""));
+        // An older registration elsewhere is unregistered through its own file.
+        let old = uninstall_command(SYS, DST, "D:\\old build\\x.dll").unwrap();
+        assert!(old.params.contains("/u /s \"D:\\old build\\x.dll\" &&"));
+    }
+
+    #[test]
+    fn paths_that_cannot_be_quoted_are_refused() {
+        assert!(install_command(SYS, "C:\\a\"b\\x.dll", DST).is_err(), "quote");
+        assert!(install_command(SYS, "C:\\%TEMP%\\x.dll", DST).is_err(), "variable expansion");
+        assert!(install_command(SYS, SRC, "no_folder.dll").is_err(), "no folder");
+        assert!(install_command(SYS, "C:\\r&d\\x.dll", DST).is_ok(), "& is safe inside quotes");
+        assert!(install_command(SYS, "", DST).is_err());
+        assert!(uninstall_command(SYS, DST, "C:\\100%\\x.dll").is_err());
+    }
+
+    #[test]
+    fn the_registration_is_classified() {
+        let shipped = "C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll";
+        assert_eq!(classify_driver(None, DST, false, None), DriverState::Missing);
+        // Registered at the expected place (case, slashes and quotes do not matter) and the file exists.
+        assert_eq!(classify_driver(Some(shipped), DST, true, Some(true)), DriverState::Installed);
+        assert_eq!(classify_driver(Some("\"c:/program files/rawgraph/virtualcamera/RAWGRAPH_VCAM_SOURCE.DLL\""), DST, true, None), DriverState::Installed);
+        // Registered, but the file is gone: broken, install again.
+        assert_eq!(classify_driver(Some(shipped), DST, false, None), DriverState::Missing);
+        // Registered in the old place (next to the exe) or an older build of the copy: update.
+        assert_eq!(classify_driver(Some(SRC), DST, true, None), DriverState::Outdated);
+        assert_eq!(classify_driver(Some(shipped), DST, true, Some(false)), DriverState::Outdated);
+        assert!(DriverState::Outdated.usable() && DriverState::Installed.usable() && !DriverState::Missing.usable());
+    }
+
+    #[test]
+    fn the_buttons_follow_the_driver_state() {
+        assert_eq!(driver_offers(DriverState::Missing, true), (Some("Install camera driver"), false));
+        assert_eq!(driver_offers(DriverState::Outdated, true), (Some("Update camera driver"), true));
+        assert_eq!(driver_offers(DriverState::Installed, true), (None, true));
+        assert_eq!(driver_offers(DriverState::Missing, false), (None, false));
+    }
+
+    #[test]
+    fn a_failed_step_says_what_failed() {
+        assert!(elevated_failure(1, true).contains("could not be installed (code 1)"));
+        assert!(elevated_failure(5, false).contains("could not be removed (code 5)"));
+    }
+
+    #[test]
+    fn the_windows_11_message_names_the_missing_function() {
+        assert!(NEEDS_11.contains("MFCreateVirtualCamera") && NEEDS_11.contains("22000"));
+        assert!(!NEEDS_11.contains("mfsensorgroup"));
     }
 }

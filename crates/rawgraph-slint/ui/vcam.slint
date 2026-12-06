@@ -7,13 +7,20 @@ export global VcamState {
     // This node's camera runs: the button reads Stop.
     in property <bool> running;
     in property <bool> can-start;
-    // Offer "Install camera driver" (registered with an administrator confirmation).
+    // Offer "Install camera driver" / "Update camera driver" (label in install-label); it copies the
+    // driver to Program Files and registers it with an administrator confirmation.
     in property <bool> install-shown;
+    in property <string> install-label;
+    // Offer "Uninstall camera driver".
+    in property <bool> uninstall-shown;
+    // An administrator step runs: the driver buttons are off.
+    in property <bool> elevated-busy;
     in property <string> status;
     in property <string> rate;
     in property <string> error;
     callback toggle();
     callback install();
+    callback uninstall();
 }
 
 component VcamButton inherits Rectangle {
@@ -44,7 +51,8 @@ export component VcamPanel inherits VerticalLayout {
         wrap: word-wrap;
     }
     if VcamState.install-shown: VcamButton {
-        text: "Install camera driver";
+        text: VcamState.install-label;
+        enabled: !VcamState.elevated-busy;
         clicked => { VcamState.install(); }
     }
     VcamButton {
@@ -54,6 +62,11 @@ export component VcamPanel inherits VerticalLayout {
         clicked => { VcamState.toggle(); }
     }
     Text { text: VcamState.status; color: Theme.text; font-size: 0.85rem; wrap: word-wrap; }
+    if VcamState.uninstall-shown: VcamButton {
+        text: "Uninstall camera driver";
+        enabled: !VcamState.elevated-busy;
+        clicked => { VcamState.uninstall(); }
+    }
     if VcamState.rate != "": Text { text: VcamState.rate; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
     if VcamState.error != "": Text { text: VcamState.error; color: #ff786e; font-size: 0.85rem; wrap: word-wrap; }
 }

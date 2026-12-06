@@ -10,8 +10,8 @@ use rawgraph_core::{Graph, ImageId, NodeId, NodeKind};
 use rawgraph_engine::ImageProvider;
 
 use crate::convert::Fit;
-use crate::platform::{self, Platform, NOT_INSTALLED};
-use crate::source::{pick_image, GraphSource, VcamSource};
+use crate::platform::{self, driver_offers, Clock, DriverState, Link, Platform, NOT_INSTALLED};
+use crate::source::{pick_image, GraphSource, PickCache, VcamSource};
 use crate::stream::{Phase, Settings, Streamer};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +44,46 @@ impl Status {
     }
 }
 
+/// How often the heartbeat thread writes (the consumer times out after 2 s).
+const BEAT_EVERY: Duration = Duration::from_millis(250);
+
+/// Writes the producer heartbeat on its own small thread, so a slow render (a heavy graph, a
+/// large picture) never makes the camera show its dark "no producer" frame mid-stream.
+struct Beat {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Beat {
+    fn start(link: Arc<Link>, clock: Clock) -> Beat {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("rawgraph-vcam-beat".into())
+            .spawn(move || {
+                let mut next = Instant::now();
+                while !flag.load(Ordering::Relaxed) {
+                    if Instant::now() >= next {
+                        link.shared.producer_heartbeat(clock());
+                        next = Instant::now() + BEAT_EVERY;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+            .ok();
+        Beat { stop, thread }
+    }
+}
+
+impl Drop for Beat {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 struct Shared {
     status: Mutex<Status>,
     stop: AtomicBool,
@@ -56,6 +96,7 @@ struct Shared {
 /// One running camera thread.
 pub struct Publisher {
     state: Arc<Shared>,
+    source: Arc<dyn VcamSource>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -71,14 +112,19 @@ fn run(mut platform: Box<dyn Platform>, source: Arc<dyn VcamSource>, state: Arc<
         return;
     }
     set(Status::Waiting);
-    let mut link = None;
+    let mut link: Option<Arc<Link>> = None;
+    let mut beat: Option<Beat> = None;
     let mut last_try: Option<u64> = None;
     let mut streamer = Streamer::new();
     while !state.stop.load(Ordering::Relaxed) {
         let now = platform.now_ms();
         if link.is_none() && last_try.is_none_or(|t| now.saturating_sub(t) >= 1000) {
             last_try = Some(now);
-            link = platform.open_link();
+            if let Some(l) = platform.open_link() {
+                let l = Arc::new(l);
+                beat = Some(Beat::start(l.clone(), platform.clock()));
+                link = Some(l);
+            }
         }
         if let Some(l) = &link {
             let settings = *state.settings.lock().unwrap_or_else(PoisonError::into_inner);
@@ -91,6 +137,7 @@ fn run(mut platform: Box<dyn Platform>, source: Arc<dyn VcamSource>, state: Arc<
         }
         std::thread::sleep(Duration::from_millis(4));
     }
+    drop(beat);
     platform.stop_camera();
     drop(link);
     state.rate.store(0, Ordering::Relaxed);
@@ -108,6 +155,7 @@ impl Publisher {
             settings: Mutex::new(settings),
         });
         let worker = state.clone();
+        let source_for_stop = source.clone();
         let thread = std::thread::Builder::new()
             .name("rawgraph-vcam".into())
             .spawn(move || {
@@ -124,7 +172,7 @@ impl Publisher {
             *state.status.lock().unwrap_or_else(PoisonError::into_inner) = Status::Error("Could not start the camera thread".to_owned());
             state.finished.store(true, Ordering::SeqCst);
         }
-        Publisher { state, thread }
+        Publisher { state, source: source_for_stop, thread }
     }
 
     pub fn status(&self) -> Status {
@@ -139,9 +187,11 @@ impl Publisher {
         *self.state.settings.lock().unwrap_or_else(PoisonError::into_inner) = s;
     }
 
-    /// Asks the thread to end (does not wait).
+    /// Asks the thread to end (does not wait). A render that is running is cancelled, so the
+    /// camera is removed at once instead of after the render.
     pub fn request_stop(&self) {
         self.state.stop.store(true, Ordering::Relaxed);
+        self.source.cancel();
     }
 
     pub fn is_finished(&self) -> bool {
@@ -176,26 +226,37 @@ pub struct Panel {
     pub running: bool,
     /// Start may be pressed.
     pub can_start: bool,
-    /// "Install camera driver" is offered.
+    /// "Install camera driver" / "Update camera driver" is offered (see `install_label`).
     pub install_shown: bool,
+    pub install_label: String,
+    /// "Uninstall camera driver" is offered.
+    pub uninstall_shown: bool,
+    /// An elevated install / update / uninstall is in progress (its buttons are off).
+    pub elevated_busy: bool,
     pub status: String,
     pub rate: String,
     pub error: String,
 }
+
+/// Result slot of an elevated step: empty while it runs.
+type JobSlot = Mutex<Option<Result<(), String>>>;
 
 /// The single Virtual Webcam of the session (one mapping name = one camera).
 pub struct Vcam {
     running: Option<Running>,
     stopping: Vec<Publisher>,
     last: Status,
-    installed: bool,
+    driver: DriverState,
     installed_at: Option<Instant>,
     note: String,
+    /// The elevated installer that is running on its own thread, and its result when done.
+    job: Option<Arc<JobSlot>>,
+    picks: PickCache,
 }
 
 impl Default for Vcam {
     fn default() -> Self {
-        Vcam { running: None, stopping: Vec::new(), last: Status::Stopped, installed: false, installed_at: None, note: String::new() }
+        Vcam { running: None, stopping: Vec::new(), last: Status::Stopped, driver: DriverState::Missing, installed_at: None, note: String::new(), job: None, picks: PickCache::default() }
     }
 }
 
@@ -214,22 +275,57 @@ impl Vcam {
         self.running.is_some()
     }
 
-    /// Whether the driver is registered (the registry is asked at most every 2 s).
-    pub fn installed(&mut self) -> bool {
+    /// How the driver is registered (the registry is asked at most every 2 s).
+    pub fn driver(&mut self) -> DriverState {
         if self.installed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
-            self.installed = platform::driver_installed();
+            self.driver = platform::driver_state();
             self.installed_at = Some(Instant::now());
         }
-        self.installed
+        self.driver
     }
 
-    /// Launches the elevated installer (the user confirms the Windows prompt).
+    /// Whether a usable driver is registered.
+    pub fn installed(&mut self) -> bool {
+        self.driver().usable()
+    }
+
+    /// Installs or updates the driver: one elevated step the user confirms in the Windows
+    /// prompt. It runs on its own thread; the panel shows the progress and any failure.
     pub fn install_driver(&mut self) {
-        self.note = match platform::install_driver() {
-            Ok(()) => "Confirm the Windows administrator prompt, then press Start.".to_owned(),
-            Err(e) => e,
-        };
-        self.installed_at = None;
+        self.run_elevated(platform::install_driver);
+    }
+
+    /// Unregisters the driver and removes its copy (elevated, confirmed by the user). Refused
+    /// while a camera runs.
+    pub fn uninstall_driver(&mut self) {
+        if self.running.is_some() || !self.stopping.is_empty() {
+            self.note = "Stop the camera before removing the driver".to_owned();
+            return;
+        }
+        self.run_elevated(platform::uninstall_driver);
+    }
+
+    /// Runs `job` (an elevated step) on a thread; one at a time.
+    pub fn run_elevated(&mut self, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        self.reap();
+        if self.job.is_some() {
+            return;
+        }
+        self.note.clear();
+        let slot: Arc<JobSlot> = Arc::new(Mutex::new(None));
+        let out = slot.clone();
+        let started = std::thread::Builder::new()
+            .name("rawgraph-vcam-admin".into())
+            .spawn(move || {
+                let result = job();
+                *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+            })
+            .is_ok();
+        if started {
+            self.job = Some(slot);
+        } else {
+            self.note = "Could not start the installer".to_owned();
+        }
     }
 
     /// Starts the camera for `node`. Ignored while any camera runs or still shuts down.
@@ -243,6 +339,7 @@ impl Vcam {
             return;
         }
         self.note.clear();
+        self.picks = PickCache::default();
         let image = pick_image(graph, node, selected, &*provider);
         let source = Arc::new(GraphSource::new(provider.clone(), graph, node));
         let revision = image.map_or(0, |i| provider.revision(i));
@@ -273,6 +370,14 @@ impl Vcam {
     }
 
     fn reap(&mut self) {
+        let done = self.job.as_ref().and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take());
+        if let Some(result) = done {
+            self.job = None;
+            self.installed_at = None;
+            if let Err(e) = result {
+                self.note = e;
+            }
+        }
         self.stopping.retain(|p| !p.is_finished());
         if let Some(r) = &self.running {
             if r.publisher.is_finished() {
@@ -296,10 +401,12 @@ impl Vcam {
         }
     }
 
-    /// Pushes the current graph and picture to the running camera. Cheap when nothing changed.
+    /// Pushes the current graph and picture to the running camera. Cheap when nothing changed:
+    /// the image pick (an engine query) is only repeated when the graph or the selection changes.
     pub fn update(&mut self, graph: &Graph, selected: Option<ImageId>, provider: &dyn ImageProvider) {
+        let Some(node) = self.running.as_ref().map(|r| r.node) else { return };
+        let image = self.picks.pick(graph, selected, Instant::now(), || pick_image(graph, node, selected, provider));
         let Some(r) = &self.running else { return };
-        let image = pick_image(graph, r.node, selected, provider);
         let revision = image.map_or(0, |i| provider.revision(i));
         let bypassed = graph.node(r.node).is_some_and(|n| n.is_bypassed());
         r.source.update(graph, r.node, image, revision, bypassed);
@@ -316,7 +423,9 @@ impl Vcam {
     /// What the frontend shows while `node` (a Virtual Webcam) is selected.
     pub fn panel(&mut self, node: NodeId, bypassed: bool) -> Panel {
         self.reap();
-        let installed = self.installed();
+        let state = self.driver();
+        let installed = state.usable();
+        let admin_busy = self.job.is_some();
         let mine = self.owner() == Some(node);
         let other = self.running.is_some() && !mine;
         let status = if mine {
@@ -339,15 +448,22 @@ impl Vcam {
         if !mine && !installed && !matches!(status, Status::Error(_)) && !other {
             text = NOT_INSTALLED.to_owned();
         }
+        if admin_busy {
+            text = "Waiting for the Windows administrator confirmation...".to_owned();
+        }
         let rate = match (&status, &self.running) {
             (Status::Streaming { .. }, Some(r)) if mine => format!("{:.0} frames/s sent", r.publisher.sent_per_second()),
             _ => String::new(),
         };
         let busy = !self.stopping.is_empty();
+        let (install, uninstall) = driver_offers(state, cfg!(windows));
         Panel {
             running: mine,
-            can_start: mine || (!other && !busy && installed),
-            install_shown: !installed && cfg!(windows),
+            can_start: mine || (!other && !busy && installed && !admin_busy),
+            install_shown: install.is_some(),
+            install_label: install.unwrap_or_default().to_owned(),
+            uninstall_shown: uninstall && self.running.is_none() && !busy,
+            elevated_busy: admin_busy,
             status: text,
             rate,
             error,
@@ -365,7 +481,6 @@ impl Drop for Vcam {
 mod tests {
     use super::*;
     use crate::convert::Rgba;
-    use crate::platform::Link;
     use rawgraph_core::graph::generated_image;
     use rawgraph_core::ImageBuf;
     use rawgraph_vcam_proto::{Format, Shared as Proto, MAPPING_SIZE};
@@ -381,6 +496,7 @@ mod tests {
 
     struct Ptr(*mut u8);
     unsafe impl Send for Ptr {}
+    unsafe impl Sync for Ptr {}
 
     impl Platform for Fake {
         fn driver_installed(&self) -> bool {
@@ -405,6 +521,10 @@ mod tests {
         }
         fn now_ms(&self) -> u64 {
             self.clock.elapsed().as_millis() as u64 + 10_000
+        }
+        fn clock(&self) -> Clock {
+            let start = self.clock;
+            Arc::new(move || start.elapsed().as_millis() as u64 + 10_000)
         }
     }
 
@@ -515,6 +635,93 @@ mod tests {
         assert!(!vcam.is_running());
         vcam.shutdown();
         assert_eq!(*events.lock().unwrap(), vec!["start", "stop"]);
+    }
+
+    /// A render that takes "forever" until it is cancelled.
+    struct Stuck {
+        entered: AtomicBool,
+        cancelled: AtomicBool,
+    }
+    impl VcamSource for Stuck {
+        fn frame(&self, _: u32, _: Option<u64>) -> Option<(u64, Rgba)> {
+            self.entered.store(true, Ordering::SeqCst);
+            let t0 = Instant::now();
+            while !self.cancelled.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            None
+        }
+        fn cancel(&self) {
+            self.cancelled.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_long_render_keeps_the_heartbeat_alive_and_stop_cancels_it() {
+        let mem = Arc::new(Mutex::new(vec![0u64; MAPPING_SIZE / 8]));
+        let source = Arc::new(Stuck { entered: AtomicBool::new(false), cancelled: AtomicBool::new(false) });
+        let m = mem.clone();
+        let mut publisher = Publisher::start_with(
+            move || Box::new(Fake { installed: true, mem: m, events: Arc::default(), mapping_after: 0, clock: Instant::now() }),
+            source.clone(),
+            Settings::default(),
+        );
+        let dll = unsafe { Proto::from_raw(Ptr(mem.lock().unwrap().as_mut_ptr() as *mut u8).0) };
+        wait("mapping opened", || dll.producer_heartbeat_ms() > 0);
+        dll.set_request(Some((640, 360, 30, Format::Nv12)));
+        // The client heartbeats; the render starts and does not return.
+        let t0 = Instant::now();
+        while !source.entered.load(Ordering::SeqCst) {
+            dll.consumer_heartbeat(dll.producer_heartbeat_ms());
+            assert!(t0.elapsed() < Duration::from_secs(5), "render never started");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The producer heartbeat still advances while the render is stuck (over 2 s would mean a dark frame).
+        let before = dll.producer_heartbeat_ms();
+        std::thread::sleep(Duration::from_millis(900));
+        let after = dll.producer_heartbeat_ms();
+        assert!(after >= before + 500, "heartbeat advanced during the render: {before} -> {after}");
+        // Stop: the render is cancelled and the thread ends promptly (not after 20 s).
+        let t1 = Instant::now();
+        publisher.request_stop();
+        publisher.join();
+        assert!(t1.elapsed() < Duration::from_secs(2), "stop took {:?}", t1.elapsed());
+        assert_eq!(publisher.status(), Status::Stopped);
+    }
+
+    #[test]
+    fn an_elevated_step_runs_on_its_own_thread_and_reports_its_failure() {
+        let mut vcam = Vcam::default();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        vcam.run_elevated(move || {
+            let _ = gate.recv_timeout(Duration::from_secs(5));
+            Err("The administrator confirmation was cancelled".to_owned())
+        });
+        let (_, _, cam) = graph();
+        let p = vcam.panel(cam, false);
+        assert!(p.elevated_busy && !p.can_start, "busy while the step runs");
+        assert!(p.status.starts_with("Waiting for the Windows administrator"));
+        // A second click while it runs is ignored.
+        vcam.run_elevated(|| unreachable!("one elevated step at a time"));
+        release.send(()).unwrap();
+        wait("step finished", || !vcam.panel(cam, false).elevated_busy);
+        assert_eq!(vcam.panel(cam, false).error, "The administrator confirmation was cancelled");
+        // A step that works leaves no message.
+        vcam.run_elevated(|| Ok(()));
+        wait("second step", || !vcam.panel(cam, false).elevated_busy);
+        assert_eq!(vcam.panel(cam, false).error, "");
+    }
+
+    #[test]
+    fn the_driver_cannot_be_removed_while_a_camera_runs() {
+        let (g, _, cam) = graph();
+        let mem = Arc::new(Mutex::new(vec![0u64; MAPPING_SIZE / 8]));
+        let mut vcam = Vcam::default();
+        vcam.start_with(cam, &g, Arc::new(Flat), None, move || Box::new(Fake { installed: true, mem, events: Arc::default(), mapping_after: 0, clock: Instant::now() }));
+        vcam.uninstall_driver();
+        assert!(vcam.panel(cam, false).error.contains("Stop the camera"));
+        assert!(!vcam.panel(cam, false).uninstall_shown);
+        vcam.shutdown();
     }
 
     #[test]
