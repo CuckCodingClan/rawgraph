@@ -304,7 +304,31 @@ fn gallery_diff(old: &[ImageId], new: &[ImageId]) -> GalleryDiff {
 }
 
 /// Update overlays in place when rows are unchanged, retaining decoded tiles otherwise.
+/// Updates selection, rating, flag, label and name of the shown rows in place.
+fn refresh_overlays(ui: &MainWindow, c: &Ctx) {
+    let gallery = ui.get_gallery();
+    for (index, id) in c.rows.iter().enumerate() {
+        if let (Some(mut row), Some(fresh)) = (gallery.row_data(index), gallery_row(&c.app, *id)) {
+            if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name {
+                row.selected = fresh.selected;
+                row.rating = fresh.rating;
+                row.flag = fresh.flag;
+                row.label = fresh.label;
+                row.name = fresh.name;
+                gallery.set_row_data(index, row);
+            }
+        }
+    }
+    ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
+}
+
 fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
+    // The viewer's node changed and its members are still being computed: keep the rows and the
+    // decoded tiles on screen (only selection/overlays update) instead of flashing an empty strip.
+    if c.app.members_pending() && !c.rows.is_empty() {
+        refresh_overlays(ui, c);
+        return;
+    }
     let rows = c.app.visible();
     let diff = gallery_diff(&c.rows, &rows);
     c.rows = rows;
@@ -319,20 +343,7 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
     let total = c.app.collection.as_ref().filter(|(node, _)| Some(*node) == c.app.node).map_or(0, |(_, members)| members.len());
     ui.set_gallery_count(format!("{} / {}", c.rows.len(), total).into());
     if diff == GalleryDiff::Same {
-        let gallery = ui.get_gallery();
-        for (index, id) in c.rows.iter().enumerate() {
-            if let (Some(mut row), Some(fresh)) = (gallery.row_data(index), gallery_row(&c.app, *id)) {
-                if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name {
-                    row.selected = fresh.selected;
-                    row.rating = fresh.rating;
-                    row.flag = fresh.flag;
-                    row.label = fresh.label;
-                    row.name = fresh.name;
-                    gallery.set_row_data(index, row);
-                }
-            }
-        }
-        ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
+        refresh_overlays(ui, c);
         return;
     }
     let Some(p) = c.app.project.as_ref() else { return };
@@ -493,7 +504,15 @@ fn source_folders(p: &rawgraph_project::Project) -> Vec<folder_sync::Folder> {
 
 /// Applies a finished background scan to the live project and refreshes what depends on paths.
 fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanResult) {
-    let Some(p) = c.app.project.as_mut().filter(|p| p.uuid() == result.before.uuid()) else { return };
+    let live = c.app.project.as_ref().map(|p| p.uuid().to_owned());
+    // A "Scanning ..." status ends with the scan, applied or not, changed or not.
+    if ui.get_status().starts_with("Scanning ") {
+        ui.set_status("".into());
+    }
+    if !c.folder_sync.accept(live.as_deref(), result) {
+        return;
+    }
+    let Some(p) = c.app.project.as_mut() else { return };
     // `missing` comes from the worker's refresh_missing: no file is touched on the UI thread.
     let changed = p.apply_scan_diff(&result.before, &result.scanned);
     if !changed.is_empty() {
@@ -1136,7 +1155,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = weak.upgrade() {
                 let c = &mut *c;
                 sync_folders(&ui, c);
-                if c.collection.update(c.app.project.as_ref(), c.app.node) {
+                if c.collection.update(c.app.project.as_ref(), c.app.node, c.app.token) {
                     c.app.collection = c.collection.members(c.app.node).map(|m| (c.app.node.expect("membership has a node"), m.clone()));
                     refresh_gallery(&ui, c);
                 }
