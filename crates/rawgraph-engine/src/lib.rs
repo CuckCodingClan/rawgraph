@@ -4352,7 +4352,7 @@ mod tests {
     }
 
     fn stroke() -> rawgraph_core::BrushStroke {
-        rawgraph_core::BrushStroke { points: vec![[0.2, 0.2], [0.6, 0.5]], radius: 0.1, hardness: 0.5, flow: 1.0, erase: false }
+        rawgraph_core::BrushStroke { points: vec![[0.2, 0.2], [0.6, 0.5]].into(), radius: 0.1, hardness: 0.5, flow: 1.0, erase: false }
     }
 
     #[test]
@@ -4453,7 +4453,7 @@ mod tests {
         g.node_mut(brush).unwrap().mode = rawgraph_core::Mode::Individual;
         set_data(&mut g, brush, A, Some(NodeData::Strokes(vec![stroke()])));
         let mut other = stroke();
-        other.points = vec![[0.8, 0.8], [0.9, 0.7]];
+        other.points = vec![[0.8, 0.8], [0.9, 0.7]].into();
         set_data(&mut g, brush, B, Some(NodeData::Strokes(vec![other])));
         let mut ev = Evaluator::new();
         let a1 = run(&g, exp, A, &p, &mut ev);
@@ -5096,10 +5096,10 @@ mod tests {
         a[0].erase = false;
         assert_eq!(d(&a), base);
         // Splitting the same points into strokes differently must not collide.
-        let joined = vec![rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 4], ..stroke() }];
+        let joined = vec![rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 4].into(), ..stroke() }];
         let split = vec![
-            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2], ..stroke() },
-            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2], ..stroke() },
+            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2].into(), ..stroke() },
+            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2].into(), ..stroke() },
         ];
         assert_ne!(d(&joined), d(&split));
         let curve = NodeData::Curve(vec![[0.0, 0.0], [1.0, 1.0]]);

@@ -53,7 +53,7 @@ impl BrushSettings {
 
     /// A new stroke with these settings; `alt` flips the erase toggle.
     pub fn new_stroke(&self, alt: bool, first: [f32; 2]) -> BrushStroke {
-        BrushStroke { points: vec![first], radius: self.radius(), hardness: self.hardness.clamp(0.0, 1.0), flow: self.flow.clamp(0.0, 1.0), erase: self.erase != alt }
+        BrushStroke { points: vec![first].into(), radius: self.radius(), hardness: self.hardness.clamp(0.0, 1.0), flow: self.flow.clamp(0.0, 1.0), erase: self.erase != alt }
     }
 }
 
