@@ -99,7 +99,50 @@ fn push_layout(ui: &MainWindow, l: &LayoutState) {
     ui.set_click_zoom(l.click_zoom);
 }
 
+thread_local! {
+    /// Drag state of the Controls widgets, to end a gesture whose widget was destroyed.
+    static CONTROLS_GESTURE: std::cell::Cell<controls::GestureGuard> = std::cell::Cell::new(controls::GestureGuard::default());
+}
+
+fn guard_update(f: impl FnOnce(&mut controls::GestureGuard)) {
+    CONTROLS_GESTURE.with(|g| {
+        let mut v = g.get();
+        f(&mut v);
+        g.set(v);
+    });
+}
+
+/// A Controls widget reported a drag start/end (`gesture(bool)`): updates the app flag and the guard.
+pub(crate) fn controls_gesture(c: &mut Ctx, down: bool) {
+    c.app.gesture = down;
+    guard_update(|g| g.gesture(down));
+}
+
+/// Ends a Controls drag whose widget a model replacement destroyed (no release will arrive).
+fn release_orphaned_gesture(c: &mut Ctx) {
+    let mut orphaned = false;
+    guard_update(|g| orphaned = g.take_orphaned());
+    if orphaned {
+        c.app.gesture = false;
+    }
+}
+
+/// Updates the values of all rows in place when the row count is unchanged (a colour picker keeps
+/// its drag: replacing the model would destroy the widget under the pointer), else rebuilds.
+fn refresh_param_values(ui: &MainWindow, app: &App) {
+    let rows = app.params();
+    if rows.len() != ui.get_params().row_count() {
+        refresh_params(ui, app);
+        return;
+    }
+    for (i, row) in rows.iter().enumerate() {
+        update_param_row(ui, i, row);
+    }
+    editors::refresh(ui, app);
+}
+
 fn refresh_params(ui: &MainWindow, app: &App) {
+    guard_update(|g| g.model_replaced());
     let items: Vec<ParamItem> = app
         .params()
         .into_iter()
@@ -129,6 +172,7 @@ fn refresh_params(ui: &MainWindow, app: &App) {
 
 /// The Controls of the selected group (empty and hidden for any other node).
 fn refresh_group(ui: &MainWindow, app: &App) {
+    guard_update(|g| g.model_replaced());
     let Some(view) = app.group_view() else {
         ui.set_group_shown(false);
         ui.set_group_items(ModelRc::new(VecModel::from(Vec::<GroupItem>::new())));
@@ -185,6 +229,35 @@ fn update_param_row(ui: &MainWindow, index: usize, row: &app::ParamRow) {
         item.choice = row.choice.clone().into();
         params.set_row_data(index, item);
     }
+}
+
+/// Applies a Controls edit to row `index` (shown units). A Choice/Toggle that hides or shows other
+/// parameters (Blur kernel, Generator type, Metadata measure, Normal Map source) rebuilds the
+/// whole list, otherwise the row indices the widgets send back would address another parameter;
+/// a plain value only updates its row (a slider keeps its drag position).
+fn edit_param_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
+    let (before, editor) = (c.app.row_signature(), editors::editor_kind(&c.app));
+    let Some(row) = c.app.set_row(index, value) else { return };
+    if controls::row_set_changed(&before, &c.app.row_signature()) || editor != editors::editor_kind(&c.app) {
+        refresh_params(ui, &c.app);
+    } else {
+        update_param_row(ui, index, &row);
+    }
+    request_render(c);
+    thumbs_stale(c);
+}
+
+/// Same for a row of the group Controls.
+fn edit_group_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
+    let before = c.app.group_signature();
+    let Some(row) = c.app.set_group_row(index, value) else { return };
+    if controls::row_set_changed(&before, &c.app.group_signature()) {
+        refresh_group(ui, &c.app);
+    } else {
+        update_group_row(ui, index, &row);
+    }
+    request_render(c);
+    thumbs_stale(c);
 }
 
 fn mark_gallery(ui: &MainWindow, app: &App, rows: &[ImageId]) {
@@ -328,7 +401,7 @@ fn update_row(ui: &MainWindow, c: &Ctx, id: ImageId) {
 
 /// Remembers that a Controls edit changed the pictures: the thumbnails are re-rendered once the
 /// edits stop (All mode: every image, Individual: the current one).
-fn thumbs_stale(c: &mut Ctx) {
+pub(crate) fn thumbs_stale(c: &mut Ctx) {
     let all = c.app.node.and_then(|n| c.app.graph()?.node(n)).is_none_or(|n| n.mode == rawgraph_core::Mode::All);
     let all = all || c.thumb_edit.is_some_and(|(_, a)| a);
     c.thumb_edit = Some((std::time::Instant::now(), all));
@@ -499,6 +572,10 @@ fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
 }
 
 fn show_project(ui: &MainWindow, c: &mut Ctx) {
+    // Pending/running thumbnail re-renders belong to the old project's graph; ImageIds repeat
+    // between projects, so a late result would land on the wrong picture.
+    c.thumb_epoch.fetch_add(1, Ordering::SeqCst);
+    c.thumb_edit = None;
     capture::stop_all(c);
     c.pool.replace(Vec::new());
     thumbs::clear_tiles();
@@ -914,13 +991,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_set_param({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |index, value| {
-            let mut c = ctx.borrow_mut();
-            if let Some(row) = c.app.set_row(index as usize, value) {
-                if let Some(ui) = weak.upgrade() {
-                    update_param_row(&ui, index as usize, &row);
-                }
-                request_render(&c);
-                thumbs_stale(&mut c);
+            if let Some(ui) = weak.upgrade() {
+                edit_param_row(&ui, &mut ctx.borrow_mut(), index as usize, value);
             }
         }
     });
@@ -935,13 +1007,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return;
             };
-            let mut c = ctx.borrow_mut();
-            if let Some(row) = c.app.set_row(index as usize, value) {
-                if let Some(ui) = weak.upgrade() {
-                    update_param_row(&ui, index as usize, &row);
-                }
-                request_render(&c);
-                thumbs_stale(&mut c);
+            if let Some(ui) = weak.upgrade() {
+                edit_param_row(&ui, &mut ctx.borrow_mut(), index as usize, value);
             }
         }
     });
@@ -949,13 +1016,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let group_edit = {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         Rc::new(move |index: i32, value: f32| {
-            let mut c = ctx.borrow_mut();
-            if let Some(row) = c.app.set_group_row(index as usize, value) {
-                if let Some(ui) = weak.upgrade() {
-                    update_group_row(&ui, index as usize, &row);
-                }
-                request_render(&c);
-                thumbs_stale(&mut c);
+            if let Some(ui) = weak.upgrade() {
+                edit_group_row(&ui, &mut ctx.borrow_mut(), index as usize, value);
             }
         })
     };
@@ -1047,7 +1109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     ui.on_gesture({
         let ctx = ctx.clone();
-        move |down| ctx.borrow_mut().app.gesture = down
+        move |down| controls_gesture(&mut ctx.borrow_mut(), down)
     });
     editors::wire(&ui, &ctx);
     viewer::wire(&ui);
@@ -1068,6 +1130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {
             let mut c = ctx.borrow_mut();
+            release_orphaned_gesture(&mut c);
             c.app.live_step();
             graph_glue::commit(&mut c);
             if let Some(ui) = weak.upgrade() {
