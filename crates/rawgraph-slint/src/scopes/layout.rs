@@ -213,14 +213,9 @@ impl Panel {
     pub fn visible(&self) -> Vec<Slot> {
         let (cols, rows) = self.grid();
         let count = cols * rows;
-        let mut slots = self.slots[..count].to_vec();
-        if self.layout == Layout::Auto {
-            for (i, slot) in slots.iter_mut().enumerate() {
-                slot.kind = if count >= 4 { Kind::CLASSIC[i] } else if i == 0 { self.focus }
-                    else if self.focus == Kind::Vectorscope { Kind::Waveform } else { Kind::Vectorscope };
-            }
-        }
-        slots
+        // Auto only chooses the grid from the panel shape; every tile shows the kind picked for
+        // its slot, like in the fixed layouts (a forced kind made the tile selector do nothing).
+        self.slots[..count].to_vec()
     }
 
     /// Settings of one pane (the same fields egui's `prepare_settings` sets per pane).
@@ -298,22 +293,23 @@ mod tests {
     }
 
     #[test]
-    fn auto_shapes_focus_and_persistence() {
+    fn auto_shapes_grid_and_keeps_chosen_kinds() {
         let cases = [((260.0, 200.0), (1, 1)), ((520.0, 380.0), (2, 1)),
             ((300.0, 400.0), (1, 2)), ((900.0, 300.0), (4, 1)),
             ((300.0, 900.0), (1, 4)), ((1200.0, 800.0), (2, 2))];
-        let mut p = Panel { layout: Layout::Auto, focus: Kind::Frequency, readout: false, ..Panel::default() };
+        let mut p = Panel { layout: Layout::Auto, readout: false, ..Panel::default() };
         assert_eq!(Panel::from_json(&p.to_json()), p);
         for ((w, h), grid) in cases {
             p.auto_grid = auto_grid(w, h);
             assert_eq!(p.grid(), grid);
             let kinds: Vec<_> = p.visible().iter().map(|s| s.kind).collect();
-            if kinds.len() >= 4 { assert_eq!(kinds, Kind::CLASSIC); }
-            else { assert_eq!(kinds[0], Kind::Frequency); if kinds.len() == 2 { assert_eq!(kinds[1], Kind::Vectorscope); } }
+            assert_eq!(kinds, Kind::CLASSIC[..kinds.len()], "defaults: the classic four in order");
         }
-        p.focus = Kind::Vectorscope;
-        p.auto_grid = (1, 2);
-        assert_eq!(p.visible()[1].kind, Kind::Waveform);
+        // The user picks a kind for a tile in Auto: the tile shows it.
+        p.auto_grid = (2, 1);
+        p.slots[1].kind = Kind::Frequency;
+        p.slots[0].kind = Kind::Histogram;
+        assert_eq!(p.visible().iter().map(|s| s.kind).collect::<Vec<_>>(), vec![Kind::Histogram, Kind::Frequency]);
         assert!(Panel::from_json("{}").readout);
     }
 
