@@ -8,6 +8,7 @@ import { GradientEditor } from "gradient_editor.slint";
 import { RgColorPicker } from "color_picker.slint";
 import { RgAngleDial } from "angle_dial.slint";
 import { CapturePanel, CaptureState } from "capture.slint";
+import { VcamPanel, VcamState } from "vcam.slint";
 import { IconButton, RgIcon, Icons } from "widgets.slint";
 
 // Small on/off switch (large enough to hit comfortably).
@@ -265,6 +266,7 @@ export component Controls inherits Rectangle {
                 alignment: start;
                 spacing: 0.8rem;
                 if CaptureState.shown: CapturePanel { }
+                if VcamState.shown: VcamPanel { }
                 if ControlsState.source-shown: SourceCard { }
                 for g[i] in root.group-items: VerticalLayout {
                     spacing: 0.15rem;

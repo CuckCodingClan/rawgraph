@@ -1934,7 +1934,7 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
     let env = Env { provider, images: &images, view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() }; // membership only
     let masked = (0..node.input_len()).any(|port| node.is_control_input(port) && env.control_edge(graph, id, port, image).is_some());
     match node.kind {
-        NodeKind::Output | NodeKind::Export | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge => {
+        NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge => {
             TailStep::Through(Vec::new())
         }
         NodeKind::CaptureEv => TailStep::Through(gain_op(param("delta"))),
@@ -2404,7 +2404,7 @@ fn compute(
             let src = input_image(inputs, 0, id)?;
             depth_map(&src, cancel)
         }
-        NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export => {
+        NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
         }
         NodeKind::CaptureEv | NodeKind::Exposure => {

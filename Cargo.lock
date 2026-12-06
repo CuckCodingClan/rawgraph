@@ -4991,6 +4991,7 @@ dependencies = [
  "rawgraph-rename",
  "rawgraph-scope-views",
  "rawgraph-scopes",
+ "rawgraph-vcam",
  "rayon",
  "rfd",
  "serde",
@@ -5174,12 +5175,38 @@ dependencies = [
  "rawgraph-project",
  "rawgraph-scope-prep",
  "rawgraph-scopes",
+ "rawgraph-vcam",
  "rfd",
  "serde_json",
  "slint",
  "slint-build",
  "wgpu",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rawgraph-vcam"
+version = "26.11.3"
+dependencies = [
+ "rawgraph-core",
+ "rawgraph-engine",
+ "rawgraph-scopes",
+ "rawgraph-vcam-proto",
+ "rayon",
+ "windows",
+]
+
+[[package]]
+name = "rawgraph-vcam-proto"
+version = "26.11.3"
+
+[[package]]
+name = "rawgraph-vcam-source"
+version = "26.11.3"
+dependencies = [
+ "rawgraph-vcam-proto",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

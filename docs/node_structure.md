@@ -541,6 +541,19 @@ For a Monitor, drag a rectangle over the fitted full-screen preview to crop; the
 - **Outputs:** Images: Images
 - **Structured settings:** None (device and region are session-only)
 
+### Virtual Webcam (`VirtualWebcam`)
+
+Sink that publishes its input live as the Windows camera "RawGraph", which Teams, Zoom, OBS and browsers can select (Windows 11 only; other systems report that it is not implemented). Controls show **Start / Stop**, **Install / Update / Uninstall camera driver** (one administrator confirmation; the driver is copied to `%ProgramFiles%\RawGraph\VirtualCamera\` and registered there) and the status (stopped, waiting for an app, streaming size and rate, error). Nothing is published until Start; the camera and its state are session-only (never saved) and end on Stop, project switch, node removal and app exit. Frames are only rendered while a client app streams, in the size and rate it asked for (up to 1920 x 1080), from the node's input with the viewer's display transform (SDR sRGB, ACES). If the graph cannot keep up the camera repeats the last frame. One camera exists per session: a second Virtual Webcam node cannot start while another runs. Bypass pauses new frames. Saved graphs contain the kind `VirtualWebcam`, which older builds cannot open. See [Virtual Webcam](virtual-webcam.md).
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** None
+- **Structured settings:** None (Start/Stop is runtime state)
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Fit | `fit` | Fit (bars) | Fit (bars) / Fill (crop) |
+| Mirror | `mirror` | Off | Off / On |
+
 ### Output (`Output`)
 
 Legacy compatibility only: hidden from the add-node UI and no longer part of new graphs.

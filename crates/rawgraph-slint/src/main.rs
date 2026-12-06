@@ -1,5 +1,6 @@
 mod app;
 mod capture;
+mod vcam;
 mod clean_feed;
 mod collection;
 mod controls;
@@ -70,6 +71,8 @@ struct Ctx {
     panels: panels::PanelState,
     /// Live Capture runtime (never saved).
     capture: capture::Capture,
+    /// Virtual Webcam runtime (never saved).
+    vcam: vcam::VcamRuntime,
     /// A Controls edit waits to refresh the gallery thumbnails: when it happened and whether it
     /// touched every image (All mode) or only the current one.
     thumb_edit: Option<(std::time::Instant, bool)>,
@@ -624,6 +627,7 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     guard_update(|g| *g = controls::Gestures::default());
     c.app.gesture = false;
     capture::stop_all(c);
+    vcam::stop_all(c);
     c.pool.replace(Vec::new());
     thumbs::clear_tiles();
     c.rows.clear();
@@ -716,6 +720,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         graph: GraphUi::default(),
         panels: panels::PanelState::default(),
         capture: capture::Capture::default(),
+        vcam: vcam::VcamRuntime::default(),
         thumb_edit: None,
         visible: 0..0,
         thumb_epoch: Arc::new(AtomicU64::new(0)),
@@ -1148,6 +1153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = ctx.clone();
         move || {
             clean_feed::shutdown();
+            if let Ok(mut c) = ctx.try_borrow_mut() { c.vcam.vcam.shutdown(); }
             if let Err(e) = ctx.borrow_mut().app.flush() {
                 eprintln!("{e}");
             }
@@ -1155,6 +1161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let _capture_timer = capture::install(&ui, &ctx);
+    let _vcam_timer = vcam::install(&ui, &ctx);
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
