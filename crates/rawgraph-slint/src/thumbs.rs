@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use rawgraph_project::ThumbCache;
@@ -124,6 +125,14 @@ pub struct Job {
     pub path: PathBuf,
     /// Content hash of the entry (the cache key); empty = not cacheable.
     pub hash: String,
+    /// Project generation the job was made for (`main::Ctx::project_gen`); a result of another one is dropped.
+    pub project: u64,
+}
+
+/// Whether a result made for `tag` may still be shown: nothing newer than `tag` happened (`now` is
+/// the counter that was bumped by the newer event).
+pub fn is_current(tag: u64, now: &AtomicU64) -> bool {
+    now.load(Ordering::SeqCst) == tag
 }
 
 pub enum Outcome {
@@ -311,7 +320,11 @@ impl rawgraph_engine::ImageProvider for SmallProvider {
             return self.0.image(id);
         }
         let path = self.0.capture(id).and_then(|c| c.path).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
-        rawgraph_io::load(std::path::Path::new(&path), Some(SIZE)).map(|l| Arc::new(l.image)).map_err(|e| e.to_string())
+        let generation = self.0.generation();
+        let loaded = rawgraph_io::load(std::path::Path::new(&path), Some(SIZE)).map_err(|e| e.to_string())?;
+        // The upright size of the file is known now (Source geometry, crops and lens math need it).
+        self.0.note_full_size(id, generation, loaded.full_size);
+        Ok(Arc::new(loaded.image))
     }
     fn revision(&self, id: rawgraph_core::ImageId) -> u64 {
         self.0.revision(id)
@@ -324,6 +337,9 @@ impl rawgraph_engine::ImageProvider for SmallProvider {
     }
     fn full_size(&self, id: rawgraph_core::ImageId) -> Option<(u32, u32)> {
         self.0.full_size(id)
+    }
+    fn lens_profile(&self, id: rawgraph_core::ImageId) -> Option<rawgraph_core::LensProfile> {
+        self.0.lens_profile(id)
     }
 }
 

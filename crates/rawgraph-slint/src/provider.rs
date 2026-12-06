@@ -76,8 +76,9 @@ impl ImageProvider for PreviewProvider<'_> {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
         if let Some(frame) = self.0.live_frame(id) { return Ok(frame); }
         let path = self.0.entry(id, |e| e.1.clone()).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        let generation = self.0.generation();
         let loaded = rawgraph_io::load(&path, Some(1600)).map_err(|e| e.to_string())?;
-        self.0.note_full_size(id, loaded.full_size);
+        self.0.note_full_size(id, generation, loaded.full_size);
         Ok(Arc::new(loaded.image))
     }
     fn revision(&self, id: ImageId) -> u64 { self.0.revision(id) }
@@ -98,6 +99,9 @@ pub struct Provider {
     live: RwLock<HashMap<ImageId, Arc<ImageBuf>>>,
     live_rev: AtomicU64,
     file_rev: AtomicU64,
+    /// Bumped by `set_images` (a project switch): a decode that started before it must not store
+    /// its result under an id that now belongs to another project.
+    generation: AtomicU64,
 }
 
 impl Default for Provider {
@@ -116,12 +120,14 @@ impl Provider {
             live: RwLock::default(),
             live_rev: AtomicU64::new(0),
             file_rev: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
         }
     }
 
     pub fn set_images(&self, images: &[ImageEntry]) {
         self.file_rev.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut p) = self.paths.write() {
+            self.generation.fetch_add(1, Ordering::SeqCst);
             // Size and lens profile stay valid only for files that are still where they were.
             let same: HashSet<ImageId> = images.iter().filter(|e| p.iter().any(|o| o.0 == e.id && o.1 == e.path)).map(|e| e.id).collect();
             if let Ok(mut l) = self.lens.write() {
@@ -172,11 +178,26 @@ impl Provider {
         self.live.read().ok()?.get(&id).cloned()
     }
 
-    /// Remembers the upright full-resolution size of a decoded file.
-    pub(crate) fn note_full_size(&self, id: ImageId, size: (u32, u32)) {
-        if let Ok(mut m) = self.full_sizes.write() {
-            m.insert(id, size);
-        }
+    /// The project generation; take it BEFORE a decode and pass it to the store calls.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Runs `store` only while no `set_images` happened since `generation` was taken. The path list
+    /// is read-locked meanwhile, so a project switch cannot interleave with the store.
+    fn if_current<R>(&self, generation: u64, store: impl FnOnce() -> R) -> Option<R> {
+        let _paths = self.paths.read().ok()?;
+        (self.generation.load(Ordering::SeqCst) == generation).then(store)
+    }
+
+    /// Remembers the upright full-resolution size of a decoded file (dropped when the project changed
+    /// since `generation`).
+    pub(crate) fn note_full_size(&self, id: ImageId, generation: u64, size: (u32, u32)) {
+        self.if_current(generation, || {
+            if let Ok(mut m) = self.full_sizes.write() {
+                m.insert(id, size);
+            }
+        });
     }
 
     fn entry<T>(&self, id: ImageId, f: impl FnOnce(&(ImageId, PathBuf, CaptureInfo)) -> T) -> Option<T> {
@@ -196,11 +217,12 @@ impl ImageProvider for Provider {
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
+        let generation = self.generation();
         let loaded = rawgraph_io::load(&path, Some(PROXY)).map_err(|e| e.to_string())?;
-        self.note_full_size(id, loaded.full_size);
+        self.note_full_size(id, generation, loaded.full_size);
         let image = Arc::new(loaded.image);
         let mut cache = self.cache.lock().map_err(|_| "image cache unavailable".to_owned())?;
-        cache.insert(id, image.clone());
+        self.if_current(generation, || cache.insert(id, image.clone()));
         Ok(image)
     }
 
@@ -220,10 +242,13 @@ impl ImageProvider for Provider {
             return known.clone();
         }
         let path = self.entry(id, |e| e.1.clone())?;
+        let generation = self.generation();
         let profile = if path.is_file() { rawgraph_io::read_lens_profile(&path) } else { None };
-        if let Ok(mut l) = self.lens.write() {
-            l.insert(id, profile.clone());
-        }
+        self.if_current(generation, || {
+            if let Ok(mut l) = self.lens.write() {
+                l.insert(id, profile.clone());
+            }
+        });
         profile
     }
 
@@ -310,6 +335,19 @@ mod tests {
         PreviewProvider(&small).image(ImageId(7)).unwrap();
         assert_eq!(small.full_size(ImageId(7)), Some((3200, 40)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_decode_that_started_before_a_project_switch_is_not_stored() {
+        let provider = Provider::default();
+        let started = provider.generation();
+        provider.note_full_size(ImageId(1), started, (10, 10));
+        assert_eq!(provider.full_size(ImageId(1)), Some((10, 10)), "same project: stored");
+        provider.set_images(&[]);
+        provider.note_full_size(ImageId(2), started, (20, 20));
+        assert_eq!(provider.full_size(ImageId(2)), None, "old project's size is dropped");
+        assert_eq!(provider.if_current(started, || 1), None);
+        assert_eq!(provider.if_current(provider.generation(), || 1), Some(1));
     }
 
     #[test]

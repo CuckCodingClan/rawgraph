@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use rawgraph_core::CaptureInfo;
 use rawgraph_io::InspectedMetadata;
@@ -321,20 +321,31 @@ pub struct MetaState {
     pub cache: Cache,
     /// The single reader thread (started on first use).
     pub reader: Option<Reader>,
-    /// File the reader was last asked to check (one request per image selection).
+    /// File the reader was last asked to check.
     pub requested: Option<PathBuf>,
-    /// File whose read has not been reported finished yet.
+    /// When it was asked (the selected file is checked again every `RECHECK`).
+    pub requested_at: Option<Instant>,
+    /// File whose first read for this selection has not been reported finished yet.
     pub inflight: Option<PathBuf>,
     pub search: String,
     pub include_raw: bool,
     pub show_all: bool,
 }
 
+/// How often the selected file is stat-checked again (the stat runs on the reader thread), so a
+/// file changed on disk while selected is noticed.
+pub const RECHECK: Duration = Duration::from_secs(2);
+
 impl MetaState {
-    /// Asks the reader to check `path` unless that was already done for this selection.
-    /// Never touches the disk itself: the stat and the read happen on the reader thread.
+    /// Asks the reader to check `path`: at once for a new selection, then again every `RECHECK` for
+    /// the same one. Never touches the disk itself: the stat and the read happen on the reader thread.
     pub fn request(&mut self, path: &Path) {
-        if self.requested.as_deref() == Some(path) {
+        self.request_at(path, Instant::now());
+    }
+
+    pub fn request_at(&mut self, path: &Path, now: Instant) {
+        let same = self.requested.as_deref() == Some(path);
+        if same && self.requested_at.is_some_and(|t| now.saturating_duration_since(t) < RECHECK) {
             return;
         }
         if self.reader.is_none() {
@@ -342,18 +353,23 @@ impl MetaState {
         }
         if let Some(reader) = &self.reader {
             self.requested = Some(path.to_owned());
-            self.inflight = Some(path.to_owned());
+            self.requested_at = Some(now);
+            if !same {
+                self.inflight = Some(path.to_owned());
+            }
             reader.request(path.to_owned());
         }
     }
 
-    /// The file whose read finished since the last call, if it is the one being waited for.
+    /// The file whose read finished since the last call and whose panel must be redrawn: the one
+    /// waited for, or the selected one when the periodic check found it changed and read it again.
     pub fn finished(&mut self) -> Option<PathBuf> {
-        let done = self.reader.as_ref()?.take_done()?;
-        (self.inflight.as_deref() == Some(done.as_path())).then(|| {
+        let (done, read) = self.reader.as_ref()?.take_done()?;
+        if self.inflight.as_deref() == Some(done.as_path()) {
             self.inflight = None;
-            done
-        })
+            return Some(done);
+        }
+        (read && self.requested.as_deref() == Some(done.as_path())).then_some(done)
     }
 }
 
@@ -361,7 +377,8 @@ impl MetaState {
 /// are collapsed to the newest, so scrolling through many images never piles up threads or work.
 pub struct Reader {
     tx: std::sync::mpsc::Sender<PathBuf>,
-    done: Arc<Mutex<Option<PathBuf>>>,
+    /// Newest finished file and whether the file was actually read (a cache miss: new or changed).
+    done: Arc<Mutex<Option<(PathBuf, bool)>>>,
 }
 
 impl Reader {
@@ -376,11 +393,16 @@ impl Reader {
                 }
                 // The stat lives here, off the UI thread: an unchanged file is not read again.
                 let key = key_of(&path);
-                if cache.get(&key).is_none() {
+                let read = cache.get(&key).is_none();
+                if read {
                     cache.put(key, Arc::new(rawgraph_io::inspect_metadata(&path)));
                 }
                 if let Ok(mut d) = finished.lock() {
-                    *d = Some(path);
+                    // A read result is not overwritten by a later "unchanged" report of the same file.
+                    let keep = matches!(&*d, Some((p, true)) if *p == path) && !read;
+                    if !keep {
+                        *d = Some((path, read));
+                    }
                 }
             }
         })?;
@@ -391,7 +413,7 @@ impl Reader {
         let _ = self.tx.send(path);
     }
 
-    pub fn take_done(&self) -> Option<PathBuf> {
+    pub fn take_done(&self) -> Option<(PathBuf, bool)> {
         self.done.lock().ok()?.take()
     }
 }
@@ -577,6 +599,39 @@ mod tests {
         assert!(st.inflight.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn the_selected_file_is_checked_again_and_a_change_is_reported() {
+        let dir = std::env::temp_dir().join(format!("rawgraph-meta-recheck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f.txt");
+        std::fs::write(&file, b"one").unwrap();
+        let wait = |st: &mut MetaState| {
+            for _ in 0..200 {
+                if let Some(p) = st.finished() {
+                    return Some(p);
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            None
+        };
+        let mut st = MetaState::default();
+        let t0 = Instant::now();
+        st.request_at(&file, t0);
+        assert_eq!(wait(&mut st).as_deref(), Some(file.as_path()));
+        // Too early: no new request; an unchanged file after the interval is not reported.
+        st.request_at(&file, t0 + Duration::from_millis(500));
+        assert!(st.inflight.is_none());
+        st.request_at(&file, t0 + RECHECK);
+        assert_eq!(st.requested_at, Some(t0 + RECHECK));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(st.finished().is_none(), "unchanged: nothing to redraw");
+        // The file changes (size is part of the cache key): the next check reads it and reports it.
+        std::fs::write(&file, b"a longer content than before").unwrap();
+        st.request_at(&file, t0 + RECHECK * 2);
+        assert_eq!(wait(&mut st).as_deref(), Some(file.as_path()), "a changed file is noticed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn capture_lines_only_known_facts() {
         let lines = capture_lines(&entry(CaptureInfo::default()));

@@ -332,7 +332,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     });
     {
         let ctx = ctx.clone();
-        es.on_gesture(move |down| crate::controls_gesture(&mut ctx.borrow_mut(), down));
+        es.on_gesture(move |down| crate::editor_gesture(&mut ctx.borrow_mut(), down));
     }
     let logic = ui.global::<EditorLogic>();
     logic.on_pointer_angle(el::pointer_angle);

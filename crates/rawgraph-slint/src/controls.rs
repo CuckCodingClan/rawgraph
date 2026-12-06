@@ -123,6 +123,16 @@ pub fn row_set_changed<T: PartialEq>(before: &[T], after: &[T]) -> bool {
     before != after
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum RowEdit { Rebuild, Update }
+
+/// What a stored Controls edit does to the model. The value is already stored, so the render and
+/// thumbnails follow in every case; a row that is gone from the new list (index outside it) can
+/// only be handled by a rebuild.
+pub fn row_edit_action(set_changed: bool, row_returned: bool) -> RowEdit {
+    if set_changed || !row_returned { RowEdit::Rebuild } else { RowEdit::Update }
+}
+
 /// What the Controls panel does about a gesture (slider/dial/picker drag) whose widget was
 /// destroyed by a model replacement: the release never arrives, so Live Save, undo commits and
 /// thumbnail refreshes would stay paused. `down` mirrors the Controls' own `gesture(bool)`;
@@ -154,6 +164,41 @@ impl GestureGuard {
         }
         self.replaced = false;
         orphaned
+    }
+}
+
+/// The drag state of the two widget families that report `gesture(bool)`: the Controls (their
+/// models are rebuilt by `refresh_params`/`refresh_group`, which destroys the widget under the
+/// pointer) and the editors (curve, gradient, colour pickers: their widgets survive a refresh). A
+/// rebuild of the Controls models must only end a Controls drag, never an editor drag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gestures {
+    controls: GestureGuard,
+    editor_down: bool,
+}
+
+impl Gestures {
+    pub fn controls_gesture(&mut self, down: bool) {
+        self.controls.gesture(down);
+    }
+
+    pub fn editor_gesture(&mut self, down: bool) {
+        self.editor_down = down;
+    }
+
+    /// A Controls model (params or group rows) was rebuilt.
+    pub fn controls_replaced(&mut self) {
+        self.controls.model_replaced();
+    }
+
+    /// Some drag is on (what keeps Live Save and thumbnail refreshes paused).
+    pub fn any_down(&self) -> bool {
+        self.controls.down || self.editor_down
+    }
+
+    /// Timer: `true` once when a Controls drag was orphaned by a rebuild.
+    pub fn take_orphaned_controls(&mut self) -> bool {
+        self.controls.take_orphaned()
     }
 }
 
@@ -439,6 +484,13 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_edit_without_a_returned_row_still_rebuilds() {
+        assert_eq!(row_edit_action(false, true), RowEdit::Update);
+        assert_eq!(row_edit_action(true, true), RowEdit::Rebuild);
+        assert_eq!(row_edit_action(false, false), RowEdit::Rebuild, "index outside the new row list");
+    }
+
+    #[test]
     fn an_orphaned_drag_is_released_once() {
         let mut g = GestureGuard::default();
         assert!(!g.take_orphaned());
@@ -454,5 +506,25 @@ mod tests {
         g.gesture(false);
         g.model_replaced();
         assert!(!g.take_orphaned());
+    }
+
+    #[test]
+    fn a_controls_rebuild_does_not_end_an_editor_drag() {
+        let mut g = Gestures::default();
+        g.editor_gesture(true);
+        g.controls_replaced();
+        assert!(!g.take_orphaned_controls(), "a curve/gradient/picker drag survives a Controls rebuild");
+        assert!(g.any_down());
+        g.editor_gesture(false);
+        g.controls_gesture(true);
+        g.controls_replaced();
+        assert!(g.take_orphaned_controls(), "a Controls drag whose widget was destroyed ends");
+        assert!(!g.any_down());
+        // A Controls drag orphaned while an editor drag is also on keeps the editor drag.
+        g.editor_gesture(true);
+        g.controls_gesture(true);
+        g.controls_replaced();
+        assert!(g.take_orphaned_controls());
+        assert!(g.any_down());
     }
 }
