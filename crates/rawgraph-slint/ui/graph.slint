@@ -358,10 +358,10 @@ export component GraphPanel inherits Rectangle {
                                 if e.text == Key.DownArrow || e.text == Key.UpArrow {
                                     if GraphState.choices.length > 0 {
                                         GraphState.menu-sel = e.text == Key.DownArrow ? Math.mod(GraphState.menu-sel + 1, GraphState.choices.length) : Math.mod(GraphState.menu-sel + GraphState.choices.length - 1, GraphState.choices.length);
-                                        if GraphState.menu-sel * 24px < -list.viewport-y {
-                                            list.viewport-y = -GraphState.menu-sel * 24px;
-                                        } else if (GraphState.menu-sel + 1) * 24px > -list.viewport-y + list.height {
-                                            list.viewport-y = list.height - (GraphState.menu-sel + 1) * 24px;
+                                        if GraphState.menu-sel * 24px < -list.content-y {
+                                            list.content-y = -GraphState.menu-sel * 24px;
+                                        } else if (GraphState.menu-sel + 1) * 24px > -list.content-y + list.height {
+                                            list.content-y = list.height - (GraphState.menu-sel + 1) * 24px;
                                         }
                                     }
                                     return accept;
@@ -378,7 +378,7 @@ export component GraphPanel inherits Rectangle {
                                 init => { self.focus(); }
                                 edited => {
                                     GraphState.menu-sel = 0;
-                                    list.viewport-y = 0px;
+                                    list.content-y = 0px;
                                     GraphState.query(self.text);
                                 }
                                 accepted => { GraphState.choose(GraphState.menu-sel); }
@@ -397,8 +397,8 @@ export component GraphPanel inherits Rectangle {
                                 y: 38px;
                                 width: parent.width;
                                 height: parent.height - 38px;
-                                viewport-width: self.width;
-                                viewport-height: GraphState.choices.length * 24px;
+                                content-width: self.width;
+                                content-height: GraphState.choices.length * 24px;
                                 for c[i] in GraphState.choices: Rectangle {
                                     x: 0px;
                                     y: i * 24px;

@@ -173,10 +173,10 @@ component ListPane inherits Rectangle {
         if (root.sel >= 0) {
             let top = root.sel * 66px;
             let bottom = top + 64px;
-            if (top < -list.viewport-y) {
-                list.viewport-y = -top;
-            } else if (bottom > -list.viewport-y + list.visible-height) {
-                list.viewport-y = -(bottom - list.visible-height);
+            if (top < -list.content-y) {
+                list.content-y = -top;
+            } else if (bottom > -list.content-y + list.visible-height) {
+                list.content-y = -(bottom - list.visible-height);
             }
         }
     }

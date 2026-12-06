@@ -567,7 +567,7 @@ fn do_delete(ui: &MainWindow, c: &mut Ctx, id: &str) {
 }
 
 /// Reloads the list (cheap query), settles the selection, starts the facts scan and shows everything.
-fn refresh(ui: &MainWindow, c: &Ctx) {
+pub fn refresh(ui: &MainWindow, c: &Ctx) {
     let list = c.app.list();
     let active = c.app.project.as_ref().map(|p| p.uuid().to_owned());
     let todo = STATE.with(|s| {

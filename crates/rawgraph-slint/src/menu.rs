@@ -10,7 +10,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::graph_glue;
 use crate::layout::{LayoutState, Panel};
-use crate::{Shared, MainWindow, ProjectItem, TopMenu, TopMenuItem};
+use crate::{Shared, MainWindow, TopMenu, TopMenuItem};
 
 /// What a menu entry does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,14 +233,9 @@ pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, p
     });
 }
 
+/// Keeps the project manager's list current (the new project appears in it).
 fn show_projects(ui: &MainWindow, c: &crate::Ctx) {
-    match c.app.list() {
-        Ok(list) => {
-            let items: Vec<ProjectItem> = list.into_iter().map(|p| ProjectItem { id: p.id.into(), name: p.name.into(), revision: p.revision as i32 }).collect();
-            ui.set_projects(ModelRc::new(VecModel::from(items)));
-        }
-        Err(e) => ui.set_status(e.into()),
-    }
+    crate::projects::refresh(ui, c);
 }
 
 fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &std::path::Path, action: Action) {
