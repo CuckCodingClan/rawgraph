@@ -85,6 +85,20 @@ impl ImageProvider for PreviewProvider<'_> {
     fn images(&self) -> Vec<ImageId> { self.0.images() }
     fn full_size(&self, id: ImageId) -> Option<(u32, u32)> { self.0.full_size(id) }
     fn lens_profile(&self, id: ImageId) -> Option<LensProfile> { self.0.lens_profile(id) }
+    fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        if let Some(f) = self.0.live_frame(id) { return Some((f.width(), f.height())); }
+        self.0.full_size(id).map(|full| fit_long_edge(full, 1600))
+    }
+}
+
+/// Size a decode with the long edge limited to `edge` has for a file of `full` (never enlarged).
+pub(crate) fn fit_long_edge(full: (u32, u32), edge: u32) -> (u32, u32) {
+    let long = full.0.max(full.1).max(1);
+    if long <= edge {
+        return full;
+    }
+    let k = edge as f64 / long as f64;
+    (((full.0 as f64 * k).round() as u32).max(1), ((full.1 as f64 * k).round() as u32).max(1))
 }
 
 pub struct Provider {

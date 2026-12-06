@@ -128,6 +128,27 @@ fn field(x: f32, y: f32, size: f32, rough: f32, key: u32) -> f32 {
     (n1 + rough * n2) / (1.0 + rough * rough).sqrt()
 }
 
+/// Variance of the mean of the grain over a `scale x scale` box of full-resolution pixels.
+/// The autocorrelation of the smoothstep value noise is modelled per axis as a Gaussian whose
+/// integral is `1.37 size` (measured); the box mean of a separable field has the product of the
+/// per-axis variances. The second octave is half as wide.
+fn box_variance(size: f32, rough: f32, scale: f32) -> f32 {
+    let axis = |a: f32| -> f32 {
+        // (2 / L^2) * integral_0^L (L - u) rho(u) du, midpoint rule.
+        const STEPS: usize = 128;
+        let du = scale / STEPS as f32;
+        let sum: f32 = (0..STEPS)
+            .map(|i| {
+                let u = (i as f32 + 0.5) * du;
+                (scale - u) * (-std::f32::consts::PI * (u / a) * (u / a)).exp()
+            })
+            .sum();
+        2.0 * sum * du / (scale * scale)
+    };
+    let (v1, v2) = (axis(1.37 * size), axis(0.685 * size));
+    (v1 * v1 + rough * rough * v2 * v2) / (1.0 + rough * rough)
+}
+
 /// Sum of the `sub x sub` noise samples of the pixel whose full-resolution corner is (`x0`, `y0`).
 #[inline]
 fn averaged(x0: f32, y0: f32, step: f32, sub: u32, size: f32, rough: f32, key: u32) -> f32 {
@@ -143,9 +164,8 @@ fn averaged(x0: f32, y0: f32, step: f32, sub: u32, size: f32, rough: f32, key: u
 
 /// Variance of the averaged noise (what `grain` multiplies by `k * w`), estimated on a fixed grid
 /// of 32 x 32 positions: a pure function of the parameters, so the result stays deterministic.
-fn averaged_variance(size: f32, rough: f32, scale: f32, sub: u32, key: u32) -> f32 {
+fn averaged_variance(size: f32, rough: f32, scale: f32, sub: u32, key: u32, inv_n: f32) -> f32 {
     let step = scale / sub as f32;
-    let inv_n = 1.0 / (sub * sub) as f32;
     let (mut sum, mut sum2) = (0.0f64, 0.0f64);
     for iy in 0..32 {
         for ix in 0..32 {
@@ -174,11 +194,18 @@ pub fn grain(img: &mut ImageBuf, p: &GrainParams) {
     let k = STRENGTH * amount / 100.0;
     let sub = (scale - 1.0e-3).ceil().clamp(1.0, MAX_SUB as f32) as u32;
     let step = scale / sub as f32;
-    let inv_n = 1.0 / (sub * sub) as f32;
     let base_key = mix32(p.seed.wrapping_add(0x9E37_79B9));
     let keys = [base_key, mix32(base_key ^ 0x0100_0193), mix32(base_key ^ 0x0200_03A7)];
     let channels = if p.colour { 3 } else { 1 };
-    let var = averaged_variance(size, rough, scale, sub, keys[0]);
+    let mut inv_n = 1.0 / (sub * sub) as f32;
+    let mut var = averaged_variance(size, rough, scale, sub, keys[0], inv_n);
+    if scale > sub as f32 && var > 0.0 {
+        // More pixels covered than sampled: the samples are (nearly) independent, so their mean is
+        // too loud; scale it to what averaging every covered pixel would leave.
+        let comp = (box_variance(size, rough, scale) / var).sqrt().min(1.0);
+        inv_n *= comp;
+        var *= comp * comp;
+    }
 
     img.data_mut().par_chunks_exact_mut(w * 4).enumerate().for_each(|(y, row)| {
         for (x, px) in row.chunks_exact_mut(4).enumerate() {
@@ -354,6 +381,39 @@ mod tests {
         let naive = with(p, flat(128, 128, [0.18; 3]));
         let (_, vn) = mean_var(&plane(&naive));
         assert!(vn > 1.5 * v1, "{vn} vs {v1}");
+    }
+
+    fn box_down(src: &ImageBuf, k: u32) -> ImageBuf {
+        let (w, h) = (src.width() / k, src.height() / k);
+        let mut out = ImageBuf::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = 0.0;
+                for dy in 0..k {
+                    for dx in 0..k {
+                        sum += src.data()[(((y * k + dy) * src.width() + x * k + dx) * 4) as usize];
+                    }
+                }
+                let v = sum / (k * k) as f32;
+                out.data_mut()[((y * w + x) * 4) as usize..][..3].fill(v);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn thumbnail_scales_keep_the_box_downscaled_amplitude() {
+        for size in [1.0, 2.0] {
+            let p = GrainParams { amount: 100.0, size, roughness: 50.0, colour: false, seed: 3, scale: 1.0 };
+            let full = with(p, flat(1024, 1024, [0.18; 3]));
+            for k in [8u32, 16] {
+                let expect = mean_var(&plane(&box_down(&full, k))).1;
+                let n = 1024 / k;
+                let preview = with(GrainParams { scale: k as f32, ..p }, flat(n, n, [0.18; 3]));
+                let got = mean_var(&plane(&preview)).1;
+                assert!((got / expect - 1.0).abs() < 0.15, "size {size}, scale {k}: {got} vs {expect}");
+            }
+        }
     }
 
     #[test]

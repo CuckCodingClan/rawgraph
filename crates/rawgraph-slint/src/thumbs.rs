@@ -340,6 +340,12 @@ impl rawgraph_engine::ImageProvider for SmallProvider {
     fn lens_profile(&self, id: rawgraph_core::ImageId) -> Option<rawgraph_core::LensProfile> {
         self.0.lens_profile(id)
     }
+    fn proxy_size(&self, id: rawgraph_core::ImageId) -> Option<(u32, u32)> {
+        if self.0.revision(id) & (1 << 63) != 0 {
+            return rawgraph_engine::ImageProvider::proxy_size(&*self.0, id);
+        }
+        self.0.full_size(id).map(|full| crate::provider::fit_long_edge(full, SIZE))
+    }
 }
 
 /// Renders `images` through `graph` up to `node` at thumbnail size (CPU, small input) and hands

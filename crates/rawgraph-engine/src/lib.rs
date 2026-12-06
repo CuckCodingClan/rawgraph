@@ -2557,7 +2557,7 @@ fn compute(
                 roughness: param("roughness"),
                 colour: node.toggle("colour", image),
                 seed: param("seed").round().clamp(0.0, fx::GRAIN_SEED_MAX as f32) as u32,
-                scale: grain_scale(provider, image),
+                scale: grain_scale(provider, image, &src),
             };
             Ok(modified(&src, |img| fx::grain(img, &params)))
         }
@@ -2634,10 +2634,12 @@ fn compute(
 /// Full-resolution pixels per pixel of the picture the provider delivers for `image` (1 when the
 /// picture is the full file or the sizes are unknown). Grain is defined in full-resolution pixels,
 /// so a reduced preview samples it at this scale; a crop upstream does not change it.
-fn grain_scale(provider: &dyn ImageProvider, image: ImageId) -> f32 {
+///
+/// Never decodes: without a known proxy size the size of the input picture stands in (exact unless
+/// something upstream crops, which then only makes the grain a little coarser in the preview).
+fn grain_scale(provider: &dyn ImageProvider, image: ImageId, input: &ImageBuf) -> f32 {
     let Some((fw, fh)) = provider_full_size(provider, image) else { return 1.0 };
-    let proxy = provider.proxy_size(image).filter(|&(w, h)| w > 0 && h > 0).or_else(|| provider.image(image).ok().map(|i| (i.width(), i.height())));
-    let Some((pw, ph)) = proxy else { return 1.0 };
+    let (pw, ph) = provider.proxy_size(image).filter(|&(w, h)| w > 0 && h > 0).unwrap_or((input.width(), input.height()));
     let scale = fw.max(fh) as f32 / pw.max(ph).max(1) as f32;
     if scale.is_finite() && scale > 0.0 {
         scale
