@@ -1,9 +1,9 @@
 //! Pure graph edits of the canvas that go beyond one `Graph` call: copy/paste with remapping,
 //! grouping, drop-on-wire insertion. Each returns `Err(reason)` and leaves the graph unchanged.
 
-use rawgraph_core::{Edge, Graph, NodeId, Subgraph};
+use rawgraph_core::{Edge, Graph, NodeId, NodeKind, Subgraph};
 
-use crate::graph_view::{P, PASTE_STEP};
+use crate::graph_view::{compatible_port, splice_ports, Conn, P, PASTE_STEP};
 
 /// Where a paste lands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,6 +81,43 @@ pub fn ungroup(graph: &mut Graph, id: NodeId) -> Result<Vec<NodeId>, String> {
 /// Puts `node` (first input, first output) into `edge`.
 pub fn insert_on_wire(graph: &mut Graph, edge: Edge, node: NodeId) -> Result<(), String> {
     graph.splice_edge(edge, node, 0, 0).map_err(|e| format!("Cannot insert: {e}"))
+}
+
+/// Adds a node of `kind` at `pos` (inside group `level`) and wires it: spliced into `splice`, or
+/// connected to the dragged `conn` through the first port of the matching type. Rolls the graph
+/// back on any error.
+pub fn add_linked(graph: &mut Graph, kind: NodeKind, pos: P, level: Option<NodeId>, conn: Option<Conn>, splice: Option<Edge>) -> Result<NodeId, String> {
+    let backup = graph.clone();
+    let result = add_linked_inner(graph, kind, pos, level, conn, splice);
+    if result.is_err() {
+        *graph = backup;
+    }
+    result
+}
+
+fn add_linked_inner(graph: &mut Graph, kind: NodeKind, pos: P, level: Option<NodeId>, conn: Option<Conn>, splice: Option<Edge>) -> Result<NodeId, String> {
+    let splice_at = match splice {
+        Some(e) => Some((e, splice_ports(graph, e, kind, level).ok_or("This node does not fit into the wire")?)),
+        None => None,
+    };
+    let conn_at = match (splice_at, conn) {
+        (None, Some(c)) => Some((c, compatible_port(graph, c, kind).ok_or("No compatible port on this node")?)),
+        _ => None,
+    };
+    let id = graph.add_node(kind, pos);
+    if let Some(open) = level {
+        graph.adopt(open, &[id]).map_err(|e| e.to_string())?;
+    }
+    if let Some((edge, (input, output))) = splice_at {
+        graph.splice_edge(edge, id, input, output).map_err(|e| format!("Cannot insert: {e}"))?;
+    } else if let Some((c, port)) = conn_at {
+        let done = match c {
+            Conn::FromOutput { node, port: from_port } => graph.connect_ports(node, from_port, id, port),
+            Conn::FromInput { node, port: to_port } => graph.connect_ports(id, port, node, to_port),
+        };
+        done.map_err(|e| format!("Cannot connect: {e}"))?;
+    }
+    Ok(id)
 }
 
 #[cfg(test)]
