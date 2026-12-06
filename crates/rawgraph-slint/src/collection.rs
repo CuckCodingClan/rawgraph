@@ -52,6 +52,11 @@ struct Request { generation: u64, graph: Graph, node: NodeId, ids: Vec<ImageId>,
 pub struct Worker {
     tx: Sender<Request>, rx: Receiver<(u64, NodeId, HashSet<ImageId>)>, generation: u64,
     key: Option<Key>, result: Option<(NodeId, HashSet<ImageId>)>,
+    /// (project, edit token, image count, node) of the last `key` computation: while it is
+    /// unchanged the key cannot have changed, so the graph is not serialised again.
+    stamp: Option<(String, u64, usize, Option<NodeId>)>,
+    /// How often `key` was computed (tests).
+    pub keys_computed: usize,
 }
 impl Worker {
     pub fn new() -> Self {
@@ -64,14 +69,29 @@ impl Worker {
                 if results.send((r.generation, r.node, members)).is_err() { break; }
             }
         });
-        Self { tx, rx, generation: 0, key: None, result: None }
+        Self { tx, rx, generation: 0, key: None, result: None, stamp: None, keys_computed: 0 }
     }
     pub fn members(&self, node: Option<NodeId>) -> Option<&HashSet<ImageId>> {
         self.result.as_ref().filter(|(n, _)| Some(*n) == node).map(|(_, m)| m)
     }
-    pub fn update(&mut self, project: Option<&rawgraph_project::Project>, node: Option<NodeId>) -> bool {
-        let Some(p) = project else { self.key = None; self.result = None; self.generation += 1; return false };
-        let key = key(p, node);
+    /// `token` changes with every project edit (`App::token`); the key is only recomputed then.
+    pub fn update(&mut self, project: Option<&rawgraph_project::Project>, node: Option<NodeId>, token: u64) -> bool {
+        let Some(p) = project else { self.key = None; self.stamp = None; self.result = None; self.generation += 1; return false };
+        let stamp = (p.uuid().to_owned(), token, p.images().len(), node);
+        let mut changed = false;
+        if self.stamp.as_ref() != Some(&stamp) {
+            self.stamp = Some(stamp);
+            self.keys_computed += 1;
+            let key = key(p, node);
+            changed = self.request(p, node, key);
+        }
+        while let Ok((generation, node, members)) = self.rx.try_recv() {
+            if generation == self.generation { self.result = Some((node, members)); changed = true; }
+        }
+        changed
+    }
+
+    fn request(&mut self, p: &rawgraph_project::Project, node: Option<NodeId>, key: Key) -> bool {
         let mut changed = false;
         if self.key.as_ref() != Some(&key) {
             if self.key.as_ref().is_none_or(|old| old.node != node || old.project != key.project) { self.result = None; changed = true; }
@@ -87,9 +107,6 @@ impl Worker {
                 let _ = self.tx.send(Request { generation: self.generation, graph: p.graph.clone(), node, ids, captures });
             }
             self.key = Some(key);
-        }
-        while let Ok((generation, node, members)) = self.rx.try_recv() {
-            if generation == self.generation { self.result = Some((node, members)); changed = true; }
         }
         changed
     }
@@ -141,6 +158,24 @@ mod tests {
         assert_eq!(membership_graph(&graph), original);
         graph.node_mut(filter).unwrap().set_param("max", ImageId(0), 400.0);
         assert_ne!(membership_graph(&graph), original);
+    }
+
+    #[test]
+    fn key_is_not_recomputed_without_edits() {
+        let mut worker = Worker::new();
+        let mut project = rawgraph_project::Project::new();
+        let node = project.graph.children(None).first().copied();
+        worker.update(Some(&project), node, 0);
+        worker.update(Some(&project), node, 0);
+        worker.update(Some(&project), node, 0);
+        assert_eq!(worker.keys_computed, 1, "same token, node and image count: cached");
+        worker.update(Some(&project), node, 1);
+        assert_eq!(worker.keys_computed, 2, "an edit recomputes it");
+        worker.update(Some(&project), None, 1);
+        assert_eq!(worker.keys_computed, 3, "another node recomputes it");
+        project.graph.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        worker.update(Some(&project), None, 2);
+        assert_eq!(worker.keys_computed, 4);
     }
 
     #[test]
