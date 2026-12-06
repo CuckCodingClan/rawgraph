@@ -1,0 +1,31 @@
+[package]
+name = "rawgraph-vcam-source"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "RawGraph virtual camera: Windows Media Foundation media source (in-proc COM DLL loaded by the Frame Server)"
+
+[lib]
+# cdylib = the COM DLL (rawgraph_vcam_source.dll); rlib = used by the unit tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rawgraph-vcam-proto = { path = "../rawgraph-vcam-proto" }
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Variant",
+] }

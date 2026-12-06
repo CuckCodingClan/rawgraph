@@ -21,6 +21,8 @@ $RepoRoot = Split-Path -Parent $PkgDir
 $Cargo    = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
 $TargetDir = Join-Path $env:LOCALAPPDATA 'rawgraph\target-dist'
 $BuiltExe = Join-Path $TargetDir 'release\rawgraph-app.exe'
+# Virtual webcam media source: COM DLL loaded by the Windows Frame Server (static CRT, needs no runtime).
+$BuiltVcam = Join-Path $TargetDir 'release\rawgraph_vcam_source.dll'
 
 function Fail([string]$msg) { Write-Host "ERROR: $msg" -ForegroundColor Red; throw $msg }
 
@@ -194,7 +196,7 @@ if (-not $SkipBuild) {
     try {
         Push-Location $RepoRoot
         while ($true) {
-            & $Cargo build --release -p rawgraph-app -j 8
+            & $Cargo build --release -p rawgraph-app -p rawgraph-vcam-source -j 8
             if ($LASTEXITCODE -eq 0) { break }
             if ((Get-Date) -ge $deadline) { Fail "cargo build failed (exit $LASTEXITCODE)" }
             Write-Host 'Build failed, retrying in 60 s ...' -ForegroundColor Yellow
@@ -210,6 +212,9 @@ if (-not $SkipBuild) {
 if (-not (Test-Path $BuiltExe)) { Fail "no exe at $BuiltExe (run without -SkipBuild first). Licence files were collected in $Stage." }
 $Exe = Join-Path $Stage 'RawGraph.exe'
 Copy-Item -LiteralPath $BuiltExe -Destination $Exe
+if (-not (Test-Path $BuiltVcam)) { Fail "no virtual camera DLL at $BuiltVcam (run without -SkipBuild first)." }
+$VcamDll = Join-Path $Stage 'rawgraph_vcam_source.dll'
+Copy-Item -LiteralPath $BuiltVcam -Destination $VcamDll
 
 # ---- (c) dumpbin check ---------------------------------------------------
 $dumpbin = $null
@@ -232,6 +237,15 @@ if ($dumpbin) {
     $bad = @($deps | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|api-ms-win-crt-|ucrtbase\.dll|VCOMP|CONCRT)' })
     if ($bad.Count -gt 0) { Fail ("RawGraph.exe imports the C/C++ runtime ({0}); the static CRT link did not take effect. Check RUSTFLAGS / .cargo\config.toml." -f ($bad -join ', ')) }
     Write-Host 'dumpbin: no VC runtime / UCRT imports.' -ForegroundColor Green
+    # The camera DLL runs inside the Frame Server service: same rule, and it must export the COM entry points.
+    $vdeps = @(& $dumpbin /dependents $VcamDll | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' })
+    $vbad = @($vdeps | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|api-ms-win-crt-|ucrtbase\.dll|VCOMP|CONCRT)' })
+    if ($vbad.Count -gt 0) { Fail ("rawgraph_vcam_source.dll imports the C/C++ runtime ({0}); static CRT link did not take effect." -f ($vbad -join ', ')) }
+    $vexp = (& $dumpbin /exports $VcamDll) -join "`n"
+    foreach ($sym in 'DllGetClassObject','DllCanUnloadNow','DllRegisterServer','DllUnregisterServer') {
+        if ($vexp -notmatch $sym) { Fail "rawgraph_vcam_source.dll does not export $sym" }
+    }
+    Write-Host 'dumpbin: rawgraph_vcam_source.dll has no VC runtime imports and exports the 4 COM entry points.' -ForegroundColor Green
 } else {
     Write-Host 'WARNING: dumpbin.exe not found; runtime-import check skipped.' -ForegroundColor Yellow
 }
