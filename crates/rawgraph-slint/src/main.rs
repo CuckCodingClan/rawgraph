@@ -23,6 +23,7 @@ mod history;
 mod keywords;
 mod layout;
 mod live_save;
+mod menu;
 mod metadata;
 mod panels;
 mod provider;
@@ -686,6 +687,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let _clean_feed_timer = clean_feed::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
+    menu::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
     ui.on_toggle_panel({
         let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
         move |index| {
