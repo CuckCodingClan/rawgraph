@@ -29,6 +29,9 @@ const T_MIN: f32 = 0.1;
 const ADD_MAX: f32 = 0.6;
 /// Smallest atmospheric-light channel (scene-linear), avoids division by ~0 in night scenes.
 const A_MIN: f32 = 0.05;
+/// Largest luminance of the atmospheric light (scene-linear). Haze is a veil at most about paper white;
+/// anything brighter in the dark-channel peaks is a light source, not air.
+const A_MAX: f32 = 1.5;
 
 /// Sliding-window minimum (window `2r + 1`, shrinking at the borders) of `line` into `out`.
 fn min_line(line: &[f32], r: usize, out: &mut [f32]) {
@@ -134,29 +137,28 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
     let gw = ((w as f32 * scale).round() as usize).max(1);
     let gh = ((h as f32 * scale).round() as usize).max(1);
     let gl = gw.max(gh) as f32;
-    // Per cell: block minimum per channel, block mean colour, block mean guide.
-    let mut mins = vec![0.0f32; gw * gh * 3];
+    // Per cell: block mean colour and block mean guide. The dark channel is built from the cell
+    // MEANS (not the minimum of the raw pixels), so the number of noisy pixels behind a cell does
+    // not change the result: a 6000 px export and a 1600 px preview give the same dark channel.
     let mut means = vec![0.0f32; gw * gh * 3];
     let mut guide = vec![0.0f32; gw * gh];
     let data = img.data();
-    mins.par_chunks_exact_mut(gw * 3)
-        .zip(means.par_chunks_exact_mut(gw * 3))
+    means
+        .par_chunks_exact_mut(gw * 3)
         .zip(guide.par_chunks_exact_mut(gw))
         .enumerate()
-        .for_each(|(gy, ((mrow, arow), grow))| {
+        .for_each(|(gy, (arow, grow))| {
             let y0 = gy * h / gh;
             let y1 = ((gy + 1) * h / gh).max(y0 + 1).min(h);
             for gx in 0..gw {
                 let x0 = gx * w / gw;
                 let x1 = ((gx + 1) * w / gw).max(x0 + 1).min(w);
-                let mut mn = [f32::MAX; 3];
                 let mut sum = [0.0f64; 3];
                 let mut gs = 0.0f64;
                 for y in y0..y1 {
                     for px in data[(y * w + x0) * 4..(y * w + x1) * 4].chunks_exact(4) {
                         let c = [clean(px[0]), clean(px[1]), clean(px[2])];
                         for k in 0..3 {
-                            mn[k] = mn[k].min(c[k]);
                             sum[k] += c[k] as f64;
                         }
                         gs += perceptual(luma(c[0], c[1], c[2])) as f64;
@@ -164,25 +166,44 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
                 }
                 let inv = 1.0 / ((x1 - x0) * (y1 - y0)) as f64;
                 for k in 0..3 {
-                    mrow[gx * 3 + k] = mn[k];
                     arow[gx * 3 + k] = (sum[k] * inv) as f32;
                 }
                 grow[gx] = (gs * inv) as f32;
             }
         });
 
+    // Denoise the cell means a little (5 x 5 cells, about 0.5 % of the long edge): sensor noise otherwise
+    // biases the brightest dark-channel cells differently for different source sizes.
+    let n = gw * gh;
+    let mut sm = vec![0.0f32; n * 3];
+    for k in 0..3 {
+        let plane: Vec<f32> = means.chunks_exact(3).map(|m| m[k]).collect();
+        for (o, v) in sm.chunks_exact_mut(3).zip(box_mean(&plane, gw, gh, 2)) {
+            o[k] = v;
+        }
+    }
+    let means = sm;
     let r_patch = ((PATCH_FRAC * gl).round() as usize).max(1);
     // Atmospheric light from the brightest cells of the patch dark channel.
-    let dark0: Vec<f32> = mins.chunks_exact(3).map(|m| m[0].min(m[1]).min(m[2])).collect();
+    let dark0: Vec<f32> = means.chunks_exact(3).map(|m| m[0].min(m[1]).min(m[2])).collect();
     let dark = min_filter(&dark0, gw, gh, r_patch);
     let mut order: Vec<usize> = (0..gw * gh).collect();
     let top = ((gw * gh) as f32 * AIR_FRAC).ceil().max(1.0) as usize;
     let top = top.min(order.len());
     order.select_nth_unstable_by(top - 1, |&a, &b| dark[b].total_cmp(&dark[a]));
+    // Robust cap on the luminance of the light: the 99th percentile of the cell luminances, at most
+    // A_MAX. Bright cells (sun, lamps, values far above 1) are scaled down to it before averaging, so
+    // a few hot cells cannot push A up (t -> 1, slider dead) or drag glare into added haze.
+    let mut lums: Vec<f32> = means.chunks_exact(3).map(|m| luma(m[0], m[1], m[2])).collect();
+    let k99 = ((lums.len() as f32 * 0.99) as usize).min(lums.len() - 1);
+    let cap = lums.select_nth_unstable_by(k99, |a, b| a.total_cmp(b)).1.clamp(A_MIN, A_MAX);
     let mut air = [0.0f64; 3];
     for &i in &order[..top] {
+        let m = &means[i * 3..i * 3 + 3];
+        let l = luma(m[0], m[1], m[2]);
+        let f = if l > cap { cap / l } else { 1.0 };
         for (k, a) in air.iter_mut().enumerate() {
-            *a += means[i * 3 + k] as f64;
+            *a += (m[k] * f) as f64;
         }
     }
     let air: [f32; 3] = [0, 1, 2].map(|k| ((air[k] / top as f64) as f32).max(A_MIN));
@@ -191,13 +212,12 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
     }
 
     // Transmission estimate t0 = 1 - omega * patch-min(min_c(I_c / A_c)).
-    let dn0: Vec<f32> = mins.chunks_exact(3).map(|m| (m[0] / air[0]).min(m[1] / air[1]).min(m[2] / air[2])).collect();
+    let dn0: Vec<f32> = means.chunks_exact(3).map(|m| (m[0] / air[0]).min(m[1] / air[1]).min(m[2] / air[2])).collect();
     let dn = min_filter(&dn0, gw, gh, r_patch);
     let t0: Vec<f32> = dn.iter().map(|&d| (1.0 - omega * d).clamp(0.0, 1.0)).collect();
 
     // Guided filter of t0 with the guide image (fast variant: coefficients on the grid).
     let r_g = ((GUIDE_FRAC * gl).round() as usize).max(1);
-    let n = gw * gh;
     let gg: Vec<f32> = guide.iter().map(|g| g * g).collect();
     let gt: Vec<f32> = guide.iter().zip(&t0).map(|(g, t)| g * t).collect();
     let (m_g, m_t) = (box_mean(&guide, gw, gh, r_g), box_mean(&t0, gw, gh, r_g));
@@ -399,6 +419,65 @@ mod tests {
         let b = dehaze(&small, amount);
         let mean = a.data().chunks_exact(4).map(|p| p[0] + p[1] + p[2]).sum::<f32>() / (3.0 * (a.data().len() / 4) as f32);
         mean_abs_err(&a, &b) / mean.max(0.05)
+    }
+
+    /// Deterministic gaussian noise (LCG + Box-Muller) of standard deviation `sigma` on all colour channels.
+    fn add_noise(img: &mut ImageBuf, sigma: f32) {
+        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((s >> 40) as f32 + 0.5) / 16_777_216.0
+        };
+        for px in img.data_mut().chunks_exact_mut(4) {
+            for v in px.iter_mut().take(3) {
+                let (u1, u2) = (next(), next());
+                *v = (*v + sigma * (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos()).max(0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn noisy_preview_and_export_agree() {
+        let (_, mut full) = scene(3000, 2250, 0.6, [0.8, 0.85, 0.9]);
+        add_noise(&mut full, 0.05);
+        let small = reduce(&full, 4);
+        for amount in [70.0, -50.0] {
+            let a = reduce(&dehaze(&full, amount), 4);
+            let b = dehaze(&small, amount);
+            let mean = a.data().chunks_exact(4).map(|p| p[0] + p[1] + p[2]).sum::<f32>() / (3.0 * (a.data().len() / 4) as f32);
+            let gap = mean_abs_err(&a, &b) / mean;
+            assert!(gap < 0.015, "amount {amount}: {gap}");
+        }
+    }
+
+    #[test]
+    fn a_few_hot_cells_do_not_change_the_strength() {
+        let (_, plain) = scene(960, 720, 0.55, [0.8, 0.85, 0.9]);
+        let mut hot = plain.clone();
+        let mut is_hot = vec![false; 960 * 720];
+        for (bx, by) in [(100usize, 100usize), (500, 300), (800, 600)] {
+            for y in by..by + 2 {
+                for x in bx..bx + 2 {
+                    is_hot[y * 960 + x] = true;
+                    hot.data_mut()[(y * 960 + x) * 4..(y * 960 + x) * 4 + 3].fill(50.0);
+                }
+            }
+        }
+        let change = |src: &ImageBuf, amount: f32| {
+            let out = dehaze(src, amount);
+            let (mut sum, mut n) = (0.0f64, 0usize);
+            for (i, (o, s)) in out.data().chunks_exact(4).zip(src.data().chunks_exact(4)).enumerate() {
+                if !is_hot[i] {
+                    sum += (0..3).map(|k| (o[k] - s[k]).abs() as f64).sum::<f64>();
+                    n += 3;
+                }
+            }
+            sum / n as f64
+        };
+        for amount in [80.0, -80.0] {
+            let (a, b) = (change(&plain, amount), change(&hot, amount));
+            assert!(((a - b) / a).abs() < 0.10, "amount {amount}: {a} vs {b}");
+        }
     }
 
     #[test]
