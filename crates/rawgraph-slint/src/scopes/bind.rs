@@ -263,7 +263,7 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
         let (shared, weak) = (shared.clone(), ui.as_weak());
         move |i| {
             if let (Some(ui), Some(kind)) = (weak.upgrade(), Kind::from_index(i)) {
-                update(&ui, &shared, |p| p.focus = kind);
+                update(&ui, &shared, |p| { p.focus = kind; p.slots[0].kind = kind; });
             }
         }
     });
