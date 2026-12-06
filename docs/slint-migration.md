@@ -230,3 +230,7 @@ render worker coalesces (latest wins). The viewer image of a Live Capture node i
 (`capture::view_image`, same rule as egui's `image_for_target`). Stop keeps the last frame; project switch clears all.
 Not yet in Slint: monitor region drag preview (`LiveNode::thumb`/`set_region` are ready), project switch from other
 paths than `show_project`, deleting a node while streaming is handled by `LiveCaptures::sync` each tick.
+
+## Virtual Webcam (`rawgraph-vcam`)
+
+The Virtual Webcam node has its own Controls section in both frontends (`rawgraph-slint/src/vcam.rs` + `ui/vcam.slint`, `rawgraph-app/src/vcam_ui.rs`) over the shared toolkit-free `Vcam` runtime; see [Virtual Webcam](virtual-webcam.md). It renders on its own thread from a graph snapshot pushed by a UI timer, so it does not touch the viewer render worker.

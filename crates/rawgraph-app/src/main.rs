@@ -6,6 +6,7 @@ mod app;
 mod autosave;
 mod brush_logic;
 mod live_capture;
+mod vcam_ui;
 mod cli;
 mod clock;
 mod collection;

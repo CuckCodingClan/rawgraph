@@ -128,6 +128,9 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
     let Some(kind) = session.project.graph.node(id).map(|n| n.kind) else { return };
     let image = if kind == NodeKind::Draw { session.draw_image(id, session.current_image()) } else { session.current_image() };
     let specs = kind.params();
+    if kind == NodeKind::VirtualWebcam {
+        crate::vcam_ui::section(ui, session, id);
+    }
     if kind == NodeKind::LiveCapture {
         crate::live_capture::section(ui, session, id);
     } else if specs.is_empty() {
@@ -137,7 +140,7 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
         // A Source and a Merge only have collection-level settings, which cannot differ per image.
         let mut mode = session.project.graph.node(id).map_or(Mode::All, |n| n.mode);
         let before = mode;
-        if session.project.graph.parent_of(id).is_none() && !matches!(kind, NodeKind::Source | NodeKind::Merge) {
+        if session.project.graph.parent_of(id).is_none() && !matches!(kind, NodeKind::Source | NodeKind::Merge | NodeKind::VirtualWebcam) {
             ui.horizontal(|ui| {
                 ui.label("Mode");
                 ui.selectable_value(&mut mode, Mode::All, "All").on_hover_text("One set of values for every image");

@@ -1,0 +1,59 @@
+import { Theme } from "types.slint";
+
+// State of the Virtual Webcam section of the Controls panel; src/vcam.rs fills it and handles the
+// callbacks. Nothing is published until `toggle` (Start) is invoked by the user.
+export global VcamState {
+    in property <bool> shown;
+    // This node's camera runs: the button reads Stop.
+    in property <bool> running;
+    in property <bool> can-start;
+    // Offer "Install camera driver" (registered with an administrator confirmation).
+    in property <bool> install-shown;
+    in property <string> status;
+    in property <string> rate;
+    in property <string> error;
+    callback toggle();
+    callback install();
+}
+
+component VcamButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> accent;
+    callback clicked;
+    height: 1.7rem;
+    border-radius: 0.25rem;
+    background: !root.enabled ? Theme.bg : root.accent ? Theme.accent : ta.has-hover ? #3a3d46 : Theme.line;
+    Text {
+        text: root.text;
+        color: !root.enabled ? Theme.dim : root.accent ? #101114 : Theme.text;
+        font-size: 0.9rem;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Start/Stop, driver install and status of the selected Virtual Webcam node.
+export component VcamPanel inherits VerticalLayout {
+    spacing: 0.35rem;
+    Text {
+        text: "Publishes this node's picture as the camera \"RawGraph\" (Windows 11, up to 1920 x 1080) once you press Start. Nothing is sent or saved.";
+        color: Theme.dim;
+        font-size: 0.8rem;
+        wrap: word-wrap;
+    }
+    if VcamState.install-shown: VcamButton {
+        text: "Install camera driver";
+        clicked => { VcamState.install(); }
+    }
+    VcamButton {
+        text: VcamState.running ? "Stop" : "Start";
+        accent: !VcamState.running;
+        enabled: VcamState.running || VcamState.can-start;
+        clicked => { VcamState.toggle(); }
+    }
+    Text { text: VcamState.status; color: Theme.text; font-size: 0.85rem; wrap: word-wrap; }
+    if VcamState.rate != "": Text { text: VcamState.rate; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+    if VcamState.error != "": Text { text: VcamState.error; color: #ff786e; font-size: 0.85rem; wrap: word-wrap; }
+}

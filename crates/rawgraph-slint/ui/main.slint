@@ -12,12 +12,13 @@ import { GalleryInfo } from "gallery_info.slint";
 import { MetadataPanel } from "metadata.slint";
 import { GraphPanel, GraphState } from "graph.slint";
 import { CaptureState } from "capture.slint";
+import { VcamState } from "vcam.slint";
 import { Icons, RgIcon, IconButton, PanelHeader, Splitter } from "widgets.slint";
 import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState }
+export { ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState }
 
 component Row inherits Rectangle {
     in property <string> text;
