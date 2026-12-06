@@ -5183,6 +5183,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawgraph-vcam-proto"
+version = "26.11.3"
+
+[[package]]
 name = "rawler"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
