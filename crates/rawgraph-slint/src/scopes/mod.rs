@@ -17,6 +17,7 @@ mod raster;
 mod sched;
 mod view;
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -28,6 +29,13 @@ use sched::{Poll, Scheduler};
 
 pub use bind::{init, set_resample_hook};
 use sched::FAST_STEP;
+
+static LAST_MS: AtomicU32 = AtomicU32::new(0);
+
+/// Milliseconds the scope thread needed for its last analysis (status bar); 0 before the first one.
+pub fn last_ms() -> u32 {
+    LAST_MS.load(Ordering::Relaxed)
+}
 
 /// A frame for the scopes and the pixel step it was already sampled with (1 = every pixel).
 pub struct Sampled {
@@ -113,7 +121,9 @@ fn spawn_thread(shared: Arc<Shared>, deliver: impl Fn(view::Frame) + Send + 'sta
                             continue;
                         }
                         drop(inner);
+                        let started = Instant::now();
                         let prepared = analyze_panes(&item.image, &panel.prepare_settings(step), item.step > 1);
+                        LAST_MS.store(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32, Ordering::Relaxed);
                         deliver(view::frame_from(&panel, &prepared));
                         cached = Some((panel.clone(), prepared));
                         done = Some((ptr, panel));

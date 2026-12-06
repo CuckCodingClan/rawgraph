@@ -118,7 +118,7 @@ pub static MENUS: &[Menu] = &[
             off("view.scopes-position", "Scopes position", ""),
             SEP,
             act("view.reset-layout", "Reset layout", ""),
-            off("view.settings", "Settings…", ""),
+            act("view.settings", "Settings…", ""),
         ],
     },
     Menu {
@@ -131,7 +131,7 @@ pub static MENUS: &[Menu] = &[
     Menu {
         title: "Help",
         items: &[
-            off("help.shortcuts", "Shortcuts", ""),
+            act("help.shortcuts", "Shortcuts", ""),
             act("help.about", "About", ""),
         ],
     },
@@ -161,6 +161,8 @@ pub enum Action {
     CleanFeed,
     MissingOnly,
     ResetLayout,
+    Settings,
+    Shortcuts,
     About,
 }
 
@@ -191,6 +193,8 @@ pub fn parse(id: &str) -> Option<Action> {
         "view.clean-feed" => Action::CleanFeed,
         "view.missing-only" => Action::MissingOnly,
         "view.reset-layout" => Action::ResetLayout,
+        "view.settings" => Action::Settings,
+        "help.shortcuts" => Action::Shortcuts,
         "help.about" => Action::About,
         _ => return None,
     })
@@ -254,10 +258,18 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         }
         return;
     }
+    if action == Action::Settings {
+        ui.global::<crate::SettingsState>().set_open(true);
+        return;
+    }
+    if action == Action::Shortcuts {
+        crate::shortcuts::open(ui);
+        return;
+    }
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
-        Action::ProjectLibrary | Action::CleanFeed => {}
+        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts => {}
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::NewProject => {
             if let Err(e) = c.app.flush() {

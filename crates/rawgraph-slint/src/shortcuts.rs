@@ -1,0 +1,143 @@
+//! Help > Shortcuts: the keys the Slint app really handles (graph_glue.rs `key`, gallery.rs `key_command` / `step`,
+//! ui/viewer.slint, ui/clean_feed.slint, the menu items). The table is data; the tests tie the gallery rows to
+//! the real key handler so a changed key cannot stay listed wrongly.
+
+use slint::{ComponentHandle, ModelRc, VecModel};
+
+use crate::{MainWindow, ShortcutRow, ShortcutsState};
+
+/// One group: its title and `(keys, what it does)` rows.
+pub struct Group {
+    pub title: &'static str,
+    pub rows: &'static [(&'static str, &'static str)],
+}
+
+pub static GROUPS: &[Group] = &[
+    Group {
+        title: "Gallery and viewer (the picture or the gallery has focus)",
+        rows: &[
+            ("Left / Right", "Previous / next image"),
+            ("Up / Down", "One gallery row up / down"),
+            ("Home / End", "First / last image"),
+            ("0 - 5", "Rating (0 clears)"),
+            ("P / X / U", "Pick / reject / remove the flag"),
+            ("6 7 8 9", "Colour label red / yellow / green / blue (same key again clears)"),
+            ("Click", "Toggle Fit and the zoom of the last chosen preset"),
+            ("Double-click", "Fit"),
+            ("Mouse wheel", "Previous / next image"),
+            ("Ctrl + wheel", "Zoom around the pointer"),
+            ("Drag", "Pan (also from Fit)"),
+            ("Ctrl+0", "Fit"),
+            ("Ctrl+1", "100 %"),
+            ("Ctrl++ / Ctrl+-", "Zoom in / out"),
+        ],
+    },
+    Group {
+        title: "Node graph (the graph has focus)",
+        rows: &[
+            ("Ctrl+Space, Tab", "Search and add a node (on a selected wire: splice it in)"),
+            ("Double-click empty space", "Search and add a node at the pointer"),
+            ("Right-click", "Add node menu / node menu"),
+            ("Drag from a port", "Connect; drop on empty space to search a compatible node"),
+            ("Double-click a wire", "Delete the connection"),
+            ("Double-click a group", "Open the group"),
+            ("Enter", "Open the selected group"),
+            ("Esc", "Drop the wire selection, then leave the open group"),
+            ("Shift/Ctrl+click, drag on empty space", "Add to the selection, rubber band"),
+            ("Ctrl+A", "Select all nodes"),
+            ("Ctrl+C / X / V", "Copy / cut / paste nodes"),
+            ("Ctrl+D", "Bypass the selected nodes (on / off)"),
+            ("Ctrl+G / Ctrl+Shift+G", "Group / ungroup the selection"),
+            ("Delete, Backspace", "Delete the selected wire or nodes"),
+            ("Ctrl+Z", "Undo (graph edits)"),
+            ("Ctrl+Y, Ctrl+Shift+Z", "Redo"),
+            ("Middle-drag, Space+drag", "Pan the graph"),
+            ("Scroll", "Zoom the graph around the pointer"),
+        ],
+    },
+    Group {
+        title: "Controls",
+        rows: &[
+            ("Double-click a slider or dial", "Reset to the default"),
+            ("Arrow keys on a slider", "Fine steps"),
+            ("Home / End on a slider", "Minimum / maximum"),
+        ],
+    },
+    Group {
+        title: "Windows",
+        rows: &[
+            ("Esc", "Close Settings, Shortcuts or the project library"),
+            ("Top bar buttons", "Show or hide Gallery, Controls, Metadata and Scopes"),
+            ("F, double-click, Esc (clean feed)", "Fullscreen on / off, close the clean feed"),
+            ("Top menu", "File, Edit, Graph, View, Library, Help; shortcuts are shown next to the items"),
+        ],
+    },
+];
+
+/// The flat rows the window shows (a header row before every group).
+pub fn rows() -> Vec<ShortcutRow> {
+    let mut out = Vec::new();
+    for g in GROUPS {
+        out.push(ShortcutRow { header: true, keys: "".into(), what: g.title.into() });
+        for (keys, what) in g.rows {
+            out.push(ShortcutRow { header: false, keys: (*keys).into(), what: (*what).into() });
+        }
+    }
+    out
+}
+
+/// Fills the window's rows; called once.
+pub fn install(ui: &MainWindow) {
+    ui.global::<ShortcutsState>().set_rows(ModelRc::new(VecModel::from(rows())));
+}
+
+/// Help > Shortcuts.
+pub fn open(ui: &MainWindow) {
+    ui.global::<ShortcutsState>().set_open(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gallery::{key_command, step, Command, KEY_END, KEY_HOME, KEY_LEFT, KEY_RIGHT};
+    use rawgraph_project::{ColorLabel, Flag};
+
+    #[test]
+    fn every_group_and_row_has_text() {
+        assert!(!GROUPS.is_empty());
+        for g in GROUPS {
+            assert!(!g.title.is_empty() && !g.rows.is_empty());
+            for (k, d) in g.rows {
+                assert!(!k.is_empty() && !d.is_empty(), "{k:?} / {d:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rows_have_one_header_per_group() {
+        let flat = rows();
+        assert_eq!(flat.iter().filter(|r| r.header).count(), GROUPS.len());
+        assert_eq!(flat.len(), GROUPS.len() + GROUPS.iter().map(|g| g.rows.len()).sum::<usize>());
+        assert!(flat[0].header);
+    }
+
+    #[test]
+    fn listed_gallery_keys_are_the_real_ones() {
+        for n in 0..=5u8 {
+            assert!(matches!(key_command(&n.to_string()), Some(Command::Rating(r)) if r == n), "rating {n}");
+        }
+        assert!(matches!(key_command("p"), Some(Command::Flag(Flag::Pick))));
+        assert!(matches!(key_command("x"), Some(Command::Flag(Flag::Reject))));
+        assert!(matches!(key_command("u"), Some(Command::Flag(Flag::None))));
+        let labels: Vec<_> = ["6", "7", "8", "9"].iter().map(|k| key_command(k)).collect();
+        let want = [ColorLabel::Red, ColorLabel::Yellow, ColorLabel::Green, ColorLabel::Blue];
+        for (got, want) in labels.iter().zip(want) {
+            assert!(matches!(got, Some(Command::ToggleLabel(l)) if *l == want));
+        }
+        assert!(key_command("7").is_some() && key_command("a").is_none(), "only the listed keys are commands");
+        assert_eq!(step(KEY_LEFT, Some(2), 5), Some(1));
+        assert_eq!(step(KEY_RIGHT, Some(2), 5), Some(3));
+        assert_eq!(step(KEY_HOME, Some(2), 5), Some(0));
+        assert_eq!(step(KEY_END, Some(2), 5), Some(4));
+    }
+}
