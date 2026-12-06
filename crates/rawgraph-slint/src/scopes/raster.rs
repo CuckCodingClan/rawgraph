@@ -37,6 +37,17 @@ impl Raw {
         }
     }
 
+    /// Make the trace neutral white/grey: the shared mono tint `LUMA_TINT` (0.72, 1.0, 0.78) has a green
+    /// cast, so red and blue are set to the alpha (= the brightest channel = green) of every pixel.
+    pub fn neutralise(&mut self) {
+        for p in self.rgba.as_chunks_mut::<4>().0.iter_mut() {
+            let v = p[3];
+            p[0] = v;
+            p[1] = v;
+            p[2] = v;
+        }
+    }
+
     /// Premultiplied buffer for `Image::from_rgba8_premultiplied`.
     pub fn to_buffer(&self) -> SharedPixelBuffer<Rgba8Pixel> {
         SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&self.rgba, self.width as u32, self.height as u32)
@@ -149,6 +160,23 @@ mod tests {
         let above = (5 + 2) * 4;
         assert_eq!(&raw.rgba[above..above + 2], &[70, 35]);
         assert_eq!(raw.rgba[above + 3], 70);
+    }
+
+    #[test]
+    fn mono_trace_pixels_are_neutral_after_neutralise() {
+        use rawgraph_scope_prep::render::{layers_to_rgba_glow, Layer};
+        let counts: Vec<u32> = (0..16).map(|i| i * 7).collect();
+        let layers = [Layer { counts: &counts, tint: rawgraph_scope_prep::LUMA_TINT }];
+        let rgba = layers_to_rgba_glow(&layers, 4, 4, 1.0, 105, true);
+        let raw = Raw { width: 4, height: 4, rgba };
+        assert!(raw.rgba.as_chunks::<4>().0.iter().any(|p| p[1].abs_diff(p[0]) > 2), "the shared tint is green");
+        let mut raw = raw;
+        raw.glow();
+        raw.neutralise();
+        assert!(raw.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+        for p in raw.rgba.as_chunks::<4>().0 {
+            assert!(p[0].abs_diff(p[1]) <= 2 && p[1].abs_diff(p[2]) <= 2, "{p:?}");
+        }
     }
 
     #[test]
