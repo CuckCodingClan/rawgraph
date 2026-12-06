@@ -24,6 +24,8 @@ export global StatusState {
     in property <string> hint-tip;
     in property <bool> hint-click;
     in property <string> save-tip;
+    // Running File > Export…: "Exporting 3 / 10 · name" (empty when none runs).
+    in property <string> export-text;
     callback cancel-scan();
     callback dismiss-hint();
 }
@@ -116,6 +118,15 @@ export component StatusBar inherits Rectangle {
             font-size: Theme.font-s;
             vertical-alignment: center;
             horizontal-stretch: 0;
+        }
+        if StatusState.export-text != "": Text {
+            text: StatusState.export-text;
+            color: Theme.accent;
+            font-size: Theme.font-s;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 0;
+            max-width: 320px;
         }
         if StatusState.model-text != "": Text {
             text: StatusState.model-text;

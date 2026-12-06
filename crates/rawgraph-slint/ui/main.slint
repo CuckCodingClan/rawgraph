@@ -13,6 +13,7 @@ import { AppMenuBar, TopMenu, TopMenuItem } from "menubar.slint";
 import { StatusBar, StatusState } from "statusbar.slint";
 import { SettingsWindow, SettingsState } from "settings.slint";
 import { ShortcutsWindow, ShortcutsState, ShortcutRow } from "shortcuts.slint";
+import { ExportWindow, ExportReportWindow, ExportUi, ReportLine } from "export.slint";
 import { Gallery } from "gallery.slint";
 import { GalleryState, KwItem } from "gallery_state.slint";
 import { GalleryInfo } from "gallery_info.slint";
@@ -24,7 +25,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState, GalleryState, KwItem }
+export { TopMenu, TopMenuItem, ExportUi, ReportLine, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState, GalleryState, KwItem }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -441,4 +442,7 @@ export component MainWindow inherits Window {
     // View > Settings, Help > Shortcuts (ui/settings.slint, ui/shortcuts.slint)
     if SettingsState.open: SettingsWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     if ShortcutsState.open: ShortcutsWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    // File > Export… and its report (ui/export.slint, src/export.rs)
+    if ExportUi.open: ExportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if ExportUi.report-open: ExportReportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
 }

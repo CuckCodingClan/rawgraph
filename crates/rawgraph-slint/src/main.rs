@@ -17,6 +17,7 @@ mod gpu;
 mod graph_edit;
 mod graph_glue;
 mod graph_input;
+mod export;
 mod graph_nav;
 #[cfg(test)]
 mod graph_tests;
@@ -1166,6 +1167,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let _capture_timer = capture::install(&ui, &ctx);
+    let _export_timer = export::install(&ui, &ctx);
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());

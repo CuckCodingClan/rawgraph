@@ -59,7 +59,7 @@ pub static MENUS: &[Menu] = &[
             off("file.open-folder", "Open folder…", ""),
             off("file.import", "Import…", ""),
             off("file.import-xmp", "Import ratings and keywords from XMP…", ""),
-            off("file.export", "Export…", ""),
+            act("file.export", "Export…", "Ctrl+E"),
             off("file.run-export", "Run Export nodes…", ""),
             off("file.rename-files", "Rename files…", ""),
             off("file.undo-rename", "Undo last rename", ""),
@@ -143,6 +143,7 @@ pub enum Action {
     NewProject,
     ProjectLibrary,
     Save,
+    Export,
     Quit,
     Undo,
     Redo,
@@ -173,6 +174,7 @@ pub fn parse(id: &str) -> Option<Action> {
         "file.new-project" => Action::NewProject,
         "project-library" => Action::ProjectLibrary,
         "file.save" => Action::Save,
+        "file.export" => Action::Export,
         "file.quit" => Action::Quit,
         "edit.undo" => Action::Undo,
         "edit.redo" => Action::Redo,
@@ -272,6 +274,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
     let c = &mut *c;
     match action {
         Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts => {}
+        Action::Export => crate::export::open(ui, c),
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::MaskOverlay => crate::overlay::toggle(ui, c),
         Action::NewProject => {

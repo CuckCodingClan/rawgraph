@@ -424,6 +424,11 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
         search_from_key(ui, c, false);
         return;
     }
+    // Ctrl+E: File > Export… (Windows delivers the control character).
+    if ctrl && (text == "e" || text == "E" || text == "\u{5}") {
+        crate::export::open(ui, c);
+        return;
+    }
     if text == " " {
         c.graph.inter.pan_key = true;
         return;
