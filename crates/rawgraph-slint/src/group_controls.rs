@@ -159,6 +159,12 @@ impl App {
         self.group_view().map(|v| v.rows).unwrap_or_default()
     }
 
+    /// Identity of every row of the group's flat list (kind, child node, parameter), to tell
+    /// whether an edit changed the row set (see `controls::row_set_changed`).
+    pub fn group_signature(&self) -> Vec<(u8, NodeId, &'static str)> {
+        self.group_rows().iter().map(|r| (r.kind as u8, r.node, r.param.as_ref().map_or("", |p| p.name))).collect()
+    }
+
     /// Sets row `index` of the group's flat list from a shown value; returns the row as stored.
     pub fn set_group_row(&mut self, index: usize, shown: f32) -> Option<GroupRow> {
         let rows = self.group_rows();

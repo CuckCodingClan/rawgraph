@@ -197,6 +197,7 @@ fn curve_event(ui: &MainWindow, c: &mut crate::Ctx, code: i32, x: f32, y: f32, w
             ST.with(|st| st.borrow_mut().message = Some(e));
         }
         crate::request_render(c);
+        crate::thumbs_stale(c);
     }
     refresh(ui, &c.app);
 }
@@ -213,6 +214,7 @@ fn gradient_event(ui: &MainWindow, c: &mut crate::Ctx, code: i32, x: f32, y: f32
     if changed {
         edit(&mut c.app, |n, image| ((), el::store_ramp(n, image, ramp)));
         crate::request_render(c);
+        crate::thumbs_stale(c);
     }
     refresh(ui, &c.app);
 }
@@ -237,6 +239,7 @@ fn gradient_set(ui: &MainWindow, c: &mut crate::Ctx, field: i32, v: f32) {
     }
     edit(&mut c.app, |n, image| ((), el::store_ramp(n, image, ramp)));
     crate::request_render(c);
+    crate::thumbs_stale(c);
     refresh(ui, &c.app);
 }
 
@@ -275,9 +278,11 @@ fn picker_event(ui: &MainWindow, c: &mut crate::Ctx, target: i32, f: impl FnOnce
     if let Some(rgb) = ST.with(|st| f(&mut st.borrow_mut().pickers[slot])) {
         if apply_color(&mut c.app, target, rgb) {
             crate::request_render(c);
+            crate::thumbs_stale(c);
         }
     }
-    crate::refresh_params(ui, &c.app);
+    // In place: rebuilding the model would destroy the picker being dragged.
+    crate::refresh_param_values(ui, &c.app);
 }
 
 /// Connects the editors' callbacks. Call once after the window and the shared context exist.
@@ -327,7 +332,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     });
     {
         let ctx = ctx.clone();
-        es.on_gesture(move |down| ctx.borrow_mut().app.gesture = down);
+        es.on_gesture(move |down| crate::controls_gesture(&mut ctx.borrow_mut(), down));
     }
     let logic = ui.global::<EditorLogic>();
     logic.on_pointer_angle(el::pointer_angle);

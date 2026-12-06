@@ -108,6 +108,55 @@ pub fn parse_value(text: &str) -> Option<f32> {
 
 /// Kinds with a section of their own instead of (only) parameter rows: the Source's folder card,
 /// the Live Capture panel and the Group's sections.
+impl crate::app::App {
+    /// Parameter names of the rows the Controls show now, to compare before and after an
+    /// edit with [`row_set_changed`].
+    pub fn row_signature(&self) -> Vec<&'static str> {
+        self.params().into_iter().map(|p| p.name).collect()
+    }
+}
+
+/// Whether an edit changed which rows the Controls list shows (a Choice such as Blur kernel or
+/// Generator type hides or shows other parameters). Then the whole model must be rebuilt: the
+/// row index the widgets send back would otherwise address a different parameter.
+pub fn row_set_changed<T: PartialEq>(before: &[T], after: &[T]) -> bool {
+    before != after
+}
+
+/// What the Controls panel does about a gesture (slider/dial/picker drag) whose widget was
+/// destroyed by a model replacement: the release never arrives, so Live Save, undo commits and
+/// thumbnail refreshes would stay paused. `down` mirrors the Controls' own `gesture(bool)`;
+/// `replaced` is set when a Controls model was rebuilt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GestureGuard {
+    down: bool,
+    replaced: bool,
+}
+
+impl GestureGuard {
+    /// The widget reported a drag start (`true`) or end (`false`).
+    pub fn gesture(&mut self, down: bool) {
+        self.down = down;
+        // A drag that starts now is on the new model: a rebuild before it does not matter.
+        self.replaced = false;
+    }
+
+    /// A Controls model was replaced.
+    pub fn model_replaced(&mut self) {
+        self.replaced = true;
+    }
+
+    /// Called from the timer: `true` once when a drag was orphaned and the gesture must end.
+    pub fn take_orphaned(&mut self) -> bool {
+        let orphaned = self.down && self.replaced;
+        if orphaned {
+            self.down = false;
+        }
+        self.replaced = false;
+        orphaned
+    }
+}
+
 #[cfg(test)]
 pub fn has_own_section(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group)
@@ -377,5 +426,33 @@ mod tests {
         assert_eq!(edit_query("mu", "\u{f700}"), "mu");
         assert_eq!(edit_query("mu", "\n"), "mu");
         assert_eq!(edit_query("", "\u{8}"), "");
+    }
+
+    #[test]
+    fn row_set_changes_with_the_blur_kernel() {
+        use rawgraph_core::NodeKind;
+        let names = |motion: bool| -> Vec<&'static str> {
+            ["radius", "kernel", "angle"].into_iter().filter(|n| !hidden(NodeKind::Blur, n, &|_| if motion { 3 } else { 0 })).collect()
+        };
+        assert!(row_set_changed(&names(false), &names(true)));
+        assert!(!row_set_changed(&names(true), &names(true)));
+    }
+
+    #[test]
+    fn an_orphaned_drag_is_released_once() {
+        let mut g = GestureGuard::default();
+        assert!(!g.take_orphaned());
+        g.gesture(true);
+        assert!(!g.take_orphaned(), "a live drag on an intact model stays");
+        g.model_replaced();
+        assert!(g.take_orphaned());
+        assert!(!g.take_orphaned(), "only once");
+        // Replacement without a drag, and a drag that starts after the replacement.
+        g.model_replaced();
+        g.gesture(true);
+        assert!(!g.take_orphaned());
+        g.gesture(false);
+        g.model_replaced();
+        assert!(!g.take_orphaned());
     }
 }
