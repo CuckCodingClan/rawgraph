@@ -6,6 +6,7 @@ import { ProjectManager, ProjectsState } from "projects.slint";
 import { Controls, ControlsState } from "controls.slint";
 import { DropdownLogic } from "dropdown.slint";
 import { Viewer, ViewerLogic } from "viewer.slint";
+import { CropState } from "viewer_overlay.slint";
 import { ScopesPanel, ScopesState } from "scopes.slint";
 import { ScopeSlot, ReadoutSpan } from "scope_parts.slint";
 import { AppMenuBar, TopMenu, TopMenuItem } from "menubar.slint";
@@ -19,7 +20,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { TopMenu, TopMenuItem, ProjectRow, ProjectsState, ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState }
+export { TopMenu, TopMenuItem, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -82,6 +83,10 @@ export component MainWindow inherits Window {
     in property <string> node-title;
     in property <[ParamItem]> params;
     in property <image> photo;
+    // Red tint of the selected node's mask (View > Show mask overlay, key M).
+    in property <image> mask-overlay;
+    in property <bool> mask-on;
+    callback toggle-mask();
     in property <string> status;
     in property <bool> status-warn;
     in property <string> cm-text: "Display: sRGB";
@@ -189,6 +194,7 @@ export component MainWindow inherits Window {
                     show-metadata: root.show-metadata;
                     show-controls: root.show-controls;
                     feed-open: root.feed-open;
+                    mask-on: root.mask-on;
                     action(id) => { root.menu-action(id); }
                 }
                 // The status bar's home icon opens the project picker; no duplicate glyph here.
@@ -281,6 +287,8 @@ export component MainWindow inherits Window {
                     width: parent.width;
                     height: root.viewer-h;
                     photo: root.photo;
+                    overlay: root.mask-overlay;
+                    toggle-mask() => { root.toggle-mask(); }
                     image-id: root.gallery-selected;
                     zoom-percent <=> root.zoom-percent;
                     click-zoom <=> root.click-zoom;

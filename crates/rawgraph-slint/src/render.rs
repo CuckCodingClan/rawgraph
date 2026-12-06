@@ -71,6 +71,8 @@ pub struct Request {
     pub graph: Graph,
     pub node: NodeId,
     pub image: ImageId,
+    /// Input port of `node` whose mask is tinted red over the picture (View > Show mask overlay).
+    overlay: Option<usize>,
     cancel: CancelToken,
 }
 
@@ -89,6 +91,8 @@ struct RequestKey {
     secondary: Option<DisplayProfile>,
     /// Scope sampling step (a frequency scope needs every pixel: a new render).
     step: usize,
+    /// Mask overlay port: switching the overlay on or off must render (the mask is a part of the frame).
+    overlay: Option<usize>,
 }
 
 pub struct Renderer {
@@ -122,6 +126,15 @@ fn replace_cancel(slot: &Mutex<Option<CancelToken>>, next: CancelToken) {
 
 fn accept_stage(shown: (u64, u8), generation: u64, stage: u8, same_target: bool) -> bool {
     same_target && (generation, stage) >= shown
+}
+
+/// The mask on input `port` of the rendered node as red RGBA8 pixels `(width, height, rgba)` (the
+/// luminance of the control image, as the egui overlay does).
+fn mask_pixels(eval: &mut Evaluator, req: &Request, port: usize, provider: &Provider) -> Option<(u32, u32, Vec<u8>)> {
+    let map = eval.eval_control_image(&req.graph, req.node, port, req.image, provider, &req.cancel).ok().flatten()?;
+    let [r, g, b] = rawgraph_core::color::AP1_LUMA;
+    let luma: Vec<f32> = map.data().as_chunks::<4>().0.iter().map(|p| r * p[0] + g * p[1] + b * p[2]).collect();
+    Some((map.width(), map.height(), crate::overlay::mask_rgba(&luma)))
 }
 
 /// After this many GPU failures in a row the worker stays on the CPU.
@@ -341,6 +354,12 @@ impl Renderer {
                     if req.cancel.is_cancelled() { continue; }
                     let result = worker.render(&req, provider.as_ref(), &profile, secondary.as_ref());
                     if req.cancel.is_cancelled() { continue; }
+                    // The mask overlay is best effort: a mask that cannot be computed shows nothing.
+                    let overlay = match (&result, req.overlay) {
+                        (Ok(_), Some(port)) => mask_pixels(&mut worker.eval, &req, port, provider.as_ref()),
+                        _ => None,
+                    };
+                    if req.cancel.is_cancelled() { continue; }
                     let ms = start.elapsed().as_millis();
                     let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image));
                     let viewed = req.graph.node(req.node).map_or("this", |n| n.kind.label());
@@ -354,6 +373,7 @@ impl Renderer {
                             let mut shown = stages.lock().unwrap_or_else(PoisonError::into_inner);
                             if !accept_stage(*shown, generation, 2, same) { return; }
                             *shown = (generation, 2);
+                            ui.set_mask_overlay(overlay.map_or_else(Image::default, |(w, h, px)| Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h))));
                         }
                         ui.set_status_warn(false);
                         match result {
@@ -411,13 +431,15 @@ impl Renderer {
         if let Some(ui) = self.ui.upgrade() { ui.set_photo(Image::default()); }
     }
 
-    /// Latest request wins: older queued or running ones are discarded.
-    pub fn request(&self, graph: Graph, node: NodeId, image: ImageId) {
+    /// Latest request wins: older queued or running ones are discarded. `overlay`: the input port of
+    /// `node` whose mask is tinted red over the picture, if any.
+    pub fn request(&self, graph: Graph, node: NodeId, image: ImageId, overlay: Option<usize>) {
         let key = RequestKey {
             revision: self.provider.revision(image),
             profile: viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone(),
             secondary: self.secondary.lock().unwrap_or_else(PoisonError::into_inner).clone(),
             step: crate::scopes::sample_step(),
+            overlay,
             graph,
             node,
             image,
@@ -440,6 +462,8 @@ impl Renderer {
         if changed {
             use slint::Model;
             if let Some(ui) = self.ui.upgrade() {
+                // The tint belongs to the picture it was computed for.
+                ui.set_mask_overlay(Image::default());
                 let gallery = ui.get_gallery();
                 let thumb = (0..gallery.row_count()).filter_map(|i| gallery.row_data(i)).find(|r| r.id as u64 == image.0 && r.has_thumb).map(|r| r.thumb);
                 if let Some(thumb) = thumb {
@@ -457,7 +481,7 @@ impl Renderer {
                 }
             }
         }
-        let _ = self.tx.send(Request { generation, graph, node, image, cancel });
+        let _ = self.tx.send(Request { generation, graph, node, image, overlay, cancel });
     }
 }
 
@@ -469,12 +493,13 @@ mod tests {
     fn a_repeated_request_is_dropped_but_any_change_renders() {
         let mut graph = Graph::default();
         let node = graph.add_node(rawgraph_core::NodeKind::Exposure, [0.0, 0.0]);
-        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2 };
+        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2, overlay: None };
         assert!(is_new_request(None, &key));
         assert!(!is_new_request(Some(&key), &key.clone()), "same picture again: keep the running render");
         assert!(is_new_request(Some(&key), &RequestKey { image: ImageId(2), ..key.clone() }));
         assert!(is_new_request(Some(&key), &RequestKey { revision: 7, ..key.clone() }), "a new Live Capture frame");
         assert!(is_new_request(Some(&key), &RequestKey { step: 1, ..key.clone() }), "frequency scope needs every pixel");
+        assert!(is_new_request(Some(&key), &RequestKey { overlay: Some(2), ..key.clone() }), "the mask overlay switched on");
         let mut p3 = DisplayProfile::srgb();
         p3.name = "P3".into();
         p3.matrix[0][1] = 0.1;

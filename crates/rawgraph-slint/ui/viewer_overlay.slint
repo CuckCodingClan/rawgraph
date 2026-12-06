@@ -1,0 +1,240 @@
+import { Theme } from "types.slint";
+
+// State of the crop tool (src/crop.rs). Pointer events arrive in viewer points together with the
+// rectangle the photo is drawn in (`ix, iy, iw, ih`), so the Rust side never needs zoom, pan or fit.
+export global CropState {
+    in property <bool> active;
+    // The crop rectangle in fractions of the picture shown.
+    in property <float> crop-l: 0;
+    in property <float> crop-t: 0;
+    in property <float> crop-r: 1;
+    in property <float> crop-b: 1;
+    // Handle under the pointer / being dragged: 0..7 = TL, T, TR, R, BR, B, BL, L; 8 inside; -1 none.
+    in property <int> hot: -1;
+    // Menu entries ("1.5 (3:2)") and the chosen one.
+    in property <[string]> aspects;
+    in property <int> aspect;
+    in property <bool> can-swap;
+    in property <bool> swapped;
+    in property <bool> can-reset;
+    // x, y, then the photo rectangle. true: a handle was grabbed (the viewer does not pan).
+    callback grab(float, float, float, float, float, float) -> bool;
+    // kind 1 move, 2 release, 3 hover; x, y, photo rectangle, picture size in pixels.
+    callback drag(int, float, float, float, float, float, float, float, float);
+    // aspect index, picture size in pixels
+    callback pick-aspect(int, float, float);
+    callback swap(float, float);
+    callback reset();
+}
+
+// Overlay layer of the viewer: draws tools on the photo. `ix, iy, iw, ih` is where the viewer draws
+// the photo (it follows zoom, pan and fit); everything here is placed from that rectangle. The layer
+// has no pointer handling of its own (the viewer's TouchArea routes events to the tool), except the
+// small tool bars, which are drawn last.
+export component CropOverlay inherits Rectangle {
+    in property <length> ix;
+    in property <length> iy;
+    in property <length> iw;
+    in property <length> ih;
+    // Picture size in pixels (for the size readout and the ratio rules).
+    in property <float> pw;
+    in property <float> ph;
+    visible: CropState.active && root.iw > 0px && root.ih > 0px;
+
+    property <length> cx0: root.ix + CropState.crop-l * root.iw;
+    property <length> cy0: root.iy + CropState.crop-t * root.ih;
+    property <length> cx1: root.ix + CropState.crop-r * root.iw;
+    property <length> cy1: root.iy + CropState.crop-b * root.ih;
+    property <color> dim: #000000a6;
+
+    pure function fx(i: int) -> float {
+        return (i == 0 || i == 6 || i == 7) ? 0 : (i == 1 || i == 5) ? 0.5 : 1;
+    }
+    pure function fy(i: int) -> float {
+        return (i == 0 || i == 1 || i == 2) ? 0 : (i == 3 || i == 7) ? 0.5 : 1;
+    }
+    pure function corner(i: int) -> bool {
+        return i == 0 || i == 2 || i == 4 || i == 6;
+    }
+
+    // Outside of the crop, dimmed.
+    Rectangle { x: root.ix; y: root.iy; width: root.iw; height: max(0px, root.cy0 - root.iy); background: root.dim; }
+    Rectangle { x: root.ix; y: root.cy1; width: root.iw; height: max(0px, root.iy + root.ih - root.cy1); background: root.dim; }
+    Rectangle { x: root.ix; y: root.cy0; width: max(0px, root.cx0 - root.ix); height: max(0px, root.cy1 - root.cy0); background: root.dim; }
+    Rectangle { x: root.cx1; y: root.cy0; width: max(0px, root.ix + root.iw - root.cx1); height: max(0px, root.cy1 - root.cy0); background: root.dim; }
+
+    // Frame and thirds.
+    Rectangle {
+        x: root.cx0;
+        y: root.cy0;
+        width: max(0px, root.cx1 - root.cx0);
+        height: max(0px, root.cy1 - root.cy0);
+        border-width: 1px;
+        border-color: #ffffffd9;
+        for k in 2: Rectangle {
+            x: (k + 1) * parent.width / 3;
+            y: 0px;
+            width: 1px;
+            height: parent.height;
+            background: #ffffff38;
+        }
+        for k in 2: Rectangle {
+            x: 0px;
+            y: (k + 1) * parent.height / 3;
+            width: parent.width;
+            height: 1px;
+            background: #ffffff38;
+        }
+    }
+
+    // Handles: corners and edge middles.
+    for i in 8: Rectangle {
+        width: root.corner(i) ? 10px : 7px;
+        height: self.width;
+        x: root.cx0 + (root.cx1 - root.cx0) * root.fx(i) - self.width / 2;
+        y: root.cy0 + (root.cy1 - root.cy0) * root.fy(i) - self.height / 2;
+        border-radius: 1px;
+        background: CropState.hot == i ? Theme.accent : #ffffff;
+        border-width: 1px;
+        border-color: #000000a0;
+    }
+
+    // Crop bar: aspect menu, portrait / landscape, reset, size.
+    Rectangle {
+        x: 10px;
+        y: 8px;
+        width: 312px;
+        height: 30px;
+        background: #000000b0;
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: #ffffff1a;
+        // Swallows clicks on the bar's own background (they must not click-zoom the picture below).
+        TouchArea { }
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 0px;
+            // Aspect menu
+            Rectangle {
+                width: 112px;
+                Rectangle {
+                    x: 2px;
+                    width: parent.width - 4px;
+                    height: 22px;
+                    border-radius: Theme.radius-s;
+                    background: aspect-ta.has-hover ? Theme.hover : transparent;
+                    Text {
+                        x: 8px;
+                        width: parent.width - 22px;
+                        text: CropState.aspects[CropState.aspect];
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: parent.width - 16px;
+                        width: 12px;
+                        text: "▾";
+                        color: Theme.dim;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                }
+                aspect-ta := TouchArea { clicked => { aspect-pop.show(); } }
+            }
+            Rectangle { width: 1px; Rectangle { y: 3px; width: 1px; height: parent.height - 6px; background: #ffffff2e; } }
+            // Portrait / landscape: a small frame in the shape the ratio has now
+            Rectangle {
+                width: 32px;
+                Rectangle {
+                    x: 2px;
+                    width: parent.width - 4px;
+                    height: 22px;
+                    border-radius: Theme.radius-s;
+                    background: CropState.can-swap && swap-ta.has-hover ? Theme.hover : transparent;
+                    Rectangle {
+                        width: CropState.swapped ? 9px : 14px;
+                        height: CropState.swapped ? 14px : 9px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-width: 1.5px;
+                        border-radius: 1px;
+                        border-color: CropState.can-swap ? Theme.text : Theme.dim.with-alpha(0.5);
+                    }
+                }
+                swap-ta := TouchArea {
+                    enabled: CropState.can-swap;
+                    clicked => { CropState.swap(root.pw, root.ph); }
+                }
+            }
+            Rectangle { width: 1px; Rectangle { y: 3px; width: 1px; height: parent.height - 6px; background: #ffffff2e; } }
+            // Reset
+            Rectangle {
+                width: 56px;
+                Rectangle {
+                    x: 2px;
+                    width: parent.width - 4px;
+                    height: 22px;
+                    border-radius: Theme.radius-s;
+                    background: CropState.can-reset && reset-ta.has-hover ? Theme.hover : transparent;
+                    Text {
+                        text: "Reset";
+                        color: CropState.can-reset ? Theme.text : Theme.dim.with-alpha(0.5);
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                reset-ta := TouchArea {
+                    enabled: CropState.can-reset;
+                    clicked => { CropState.reset(); }
+                }
+            }
+            Rectangle { width: 1px; Rectangle { y: 3px; width: 1px; height: parent.height - 6px; background: #ffffff2e; } }
+            // Size of the result in pixels of the picture shown
+            Text {
+                horizontal-stretch: 1;
+                text: "\{round(root.pw * (CropState.crop-r - CropState.crop-l))} × \{round(root.ph * (CropState.crop-b - CropState.crop-t))}";
+                color: #c4c8d0;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        aspect-pop := PopupWindow {
+            x: 0px;
+            y: parent.height + 3px;
+            width: 156px;
+            height: CropState.aspects.length * 26px + 10px;
+            Rectangle {
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.line;
+                border-radius: Theme.radius-m;
+                VerticalLayout {
+                    padding: 4px;
+                    for a[i] in CropState.aspects: Rectangle {
+                        height: 26px;
+                        border-radius: Theme.radius-s;
+                        background: row-ta.has-hover ? Theme.hover : transparent;
+                        Text {
+                            x: 10px;
+                            text: a;
+                            color: i == CropState.aspect ? Theme.accent : Theme.text;
+                            font-size: Theme.font-m;
+                            vertical-alignment: center;
+                        }
+                        row-ta := TouchArea {
+                            clicked => {
+                                CropState.pick-aspect(i, root.pw, root.ph);
+                                aspect-pop.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

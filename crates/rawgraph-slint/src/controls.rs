@@ -119,7 +119,7 @@ pub fn note(kind: NodeKind) -> Option<&'static str> {
     Some(match kind {
         NodeKind::Output => "Nothing to adjust: this node shows the final result.",
         NodeKind::DepthMap => "Depth comes from the configured local worker. This node has no settings.",
-        NodeKind::Transform => "Crop handles in the viewer are not yet in Slint. Use the sliders.",
+        NodeKind::Transform => "Drag the crop rectangle in the viewer. Aspect, orientation and reset are in the bar over the picture.",
         NodeKind::Draw => "The brush tool is not yet in Slint. Width and height set the mask size.",
         NodeKind::Export => "Destination folder and file name are not yet in Slint.",
         NodeKind::MetadataFilter => "The keyword text is not yet editable in Slint.",
