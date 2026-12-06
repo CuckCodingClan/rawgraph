@@ -27,6 +27,9 @@ export global GraphState {
     in property <length> menu-x;
     in property <length> menu-y;
     in property <[string]> choices;
+    // Category of each choice (parallel to `choices`) and the highlighted row (Up/Down, Enter adds it).
+    in property <[string]> choice-cats;
+    in-out property <int> menu-sel;
     // Node context menu entries, used when menu-mode is 1 (0 is the add-node list).
     in property <[string]> node-actions;
     in property <int> menu-mode;
@@ -77,10 +80,18 @@ export component GraphPanel inherits Rectangle {
         return (m.shift ? 1 : 0) + (m.control ? 2 : 0);
     }
 
+    // Give the canvas the keyboard back when the add-node list or menu closes.
+    property <bool> menu-shown: GraphState.menu-open;
+    changed menu-shown => {
+        if !root.menu-shown {
+            fs.focus();
+        }
+    }
+
     fs := FocusScope {
         key-pressed(e) => {
             // Unmodified keys stay free for tools; commands need Ctrl. Space pans, Delete removes.
-            if e.text == Key.Delete || e.text == Key.Backspace || e.text == Key.Escape || e.text == " " || e.modifiers.control {
+            if e.text == Key.Delete || e.text == Key.Backspace || e.text == Key.Escape || e.text == Key.Tab || e.text == " " || e.modifiers.control {
                 GraphState.key(e.text, e.modifiers.control, e.modifiers.shift);
                 return accept;
             }
@@ -317,8 +328,8 @@ export component GraphPanel inherits Rectangle {
             menu := Rectangle {
                 x: clamp(GraphState.menu-x, 0px, max(0px, root.width - self.width));
                 y: clamp(GraphState.menu-y, 0px, max(0px, root.height - self.height));
-                width: 210px;
-                height: GraphState.menu-mode == 1 ? 8px + GraphState.node-actions.length * 26px : 34px + GraphState.choices.length * 24px;
+                width: GraphState.menu-mode == 1 ? 210px : 270px;
+                height: GraphState.menu-mode == 1 ? 8px + GraphState.node-actions.length * 26px : 38px + min(12, max(1, GraphState.choices.length)) * 24px;
                 background: Theme.panel;
                 border-radius: 6px;
                 border-width: 1px;
@@ -341,23 +352,64 @@ export component GraphPanel inherits Rectangle {
                         }
                     }
                     if GraphState.menu-mode == 0: Rectangle {
-                        TextInput {
-                            x: 10px;
-                            y: 8px;
-                            width: parent.width - 20px;
-                            height: 18px;
-                            color: Theme.text;
-                            font-size: 13px;
-                            init => { self.focus(); }
-                            edited => { GraphState.query(self.text); }
-                            accepted => { GraphState.choose(0); }
-                        }
-                        for c[i] in GraphState.choices: Rectangle {
-                            y: 34px + i * 24px;
-                            height: 24px;
-                            background: row-ta.has-hover ? Theme.line : i == 0 ? #232632 : transparent;
-                            Text { x: 10px; text: c; color: Theme.text; font-size: 12px; vertical-alignment: center; }
-                            row-ta := TouchArea { clicked => { GraphState.choose(i); } }
+                        FocusScope {
+                            // Up/Down move the highlighted row (before the text field sees them).
+                            capture-key-pressed(e) => {
+                                if e.text == Key.DownArrow || e.text == Key.UpArrow {
+                                    if GraphState.choices.length > 0 {
+                                        GraphState.menu-sel = e.text == Key.DownArrow ? Math.mod(GraphState.menu-sel + 1, GraphState.choices.length) : Math.mod(GraphState.menu-sel + GraphState.choices.length - 1, GraphState.choices.length);
+                                        if GraphState.menu-sel * 24px < -list.viewport-y {
+                                            list.viewport-y = -GraphState.menu-sel * 24px;
+                                        } else if (GraphState.menu-sel + 1) * 24px > -list.viewport-y + list.height {
+                                            list.viewport-y = list.height - (GraphState.menu-sel + 1) * 24px;
+                                        }
+                                    }
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            TextInput {
+                                x: 10px;
+                                y: 9px;
+                                width: parent.width - 20px;
+                                height: 18px;
+                                color: Theme.text;
+                                font-size: 13px;
+                                init => { self.focus(); }
+                                edited => {
+                                    GraphState.menu-sel = 0;
+                                    list.viewport-y = 0px;
+                                    GraphState.query(self.text);
+                                }
+                                accepted => { GraphState.choose(GraphState.menu-sel); }
+                            }
+                            if GraphState.choices.length == 0: Text {
+                                x: 10px;
+                                y: 38px;
+                                height: 24px;
+                                text: "No matching node";
+                                color: Theme.dim;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            list := Flickable {
+                                x: 0px;
+                                y: 38px;
+                                width: parent.width;
+                                height: parent.height - 38px;
+                                viewport-width: self.width;
+                                viewport-height: GraphState.choices.length * 24px;
+                                for c[i] in GraphState.choices: Rectangle {
+                                    x: 0px;
+                                    y: i * 24px;
+                                    width: list.width;
+                                    height: 24px;
+                                    background: i == GraphState.menu-sel ? #2c3142 : row-ta.has-hover ? Theme.line : transparent;
+                                    Text { x: 10px; width: parent.width - 100px; text: c; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                    Text { x: parent.width - 94px; width: 84px; text: GraphState.choice-cats[i]; color: Theme.dim; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                    row-ta := TouchArea { clicked => { GraphState.choose(i); } }
+                                }
+                            }
                         }
                     }
                 }
