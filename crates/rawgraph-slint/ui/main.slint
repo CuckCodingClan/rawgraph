@@ -1,7 +1,8 @@
 import { CleanFeedWindow } from "clean_feed.slint";
 export { CleanFeedWindow }
 import { ScrollView } from "std-widgets.slint";
-import { Theme, ProjectItem, GalleryItem, ParamItem, GroupItem } from "types.slint";
+import { Theme, ProjectRow, GalleryItem, ParamItem, GroupItem } from "types.slint";
+import { ProjectManager, ProjectsState } from "projects.slint";
 import { Controls, ControlsState } from "controls.slint";
 import { DropdownLogic } from "dropdown.slint";
 import { Viewer, ViewerLogic } from "viewer.slint";
@@ -17,7 +18,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState }
+export { ProjectRow, ProjectsState, ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -73,7 +74,6 @@ export component MainWindow inherits Window {
     preferred-width: 1400px;
     preferred-height: 860px;
     background: Theme.bg;
-    in property <[ProjectItem]> projects;
     in property <string> project-name;
     in property <[GalleryItem]> gallery;
     in property <int> gallery-selected: -1;
@@ -115,7 +115,6 @@ export component MainWindow inherits Window {
     callback toggle-panel(int);
     // Split index (0 Gallery, 1 Right, 2 Graph, 3 Scopes, 4 Metadata) and the growth of that panel as a fraction.
     callback drag-split(int, float);
-    callback open-project(string);
     callback select-image(int);
     callback gallery-key(string) -> bool;
     // Wheel over the viewer: step the selection by +1 / -1 in gallery order.
@@ -434,30 +433,13 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Project picker overlay (the Project Manager)
-    if root.picking: Rectangle {
-        background: #000000cc;
-        TouchArea { clicked => { if root.project-name != "" { root.picking = false; } } }
-        Rectangle {
-            width: min(480px, parent.width - 40px);
-            height: min(520px, parent.height - 40px);
-            background: Theme.panel;
-            border-radius: Theme.radius-l;
-            border-width: 1px;
-            border-color: Theme.line;
-            TouchArea { }
-            VerticalLayout {
-                padding: Theme.s5;
-                spacing: Theme.s2;
-                Text { text: "Projects"; color: Theme.text; font-size: Theme.font-xl; }
-                Rectangle { height: 6px; }
-                ScrollView {
-                    VerticalLayout {
-                        spacing: 2px;
-                        for p in root.projects: Row { text: p.name + "  ·  r" + p.revision; clicked => { root.open-project(p.id); } }
-                    }
-                }
-            }
-        }
+    // Project Manager (ui/projects.slint, src/projects.rs)
+    if root.picking: ProjectManager {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        can-close: root.project-name != "";
+        close => { root.picking = false; }
     }
 }

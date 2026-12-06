@@ -35,7 +35,8 @@ export global Theme {
     out property <length> split-hit: 7px;
 }
 
-export struct ProjectItem { id: string, name: string, revision: int }
+// Project Manager list row (src/projects.rs): `meta` is "2 h ago · 120 images".
+export struct ProjectRow { id: string, name: string, meta: string, active: bool, selected: bool, has-thumb: bool, thumb: image }
 // id: ImageId (project images are numbered from 1, so it fits an int). rating 0..5, flag -1 reject / 0 / 1 pick,
 // label 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
 export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool, id: int, rating: int, flag: int, label: int }
