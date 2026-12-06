@@ -180,8 +180,6 @@ pub fn frame_done(ui: &MainWindow, width: u32, height: u32, path: Path, ms: u128
     s.set_path_tip(label.tip.into());
     s.set_path_kind(label.kind);
     s.set_eval_text(eval_text(ms).into());
-    // The frame replaces an earlier render message (an error, "not in the collection").
-    ui.set_status(SharedString::default());
 }
 
 /// The viewer shows another picture or none: size, path and time of the old one no longer apply.

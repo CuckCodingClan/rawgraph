@@ -123,7 +123,7 @@ fn scan(known: &mut Known, project: Project, folders: Vec<(Folder, FolderFingerp
             continue;
         }
         let mut last = (0usize, 0usize);
-        let report = scanned.scan_folder_with(&folder, recursive, &rawgraph_io::is_supported, &|path| rawgraph_io::read_capture_info(path).ok(), &mut |p| {
+        let report = scanned.scan_folder_with(&folder, recursive, &rawgraph_io::is_supported, &|path| rawgraph_io::read_capture_info(path).ok(), &mut |p: &rawgraph_project::ScanProgress| {
             last = (p.done, p.total);
             progress.set(done_before + p.done, total_before + p.total);
             !progress.is_cancelled()

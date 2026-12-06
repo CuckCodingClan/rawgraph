@@ -389,7 +389,12 @@ impl Renderer {
                             if !accept_stage(*shown, generation, 2, same) { return; }
                             *shown = (generation, 2);
                         }
+                        // A frame replaces an earlier render error, but never another message ("Saved", scan summaries).
+                        let had_error = ui.get_status_warn();
                         ui.set_status_warn(false);
+                        if result.is_ok() && had_error {
+                            ui.set_status(slint::SharedString::default());
+                        }
                         match result {
                             Ok((Frame::Gpu { texture, secondary, width, height }, path)) => match Image::try_from(texture) {
                                 // Slint keeps this clone of the texture alive while it shows it.
