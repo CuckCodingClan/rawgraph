@@ -2,7 +2,7 @@
 
 use rawgraph_core::{Graph, ImageId, NodeId, NodeKind};
 
-use crate::graph_input::{Action, Button, Drag, Interaction, Mods, Selection};
+use crate::graph_input::{is_double, Action, Button, Drag, Interaction, Mods, Selection};
 use crate::graph_view::*;
 
 fn near(a: f32, b: f32) -> bool {
@@ -328,4 +328,171 @@ fn dragging_between_ports_connects_in_either_direction_and_right_click_opens_men
     assert_eq!(i.release(&geo, out_a), Action::Connect { from: a, from_port: 0, to: b, to_port: 0 });
     assert_eq!(i.press(&geo, &none, [700.0, 500.0], Button::Right, Mods::default(), 0), Action::Menu([700.0, 500.0]));
     assert_eq!(i.press(&geo, &none, [60.0, 15.0], Button::Right, Mods::default(), 0), Action::NodeMenu(a, [60.0, 15.0]));
+}
+
+fn wire_mid(geo: &Geometry) -> P {
+    bezier_at(&geo.wire_curve(0).unwrap(), 0.5)
+}
+
+#[test]
+fn double_click_on_a_wire_deletes_it_slow_or_elsewhere_only_selects() {
+    let (g, _, _) = chain();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let none = Selection::default();
+    let edge = geo.wires[0].edge;
+    let mid = wire_mid(&geo);
+    let mut i = flat(ID);
+    assert_eq!(i.press(&geo, &none, mid, Button::Left, Mods::default(), 1000), Action::SelectWire(edge));
+    i.release(&geo, mid);
+    assert_eq!(i.press(&geo, &none, [mid[0] + 1.0, mid[1]], Button::Left, Mods::default(), 1200), Action::DeleteWire(edge));
+    // Too slow: a plain select again.
+    i.release(&geo, mid);
+    assert_eq!(i.press(&geo, &none, mid, Button::Left, Mods::default(), 5000), Action::SelectWire(edge));
+    i.release(&geo, mid);
+    assert_eq!(i.press(&geo, &none, mid, Button::Left, Mods::default(), 9000), Action::SelectWire(edge));
+    // A click elsewhere in between resets the pair.
+    i.press(&geo, &none, [mid[0], mid[1] + 80.0], Button::Left, Mods::default(), 9100);
+    i.release(&geo, [mid[0], mid[1] + 80.0]);
+    assert_eq!(i.press(&geo, &none, mid, Button::Left, Mods::default(), 9200), Action::SelectWire(edge));
+}
+
+#[test]
+fn double_click_timing_needs_the_same_target_within_the_window() {
+    assert!(is_double(Some((100, true)), 400));
+    assert!(!is_double(Some((100, true)), 100 + crate::graph_input::DOUBLE_CLICK_MS + 1));
+    assert!(!is_double(Some((100, false)), 150));
+    assert!(!is_double(None, 150));
+}
+
+#[test]
+fn deleting_the_double_clicked_wire_is_one_undoable_graph_change() {
+    let (mut g, _, _) = chain();
+    let before = g.clone();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let none = Selection::default();
+    let mid = wire_mid(&geo);
+    let mut i = flat(ID);
+    i.press(&geo, &none, mid, Button::Left, Mods::default(), 0);
+    i.release(&geo, mid);
+    let second = i.press(&geo, &none, mid, Button::Left, Mods::default(), 100);
+    let Action::DeleteWire(edge) = second else { panic!("expected DeleteWire, got {second:?}") };
+    assert!(g.disconnect_edge(edge));
+    assert!(g.edges().is_empty());
+    let mut h = crate::history::History::default();
+    h.reset(&before);
+    h.commit(&g);
+    assert_eq!(h.undo().unwrap().edges(), before.edges());
+}
+
+#[test]
+fn double_click_on_empty_canvas_opens_the_search_once() {
+    let (g, _, _) = chain();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let none = Selection::default();
+    let mut i = flat(ID);
+    let p = [700.0, 500.0];
+    assert_eq!(i.press(&geo, &none, p, Button::Left, Mods::default(), 0), Action::ClearSelection);
+    i.release(&geo, p);
+    assert_eq!(i.press(&geo, &none, p, Button::Left, Mods::default(), 150), Action::Search(p));
+    i.release(&geo, p);
+    assert_eq!(i.press(&geo, &none, p, Button::Left, Mods::default(), 250), Action::ClearSelection, "a third click starts over");
+    // Far apart: two single clicks.
+    i.release(&geo, p);
+    assert_eq!(i.press(&geo, &none, [p[0] + 200.0, p[1]], Button::Left, Mods::default(), 300), Action::ClearSelection);
+}
+
+#[test]
+fn releasing_a_dragged_connection_on_blank_space_asks_for_a_node() {
+    let (g, a, b) = chain();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let none = Selection::default();
+    let mut i = flat(ID);
+    let out_a = port_pos([0.0, 0.0], true, 0);
+    let in_b = port_pos([300.0, 0.0], false, 0);
+    let blank = [900.0, 600.0];
+    i.press(&geo, &none, out_a, Button::Left, Mods::default(), 0);
+    i.moved(&geo, blank);
+    assert_eq!(i.release(&geo, blank), Action::WireToBlank { node: a, port: 0, output: true, at: blank });
+    i.press(&geo, &none, in_b, Button::Left, Mods::default(), 0);
+    i.moved(&geo, blank);
+    assert_eq!(i.release(&geo, blank), Action::WireToBlank { node: b, port: 0, output: false, at: blank });
+    // A click on a port without dragging does nothing; dropping on a node body does nothing.
+    i.press(&geo, &none, out_a, Button::Left, Mods::default(), 0);
+    assert_eq!(i.release(&geo, out_a), Action::None);
+    i.press(&geo, &none, out_a, Button::Left, Mods::default(), 0);
+    assert_eq!(i.release(&geo, [360.0, 15.0]), Action::None);
+}
+
+#[test]
+fn search_filters_by_label_and_category_and_never_offers_output() {
+    let all = filter_kinds("");
+    assert!(!all.contains(&NodeKind::Output) && all.contains(&NodeKind::Export));
+    assert_eq!(filter_kinds("exposure").first(), Some(&NodeKind::Exposure), "label match first");
+    assert!(filter_kinds("zzzz-nothing").is_empty());
+    let tone = filter_kinds("tone");
+    assert!(tone.iter().all(|k| k.label().to_lowercase().contains("tone") || k.category().to_lowercase().contains("tone")));
+    assert!(tone.contains(&NodeKind::ToneCurve));
+    assert_eq!(filter_kinds("  EXPOSURE ").first(), Some(&NodeKind::Exposure), "trimmed, case-insensitive");
+}
+
+#[test]
+fn a_dragged_connection_only_lists_kinds_with_a_matching_port() {
+    let (g, a, b) = chain();
+    let from_out = Conn::FromOutput { node: a, port: 0 };
+    let from_in = Conn::FromInput { node: b, port: 0 };
+    assert_eq!(compatible_port(&g, from_out, NodeKind::Exposure), Some(0));
+    assert_eq!(compatible_port(&g, from_out, NodeKind::Source), None, "a Source has no input");
+    assert_eq!(compatible_port(&g, from_in, NodeKind::Exposure), Some(0));
+    assert_eq!(compatible_port(&g, from_in, NodeKind::Export), None, "Export has no output");
+    assert_eq!(compatible_port(&g, Conn::FromOutput { node: NodeId(999), port: 0 }, NodeKind::Exposure), None);
+    let fwd = search_kinds(&g, "", Some(from_out), None, None);
+    assert!(fwd.contains(&NodeKind::Exposure) && fwd.contains(&NodeKind::Export));
+    assert!(!fwd.contains(&NodeKind::Source) && !fwd.contains(&NodeKind::LiveCapture));
+    let back = search_kinds(&g, "", Some(from_in), None, None);
+    assert!(back.contains(&NodeKind::Source) && back.contains(&NodeKind::Exposure));
+    assert!(!back.contains(&NodeKind::Export));
+    // "expo" also matches Export (label prefix), but Exposure is the label-prefix hit that comes first in kind order.
+    let hits = search_kinds(&g, "expo", Some(from_out), None, None);
+    assert!(hits.contains(&NodeKind::Exposure) && hits.iter().all(|k| k.label().to_lowercase().contains("expo")));
+}
+
+#[test]
+fn splice_search_lists_kinds_that_fit_and_blank_drop_positions_hit_the_port() {
+    let (g, _, _) = chain();
+    let edge = g.edges()[0];
+    assert_eq!(splice_ports(&g, edge, NodeKind::Saturation, None), Some((0, 0)));
+    assert_eq!(splice_ports(&g, edge, NodeKind::Source, None), None);
+    assert_eq!(splice_ports(&g, edge, NodeKind::Export, None), None);
+    let list = search_kinds(&g, "", None, Some(edge), None);
+    assert!(list.contains(&NodeKind::Saturation) && !list.contains(&NodeKind::Source) && !list.contains(&NodeKind::Export));
+    let at = [500.0, 300.0];
+    assert!(near2(port_pos(blank_drop_pos(at, true), false, 0), at), "input port lands on the release point");
+    assert!(near2(port_pos(blank_drop_pos(at, false), true, 0), at), "output port lands on the release point");
+    let mid = [100.0, 50.0];
+    let p = splice_drop_pos(mid);
+    assert!(near(p[0] + NODE_W / 2.0, mid[0]) && near(port_pos(p, false, 0)[1], mid[1]));
+}
+
+#[test]
+fn add_linked_wires_the_new_node_or_splices_it_and_rolls_back_on_failure() {
+    use crate::graph_edit::add_linked;
+    let (mut g, a, b) = chain();
+    // Dragged from the Source output: new Saturation gets it as input.
+    let id = add_linked(&mut g, NodeKind::Saturation, [0.0, 100.0], None, Some(Conn::FromOutput { node: a, port: 0 }), None).unwrap();
+    assert!(g.edges().iter().any(|e| e.from == a && e.to == id));
+    // Dragged from the Exposure input: new Contrast feeds it.
+    let up = add_linked(&mut g, NodeKind::Contrast, [0.0, 200.0], None, Some(Conn::FromInput { node: b, port: 0 }), None).unwrap();
+    assert!(g.edges().iter().any(|e| e.from == up && e.to == b));
+    // Splice into the first wire.
+    let edge = *g.edges().iter().find(|e| e.from == a && e.to == b).unwrap();
+    let mid = add_linked(&mut g, NodeKind::Blur, [0.0, 0.0], None, None, Some(edge)).unwrap();
+    assert!(g.edges().iter().any(|e| e.from == a && e.to == mid) && g.edges().iter().any(|e| e.from == mid && e.to == b));
+    assert!(!g.edges().contains(&edge));
+    // Incompatible: nothing changes.
+    let before = g.clone();
+    assert!(add_linked(&mut g, NodeKind::Source, [0.0, 0.0], None, Some(Conn::FromOutput { node: a, port: 0 }), None).is_err());
+    assert_eq!(g, before);
+    // No connection: a plain add.
+    let plain = add_linked(&mut g, NodeKind::Vignette, [5.0, 5.0], None, None, None).unwrap();
+    assert_eq!(g.node(plain).unwrap().pos, [5.0, 5.0]);
 }

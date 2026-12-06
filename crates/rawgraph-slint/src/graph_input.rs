@@ -17,6 +17,12 @@ fn dist(a: P, b: P) -> f32 {
 /// Two clicks on the same node within this time (ms) open a group.
 pub const DOUBLE_CLICK_MS: u64 = 400;
 
+/// Two clicks on the same target within [`DOUBLE_CLICK_MS`]: `previous` is (time of the earlier
+/// click, whether it hit the same target).
+pub fn is_double(previous: Option<(u64, bool)>, now_ms: u64) -> bool {
+    previous.is_some_and(|(t, same)| same && now_ms.saturating_sub(t) <= DOUBLE_CLICK_MS)
+}
+
 // ------------------------------------------------------------------ selection
 
 /// The selected boxes of the open level, in click order; the last one is the primary (it shows in
@@ -110,7 +116,7 @@ pub enum Drag {
     Pan { last: P },
     /// Dragging the selected boxes; `start` are their graph positions when the drag began.
     Nodes { start: Vec<(NodeId, P)>, anchor: P, from: P, moved: bool, click: Option<NodeId> },
-    Wire { node: NodeId, port: usize, output: bool, cursor: P },
+    Wire { node: NodeId, port: usize, output: bool, cursor: P, from: P },
     /// Rubber band from `from` to `cursor` (screen); `base` stays selected when extending.
     Box { from: P, cursor: P, base: Vec<NodeId> },
 }
@@ -135,6 +141,12 @@ pub enum Action {
     Connect { from: NodeId, from_port: usize, to: NodeId, to_port: usize },
     /// Double-click on a box (a group opens).
     Open(NodeId),
+    /// Double-click on a wire: remove that connection.
+    DeleteWire(Edge),
+    /// Double-click on empty canvas at this screen point: open the add-node search.
+    Search(P),
+    /// A connection dragged from a port was released on blank canvas at this screen point.
+    WireToBlank { node: NodeId, port: usize, output: bool, at: P },
     /// Right click on empty canvas at this screen point.
     Menu(P),
     /// Right click on a box.
@@ -148,11 +160,13 @@ pub struct Interaction {
     /// Space held: the left button pans.
     pub pan_key: bool,
     last_click: Option<(u64, NodeId)>,
+    last_wire: Option<(u64, Edge)>,
+    last_empty: Option<(u64, P)>,
 }
 
 impl Default for Interaction {
     fn default() -> Self {
-        Self { view: View::default(), drag: Drag::Idle, pan_key: false, last_click: None }
+        Self { view: View::default(), drag: Drag::Idle, pan_key: false, last_click: None, last_wire: None, last_empty: None }
     }
 }
 
@@ -171,13 +185,15 @@ impl Interaction {
         self.drag = Drag::Idle;
         let hit = g.hit(&self.view, p);
         let previous_click = self.last_click.take();
+        let previous_wire = self.last_wire.take();
+        let previous_empty = self.last_empty.take();
         if button == Button::Middle || (button == Button::Left && self.pan_key) {
             self.drag = Drag::Pan { last: p };
             return Action::None;
         }
         match (button, hit) {
             (Button::Left, Hit::Port { node, port, output }) => {
-                self.drag = Drag::Wire { node, port, output, cursor: p };
+                self.drag = Drag::Wire { node, port, output, cursor: p, from: p };
                 Action::None
             }
             (Button::Left, Hit::Node(id)) => {
@@ -195,8 +211,19 @@ impl Interaction {
                 self.drag = Drag::Nodes { start, anchor: self.view.to_graph(p), from: p, moved: false, click };
                 action
             }
-            (Button::Left, Hit::Wire(i)) => g.wires.get(i).map_or(Action::None, |w| Action::SelectWire(w.edge)),
+            (Button::Left, Hit::Wire(i)) => {
+                let Some(edge) = g.wires.get(i).map(|w| w.edge) else { return Action::None };
+                if is_double(previous_wire.map(|(t, e)| (t, e == edge)), now_ms) {
+                    return Action::DeleteWire(edge);
+                }
+                self.last_wire = Some((now_ms, edge));
+                Action::SelectWire(edge)
+            }
             (Button::Left, Hit::Empty) => {
+                if !mods.toggles() && previous_empty.is_some_and(|(t, q)| now_ms.saturating_sub(t) <= DOUBLE_CLICK_MS && dist(q, p) <= DRAG_SLOP * 3.0) {
+                    return Action::Search(p);
+                }
+                self.last_empty = Some((now_ms, p));
                 let base = if mods.toggles() { sel.ids().to_vec() } else { Vec::new() };
                 self.drag = Drag::Box { from: p, cursor: p, base };
                 if mods.toggles() {
@@ -252,7 +279,7 @@ impl Interaction {
         match drag {
             Drag::Nodes { start, moved: true, .. } => Action::MoveDone(start.into_iter().map(|(id, _)| id).collect()),
             Drag::Nodes { click: Some(id), .. } => Action::Select(id),
-            Drag::Wire { node, port, output, .. } => match g.hit(&self.view, p) {
+            Drag::Wire { node, port, output, from, .. } => match g.hit(&self.view, p) {
                 Hit::Port { node: other, port: other_port, output: other_output } if other_output != output && other != node => {
                     if output {
                         Action::Connect { from: node, from_port: port, to: other, to_port: other_port }
@@ -260,6 +287,7 @@ impl Interaction {
                         Action::Connect { from: other, from_port: other_port, to: node, to_port: port }
                     }
                 }
+                Hit::Empty | Hit::Wire(_) if dist(from, p) > DRAG_SLOP * 3.0 => Action::WireToBlank { node, port, output, at: p },
                 _ => Action::None,
             },
             _ => Action::None,
@@ -277,7 +305,7 @@ impl Interaction {
 
     /// The wire being dragged out of a port, in screen units (SVG path data).
     pub fn preview(&self, g: &Geometry) -> Option<String> {
-        let Drag::Wire { node, port, output, cursor } = self.drag else { return None };
+        let Drag::Wire { node, port, output, cursor, .. } = self.drag else { return None };
         let anchor = self.view.to_screen(g.node(node)?.port(output, port));
         let c = if output { crate::graph_view::curve(anchor, cursor) } else { crate::graph_view::curve(cursor, anchor) };
         Some(crate::graph_view::svg(&c))
