@@ -341,3 +341,9 @@ fn sink_nodes_are_drawn_as_sinks() {
     assert_eq!(geo.node(cam).unwrap().role, Role::Sink, "the Virtual Webcam only consumes");
     assert_eq!(geo.node(out).unwrap().role, Role::Sink);
 }
+
+#[test]
+fn grain_is_found_by_the_add_node_search() {
+    assert_eq!(filter_kinds("grain"), vec![NodeKind::Grain]);
+    assert!(filter_kinds("").contains(&NodeKind::Grain));
+}

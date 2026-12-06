@@ -130,6 +130,8 @@ pub enum NodeKind {
     /// Sink: publishes its input live as a Windows virtual camera (Teams, Zoom, OBS, browsers).
     /// Start / Stop and the camera itself are session-only (never saved).
     VirtualWebcam,
+    /// Deterministic film grain (see `rawgraph_fx::grain`).
+    Grain,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -439,6 +441,13 @@ const TONE_CURVE_PARAMS: &[ParamSpec] = &[
     p("lights", "Lights", "", -1.0, 1.0, 0.0),
     p("highlights", "Highlights", "", -1.0, 1.0, 0.0),
 ];
+const GRAIN_PARAMS: &[ParamSpec] = &[
+    p("amount", "Amount", "", 0.0, 100.0, 25.0),
+    p("size", "Size", "px", 0.5, 4.0, 1.0),
+    p("roughness", "Roughness", "", 0.0, 100.0, 50.0),
+    toggle("colour", "Colour", false),
+    p("seed", "Seed", "", 0.0, 65535.0, 0.0),
+];
 const HUE_SATURATION_PARAMS: &[ParamSpec] = &[
     p("red_h", "Red hue", "", -1.0, 1.0, 0.0),
     p("red_s", "Red saturation", "", -1.0, 1.0, 0.0),
@@ -687,7 +696,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 37] = [
+    pub const ALL: [NodeKind; 38] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
@@ -727,6 +736,7 @@ impl NodeKind {
         NodeKind::ColourRange,
         NodeKind::LiveCapture,
         NodeKind::VirtualWebcam,
+        NodeKind::Grain,
     ];
 
     /// Menu group of this kind.
@@ -742,7 +752,7 @@ impl NodeKind {
             NodeKind::ColorWheels | NodeKind::Lut => "Colour",
             NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity => "Detail",
             NodeKind::Transform | NodeKind::LensManual => "Geometry",
-            NodeKind::Vignette | NodeKind::PixelSort => "Effects",
+            NodeKind::Vignette | NodeKind::PixelSort | NodeKind::Grain => "Effects",
             NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => "Collection",
             NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange => "Generators",
             NodeKind::Group => "Structure",
@@ -791,6 +801,7 @@ impl NodeKind {
             NodeKind::ColourRange => "Colour Range",
             NodeKind::LiveCapture => "Live Capture",
             NodeKind::VirtualWebcam => "Virtual Webcam",
+            NodeKind::Grain => "Grain",
         }
     }
 
@@ -827,6 +838,7 @@ impl NodeKind {
             NodeKind::ColorWheels => COLOR_WHEELS_PARAMS,
             NodeKind::Clarity => CLARITY_PARAMS,
             NodeKind::PixelSort => PIXEL_SORT_PARAMS,
+            NodeKind::Grain => GRAIN_PARAMS,
             NodeKind::NormalMap => NORMALS_PARAMS,
             NodeKind::DepthMap | NodeKind::Group | NodeKind::LiveCapture => &[],
             NodeKind::Generator => GENERATOR_PARAMS,
@@ -3580,6 +3592,7 @@ mod tests {
             (NodeKind::ColourRange, "Colour Range", "Generators"),
             (NodeKind::LiveCapture, "Live Capture", "Input/Output"),
             (NodeKind::VirtualWebcam, "Virtual Webcam", "Input/Output"),
+            (NodeKind::Grain, "Grain", "Effects"),
             (NodeKind::DevelopTone, "Tone", "Develop"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
@@ -3613,6 +3626,40 @@ mod tests {
         assert_eq!(serde_json::to_string(&NodeKind::VirtualWebcam).unwrap(), "\"VirtualWebcam\"");
         let back = Graph::from_json(&g.to_json()).unwrap();
         assert_eq!(back.node(cam).unwrap().kind, NodeKind::VirtualWebcam);
+    }
+
+    #[test]
+    fn grain_parameter_table_and_round_trip() {
+        let k = NodeKind::Grain;
+        assert_eq!((k.label(), k.category(), k.inputs().len(), k.outputs().len()), ("Grain", "Effects", 1, 1));
+        assert_eq!(
+            table(k),
+            vec![
+                ("amount", 0.0, 100.0, 25.0),
+                ("size", 0.5, 4.0, 1.0),
+                ("roughness", 0.0, 100.0, 50.0),
+                ("colour", 0.0, 1.0, 0.0),
+                ("seed", 0.0, 65535.0, 0.0)
+            ]
+        );
+        assert_eq!(k.param_spec("colour").unwrap().kind, ParamKind::Toggle);
+        assert_eq!(serde_json::to_string(&k).unwrap(), "\"Grain\"");
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let id = g.add_node(k, [1.0; 2]);
+        g.connect(src, id, 0).unwrap();
+        for (name, v) in [("amount", 61.0), ("size", 2.5), ("roughness", 10.0), ("colour", 1.0), ("seed", 4242.0)] {
+            assert!(g.node_mut(id).unwrap().set_param(name, A, v));
+        }
+        // Out-of-range values are clamped like everywhere else.
+        g.node_mut(id).unwrap().set_param("size", A, 99.0);
+        assert_eq!(g.node(id).unwrap().param("size", A), 4.0);
+        g.node_mut(id).unwrap().set_param("size", A, 2.5);
+        let back = Graph::from_json(&g.to_json()).unwrap();
+        let n = back.node(id).unwrap();
+        assert_eq!(n.kind, k);
+        assert_eq!((n.param("amount", A), n.param("size", A), n.param("roughness", A), n.toggle("colour", A), n.param("seed", A)), (61.0, 2.5, 10.0, true, 4242.0));
+        assert_eq!(back.to_json(), g.to_json());
     }
 
     #[test]
@@ -4116,7 +4163,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 37);
+        assert_eq!(NodeKind::ALL.len(), 38);
     }
 
     #[test]

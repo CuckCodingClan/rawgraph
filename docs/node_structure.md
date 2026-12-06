@@ -365,6 +365,21 @@ GPU preview: the grid is estimated on the CPU (cached) and the per-pixel part ru
 | Midpoint | `midpoint` | 0.5 | 0 to 1 |
 | Feather | `feather` | 0.5 | 0 to 1 |
 
+### Grain (`Grain`)
+
+Film grain. The noise depends only on the full-resolution image position and the seed (no random state), so the same photo always gets the same grain and a reduced preview shows the same grain structure as the export: a preview pixel averages the noise of the full-resolution pixels it covers, exactly like box-downscaling the exported grain. Size is in pixels of the full-resolution file; Roughness mixes in a second octave at half that size. The grain is added in the logarithmic domain of scene-linear light, weighted by luminance (strongest in the midtones, weaker in deep shadows and highlights) and without changing the mean brightness; zero and negative values stay unchanged and the result is never NaN or negative for non-negative input. Colour off applies the same noise to red, green and blue (a grey photo stays grey); Colour on gives each channel its own. Amount 0 passes the input through. Runs on the CPU (no GPU kernel); it is a base node of the GPU chain.
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** Images: Images
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Amount | `amount` | 25 | 0 to 100 |
+| Size | `size` | 1 | 0.5 to 4 px (full resolution) |
+| Roughness | `roughness` | 50 | 0 to 100 |
+| Colour | `colour` | Off | Off / On |
+| Seed | `seed` | 0 | 0 to 65535 (integer) |
+
 ### Pixel Sort (`PixelSort`)
 
 - **Inputs:** Images: Images (required)

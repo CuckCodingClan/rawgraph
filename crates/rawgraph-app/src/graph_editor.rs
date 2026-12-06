@@ -2747,6 +2747,7 @@ mod tests {
             assert_eq!(n, usize::from(kind != NodeKind::Output), "{kind:?}");
         }
         assert_eq!(group_of(NodeKind::Merge), "Collection");
+        assert!(groups.iter().any(|(g, ks)| *g == "Effects" && ks.contains(&NodeKind::Grain)));
     }
 
     #[test]

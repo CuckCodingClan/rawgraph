@@ -1637,6 +1637,11 @@ fn node_fingerprint_inner(
         // The strengths are scaled by the capture ISO, so it is part of the result.
         provider.capture(image).and_then(|c| c.iso).map(f32::to_bits).hash(&mut hasher);
     }
+    if node.kind == NodeKind::Grain {
+        // The grain is laid out in full-resolution pixels: the ratio of the file to the proxy is part of the result.
+        provider.revision(image).hash(&mut hasher);
+        provider_full_size(provider, image).hash(&mut hasher);
+    }
     if node.kind == NodeKind::MetadataSplit {
         // Which range an image falls into depends on its metadata, not on the pixels.
         env.cat(|c| graph.split_port_in(id, image, c)).hash(&mut hasher);
@@ -2540,6 +2545,22 @@ fn compute(
             let (mid, feather) = (param("midpoint"), param("feather"));
             Ok(modified(&src, |img| fx::vignette(img, amount, mid, feather)))
         }
+        NodeKind::Grain => {
+            let src = input_image(inputs, 0, id)?;
+            let amount = param("amount");
+            if amount.is_nan() || amount <= 0.0 {
+                return Ok(Value::Images(src));
+            }
+            let params = fx::GrainParams {
+                amount,
+                size: param("size"),
+                roughness: param("roughness"),
+                colour: node.toggle("colour", image),
+                seed: param("seed").round().clamp(0.0, fx::GRAIN_SEED_MAX as f32) as u32,
+                scale: grain_scale(provider, image),
+            };
+            Ok(modified(&src, |img| fx::grain(img, &params)))
+        }
         NodeKind::BlackWhite => {
             let src = input_image(inputs, 0, id)?;
             let w = [param("red"), param("green"), param("blue")];
@@ -2607,6 +2628,21 @@ fn compute(
             }
             Ok(Value::Images(Arc::new(high_pass(low, &src))))
         }
+    }
+}
+
+/// Full-resolution pixels per pixel of the picture the provider delivers for `image` (1 when the
+/// picture is the full file or the sizes are unknown). Grain is defined in full-resolution pixels,
+/// so a reduced preview samples it at this scale; a crop upstream does not change it.
+fn grain_scale(provider: &dyn ImageProvider, image: ImageId) -> f32 {
+    let Some((fw, fh)) = provider_full_size(provider, image) else { return 1.0 };
+    let proxy = provider.proxy_size(image).filter(|&(w, h)| w > 0 && h > 0).or_else(|| provider.image(image).ok().map(|i| (i.width(), i.height())));
+    let Some((pw, ph)) = proxy else { return 1.0 };
+    let scale = fw.max(fh) as f32 / pw.max(ph).max(1) as f32;
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
     }
 }
 
@@ -3965,6 +4001,52 @@ mod tests {
         // BlackWhite has no identity: its default weights change the picture.
         let (g, src, n) = one(NodeKind::BlackWhite);
         assert!(*run(&g, src, A, &p, &mut ev) != *run(&g, n, A, &p, &mut ev));
+    }
+
+    #[test]
+    fn grain_node_matches_fx_follows_seed_scale_and_amount() {
+        let p = TestProvider::default();
+        let mut ev = Evaluator::new();
+        let base = p.image(A).unwrap();
+        let (mut g, _, n) = one(NodeKind::Grain);
+        // Amount 0: the input itself.
+        set(&mut g, n, "amount", A, 0.0);
+        assert_eq!(*base, *run(&g, n, A, &p, &mut ev));
+        set(&mut g, n, "amount", A, 40.0);
+        set(&mut g, n, "size", A, 1.5);
+        set(&mut g, n, "seed", A, 9.0);
+        let params = |scale: f32, colour: bool, seed: u32| fx::GrainParams { amount: 40.0, size: 1.5, roughness: 50.0, colour, seed, scale };
+        let mut expect = (*base).clone();
+        fx::grain(&mut expect, &params(1.0, false, 9));
+        let out = run(&g, n, A, &p, &mut ev);
+        assert_eq!(*out, expect);
+        assert!(*out != *base);
+        // The picture is a half-size proxy of a 128 px file: grain is laid out in file pixels.
+        let fp_full_unknown = fingerprint_of(&g, n, A, &p);
+        p.full.lock().unwrap().insert(A.0, (128, 128));
+        let mut expect2 = (*base).clone();
+        fx::grain(&mut expect2, &params(2.0, false, 9));
+        assert_eq!(*run(&g, n, A, &p, &mut ev), expect2);
+        assert!(expect2 != expect);
+        assert_ne!(fingerprint_of(&g, n, A, &p), fp_full_unknown);
+        // Seed and colour change the picture and the cache key; the same settings give the same picture.
+        let fp = fingerprint_of(&g, n, A, &p);
+        set(&mut g, n, "seed", A, 10.0);
+        assert_ne!(fingerprint_of(&g, n, A, &p), fp);
+        let other = run(&g, n, A, &p, &mut ev);
+        assert!(*other != expect2);
+        set(&mut g, n, "seed", A, 9.0);
+        assert_eq!(*run(&g, n, A, &p, &mut ev), expect2);
+        set(&mut g, n, "colour", A, 1.0);
+        let mut coloured = (*base).clone();
+        fx::grain(&mut coloured, &params(2.0, true, 9));
+        assert_eq!(*run(&g, n, A, &p, &mut ev), coloured);
+        // Colour off keeps a grey picture grey.
+        p.flat.lock().unwrap().insert(B.0, [0.2; 3]);
+        set(&mut g, n, "colour", A, 0.0);
+        let grey = run(&g, n, B, &p, &mut ev);
+        assert!(grey.data().as_chunks::<4>().0.iter().all(|px| px[0] == px[1] && px[1] == px[2]));
+        assert!(grey.data().as_chunks::<4>().0.iter().any(|px| px[0] != 0.2));
     }
 
     #[test]

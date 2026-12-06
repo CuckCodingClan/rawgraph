@@ -13,6 +13,7 @@ mod colour_range;
 mod color;
 mod curve;
 mod geometry;
+mod grain;
 mod hdr;
 mod layer;
 mod lens;
@@ -32,6 +33,7 @@ pub use curve::{curve_eval, point_curve, CurveChannel};
 pub use geometry::{
     lens_manual, transform, transform_input_to_output, transform_output_to_input, transform_size, TransformParams,
 };
+pub use grain::{grain, GrainParams, SEED_MAX as GRAIN_SEED_MAX};
 pub use hdr::{merge_hdr, merge_hdr_ex, HdrError, HdrParams, HDR_MAX_FRAMES};
 pub use layer::{blend_layer, place_layer};
 pub use lens::{vignette_radial, warp_rectilinear};
