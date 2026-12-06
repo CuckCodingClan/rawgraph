@@ -351,9 +351,10 @@ impl LiveNode {
         if let Ok(mut g) = self.shared.region.lock() { *g = r; }
     }
 
-    /// Changes the source kind; forgets devices, selection, error and region.
+    /// Changes the source kind; forgets devices, selection, error and region. Ignored while a stream
+    /// runs or opens: the mode would no longer match the open device (stop it first).
     pub fn set_mode(&mut self, mode: Mode) {
-        if self.mode == mode { return; }
+        if self.mode == mode || self.running { return; }
         self.mode = mode;
         self.listing = None;
         self.devices.clear();
@@ -632,6 +633,17 @@ mod tests {
         g.node_mut(live).unwrap().bypassed = true;
         assert!(render(&g, exp, &provider).is_err());
         assert_eq!(g.bypass_input(live), None);
+    }
+
+    #[test]
+    fn the_source_kind_cannot_change_while_a_stream_runs() {
+        let mut node = LiveNode::new();
+        node.running = true;
+        node.set_mode(Mode::Monitor);
+        assert_eq!(node.mode, Mode::Webcam, "ignored while running");
+        node.running = false;
+        node.set_mode(Mode::Monitor);
+        assert_eq!(node.mode, Mode::Monitor);
     }
 
     #[test]

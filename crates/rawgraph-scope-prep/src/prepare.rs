@@ -36,7 +36,7 @@ pub struct PrepareSettings {
     pub rgb_overlay: bool,
     pub gain: f32,
     /// "Colorize" (default on): trace colours follow the picture, see
-    /// `ScopeStyle::colourise`. Off reproduces the previous monochrome look.
+    /// `ScopeStyle::colourise`. Off is monochrome (single phosphor colour).
     pub colourise: bool,
     pub glow: bool,
     /// Pixel sampling step passed to `analyze` (1 = every pixel).
