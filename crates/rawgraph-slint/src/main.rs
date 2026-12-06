@@ -10,6 +10,7 @@ mod editors;
 mod file_drop;
 mod folder_sync;
 mod gallery;
+mod gallery_glue;
 mod gpu;
 mod graph_edit;
 mod graph_glue;
@@ -193,7 +194,7 @@ fn mark_gallery(ui: &MainWindow, app: &App, rows: &[ImageId]) {
     let gallery = ui.get_gallery();
     for (i, id) in rows.iter().enumerate() {
         if let Some(mut row) = gallery.row_data(i) {
-            let selected = app.image == Some(*id);
+            let selected = gallery::is_selected(app.image, &app.sel, *id);
             if row.selected != selected {
                 row.selected = selected;
                 gallery.set_row_data(i, row);
@@ -213,12 +214,13 @@ fn gallery_row(app: &App, id: ImageId) -> Option<GalleryItem> {
     Some(GalleryItem {
         thumb: Image::default(),
         has_thumb: false,
-        name: if e.missing { format!("{} (missing)", e.file_name()).into() } else { e.file_name().into() },
-        selected: app.image == Some(id),
+        name: e.file_name().into(),
+        selected: gallery::is_selected(app.image, &app.sel, id),
         id: id.0 as i32,
         rating: i32::from(e.rating),
         flag: gallery::flag_index(e.flag),
         label: gallery::label_index(e.color_label),
+        missing: e.missing,
     })
 }
 
@@ -237,6 +239,7 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
     let rows = c.app.visible();
     let diff = gallery_diff(&c.rows, &rows);
     c.rows = rows;
+    gallery::prune_selection(&mut c.app.sel, &c.rows);
     if c.app.collection.as_ref().is_some_and(|(node, members)| Some(*node) == c.app.node && c.app.image.is_none_or(|id| !members.contains(&id)))
         && c.app.image != c.rows.first().copied() {
         c.app.image = c.rows.first().copied();
@@ -246,17 +249,19 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
         request_render(c);
     }
     let total = c.app.collection.as_ref().filter(|(node, _)| Some(*node) == c.app.node).map_or(0, |(_, members)| members.len());
-    ui.set_gallery_count(format!("{} / {}", c.rows.len(), total).into());
+    ui.set_gallery_count(gallery::count_text(c.rows.len(), total).into());
+    gallery_glue::sync(ui, c);
     if diff == GalleryDiff::Same {
         let gallery = ui.get_gallery();
         for (index, id) in c.rows.iter().enumerate() {
             if let (Some(mut row), Some(fresh)) = (gallery.row_data(index), gallery_row(&c.app, *id)) {
-                if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name {
+                if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name || row.missing != fresh.missing {
                     row.selected = fresh.selected;
                     row.rating = fresh.rating;
                     row.flag = fresh.flag;
                     row.label = fresh.label;
                     row.name = fresh.name;
+                    row.missing = fresh.missing;
                     gallery.set_row_data(index, row);
                 }
             }
@@ -399,8 +404,10 @@ fn request_render(c: &Ctx) {
 /// Selects the image of gallery row `index` and shows it.
 fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
     let id = c.rows.get(index).copied();
+    c.app.sel.clear();
     c.app.select(id, None);
     mark_gallery(ui, &c.app, &c.rows);
+    gallery_glue::sync(ui, c);
     refresh_params(ui, &c.app);
     panels::refresh(ui, &c.app, &mut c.panels);
     request_render(c);
@@ -763,14 +770,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut c = ctx.borrow_mut();
             if let Some(cmd) = gallery::key_command(&text) {
                 // Always handled (the key is ours), even when nothing changes.
-                let Some(id) = c.app.image else { return true };
-                if c.app.apply(cmd) {
-                    if c.app.view.edit_changes_list() {
-                        refresh_gallery(&ui, &mut c);
-                    } else {
-                        update_row(&ui, &c, id);
-                    }
+                if c.app.image.is_none() {
+                    return true;
                 }
+                gallery_glue::edit(&ui, &mut c, cmd);
                 return true;
             }
             let current = c.app.image.and_then(|id| c.rows.iter().position(|r| *r == id));
@@ -794,15 +797,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    ui.on_gallery_filter({
-        let (ctx, weak) = (ctx.clone(), ui.as_weak());
-        move |min_rating, flag, label, sort, descending| {
-            let Some(ui) = weak.upgrade() else { return };
-            let mut c = ctx.borrow_mut();
-            c.app.view = gallery::View { min_rating, flag, label, sort, descending };
-            refresh_gallery(&ui, &mut c);
-        }
-    });
+    gallery_glue::install(&ui, &ctx);
     {
         let gs = ui.global::<GraphState>();
         gs.on_pointer({

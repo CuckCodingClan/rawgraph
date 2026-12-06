@@ -1,0 +1,48 @@
+// State and callbacks of the gallery that are not plain tile data (src/gallery_glue.rs fills and handles them):
+// the filter bar values, keyword filter, missing-only mode, context menu, multi-selection clicks, info line.
+// path: full keyword path (Parent|Child); below: images carrying it or something below it; on: part of the filter.
+export struct KwItem { path: string, name: string, depth: int, below: int, on: bool }
+
+export global GalleryState {
+    // Filter bar values (Rust owns them; the Gallery writes them and calls filter-changed).
+    // rating 0..5 (minimum), flag 0 any / 1 pick / 2 reject / 3 unflagged, label 0 any / 1..5,
+    // flash 0 any / 1 fired / 2 no flash, sort index (Name, Modified, Captured, ISO, EV100, Rating).
+    in-out property <int> min-rating: 0;
+    in-out property <int> flag: 0;
+    in-out property <int> label: 0;
+    in-out property <int> flash: 0;
+    in-out property <int> sort: 0;
+    in-out property <bool> descending: false;
+    // Shown over the grid while it has no tiles ("Select a node to see its images.", ...).
+    in property <string> empty-text;
+    // Line above the capture info: "3 images selected" or "File missing".
+    in property <string> info-line;
+    // Size of the Ctrl/Shift selection (1 = plain selection).
+    in property <int> selected-count: 1;
+    // View > Show missing files only.
+    in property <bool> missing-only;
+    // Whether any filter (not the sort) is set: enables "Clear filters".
+    in property <bool> filters-active;
+    // Keyword filter.
+    in property <string> keyword-summary: "Keywords";
+    in property <bool> keyword-active;
+    in property <bool> keyword-all;
+    in property <bool> no-keywords;
+    in property <[KwItem]> keyword-rows;
+
+    callback filter-changed();
+    callback clear-filters();
+    callback toggle-missing-only();
+    // A click on tile `index` with Ctrl / Shift held.
+    callback tile-click(int, bool, bool);
+    // Context menu entry (codes as in gallery.rs `menu_action`); it acts on the selection, a right click
+    // on a tile outside the selection selects that tile first (tile-click).
+    callback menu-action(int);
+    callback select-all();
+    // The keyword filter popup opens: fill `keyword-rows`.
+    callback keyword-open();
+    callback keyword-toggle(string);
+    callback set-keyword-all(bool);
+    callback set-no-keywords(bool);
+    callback clear-keywords();
+}

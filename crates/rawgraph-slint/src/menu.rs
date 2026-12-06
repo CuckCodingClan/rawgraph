@@ -114,7 +114,7 @@ pub static MENUS: &[Menu] = &[
             off("view.compare", "Compare", ""),
             off("view.fit", "Fit", ""),
             off("view.mask-overlay", "Show mask overlay", ""),
-            off("view.missing-only", "Show missing files only", ""),
+            check("view.missing-only", "Show missing files only"),
             off("view.scopes-position", "Scopes position", ""),
             SEP,
             act("view.reset-layout", "Reset layout", ""),
@@ -159,6 +159,7 @@ pub enum Action {
     FrameAll,
     TogglePanel(Panel),
     CleanFeed,
+    MissingOnly,
     ResetLayout,
     About,
 }
@@ -188,6 +189,7 @@ pub fn parse(id: &str) -> Option<Action> {
         "view.metadata" => Action::TogglePanel(Panel::Metadata),
         "view.scopes" => Action::TogglePanel(Panel::Scopes),
         "view.clean-feed" => Action::CleanFeed,
+        "view.missing-only" => Action::MissingOnly,
         "view.reset-layout" => Action::ResetLayout,
         "help.about" => Action::About,
         _ => return None,
@@ -261,6 +263,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
     let c = &mut *c;
     match action {
         Action::ProjectLibrary | Action::CleanFeed => {}
+        Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::NewProject => {
             if let Err(e) = c.app.flush() {
                 return ui.set_status(e.into());

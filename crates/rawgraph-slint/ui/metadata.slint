@@ -21,6 +21,9 @@ export global MetadataState {
     callback set-show-all(bool);
     callback set-include-raw(bool);
     callback reload();
+    // Copy the visible fields (all-fields view) or the summary to the clipboard; one value.
+    callback copy-all();
+    callback copy-value(string);
     // Called (on the UI thread) when the background reader finished a file.
     callback ready();
 }
@@ -90,6 +93,13 @@ export component MetadataPanel inherits Rectangle {
         y: 0px;
         title: "Metadata";
         icon: @image-url("../../../assets/icons/metadata.svg");
+        if MetadataState.show-all: Rectangle {
+            width: copy-label.preferred-width + 12px;
+            border-radius: 3px;
+            background: copy-ta.has-hover ? Theme.hover : transparent;
+            copy-label := Text { text: "Copy"; color: Theme.dim; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+            copy-ta := TouchArea { clicked => { MetadataState.copy-all(); } }
+        }
         if MetadataState.show-all: Rectangle {
             width: raw-label.preferred-width + 12px;
             border-radius: 3px;
@@ -168,6 +178,14 @@ export component MetadataPanel inherits Rectangle {
                         if !r.header: Text { text: r.label; color: Theme.dim; font-size: 11px; wrap: word-wrap; horizontal-stretch: 3; }
                         // Read-only TextInput: the value can be selected and copied with Ctrl+C.
                         if !r.header: TextInput { text: r.value; read-only: true; color: Theme.text; font-size: 11px; wrap: word-wrap; horizontal-stretch: 7; }
+                        // Copy value (egui: context menu entry): a small button at the end of the row.
+                        if !r.header: Rectangle {
+                            width: 16px;
+                            border-radius: 3px;
+                            background: cv-ta.has-hover ? Theme.hover : transparent;
+                            Text { text: "⧉"; color: Theme.dim; font-size: 11px; horizontal-alignment: center; vertical-alignment: top; }
+                            cv-ta := TouchArea { clicked => { MetadataState.copy-value(r.value); } }
+                        }
                     }
                 }
             }

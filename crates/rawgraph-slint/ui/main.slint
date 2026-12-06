@@ -10,6 +10,7 @@ import { ScopesPanel, ScopesState } from "scopes.slint";
 import { ScopeSlot, ReadoutSpan } from "scope_parts.slint";
 import { AppMenuBar, TopMenu, TopMenuItem } from "menubar.slint";
 import { Gallery } from "gallery.slint";
+import { GalleryState, KwItem } from "gallery_state.slint";
 import { GalleryInfo } from "gallery_info.slint";
 import { MetadataPanel } from "metadata.slint";
 import { GraphPanel, GraphState } from "graph.slint";
@@ -19,7 +20,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { TopMenu, TopMenuItem, ProjectRow, ProjectsState, ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState }
+export { TopMenu, TopMenuItem, ProjectRow, ProjectsState, ViewerLogic, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState, GalleryState, KwItem }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -126,7 +127,6 @@ export component MainWindow inherits Window {
     in-out property <float> click-zoom: 2;
     callback zoom-settings-changed(bool, float);
     callback viewer-navigate(int);
-    callback gallery-filter(int, int, int, int, bool);
     callback gallery-visible-range(int, int);
     in property <bool> mode-shown;
     in property <bool> individual;
@@ -257,7 +257,6 @@ export component MainWindow inherits Window {
                     select(i) => { root.select-image(i); }
                     key(t) => { root.gallery-key(t) }
                     visible-range(first, last) => { root.gallery-visible-range(first, last); }
-                    filter-changed(rating, flag, label, sort, descending) => { root.gallery-filter(rating, flag, label, sort, descending); }
                 }
                 GalleryInfo {
                     x: 0px;
