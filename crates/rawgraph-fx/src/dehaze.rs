@@ -1,8 +1,8 @@
 //! Dehaze: dark channel prior (He, Sun, Tang) adapted to scene-linear working data.
 //!
 //! The estimation (dark channel, atmospheric light, transmission, guided filter) runs on a
-//! box-reduced grid of about 960 px on the long edge, so its cost does not depend on the image
-//! size and the preview (any scale) and the export see the same maps. The refined transmission is
+//! fixed grid of 960 px on the long edge (area-reduced, small images sampled up), so its cost does
+//! not depend on the image size and the preview (any scale) and the export see the same maps. The refined transmission is
 //! stored as per-cell guided-filter coefficients `t = a * G + b` and applied at full resolution
 //! with the full-resolution guide `G = Y / (Y + 0.18)`, so edges stay sharp.
 
@@ -116,8 +116,6 @@ fn clean(v: f32) -> f32 {
 struct Maps {
     gw: usize,
     gh: usize,
-    /// Reduction factor of the grid.
-    s: usize,
     /// Atmospheric light (scene-linear RGB).
     air: [f32; 3],
     /// Guided-filter coefficients per grid cell (`a`, `b`, 0, 0).
@@ -130,8 +128,11 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
     if w == 0 || h == 0 {
         return None;
     }
-    let s = ((w.max(h) as f32 / GRID_LONG).ceil() as usize).max(1);
-    let (gw, gh) = (w.div_ceil(s), h.div_ceil(s));
+    // Fixed work grid (long edge GRID_LONG for every input size, small images are sampled up),
+    // so the maps and every radius in grid cells are identical for preview and export.
+    let scale = GRID_LONG / w.max(h) as f32;
+    let gw = ((w as f32 * scale).round() as usize).max(1);
+    let gh = ((h as f32 * scale).round() as usize).max(1);
     let gl = gw.max(gh) as f32;
     // Per cell: block minimum per channel, block mean colour, block mean guide.
     let mut mins = vec![0.0f32; gw * gh * 3];
@@ -143,9 +144,11 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
         .zip(guide.par_chunks_exact_mut(gw))
         .enumerate()
         .for_each(|(gy, ((mrow, arow), grow))| {
-            let (y0, y1) = (gy * s, ((gy + 1) * s).min(h));
+            let y0 = gy * h / gh;
+            let y1 = ((gy + 1) * h / gh).max(y0 + 1).min(h);
             for gx in 0..gw {
-                let (x0, x1) = (gx * s, ((gx + 1) * s).min(w));
+                let x0 = gx * w / gw;
+                let x1 = ((gx + 1) * w / gw).max(x0 + 1).min(w);
                 let mut mn = [f32::MAX; 3];
                 let mut sum = [0.0f64; 3];
                 let mut gs = 0.0f64;
@@ -184,7 +187,7 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
     }
     let air: [f32; 3] = [0, 1, 2].map(|k| ((air[k] / top as f64) as f32).max(A_MIN));
     if !with_t {
-        return Some(Maps { gw, gh, s, air, ab: Vec::new() });
+        return Some(Maps { gw, gh, air, ab: Vec::new() });
     }
 
     // Transmission estimate t0 = 1 - omega * patch-min(min_c(I_c / A_c)).
@@ -213,7 +216,7 @@ fn estimate(img: &ImageBuf, omega: f32, with_t: bool) -> Option<Maps> {
         ab[i * 4] = ma[i];
         ab[i * 4 + 1] = mb[i];
     }
-    Some(Maps { gw, gh, s, air, ab })
+    Some(Maps { gw, gh, air, ab })
 }
 
 /// Removes (`amount > 0`) or adds (`amount < 0`) atmospheric haze; `amount` is -100..100 (clamped),
@@ -242,13 +245,13 @@ pub fn dehaze(img: &ImageBuf, amount: f32) -> ImageBuf {
     let mut out = img.clone();
     if removing {
         let (gw, gh) = (maps.gw, maps.gh);
-        let inv_s = 1.0 / maps.s as f32;
+        let (sx, sy) = (gw as f32 / w as f32, gh as f32 / img.height() as f32);
         out.data_mut().par_chunks_exact_mut(w * 4).enumerate().for_each(|(y, row)| {
-            let fy = (y as f32 + 0.5) * inv_s - 0.5;
+            let fy = (y as f32 + 0.5) * sy - 0.5;
             for (x, px) in row.chunks_exact_mut(4).enumerate() {
                 let c = [clean(px[0]), clean(px[1]), clean(px[2])];
                 let g = perceptual(luma(c[0], c[1], c[2]));
-                let m = bilinear(&maps.ab, gw, gh, (x as f32 + 0.5) * inv_s - 0.5, fy);
+                let m = bilinear(&maps.ab, gw, gh, (x as f32 + 0.5) * sx - 0.5, fy);
                 let t = finite_or(m[0] * g + m[1], 1.0).clamp(T_MIN, 1.0);
                 for k in 0..3 {
                     let j = (c[k] - air[k]) / t + air[k];
@@ -368,25 +371,52 @@ mod tests {
         assert!(out.data().chunks_exact(4).zip(hazy.data().chunks_exact(4)).all(|(o, i)| o[3] == i[3]));
     }
 
-    #[test]
-    fn preview_and_full_resolution_agree() {
-        let (_, full) = scene(1920, 1440, 0.6, [0.8, 0.85, 0.9]);
-        // Box-halved preview of the same scene.
-        let mut half = ImageBuf::new(960, 720);
-        for y in 0..720usize {
-            for x in 0..960usize {
+    /// Box-reduces `img` by the integer factor `f`.
+    fn reduce(img: &ImageBuf, f: usize) -> ImageBuf {
+        let (w, h) = (img.width() as usize / f, img.height() as usize / f);
+        let mut o = ImageBuf::new(w as u32, h as u32);
+        for y in 0..h {
+            for x in 0..w {
                 for k in 0..4 {
                     let mut s = 0.0;
-                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        s += full.data()[((2 * y + dy) * 1920 + 2 * x + dx) * 4 + k];
+                    for dy in 0..f {
+                        for dx in 0..f {
+                            s += img.data()[((f * y + dy) * w * f + f * x + dx) * 4 + k];
+                        }
                     }
-                    half.data_mut()[(y * 960 + x) * 4 + k] = s / 4.0;
+                    o.data_mut()[(y * w + x) * 4 + k] = s / (f * f) as f32;
                 }
             }
         }
-        let (of, oh) = (dehaze(&full, 70.0), dehaze(&half, 70.0));
-        let mean = |i: &ImageBuf| i.data().chunks_exact(4).map(|p| p[0] + p[1] + p[2]).sum::<f32>() / (3.0 * (i.data().len() / 4) as f32);
-        let (mf, mh) = (mean(&of), mean(&oh));
-        assert!((mf - mh).abs() < 0.03 * mf.max(0.05), "{mf} vs {mh}");
+        o
+    }
+
+    /// Mean absolute difference between the result at full size (reduced to `small`'s size) and at the small size.
+    fn preview_gap(full_w: u32, full_h: u32, f: usize, amount: f32) -> f32 {
+        let (_, full) = scene(full_w, full_h, 0.6, [0.8, 0.85, 0.9]);
+        let small = reduce(&full, f);
+        let a = reduce(&dehaze(&full, amount), f);
+        let b = dehaze(&small, amount);
+        let mean = a.data().chunks_exact(4).map(|p| p[0] + p[1] + p[2]).sum::<f32>() / (3.0 * (a.data().len() / 4) as f32);
+        mean_abs_err(&a, &b) / mean.max(0.05)
+    }
+
+    #[test]
+    fn preview_and_full_resolution_agree() {
+        for (w, h, f) in [(512, 384, 2), (3000, 2250, 4)] {
+            for amount in [70.0, -50.0] {
+                let gap = preview_gap(w, h, f, amount);
+                assert!(gap < 0.015, "{w}x{h} /{f} amount {amount}: {gap}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "timing; run with --release -- --ignored --nocapture"]
+    fn timing_6000x4000() {
+        let img = ImageBuf::new(6000, 4000);
+        let t0 = std::time::Instant::now();
+        let _ = dehaze(&img, 60.0);
+        println!("dehaze 6000x4000: {:?}", t0.elapsed());
     }
 }
