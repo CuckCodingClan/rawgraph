@@ -90,6 +90,7 @@ component ScopeTile inherits Rectangle {
         }
     }
     mode-popup := PopupWindow {
+        close-policy: close-on-click-outside;
         x: max(0px, root.width - 220px);
         y: 20px;
         width: 220px;
@@ -368,6 +369,7 @@ export component ScopesPanel inherits Rectangle {
     property <int> hovered-layout: -1;
 
     panel-popup := PopupWindow {
+        close-policy: close-on-click-outside;
         x: max(0px, root.width - 205px); y: 24px; width: 203px; height: 26px;
         Rectangle {
             background: Theme.panel; border-width: 1px; border-color: Theme.line;
