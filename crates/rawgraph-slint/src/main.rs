@@ -9,6 +9,7 @@ mod curve_logic;
 pub mod display_profile;
 mod editor_logic;
 mod editors;
+mod export_nodes;
 mod file_drop;
 mod folder_sync;
 mod gallery;
@@ -1155,6 +1156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     overlay::wire(&ui, &ctx);
     viewer::wire(&ui);
     source_controls::wire(&ui, &ctx);
+    export_nodes::wire(&ui, &ctx);
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {
