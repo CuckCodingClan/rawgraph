@@ -77,7 +77,8 @@ component MenuTitle inherits Rectangle {
                 for e in root.group.entries: MenuRow {
                     entry: e;
                     checked: root.is-checked(e.id);
-                    activated => { pop.close(); root.action(e.id); }
+                    // Act first: closing the popup destroys this row (and `e` with it).
+                    activated => { root.action(e.id); pop.close(); }
                 }
             }
         }
