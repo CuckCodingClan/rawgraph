@@ -15,12 +15,17 @@ Add a Virtual Webcam node (Input/Output) behind the picture you want to publish 
 1. **Install camera driver** (shown while no driver is registered; **Update camera driver** when the registered one is not the
    current copy; **Uninstall camera driver** when one is registered). Install is one elevated step that Windows asks you to
    confirm (RawGraph never elevates silently): it copies `rawgraph_vcam_source.dll` (which must sit next to the RawGraph
-   executable) to `%ProgramFiles%\RawGraph\VirtualCamera\` and registers that copy with `regsvr32`. The Frame Server (a
-   service) loads the DLL, so it must not stay in a user-writable folder. The step is `%SystemRoot%\System32\cmd.exe /c` with
-   the full paths of `regsvr32.exe` and both DLLs, all quoted (no bare program names); RawGraph waits for its exit code and shows
-   a failure, e.g. when an app still uses the old DLL (close it and try again). Uninstall unregisters and deletes the copy. The
-   driver counts as installed only when `InProcServer32` points at that copy and the file exists; an older registration (next
-   to the executable, or an older build of the copy by size and time) is shown as outdated and keeps working until updated.
+   executable) to `%ProgramFiles%\RawGraph\VirtualCamera\` under a versioned name
+   `rawgraph_vcam_source-<version>-<hash of the file>.dll` and registers that copy with `regsvr32`. The Frame Server (a
+   service) loads the DLL, so it must not stay in a user-writable folder; it also keeps the registered DLL loaded for minutes
+   after the last app closed, so an update never overwrites it: the new file gets a new name, and older `rawgraph_vcam_source*.dll`
+   files are deleted afterwards (best effort; one that is still loaded is removed by a later install or uninstall). The step is
+   `%SystemRoot%\System32\cmd.exe /c` with the full paths of `regsvr32.exe` and the DLLs, all quoted (no bare program names);
+   RawGraph waits for its exit code and shows a failure. Uninstall deletes the registry key with `reg.exe` (no DLL is loaded
+   as administrator), then deletes every `rawgraph_vcam_source*.dll` in that folder (best effort) and the empty folders. The
+   driver counts as installed only when `InProcServer32` points at the versioned copy of the shipped DLL and the file exists;
+   any other registration (an older build, the unversioned name, next to the executable) is shown as outdated and keeps
+   working until updated.
 2. **Start** creates the camera (`MFCreateVirtualCamera`, session lifetime, current user: no admin rights needed). **Stop**
    removes it (`Remove`, then `Shutdown`). It also ends on project switch, node removal and app exit. Only one RawGraph process
    publishes (a named mutex `Local\RawGraphVirtualCameraProducer`); a second one reports that another RawGraph window already

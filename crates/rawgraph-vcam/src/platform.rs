@@ -6,6 +6,11 @@
 //! in a user-writable folder. One elevated step (the user confirms the UAC prompt) copies it to
 //! `%ProgramFiles%\RawGraph\VirtualCamera\` (writable by administrators only) and registers that
 //! copy, using full paths into the system folder only (no bare program names).
+//!
+//! The copy has a versioned name (`rawgraph_vcam_source-<version>-<hash of the bytes>.dll`): the
+//! Frame Server keeps the registered DLL loaded for minutes after the last app closed, so an update
+//! never overwrites it. The new file is registered, older ones are deleted best-effort (a locked one
+//! goes with a later install or uninstall).
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -36,11 +41,32 @@ pub fn driver_dll_path() -> Option<PathBuf> {
     Some(driver_dll_path_in(exe.parent()?))
 }
 
-/// The registered copy: `<Program Files>\RawGraph\VirtualCamera\rawgraph_vcam_source.dll`.
+/// The unversioned name below the install folder (marks the folder; also what older builds registered).
 pub fn installed_dll_path_in(program_files: &Path) -> PathBuf {
     let mut p = program_files.to_path_buf();
     p.extend(INSTALL_SUBDIR);
     p.join(DRIVER_DLL)
+}
+
+/// Short content hash for the file name (FNV-1a 64, folded to 32 bits, 8 hex digits).
+pub fn short_hash(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:08x}", (h ^ (h >> 32)) as u32)
+}
+
+/// File name of the registered copy: `rawgraph_vcam_source-<version>-<hash>.dll`.
+pub fn versioned_dll_name(version: &str, hash: &str) -> String {
+    let stem = DRIVER_DLL.strip_suffix(".dll").unwrap_or(DRIVER_DLL);
+    format!("{stem}-{version}-{hash}.dll")
+}
+
+/// The registered copy for the shipped DLL bytes.
+pub fn installed_versioned_path_in(program_files: &Path, dll_bytes: &[u8]) -> PathBuf {
+    let dir = installed_dll_path_in(program_files).parent().map(Path::to_path_buf).unwrap_or_default();
+    dir.join(versioned_dll_name(env!("CARGO_PKG_VERSION"), &short_hash(dll_bytes)))
 }
 
 /// How the camera driver is registered on this machine.
@@ -127,25 +153,49 @@ fn cmd_line(system32: &str, commands: &str) -> Elevated {
     Elevated { program: join_win(system32, "cmd.exe"), params: format!("/d /v:off /e:on /s /c \"{commands}\"") }
 }
 
-/// The single elevated install step: create the folder, copy the DLL, register the copy.
-/// If the copy fails (an app still uses the old DLL) nothing is registered and the exit code is not 0.
-pub fn install_command(system32: &str, source: &str, installed: &str) -> Result<Elevated, String> {
-    let dir = parent_win(installed).ok_or_else(|| "The install folder is unknown".to_owned())?;
-    let (dir, src, dst) = (cmd_quote(dir)?, cmd_quote(source)?, cmd_quote(installed)?);
-    let regsvr = cmd_quote(&join_win(system32, "regsvr32.exe"))?;
-    Ok(cmd_line(system32, &format!("md {dir} 2>nul & copy /y {src} {dst} >nul && {regsvr} /s {dst}")))
+/// `for` loop deleting every DLL of ours in `dir` except `keep` (a quoted path; `None` = all).
+/// Failures (a copy the Frame Server still has loaded) are ignored.
+fn delete_old(dir_quoted_pattern: &str, keep: Option<&str>) -> String {
+    match keep {
+        Some(k) => format!("(for %f in ({dir_quoted_pattern}) do @if /i not \"%f\"=={k} del /f /q \"%f\" 2>nul)"),
+        None => format!("(for %f in ({dir_quoted_pattern}) do @del /f /q \"%f\" 2>nul)"),
+    }
 }
 
-/// Removes the registration and the installed copy (and its folders when empty). The key is
-/// deleted with `reg.exe`, so no DLL is loaded as administrator: an older registration may point at
-/// a file the user can change. Exit code 0 when the key is gone.
+/// `"<dir>\rawgraph_vcam_source*.dll"`, quoted.
+fn old_copies_pattern(dir: &str) -> Result<String, String> {
+    let stem = DRIVER_DLL.strip_suffix(".dll").unwrap_or(DRIVER_DLL);
+    cmd_quote(&join_win(dir, &format!("{stem}*.dll")))
+}
+
+/// The single elevated install step: create the folder, copy the DLL under its versioned name
+/// (skipped when that exact file is already there), register that copy, then delete older copies
+/// (best effort). The exit code is that of the copy / registration.
+pub fn install_command(system32: &str, source: &str, installed: &str) -> Result<Elevated, String> {
+    let dir = parent_win(installed).ok_or_else(|| "The install folder is unknown".to_owned())?;
+    let pattern = old_copies_pattern(dir)?;
+    let (dir, src, dst) = (cmd_quote(dir)?, cmd_quote(source)?, cmd_quote(installed)?);
+    let regsvr = cmd_quote(&join_win(system32, "regsvr32.exe"))?;
+    let cleanup = delete_old(&pattern, Some(&dst));
+    Ok(cmd_line(
+        system32,
+        &format!("md {dir} 2>nul & (if exist {dst} (ver >nul) else (copy /y {src} {dst} >nul)) && {regsvr} /s {dst} && ({cleanup} & exit /b 0)"),
+    ))
+}
+
+/// Removes the registration, then every copy of the DLL in the install folder (best effort: one the
+/// Frame Server still has loaded stays until a later install or uninstall) and the folders when
+/// empty. `installed` is any file name in the install folder. The key is deleted with `reg.exe`, so
+/// no DLL is loaded as administrator: an older registration may point at a file the user can
+/// change. Exit code 0 when the key is gone.
 pub fn uninstall_command(system32: &str, installed: &str, clsid: &str) -> Result<Elevated, String> {
     let dir = parent_win(installed).ok_or_else(|| "The install folder is unknown".to_owned())?;
     let vendor = parent_win(dir);
-    let (qdir, dst) = (cmd_quote(dir)?, cmd_quote(installed)?);
+    let pattern = old_copies_pattern(dir)?;
+    let qdir = cmd_quote(dir)?;
     let key = cmd_quote(&format!("HKLM\\Software\\Classes\\CLSID\\{clsid}"))?;
     let reg = cmd_quote(&join_win(system32, "reg.exe"))?;
-    let mut cleanup = format!("del /f /q {dst} 2>nul & rd {qdir} 2>nul");
+    let mut cleanup = format!("{} & rd {qdir} 2>nul", delete_old(&pattern, None));
     if let Some(v) = vendor {
         cleanup.push_str(&format!(" & rd {} 2>nul", cmd_quote(v)?));
     }
@@ -289,9 +339,11 @@ mod win {
         (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
     }
 
-    /// Where the registered copy has to live (None when the shell cannot tell).
+    /// Where the registered copy of the shipped DLL has to live (None when the shell cannot tell
+    /// or the shipped DLL cannot be read).
     pub fn installed_dll_path() -> Option<PathBuf> {
-        program_files().map(|p| installed_dll_path_in(&p))
+        let bytes = std::fs::read(driver_dll_path()?).ok()?;
+        Some(installed_versioned_path_in(&program_files()?, &bytes))
     }
 
     /// Default value of `HKLM\Software\Classes\CLSID\{..}\InProcServer32`.
@@ -322,22 +374,15 @@ mod win {
         }
     }
 
-    /// The installed copy equals the shipped DLL (same size and modification time: `copy` keeps both).
-    fn copy_is_current(installed: &Path) -> Option<bool> {
-        let shipped = std::fs::metadata(driver_dll_path()?).ok()?;
-        let copy = std::fs::metadata(installed).ok()?;
-        Some(shipped.len() == copy.len() && shipped.modified().ok()? == copy.modified().ok()?)
-    }
-
-    /// Registered / outdated / missing, from the registry and the files.
+    /// Registered / outdated / missing, from the registry and the files. Installed = the registered
+    /// path is the versioned copy of the shipped DLL.
     pub fn driver_state() -> DriverState {
         let registered = registered_path();
         let Some(reg) = registered.as_deref() else { return DriverState::Missing };
         let expected = installed_dll_path();
         let expected_text = expected.as_deref().and_then(Path::to_str).unwrap_or("");
         let exists = Path::new(reg.trim_matches('"')).is_file();
-        let current = expected.as_deref().filter(|p| same_windows_path(reg, p.to_str().unwrap_or(""))).and_then(copy_is_current);
-        classify_driver(registered.as_deref(), expected_text, exists, current)
+        classify_driver(registered.as_deref(), expected_text, exists, None)
     }
 
     /// A usable driver is registered (an outdated one works until it is updated).
@@ -386,7 +431,7 @@ mod win {
         }
     }
 
-    /// Copies the shipped DLL to Program Files and registers that copy, in one elevated step.
+    /// Copies the shipped DLL to Program Files under its versioned name and registers that copy, in one elevated step.
     pub fn install_driver() -> Result<(), String> {
         let source = driver_dll_path().filter(|p| p.is_file()).ok_or_else(|| format!("{DRIVER_DLL} not found next to RawGraph"))?;
         let installed = installed_dll_path().ok_or("The Program Files folder is unknown")?;
@@ -395,9 +440,9 @@ mod win {
         run_elevated(&cmd, true)
     }
 
-    /// Unregisters the driver and removes the installed copy, in one elevated step.
+    /// Unregisters the driver and removes the installed copies, in one elevated step.
     pub fn uninstall_driver() -> Result<(), String> {
-        let installed = installed_dll_path().ok_or("The Program Files folder is unknown")?;
+        let installed = program_files().map(|p| installed_dll_path_in(&p)).ok_or("The Program Files folder is unknown")?;
         let installed_text = installed.to_str().ok_or("The Program Files path is not valid text")?.to_owned();
         let sys = system32().ok_or("The Windows system folder is unknown")?;
         let cmd = uninstall_command(&sys, &installed_text, SOURCE_CLSID)?;
@@ -662,8 +707,9 @@ mod win {
         fn the_system_folders_are_found_and_the_copy_goes_below_program_files() {
             let sys = system32().expect("system folder");
             assert!(Path::new(&sys).join("cmd.exe").is_file() && Path::new(&sys).join("regsvr32.exe").is_file());
-            let installed = installed_dll_path().expect("program files");
-            assert!(installed.ends_with(Path::new("RawGraph").join("VirtualCamera").join(DRIVER_DLL)));
+            let installed = installed_versioned_path_in(&program_files().expect("program files"), b"dll bytes");
+            assert!(installed.parent().unwrap().ends_with(Path::new("RawGraph").join("VirtualCamera")));
+            assert!(installed.file_name().unwrap().to_str().unwrap().starts_with("rawgraph_vcam_source-"));
             // The command built from the real folders is well formed.
             let cmd = install_command(&sys, "C:\\Users\\a b\\RawGraph\\x.dll", installed.to_str().unwrap()).unwrap();
             assert!(cmd.program.ends_with("\\cmd.exe") && cmd.params.contains("regsvr32.exe\" /s"));
@@ -677,7 +723,8 @@ mod tests {
 
     const SYS: &str = "C:\\Windows\\System32";
     const SRC: &str = "C:\\Users\\Ann Lee\\Apps\\RawGraph\\rawgraph_vcam_source.dll";
-    const DST: &str = "C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll";
+    const DST: &str = "C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source-1.2.3-0a1b2c3d.dll";
+    const OLD: &str = "C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll";
 
     #[test]
     fn the_driver_dll_ships_next_to_the_exe_and_installs_below_program_files() {
@@ -692,12 +739,13 @@ mod tests {
     fn the_install_step_is_one_cmd_line_with_full_quoted_paths() {
         let c = install_command(SYS, SRC, DST).unwrap();
         assert_eq!(c.program, "C:\\Windows\\System32\\cmd.exe");
-        assert_eq!(
-            c.params,
-            "/d /v:off /e:on /s /c \"md \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & copy /y \"C:\\Users\\Ann Lee\\Apps\\RawGraph\\rawgraph_vcam_source.dll\" \
-             \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll\" >nul && \"C:\\Windows\\System32\\regsvr32.exe\" /s \
-             \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll\"\""
+        let new = "\"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source-1.2.3-0a1b2c3d.dll\"";
+        let expected = format!(
+            "/d /v:off /e:on /s /c \"md \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & (if exist {new} (ver >nul) else (copy /y \
+             \"C:\\Users\\Ann Lee\\Apps\\RawGraph\\rawgraph_vcam_source.dll\" {new} >nul)) && \"C:\\Windows\\System32\\regsvr32.exe\" /s {new} && \
+             ((for %f in (\"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source*.dll\") do @if /i not \"%f\"=={new} del /f /q \"%f\" 2>nul) & exit /b 0)\""
         );
+        assert_eq!(c.params, expected);
         // Every executable is a full path; the registered file is the copy, never the source.
         assert!(!c.params.contains(" regsvr32") && !c.params.contains("/s \"C:\\Users"));
         // A trailing backslash of the system folder does not double up.
@@ -706,14 +754,16 @@ mod tests {
 
     #[test]
     fn the_uninstall_step_unregisters_then_removes_the_copy() {
-        let c = uninstall_command(SYS, DST, "{6E0B6B3A-8F3C-4C59-9D7B-52A4C0F3B7E1}").unwrap();
+        let c = uninstall_command(SYS, OLD, "{6E0B6B3A-8F3C-4C59-9D7B-52A4C0F3B7E1}").unwrap();
         assert_eq!(c.program, "C:\\Windows\\System32\\cmd.exe");
         assert!(c.params.starts_with(
             "/d /v:off /e:on /s /c \"\"C:\\Windows\\System32\\reg.exe\" delete \"HKLM\\Software\\Classes\\CLSID\\{6E0B6B3A-8F3C-4C59-9D7B-52A4C0F3B7E1}\" /f >nul && ("
         ), "{}", c.params);
         // No DLL is loaded as administrator.
         assert!(!c.params.contains("regsvr32"));
-        assert!(c.params.contains("&& (del /f /q \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll\" 2>nul"));
+        assert!(c.params.contains(
+            "&& ((for %f in (\"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source*.dll\") do @del /f /q \"%f\" 2>nul) & rd"
+        ));
         assert!(c.params.contains("rd \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & rd \"C:\\Program Files\\RawGraph\" 2>nul & exit /b 0)\""));
     }
 
@@ -724,16 +774,32 @@ mod tests {
         assert!(install_command(SYS, SRC, "no_folder.dll").is_err(), "no folder");
         assert!(install_command(SYS, "C:\\r&d\\x.dll", DST).is_ok(), "& is safe inside quotes");
         assert!(install_command(SYS, "", DST).is_err());
-        assert!(uninstall_command(SYS, DST, "{100%}").is_err());
+        assert!(uninstall_command(SYS, OLD, "{100%}").is_err());
+    }
+
+    #[test]
+    fn the_copy_has_a_versioned_name_that_follows_the_bytes() {
+        assert_eq!(versioned_dll_name("1.2.3", "0a1b2c3d"), "rawgraph_vcam_source-1.2.3-0a1b2c3d.dll");
+        let (a, b) = (short_hash(b"first build"), short_hash(b"second build"));
+        assert_eq!(a.len(), 8);
+        assert_ne!(a, b);
+        assert_eq!(a, short_hash(b"first build"));
+        let p = installed_versioned_path_in(Path::new("pf"), b"first build");
+        assert_eq!(p.file_name().and_then(|n| n.to_str()), Some(versioned_dll_name(env!("CARGO_PKG_VERSION"), &a).as_str()));
+        assert!(p.parent().unwrap().ends_with(Path::new("RawGraph").join("VirtualCamera")));
+        // The unversioned registration of older builds is outdated, the exact copy is installed.
+        let new = p.to_str().unwrap();
+        assert_eq!(classify_driver(Some(new), new, true, None), DriverState::Installed);
+        assert_eq!(classify_driver(Some(OLD), new, true, None), DriverState::Outdated);
     }
 
     #[test]
     fn the_registration_is_classified() {
-        let shipped = "C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source.dll";
+        let shipped = DST;
         assert_eq!(classify_driver(None, DST, false, None), DriverState::Missing);
         // Registered at the expected place (case, slashes and quotes do not matter) and the file exists.
         assert_eq!(classify_driver(Some(shipped), DST, true, Some(true)), DriverState::Installed);
-        assert_eq!(classify_driver(Some("\"c:/program files/rawgraph/virtualcamera/RAWGRAPH_VCAM_SOURCE.DLL\""), DST, true, None), DriverState::Installed);
+        assert_eq!(classify_driver(Some("\"c:/program files/rawgraph/virtualcamera/RAWGRAPH_VCAM_SOURCE-1.2.3-0A1B2C3D.DLL\""), DST, true, None), DriverState::Installed);
         // Registered, but the file is gone: broken, install again.
         assert_eq!(classify_driver(Some(shipped), DST, false, None), DriverState::Missing);
         // Registered in the old place (next to the exe) or an older build of the copy: update.
