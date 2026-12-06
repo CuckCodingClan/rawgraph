@@ -11,7 +11,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn job(index: usize) -> Job {
-    Job { index, id: index as u64 + 1, path: PathBuf::from(format!("/x/{index}.nef")), hash: String::new() }
+    Job { index, id: index as u64 + 1, path: PathBuf::from(format!("/x/{index}.nef")), hash: String::new(), project: 0 }
 }
 
 #[test]
@@ -151,4 +151,12 @@ fn only_a_different_display_profile_recolours_the_tiles() {
     p3.name = "P3".into();
     p3.matrix[0][1] = 0.1;
     assert!(profile_changed(&srgb, &p3));
+}
+
+#[test]
+fn a_result_of_an_older_epoch_or_project_is_not_current() {
+    let now = AtomicU64::new(3);
+    assert!(is_current(3, &now));
+    now.fetch_add(1, Ordering::SeqCst);
+    assert!(!is_current(3, &now), "a project switch or newer batch drops the late tile");
 }

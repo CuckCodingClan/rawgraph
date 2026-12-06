@@ -90,8 +90,12 @@ pub fn refresh_keywords(ui: &MainWindow, app: &App, st: &mut PanelState) {
 
 /// Called every 250 ms: shows a finished background read.
 pub fn tick(ui: &MainWindow, app: &App, st: &mut PanelState) {
-    if st.meta.inflight.is_some() && st.meta.finished().is_some() {
+    if st.meta.finished().is_some() {
         refresh_metadata(ui, app, st);
+    }
+    // The selected file is stat-checked again every few seconds (on the reader thread).
+    if let Some(entry) = app.image.and_then(|id| app.project.as_ref()?.image(id)) {
+        st.meta.request(&entry.path);
     }
 }
 

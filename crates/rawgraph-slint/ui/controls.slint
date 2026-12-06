@@ -179,7 +179,7 @@ component ParamView inherits VerticalLayout {
         spacing: 0.4rem;
         alignment: start;
         Text { text: root.p.label; color: Theme.text; font-size: 0.95rem; width: 30%; vertical-alignment: top; overflow: elide; }
-        RgColorPicker { target: 0; picker: EditorState.solid; }
+        RgColorPicker { target: 0; picker: EditorState.solid; in-rows: true; row-gesture(g) => { root.gesture(g); } }
     }
 }
 
@@ -300,7 +300,7 @@ export component Controls inherits Rectangle {
                         text-edited(t) => { root.group-set-param-text(i, t); }
                         gesture(gs) => { root.gesture(gs); }
                     }
-                    if g.kind == 2: CurveEditor { side: min(root.width - 2rem, 22rem); }
+                    if g.kind == 2: CurveEditor { side: min(root.width - 2rem, 22rem); in-rows: true; row-gesture(gs) => { root.gesture(gs); } }
                     if g.kind == 3: HorizontalLayout {
                         spacing: 0.3rem;
                         Text { text: g.label; color: Theme.text; font-size: 0.95rem; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }

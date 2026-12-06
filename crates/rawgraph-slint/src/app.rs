@@ -173,7 +173,14 @@ impl App {
 
     /// Writes pending edits, then opens `id` and restores its remembered image and node.
     pub fn open(&mut self, id: &str, name: &str) -> Result<(), String> {
-        self.flush()?;
+        // A failing resume-only write (the selection) must not block the switch; a real edit must.
+        if self.dirty {
+            self.flush()?;
+        } else if let Err(e) = self.flush_resume() {
+            eprintln!("selection not stored: {e}");
+            // The message belongs to the project being left.
+            self.status.clear();
+        }
         let project = self.library.load(id).map_err(|e| e.to_string())?;
         self.image = project.resume_image.filter(|i| project.image(*i).is_some()).or_else(|| project.images().first().map(|e| e.id));
         self.node = project.resume_node.filter(|n| project.graph.node(*n).is_some()).or_else(|| default_node(&project.graph));
@@ -202,6 +209,15 @@ impl App {
             self.node = node;
         }
         if before != (self.image, self.node) {
+            self.resume_dirty = true;
+            self.token += 1;
+        }
+    }
+
+    /// Sets the image selection exactly (also to none) without an edit: resume only.
+    pub fn select_image(&mut self, image: Option<ImageId>) {
+        if self.image != image {
+            self.image = image;
             self.resume_dirty = true;
             self.token += 1;
         }
@@ -334,12 +350,14 @@ impl App {
 
     /// Sets row `index` of [`App::params`] from a shown value. Returns the row as stored (after
     /// the node's clamp), so the caller can refresh just that row.
-    pub fn set_row(&mut self, index: usize, shown: f32) -> Option<ParamRow> {
+    /// `None` when nothing was stored; `Some(None)` when it was stored but the (possibly rebuilt)
+    /// list no longer has row `index`.
+    pub fn set_row(&mut self, index: usize, shown: f32) -> Option<Option<ParamRow>> {
         let rows = self.params();
         let row = rows.get(index)?;
         let scale = if row.scale == 0.0 { 1.0 } else { row.scale };
         self.set_param(row.name, shown / scale)?;
-        self.params().into_iter().nth(index)
+        Some(self.params().into_iter().nth(index))
     }
 
     /// Sets one parameter for the current image (all images in All mode); the node clamps it.
@@ -458,6 +476,21 @@ mod tests {
     }
 
     #[test]
+    fn select_image_is_not_an_edit() {
+        let dir = scratch("selimg");
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        rawgraph_io::save_srgb8(&photos.join("a.png"), 8, 6, &[128u8; 8 * 6 * 3], 90, true).unwrap();
+        let (lib, id) = seeded(&dir, &photos);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        app.select_image(None);
+        assert!(app.image.is_none());
+        assert!(app.resume_dirty && !app.dirty, "a selection change is resume-only, not a revision");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn open_select_edit_and_flush_round_trip_through_the_library() {
         let dir = scratch("roundtrip");
         let photos = dir.join("photos");
@@ -527,7 +560,7 @@ mod tests {
         let (before_graph, before_plan) = (app.graph().unwrap().clone(), plan(app.graph().unwrap()));
         let before = render(&before_graph);
         // First row of Exposure is "ev" (shown value = stored value).
-        let stored = app.set_row(0, 2.0).expect("the row is stored").value;
+        let stored = app.set_row(0, 2.0).flatten().expect("the row is stored").value;
         assert!((stored - 2.0).abs() < 1e-6);
         let after_graph = app.graph().unwrap().clone();
         assert_ne!(before_graph, after_graph, "the graph that goes into the render request changed");

@@ -368,19 +368,6 @@ export component ScopesPanel inherits Rectangle {
     property <length> gap: 4px;
     property <int> hovered-layout: -1;
 
-    focus-popup := PopupWindow {
-        x: max(0px, root.width - 200px); y: 24px; width: 90px; height: 96px;
-        Rectangle {
-            background: Theme.panel; border-width: 1px; border-color: Theme.line;
-            VerticalLayout {
-                padding: 3px;
-                for name[i] in ["Wave", "Parade", "Vector", "Hist", "Freq"]: Pill {
-                    label: name; active: ScopesState.focus == i;
-                    clicked => { ScopesState.set-focus(i); focus-popup.close(); }
-                }
-            }
-        }
-    }
     panel-popup := PopupWindow {
         x: max(0px, root.width - 205px); y: 24px; width: 203px; height: 26px;
         Rectangle {
@@ -434,11 +421,6 @@ export component ScopesPanel inherits Rectangle {
                 vertical-alignment: center;
             }
             Rectangle { }
-            if ScopesState.layout == 6: KindButton {
-                width: 65px;
-                label: ["Wave", "Parade", "Vector", "Hist", "Freq"][ScopesState.focus];
-                clicked => { focus-popup.show(); }
-            }
             Rectangle {
                 width: 22px;
                 background: menu-touch.has-hover ? #ffffff20 : transparent;

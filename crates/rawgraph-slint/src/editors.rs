@@ -95,6 +95,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         let tid = target(app);
         if st.node != tid {
             st.node = tid;
+            crate::guard_update(|g| g.editor_target_changed());
             st.curve = cl::Interaction::default();
             st.grad = el::GradInteraction::default();
             st.message = None;
@@ -332,7 +333,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     });
     {
         let ctx = ctx.clone();
-        es.on_gesture(move |down| crate::controls_gesture(&mut ctx.borrow_mut(), down));
+        es.on_gesture(move |down| crate::editor_gesture(&mut ctx.borrow_mut(), down));
     }
     let logic = ui.global::<EditorLogic>();
     logic.on_pointer_angle(el::pointer_angle);

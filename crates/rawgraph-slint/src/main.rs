@@ -78,6 +78,8 @@ struct Ctx {
     visible: std::ops::Range<usize>,
     /// Bumped for every refresh batch; an older batch stops and its results are dropped.
     thumb_epoch: Arc<AtomicU64>,
+    /// Bumped by `show_project`; pool results and edit-thumbnail batches of an older project are dropped.
+    project_gen: Arc<AtomicU64>,
 }
 
 /// Quiet time after the last Controls edit before the thumbnails are re-rendered.
@@ -103,30 +105,36 @@ fn push_layout(ui: &MainWindow, l: &LayoutState) {
 }
 
 thread_local! {
-    /// Drag state of the Controls widgets, to end a gesture whose widget was destroyed.
-    static CONTROLS_GESTURE: std::cell::Cell<controls::GestureGuard> = std::cell::Cell::new(controls::GestureGuard::default());
+    /// Drag state of the Controls widgets and of the editors, to end a Controls gesture whose widget was destroyed.
+    static GESTURES: std::cell::Cell<controls::Gestures> = std::cell::Cell::new(controls::Gestures::default());
 }
 
-fn guard_update(f: impl FnOnce(&mut controls::GestureGuard)) {
-    CONTROLS_GESTURE.with(|g| {
+pub(crate) fn guard_update<R>(f: impl FnOnce(&mut controls::Gestures) -> R) -> R {
+    GESTURES.with(|g| {
         let mut v = g.get();
-        f(&mut v);
+        let r = f(&mut v);
         g.set(v);
-    });
+        r
+    })
 }
 
 /// A Controls widget reported a drag start/end (`gesture(bool)`): updates the app flag and the guard.
 pub(crate) fn controls_gesture(c: &mut Ctx, down: bool) {
-    c.app.gesture = down;
-    guard_update(|g| g.gesture(down));
+    guard_update(|g| g.controls_gesture(down));
+    c.app.gesture = guard_update(|g| g.any_down());
+}
+
+/// An editor (curve, gradient, colour picker) reported a drag start/end: only the app flag; a
+/// rebuild of the Controls models cannot orphan it.
+pub(crate) fn editor_gesture(c: &mut Ctx, down: bool) {
+    guard_update(|g| g.editor_gesture(down));
+    c.app.gesture = guard_update(|g| g.any_down());
 }
 
 /// Ends a Controls drag whose widget a model replacement destroyed (no release will arrive).
 fn release_orphaned_gesture(c: &mut Ctx) {
-    let mut orphaned = false;
-    guard_update(|g| orphaned = g.take_orphaned());
-    if orphaned {
-        c.app.gesture = false;
+    if guard_update(|g| g.take_orphaned_controls()) {
+        c.app.gesture = guard_update(|g| g.any_down());
     }
 }
 
@@ -145,7 +153,7 @@ fn refresh_param_values(ui: &MainWindow, app: &App) {
 }
 
 fn refresh_params(ui: &MainWindow, app: &App) {
-    guard_update(|g| g.model_replaced());
+    guard_update(|g| g.controls_replaced());
     let items: Vec<ParamItem> = app
         .params()
         .into_iter()
@@ -175,7 +183,7 @@ fn refresh_params(ui: &MainWindow, app: &App) {
 
 /// The Controls of the selected group (empty and hidden for any other node).
 fn refresh_group(ui: &MainWindow, app: &App) {
-    guard_update(|g| g.model_replaced());
+    guard_update(|g| g.controls_replaced());
     let Some(view) = app.group_view() else {
         ui.set_group_shown(false);
         ui.set_group_items(ModelRc::new(VecModel::from(Vec::<GroupItem>::new())));
@@ -241,10 +249,10 @@ fn update_param_row(ui: &MainWindow, index: usize, row: &app::ParamRow) {
 fn edit_param_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
     let (before, editor) = (c.app.row_signature(), editors::editor_kind(&c.app));
     let Some(row) = c.app.set_row(index, value) else { return };
-    if controls::row_set_changed(&before, &c.app.row_signature()) || editor != editors::editor_kind(&c.app) {
+    if controls::row_edit_action(controls::row_set_changed(&before, &c.app.row_signature()) || editor != editors::editor_kind(&c.app), row.is_some()) == controls::RowEdit::Rebuild {
         refresh_params(ui, &c.app);
-    } else {
-        update_param_row(ui, index, &row);
+    } else if let Some(row) = &row {
+        update_param_row(ui, index, row);
     }
     request_render(c);
     thumbs_stale(c);
@@ -254,10 +262,10 @@ fn edit_param_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
 fn edit_group_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
     let before = c.app.group_signature();
     let Some(row) = c.app.set_group_row(index, value) else { return };
-    if controls::row_set_changed(&before, &c.app.group_signature()) {
+    if controls::row_edit_action(controls::row_set_changed(&before, &c.app.group_signature()), row.is_some()) == controls::RowEdit::Rebuild {
         refresh_group(ui, &c.app);
-    } else {
-        update_group_row(ui, index, &row);
+    } else if let Some(row) = &row {
+        update_group_row(ui, index, row);
     }
     request_render(c);
     thumbs_stale(c);
@@ -337,8 +345,7 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
     c.rows = rows;
     if c.app.collection.as_ref().is_some_and(|(node, members)| Some(*node) == c.app.node && c.app.image.is_none_or(|id| !members.contains(&id)))
         && c.app.image != c.rows.first().copied() {
-        c.app.image = c.rows.first().copied();
-        c.app.touch();
+        c.app.select_image(c.rows.first().copied());
         refresh_params(ui, &c.app);
         panels::refresh(ui, &c.app, &mut c.panels);
         request_render(c);
@@ -359,10 +366,11 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
     }).collect();
     ui.set_gallery(ModelRc::new(VecModel::from(items)));
     ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
+    let project = c.project_gen.load(Ordering::SeqCst);
     let jobs: Vec<thumbs::Job> = c.rows.iter().enumerate().filter_map(|(index, id)| {
         if thumbs::has_tile(id.0) { return None; }
         let e = p.image(*id).filter(|e| !e.missing)?;
-        Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
+        Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone(), project })
     }).collect();
     c.pool.set_visible(gallery::initial_visible(c.rows.len()));
     c.pool.replace(jobs);
@@ -382,14 +390,19 @@ fn put_thumb(ui: &MainWindow, job: &thumbs::Job, rgba: &thumbs::Rgba) {
 }
 
 /// The background pool that fills the gallery; results hop to the UI thread.
-fn thumb_pool(ui: &MainWindow, cache: Option<Arc<rawgraph_project::ThumbCache>>) -> Arc<thumbs::Pool> {
+fn thumb_pool(ui: &MainWindow, cache: Option<Arc<rawgraph_project::ThumbCache>>, project_gen: Arc<AtomicU64>) -> Arc<thumbs::Pool> {
     let weak = ui.as_weak();
     let failures = Arc::new(AtomicU64::new(0));
     Arc::new(thumbs::Pool::new(
         cache,
         Arc::new(move |job, outcome| match outcome {
             thumbs::Outcome::Ready(t) => {
-                let _ = weak.upgrade_in_event_loop(move |ui| put_thumb(&ui, &job, &t));
+                let project_gen = project_gen.clone();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if thumbs::is_current(job.project, &project_gen) {
+                        put_thumb(&ui, &job, &t);
+                    }
+                });
             }
             thumbs::Outcome::Failed(e) => {
                 // Visible in the console; the tile keeps its file name.
@@ -446,11 +459,19 @@ fn refresh_thumbs(ui: &MainWindow, c: &mut Ctx) {
     }
     let epoch = c.thumb_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     let (latest, provider, weak) = (c.thumb_epoch.clone(), c.provider.clone(), ui.as_weak());
+    let project = c.project_gen.load(Ordering::SeqCst);
+    let project_gen = c.project_gen.clone();
     let _ = std::thread::Builder::new().name("rawgraph-thumb-edit".into()).spawn(move || {
         let cancelled = || latest.load(Ordering::SeqCst) != epoch;
         thumbs::render_graph_thumbs(&g, node, &ids, provider, &cancelled, &mut |id, result| {
             if let Ok(t) = result {
-                let _ = weak.upgrade_in_event_loop(move |ui| put_thumb_by_id(&ui, id, &t));
+                let (latest, project_gen) = (latest.clone(), project_gen.clone());
+                // Checked again on the UI thread: a project switch may have happened while the tile was in flight.
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if thumbs::is_current(epoch, &latest) && thumbs::is_current(project, &project_gen) {
+                        put_thumb_by_id(&ui, id, &t);
+                    }
+                });
             }
         });
     });
@@ -534,6 +555,7 @@ fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanRes
         }
         refresh_gallery(ui, c);
         if let Some(p) = c.app.project.as_ref() {
+            let project = c.project_gen.load(Ordering::SeqCst);
             let jobs = c
                 .rows
                 .iter()
@@ -543,7 +565,7 @@ fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanRes
                         return None;
                     }
                     let e = p.image(*id).filter(|e| !e.missing)?;
-                    Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone() })
+                    Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone(), project })
                 })
                 .collect();
             c.pool.replace(jobs);
@@ -597,7 +619,11 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     // Pending/running thumbnail re-renders belong to the old project's graph; ImageIds repeat
     // between projects, so a late result would land on the wrong picture.
     c.thumb_epoch.fetch_add(1, Ordering::SeqCst);
+    c.project_gen.fetch_add(1, Ordering::SeqCst);
     c.thumb_edit = None;
+    // Widgets of the old project are gone: no drag of theirs will report its end.
+    guard_update(|g| *g = controls::Gestures::default());
+    c.app.gesture = false;
     capture::stop_all(c);
     vcam::stop_all(c);
     c.pool.replace(Vec::new());
@@ -677,7 +703,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     thumbs::set_window(ui.as_weak());
     crate::display_profile::on_change(|p| thumbs::set_display_profile(p.clone()));
     let cache = thumbs::open_cache(&app::thumbs_dir(&path));
-    let pool = thumb_pool(&ui, cache);
+    let project_gen = Arc::new(AtomicU64::new(0));
+    let pool = thumb_pool(&ui, cache, project_gen.clone());
     let ctx: Shared = Rc::new(RefCell::new(Ctx {
         app: App::new(library),
         collection: collection::Worker::new(),
@@ -694,6 +721,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         thumb_edit: None,
         visible: 0..0,
         thumb_epoch: Arc::new(AtomicU64::new(0)),
+        project_gen,
     }));
     file_drop::install(&ui, &ctx);
     render::set_render_hook({
