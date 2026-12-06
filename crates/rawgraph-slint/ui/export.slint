@@ -233,7 +233,7 @@ export component ExportWindow inherits Rectangle {
                             minimum: 1;
                             maximum: 100;
                             value: ExportUi.quality;
-                            changed(v) => { ExportUi.choose-quality(Math.round(v)); }
+                            edited(v) => { ExportUi.choose-quality(Math.round(v)); }
                             horizontal-stretch: 1;
                         }
                         Text { text: "\{ExportUi.quality}"; color: Theme.text; font-size: Theme.font-m; width: 32px; vertical-alignment: center; horizontal-alignment: right; }

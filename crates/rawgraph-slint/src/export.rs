@@ -758,7 +758,7 @@ mod tests {
         }
         assert_eq!(size_labels()[0], "Full");
         assert_eq!(size_labels()[1], "4096 px");
-        assert!(Options { format: Fmt::Webp, webp_lossless: true, ..Options::default() }.shows_quality() == false);
+        assert!(!Options { format: Fmt::Webp, webp_lossless: true, ..Options::default() }.shows_quality());
         assert!(Options::default().shows_quality());
     }
 
