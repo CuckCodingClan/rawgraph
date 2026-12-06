@@ -595,6 +595,75 @@ pub fn filter_kinds(query: &str) -> Vec<NodeKind> {
     ranked.into_iter().map(|(_, k)| k).collect()
 }
 
+/// A connection dragged out of a port and released on blank canvas: the new node must offer a port
+/// of the matching type on the opposite side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conn {
+    /// Dragged from an output port: the new node's input receives it.
+    FromOutput { node: NodeId, port: usize },
+    /// Dragged from an input port: the new node's output feeds it.
+    FromInput { node: NodeId, port: usize },
+}
+
+/// The port of `kind` a new node of that kind would connect with (first of the matching type).
+pub fn compatible_port(graph: &Graph, conn: Conn, kind: NodeKind) -> Option<usize> {
+    match conn {
+        Conn::FromOutput { node, port } => {
+            let ty = graph.node(node)?.output_type(port)?;
+            kind.inputs().iter().position(|p| p.ty == ty)
+        }
+        Conn::FromInput { node, port } => {
+            let ty = graph.node(node)?.input_type(port)?;
+            kind.outputs().iter().position(|p| p.ty == ty)
+        }
+    }
+}
+
+/// The (input, output) ports with which a new node of `kind` can be spliced into `edge` (inside
+/// group `level`), tried on a copy of the graph.
+pub fn splice_ports(graph: &Graph, edge: Edge, kind: NodeKind, level: Option<NodeId>) -> Option<(usize, usize)> {
+    for input in 0..kind.inputs().len() {
+        for output in 0..kind.outputs().len() {
+            let mut trial = graph.clone();
+            let id = trial.add_node(kind, [0.0, 0.0]);
+            if let Some(group) = level {
+                if trial.adopt(group, &[id]).is_err() {
+                    continue;
+                }
+            }
+            if trial.splice_edge(edge, id, input, output).is_ok() {
+                return Some((input, output));
+            }
+        }
+    }
+    None
+}
+
+/// The add-node list for `query`: every matching kind; with a dragged connection only kinds with a
+/// compatible port, with a wire to splice into only kinds that fit into it.
+pub fn search_kinds(graph: &Graph, query: &str, conn: Option<Conn>, splice: Option<Edge>, level: Option<NodeId>) -> Vec<NodeKind> {
+    filter_kinds(query)
+        .into_iter()
+        .filter(|k| conn.is_none_or(|c| compatible_port(graph, c, *k).is_some()) && splice.is_none_or(|e| splice_ports(graph, e, *k, level).is_some()))
+        .collect()
+}
+
+/// Vertical offset from a node's top to the centre of its first port row.
+fn first_port_dy() -> f32 {
+    TITLE_H + BODY_GAP + ROW_H / 2.0
+}
+
+/// Top-left of a new node whose first port sits on `at` (graph units): its input port when the
+/// connection was dragged from an output, else its output port.
+pub fn blank_drop_pos(at: P, from_output: bool) -> P {
+    [if from_output { at[0] } else { at[0] - NODE_W }, at[1] - first_port_dy()]
+}
+
+/// Top-left of a node spliced into a wire, centred horizontally on `mid` with its port row on it.
+pub fn splice_drop_pos(mid: P) -> P {
+    [mid[0] - NODE_W / 2.0, mid[1] - first_port_dy()]
+}
+
 // ------------------------------------------------------------------ canvas state and visuals
 
 /// Canvas state kept next to the project (UI thread only).
@@ -627,6 +696,10 @@ pub struct GraphUi {
     pub menu_at: Option<P>,
     /// Current add-node search result.
     pub choices: Vec<NodeKind>,
+    /// The connection the open add-node list will wire the new node to.
+    pub search_conn: Option<Conn>,
+    /// The wire the open add-node list will splice the new node into.
+    pub search_splice: Option<Edge>,
     /// Entries of the open node menu (parallel to the labels shown).
     /// Last pointer position over the canvas (screen), for paste.
     pub mouse: Option<P>,

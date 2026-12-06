@@ -85,6 +85,11 @@ fn image(rgba: &Rgba) -> slint::Image {
     slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&converted, *w, *h))
 }
 
+/// A thumbnail as a Slint image in the current display profile (previews of the project manager).
+pub fn display_image(rgba: &Rgba) -> slint::Image {
+    image(rgba)
+}
+
 /// Keep source bytes so monitor changes never repeatedly quantise a converted tile.
 pub fn tile_image(id: u64, rgba: &Rgba) -> slint::Image {
     TILES.with(|tiles| { tiles.borrow_mut().insert(id, rgba.clone()); });
