@@ -9,6 +9,7 @@
 //! frames (latest wins) and no `Rc` crosses a thread.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -202,7 +203,7 @@ type NodeAction = Box<dyn Fn(&mut Ctx, NodeId)>;
 
 /// Wires the section's callbacks and the frame/housekeeping timer. The returned timer must live
 /// as long as the window.
-pub fn install(ui: &MainWindow, ctx: &crate::Shared) -> slint::Timer {
+pub fn install(ui: &MainWindow, ctx: &crate::Shared) -> Rc<slint::Timer> {
     let state = ui.global::<CaptureState>();
     // Runs `f` on the selected Live Capture node, then redraws the section.
     let on_node = |ctx: &crate::Shared, weak: slint::Weak<MainWindow>, f: NodeAction| {
@@ -284,22 +285,36 @@ pub fn install(ui: &MainWindow, ctx: &crate::Shared) -> slint::Timer {
         });
     }
 
-    let timer = slint::Timer::default();
-    let (ctx, weak) = (ctx.clone(), ui.as_weak());
-    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(8), move || {
+    let timer = Rc::new(slint::Timer::default());
+    let (ctx, weak, own) = (ctx.clone(), ui.as_weak(), Rc::downgrade(&timer));
+    let mut fast = false;
+    timer.start(slint::TimerMode::Repeated, tick_interval(false), move || {
         let Some(ui) = weak.upgrade() else { return };
-        let mut c = ctx.borrow_mut();
-        step(&ui, &mut c);
+        // A callback that holds the context (a drag, a render request) wins: skip this tick.
+        let Ok(mut c) = ctx.try_borrow_mut() else { return };
+        let running = step(&ui, &mut c, fast);
+        if running != fast {
+            fast = running;
+            if let Some(timer) = own.upgrade() { timer.set_interval(tick_interval(fast)); }
+        }
     });
     timer
 }
 
-/// One timer tick: new frames -> render request; every ~10th tick the section is redrawn.
-fn step(ui: &MainWindow, c: &mut Ctx) {
+/// Timer period: 8 ms (125 Hz, frames reach the viewer quickly) only while a stream runs; the
+/// housekeeping of an idle app (device search result, selection changes) needs no more than 4 Hz.
+fn tick_interval(running: bool) -> std::time::Duration {
+    std::time::Duration::from_millis(if running { 8 } else { 250 })
+}
+
+/// One timer tick: new frames -> render request; the section is redrawn about every 160 ms (every
+/// tick while idle). Returns whether a stream runs (the caller picks the timer period).
+fn step(ui: &MainWindow, c: &mut Ctx, fast: bool) -> bool {
     if let Some(g) = c.app.graph() {
         c.capture.live.sync(g, &*c.provider);
     }
-    ANY_RUNNING.store(c.capture.live.any_running(), Ordering::Relaxed);
+    let running = c.capture.live.any_running();
+    ANY_RUNNING.store(running, Ordering::Relaxed);
     let rev = c.provider.live_revision();
     if rev != c.capture.seen_rev {
         c.capture.seen_rev = rev;
@@ -307,9 +322,10 @@ fn step(ui: &MainWindow, c: &mut Ctx) {
         crate::request_render(c);
     }
     c.capture.tick = c.capture.tick.wrapping_add(1);
-    if c.capture.tick.is_multiple_of(20) {
+    if !fast || c.capture.tick.is_multiple_of(20) {
         refresh_panel(ui, c);
     }
+    running
 }
 
 /// Project switch / new graph: ends every stream and forgets frames, devices and regions.
@@ -336,6 +352,12 @@ mod tests {
         // A plain photo node keeps showing the selected photo.
         let src = g.add_node(NodeKind::Source, [2.0; 2]);
         assert_eq!(view_image(&g, src, Some(ImageId(1)), &provider), Some(ImageId(1)));
+    }
+
+    #[test]
+    fn the_timer_runs_fast_only_while_a_stream_runs() {
+        assert_eq!(tick_interval(true).as_millis(), 8);
+        assert_eq!(tick_interval(false).as_millis(), 250);
     }
 
     #[test]

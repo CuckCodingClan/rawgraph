@@ -1003,7 +1003,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {
             if let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) {
-                graph_glue::tick(&ui, &mut c);
+                // Nobody sees the dashes of a minimised or hidden window: no model rebuild then.
+                if graph_glue::animation_wanted(ui.window().is_visible(), ui.window().is_minimized()) {
+                    graph_glue::tick(&ui, &mut c);
+                }
             }
         }
     });

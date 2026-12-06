@@ -1,4 +1,4 @@
-//! Timing of the three steps (`cargo run --release -p rawgraph-scope-views --example bench`).
+//! Timing of the three steps (`cargo run --release -p rawgraph-scope-views --example scope_bench`).
 
 use rawgraph_scope_views::{prepare, ParadeMode, PrepareSettings, ScopePanel};
 use rawgraph_scopes::{analyze, DisplayImage};

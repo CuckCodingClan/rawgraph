@@ -1,5 +1,5 @@
 //! GPU viewer path: our own wgpu device (shared with Slint through `WGPUConfiguration::Manual`),
-//! the `rawgraph-gpu` tail chain and display transform, and a ping-pong pair of Slint-importable
+//! the `rawgraph-gpu` tail chain and display transform, and a ring of three Slint-importable
 //! display textures.
 //!
 //! Same idea as the egui app's `gpu_session` + `gpu_real`, minus what the Slint viewer does not
@@ -100,16 +100,22 @@ pub struct BaseKey {
     pub fingerprint: u64,
 }
 
-/// One base image on the GPU, the chain scratch and two display textures used alternately: Slint
-/// holds a clone of the texture it shows, the next frame is written into the other one (so the
-/// `Image` also compares unequal and Slint redraws).
+/// Number of display textures in the ring. Slint holds a clone of the texture it shows and a finished
+/// frame waits in the event loop for its turn; with two textures a fast producer (slider drag, Live
+/// Capture) wrote the next frame into the texture that was still on screen (tearing). Three leave one
+/// texture being shown, one queued and one being written.
+const RING: usize = 3;
+
+/// One base image on the GPU, the chain scratch and [`RING`] display textures used in turn: the next
+/// frame is written into the texture after the last one (so the `Image` also compares unequal and
+/// Slint redraws).
 pub struct GpuViewer {
     ctx: Arc<GpuContext>,
     base: Option<(BaseKey, GpuImage)>,
     scratch: ChainScratch,
     profile: Option<(rawgraph_core::color::DisplayProfile, GpuDisplayProfile)>,
-    targets: [Option<DisplayTarget>; 2],
-    secondary_targets: [Option<DisplayTarget>; 2],
+    targets: [Option<DisplayTarget>; RING],
+    secondary_targets: [Option<DisplayTarget>; RING],
     secondary_next: usize,
     last_display: (f32, GpuToneMap),
     next: usize,
@@ -119,7 +125,7 @@ pub struct GpuViewer {
 
 impl GpuViewer {
     pub fn new(ctx: Arc<GpuContext>) -> Self {
-        Self { ctx, base: None, scratch: ChainScratch::new(), profile: None, targets: [None, None], secondary_targets: [None, None], secondary_next: 0, last_display: (0.0, GpuToneMap::Aces2), next: 0, last: None }
+        Self { ctx, base: None, scratch: ChainScratch::new(), profile: None, targets: [None, None, None], secondary_targets: [None, None, None], secondary_next: 0, last_display: (0.0, GpuToneMap::Aces2), next: 0, last: None }
     }
 
     pub fn set_profile(&mut self, p: &rawgraph_core::color::DisplayProfile) -> Result<(), GpuError> {
@@ -156,8 +162,8 @@ impl GpuViewer {
     pub fn reset(&mut self) {
         self.base = None;
         self.scratch.release();
-        self.targets = [None, None];
-        self.secondary_targets = [None, None];
+        self.targets = [None, None, None];
+        self.secondary_targets = [None, None, None];
         self.last = None;
         self.ctx.clear_grid_cache();
     }
@@ -180,7 +186,7 @@ impl GpuViewer {
         };
         self.last = Some(render_chain_into(&self.ctx, base, &mut self.scratch, target, nodes, exposure_ev, tone, self.profile.as_ref().map(|(_, p)| p))?);
         self.last_display = (exposure_ev, tone);
-        self.next = 1 - slot;
+        self.next = (slot + 1) % RING;
         Ok(target.texture().clone())
     }
 
@@ -195,7 +201,7 @@ impl GpuViewer {
         }
         let target = self.secondary_targets[slot].as_ref().ok_or_else(|| GpuError::InvalidArgument("secondary target missing".into()))?;
         rawgraph_gpu::display_profiled_into(&self.ctx, self.scratch.resolve(base, loc), target, self.last_display.0, self.last_display.1, Some(p))?;
-        self.secondary_next = 1 - slot;
+        self.secondary_next = (slot + 1) % RING;
         Ok(target.texture().clone())
     }
 
@@ -215,7 +221,7 @@ impl GpuViewer {
     /// The texture last returned by [`GpuViewer::render`] read back (tests).
     #[cfg(test)]
     fn read_last(&self) -> Result<Vec<u8>, GpuError> {
-        match &self.targets[1 - self.next] {
+        match &self.targets[(self.next + RING - 1) % RING] {
             Some(t) => t.read_rgba8(&self.ctx),
             None => Err(GpuError::InvalidArgument("nothing rendered".into())),
         }
@@ -381,7 +387,11 @@ mod tests {
         let nodes = gpu_nodes(&ops, &[None, None], (w, h)).unwrap();
         let first = viewer.render(&nodes, 0.0, GpuToneMap::Aces2).unwrap();
         let second = viewer.render(&nodes, 0.0, GpuToneMap::Aces2).unwrap();
-        assert_ne!(first, second, "frames alternate between two textures");
+        let third = viewer.render(&nodes, 0.0, GpuToneMap::Aces2).unwrap();
+        assert!(first != second && second != third && first != third, "frames rotate through three textures");
+        let fourth = viewer.render(&nodes, 0.0, GpuToneMap::Aces2).unwrap();
+        assert_eq!(first, fourth, "the ring wraps after three");
+        let first = fourth;
         assert!(first.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
         assert_eq!(first.format(), wgpu::TextureFormat::Rgba8Unorm);
         assert!(slint::Image::try_from(first).is_ok());

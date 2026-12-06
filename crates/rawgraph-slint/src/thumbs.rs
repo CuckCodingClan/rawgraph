@@ -26,6 +26,7 @@ pub type Rgba = (u32, u32, Vec<u8>);
 thread_local! {
     static DISPLAY: std::cell::RefCell<rawgraph_core::color::DisplayProfile> = std::cell::RefCell::new(rawgraph_core::color::DisplayProfile::srgb());
     static TILES: std::cell::RefCell<std::collections::HashMap<u64, Rgba>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    static RECOLOUR: slint::Timer = slint::Timer::default();
     static WINDOW: std::cell::RefCell<Option<slint::Weak<crate::MainWindow>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -34,14 +35,35 @@ pub fn set_window(window: slint::Weak<crate::MainWindow>) {
     WINDOW.with(|w| *w.borrow_mut() = Some(window));
 }
 
-/// Replace the monitor transform and recolour retained gallery tiles from their original Rec. 2020 bytes.
+/// Tiles recoloured per timer tick (a few ms of work, the window stays responsive).
+const RECOLOUR_CHUNK: usize = 16;
+
+/// True when `new` differs from the profile the tiles were last coloured with.
+fn profile_changed(current: &rawgraph_core::color::DisplayProfile, new: &rawgraph_core::color::DisplayProfile) -> bool {
+    current != new
+}
+
+/// Replace the monitor transform and recolour retained gallery tiles from their original Rec. 2020
+/// bytes. The same profile again (the watcher reports once at start) does nothing; a change is
+/// applied a chunk of tiles per timer tick instead of freezing the UI for thousands of tiles. A
+/// newer change restarts the pass.
 pub fn set_display_profile(p: rawgraph_core::color::DisplayProfile) {
-    DISPLAY.with(|v| *v.borrow_mut() = p);
-    WINDOW.with(|w| {
-        if let Some(ui) = w.borrow().as_ref().and_then(slint::Weak::upgrade) {
+    let changed = DISPLAY.with(|v| {
+        let changed = profile_changed(&v.borrow(), &p);
+        if changed { *v.borrow_mut() = p; }
+        changed
+    });
+    if !changed { return; }
+    let Some(weak) = WINDOW.with(|w| w.borrow().clone()) else { return };
+    let mut next = 0usize;
+    RECOLOUR.with(|timer| {
+        timer.stop();
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(4), move || {
+            let Some(ui) = weak.upgrade() else { RECOLOUR.with(slint::Timer::stop); return };
             use slint::Model;
             let gallery = ui.get_gallery();
-            for i in 0..gallery.row_count() {
+            let end = (next + RECOLOUR_CHUNK).min(gallery.row_count());
+            for i in next..end {
                 if let Some(mut row) = gallery.row_data(i) {
                     if let Some(image) = TILES.with(|tiles| tiles.borrow().get(&(row.id as u64)).map(image)) {
                         row.thumb = image;
@@ -49,7 +71,9 @@ pub fn set_display_profile(p: rawgraph_core::color::DisplayProfile) {
                     }
                 }
             }
-        }
+            next = end;
+            if next >= gallery.row_count() { RECOLOUR.with(slint::Timer::stop); }
+        });
     });
 }
 

@@ -8,7 +8,7 @@ import { GradientEditor } from "gradient_editor.slint";
 import { RgColorPicker } from "color_picker.slint";
 import { RgAngleDial } from "angle_dial.slint";
 import { CapturePanel, CaptureState } from "capture.slint";
-import { IconButton } from "widgets.slint";
+import { IconButton, RgIcon, Icons } from "widgets.slint";
 
 // Small on/off switch (large enough to hit comfortably).
 component RgSwitch inherits Rectangle {
@@ -271,7 +271,7 @@ export component Controls inherits Rectangle {
                     // Section header: name (click folds), power = bypass of that node.
                     if g.kind == 0: HorizontalLayout {
                         spacing: 0.3rem;
-                        Text { text: g.open ? "▾" : "▸"; color: Theme.dim; font-size: 0.9rem; vertical-alignment: center; }
+                        RgIcon { source: g.open ? Icons.chevron-down : Icons.chevron-right; tint: Theme.dim; width: 0.8rem; height: 0.8rem; }
                         Rectangle {
                             horizontal-stretch: 1;
                             Text {
