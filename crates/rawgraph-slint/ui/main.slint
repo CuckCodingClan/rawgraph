@@ -12,6 +12,7 @@ import { ScopeSlot, ReadoutSpan } from "scope_parts.slint";
 import { AppMenuBar, TopMenu, TopMenuItem } from "menubar.slint";
 import { StatusBar, StatusState } from "statusbar.slint";
 import { SettingsWindow, SettingsState } from "settings.slint";
+import { RunExportWindow, ExportNodesState, ExportRow } from "export_nodes.slint";
 import { ShortcutsWindow, ShortcutsState, ShortcutRow } from "shortcuts.slint";
 import { ExportWindow, ExportReportWindow, ExportUi, ReportLine } from "export.slint";
 import { Gallery } from "gallery.slint";
@@ -25,7 +26,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { TopMenu, TopMenuItem, ExportUi, ReportLine, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState, GalleryState, KwItem }
+export { TopMenu, TopMenuItem, ExportUi, ReportLine, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, ControlsState, GalleryState, KwItem, ExportNodesState, ExportRow }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -445,4 +446,5 @@ export component MainWindow inherits Window {
     // File > Export… and its report (ui/export.slint, src/export.rs)
     if ExportUi.open: ExportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     if ExportUi.report-open: ExportReportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if ExportNodesState.open: RunExportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
 }

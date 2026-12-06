@@ -117,6 +117,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     }
     let note = app.node.and_then(|id| app.graph()?.node(id)).filter(|n| n.group().is_none()).and_then(|n| controls::note(n.kind));
     s.set_note(note.unwrap_or("").into());
+    crate::export_nodes::refresh(ui, app);
     sections::refresh(ui, app);
 }
 

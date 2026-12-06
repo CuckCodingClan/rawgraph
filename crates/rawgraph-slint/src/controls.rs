@@ -26,6 +26,8 @@ pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> boo
         NodeKind::Blur => name == "angle" && choice("kernel") != 3,
         // The tabs of the curves editor choose the channel.
         NodeKind::PointCurve => name == "channel",
+        // Quality, WebP lossless, long edge / percent and the colour space follow the format and size.
+        NodeKind::Export => crate::export_nodes::param_hidden(name, choice),
         _ => false,
     }
 }
@@ -217,7 +219,7 @@ impl Gestures {
 pub fn has_own_section(kind: NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::CaptureEv
+        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::CaptureEv | NodeKind::Export
     )
 }
 
@@ -229,7 +231,6 @@ pub fn note(kind: NodeKind) -> Option<&'static str> {
         NodeKind::DepthMap => "Depth comes from the configured local worker. This node has no settings.",
         NodeKind::Transform => "Drag the crop rectangle in the viewer. Aspect, orientation and reset are in the bar over the picture.",
         NodeKind::Draw => "The brush tool is not yet in Slint. Width and height set the mask size.",
-        NodeKind::Export => "Destination folder and file name are not yet in Slint.",
         _ => return None,
     })
 }
