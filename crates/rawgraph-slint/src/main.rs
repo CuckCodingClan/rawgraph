@@ -27,6 +27,7 @@ mod menu;
 mod metadata;
 mod panels;
 mod provider;
+mod projects;
 mod render;
 mod scopes;
 mod shot;
@@ -578,6 +579,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     thumbs::set_window(ui.as_weak());
     crate::display_profile::on_change(|p| thumbs::set_display_profile(p.clone()));
     let cache = thumbs::open_cache(&app::thumbs_dir(&path));
+    let app_thumb_cache = cache.clone();
     let pool = thumb_pool(&ui, cache);
     let ctx: Shared = Rc::new(RefCell::new(Ctx {
         app: App::new(library),
@@ -615,21 +617,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     panels::wire(&ui, &ctx);
-
-    let refresh_projects = {
-        let (ctx, weak) = (ctx.clone(), ui.as_weak());
-        move || {
-            let Some(ui) = weak.upgrade() else { return };
-            match ctx.borrow().app.list() {
-                Ok(list) => {
-                    let items: Vec<ProjectItem> = list.into_iter().map(|p| ProjectItem { id: p.id.into(), name: p.name.into(), revision: p.revision as i32 }).collect();
-                    ui.set_projects(ModelRc::new(VecModel::from(items)));
-                }
-                Err(e) => ui.set_status(e.into()),
-            }
-        }
-    };
-    refresh_projects();
 
     // Reopen the last project (same "last opened" the egui app keeps).
     {
@@ -739,24 +726,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {
             if let Some(ui) = weak.upgrade() {
-                let _ = ctx.borrow_mut().app.flush();
-                refresh_projects();
-                ui.set_picking(true);
+                projects::open(&ui, &ctx);
             }
         }
     });
-    ui.on_open_project({
-        let (ctx, weak) = (ctx.clone(), ui.as_weak());
-        move |id: SharedString| {
-            let Some(ui) = weak.upgrade() else { return };
-            let mut c = ctx.borrow_mut();
-            let name = c.app.list().ok().and_then(|l| l.into_iter().find(|p| p.id == id.as_str())).map(|p| p.name).unwrap_or_default();
-            match c.app.open(&id, &name) {
-                Ok(()) => show_project(&ui, &mut c),
-                Err(e) => ui.set_status(e.into()),
-            }
-        }
-    });
+    projects::install(&ui, &ctx, &path, app_thumb_cache);
+    // No project reopened: the manager is already showing (`picking` starts true), fill it.
+    if ctx.borrow().app.project.is_none() {
+        projects::open(&ui, &ctx);
+    }
     ui.on_select_image({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |index| {

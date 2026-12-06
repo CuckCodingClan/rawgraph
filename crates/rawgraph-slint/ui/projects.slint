@@ -1,0 +1,431 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, ProjectRow } from "types.slint";
+
+// State and callbacks of the Project Manager; src/projects.rs owns the values.
+export global ProjectsState {
+    in property <[ProjectRow]> rows;
+    // Position of the selected project in `rows` (-1 = none), to keep it in view while arrowing.
+    in property <int> selected-index: -1;
+    in property <bool> has-selection;
+    // Details sidebar of the selected project.
+    in property <string> d-name;
+    in property <string> d-modified;
+    in property <string> d-images;
+    in property <string> d-revision;
+    in property <string> d-folders;
+    in property <bool> d-open;
+    in property <bool> d-has-thumb;
+    in property <image> d-thumb;
+    in property <bool> renaming;
+    in property <string> rename-text;
+    in property <bool> confirm-delete;
+    in property <string> confirm-text;
+    in property <bool> busy;
+    in property <string> message;
+    in property <bool> message-warn;
+    in property <string> empty-text;
+    callback query-changed(string);
+    callback select(int);
+    callback activate(int);
+    callback step(int);
+    callback open-selected;
+    callback create;
+    callback start-rename;
+    callback commit-rename(string);
+    callback cancel-rename;
+    callback duplicate;
+    callback ask-delete;
+    callback cancel-delete;
+    callback confirm-delete-now;
+    callback import-package;
+    callback export-package;
+}
+
+component PmButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 28px;
+    min-width: label.preferred-width + 24px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.primary ? Theme.accent.with-alpha(0.55) : Theme.line;
+    opacity: root.enabled ? 1.0 : 0.4;
+    background: !root.enabled ? transparent
+        : ta.pressed ? Theme.selected
+        : ta.has-hover ? (root.primary ? Theme.accent.with-alpha(0.28) : Theme.hover)
+        : (root.primary ? Theme.accent.with-alpha(0.16) : transparent);
+    label := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.danger ? #e07878 : root.primary ? Theme.accent : Theme.text;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Fact inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 2px;
+    Text { text: root.label.to-uppercase(); color: Theme.dim; font-size: Theme.font-xs; font-weight: 600; }
+    Text { text: root.value; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; }
+}
+
+// One project of the list; the selected one can be renamed in place.
+component ProjectRowView inherits Rectangle {
+    in property <ProjectRow> row;
+    in property <bool> renaming;
+    in property <string> rename-text;
+    callback clicked;
+    callback activated;
+    callback commit(string);
+    height: 64px;
+    border-radius: Theme.radius-m;
+    background: root.row.selected ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        double-clicked => { root.activated(); }
+    }
+    HorizontalLayout {
+        padding: Theme.s3;
+        spacing: Theme.s4;
+        Rectangle {
+            width: 72px;
+            background: Theme.viewer;
+            border-radius: Theme.radius-s;
+            clip: true;
+            if root.row.has-thumb: Image {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                source: root.row.thumb;
+                image-fit: cover;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: Theme.s3;
+                if !root.renaming: Text {
+                    text: root.row.name;
+                    color: Theme.text;
+                    font-size: Theme.font-l;
+                    font-weight: root.row.active ? 600 : 400;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if root.renaming: Rectangle {
+                    height: 24px;
+                    horizontal-stretch: 1;
+                    background: Theme.bg;
+                    border-radius: Theme.radius-s;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                    field := TextInput {
+                        x: 6px;
+                        y: 0px;
+                        width: parent.width - 12px;
+                        height: parent.height;
+                        text: root.rename-text;
+                        color: Theme.text;
+                        font-size: Theme.font-l;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accepted => { root.commit(self.text); }
+                        init => {
+                            self.focus();
+                            self.select-all();
+                        }
+                    }
+                }
+                if root.row.active && !root.renaming: Text {
+                    text: "OPEN";
+                    color: Theme.accent;
+                    font-size: Theme.font-xs;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            Text { text: root.row.meta; color: Theme.dim; font-size: Theme.font-s; overflow: elide; }
+        }
+    }
+}
+
+component ListPane inherits Rectangle {
+    public function focus-search() { search.focus(); }
+    property <int> sel: ProjectsState.selected-index;
+    // Row 64px + 2px spacing.
+    changed sel => {
+        if (root.sel >= 0) {
+            let top = root.sel * 66px;
+            let bottom = top + 64px;
+            if (top < -list.viewport-y) {
+                list.viewport-y = -top;
+            } else if (bottom > -list.viewport-y + list.visible-height) {
+                list.viewport-y = -(bottom - list.visible-height);
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: Theme.s3;
+        Rectangle {
+            height: 30px;
+            background: Theme.bg;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: search.has-focus ? Theme.accent : Theme.line;
+            search := TextInput {
+                x: 10px;
+                y: 0px;
+                width: parent.width - 20px;
+                height: parent.height;
+                color: Theme.text;
+                font-size: Theme.font-m;
+                vertical-alignment: center;
+                single-line: true;
+                edited => { ProjectsState.query-changed(self.text); }
+                accepted => {
+                    if (!ProjectsState.confirm-delete && !ProjectsState.renaming) {
+                        ProjectsState.open-selected();
+                    }
+                }
+                init => { self.focus(); }
+            }
+            Text {
+                x: 10px;
+                y: 0px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text: "Search projects";
+                color: Theme.dim;
+                font-size: Theme.font-m;
+                vertical-alignment: center;
+                visible: search.text == "";
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            PmButton { text: "Open"; primary: true; enabled: ProjectsState.has-selection && !ProjectsState.renaming; clicked => { ProjectsState.open-selected(); } }
+            PmButton { text: "Rename"; enabled: ProjectsState.has-selection && !ProjectsState.renaming; clicked => { ProjectsState.start-rename(); } }
+            PmButton { text: "Duplicate"; enabled: ProjectsState.has-selection && !ProjectsState.busy; clicked => { ProjectsState.duplicate(); } }
+            PmButton { text: "Export…"; enabled: ProjectsState.has-selection && !ProjectsState.busy; clicked => { ProjectsState.export-package(); } }
+            Rectangle { horizontal-stretch: 1; }
+            PmButton { text: "Delete…"; danger: true; enabled: ProjectsState.has-selection; clicked => { ProjectsState.ask-delete(); } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    spacing: 2px;
+                    for r[i] in ProjectsState.rows: ProjectRowView {
+                        row: r;
+                        renaming: ProjectsState.renaming && r.selected;
+                        rename-text: ProjectsState.rename-text;
+                        clicked => { ProjectsState.select(i); }
+                        activated => { ProjectsState.activate(i); }
+                        commit(text) => { ProjectsState.commit-rename(text); }
+                    }
+                }
+            }
+            Text {
+                x: 0px;
+                y: 20px;
+                width: parent.width;
+                text: ProjectsState.empty-text;
+                color: Theme.dim;
+                font-size: Theme.font-m;
+                horizontal-alignment: center;
+            }
+        }
+        Text {
+            text: ProjectsState.busy ? "Working…" : ProjectsState.message;
+            color: ProjectsState.message-warn && !ProjectsState.busy ? Theme.warn : Theme.dim;
+            font-size: Theme.font-s;
+            overflow: elide;
+        }
+    }
+}
+
+component DetailsPane inherits Rectangle {
+    background: Theme.bg;
+    border-radius: Theme.radius-m;
+    if ProjectsState.has-selection: VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s4;
+        Rectangle {
+            height: 150px;
+            background: Theme.viewer;
+            border-radius: Theme.radius-s;
+            clip: true;
+            Text {
+                text: "No preview";
+                color: Theme.dim;
+                font-size: Theme.font-s;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                visible: !ProjectsState.d-has-thumb;
+            }
+            if ProjectsState.d-has-thumb: Image {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                source: ProjectsState.d-thumb;
+                image-fit: contain;
+            }
+        }
+        Text { text: ProjectsState.d-name; color: Theme.text; font-size: Theme.font-xl; wrap: word-wrap; }
+        if ProjectsState.d-open: Text { text: "OPEN NOW"; color: Theme.accent; font-size: Theme.font-xs; font-weight: 600; }
+        Fact { label: "Modified"; value: ProjectsState.d-modified; }
+        Fact { label: "Images"; value: ProjectsState.d-images; }
+        Fact { label: "Revision"; value: ProjectsState.d-revision; }
+        Fact { label: "Source folders"; value: ProjectsState.d-folders; }
+        Rectangle { vertical-stretch: 1; }
+    }
+    if !ProjectsState.has-selection: Text {
+        text: "Select a project";
+        color: Theme.dim;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// The window-sized overlay. `can-close`: a project is open, so the manager can be dismissed.
+export component ProjectManager inherits Rectangle {
+    in property <bool> can-close;
+    callback close;
+    property <bool> narrow: card.width < 620px;
+    property <bool> confirming: ProjectsState.confirm-delete;
+    property <bool> renaming: ProjectsState.renaming;
+    background: #000000b8;
+    changed confirming => {
+        if (!root.confirming) {
+            pane.focus-search();
+        }
+    }
+    changed renaming => {
+        if (!root.renaming) {
+            pane.focus-search();
+        }
+    }
+    TouchArea { clicked => { if (root.can-close) { root.close(); } } }
+    card := Rectangle {
+        width: min(960px, parent.width - 48px);
+        height: min(620px, parent.height - 48px);
+        background: Theme.panel;
+        border-radius: Theme.radius-l;
+        border-width: 1px;
+        border-color: Theme.line;
+        clip: true;
+        TouchArea { }
+        FocusScope {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            capture-key-pressed(e) => {
+                if (ProjectsState.confirm-delete) {
+                    if (e.text == Key.Escape) {
+                        ProjectsState.cancel-delete();
+                        return accept;
+                    }
+                    return reject;
+                }
+                if (e.text == Key.Escape) {
+                    if (ProjectsState.renaming) {
+                        ProjectsState.cancel-rename();
+                    } else if (root.can-close) {
+                        root.close();
+                    }
+                    return accept;
+                }
+                if (ProjectsState.renaming) {
+                    return reject;
+                }
+                if (e.text == Key.DownArrow) {
+                    ProjectsState.step(1);
+                    return accept;
+                }
+                if (e.text == Key.UpArrow) {
+                    ProjectsState.step(-1);
+                    return accept;
+                }
+                return reject;
+            }
+            VerticalLayout {
+                padding: Theme.s5;
+                spacing: Theme.s4;
+                HorizontalLayout {
+                    spacing: Theme.s3;
+                    Text { text: "Projects"; color: Theme.text; font-size: Theme.font-xl; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    PmButton { text: "Import…"; enabled: !ProjectsState.busy; clicked => { ProjectsState.import-package(); } }
+                    PmButton { text: "New project"; primary: true; clicked => { ProjectsState.create(); } }
+                    if root.can-close: PmButton { text: "Close"; clicked => { root.close(); } }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    spacing: Theme.s5;
+                    pane := ListPane { horizontal-stretch: 1; }
+                    if !root.narrow: DetailsPane { width: 270px; }
+                }
+            }
+            if ProjectsState.confirm-delete: Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                background: #000000a0;
+                TouchArea { }
+                FocusScope {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    init => { self.focus(); }
+                    Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: min(420px, parent.width - 40px);
+                        height: 150px;
+                        background: Theme.panel-header;
+                        border-radius: Theme.radius-l;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        VerticalLayout {
+                            padding: Theme.s5;
+                            spacing: Theme.s4;
+                            Text { text: "Delete project"; color: Theme.text; font-size: Theme.font-l; font-weight: 600; }
+                            Text { text: ProjectsState.confirm-text; color: Theme.dim; font-size: Theme.font-m; wrap: word-wrap; vertical-stretch: 1; }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Rectangle { horizontal-stretch: 1; }
+                                PmButton { text: "Cancel"; clicked => { ProjectsState.cancel-delete(); } }
+                                PmButton { text: "Delete"; danger: true; clicked => { ProjectsState.confirm-delete-now(); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
