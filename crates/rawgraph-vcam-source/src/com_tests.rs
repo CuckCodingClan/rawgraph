@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rawgraph_vcam_proto::{Format, MODES};
-use windows::core::{IUnknown, Interface, GUID};
+use windows::core::{implement, ComObject, IUnknown, Interface, Ref, GUID};
 use windows::Win32::Foundation::{ERROR_SET_NOT_FOUND, S_FALSE, S_OK};
 use windows::Win32::Media::KernelStreaming::{IKsControl, KSIDENTIFIER};
 use windows::Win32::Media::MediaFoundation::*;
@@ -20,6 +20,7 @@ use crate::dll::{DllCanUnloadNow, DllGetClassObject, CLSID_SOURCE};
 use crate::frames::{blit, grey_payload, Key};
 use crate::modes::{mode_list, unpack_pair};
 use crate::shm::{set_test_mapping_name, Mapping};
+use crate::stream::MediaStream;
 use crate::util::{tick_ms, LIVE};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -99,15 +100,27 @@ struct Started {
     _env: Env, // last: the serial lock is released only after all objects are dropped
 }
 
-fn start(tag: &str, mode: (u32, u32, u32, Format), provide_allocator: bool) -> Started {
-    let env = env(tag);
+/// What the test hands the source as the Frame Server's allocator.
+enum Alloc {
+    None,
+    Mf,
+    Custom(IMFVideoSampleAllocator),
+}
+
+/// Activate a source on the current thread's mapping name, give it an allocator, select stream 0
+/// with `mode` and `Start` it; consumes the stream-started events.
+fn begin(mode: (u32, u32, u32, Format), alloc: Alloc) -> (IMFActivate, IMFMediaSourceEx, IMFMediaStream) {
     let (act, src) = activate();
     unsafe {
-        if provide_allocator {
-            let mut p = std::ptr::null_mut();
-            MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocator::IID, &mut p).unwrap();
-            let alloc = IMFVideoSampleAllocator::from_raw(p);
-            src.cast::<IMFSampleAllocatorControl>().unwrap().SetDefaultAllocator(0, &alloc).unwrap();
+        match alloc {
+            Alloc::None => {}
+            Alloc::Mf => {
+                let mut p = std::ptr::null_mut();
+                MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocator::IID, &mut p).unwrap();
+                let alloc = IMFVideoSampleAllocator::from_raw(p);
+                src.cast::<IMFSampleAllocatorControl>().unwrap().SetDefaultAllocator(0, &alloc).unwrap();
+            }
+            Alloc::Custom(alloc) => src.cast::<IMFSampleAllocatorControl>().unwrap().SetDefaultAllocator(0, &alloc).unwrap(),
         }
         let pd = src.CreatePresentationDescriptor().unwrap();
         pd.SelectStream(0).unwrap();
@@ -124,8 +137,48 @@ fn start(tag: &str, mode: (u32, u32, u32, Format), provide_allocator: bool) -> S
     let stream: IMFMediaStream = IUnknown::try_from(&unsafe { ev.GetValue().unwrap() }).unwrap().cast().unwrap();
     expect(&gen, MESourceStarted);
     expect(&stream.cast().unwrap(), MEStreamStarted);
+    (act, src, stream)
+}
+
+fn start_with(tag: &str, mode: (u32, u32, u32, Format), alloc: Alloc) -> Started {
+    let env = env(tag);
+    let (act, src, stream) = begin(mode, alloc);
     let producer = Mapping::create_or_open(&env.name).unwrap();
     Started { _shut: ShutOnDrop(src.clone()), _env: env, _act: act, src, stream, producer }
+}
+
+fn start(tag: &str, mode: (u32, u32, u32, Format), provide_allocator: bool) -> Started {
+    start_with(tag, mode, if provide_allocator { Alloc::Mf } else { Alloc::None })
+}
+
+/// Test allocator handing out BOTTOM-UP RGB32 2D buffers (negative pitch), like some Frame Server
+/// allocators do.
+#[implement(IMFVideoSampleAllocator)]
+struct BottomUpAllocator {
+    size: Mutex<(u32, u32)>,
+}
+
+impl IMFVideoSampleAllocator_Impl for BottomUpAllocator_Impl {
+    fn SetDirectXManager(&self, _m: Ref<IUnknown>) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn UninitializeSampleAllocator(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn InitializeSampleAllocator(&self, _frames: u32, t: Ref<IMFMediaType>) -> windows::core::Result<()> {
+        let t = t.as_ref().ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+        *self.size.lock().unwrap() = unpack_pair(unsafe { t.GetUINT64(&MF_MT_FRAME_SIZE)? });
+        Ok(())
+    }
+    fn AllocateSample(&self) -> windows::core::Result<IMFSample> {
+        let (w, h) = *self.size.lock().unwrap();
+        unsafe {
+            let sample = MFCreateSample()?;
+            // 22 = D3DFMT_X8R8G8B8 (RGB32); fBottomUp = TRUE.
+            sample.AddBuffer(&MFCreate2DMediaBuffer(w, h, 22, true)?)?;
+            Ok(sample)
+        }
+    }
 }
 
 fn nv12(w: usize, h: usize, seed: u8) -> Vec<u8> {
@@ -140,8 +193,12 @@ fn bgra(w: usize, h: usize, seed: u8) -> Vec<u8> {
 
 /// RequestSample with a token and wait for the matching `MEMediaSample`; returns the sample.
 fn pull(s: &Started, token: &IUnknown) -> IMFSample {
-    unsafe { s.stream.RequestSample(token).unwrap() };
-    let ev = expect(&s.stream.cast().unwrap(), MEMediaSample);
+    pull_from(&s.stream, token)
+}
+
+fn pull_from(stream: &IMFMediaStream, token: &IUnknown) -> IMFSample {
+    unsafe { stream.RequestSample(token).unwrap() };
+    let ev = expect(&stream.cast().unwrap(), MEMediaSample);
     let sample: IMFSample = IUnknown::try_from(&unsafe { ev.GetValue().unwrap() }).unwrap().cast().unwrap();
     // The request token travels with the sample.
     let back: IUnknown = unsafe { sample.GetUnknown(&MFSampleExtension_Token).unwrap() };
@@ -151,13 +208,17 @@ fn pull(s: &Started, token: &IUnknown) -> IMFSample {
 
 /// Pixels of a sample as a tightly packed payload of `key`.
 fn pixels(sample: &IMFSample, key: Key) -> Vec<u8> {
+    pixels_and_pitch(sample, key).0
+}
+
+/// Pixels (top row first) and the buffer's pitch (negative = bottom-up buffer).
+fn pixels_and_pitch(sample: &IMFSample, key: Key) -> (Vec<u8>, i32) {
     unsafe {
         let buf = sample.ConvertToContiguousBuffer().unwrap();
         let b2: IMF2DBuffer2 = buf.cast().unwrap();
         let (mut scan0, mut start) = (std::ptr::null_mut::<u8>(), std::ptr::null_mut::<u8>());
         let (mut pitch, mut len) = (0i32, 0u32);
         b2.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut scan0, &mut pitch, &mut start, &mut len).unwrap();
-        assert!(pitch > 0, "top-down expected");
         let (w, h) = (key.width as usize, key.height as usize);
         let (row, rows) = match key.format {
             Format::Nv12 => (w, h + h / 2),
@@ -165,10 +226,10 @@ fn pixels(sample: &IMFSample, key: Key) -> Vec<u8> {
         };
         let mut out = Vec::new();
         for r in 0..rows {
-            out.extend_from_slice(std::slice::from_raw_parts(scan0.add(r * pitch as usize), row));
+            out.extend_from_slice(std::slice::from_raw_parts(scan0.offset(r as isize * pitch as isize), row));
         }
         b2.Unlock2D().unwrap();
-        out
+        (out, pitch)
     }
 }
 
@@ -222,7 +283,16 @@ fn descriptor_lists_all_media_types_with_the_required_attributes() {
         assert_eq!(cur.GetGUID(&MF_MT_SUBTYPE).unwrap(), MFVideoFormat_NV12);
         // Source/stream attributes (IMFMediaSourceEx).
         let sa = src.GetSourceAttributes().unwrap();
-        assert!(sa.GetUnknown::<IMFSensorProfileCollection>(&MF_DEVICEMFT_SENSORPROFILE_COLLECTION).is_ok());
+        let coll: IMFSensorProfileCollection = sa.GetUnknown(&MF_DEVICEMFT_SENSORPROFILE_COLLECTION).unwrap();
+        // Legacy (<= 30 fps) and HighFrameRate (>= 60 fps) profiles, each with its filter added
+        // via AddProfileFilter on stream 0 (not passed as MFCreateSensorProfile's constraints).
+        assert_eq!(coll.GetProfileCount(), 2);
+        let (legacy, hfr) = (coll.GetProfile(0).unwrap(), coll.GetProfile(1).unwrap());
+        let fps_type = |fps: u32| h.GetMediaTypeByIndex(index_of(1280, 720, fps, Format::Nv12)).unwrap();
+        assert!(legacy.IsMediaTypeSupported(0, &fps_type(30)).unwrap().as_bool(), "legacy admits 30 fps");
+        assert!(!legacy.IsMediaTypeSupported(0, &fps_type(60)).unwrap().as_bool(), "legacy refuses 60 fps");
+        assert!(hfr.IsMediaTypeSupported(0, &fps_type(60)).unwrap().as_bool(), "high frame rate admits 60 fps");
+        assert!(!hfr.IsMediaTypeSupported(0, &fps_type(30)).unwrap().as_bool(), "high frame rate refuses 30 fps");
         let st = src.GetStreamAttributes(0).unwrap();
         assert_eq!(st.GetUINT32(&MF_DEVICESTREAM_STREAM_ID).unwrap(), 0);
         assert!(src.GetStreamAttributes(7).is_err());
@@ -430,4 +500,88 @@ fn objects_release_and_the_dll_can_unload() {
     let _e = env("unload-end");
     assert_eq!(LIVE.load(Ordering::SeqCst), base, "an object leaked after Shutdown");
     let _ = blit;
+}
+
+#[test]
+fn rgb32_into_a_bottom_up_buffer_is_written_with_the_negative_pitch() {
+    let s = start_with("bottomup", (640, 360, 30, Format::Bgra), Alloc::Custom(BottomUpAllocator { size: Mutex::new((0, 0)) }.into()));
+    let key = Key { width: 640, height: 360, format: Format::Bgra };
+    let tok = token();
+    s.producer.shared().producer_heartbeat(tick_ms());
+    let frame = bgra(640, 360, 5);
+    s.producer.shared().write_frame(640, 360, Format::Bgra, &frame).unwrap();
+    let (px, pitch) = pixels_and_pitch(&pull(&s, &tok), key);
+    assert!(pitch < 0, "the test allocator must hand out bottom-up buffers, pitch = {pitch}");
+    assert_eq!(px, frame, "picture must be upright and complete");
+}
+
+#[test]
+fn a_second_instance_stopping_does_not_cancel_the_request_of_the_streaming_one() {
+    let a = start("twoinst", (640, 360, 30, Format::Nv12), true);
+    // Second source instance (FrameServerMonitor + FrameServer) on the same mapping.
+    let (_actb, srcb, _streamb) = begin((640, 360, 30, Format::Nv12), Alloc::Mf);
+    assert!(a.producer.shared().request().is_some());
+    unsafe { srcb.Stop().unwrap() };
+    assert!(a.producer.shared().request().is_none(), "instance B's stop cleared the shared request");
+    // Instance A is still streaming: its next sample announces the request again.
+    a.producer.shared().producer_heartbeat(tick_ms());
+    pull(&a, &token());
+    let r = a.producer.shared().request().expect("request re-asserted by the streaming instance");
+    assert_eq!((r.width, r.height, r.fps, r.format), (640, 360, 30, Format::Nv12));
+    unsafe { srcb.Shutdown().unwrap() };
+}
+
+#[test]
+fn a_stream_released_without_shutdown_stops_its_worker_and_clears_the_request() {
+    let e = env("dropstream");
+    let producer = Mapping::create_or_open(&e.name).unwrap();
+    let base = LIVE.load(Ordering::SeqCst);
+    let stream = ComObject::new(MediaStream::new(0, e.name.clone()));
+    stream.initialize_with(None).unwrap();
+    unsafe {
+        let handler = stream.descriptor().unwrap().GetMediaTypeHandler().unwrap();
+        stream.start(&handler.GetMediaTypeByIndex(index_of(640, 360, 30, Format::Nv12)).unwrap()).unwrap();
+    }
+    assert!(producer.shared().request().is_some());
+    // The stream object itself and its pacer thread are both counted as live.
+    assert_eq!(LIVE.load(Ordering::SeqCst), base + 2);
+    // The Frame Server releases the stream without ever calling Shutdown.
+    drop(stream);
+    assert!(producer.shared().request().is_none(), "the request must be withdrawn");
+    assert_eq!(LIVE.load(Ordering::SeqCst), base, "the pacer thread must have ended");
+}
+
+#[test]
+fn a_changed_media_type_replaces_the_worker_and_leaves_none_behind() {
+    let s = start("retype", (640, 360, 30, Format::Nv12), true);
+    let base = LIVE.load(Ordering::SeqCst);
+    unsafe {
+        let pd = s.src.CreatePresentationDescriptor().unwrap();
+        pd.SelectStream(0).unwrap();
+        let mut sel = false.into();
+        let mut sd = None;
+        pd.GetStreamDescriptorByIndex(0, &mut sel, &mut sd).unwrap();
+        let h = sd.unwrap().GetMediaTypeHandler().unwrap();
+        for m in [(1280, 720, 30, Format::Nv12), (640, 360, 30, Format::Bgra)] {
+            h.SetCurrentMediaType(&h.GetMediaTypeByIndex(index_of(m.0, m.1, m.2, m.3)).unwrap()).unwrap();
+            s.src.Start(&pd, std::ptr::null(), &PROPVARIANT::default()).unwrap();
+        }
+    }
+    // Exactly one pacer thread is counted again.
+    assert_eq!(LIVE.load(Ordering::SeqCst), base);
+}
+
+#[test]
+fn a_failing_mapping_still_opens_the_camera_and_serves_grey_frames() {
+    let e = env("mapfail");
+    // A name with a path separator after `Local\` can be neither created nor opened.
+    let bad = format!("Local\\RawGraphVcamComTest\\no\\such\\{}", e.name.len());
+    set_test_mapping_name(Some(bad.clone()));
+    assert!(Mapping::create_or_open(&bad).is_err(), "precondition: the mapping cannot be created");
+    let (_act, src, stream) = begin((640, 360, 30, Format::Bgra), Alloc::Mf);
+    let _shut = ShutOnDrop(src);
+    let key = Key { width: 640, height: 360, format: Format::Bgra };
+    for _ in 0..2 {
+        assert_eq!(pixels(&pull_from(&stream, &token()), key), grey_payload(key));
+    }
 }

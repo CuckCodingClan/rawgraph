@@ -18,27 +18,51 @@ use windows::Win32::Media::KernelStreaming::PINNAME_VIDEO_CAPTURE;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 
-use crate::frames::{blit, FrameSelector, Key};
+use crate::frames::{blit_strided, FrameSelector, Key};
 use crate::modes::{fps_from_ratio, mode_list, pack_pair, unpack_pair, ModeSpec};
 use crate::shm::Mapping;
-use crate::util::{guard, lock, tick_ms, Live};
+use crate::util::{guard, lock, tick_ms, trace, Live};
 
 /// Frames the allocator hands out at once (as in the sample).
 const ALLOCATOR_FRAMES: u32 = 10;
 
-/// What is running right now: negotiated type plus the open mapping.
+/// How often a missing mapping is tried again while streaming.
+const MAPPING_RETRY: Duration = Duration::from_secs(1);
+
+/// What is running right now: negotiated type plus the open mapping. The mapping is optional:
+/// if it cannot be created (e.g. a security descriptor problem) the camera still opens and shows
+/// the grey "no signal" frame; creation is retried now and then.
 struct Run {
     key: Key,
+    fps: u32,
     period: Duration,
     next_due: Instant,
-    mapping: Mapping,
+    mapping: Option<Mapping>,
+    retry_at: Instant,
     selector: FrameSelector,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        // "No client streaming" -> RawGraph stops rendering.
-        self.mapping.shared().set_request(None);
+        // "No client streaming" -> RawGraph stops rendering. (A second source instance sharing
+        // the mapping may clear the request of the one that still streams; `produce` re-asserts.)
+        if let Some(m) = &self.mapping {
+            m.shared().set_request(None);
+        }
+    }
+}
+
+/// Open the shared mapping and announce what the client asked for; `None` (traced) on failure.
+fn open_mapping(name: &str, key: Key, fps: u32) -> Option<Mapping> {
+    match Mapping::create_or_open(name) {
+        Ok(m) => {
+            m.shared().set_request(Some((key.width, key.height, fps, key.format)));
+            Some(m)
+        }
+        Err(e) => {
+            trace(&format!("rawgraph-vcam-source: cannot open mapping {name}: {e}"));
+            None
+        }
     }
 }
 
@@ -54,6 +78,8 @@ struct State {
     tokens: VecDeque<Option<IUnknown>>,
     run: Option<Run>,
     worker: Option<JoinHandle<()>>,
+    /// Workers of earlier runs that were told to exit but are not joined yet.
+    retired: Vec<JoinHandle<()>>,
     generation: u64,
 }
 
@@ -154,6 +180,7 @@ impl MediaStream {
             tokens: VecDeque::new(),
             run: None,
             worker: None,
+            retired: Vec::new(),
             generation: 0,
         };
         MediaStream { core: Arc::new(Core { state: Mutex::new(st), wake: Condvar::new(), id, mapping_name }), _live: Live::new() }
@@ -161,6 +188,11 @@ impl MediaStream {
 
     /// Non-interface `Initialize` of the sample: attributes, event queue, stream descriptor.
     pub(crate) fn initialize(&self, parent: &IMFMediaSource) -> Result<()> {
+        self.initialize_with(Some(parent))
+    }
+
+    /// `initialize` without a parent source (tests: a stream that nothing else references).
+    pub(crate) fn initialize_with(&self, parent: Option<&IMFMediaSource>) -> Result<()> {
         let c = &self.core;
         let mut g = lock(&c.state);
         let types: Vec<Option<IMFMediaType>> = mode_list().iter().map(|m| make_media_type(m).map(Some)).collect::<Result<_>>()?;
@@ -182,7 +214,7 @@ impl MediaStream {
             g.queue = Some(queue);
             g.desc = Some(desc);
         }
-        g.parent = Some(parent.clone());
+        g.parent = parent.cloned();
         Ok(())
     }
 
@@ -217,23 +249,29 @@ impl MediaStream {
     pub(crate) fn start(&self, media_type: &IMFMediaType) -> Result<()> {
         let mut g = lock(&self.core.state);
         check_live(&g)?;
-        start_locked(&self.core, &mut g, true, Some(media_type))
+        let r = start_locked(&self.core, &mut g, true, Some(media_type));
+        let old = take_retired(&mut g);
+        drop(g);
+        join_all(old);
+        r
     }
 
     /// Source `Stop`/deselect: optionally sends `MEStreamStopped`.
     pub(crate) fn stop(&self, send_event: bool) -> Result<()> {
         let mut g = lock(&self.core.state);
         check_live(&g)?;
-        let h = stop_locked(&self.core, &mut g, send_event)?;
+        let r = stop_locked(&self.core, &mut g, send_event);
+        let old = take_retired(&mut g);
         drop(g);
-        join(h);
-        Ok(())
+        join_all(old);
+        r
     }
 
+    /// Idempotent; also runs when the stream is released without `Shutdown`.
     pub(crate) fn shutdown(&self) {
         let mut g = lock(&self.core.state);
         g.shut = true;
-        let h = stop_locked_quiet(&self.core, &mut g);
+        stop_locked_quiet(&self.core, &mut g);
         if let Some(q) = g.queue.take() {
             // SAFETY: valid queue.
             unsafe {
@@ -246,8 +284,17 @@ impl MediaStream {
         g.allocator = None;
         g.media_type = None;
         g.stream_state = MF_STREAM_STATE_STOPPED;
+        let old = take_retired(&mut g);
         drop(g);
-        join(h);
+        join_all(old);
+    }
+}
+
+impl Drop for MediaStream {
+    fn drop(&mut self) {
+        // The Frame Server may release the stream without calling Shutdown: stop the worker and
+        // close the mapping (clears the request) anyway.
+        self.shutdown();
     }
 }
 
@@ -259,10 +306,10 @@ fn start_locked(core: &Arc<Core>, g: &mut MutexGuard<'_, State>, send_event: boo
     let want = parse_type(&mt)?;
     let same = g.run.as_ref().is_some_and(|r| r.key == want.key && r.period == Duration::from_nanos(1_000_000_000 / want.fps as u64));
     if !(g.stream_state == MF_STREAM_STATE_RUNNING && same) {
-        // New or changed type: drop the old run (set_request(None)), rebuild everything.
-        let old = stop_locked_quiet(core, g);
-        // The old worker may be waiting for our lock; it exits on the generation bump.
-        let _ = old;
+        // New or changed type: drop the old run (set_request(None)), rebuild everything. The old
+        // worker may be waiting for our lock; it exits on the generation bump and is joined by
+        // the caller after unlocking (`take_retired`).
+        stop_locked_quiet(core, g);
         // SAFETY: allocator creation/initialisation.
         unsafe {
             if g.allocator.is_none() {
@@ -273,14 +320,26 @@ fn start_locked(core: &Arc<Core>, g: &mut MutexGuard<'_, State>, send_event: boo
             }
             g.allocator.as_ref().ok_or_else(|| Error::from(E_POINTER))?.InitializeSampleAllocator(ALLOCATOR_FRAMES, &mt)?;
         }
-        let mapping = Mapping::create_or_open(&core.mapping_name)?;
-        mapping.shared().set_request(Some((want.key.width, want.key.height, want.fps, want.key.format)));
+        let mapping = open_mapping(&core.mapping_name, want.key, want.fps);
         let period = Duration::from_nanos(1_000_000_000 / want.fps as u64);
-        g.run = Some(Run { key: want.key, period, next_due: Instant::now(), mapping, selector: FrameSelector::new() });
+        let now = Instant::now();
+        g.run = Some(Run { key: want.key, fps: want.fps, period, next_due: now, mapping, retry_at: now + MAPPING_RETRY, selector: FrameSelector::new() });
         g.generation += 1;
         let gen = g.generation;
         let core = Arc::clone(core);
-        g.worker = Some(std::thread::Builder::new().name("rawgraph-vcam-pacer".into()).spawn(move || worker(core, gen)).map_err(|_| Error::from(E_UNEXPECTED))?);
+        // The worker counts as a live object: the DLL must not unload while it runs DLL code.
+        let live = Live::new();
+        let spawned = std::thread::Builder::new().name("rawgraph-vcam-pacer".into()).spawn(move || {
+            let _live = live;
+            worker(core, gen)
+        });
+        match spawned {
+            Ok(h) => g.worker = Some(h),
+            Err(_) => {
+                g.run = None;
+                return Err(Error::from(E_UNEXPECTED));
+            }
+        }
     }
     if send_event {
         if let Some(q) = &g.queue {
@@ -303,33 +362,40 @@ fn check_live(g: &State) -> Result<()> {
     Ok(())
 }
 
-fn join(h: Option<JoinHandle<()>>) {
-    if let Some(h) = h {
+fn join_all(v: Vec<JoinHandle<()>>) {
+    for h in v {
         if h.thread().id() != std::thread::current().id() {
             let _ = h.join();
         }
     }
 }
 
-/// Stop streaming without an event; returns the worker to join after unlocking.
-fn stop_locked_quiet(core: &Core, g: &mut State) -> Option<JoinHandle<()>> {
+/// Workers that were told to exit; join them after releasing the state lock.
+fn take_retired(g: &mut State) -> Vec<JoinHandle<()>> {
+    std::mem::take(&mut g.retired)
+}
+
+/// Stop streaming without an event; the worker moves to `retired` (join after unlocking).
+fn stop_locked_quiet(core: &Core, g: &mut State) {
     g.stream_state = MF_STREAM_STATE_STOPPED;
     g.run = None; // drop -> set_request(None), closes the mapping
     g.tokens.clear();
     g.generation += 1;
     core.wake.notify_all();
-    g.worker.take()
+    if let Some(h) = g.worker.take() {
+        g.retired.push(h);
+    }
 }
 
-fn stop_locked(core: &Core, g: &mut State, send_event: bool) -> Result<Option<JoinHandle<()>>> {
-    let h = stop_locked_quiet(core, g);
+fn stop_locked(core: &Core, g: &mut State, send_event: bool) -> Result<()> {
+    stop_locked_quiet(core, g);
     if send_event {
         if let Some(q) = &g.queue {
             // SAFETY: valid queue.
             unsafe { q.QueueEventParamVar(MEStreamStopped.0 as u32, &GUID::zeroed(), S_OK, std::ptr::null())? };
         }
     }
-    Ok(h)
+    Ok(())
 }
 
 /// Pacer: answers queued sample requests at the negotiated frame rate.
@@ -343,7 +409,7 @@ fn worker(core: Arc<Core>, gen: u64) {
         let due = g.run.as_ref().map(|r| r.next_due).unwrap_or(now);
         if !g.tokens.is_empty() && now >= due && g.stream_state == MF_STREAM_STATE_RUNNING {
             let token = g.tokens.pop_front().flatten();
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| produce(&mut g, token.as_ref())));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| produce(&mut g, &core.mapping_name, token.as_ref())));
             let ok = matches!(r, Ok(Ok(())));
             let now = Instant::now();
             if let Some(run) = g.run.as_mut() {
@@ -368,26 +434,46 @@ fn worker(core: Arc<Core>, gen: u64) {
 }
 
 /// One sample: heartbeat, pick the frame, copy it into an allocator sample, queue it.
-fn produce(g: &mut State, token: Option<&IUnknown>) -> Result<()> {
+fn produce(g: &mut State, mapping_name: &str, token: Option<&IUnknown>) -> Result<()> {
     let st = &mut *g;
     let run = st.run.as_mut().ok_or_else(|| Error::from(E_UNEXPECTED))?;
     let alloc = st.allocator.as_ref().ok_or_else(|| Error::from(E_UNEXPECTED))?;
     let queue = st.queue.as_ref().ok_or_else(|| Error::from(E_UNEXPECTED))?;
     let now = tick_ms();
-    // A sample was requested, so a client is streaming.
-    run.mapping.shared().consumer_heartbeat(now);
+    if run.mapping.is_none() && Instant::now() >= run.retry_at {
+        run.retry_at = Instant::now() + MAPPING_RETRY;
+        run.mapping = open_mapping(mapping_name, run.key, run.fps);
+    }
+    let px: &[u8] = match &run.mapping {
+        Some(m) => {
+            let shared = m.shared();
+            // Another source instance (FrameServerMonitor + FrameServer) sharing the mapping may
+            // have cleared our request when it stopped: announce it again.
+            let announced = shared.request().is_some_and(|r| (r.width, r.height, r.fps, r.format) == (run.key.width, run.key.height, run.fps, run.key.format));
+            if !announced {
+                shared.set_request(Some((run.key.width, run.key.height, run.fps, run.key.format)));
+            }
+            // A sample was requested, so a client is streaming.
+            shared.consumer_heartbeat(now);
+            run.selector.select(shared, run.key, now).0
+        }
+        // No mapping (could not be created): grey "no signal" frames.
+        None => run.selector.grey(run.key),
+    };
     // SAFETY: MF sample/buffer calls; the locked region is only touched between Lock2DSize and Unlock2D.
     unsafe {
         let sample = alloc.AllocateSample()?;
         let buffer = sample.GetBufferByIndex(0)?;
-        let (px, _origin) = run.selector.select(run.mapping.shared(), run.key, now);
         match buffer.cast::<IMF2DBuffer2>() {
             Ok(b2) => {
                 let (mut scan0, mut start) = (std::ptr::null_mut::<u8>(), std::ptr::null_mut::<u8>());
                 let (mut pitch, mut len) = (0i32, 0u32);
                 b2.Lock2DSize(MF2DBuffer_LockFlags_Write, &mut scan0, &mut pitch, &mut start, &mut len)?;
-                let res = if pitch > 0 && scan0 == start && !scan0.is_null() {
-                    blit(px, run.key, std::slice::from_raw_parts_mut(scan0, len as usize), pitch as usize).map_err(|_| Error::from(MF_E_BUFFERTOOSMALL))
+                // `scan0` is the top row; with a negative pitch (bottom-up buffer) it lies at the
+                // high end of [start, start + len). Rows are written with the signed pitch.
+                let res = if pitch != 0 && !scan0.is_null() && !start.is_null() {
+                    let off = (scan0 as isize).wrapping_sub(start as isize);
+                    blit_strided(px, run.key, std::slice::from_raw_parts_mut(start, len as usize), off, pitch as isize).map_err(|_| Error::from(MF_E_BUFFERTOOSMALL))
                 } else {
                     Err(Error::from(MF_E_UNEXPECTED))
                 };
@@ -399,7 +485,7 @@ fn produce(g: &mut State, token: Option<&IUnknown>) -> Result<()> {
                 let (mut p, mut max, mut cur) = (std::ptr::null_mut::<u8>(), 0u32, 0u32);
                 buffer.Lock(&mut p, Some(&mut max), Some(&mut cur))?;
                 let pitch = run.key.format.stride(run.key.width) as usize;
-                let res = blit(px, run.key, std::slice::from_raw_parts_mut(p, max as usize), pitch).map_err(|_| Error::from(MF_E_BUFFERTOOSMALL));
+                let res = blit_strided(px, run.key, std::slice::from_raw_parts_mut(p, max as usize), 0, pitch as isize).map_err(|_| Error::from(MF_E_BUFFERTOOSMALL));
                 buffer.Unlock()?;
                 res?;
                 buffer.SetCurrentLength(px.len() as u32)?;
@@ -492,12 +578,17 @@ impl IMFMediaStream2_Impl for MediaStream_Impl {
                 g.stream_state = MF_STREAM_STATE_PAUSED;
                 Ok(())
             } else if state == MF_STREAM_STATE_RUNNING {
-                start_locked(&self.core, &mut g, false, None)
-            } else if state == MF_STREAM_STATE_STOPPED {
-                let h = stop_locked(&self.core, &mut g, false)?;
+                let r = start_locked(&self.core, &mut g, false, None);
+                let old = take_retired(&mut g);
                 drop(g);
-                join(h);
-                Ok(())
+                join_all(old);
+                r
+            } else if state == MF_STREAM_STATE_STOPPED {
+                let r = stop_locked(&self.core, &mut g, false);
+                let old = take_retired(&mut g);
+                drop(g);
+                join_all(old);
+                r
             } else {
                 Err(Error::from(MF_E_INVALID_STATE_TRANSITION))
             }

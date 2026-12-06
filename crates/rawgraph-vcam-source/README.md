@@ -33,12 +33,21 @@ camera-wrapping kinds (RawGraph is a synthetic camera); no `AppInfo` package fam
 ## Behaviour
 
 * `Start` (client picked a type): creates/opens the mapping with the DACL
-  `D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;NS)(A;;GA;;;BA)(A;;GRGW;;;IU)(A;;GRGW;;;AC)`, writes magic/version if
-  needed and `set_request(width, height, fps, format)`.
+  `D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;NS)(A;;GA;;;BA)(A;;GRGW;;;IU)` (`IU` = every interactively logged-on user of the
+  machine, not only the one running RawGraph; no AppContainer entry), writes magic/version if needed and
+  `set_request(width, height, fps, format)`. If the mapping cannot be created the camera still opens and serves the
+  grey frame (error via `OutputDebugStringW`, creation retried every second).
 * Every answered sample request writes the consumer heartbeat. Pixels: a fresh complete frame that matches
   the requested size/format; else the last good frame (repeat); else, if the producer heartbeat is older than
   `PRODUCER_TIMEOUT_MS` (or never written), a dark grey frame. Logic in `frames.rs` (portable, unit tested).
-* `Stop` / deselect / `Shutdown`: `set_request(None)`, mapping closed, worker joined.
+* `Stop` / deselect / `Shutdown`: `set_request(None)`, mapping closed, worker joined. A stream released by the Frame Server
+  without `Shutdown` runs the same path in `Drop`. The pacer thread counts as a live object (`DllCanUnloadNow`); workers of
+  a replaced media type are joined after the state lock is released.
+* Two source instances (FrameServerMonitor + FrameServer) share the mapping: a stopping instance clears the request, so a
+  streaming one re-announces its request with every sample if the mapping no longer shows it.
+* Sample buffers: 2D buffers are written row by row with the signed pitch (bottom-up RGB32 from the allocator works);
+  plain buffers are tightly packed.
+* Sensor profiles are created like the sample: `MFCreateSensorProfile(type, 0, null)` + `AddProfileFilter(0, filter)`.
 * Every COM entry and export catches panics and returns `E_FAIL`; locks ignore poisoning.
 * Production always uses `Global\RawGraphVirtualCamera1`. Only `cfg(test)` can redirect to a private
   `Local\` name (thread-local hook in `shm.rs`).
@@ -50,8 +59,8 @@ cargo build --release -p rawgraph-vcam-source        # target\release\rawgraph_v
 ```
 `packaging\package.ps1` builds it with the static CRT (so the service needs no VC runtime), checks the
 imports and exports with dumpbin and copies it next to `RawGraph.exe`.
-The DLL imports `mfsensorgroup.dll` (Windows 11 only); on Windows 10 it cannot be loaded, which is fine
-because the camera does not exist there (RawGraph itself never loads the DLL).
+`mfsensorgroup.dll` exists on Windows 10 as well; only `MFCreateVirtualCamera` is missing there, so the camera needs
+Windows 11 (build 22000). RawGraph itself never loads the DLL.
 
 ## Register / unregister (administrator, once)
 
