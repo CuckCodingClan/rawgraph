@@ -178,12 +178,13 @@ pub fn install_command(system32: &str, source: &str, installed: &str, old: &[Str
     let regsvr = cmd_quote(&join_win(system32, "regsvr32.exe"))?;
     let put = if reuse { "ver >nul".to_owned() } else { format!("copy /y {src} {tmp} >nul && move /y {tmp} {dst} >nul") };
     let mut cleanup = String::new();
-    for o in old {
-        cleanup.push_str(&format!("del /f /q {} 2>nul & ", cmd_quote(o)?));
+    // A name cmd cannot quote safely is skipped (it stays; it cannot occur in the admin folder).
+    for q in old.iter().filter_map(|o| cmd_quote(o).ok()) {
+        cleanup.push_str(&format!("del /f /q {q} 2>nul & "));
     }
     Ok(cmd_line(
         system32,
-        &format!("md {qdir} 2>nul & del /f /q {tmp} 2>nul & {put} && {regsvr} /s {dst} && ({cleanup}exit /b 0) || (del /f /q {dst} 2>nul & exit /b 1)"),
+        &format!("md {qdir} 2>nul & del /f /q {tmp} 2>nul & {put} && {regsvr} /s {dst} && ({cleanup}exit /b 0) || (del /f /q {dst} 2>nul & del /f /q {tmp} 2>nul & exit /b 1)"),
     ))
 }
 
@@ -197,10 +198,11 @@ pub fn uninstall_command(system32: &str, installed: &str, clsid: &str) -> Result
     let vendor = parent_win(dir);
     let stem = DRIVER_DLL.strip_suffix(".dll").unwrap_or(DRIVER_DLL);
     let pattern = cmd_quote(&join_win(dir, &format!("{stem}*.dll")))?;
+    let tmps = cmd_quote(&join_win(dir, &format!("{stem}*.dll.tmp")))?;
     let qdir = cmd_quote(dir)?;
     let key = cmd_quote(&format!("HKLM\\Software\\Classes\\CLSID\\{clsid}"))?;
     let reg = cmd_quote(&join_win(system32, "reg.exe"))?;
-    let mut cleanup = format!("del /f /q {pattern} 2>nul & rd {qdir} 2>nul");
+    let mut cleanup = format!("del /f /q {pattern} 2>nul & del /f /q {tmps} 2>nul & rd {qdir} 2>nul");
     if let Some(v) = vendor {
         cleanup.push_str(&format!(" & rd {} 2>nul", cmd_quote(v)?));
     }
@@ -782,7 +784,7 @@ mod tests {
             "/d /v:off /e:on /s /c \"md \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & del /f /q {tmp} 2>nul & copy /y \
              \"C:\\Users\\Ann Lee\\Apps\\RawGraph\\rawgraph_vcam_source.dll\" {tmp} >nul && move /y {tmp} {new} >nul && \
              \"C:\\Windows\\System32\\regsvr32.exe\" /s {new} && (del /f /q \"{OLD}\" 2>nul & del /f /q \"{older}\" 2>nul & exit /b 0) \
-             || (del /f /q {new} 2>nul & exit /b 1)\""
+             || (del /f /q {new} 2>nul & del /f /q {tmp} 2>nul & exit /b 1)\""
         );
         assert_eq!(c.params, expected);
         // No `%` anywhere: no environment variable can be expanded into the elevated line.
@@ -805,7 +807,7 @@ mod tests {
         ), "{}", c.params);
         // No DLL is loaded as administrator.
         assert!(!c.params.contains("regsvr32"));
-        assert!(c.params.contains("&& (del /f /q \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source*.dll\" 2>nul & rd"));
+        assert!(c.params.contains("&& (del /f /q \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source*.dll\" 2>nul & del /f /q \"C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source*.dll.tmp\" 2>nul & rd"));
         assert!(!c.params.contains('%'), "no environment variable can be expanded into the elevated line");
         assert!(c.params.contains("rd \"C:\\Program Files\\RawGraph\\VirtualCamera\" 2>nul & rd \"C:\\Program Files\\RawGraph\" 2>nul & exit /b 0)\""));
     }
@@ -818,6 +820,9 @@ mod tests {
         assert!(install_command(SYS, "C:\\r&d\\x.dll", DST, &[], false).is_ok(), "& is safe inside quotes");
         assert!(install_command(SYS, "", DST, &[], false).is_err());
         assert!(uninstall_command(SYS, OLD, "{100%}").is_err());
+        // An old copy whose name cannot be quoted is skipped, not fatal.
+        let c = install_command(SYS, SRC, DST, &["C:\\Program Files\\RawGraph\\VirtualCamera\\rawgraph_vcam_source%x%.dll".to_owned()], false).unwrap();
+        assert!(!c.params.contains('%'));
     }
 
     #[test]
