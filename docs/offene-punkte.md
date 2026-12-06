@@ -32,7 +32,7 @@ Antworten bitte mit der Nummer. Wo ein Vorschlag steht, reicht „Vorschlag“.
 - **Nicht alles läuft auf der GPU:** u. a. Layer, Lens Correction, Rauschminderung, Klarheit, Masken, Vergleichsansicht und Export rechnen auf der CPU ([What runs on the GPU](user-guide.md#what-runs-on-the-gpu)).
 - **Pinsel reagiert träge:** rund 50 ms von der Mausbewegung bis zum Bild bei 30 Strichen.
 - **Weichzeichner mit großem Radius** rechnet auf einem verkleinerten Bild; Abweichung 1–2 %, vor allem am Rand.
-- **Rückgängig-Speicher:** Wird derselbe Knoten in jedem Schritt geändert (z. B. Strich für Strich in einem Draw-Knoten mit Tausenden Strichen), hält jeder Schritt eine Kopie dieses Knotens.
+- **Rückgängig-Speicher:** Die Punkte eines Strichs sind jetzt geteilt (`StrokePoints`, Arc, Kopie erst beim Schreiben), JSON unverändert. Gemessen: 3000 Striche à 40 Punkte, je einer pro Schritt, 200 Schritte behalten: Punktdaten 186,5 MB (private Kopien) auf 0,96 MB (Faktor 194). Offen: die Strichliste selbst (Kopf je Strich, 48 Byte) wird je Schritt kopiert, rund 70 KB je Schritt bei 1500 Strichen, 14 MB bei 200 Schritten.
 - **Statuszeile:** „autosave“ bleibt auch bei langen Meldungen sichtbar; Meldungen werden bei Platzmangel abgeschnitten (headloser Statusleisten-Test).
 - **Arbeitsspeicher beim Export:** 1,4 GB je Bild, mit Rauschminderung in voller Größe 3,1 GB; ein Layer-Bild braucht das je Ebene.
 - **Weitergabe-Paket:** nicht signiert (Windows warnt beim Start), kein Installer, auf keinem zweiten Rechner gestartet. Das Paketskript ist seit der Umstellung der Paketnamen auf `YYMM.N` nicht gelaufen.

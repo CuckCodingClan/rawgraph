@@ -498,7 +498,7 @@ mod tests {
             n.set_param("bottom", IMG, 1.0);
         }
         // A stroke at (0.75, 0.6) of the consumer frame lies at (0.5, 0.466..) of the cropped picture.
-        let stroke = BrushStroke { points: vec![[0.75, 0.6]], radius: 0.03, hardness: 1.0, flow: 1.0, erase: false };
+        let stroke = BrushStroke { points: vec![[0.75, 0.6]].into(), radius: 0.03, hardness: 1.0, flow: 1.0, erase: false };
         assert!(g.node_mut(b.brush).unwrap().set_data(IMG, Some(NodeData::Strokes(vec![stroke]))));
         let frame = OverlayFrame { consumer: b.exposure, chain: post.clone() };
         let mask = brush_overlay_mask(&g, b.brush, &frame, IMG, (400, 200)).unwrap();

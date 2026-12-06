@@ -895,11 +895,69 @@ impl NodeKind {
 /// edge (0.0005..0.5), `hardness` and `flow` are 0..1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BrushStroke {
-    pub points: Vec<[f32; 2]>,
+    pub points: StrokePoints,
     pub radius: f32,
     pub hardness: f32,
     pub flow: f32,
     pub erase: bool,
+}
+
+/// The points of one brush stroke, reference counted: cloning a stroke (an undo snapshot of a
+/// Draw node with thousands of strokes) shares the points instead of copying them; a write
+/// through `DerefMut` copies them first when they are shared. Serialises as a plain list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StrokePoints(Arc<Vec<[f32; 2]>>);
+
+impl StrokePoints {
+    /// Address of the shared allocation (undo history accounting, tests).
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+}
+
+impl std::ops::Deref for StrokePoints {
+    type Target = Vec<[f32; 2]>;
+    fn deref(&self) -> &Vec<[f32; 2]> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for StrokePoints {
+    fn deref_mut(&mut self) -> &mut Vec<[f32; 2]> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<'a> IntoIterator for &'a StrokePoints {
+    type Item = &'a [f32; 2];
+    type IntoIter = std::slice::Iter<'a, [f32; 2]>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl From<Vec<[f32; 2]>> for StrokePoints {
+    fn from(v: Vec<[f32; 2]>) -> Self {
+        Self(Arc::new(v))
+    }
+}
+
+impl FromIterator<[f32; 2]> for StrokePoints {
+    fn from_iter<I: IntoIterator<Item = [f32; 2]>>(iter: I) -> Self {
+        Self::from(iter.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl Serialize for StrokePoints {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_slice().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StrokePoints {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<[f32; 2]>::deserialize(deserializer).map(Self::from)
+    }
 }
 
 /// A named inclusive value range of a Split by Metadata node.
@@ -3904,7 +3962,7 @@ mod tests {
     use serde_json::json;
 
     fn stroke(points: usize) -> BrushStroke {
-        BrushStroke { points: vec![[0.5, 0.5]; points], radius: 0.05, hardness: 0.5, flow: 1.0, erase: false }
+        BrushStroke { points: vec![[0.5, 0.5]; points].into(), radius: 0.05, hardness: 0.5, flow: 1.0, erase: false }
     }
 
     fn range(name: &str, min: f32, max: f32) -> NamedRange {
@@ -4178,13 +4236,13 @@ mod tests {
 
         // Points may slightly exceed the image but must be finite.
         s.radius = 0.1;
-        s.points = vec![[-0.1, 1.2]];
+        s.points = vec![[-0.1, 1.2]].into();
         assert!(n.set_data(B, strokes(vec![s.clone()])));
         for bad in [[f32::NAN, 0.0], [0.0, f32::INFINITY]] {
-            s.points = vec![bad];
+            s.points = vec![bad].into();
             assert!(!n.set_data(B, strokes(vec![s.clone()])), "{bad:?}");
         }
-        s.points = vec![[0.5, 0.5]];
+        s.points = vec![[0.5, 0.5]].into();
         for set in [|s: &mut BrushStroke| s.radius = f32::NAN, |s: &mut BrushStroke| s.flow = f32::NAN, |s: &mut BrushStroke| s.hardness = f32::NAN] {
             let mut t = s.clone();
             set(&mut t);
