@@ -75,8 +75,7 @@ pub struct PreviewProvider<'a>(pub &'a Provider);
 impl ImageProvider for PreviewProvider<'_> {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
         if let Some(frame) = self.0.live_frame(id) { return Ok(frame); }
-        let path = self.0.entry(id, |e| e.1.clone()).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
-        let generation = self.0.generation();
+        let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
         let loaded = rawgraph_io::load(&path, Some(1600)).map_err(|e| e.to_string())?;
         self.0.note_full_size(id, generation, loaded.full_size);
         Ok(Arc::new(loaded.image))
@@ -178,7 +177,8 @@ impl Provider {
         self.live.read().ok()?.get(&id).cloned()
     }
 
-    /// The project generation; take it BEFORE a decode and pass it to the store calls.
+    /// The project generation (tests; production code uses `path_and_generation`).
+    #[cfg(test)]
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
@@ -203,6 +203,15 @@ impl Provider {
     fn entry<T>(&self, id: ImageId, f: impl FnOnce(&(ImageId, PathBuf, CaptureInfo)) -> T) -> Option<T> {
         self.paths.read().ok()?.iter().find(|e| e.0 == id).map(f)
     }
+
+    /// The file of `id` and the generation it belongs to, read under one `paths` lock (`set_images`
+    /// bumps the generation under the write lock), so a decode can never pair an old path with a
+    /// new generation.
+    pub(crate) fn path_and_generation(&self, id: ImageId) -> Option<(PathBuf, u64)> {
+        let paths = self.paths.read().ok()?;
+        let path = paths.iter().find(|e| e.0 == id)?.1.clone();
+        Some((path, self.generation.load(Ordering::SeqCst)))
+    }
 }
 
 impl ImageProvider for Provider {
@@ -213,16 +222,19 @@ impl ImageProvider for Provider {
         if let Some(hit) = self.cache.lock().map_err(|_| "image cache unavailable".to_owned())?.get(id) {
             return Ok(hit);
         }
-        let path = self.entry(id, |e| e.1.clone()).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        let (path, generation) = self.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
-        let generation = self.generation();
         let loaded = rawgraph_io::load(&path, Some(PROXY)).map_err(|e| e.to_string())?;
         self.note_full_size(id, generation, loaded.full_size);
         let image = Arc::new(loaded.image);
-        let mut cache = self.cache.lock().map_err(|_| "image cache unavailable".to_owned())?;
-        self.if_current(generation, || cache.insert(id, image.clone()));
+        // Lock order: `paths` (inside if_current) before `cache`; nothing takes them the other way.
+        self.if_current(generation, || {
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.insert(id, image.clone());
+            }
+        });
         Ok(image)
     }
 
@@ -241,8 +253,7 @@ impl ImageProvider for Provider {
         if let Some(known) = self.lens.read().ok()?.get(&id) {
             return known.clone();
         }
-        let path = self.entry(id, |e| e.1.clone())?;
-        let generation = self.generation();
+        let (path, generation) = self.path_and_generation(id)?;
         let profile = if path.is_file() { rawgraph_io::read_lens_profile(&path) } else { None };
         self.if_current(generation, || {
             if let Ok(mut l) = self.lens.write() {

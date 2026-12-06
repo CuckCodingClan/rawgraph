@@ -106,7 +106,7 @@ thread_local! {
     static GESTURES: std::cell::Cell<controls::Gestures> = std::cell::Cell::new(controls::Gestures::default());
 }
 
-fn guard_update<R>(f: impl FnOnce(&mut controls::Gestures) -> R) -> R {
+pub(crate) fn guard_update<R>(f: impl FnOnce(&mut controls::Gestures) -> R) -> R {
     GESTURES.with(|g| {
         let mut v = g.get();
         let r = f(&mut v);
@@ -118,14 +118,14 @@ fn guard_update<R>(f: impl FnOnce(&mut controls::Gestures) -> R) -> R {
 /// A Controls widget reported a drag start/end (`gesture(bool)`): updates the app flag and the guard.
 pub(crate) fn controls_gesture(c: &mut Ctx, down: bool) {
     guard_update(|g| g.controls_gesture(down));
-    c.app.gesture = down || guard_update(|g| g.any_down());
+    c.app.gesture = guard_update(|g| g.any_down());
 }
 
 /// An editor (curve, gradient, colour picker) reported a drag start/end: only the app flag; a
 /// rebuild of the Controls models cannot orphan it.
 pub(crate) fn editor_gesture(c: &mut Ctx, down: bool) {
     guard_update(|g| g.editor_gesture(down));
-    c.app.gesture = down || guard_update(|g| g.any_down());
+    c.app.gesture = guard_update(|g| g.any_down());
 }
 
 /// Ends a Controls drag whose widget a model replacement destroyed (no release will arrive).
@@ -618,6 +618,9 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     c.thumb_epoch.fetch_add(1, Ordering::SeqCst);
     c.project_gen.fetch_add(1, Ordering::SeqCst);
     c.thumb_edit = None;
+    // Widgets of the old project are gone: no drag of theirs will report its end.
+    guard_update(|g| *g = controls::Gestures::default());
+    c.app.gesture = false;
     capture::stop_all(c);
     c.pool.replace(Vec::new());
     thumbs::clear_tiles();

@@ -175,6 +175,7 @@ impl GestureGuard {
 pub struct Gestures {
     controls: GestureGuard,
     editor_down: bool,
+    editor_orphaned: bool,
 }
 
 impl Gestures {
@@ -184,6 +185,15 @@ impl Gestures {
 
     pub fn editor_gesture(&mut self, down: bool) {
         self.editor_down = down;
+        self.editor_orphaned = false;
+    }
+
+    /// The editors now show another node (or none): a drag on the old editor cannot end normally.
+    pub fn editor_target_changed(&mut self) {
+        if self.editor_down {
+            self.editor_down = false;
+            self.editor_orphaned = true;
+        }
     }
 
     /// A Controls model (params or group rows) was rebuilt.
@@ -198,7 +208,8 @@ impl Gestures {
 
     /// Timer: `true` once when a Controls drag was orphaned by a rebuild.
     pub fn take_orphaned_controls(&mut self) -> bool {
-        self.controls.take_orphaned()
+        let editor = std::mem::take(&mut self.editor_orphaned);
+        self.controls.take_orphaned() || editor
     }
 }
 
@@ -526,5 +537,17 @@ mod tests {
         g.controls_replaced();
         assert!(g.take_orphaned_controls());
         assert!(g.any_down());
+    }
+
+    #[test]
+    fn an_editor_drag_ends_when_the_editor_target_changes() {
+        let mut g = Gestures::default();
+        g.editor_target_changed();
+        assert!(!g.take_orphaned_controls(), "no drag, nothing to end");
+        g.editor_gesture(true);
+        g.editor_target_changed();
+        assert!(!g.any_down());
+        assert!(g.take_orphaned_controls(), "reported once");
+        assert!(!g.take_orphaned_controls());
     }
 }

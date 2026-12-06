@@ -95,6 +95,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         let tid = target(app);
         if st.node != tid {
             st.node = tid;
+            crate::guard_update(|g| g.editor_target_changed());
             st.curve = cl::Interaction::default();
             st.grad = el::GradInteraction::default();
             st.message = None;

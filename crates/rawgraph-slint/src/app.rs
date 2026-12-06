@@ -178,6 +178,8 @@ impl App {
             self.flush()?;
         } else if let Err(e) = self.flush_resume() {
             eprintln!("selection not stored: {e}");
+            // The message belongs to the project being left.
+            self.status.clear();
         }
         let project = self.library.load(id).map_err(|e| e.to_string())?;
         self.image = project.resume_image.filter(|i| project.image(*i).is_some()).or_else(|| project.images().first().map(|e| e.id));

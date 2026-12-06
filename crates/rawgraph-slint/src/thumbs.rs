@@ -319,9 +319,8 @@ impl rawgraph_engine::ImageProvider for SmallProvider {
         if self.0.revision(id) & (1 << 63) != 0 {
             return self.0.image(id);
         }
-        let path = self.0.capture(id).and_then(|c| c.path).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
-        let generation = self.0.generation();
-        let loaded = rawgraph_io::load(std::path::Path::new(&path), Some(SIZE)).map_err(|e| e.to_string())?;
+        let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        let loaded = rawgraph_io::load(&path, Some(SIZE)).map_err(|e| e.to_string())?;
         // The upright size of the file is known now (Source geometry, crops and lens math need it).
         self.0.note_full_size(id, generation, loaded.full_size);
         Ok(Arc::new(loaded.image))

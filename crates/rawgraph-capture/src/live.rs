@@ -355,6 +355,12 @@ impl LiveNode {
     /// runs or opens: the mode would no longer match the open device (stop it first).
     pub fn set_mode(&mut self, mode: Mode) {
         if self.mode == mode || self.is_running() { return; }
+        if self.running {
+            // A failed stream: end it, so its error does not show under the new mode.
+            if let Ok(_gate) = self.shared.gate.lock() { self.shared.stop.store(true, Ordering::Release); }
+            self.running = false;
+            self.drag_anchor = None;
+        }
         self.mode = mode;
         self.listing = None;
         self.devices.clear();
