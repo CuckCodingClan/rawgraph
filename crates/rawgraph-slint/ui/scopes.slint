@@ -3,6 +3,7 @@ import { Theme } from "types.slint";
 import { ScopeSlot, ScopesState, PlotBox, Hover, Pill, Segmented } from "scope_parts.slint";
 import { FreqView } from "scope_freq.slint";
 import { RgParamSlider } from "slider.slint";
+import { RgIcon, Icons } from "widgets.slint";
 
 export { ScopesState }
 
@@ -441,7 +442,7 @@ export component ScopesPanel inherits Rectangle {
             Rectangle {
                 width: 22px;
                 background: menu-touch.has-hover ? #ffffff20 : transparent;
-                Text { text: "⋯"; color: Theme.text; font-size: 17px; horizontal-alignment: center; vertical-alignment: center; }
+                RgIcon { source: Icons.more; tint: Theme.text; width: 16px; height: 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
                 menu-touch := TouchArea { clicked => { panel-popup.show(); } }
             }
         }

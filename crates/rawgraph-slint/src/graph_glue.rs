@@ -36,6 +36,13 @@ pub fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
     push_visuals(ui, c);
 }
 
+/// Rebuilds the geometry for the open level without touching any model (the caller pushes the visuals).
+fn rebuild_geometry(c: &mut Ctx) {
+    let Some(g) = c.app.graph() else { return };
+    c.graph.viewed = c.app.node;
+    c.graph.rebuild(g);
+}
+
 /// Copies the screen-space visuals into the canvas models (no geometry rebuild: pan, zoom, band).
 pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
     let v = c.graph.visuals();
@@ -81,6 +88,11 @@ pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
     gs.set_band_w(v.band[2]);
     gs.set_band_h(v.band[3]);
     gs.set_hint(HINT.into());
+}
+
+/// Whether the marching dashes are worth drawing: only for a window somebody can see.
+pub fn animation_wanted(visible: bool, minimized: bool) -> bool {
+    visible && !minimized
 }
 
 /// Animation tick (about 15 times a second): moves the marching dashes.
@@ -164,6 +176,10 @@ pub fn pointer(ui: &MainWindow, c: &mut Ctx, kind: i32, button: i32, p: [f32; 2]
         }
         1 => {
             g.mouse = Some(p);
+            if matches!(g.inter.drag, Drag::Idle) {
+                // Plain hover: nothing on screen depends on the pointer, so no model is rebuilt.
+                return;
+            }
             g.inter.moved(&g.geo, p)
         }
         _ => g.inter.release(&g.geo, p),
@@ -218,7 +234,8 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
             for (id, pos) in &list {
                 c.app.set_node_pos(*id, *pos);
             }
-            refresh_graph(ui, c);
+            // Only the geometry changes while a box is dragged: no title or Live Capture panel refresh.
+            rebuild_geometry(c);
             // A single free node over a wire would be inserted into it: highlight that wire.
             c.graph.drop_target = match list.as_slice() {
                 [(id, _)] => c.graph.geo.insert_target(*id).and_then(|i| c.graph.geo.wires.get(i)).map(|w| w.edge),
@@ -613,5 +630,12 @@ mod drop_tests {
         assert_eq!(drop_action(None, true), DropAction::NewSource);
         assert_eq!(drop_action(Some(NodeKind::Exposure), true), DropAction::Ignore);
         assert_eq!(drop_action(None, false), DropAction::Ignore);
+    }
+
+    #[test]
+    fn dashes_animate_only_for_a_visible_window() {
+        assert!(animation_wanted(true, false));
+        assert!(!animation_wanted(true, true), "minimised");
+        assert!(!animation_wanted(false, false), "hidden");
     }
 }

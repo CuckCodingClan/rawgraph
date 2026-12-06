@@ -99,7 +99,7 @@ pub struct Renderer {
     /// Node and image of the newest request (an older frame of the same picture may still be shown).
     wanted: Arc<Mutex<Option<(NodeId, ImageId)>>>,
     secondary: Arc<Mutex<Option<DisplayProfile>>>,
-    cancel: Mutex<Option<CancelToken>>,
+    cancel: Mutex<Vec<CancelToken>>,
     ui: slint::Weak<MainWindow>,
     stages: Arc<Mutex<(u64, u8)>>,
 }
@@ -116,8 +116,25 @@ fn is_new_request(last: Option<&RequestKey>, next: &RequestKey) -> bool {
     last != Some(next)
 }
 
-fn replace_cancel(slot: &Mutex<Option<CancelToken>>, next: CancelToken) {
-    if let Some(old) = slot.lock().unwrap_or_else(PoisonError::into_inner).replace(next) { old.cancel(); }
+/// Installs the token of the newest request. The previous request is cancelled only when it is for
+/// another node or image: a superseded request of the SAME picture (slider drag, Live Capture) is
+/// left to finish, because cancelling every one of them before it completed meant no frame was ever
+/// finished while the mouse moved. Its frame is still delivered (see `should_deliver`).
+fn replace_cancel(slot: &Mutex<Vec<CancelToken>>, next: CancelToken, cancel_old: bool) {
+    let mut tokens = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if cancel_old {
+        for old in tokens.drain(..) { old.cancel(); }
+    } else if tokens.len() >= 8 {
+        tokens.remove(0);
+    }
+    tokens.push(next);
+}
+
+/// A cancelled request that still produced a picture is delivered (the target check on the UI
+/// thread drops it when the picture is no longer wanted); a cancelled one that failed is dropped
+/// (its error is only "cancelled").
+fn drop_after_render<T, E>(cancelled: bool, result: &Result<T, E>) -> bool {
+    cancelled && result.is_err()
 }
 
 fn accept_stage(shown: (u64, u8), generation: u64, stage: u8, same_target: bool) -> bool {
@@ -340,7 +357,7 @@ impl Renderer {
                     }
                     if req.cancel.is_cancelled() { continue; }
                     let result = worker.render(&req, provider.as_ref(), &profile, secondary.as_ref());
-                    if req.cancel.is_cancelled() { continue; }
+                    if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
                     let ms = start.elapsed().as_millis();
                     let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image));
                     let viewed = req.graph.node(req.node).map_or("this", |n| n.kind.label());
@@ -396,7 +413,7 @@ impl Renderer {
                 }
             })
             .expect("spawn render thread");
-        Self { tx, last: Mutex::new(None), provider: provider_key, generation, wanted: wanted_ui, secondary, cancel: Mutex::new(None), ui: ui_request, stages: stages_ui }
+        Self { tx, last: Mutex::new(None), provider: provider_key, generation, wanted: wanted_ui, secondary, cancel: Mutex::new(Vec::new()), ui: ui_request, stages: stages_ui }
     }
 
     #[allow(dead_code)] // Called by the clean-feed window when integrated.
@@ -407,7 +424,7 @@ impl Renderer {
     pub fn clear_target(&self) {
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        if let Some(token) = self.cancel.lock().unwrap_or_else(PoisonError::into_inner).take() { token.cancel(); }
+        for token in self.cancel.lock().unwrap_or_else(PoisonError::into_inner).drain(..) { token.cancel(); }
         if let Some(ui) = self.ui.upgrade() { ui.set_photo(Image::default()); }
     }
 
@@ -436,7 +453,7 @@ impl Renderer {
         drop(wanted);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let cancel = CancelToken::new();
-        replace_cancel(&self.cancel, cancel.clone());
+        replace_cancel(&self.cancel, cancel.clone(), changed);
         if changed {
             use slint::Model;
             if let Some(ui) = self.ui.upgrade() {
@@ -513,13 +530,19 @@ mod tests {
         assert!(!accept_stage((3, 0), 3, 1, false));
         assert!(accept_stage((3, 1), 3, 2, true));
         assert!(!accept_stage((3, 2), 3, 1, true));
-        let slot = Mutex::new(None);
+        let slot = Mutex::new(Vec::new());
         let first = CancelToken::new();
-        replace_cancel(&slot, first.clone());
+        replace_cancel(&slot, first.clone(), true);
         let second = CancelToken::new();
-        replace_cancel(&slot, second.clone());
-        assert!(first.is_cancelled());
-        assert!(!second.is_cancelled());
+        replace_cancel(&slot, second.clone(), false);
+        assert!(!first.is_cancelled(), "same picture: the running render finishes and is delivered");
+        let third = CancelToken::new();
+        replace_cancel(&slot, third.clone(), true);
+        assert!(first.is_cancelled() && second.is_cancelled(), "another picture: every older render is cancelled");
+        assert!(!third.is_cancelled());
+        assert!(drop_after_render(true, &Err::<(), _>("cancelled")));
+        assert!(!drop_after_render(true, &Ok::<_, ()>(1)), "a finished superseded frame is delivered");
+        assert!(!drop_after_render(false, &Err::<(), _>("real error")), "a real error is shown");
     }
 
     #[test]

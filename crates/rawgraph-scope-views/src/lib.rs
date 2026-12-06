@@ -9,7 +9,8 @@
 //!   individual stateful widgets.
 //! * Colorize (`ScopeStyle::colourise` / `PrepareSettings::colourise`, default on) colours the
 //!   scopes like the picture: luma waveform per bin, RGB overlay in pure red / green / blue,
-//!   vectorscope by position, histogram areas that add up to white. Off is the previous look.
+//!   vectorscope by position, histogram areas that add up to white. Off is monochrome: a single phosphor
+//!   colour for the waveform, parade and vectorscope traces.
 //! * [`render`], [`geometry`], [`readout`] and [`layout`] are pure, unit-tested helpers.
 
 mod freq_view;
