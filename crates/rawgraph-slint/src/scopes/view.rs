@@ -142,6 +142,10 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
             if slot.glow {
                 if let Some(raw) = &mut v.picture { raw.glow(); }
             }
+            // Monochrome single-trace waveform (Luma / R / G / B with Colorize off) uses the green-cast LUMA_TINT: draw it neutral.
+            if !slot.colourise && slot.waveform_mode != rawgraph_scope_prep::WaveformMode::Rgb {
+                if let Some(raw) = &mut v.picture { raw.neutralise(); }
+            }
             if slot.clip_markers {
                 if let (Some(raw), Some(trace)) = (&mut v.picture, &p.waveform) {
                     mark_edges(raw, std::slice::from_ref(trace));
@@ -163,6 +167,10 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
                 }).collect();
                 hconcat(&glowing)
             });
+            // Colorize off draws every plane with LUMA_TINT (green cast): make it neutral.
+            if !slot.colourise {
+                if let Some(raw) = &mut v.picture { raw.neutralise(); }
+            }
             if slot.clip_markers {
                 if let (Some(raw), Some(traces)) = (&mut v.picture, traces) {
                     mark_edges(raw, traces);
@@ -170,7 +178,8 @@ fn pane_view(slot: &Slot, p: &PreparedScopes) -> PaneView {
             }
         }
         Kind::Vectorscope => {
-            v.picture = p.vectorscope.as_ref().and_then(Raw::from_trace).map(|raw| {
+            v.picture = p.vectorscope.as_ref().and_then(Raw::from_trace).map(|mut raw| {
+                if !slot.colourise { raw.neutralise(); }
                 let zoom = [1, 2, 4].get(slot.vector_zoom as usize).copied().unwrap_or(1);
                 if zoom == 1 { return raw; }
                 let mut out = raw.clone();
