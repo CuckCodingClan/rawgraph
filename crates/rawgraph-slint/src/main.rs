@@ -30,8 +30,11 @@ mod provider;
 mod projects;
 mod render;
 mod scopes;
+mod settings;
+mod shortcuts;
 mod shot;
 mod source_controls;
+mod statusbar;
 mod thumbs;
 mod viewer;
 
@@ -730,7 +733,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    projects::install(&ui, &ctx, &path, app_thumb_cache);
+    projects::install(&ui, &ctx, &path, app_thumb_cache.clone());
+    settings::install(&ui, &ctx, &path, app_thumb_cache);
+    shortcuts::install(&ui);
+    statusbar::install(&ui, &ctx);
     // No project reopened: the manager is already showing (`picking` starts true), fill it.
     if ctx.borrow().app.project.is_none() {
         projects::open(&ui, &ctx);
@@ -1060,6 +1066,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 panels::tick(&ui, &c.app, &mut c.panels);
                 ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
                 refresh_thumbs(&ui, c);
+                statusbar::tick(&ui, c);
             }
         }
     });
