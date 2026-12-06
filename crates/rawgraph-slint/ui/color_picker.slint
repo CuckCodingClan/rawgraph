@@ -6,6 +6,10 @@ import { PickerState, EditorState } from "editor_types.slint";
 // 1 selected gradient stop). Display-encoded RGB in 0..1; values outside it stay untouched until
 // the colour is edited (Rust side).
 export component RgColorPicker inherits VerticalLayout {
+    // Placed inside a Controls row (rebuilt with the row model): drags report through
+    // `row-gesture` like the other row widgets, so a rebuild can end an orphaned drag.
+    in property <bool> in-rows: false;
+    callback row-gesture(bool);
     in property <int> target;
     in property <PickerState> picker;
     property <bool> open;
@@ -52,10 +56,10 @@ export component RgColorPicker inherits VerticalLayout {
                 TouchArea {
                     pointer-event(e) => {
                         if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
-                            EditorState.gesture(true);
+                            if (root.in-rows) { root.row-gesture(true); } else { EditorState.gesture(true); }
                             EditorState.picker-hsv(root.target, root.picker.h, clamp(self.mouse-x / self.width, 0, 1), 1 - clamp(self.mouse-y / self.height, 0, 1));
                         } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
-                            EditorState.gesture(false);
+                            if (root.in-rows) { root.row-gesture(false); } else { EditorState.gesture(false); }
                         }
                     }
                     moved => {
@@ -76,10 +80,10 @@ export component RgColorPicker inherits VerticalLayout {
                 TouchArea {
                     pointer-event(e) => {
                         if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
-                            EditorState.gesture(true);
+                            if (root.in-rows) { root.row-gesture(true); } else { EditorState.gesture(true); }
                             EditorState.picker-hsv(root.target, clamp(self.mouse-y / self.height, 0, 0.9999), root.picker.s, root.picker.v);
                         } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
-                            EditorState.gesture(false);
+                            if (root.in-rows) { root.row-gesture(false); } else { EditorState.gesture(false); }
                         }
                     }
                     moved => {

@@ -159,15 +159,22 @@ impl App {
         self.group_view().map(|v| v.rows).unwrap_or_default()
     }
 
+    /// Identity of every row of the group's flat list (kind, child node, parameter), to tell
+    /// whether an edit changed the row set (see `controls::row_set_changed`).
+    pub fn group_signature(&self) -> Vec<(u8, NodeId, &'static str)> {
+        self.group_rows().iter().map(|r| (r.kind as u8, r.node, r.param.as_ref().map_or("", |p| p.name))).collect()
+    }
+
     /// Sets row `index` of the group's flat list from a shown value; returns the row as stored.
-    pub fn set_group_row(&mut self, index: usize, shown: f32) -> Option<GroupRow> {
+    /// `None` when nothing was stored; `Some(None)` when the list no longer has row `index`.
+    pub fn set_group_row(&mut self, index: usize, shown: f32) -> Option<Option<GroupRow>> {
         let rows = self.group_rows();
         let image = self.image?;
         if !set_row(&mut self.project.as_mut()?.graph, rows.get(index)?, image, shown) {
             return None;
         }
         self.touch();
-        self.group_rows().into_iter().nth(index)
+        Some(self.group_rows().into_iter().nth(index))
     }
 
     /// Opens or closes the section whose header is row `index`.

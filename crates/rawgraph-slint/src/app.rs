@@ -91,6 +91,8 @@ pub struct App {
     pub node: Option<NodeId>,
     pub live: LiveSave,
     pub dirty: bool,
+    /// Only the image/node selection changed: stored with `Library::set_resume`, no revision.
+    pub resume_dirty: bool,
     /// Changes with every edit (Live Save quiet-time bookkeeping).
     pub token: u64,
     pub gesture: bool,
@@ -105,7 +107,13 @@ pub struct App {
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, node: None, live: LiveSave::default(), dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default() }
+        Self { library, project: None, name: String::new(), image: None, node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default() }
+    }
+
+    /// True while the members of the viewer's node are not known yet (a node was just selected and
+    /// the collection worker is still running). `visible()` is empty then; the gallery keeps its rows.
+    pub fn members_pending(&self) -> bool {
+        self.project.is_some() && self.node.is_some() && !self.collection.as_ref().is_some_and(|(node, _)| Some(*node) == self.node)
     }
 
     /// Images of the open project that pass the gallery filter, in the gallery's sort order.
@@ -165,7 +173,14 @@ impl App {
 
     /// Writes pending edits, then opens `id` and restores its remembered image and node.
     pub fn open(&mut self, id: &str, name: &str) -> Result<(), String> {
-        self.flush()?;
+        // A failing resume-only write (the selection) must not block the switch; a real edit must.
+        if self.dirty {
+            self.flush()?;
+        } else if let Err(e) = self.flush_resume() {
+            eprintln!("selection not stored: {e}");
+            // The message belongs to the project being left.
+            self.status.clear();
+        }
         let project = self.library.load(id).map_err(|e| e.to_string())?;
         self.image = project.resume_image.filter(|i| project.image(*i).is_some()).or_else(|| project.images().first().map(|e| e.id));
         self.node = project.resume_node.filter(|n| project.graph.node(*n).is_some()).or_else(|| default_node(&project.graph));
@@ -173,6 +188,7 @@ impl App {
         self.collection = None;
         self.project = Some(project);
         self.dirty = false;
+        self.resume_dirty = false;
         self.live = LiveSave::default();
         let _ = self.library.set_last_opened(id);
         Ok(())
@@ -182,15 +198,29 @@ impl App {
         self.project.as_ref().map(|p| &p.graph)
     }
 
-    /// Selection changes are remembered per project (`resume_*`) without being a graph edit.
+    /// Selection changes are remembered per project (`resume_*`) without being a graph edit:
+    /// no revision, no history entry (egui's `write_resume_only`).
     pub fn select(&mut self, image: Option<ImageId>, node: Option<NodeId>) {
+        let before = (self.image, self.node);
         if image.is_some() {
             self.image = image;
         }
         if node.is_some() {
             self.node = node;
         }
-        self.touch();
+        if before != (self.image, self.node) {
+            self.resume_dirty = true;
+            self.token += 1;
+        }
+    }
+
+    /// Sets the image selection exactly (also to none) without an edit: resume only.
+    pub fn select_image(&mut self, image: Option<ImageId>) {
+        if self.image != image {
+            self.image = image;
+            self.resume_dirty = true;
+            self.token += 1;
+        }
     }
 
     pub fn touch(&mut self) {
@@ -320,12 +350,14 @@ impl App {
 
     /// Sets row `index` of [`App::params`] from a shown value. Returns the row as stored (after
     /// the node's clamp), so the caller can refresh just that row.
-    pub fn set_row(&mut self, index: usize, shown: f32) -> Option<ParamRow> {
+    /// `None` when nothing was stored; `Some(None)` when it was stored but the (possibly rebuilt)
+    /// list no longer has row `index`.
+    pub fn set_row(&mut self, index: usize, shown: f32) -> Option<Option<ParamRow>> {
         let rows = self.params();
         let row = rows.get(index)?;
         let scale = if row.scale == 0.0 { 1.0 } else { row.scale };
         self.set_param(row.name, shown / scale)?;
-        self.params().into_iter().nth(index)
+        Some(self.params().into_iter().nth(index))
     }
 
     /// Sets one parameter for the current image (all images in All mode); the node clamps it.
@@ -346,10 +378,11 @@ impl App {
         n.group().map_or_else(|| n.kind.label().to_owned(), |d| d.label.clone())
     }
 
-    /// One library write (a revision), only when something changed. Mirrors the egui app.
+    /// One library write (a revision), only when something changed. A changed selection alone is
+    /// stored without a revision (`Library::set_resume`). Mirrors the egui app.
     pub fn flush(&mut self) -> Result<(), String> {
         if !self.dirty {
-            return Ok(());
+            return self.flush_resume();
         }
         let Some(project) = self.project.as_mut() else { return Ok(()) };
         project.resume_node = self.node.filter(|id| project.graph.node(*id).is_some());
@@ -357,6 +390,7 @@ impl App {
         match self.library.save(project, "Edit in Slint") {
             Ok(rev) => {
                 self.dirty = false;
+                self.resume_dirty = false;
                 self.live.saved();
                 self.status = format!("Saved · r{rev}");
                 Ok(())
@@ -369,9 +403,32 @@ impl App {
         }
     }
 
+    fn flush_resume(&mut self) -> Result<(), String> {
+        if !self.resume_dirty {
+            return Ok(());
+        }
+        let Some(project) = self.project.as_mut() else { self.resume_dirty = false; return Ok(()) };
+        let node = self.node.filter(|id| project.graph.node(*id).is_some());
+        let image = self.image.filter(|id| project.image(*id).is_some());
+        match self.library.set_resume(project.uuid(), node, image) {
+            Ok(()) => {
+                project.resume_node = node;
+                project.resume_image = image;
+                self.resume_dirty = false;
+                self.live.saved();
+                Ok(())
+            }
+            Err(e) => {
+                self.live.failed(self.token);
+                self.status = format!("Cannot remember the selection: {e}");
+                Err(self.status.clone())
+            }
+        }
+    }
+
     /// Called by a timer: writes when Live Save says it is due.
     pub fn live_step(&mut self) {
-        if self.live.due(Instant::now(), self.dirty, self.token, self.gesture) {
+        if self.live.due(Instant::now(), self.dirty || self.resume_dirty, self.token, self.gesture) {
             let _ = self.flush();
         }
     }
@@ -416,6 +473,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn select_image_is_not_an_edit() {
+        let dir = scratch("selimg");
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        rawgraph_io::save_srgb8(&photos.join("a.png"), 8, 6, &[128u8; 8 * 6 * 3], 90, true).unwrap();
+        let (lib, id) = seeded(&dir, &photos);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        app.select_image(None);
+        assert!(app.image.is_none());
+        assert!(app.resume_dirty && !app.dirty, "a selection change is resume-only, not a revision");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -488,7 +560,7 @@ mod tests {
         let (before_graph, before_plan) = (app.graph().unwrap().clone(), plan(app.graph().unwrap()));
         let before = render(&before_graph);
         // First row of Exposure is "ev" (shown value = stored value).
-        let stored = app.set_row(0, 2.0).expect("the row is stored").value;
+        let stored = app.set_row(0, 2.0).flatten().expect("the row is stored").value;
         assert!((stored - 2.0).abs() < 1e-6);
         let after_graph = app.graph().unwrap().clone();
         assert_ne!(before_graph, after_graph, "the graph that goes into the render request changed");
@@ -526,6 +598,52 @@ mod tests {
             rawgraph_io::save_srgb8(&photos.join(n), 8, 6, &[128u8; 8 * 6 * 3], 90, true).unwrap();
         }
         seeded(dir, &photos)
+    }
+
+    #[test]
+    fn selecting_images_stores_resume_without_a_revision() {
+        let dir = scratch("resume");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let before = app.library.load(&id).unwrap().revision();
+        let ids: Vec<_> = app.project.as_ref().unwrap().images().iter().map(|e| e.id).collect();
+        let target = *ids.iter().find(|i| Some(**i) != app.image).unwrap();
+        app.select(Some(target), None);
+        assert!(app.resume_dirty && !app.dirty, "selection is not an edit");
+        app.select(Some(target), None);
+        let token = app.token;
+        app.select(Some(target), None);
+        assert_eq!(app.token, token, "same selection changes nothing");
+        app.flush().unwrap();
+        assert!(!app.resume_dirty && !app.dirty);
+        let stored = app.library.load(&id).unwrap();
+        assert_eq!(stored.revision(), before, "no revision for a selection");
+        assert_eq!(stored.resume_image, Some(target));
+        // An edit still makes one revision and carries the selection.
+        assert!(app.set_rating(3));
+        app.flush().unwrap();
+        assert_eq!(app.library.load(&id).unwrap().revision(), before + 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn members_are_pending_only_between_node_change_and_result() {
+        let dir = scratch("pending");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        assert!(!app.members_pending(), "no project");
+        app.open(&id, "Smoke").unwrap();
+        assert!(app.members_pending(), "first query still running");
+        let node = app.node.unwrap();
+        app.collection = Some((node, app.project.as_ref().unwrap().images().iter().map(|e| e.id).collect()));
+        assert!(!app.members_pending());
+        assert_eq!(app.visible().len(), 3);
+        let other = app.project.as_ref().unwrap().graph.children(None).into_iter().find(|n| *n != node).unwrap();
+        app.select(None, Some(other));
+        assert!(app.members_pending(), "node changed, members of the new node unknown");
+        assert!(app.visible().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

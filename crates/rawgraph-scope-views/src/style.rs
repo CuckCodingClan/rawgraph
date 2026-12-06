@@ -21,8 +21,8 @@ pub struct ScopeStyle {
     /// "Colorize" (default on): the traces are coloured like the picture. Luma waveform:
     /// every point takes the colour of the content that produced it; RGB overlay: pure
     /// red, green and blue, added; vectorscope: hue and saturation of the position;
-    /// histogram: bright R, G, B areas that add up to white. Off gives the previous look
-    /// (single phosphor colour; tinted R, G, B). Needs new data when changed.
+    /// histogram: bright R, G, B areas that add up to white. Off gives a monochrome look
+    /// (single phosphor colour, also for the parade planes and single-channel waveforms). Needs new data when changed.
     pub colourise: bool,
     /// Vectorscope: magnify the centre region by 2x.
     pub zoom: bool,

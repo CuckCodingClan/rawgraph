@@ -116,8 +116,29 @@ fn is_new_request(last: Option<&RequestKey>, next: &RequestKey) -> bool {
     last != Some(next)
 }
 
-fn replace_cancel(slot: &Mutex<Option<CancelToken>>, next: CancelToken) {
-    if let Some(old) = slot.lock().unwrap_or_else(PoisonError::into_inner).replace(next) { old.cancel(); }
+/// One cancel token per target (node, image). A request for another target cancels the old token
+/// and gets a new one; a request for the SAME target shares the existing token, so a superseded
+/// request of the same picture (slider drag, Live Capture) is left to finish (its frame is still
+/// delivered, see `should_deliver`) and a later target change or `clear_target` cancels every one
+/// of them, however many were queued.
+fn target_token(slot: &Mutex<Option<CancelToken>>, target_changed: bool) -> CancelToken {
+    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    match slot.as_ref() {
+        Some(t) if !target_changed && !t.is_cancelled() => t.clone(),
+        _ => {
+            if let Some(old) = slot.take() { old.cancel(); }
+            let t = CancelToken::new();
+            *slot = Some(t.clone());
+            t
+        }
+    }
+}
+
+/// A cancelled request that still produced a picture is delivered (the target check on the UI
+/// thread drops it when the picture is no longer wanted); a cancelled one that failed is dropped
+/// (its error is only "cancelled").
+fn drop_after_render<T, E>(cancelled: bool, result: &Result<T, E>) -> bool {
+    cancelled && result.is_err()
 }
 
 fn accept_stage(shown: (u64, u8), generation: u64, stage: u8, same_target: bool) -> bool {
@@ -340,7 +361,7 @@ impl Renderer {
                     }
                     if req.cancel.is_cancelled() { continue; }
                     let result = worker.render(&req, provider.as_ref(), &profile, secondary.as_ref());
-                    if req.cancel.is_cancelled() { continue; }
+                    if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
                     let ms = start.elapsed().as_millis();
                     let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image));
                     let viewed = req.graph.node(req.node).map_or("this", |n| n.kind.label());
@@ -435,8 +456,7 @@ impl Renderer {
         *wanted = Some((node, image));
         drop(wanted);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let cancel = CancelToken::new();
-        replace_cancel(&self.cancel, cancel.clone());
+        let cancel = target_token(&self.cancel, changed);
         if changed {
             use slint::Model;
             if let Some(ui) = self.ui.upgrade() {
@@ -514,12 +534,19 @@ mod tests {
         assert!(accept_stage((3, 1), 3, 2, true));
         assert!(!accept_stage((3, 2), 3, 1, true));
         let slot = Mutex::new(None);
-        let first = CancelToken::new();
-        replace_cancel(&slot, first.clone());
-        let second = CancelToken::new();
-        replace_cancel(&slot, second.clone());
-        assert!(first.is_cancelled());
-        assert!(!second.is_cancelled());
+        let first = target_token(&slot, true);
+        let second = target_token(&slot, false);
+        assert!(!first.is_cancelled(), "same picture: the running render finishes and is delivered");
+        for _ in 0..20 { target_token(&slot, false); }
+        let third = target_token(&slot, true);
+        assert!(first.is_cancelled() && second.is_cancelled(), "another picture: every older render is cancelled, however many were queued");
+        assert!(!third.is_cancelled());
+        let cleared = slot.lock().unwrap().take().unwrap();
+        cleared.cancel();
+        assert!(third.is_cancelled());
+        assert!(drop_after_render(true, &Err::<(), _>("cancelled")));
+        assert!(!drop_after_render(true, &Ok::<_, ()>(1)), "a finished superseded frame is delivered");
+        assert!(!drop_after_render(false, &Err::<(), _>("real error")), "a real error is shown");
     }
 
     #[test]
