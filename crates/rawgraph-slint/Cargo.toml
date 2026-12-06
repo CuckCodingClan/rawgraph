@@ -11,9 +11,11 @@ path = "src/main.rs"
 [features]
 default = ["depth-model"]
 # ONNX depth / normal models (off for targets without prebuilt ONNX Runtime, e.g. gnullvm).
-depth-model = ["rawgraph-engine/depth-model"]
+depth-model = ["rawgraph-engine/depth-model", "rawgraph-batch/depth-model"]
 
 [dependencies]
+# Export pipeline (File > Export, Export nodes), same crate the egui app uses.
+rawgraph-batch = { path = "../rawgraph-batch", default-features = false }
 rawgraph-capture = { path = "../rawgraph-capture" }
 rawgraph-core.workspace = true
 rawgraph-fx = { path = "../rawgraph-fx" }

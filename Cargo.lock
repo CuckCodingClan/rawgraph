@@ -5165,6 +5165,7 @@ dependencies = [
  "image",
  "pollster",
  "raw-window-handle",
+ "rawgraph-batch",
  "rawgraph-capture",
  "rawgraph-core",
  "rawgraph-engine",
