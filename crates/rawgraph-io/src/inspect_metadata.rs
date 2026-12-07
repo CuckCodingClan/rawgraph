@@ -353,6 +353,23 @@ fn parse_xmp(out: &mut InspectedMetadata, group: &str, packet: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn undefined_values_and_comments() {
+        assert_eq!(decode_user_comment(b"ASCII\0\0\0hello\0", true).as_deref(), Some("hello"));
+        assert_eq!(decode_user_comment(b"UNICODE\0\xfe\xff\0H\0i\0\0", true).as_deref(), Some("Hi"));
+        assert_eq!(decode_user_comment(b"UNICODE\0x", true), None);
+        assert_eq!(format_undefined(exif::Tag::ExifVersion, b"0231", true, None), "0231");
+        assert_eq!(format_undefined(exif::Tag::ComponentsConfiguration, &[1, 2, 3, 0], true, None), "Y, Cb, Cr, -");
+        assert_eq!(format_undefined(exif::Tag::CFAPattern, &[2, 0, 2, 0, 0, 1, 1, 2], true, None), "Red Green / Green Blue");
+        assert!(format_undefined(exif::Tag::MakerNote, &[1, 2], true, Some("Sony")).contains("Maker: Sony"));
+    }
+    #[test] fn external_sony_raw_metadata() {
+        let path = Path::new("/mnt/nas/tmp/rawgraph-work/zoom-raw-fixture/Sony-a7III.ARW");
+        if !path.exists() { return; }
+        let out = inspect_metadata(path);
+        for (group, names) in [("Capture", &["PhotographicSensitivity", "ISO"][..]), ("Capture", &["ExposureTime", "Exposure"][..]), ("Capture", &["FNumber", "Aperture"][..]), ("Capture", &["FocalLength", "Focal length"][..]), ("Lens", &["LensModel", "Lens"][..]), ("Sensor", &["Sensor size"][..])] {
+            assert!(out.fields.iter().any(|f| f.group == group && names.contains(&f.name.as_str()) && !f.value.is_empty()), "missing {group} {names:?}: {out:?}");
+        }
+    }
     #[test] fn xmp_properties_and_bounds() {
         let mut out = InspectedMetadata::default();
         parse_xmp(&mut out, "XMP", "<rdf:RDF><rdf:Description Iptc4xmpCore:Location=\"Vienna\"><dc:title>Test &amp; more</dc:title></rdf:Description></rdf:RDF>");
