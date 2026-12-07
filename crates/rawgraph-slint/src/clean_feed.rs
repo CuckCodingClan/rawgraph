@@ -20,6 +20,9 @@ struct Feed {
     window: CleanFeedWindow,
     watch: ProfileWatch,
     last_move: Rc<RefCell<Instant>>,
+    /// Polls without any RawGraph window focused (see `aux_window::feed_visible`).
+    away: u8,
+    hidden: bool,
 }
 
 struct Controller {
@@ -130,6 +133,7 @@ fn open_with(state: &State, id: &str, fullscreen: Option<bool>, fit: Option<(f32
         move || { if let Some(s) = state.upgrade() { close(&s, true); } CloseRequestResponse::HideWindow }
     });
     if window.show().is_err() { return; }
+    crate::aux_window::skip_taskbar(window.window());
     if let Some(m) = chosen {
         let w = window.window();
         let centre = |w: &slint::Window| {
@@ -160,7 +164,7 @@ fn open_with(state: &State, id: &str, fullscreen: Option<bool>, fit: Option<(f32
         s.layout.borrow().save(&s.path);
     }
     if let Some(ui) = s.ui.upgrade() { ui.set_feed_open(true); }
-    s.feed = Some(Feed { window, watch: ProfileWatch::new(), last_move });
+    s.feed = Some(Feed { window, watch: ProfileWatch::new(), last_move, away: 0, hidden: false });
 }
 
 /// Installs the UI callbacks and holds the window alive until the main window closes.
@@ -186,9 +190,19 @@ pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, p
     ui.on_feed_close({ let state = state.clone(); move || close(&state, true) });
     if let Some(id) = reopen { open(&state, &id); }
     let timer = slint::Timer::default();
+    let main = ui.as_weak();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
         let mut s = state.borrow_mut();
         let Some(feed) = &mut s.feed else { return };
+        // Hidden while another program is in front (the feed is an output of RawGraph, not an app of its own).
+        let app_focused = main.upgrade().is_some_and(|ui| crate::aux_window::focused(ui.window()))
+            || crate::aux_window::focused(feed.window.window())
+            || crate::workspaces::aux_focused();
+        let visible = crate::aux_window::feed_visible(app_focused, &mut feed.away);
+        if visible == feed.hidden {
+            feed.hidden = !visible;
+            crate::aux_window::set_visible(feed.window.window(), visible);
+        }
         feed.window.set_cursor_hidden(feed.last_move.borrow().elapsed() >= Duration::from_secs(2));
         let profile = feed.watch.poll(feed.window.window());
         if let Some(profile) = profile {

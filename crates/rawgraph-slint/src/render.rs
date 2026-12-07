@@ -128,13 +128,16 @@ struct RequestKey {
     detail: Option<u32>,
 }
 
+/// Node, image and zoom-detail size of the newest request.
+type Wanted = Arc<Mutex<Option<(NodeId, ImageId, Option<u32>)>>>;
+
 pub struct Renderer {
     tx: mpsc::Sender<Request>,
     last: Mutex<Option<RequestKey>>,
     provider: Arc<Provider>,
     generation: Arc<AtomicU64>,
     /// Node and image of the newest request (an older frame of the same picture may still be shown).
-    wanted: Arc<Mutex<Option<(NodeId, ImageId, Option<u32>)>>>,
+    wanted: Wanted,
     secondary: Arc<Mutex<Option<DisplayProfile>>>,
     cancel: Mutex<Option<CancelToken>>,
     ui: slint::Weak<MainWindow>,
@@ -475,7 +478,7 @@ impl Renderer {
         let provider_key = provider.clone();
         let generation = Arc::new(AtomicU64::new(0));
         let latest = generation.clone();
-        let wanted: Arc<Mutex<Option<(NodeId, ImageId, Option<u32>)>>> = Arc::new(Mutex::new(None));
+        let wanted: Wanted = Arc::new(Mutex::new(None));
         let shown_gen = Arc::new(AtomicU64::new(0));
         let delivered = shown_gen.clone();
         let wanted_ui = wanted.clone();

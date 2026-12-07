@@ -598,6 +598,7 @@ fn new_scopes_window(state: &State, ui: &MainWindow) -> Option<ScopesWin> {
     let win = ScopesWin { window, area, plots };
     mirror_scopes(ui, &win, true);
     win.window.show().ok()?;
+    crate::aux_window::skip_taskbar(win.window.window());
     Some(win)
 }
 
@@ -778,6 +779,7 @@ fn new_viewer_window(state: &State, ui: &MainWindow) -> Option<ViewerWin> {
     win.window.global::<CropState>().set_aspects(ui.global::<CropState>().get_aspects());
     mirror_viewer(ui, &mut win);
     win.window.show().ok()?;
+    crate::aux_window::skip_taskbar(win.window.window());
     Some(win)
 }
 
@@ -1264,6 +1266,15 @@ fn wire_dialogs(state: &State, ui: &MainWindow) {
 
 fn active_state() -> Option<State> {
     ACTIVE.with(|a| a.borrow().as_ref().and_then(RcWeak::upgrade))
+}
+
+/// Whether the Scopes window or the detached viewer has the keyboard focus (both are RawGraph: the clean
+/// feed stays visible while the user works in them).
+pub fn aux_focused() -> bool {
+    let Some(state) = active_state() else { return false };
+    let Ok(s) = state.try_borrow() else { return true };
+    s.scopes.as_ref().is_some_and(|w| crate::aux_window::focused(w.window.window()))
+        || s.viewer.as_ref().is_some_and(|w| crate::aux_window::focused(w.window.window()))
 }
 
 /// Runs a View-menu command. Called by `menu::run`.

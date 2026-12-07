@@ -1,4 +1,5 @@
 mod app;
+mod aux_window;
 mod capture;
 mod clock;
 mod vcam;
