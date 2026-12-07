@@ -44,11 +44,9 @@ pub fn refresh_metadata(ui: &MainWindow, app: &App, st: &mut PanelState) {
         g.set_status("".into());
         g.set_summary(rows_model(Vec::new()));
         g.set_detail(rows_model(Vec::new()));
-        g.set_capture_lines(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         return;
     };
     g.set_has_image(true);
-    g.set_capture_lines(ModelRc::new(VecModel::from(meta::capture_lines(entry).into_iter().map(SharedString::from).collect::<Vec<_>>())));
     // The reader thread stats and reads the file; meanwhile the UI shows what is cached for the path.
     let data = st.meta.cache.get_path(&entry.path);
     st.meta.request(&entry.path);

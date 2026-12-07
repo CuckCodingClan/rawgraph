@@ -7,12 +7,10 @@ import { PanelHeader } from "widgets.slint";
 // header: group title of the full list.
 export struct MetaRow { icon: string, label: string, value: string, note: string, header: bool }
 
-// State of the metadata panel and the capture info. Filled by src/panels.rs (logic in src/metadata.rs).
+// State of the metadata panel. Filled by src/panels.rs (logic in src/metadata.rs).
 export global MetadataState {
     in property <[MetaRow]> summary;
     in property <[MetaRow]> detail;
-    // Lines under the gallery: file name, exposure, EV100, flash.
-    in property <[string]> capture-lines;
     in property <string> status;
     in property <bool> has-image;
     in-out property <bool> show-all;
@@ -56,23 +54,6 @@ component MetaIcon inherits Rectangle {
         stroke: root.tint;
         stroke-width: 1.2px;
         fill: transparent;
-    }
-}
-
-// Compact capture info for the bottom of the gallery column: only facts the file has.
-export component CaptureInfo inherits Rectangle {
-    background: transparent;
-    VerticalLayout {
-        padding: 6px;
-        spacing: 2px;
-        for line[i] in MetadataState.capture-lines: Text {
-            text: line;
-            color: i == 0 ? Theme.text : Theme.dim;
-            font-size: i == 0 ? 12px : 11px;
-            font-weight: i == 0 ? 700 : 400;
-            overflow: elide;
-        }
-        Rectangle { }
     }
 }
 

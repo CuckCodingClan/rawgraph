@@ -145,8 +145,8 @@ Cross build for Windows gnullvm (no prebuilt ONNX Runtime there, so the depth mo
 ## Window layout (done in code, not yet compiled or run)
 
 * Structure after egui, cleaner: top bar (project name left, toggles Gallery / Scopes / Metadata / Controls with icon + label right),
-  left Gallery column (filter bar on top, vertical thumbnails, `GalleryInfo` slot at the bottom), centre viewer over node graph,
-  right column Controls / `MetadataPanel` slot / Scopes (docked at the bottom), status bar (status, save state, home icon = Project Manager).
+  left column (`MetadataPanel` on top, Gallery below: filter bar, vertical thumbnails), centre viewer over node graph,
+  right column Controls / Scopes (docked at the bottom), status bar (status, save state, home icon = Project Manager).
   The old project-list column is gone; the picker overlay replaces it (click outside closes it once a project is open).
 * `src/layout.rs` `LayoutState` (unit-tested: toggles, clamping, Scopes + Metadata leave room for Controls) owns visibility and splitter
   fractions (window width / body height). `main.slint` only displays them (`show-*`, `*-frac`) and reports `toggle-panel(int)` and
