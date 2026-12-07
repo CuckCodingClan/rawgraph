@@ -105,6 +105,13 @@ pub fn leave(ui: &MainWindow) {
     show(ui);
 }
 
+/// A project was opened or closed: its reference picture belongs to the old project.
+pub fn forget(ui: &MainWindow) {
+    with(State::forget);
+    ui.set_ref_photo(Image::default());
+    show(ui);
+}
+
 /// "Set as reference" for the viewed image: keeps the picture on screen now.
 pub fn set_reference_viewed(ui: &MainWindow, c: &Ctx) {
     let Some(id) = c.app.image else {

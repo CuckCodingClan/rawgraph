@@ -752,6 +752,7 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     c.thumb_epoch.fetch_add(1, Ordering::SeqCst);
     c.project_gen.fetch_add(1, Ordering::SeqCst);
     c.thumb_edit = None;
+    crate::compare::forget(ui);
     // A scan of the old project must not keep the worker busy (its batches are dropped anyway).
     c.folder_sync.progress.cancel();
     c.folder_sync.listed.clear();

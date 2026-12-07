@@ -5,10 +5,10 @@
 //!    so the periodic check costs the UI nothing even for a large project.
 //! 2. `scan`, only for changed folders (the UI sends a snapshot of the project):
 //!    a. listing: the directory is read, no file is opened. The entries (hash and metadata still
-//!       pending) are sent at once (`Reply::Listed`) and merged into the live project, so tiles
-//!       and the viewer work immediately;
+//!    pending) are sent at once (`Reply::Listed`) and merged into the live project, so tiles
+//!    and the viewer work immediately;
 //!    b. hashing in visible-first order (`Progress::prioritize`), results streamed in small
-//!       batches (`Reply::Hashed`; renamed files are relinked there);
+//!    batches (`Reply::Hashed`; renamed files are relinked there);
 //!    c. deferred capture metadata, streamed the same way (`Reply::Metadata`);
 //!    d. `Reply::Finished` with the folders that may be remembered as scanned.
 //!
