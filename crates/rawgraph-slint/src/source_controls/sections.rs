@@ -146,13 +146,20 @@ fn item(label: &str, kind: i32, value: f32, min: f32, max: f32, default: f32, lo
         text: controls::format_value(value).into(),
         choices: ModelRc::new(VecModel::from(Vec::<SharedString>::new())),
         logarithmic: log,
+        interpolated: false,
     }
 }
 
 /// The layer stack as the Controls list it: the top layer first, the bottom (canvas) layer last.
 /// The bottom layer is the lowest CONNECTED one.
+#[cfg(test)]
 fn layer_items(g: &Graph, id: NodeId, image: ImageId) -> Vec<LayerItem> {
-    let Some(n) = g.node(id).filter(|n| n.kind == NodeKind::Layer) else { return Vec::new() };
+    layer_items_of(g, g.node(id), id, image)
+}
+
+/// [`layer_items`] reading the settings from `n` (the node as shown: interpolated behind a Timelapse node).
+fn layer_items_of(g: &Graph, n: Option<&Node>, id: NodeId, image: ImageId) -> Vec<LayerItem> {
+    let Some(n) = n.filter(|n| n.kind == NodeKind::Layer) else { return Vec::new() };
     let layers = n.layers();
     let len = layers.len();
     let first_connected = (0..len).find(|p| g.input_of(id, *p).is_some());
@@ -212,9 +219,11 @@ struct CaptureView {
 fn capture_view(app: &App, g: &Graph, n: &Node, id: NodeId, image: ImageId) -> Option<CaptureView> {
     let c = &app.project.as_ref()?.image(image)?.capture;
     let ev = c.ev100();
-    let own = n.param("delta", image);
-    let delta = g.capture_ev_delta(id, image);
-    let upstream = delta - own;
+    // The stored deltas sum to `capture_ev_delta`; the node's own share is shown as interpolated
+    // behind a Timelapse node.
+    let upstream = g.capture_ev_delta(id, image) - n.param("delta", image);
+    let own = app.shown_node(id, image).map_or_else(|| n.param("delta", image), |r| r.param("delta", image));
+    let delta = upstream + own;
     let row = |key: &str, value: String| InfoRow { key: key.into(), value: value.into() };
     let missing = || "missing".to_owned();
     let rows = vec![
@@ -366,7 +375,9 @@ fn push_draw(s: &ControlsState<'_>, g: &Graph, n: &Node, id: NodeId, image: Imag
 /// Pushes everything the node sections show for the selected node.
 pub fn refresh(ui: &MainWindow, app: &App) {
     let s = ui.global::<ControlsState>();
-    let sel = app.graph().zip(app.node).zip(app.image).and_then(|((g, id), image)| Some((g, g.node(id)?, id, image))).filter(|(_, n, _, _)| n.group().is_none());
+    // The node as shown: values interpolated behind a Timelapse node, like the parameter rows.
+    let resolved = app.node.zip(app.image).and_then(|(id, image)| app.shown_node(id, image)).map(std::borrow::Cow::into_owned);
+    let sel = app.graph().zip(app.node).zip(app.image).and_then(|((g, id), image)| Some((g, resolved.as_ref().or(g.node(id))?, id, image))).filter(|(_, n, _, _)| n.group().is_none());
     let kind = sel.map(|(_, n, _, _)| n.kind);
     let is = |k: NodeKind| kind == Some(k);
 
@@ -428,7 +439,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
 
     match sel.filter(|_| is(NodeKind::Layer)) {
         Some((g, n, id, image)) => {
-            let items = layer_items(g, id, image);
+            let items = layer_items_of(g, Some(n), id, image);
             let (note, warn) = controls::layer_note(!(0..n.layers().len()).any(|p| g.input_of(id, p).is_some()), all_choice(n, "mode") == 1);
             if let Some(m) = put(s.get_layers(), items) {
                 s.set_layers(m);
@@ -534,6 +545,15 @@ fn node_mut(app: &mut App) -> Option<&mut Node> {
     app.project.as_mut()?.graph.node_mut(id)
 }
 
+/// [`node_mut`] for writing parameters or layer settings of the current image: on an interpolated
+/// image behind a Timelapse node it first makes the image a keyframe (`App::prepare_param_edit`).
+fn param_node_mut(app: &mut App) -> Option<&mut Node> {
+    if let (Some(id), Some(image)) = (app.node, app.image) {
+        app.prepare_param_edit(id, image);
+    }
+    node_mut(app)
+}
+
 /// Writes a parameter of the All values whatever the mode of the node is.
 fn set_all_param(app: &mut App, name: &str, v: f32) -> bool {
     let Some(n) = node_mut(app) else { return false };
@@ -563,7 +583,7 @@ fn set_lut(app: &mut App, file: Option<String>) -> Result<(), String> {
 /// Runs `f` on the selected Layer node for the current image; touches the project when it says so.
 fn with_layer<R>(app: &mut App, f: impl FnOnce(&mut Node, ImageId) -> (R, bool)) -> Option<R> {
     let image = app.image?;
-    let n = node_mut(app).filter(|n| n.kind == NodeKind::Layer)?;
+    let n = param_node_mut(app).filter(|n| n.kind == NodeKind::Layer)?;
     let (r, changed) = f(n, image);
     if changed {
         app.touch();
@@ -586,7 +606,7 @@ fn light(ui: &MainWindow, c: &mut Ctx) {
 
 fn reset_wheel(app: &mut App, prefix: &str) -> bool {
     let Some(image) = app.image else { return false };
-    let Some(n) = node_mut(app) else { return false };
+    let Some(n) = param_node_mut(app) else { return false };
     let mut any = false;
     for name in controls::wheel_names(prefix) {
         if let Some(spec) = n.param_spec(&name) {
@@ -887,10 +907,15 @@ fn set_capture_ev(ui: &MainWindow, c: &mut Ctx, absolute: f32) {
     let (Some(id), Some(image)) = (c.app.node, c.app.image) else { return };
     let Some(g) = c.app.graph() else { return };
     let ev = c.app.project.as_ref().and_then(|p| p.image(image)).and_then(|e| e.capture.ev100());
-    let (Some(v), Some(n)) = (ev, g.node(id)) else { return };
-    let upstream = g.capture_ev_delta(id, image) - n.param("delta", image);
+    if ev.is_none() || g.node(id).is_none() {
+        return;
+    }
+    let v = ev.unwrap_or_default();
+    // `capture_ev_delta` sums the stored deltas, so the stored own share comes off it.
+    let own = g.node(id).map_or(0.0, |n| n.param("delta", image));
+    let upstream = g.capture_ev_delta(id, image) - own;
     let delta = controls::delta_for_absolute(v, upstream, absolute);
-    if node_mut(&mut c.app).is_some_and(|n| n.set_param("delta", image, delta)) {
+    if param_node_mut(&mut c.app).is_some_and(|n| n.set_param("delta", image, delta)) {
         c.app.touch();
         light(ui, c);
         // The generic "EV change" slider shows the same value.

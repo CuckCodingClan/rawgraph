@@ -146,6 +146,7 @@ export component RgParamSlider inherits VerticalLayout {
     in property <float> maximum;
     in property <float> default-value;
     in property <bool> logarithmic;
+    in property <bool> interpolated;
     callback edited(float);
     callback text-edited(string);
     callback gesture(bool);
@@ -159,8 +160,9 @@ export component RgParamSlider inherits VerticalLayout {
             min-width: 0;
             Text {
                 width: parent.width;
-                text: root.label;
-                color: Theme.text;
+                text: root.interpolated ? root.label + " (interpolated)" : root.label;
+                color: root.interpolated ? Theme.dim : Theme.text;
+                font-italic: root.interpolated;
                 font-size: 0.95rem;
                 vertical-alignment: center;
                 overflow: elide;

@@ -166,13 +166,14 @@ export component ParamView inherits VerticalLayout {
         maximum: root.p.maximum;
         default-value: root.p.default-value;
         logarithmic: root.p.logarithmic;
+        interpolated: root.p.interpolated;
         edited(v) => { root.edited(v); }
         text-edited(t) => { root.text-edited(t); }
         gesture(g) => { root.gesture(g); }
     }
     if root.p.kind == 1: VerticalLayout {
         spacing: 0.15rem;
-        Text { text: root.p.label; color: Theme.text; font-size: 0.95rem; overflow: elide; }
+        Text { text: root.p.interpolated ? root.p.label + " (interpolated)" : root.p.label; color: root.p.interpolated ? Theme.dim : Theme.text; font-italic: root.p.interpolated; font-size: 0.95rem; overflow: elide; }
         RgDropdown {
             choices: root.p.choices;
             current: Math.round(root.p.value);
@@ -182,7 +183,7 @@ export component ParamView inherits VerticalLayout {
     if root.p.kind == 2: HorizontalLayout {
         spacing: 0.7rem;
         alignment: start;
-        Text { text: root.p.label; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; overflow: elide; }
+        Text { text: root.p.interpolated ? root.p.label + " (interpolated)" : root.p.label; color: root.p.interpolated ? Theme.dim : Theme.text; font-italic: root.p.interpolated; font-size: 0.95rem; vertical-alignment: center; overflow: elide; }
         RgSwitch {
             checked: root.p.value >= 0.5;
             toggled(on) => { root.edited(on ? 1 : 0); }

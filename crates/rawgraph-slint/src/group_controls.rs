@@ -77,12 +77,21 @@ pub struct GroupRow {
 }
 
 /// The flat row list of group `group` for `image`. A closed section keeps only its header.
+#[cfg(test)]
 pub fn rows(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi) -> Vec<GroupRow> {
+    rows_resolved(g, group, image, ui, &|_| None)
+}
+
+/// [`rows`] showing the values `resolve` gives for a child node (interpolated behind a Timelapse
+/// node; `None` = the stored node), like the Controls of the node itself.
+pub fn rows_resolved(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi, resolve: &dyn Fn(NodeId) -> Option<rawgraph_core::Node>) -> Vec<GroupRow> {
     let Some(def) = g.node(group).and_then(|n| n.group()) else { return Vec::new() };
     let edit = ui.editing(group);
     let mut out = Vec::new();
     for (i, p) in def.published.iter().enumerate() {
-        let Some(node) = g.node(p.node) else { continue };
+        let Some(stored) = g.node(p.node) else { continue };
+        let resolved = resolve(p.node);
+        let node = resolved.as_ref().unwrap_or(stored);
         let row = |kind, label: &str, open, param| GroupRow { kind, label: label.to_owned(), open, bypassed: g.is_bypassed(p.node), node: p.node, published: i, param, input: -1, slider: None };
         if edit {
             let mut entry = row(Kind::Edit, &p.label, true, None);
@@ -181,7 +190,10 @@ impl App {
         if let Some(origin) = &def.origin {
             info.push_str(&format!("\nInserted from the macro \"{origin}\"; this copy is independent of the macro file."));
         }
-        let rows = self.image.map(|image| rows(g, id, image, &self.groups)).unwrap_or_default();
+        let rows = self
+            .image
+            .map(|image| rows_resolved(g, id, image, &self.groups, &|n| self.shown_node(n, image).and_then(|c| matches!(c, std::borrow::Cow::Owned(_)).then(|| c.into_owned()))))
+            .unwrap_or_default();
         Some(GroupView { info, editing: self.groups.editing(id), rows })
     }
 
@@ -200,7 +212,9 @@ impl App {
     pub fn set_group_row(&mut self, index: usize, shown: f32) -> Option<Option<GroupRow>> {
         let rows = self.group_rows();
         let image = self.image?;
-        if !set_row(&mut self.project.as_mut()?.graph, rows.get(index)?, image, shown) {
+        let row = rows.get(index)?;
+        let keyed = row.param.is_some() && self.prepare_param_edit(row.node, image);
+        if !set_row(&mut self.project.as_mut()?.graph, row, image, shown) && !keyed {
             return None;
         }
         self.touch();

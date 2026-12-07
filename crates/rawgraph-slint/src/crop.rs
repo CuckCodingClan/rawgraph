@@ -61,20 +61,16 @@ pub fn rect_of(n: &Node, image: ImageId) -> CropRect {
     CropRect { l: n.param("left", image), t: n.param("top", image), r: n.param("right", image), b: n.param("bottom", image) }
 }
 
-/// Writes the crop rectangle (only when it changed, so an idle tool never edits the project).
+/// Writes the crop rectangle (only when it changed, so an idle tool never edits the project). The
+/// comparison uses the values shown for `image` (interpolated behind a Timelapse node); a change on an
+/// interpolated image makes it a keyframe (see `App::set_params`).
 pub fn set_rect(app: &mut App, node: NodeId, image: ImageId, rect: CropRect) -> bool {
-    let Some(n) = app.project.as_mut().and_then(|p| p.graph.node_mut(node)) else { return false };
-    let now = rect_of(n, image);
+    let Some(now) = app.shown_node(node, image).map(|n| rect_of(&n, image)) else { return false };
     let same = |a: f32, b: f32| (a - b).abs() < 1e-6;
     if same(now.l, rect.l) && same(now.t, rect.t) && same(now.r, rect.r) && same(now.b, rect.b) {
         return false;
     }
-    n.set_param("left", image, rect.l);
-    n.set_param("top", image, rect.t);
-    n.set_param("right", image, rect.r);
-    n.set_param("bottom", image, rect.b);
-    app.touch();
-    true
+    app.set_params_for(node, image, &[("left", rect.l), ("top", rect.t), ("right", rect.r), ("bottom", rect.b)]).is_some()
 }
 
 /// `graph` with the crop of `id` opened to the whole picture (the picture the crop edges refer to).
@@ -127,8 +123,8 @@ fn show_aspect(cs: &CropState<'_>, st: &mut State) {
 /// Pushes the stored rectangle to the overlay (after an edit of the sliders, undo, selection).
 pub fn push(ui: &MainWindow, app: &App) {
     let (Some(id), Some(image)) = (tool_node(app), app.image) else { return };
-    let Some(n) = app.graph().and_then(|g| g.node(id)) else { return };
-    let r = rect_of(n, image);
+    let Some(n) = app.shown_node(id, image) else { return };
+    let r = rect_of(&n, image);
     let cs = ui.global::<CropState>();
     cs.set_crop_l(r.l);
     cs.set_crop_t(r.t);
@@ -155,7 +151,8 @@ fn edited(ui: &MainWindow, c: &mut crate::Ctx) {
 
 fn current(c: &crate::Ctx) -> Option<(NodeId, ImageId, CropRect)> {
     let (id, image) = (tool_node(&c.app)?, c.app.image?);
-    let rect = rect_of(c.app.graph()?.node(id)?, image);
+    let shown = c.app.shown_node(id, image)?;
+    let rect = rect_of(&shown, image);
     Some((id, image, rect))
 }
 
