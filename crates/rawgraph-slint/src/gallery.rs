@@ -344,6 +344,7 @@ pub enum MenuAction {
     Remove,
     Locate,
     RelinkFolder,
+    SetReference,
 }
 
 pub fn menu_action(code: i32) -> Option<MenuAction> {
@@ -358,6 +359,7 @@ pub fn menu_action(code: i32) -> Option<MenuAction> {
         210 => MenuAction::Remove,
         220 => MenuAction::Locate,
         221 => MenuAction::RelinkFolder,
+        230 => MenuAction::SetReference,
         _ => return None,
     })
 }

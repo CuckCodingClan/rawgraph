@@ -4,6 +4,7 @@ mod clock;
 mod vcam;
 mod clean_feed;
 mod collection;
+mod compare;
 mod controls;
 mod crop;
 mod crop_logic;
@@ -913,6 +914,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     projects::install(&ui, &ctx, &path, app_thumb_cache.clone());
     settings::install(&ui, &ctx, &path, app_thumb_cache);
     shortcuts::install(&ui);
+    compare::install(&ui);
     statusbar::install(&ui, &ctx);
     // No project reopened: the manager is already showing (`picking` starts true), fill it.
     if ctx.borrow().app.project.is_none() {
