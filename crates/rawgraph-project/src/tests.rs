@@ -779,35 +779,34 @@ fn scanned_batches_merge_in_order_keep_ids_and_edits() {
     let mut live = Project::new();
     let mut worker = live.clone();
     let mut scan = worker.list_catalog(&t.0, false, &supported, &mut |_| true);
-    let mut listed = std::collections::HashSet::new();
-    let merged = live.merge_scanned(&scan.entries, &listed);
+    let mut listed = std::collections::HashMap::new();
+    let merged = live.merge_scanned(&scan.entries, &mut listed);
     assert_eq!(merged.added.len(), 3);
-    listed.extend(scan.entries.iter().map(|e| e.uuid.clone()));
     let ids: Vec<_> = live.images().iter().map(|e| e.id).collect();
     assert_eq!(ids, scan.entries.iter().map(|e| e.id).collect::<Vec<_>>(), "ids of the listing are kept");
     // An edit on a still pending entry survives its hash result.
     live.image_mut(ids[1]).unwrap().rating = 4;
     let path = live.image(ids[1]).unwrap().path.clone();
     let hashed = scan.finish_hash(&mut worker, 1, content_hash(&path)).unwrap();
-    let merged = live.merge_scanned(&[hashed], &listed);
+    let merged = live.merge_scanned(&[hashed], &mut listed);
     assert_eq!(merged.updated, [ids[1]]);
     assert!(merged.added.is_empty() && merged.moved.is_empty());
     let e = live.image(ids[1]).unwrap();
     assert_eq!((e.rating, e.content_hash.is_empty(), e.capture.scan_pending), (4, false, true));
     // The metadata batch only touches the capture.
     let entry = worker.finish_capture(ids[1], Some(CaptureInfo { iso: Some(200.0), ..Default::default() })).unwrap();
-    assert_eq!(live.merge_capture(&[entry]), [ids[1]]);
+    assert_eq!(live.merge_capture(&[entry], &listed), [ids[1]]);
     let e = live.image(ids[1]).unwrap();
     assert_eq!((e.rating, e.capture.iso, e.capture.scan_pending), (4, Some(200.0), false));
     // An image removed meanwhile is not brought back by a later batch of the same scan.
     live.remove_images(&[ids[0]]);
     let late = scan.finish_hash(&mut worker, 0, content_hash(&worker.image(ids[0]).unwrap().path.clone())).unwrap();
-    assert!(live.merge_scanned(&[late], &listed).is_empty());
+    assert!(live.merge_scanned(&[late], &mut listed).is_empty());
     assert!(live.image(ids[0]).is_none());
     // A half-finished entry never replaces a complete one.
     let mut half = live.image(ids[1]).unwrap().clone();
     half.content_hash.clear();
-    assert!(live.merge_scanned(&[half], &listed).is_empty());
+    assert!(live.merge_scanned(&[half], &mut listed).is_empty());
 }
 
 #[test]
