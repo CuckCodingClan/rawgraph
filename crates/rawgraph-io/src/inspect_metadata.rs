@@ -95,6 +95,7 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
             ] { if let Some(value) = value { add(&mut out, group, name, &value); } }
         }
     }
+    inspect_raw(path, &mut out);
     // Only rendered formats: TIFF-like RAW headers can report sensor/thumbnail dimensions,
     // not the developed active crop. Never call those dimensions processed output.
     let rendered = path.extension().and_then(|s| s.to_str()).is_some_and(|s| ["jpg", "jpeg", "png", "webp", "tif", "tiff"].iter().any(|ext| s.eq_ignore_ascii_case(ext)));
@@ -128,6 +129,52 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
     if out.fields.len() == MAX_FIELDS { out.notices.push("Metadata field limit reached; additional fields omitted".into()); }
     out.notices.push("Proprietary MakerNotes are not decoded; missing capture fields are unavailable. Source dimensions do not reflect graph edits; RAW developed dimensions are not inspected here.".into());
     out
+}
+
+// The decoder's dummy image request reads headers/calibration only, not pixel data.
+fn inspect_raw(path: &Path, out: &mut InspectedMetadata) {
+    if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["arw", "cr2", "cr3", "nef", "nrw", "dng", "raf", "rw2", "orf", "pef", "srw", "iiq", "3fr", "erf", "mos", "mrw", "kdc", "dcr", "x3f"].iter().any(|x| e.eq_ignore_ascii_case(x))) { return; }
+    let Ok(src) = rawler::rawsource::RawSource::new(path) else { return };
+    let Ok(decoder) = rawler::get_decoder(&src) else { return };
+    let params = rawler::decoders::RawDecodeParams::default();
+    if let Ok(md) = decoder.raw_metadata(&src, &params) {
+        let ex = &md.exif;
+        let mut put = |group: &str, name: &str, value: String| {
+            if value.trim().is_empty() { return; }
+            add(out, "EXIF (RAW decoder)", name, &value);
+            if !out.fields.iter().any(|f| f.group == group && f.name == name) { add(out, group, name, &value); }
+        };
+        macro_rules! debug_fields { ($group:literal; $($field:ident => $name:literal),* $(,)?) => { $(if let Some(v) = &ex.$field { put($group, $name, format!("{v:?}")); })* }; }
+        macro_rules! strings { ($group:literal; $($field:ident => $name:literal),* $(,)?) => { $(if let Some(v) = &ex.$field { put($group, $name, v.clone()); })* }; }
+        put("Camera", "Make", md.make.clone()); put("Camera", "Model", md.model.clone());
+        strings!("Description"; copyright => "Copyright", artist => "Artist", user_comment => "UserComment");
+        strings!("Camera"; owner_name => "OwnerName", serial_number => "BodySerialNumber");
+        strings!("Lens"; lens_make => "LensMake", lens_model => "LensModel", lens_serial_number => "LensSerialNumber");
+        strings!("Capture"; date_time_original => "DateTimeOriginal", create_date => "DateTimeDigitized", modify_date => "DateTime", offset_time => "OffsetTime", offset_time_original => "OffsetTimeOriginal", offset_time_digitized => "OffsetTimeDigitized", sub_sec_time => "SubSecTime", sub_sec_time_original => "SubSecTimeOriginal", sub_sec_time_digitized => "SubSecTimeDigitized");
+        debug_fields!("Capture"; exposure_time => "ExposureTime", fnumber => "FNumber", aperture_value => "ApertureValue", brightness_value => "BrightnessValue", iso_speed_ratings => "PhotographicSensitivity", iso_speed => "ISOSpeed", recommended_exposure_index => "RecommendedExposureIndex", sensitivity_type => "SensitivityType", exposure_bias => "ExposureBiasValue", exposure_program => "ExposureProgram", timezone_offset => "TimeZoneOffset", shutter_speed_value => "ShutterSpeedValue", max_aperture_value => "MaxApertureValue", subject_distance => "SubjectDistance", metering_mode => "MeteringMode", light_source => "LightSource", flash => "Flash", focal_length => "FocalLength", image_number => "ImageNumber", flash_energy => "FlashEnergy", exposure_mode => "ExposureMode", white_balance => "WhiteBalance", scene_capture_type => "SceneCaptureType", subject_distance_range => "SubjectDistanceRange");
+        debug_fields!("Lens"; lens_spec => "LensSpecification");
+        debug_fields!("Image"; orientation => "Orientation", color_space => "ColorSpace");
+        if let Some(gps) = &ex.gps {
+            macro_rules! gps_fields { ($($field:ident),* $(,)?) => { $(if let Some(v) = &gps.$field { put("GPS", stringify!($field), format!("{v:?}")); })* }; }
+            gps_fields!(gps_version_id, gps_latitude_ref, gps_latitude, gps_longitude_ref, gps_longitude, gps_altitude_ref, gps_altitude, gps_timestamp, gps_satellites, gps_status, gps_measure_mode, gps_dop, gps_speed_ref, gps_speed, gps_track_ref, gps_track, gps_img_direction_ref, gps_img_direction, gps_map_datum, gps_dest_latitude_ref, gps_dest_latitude, gps_dest_longitude_ref, gps_dest_longitude, gps_dest_bearing_ref, gps_dest_bearing, gps_dest_distance_ref, gps_dest_distance, gps_processing_method, gps_area_information, gps_date_stamp, gps_differential, gps_h_positioning_error);
+        }
+        if let Some(v) = md.rating { put("Description", "Rating", v.to_string()); }
+        if let Some(v) = md.unique_image_id { put("Image", "UniqueImageID", format!("{v:032x}")); }
+    }
+    if let Ok(raw) = decoder.raw_image(&src, &params, true) {
+        if raw.width > 0 && raw.height > 0 { add(out, "Sensor", "Sensor size", &format!("{} × {} px", raw.width, raw.height)); }
+        if raw.bps > 0 { add(out, "Sensor", "Bit depth", &format!("{} bit", raw.bps)); }
+        if let Some(area) = raw.active_area {
+            add(out, "Sensor", "Active area", &format!("{} × {} px", area.d.w, area.d.h));
+            add(out, "Sensor", "Active area origin", &format!("{}, {}", area.p.x, area.p.y));
+        }
+        if let Some(area) = raw.crop_area { add(out, "Sensor", "Crop area", &format!("{} × {} px at {}, {}", area.d.w, area.d.h, area.p.x, area.p.y)); }
+        add(out, "Sensor", "CFA / photometric", &format!("{:?}", raw.photometric));
+        add(out, "Sensor", "Black level", &format!("{:?}", raw.blacklevel));
+        add(out, "Sensor", "White level", &format!("{:?}", raw.whitelevel));
+        if raw.wb_coeffs[..3].iter().all(|v| v.is_finite() && *v > 0.0) { add(out, "Sensor", "As-shot WB coefficients", &format!("{:?}", raw.wb_coeffs)); }
+        if !raw.color_matrix.is_empty() { add(out, "Sensor", "Color matrices", &format!("{} available", raw.color_matrix.len())); }
+    }
 }
 
 fn add_rendered_dimensions(out: &mut InspectedMetadata, w: u32, h: u32, orientation: Option<u32>) {
