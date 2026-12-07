@@ -210,6 +210,96 @@ impl CatalogScan {
     }
 }
 
+/// What [`Project::merge_scanned`] changed in the live project.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Merged {
+    /// Images that were new to the project.
+    pub added: Vec<ImageId>,
+    /// Images whose file moved or whose content changed: thumbnails and decoded pictures are stale.
+    pub moved: Vec<ImageId>,
+    /// Other file facts that changed (hash arrived, size, time, missing flag).
+    pub updated: Vec<ImageId>,
+}
+
+impl Merged {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.moved.is_empty() && self.updated.is_empty()
+    }
+}
+
+impl Project {
+    /// Index of the live entry a scan entry stands for. `listed` maps scan uuids to the live id
+    /// they were given (ids can differ when the project allocated ids while the scan ran).
+    fn locate(&self, entry: &ImageEntry, listed: &HashMap<String, ImageId>) -> Option<usize> {
+        let id = listed.get(&entry.uuid).copied().unwrap_or(entry.id);
+        self.images.binary_search_by_key(&id.0, |e| e.id.0).ok().filter(|&i| self.images[i].uuid == entry.uuid)
+    }
+
+    /// Merges entries a background scan produced on a snapshot of this project (catalog, hash
+    /// results) into the live project. Only the file facts are taken (path, hash, size, time,
+    /// capture, missing); rating, flag, label and keywords edited meanwhile are kept. A
+    /// half-finished entry (empty hash) never replaces one that has a hash. Unknown entries are
+    /// added and keep the scan's id when it is still free, otherwise get a fresh one. `listed`
+    /// remembers every uuid of the scan: an entry that was merged before but is gone now was
+    /// removed meanwhile and is not added again. Cost per entry is a binary search, so a catalog
+    /// of tens of thousands of files is merged in one call.
+    pub fn merge_scanned(&mut self, entries: &[ImageEntry], listed: &mut HashMap<String, ImageId>) -> Merged {
+        let mut merged = Merged::default();
+        let mut paths: Option<HashSet<String>> = None;
+        for entry in entries {
+            if let Some(i) = self.locate(entry, listed) {
+                let live = &mut self.images[i];
+                listed.insert(entry.uuid.clone(), live.id);
+                let same = live.path == entry.path && live.content_hash == entry.content_hash && live.file_size == entry.file_size
+                    && live.modified_unix_ms == entry.modified_unix_ms && live.capture == entry.capture && live.missing == entry.missing;
+                if same || (!live.content_hash.is_empty() && entry.content_hash.is_empty()) {
+                    continue;
+                }
+                if live.path != entry.path || (!live.content_hash.is_empty() && live.content_hash != entry.content_hash) {
+                    merged.moved.push(live.id);
+                } else {
+                    merged.updated.push(live.id);
+                }
+                live.path.clone_from(&entry.path);
+                live.content_hash.clone_from(&entry.content_hash);
+                live.file_size = entry.file_size;
+                live.modified_unix_ms = entry.modified_unix_ms;
+                live.capture.clone_from(&entry.capture);
+                live.missing = entry.missing;
+            } else if !listed.contains_key(&entry.uuid) {
+                let known = paths.get_or_insert_with(|| self.images.iter().map(|e| util::path_key(&e.path)).collect());
+                if !known.insert(util::path_key(&entry.path)) {
+                    continue;
+                }
+                let mut new = entry.clone();
+                if entry.id.0 < self.next_image_id {
+                    new.id = self.alloc_id();
+                } else {
+                    self.next_image_id = entry.id.0 + 1;
+                }
+                listed.insert(new.uuid.clone(), new.id);
+                merged.added.push(new.id);
+                self.images.push(new);
+            }
+        }
+        merged
+    }
+
+    /// Merges deferred capture metadata of a background scan; returns the ids that changed.
+    pub fn merge_capture(&mut self, entries: &[ImageEntry], listed: &HashMap<String, ImageId>) -> Vec<ImageId> {
+        let mut changed = Vec::new();
+        for entry in entries {
+            let Some(i) = self.locate(entry, listed) else { continue };
+            let live = &mut self.images[i];
+            if live.capture != entry.capture {
+                live.capture.clone_from(&entry.capture);
+                changed.push(live.id);
+            }
+        }
+        changed
+    }
+}
+
 fn pending_capture() -> CaptureInfo {
     CaptureInfo { scan_pending: true, ..Default::default() }
 }

@@ -566,60 +566,127 @@ fn source_folders(p: &rawgraph_project::Project) -> Vec<folder_sync::Folder> {
     folders
 }
 
-/// Applies a finished background scan to the live project and refreshes what depends on paths.
-fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanResult) {
-    let live = c.app.project.as_ref().map(|p| p.uuid().to_owned());
-    // A "Scanning ..." status ends with the scan, applied or not, changed or not.
-    if ui.get_status().starts_with("Scanning ") {
-        ui.set_status("".into());
+/// Queues a thumbnail job for every gallery row that has no tile yet. An empty content hash (the
+/// hash is still being computed) only means the tile is not stored in the disk cache.
+fn queue_missing_tiles(c: &mut Ctx) {
+    let Some(p) = c.app.project.as_ref() else { return };
+    let project = c.project_gen.load(Ordering::SeqCst);
+    let jobs = c
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, id)| {
+            if thumbs::has_tile(id.0) {
+                return None;
+            }
+            let e = p.image(*id).filter(|e| !e.missing)?;
+            Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone(), project })
+        })
+        .collect();
+    c.pool.replace(jobs);
+}
+
+/// The files of these images changed (moved, other content): their tiles are dropped and decoded again.
+fn requeue_tiles(ui: &MainWindow, c: &mut Ctx, changed: &[ImageId]) {
+    thumbs::invalidate_tiles(changed);
+    let set: std::collections::HashSet<ImageId> = changed.iter().copied().collect();
+    let gallery = ui.get_gallery();
+    for (index, id) in c.rows.iter().enumerate() {
+        if set.contains(id) {
+            if let Some(mut row) = gallery.row_data(index) {
+                row.thumb = Image::default();
+                row.has_thumb = false;
+                gallery.set_row_data(index, row);
+            }
+        }
     }
+    queue_missing_tiles(c);
+}
+
+/// The stage of a streamed folder scan a batch belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanStage {
+    Listed,
+    Hashed,
+    Metadata,
+}
+
+/// Merges one streamed batch of the running scan into the live project (UI thread, no disk work).
+/// Only what changed is refreshed: new images reach the gallery through the collection worker
+/// (the touch below changes its key), a hash arriving changes nothing visible, so it neither
+/// touches the provider (that would restart a running render) nor the gallery.
+fn apply_scan_batch(ui: &MainWindow, c: &mut Ctx, stage: ScanStage, batch: &folder_sync::Batch) {
+    let Some(p) = c.app.project.as_mut().filter(|p| p.uuid() == batch.project) else { return };
+    let (added, moved, updated) = if stage == ScanStage::Metadata {
+        (Vec::new(), Vec::new(), p.merge_capture(&batch.entries, &c.folder_sync.listed))
+    } else {
+        let m = p.merge_scanned(&batch.entries, &mut c.folder_sync.listed);
+        (m.added, m.moved, m.updated)
+    };
+    if added.is_empty() && moved.is_empty() && updated.is_empty() {
+        return;
+    }
+    // The renderer must know every project image (paths for new ones, metadata for the filters).
+    if !added.is_empty() || !moved.is_empty() {
+        c.provider.set_images(p.images());
+    } else if stage == ScanStage::Metadata {
+        c.provider.set_captures(updated.iter().filter_map(|id| p.image(*id)));
+    }
+    let shown = !added.is_empty() || !moved.is_empty();
+    if c.folder_sync.dirty_due(true, shown) {
+        c.app.touch();
+    }
+    if !moved.is_empty() {
+        requeue_tiles(ui, c, &moved);
+    }
+    let viewed = c.app.image.is_some_and(|id| moved.contains(&id) || (stage == ScanStage::Metadata && updated.contains(&id)));
+    if viewed {
+        refresh_params(ui, &c.app);
+        panels::refresh(ui, &c.app, &mut c.panels);
+        request_render(c);
+    }
+}
+
+/// The scan ended (finished or cancelled): remember its folders and show the summary.
+fn finish_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanResult) {
+    c.folder_sync.listed.clear();
+    let live = c.app.project.as_ref().map(|p| p.uuid().to_owned());
     if !c.folder_sync.accept(live.as_deref(), result) {
         return;
     }
     let Some(p) = c.app.project.as_mut() else { return };
     // `missing` comes from the worker's refresh_missing: no file is touched on the UI thread.
-    let changed = p.apply_scan_diff(&result.before, &result.scanned);
-    if !changed.is_empty() {
-        c.provider.set_images(p.images());
+    let mut flagged = false;
+    for e in &result.missing {
+        if let Some(live) = p.image_mut(e.id).filter(|l| l.path == e.path && l.missing != e.missing) {
+            live.missing = e.missing;
+            flagged = true;
+        }
+    }
+    if c.folder_sync.dirty_due(flagged, true) {
         c.app.touch();
-        thumbs::invalidate_tiles(&changed);
-        let gallery = ui.get_gallery();
-        for (index, id) in c.rows.iter().enumerate() {
-            if changed.contains(id) {
-                if let Some(mut row) = gallery.row_data(index) {
-                    row.thumb = Image::default();
-                    row.has_thumb = false;
-                    gallery.set_row_data(index, row);
-                }
-            }
-        }
-        refresh_gallery(ui, c);
-        if let Some(p) = c.app.project.as_ref() {
-            let project = c.project_gen.load(Ordering::SeqCst);
-            let jobs = c
-                .rows
-                .iter()
-                .enumerate()
-                .filter_map(|(index, id)| {
-                    if thumbs::has_tile(id.0) {
-                        return None;
-                    }
-                    let e = p.image(*id).filter(|e| !e.missing)?;
-                    Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone(), project })
-                })
-                .collect();
-            c.pool.replace(jobs);
-        }
-        refresh_params(ui, &c.app);
-        panels::refresh(ui, &c.app, &mut c.panels);
-        if c.app.image.is_some_and(|id| changed.contains(&id)) {
-            request_render(c);
-        }
+    }
+    if flagged {
+        refresh_overlays(ui, c);
     }
     let text = folder_sync::summary(result);
     if !text.is_empty() {
         ui.set_status(text.into());
     }
+}
+
+/// Tells the scan which images to hash first: the viewed one, then the gallery rows on screen and
+/// a few screens ahead.
+fn prioritize_scan(c: &Ctx) {
+    if c.folder_sync.progress.snapshot().is_none() {
+        return;
+    }
+    let range = if c.visible.is_empty() { gallery::initial_visible(c.rows.len()) } else { c.visible.clone() };
+    let end = (range.end + 60).min(c.rows.len());
+    let start = range.start.min(end);
+    let mut wanted: Vec<ImageId> = c.app.image.into_iter().collect();
+    wanted.extend(c.rows[start..end].iter().copied().take(600));
+    c.folder_sync.progress.prioritize(&wanted);
 }
 
 /// Keeps Source folders in sync (UI timer). The UI never scans: the worker checks fingerprints
@@ -638,16 +705,20 @@ fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
             request_render(c);
         }
     }
-    match c.folder_sync.poll() {
-        Some(folder_sync::Reply::Changed { project, folders }) => {
-            if let Some(p) = c.app.project.as_ref().filter(|p| p.uuid() == project && !folders.is_empty()) {
-                ui.set_status(format!("Scanning {} source folder{}…", folders.len(), if folders.len() == 1 { "" } else { "s" }).into());
-                c.folder_sync.scan(p, folders);
+    for reply in c.folder_sync.drain() {
+        match reply {
+            folder_sync::Reply::Changed { project, folders } => {
+                if let Some(p) = c.app.project.as_ref().filter(|p| p.uuid() == project && !folders.is_empty()) {
+                    c.folder_sync.scan(p, folders);
+                }
             }
+            folder_sync::Reply::Listed(b) => apply_scan_batch(ui, c, ScanStage::Listed, &b),
+            folder_sync::Reply::Hashed(b) => apply_scan_batch(ui, c, ScanStage::Hashed, &b),
+            folder_sync::Reply::Metadata(b) => apply_scan_batch(ui, c, ScanStage::Metadata, &b),
+            folder_sync::Reply::Finished(result) => finish_folder_scan(ui, c, &result),
         }
-        Some(folder_sync::Reply::Scanned(result)) => apply_folder_scan(ui, c, &result),
-        None => {}
     }
+    prioritize_scan(c);
     if c.folder_sync.busy {
         return;
     }
@@ -665,6 +736,9 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     c.thumb_epoch.fetch_add(1, Ordering::SeqCst);
     c.project_gen.fetch_add(1, Ordering::SeqCst);
     c.thumb_edit = None;
+    // A scan of the old project must not keep the worker busy (its batches are dropped anyway).
+    c.folder_sync.progress.cancel();
+    c.folder_sync.listed.clear();
     // A running timelapse measurement belongs to the old graph.
     timelapse::project_changed(ui);
     // Widgets of the old project are gone: no drag of theirs will report its end.
