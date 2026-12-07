@@ -302,6 +302,10 @@ fn after_change(ui: &MainWindow, c: &mut Ctx, changed: &[ImageId]) {
 fn refused(c: &Ctx) -> Option<&'static str> {
     // Only a folder scan that is really running blocks it (it works on a copy of the project and hands it
     // back); the quiet fingerprint check every few seconds does not.
+    if crate::rename::running() {
+        // A rename moves the very files a relink would point to: wait for it.
+        return Some("A rename is running; relink when it has finished");
+    }
     refusal(c.app.project.is_some(), c.folder_sync.progress.snapshot().is_some())
 }
 

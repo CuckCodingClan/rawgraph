@@ -107,6 +107,10 @@ fn reveal(ui: &MainWindow, c: &mut Ctx) {
 
 /// "Remove from project" (missing files only): catalog entries, files are never touched.
 fn remove_selected(ui: &MainWindow, c: &mut Ctx) {
+    if let Some(why) = crate::rename::removal_blocked(c) {
+        crate::graph_glue::say(ui, c, why);
+        return;
+    }
     let removed = c.app.remove_selected();
     if removed.is_empty() {
         crate::graph_glue::say(ui, c, "Only images whose file is missing can be removed".to_owned());

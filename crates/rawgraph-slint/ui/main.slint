@@ -16,6 +16,7 @@ import { RunExportWindow, ExportNodesState, ExportRow } from "export_nodes.slint
 import { ShortcutsWindow, ShortcutsState, ShortcutRow } from "shortcuts.slint";
 import { ExportWindow, ExportReportWindow, ExportUi, ReportLine } from "export.slint";
 import { XmpWindow, XmpBanner, XmpUi, RelinkMismatchWindow, RelinkFolderWindow, RelinkUi, RecoveryWindow, RecoveryUi, UnfinishedWindow, UnfinishedUi, HistoryWindow, HistoryUi, LibRow, RecoveryRow, HistoryRow } from "library_dialogs.slint";
+import { RenameWindow, RenameUi, RenameRow } from "rename.slint";
 import { Gallery } from "gallery.slint";
 import { GalleryState, KwItem } from "gallery_state.slint";
 import { GalleryInfo } from "gallery_info.slint";
@@ -28,7 +29,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow }
+export { TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -448,6 +449,7 @@ export component MainWindow inherits Window {
     // File > Export… and its report (ui/export.slint, src/export.rs)
     if ExportUi.open: ExportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     if ExportUi.report-open: ExportReportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if RenameUi.open: RenameWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     if ExportNodesState.open: RunExportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     // Library dialogs (ui/library_dialogs.slint): XMP import, History, Locate / Relink, crash recovery.
     if XmpUi.banner-count > 0 && !XmpUi.open: XmpBanner { x: (root.width - self.width) / 2; y: root.height - Theme.status-h - self.height - 10px; }
