@@ -55,7 +55,7 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
                 };
                 let name = field.tag.to_string();
                 let value = match &field.value {
-                    exif::Value::Undefined(bytes, _) => format!("present, {} bytes, not decoded", bytes.len()),
+                    exif::Value::Undefined(bytes, _) => format_undefined(field.tag, bytes, ex.little_endian(), ex.get_field(exif::Tag::Make, exif::In::PRIMARY).map(|f| f.display_value().to_string()).as_deref()),
                     _ => field.display_value().with_unit(&ex).to_string(),
                 };
                 add(&mut out, group, &name, &value);
@@ -129,6 +129,44 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
     if out.fields.len() == MAX_FIELDS { out.notices.push("Metadata field limit reached; additional fields omitted".into()); }
     out.notices.push("Proprietary MakerNotes are not decoded; missing capture fields are unavailable. Source dimensions do not reflect graph edits; RAW developed dimensions are not inspected here.".into());
     out
+}
+
+fn format_undefined(tag: exif::Tag, bytes: &[u8], le: bool, make: Option<&str>) -> String {
+    let fallback = || format!("present, {} bytes, not decoded", bytes.len());
+    if tag == exif::Tag::MakerNote {
+        return match make.filter(|m| !m.trim().is_empty()) { Some(m) => format!("{}; Maker: {m}", fallback()), None => fallback() };
+    }
+    if tag == exif::Tag::ExifVersion || tag == exif::Tag::FlashpixVersion {
+        return std::str::from_utf8(bytes).ok().filter(|s| s.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned).unwrap_or_else(fallback);
+    }
+    if tag == exif::Tag::UserComment { return decode_user_comment(bytes, le).unwrap_or_else(fallback); }
+    if tag == exif::Tag::ComponentsConfiguration {
+        let names = ["-", "Y", "Cb", "Cr", "R", "G", "B"];
+        return bytes.iter().map(|b| names.get(*b as usize).copied().unwrap_or("?")).collect::<Vec<_>>().join(", ");
+    }
+    if tag == exif::Tag::FileSource && bytes == [3] { return "Digital still camera".into(); }
+    if tag == exif::Tag::SceneType && bytes == [1] { return "Directly photographed".into(); }
+    if tag == exif::Tag::CFAPattern && bytes.len() >= 4 {
+        let read = |a, b| if le { u16::from_le_bytes([a, b]) } else { u16::from_be_bytes([a, b]) } as usize;
+        let (h, w) = (read(bytes[0], bytes[1]), read(bytes[2], bytes[3]));
+        if w > 0 && h > 0 && w.checked_mul(h) == Some(bytes.len() - 4) {
+            let colors = ["Red", "Green", "Blue", "Cyan", "Magenta", "Yellow", "White"];
+            return bytes[4..].chunks(w).map(|r| r.iter().map(|c| colors.get(*c as usize).copied().unwrap_or("?")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" / ");
+        }
+    }
+    fallback()
+}
+
+fn decode_user_comment(bytes: &[u8], le: bool) -> Option<String> {
+    let (prefix, text) = (bytes.get(..8)?, bytes.get(8..)?);
+    if prefix == b"ASCII\0\0\0" { return Some(String::from_utf8_lossy(text).trim_end_matches('\0').to_owned()); }
+    if prefix == b"UNICODE\0" {
+        let (le, text) = if text.starts_with(&[0xff, 0xfe]) { (true, &text[2..]) } else if text.starts_with(&[0xfe, 0xff]) { (false, &text[2..]) } else { (le, text) };
+        if text.len() % 2 != 0 { return None; }
+        let units: Vec<u16> = text.chunks_exact(2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) }).take_while(|v| *v != 0).collect();
+        return String::from_utf16(&units).ok();
+    }
+    None
 }
 
 // The decoder's dummy image request reads headers/calibration only, not pixel data.
