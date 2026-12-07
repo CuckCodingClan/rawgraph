@@ -80,7 +80,7 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
             }
         }
         Err(e) => {
-            out.notices.push(format!("EXIF unavailable or unrecognized; RAW metadata fallback used: {e}"));
+            out.notices.push(format!("Container EXIF unavailable or unrecognized: {e}"));
             let md = crate::read_export_metadata(path);
             if let Some(gps) = md.gps { add_gps(&mut out, gps); }
             for (group, name, value) in [
@@ -127,7 +127,7 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
     }
     inspect_iptc(path, &mut out);
     if out.fields.len() == MAX_FIELDS { out.notices.push("Metadata field limit reached; additional fields omitted".into()); }
-    out.notices.push("Proprietary MakerNotes are not decoded; missing capture fields are unavailable. Source dimensions do not reflect graph edits; RAW developed dimensions are not inspected here.".into());
+    out.notices.push("Proprietary MakerNotes are not decoded. Source dimensions do not reflect graph edits; RAW active dimensions are before edits and may not match the final crop.".into());
     out
 }
 
@@ -147,7 +147,7 @@ fn format_undefined(tag: exif::Tag, bytes: &[u8], le: bool, make: Option<&str>) 
     if tag == exif::Tag::FileSource && bytes == [3] { return "Digital still camera".into(); }
     if tag == exif::Tag::SceneType && bytes == [1] { return "Directly photographed".into(); }
     if tag == exif::Tag::CFAPattern && bytes.len() >= 4 {
-        let read = |a, b| if le { u16::from_le_bytes([a, b]) } else { u16::from_be_bytes([a, b]) } as usize;
+        let read = |a, b| (if le { u16::from_le_bytes([a, b]) } else { u16::from_be_bytes([a, b]) }) as usize;
         let (h, w) = (read(bytes[0], bytes[1]), read(bytes[2], bytes[3]));
         if w > 0 && h > 0 && w.checked_mul(h) == Some(bytes.len() - 4) {
             let colors = ["Red", "Green", "Blue", "Cyan", "Magenta", "Yellow", "White"];
