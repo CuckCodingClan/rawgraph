@@ -21,7 +21,7 @@ use rawgraph_rename::{
     build, check_blocks, BlockReport, CaptionSheet, CaseChange, Control, Counter, EntryKind, ExtCase, Move, NumberPattern, Plan, PlanOptions, RealFs, RenameLog, RenameRules, RunState, SheetBinding,
     SheetColumns, SourceFile,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::{Ctx, MainWindow, RenameRow, RenameUi, Shared};
 
@@ -340,10 +340,44 @@ fn undo_follow_up(project: &mut Project, report: rawgraph_rename::RunReport) -> 
     Ok(Outcome { files: report.moved.len(), images, warning: report.log_warning })
 }
 
+/// What a recovery did, in words: how many images of the project followed and whether anything is left undone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recovered {
+    pub text: String,
+    pub followed: usize,
+    /// Something is still wrong (runs that could not be finished, or the project could not follow). `followed` still
+    /// counts the images that did follow, so the caller saves them.
+    pub failed: bool,
+}
+
+/// The project follows what the recovery did to the files (also after a partial success).
+pub fn recover_apply(project: &mut Project, rep: rawgraph_rename::RecoverReport) -> Recovered {
+    let (followed, follow_error) = match relink(project, &rep.relink) {
+        Ok(n) => (n, None),
+        Err(e) => (0, Some(format!("The files are in order, but the project could not follow: {e}"))),
+    };
+    project.refresh_missing();
+    let mut text = if rep.lines.is_empty() { "Nothing to put back".to_owned() } else { rep.lines.join("; ") };
+    if followed > 0 {
+        text.push_str(&format!("; {followed} image(s) of the project follow"));
+    }
+    let mut failed = false;
+    if let Some(e) = follow_error {
+        text = format!("{text}. {e}");
+        failed = true;
+    }
+    if rep.stuck_runs > 0 {
+        text = format!("{text}. {} run(s) could not be finished; the files are named above", rep.stuck_runs);
+        failed = true;
+    }
+    Recovered { text, followed, failed }
+}
+
 /// Finishes the runs a crash or power loss interrupted: a run whose files are all at their new names is recorded as
 /// done and the project follows; any other is put back through the temporary names and the project points at the old
-/// names again. Returns the text and how many images of the project followed.
-pub fn recover(project: &mut Project, log: &Path, activity: &Activity) -> Result<(String, usize), String> {
+/// names again. Same steps as the window's Recover (which runs the file part on a thread).
+#[cfg(test)]
+pub fn recover(project: &mut Project, log: &Path, activity: &Activity) -> Result<Recovered, String> {
     if let Some(r) = refusal(activity) {
         return Err(r);
     }
@@ -351,16 +385,38 @@ pub fn recover(project: &mut Project, log: &Path, activity: &Activity) -> Result
         return Err(r);
     }
     let rep = rawgraph_rename::recover_interrupted(log, &RealFs).map_err(|e| e.to_string())?;
-    let followed = relink(project, &rep.relink).map_err(|e| format!("The files are in order, but the project could not follow: {e}"))?;
-    project.refresh_missing();
-    let mut text = if rep.lines.is_empty() { "Nothing to put back".to_owned() } else { rep.lines.join("; ") };
-    if followed > 0 {
-        text.push_str(&format!("; {followed} image(s) of the project follow"));
+    Ok(recover_apply(project, rep))
+}
+
+/// The file part of a recovery on its own thread.
+pub struct RecoverJob {
+    pub rx: std::sync::mpsc::Receiver<Result<rawgraph_rename::RecoverReport, String>>,
+    /// Uuid of the project the log belongs to.
+    pub project: String,
+}
+
+impl RecoverJob {
+    pub fn start(log: PathBuf, project: String) -> Result<RecoverJob, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("rawgraph-rename-recover".into())
+            .spawn(move || {
+                let _ = tx.send(rawgraph_rename::recover_interrupted(&log, &RealFs).map_err(|e| e.to_string()));
+            })
+            .map_err(|e| format!("The recovery thread could not be started: {e}"))?;
+        Ok(RecoverJob { rx, project })
     }
-    if rep.stuck_runs > 0 {
-        return Err(format!("{text}. {} run(s) could not be finished; the files are named above", rep.stuck_runs));
-    }
-    Ok((text, followed))
+}
+
+/// The message that keeps images from being removed while an interrupted rename of the log is not recovered.
+pub fn interrupted_message(log: &Path) -> Option<String> {
+    (log_state(log).1 > 0).then(|| "A rename of this project was interrupted; recover it first (File > Rename files…): the files that look missing are in the middle of it".to_owned())
+}
+
+/// The data folder as an absolute path; `None` (renaming unavailable) when it is empty or cannot be made absolute.
+pub fn normalize_root(root: Option<PathBuf>) -> Option<PathBuf> {
+    let root = root.filter(|r| !r.as_os_str().is_empty())?;
+    std::path::absolute(&root).ok().filter(|p| p.is_absolute())
 }
 
 /// Everything that must hold before a rename may start (the dialog disables the button on the same rules, this is
@@ -390,22 +446,27 @@ pub struct RenameJob {
     pub control: Control,
     pub undo: bool,
     pub log: PathBuf,
+    /// Uuid of the project the job belongs to: the result is only ever applied to that project.
+    pub project: String,
 }
 
 impl RenameJob {
     /// Starts the rename of `plan` (or the undo of the log's last rename when `plan` is `None`).
-    pub fn start(plan: Option<Plan>, log: PathBuf, label: String) -> RenameJob {
+    pub fn start(plan: Option<Plan>, log: PathBuf, label: String, project: String) -> Result<RenameJob, String> {
         let (tx, rx) = std::sync::mpsc::channel();
         let control = Control::default();
         let (c2, l2, undo) = (control.clone(), log.clone(), plan.is_none());
-        let _ = std::thread::Builder::new().name("rawgraph-rename".into()).spawn(move || {
-            let result = match plan {
-                Some(p) => rawgraph_rename::execute_with(&p, &RealFs, Some(&l2), &label, &c2),
-                None => rawgraph_rename::undo_last_with(&l2, &RealFs, &c2),
-            };
-            let _ = tx.send(result);
-        });
-        RenameJob { rx, control, undo, log }
+        std::thread::Builder::new()
+            .name("rawgraph-rename".into())
+            .spawn(move || {
+                let result = match plan {
+                    Some(p) => rawgraph_rename::execute_with(&p, &RealFs, Some(&l2), &label, &c2),
+                    None => rawgraph_rename::undo_last_with(&l2, &RealFs, &c2),
+                };
+                let _ = tx.send(result);
+            })
+            .map_err(|e| format!("The rename thread could not be started, nothing was renamed: {e}"))?;
+        Ok(RenameJob { rx, control, undo, log, project })
     }
 
     /// (done, total) of the files renamed so far.
@@ -451,8 +512,9 @@ pub fn outcome_message(job_undo: bool, outcome: &Result<Outcome, String>) -> (bo
 
 #[derive(Default)]
 struct State {
-    /// The application data folder (`<root>/rename/<project>.rename-log.json`).
-    root: PathBuf,
+    /// The application data folder (`<root>/rename/<project uuid>.rename-log.json`); `None` when it is not known as an
+    /// absolute path (then nothing can be renamed: the log has no safe place).
+    root: Option<PathBuf>,
     ids: Vec<ImageId>,
     plan: Option<Plan>,
     blocks: Option<BlockReport>,
@@ -466,19 +528,56 @@ struct State {
     log: (bool, usize),
     log_error: Option<String>,
     job: Option<RenameJob>,
+    recover: Option<RecoverJob>,
+    /// A field changed and the preview waits for the 150 ms of quiet (the run is refused until it is made).
+    pending: bool,
 }
 
 thread_local! {
     static ST: RefCell<State> = RefCell::new(State::default());
+    static DEBOUNCE: slint::Timer = slint::Timer::default();
 }
 
-/// True while a rename or undo runs on its thread (the folder sync waits: it must not look at half-renamed files).
+/// True while a rename, undo or recovery runs on its thread. Everything that opens, closes or deletes a project,
+/// exports, removes images or scans folders waits: it must not meet half-renamed files or a project that changed.
 pub fn running() -> bool {
-    ST.with(|s| s.borrow().job.is_some())
+    ST.with(|s| {
+        let s = s.borrow();
+        s.job.is_some() || s.recover.is_some()
+    })
 }
 
-fn log_of(c: &Ctx, root: &Path) -> Option<PathBuf> {
-    c.app.project.as_ref().map(|p| log_path(root, p.uuid()))
+/// The refusal text for actions that must not run while a rename runs.
+pub fn running_reason() -> Option<String> {
+    running().then(|| "A rename is running; wait until it has finished (File > Rename files… shows it)".to_owned())
+}
+
+/// Why images must not be removed from the project now: a rename runs, or one of this project was interrupted (its
+/// files look missing until "Recover" has finished or reversed it).
+pub fn removal_blocked(c: &Ctx) -> Option<String> {
+    running_reason().or_else(|| log_of(c).and_then(|log| interrupted_message(&log)))
+}
+
+/// Closing the window or quitting while a rename runs: the rename is told to stop (every file is put back) and the
+/// text says to close again afterwards. `None` when nothing runs and the application may close.
+pub fn close_blocked() -> Option<String> {
+    if !running() {
+        return None;
+    }
+    ST.with(|s| {
+        if let Some(job) = s.borrow().job.as_ref() {
+            job.cancel();
+        }
+    });
+    Some("A rename is running: it is being stopped and put back. Close RawGraph again when it has finished.".to_owned())
+}
+
+fn log_for(project_uuid: &str) -> Result<PathBuf, String> {
+    ST.with(|s| s.borrow().root.as_deref().map(|r| log_path(r, project_uuid))).ok_or_else(|| "The application data folder is not known, so the rename log has no place; renaming is unavailable".to_owned())
+}
+
+fn log_of(c: &Ctx) -> Option<PathBuf> {
+    c.app.project.as_ref().and_then(|p| log_for(p.uuid()).ok())
 }
 
 fn activity(ui: &MainWindow, c: &Ctx, job_running: bool) -> Activity {
@@ -519,9 +618,10 @@ fn sheet_fields(ui: &MainWindow) -> SheetFields {
 }
 
 fn refresh_log(c: &Ctx) {
-    let Some(log) = ST.with(|s| log_of(c, &s.borrow().root)) else { return };
-    let problem = RenameLog::load(&log).err();
-    let state = log_state(&log);
+    let (state, problem) = match log_of(c) {
+        Some(log) => (log_state(&log), RenameLog::load(&log).err()),
+        None => ((false, 0), Some("the application data folder is not known".to_owned())),
+    };
     ST.with(|s| {
         let mut s = s.borrow_mut();
         s.log = state;
@@ -556,7 +656,18 @@ fn replan(ui: &MainWindow, c: &Ctx) {
         // A changed plan cancels the confirmation and the block-check acknowledgement.
         s.confirm = false;
         s.ack = false;
+        s.pending = false;
     });
+}
+
+/// Makes the plan now when a field changed within the last 150 ms. True when it did (the plan is new then).
+fn flush(ui: &MainWindow, c: &Ctx) -> bool {
+    let pending = ST.with(|s| std::mem::take(&mut s.borrow_mut().pending));
+    if pending {
+        replan(ui, c);
+        push(ui, c);
+    }
+    pending
 }
 
 /// Shows the state in the window.
@@ -568,18 +679,12 @@ fn push(ui: &MainWindow, c: &Ctx) {
     g.set_project_name(c.app.name.clone().into());
     ST.with(|s| {
         let s = s.borrow();
-        let act = activity(ui, c, s.job.is_some());
+        let job_running = s.job.is_some() || s.recover.is_some();
+        let act = activity(ui, c, job_running);
         let busy = refusal(&act);
         let needs_ack = uses_sheet(&g.get_template(), sheet_loaded);
         let (changes, blocked) = s.plan.as_ref().map_or((0, true), |p| (p.change_count(), p.blocked()));
-        let can_run = s.job.is_none()
-            && s.plan.is_some()
-            && !blocked
-            && changes > 0
-            && busy.is_none()
-            && (!needs_ack || s.ack)
-            && s.log.1 == 0
-            && s.log_error.is_none();
+        let can_run = !job_running && !s.pending && s.plan.is_some() && !blocked && changes > 0 && busy.is_none() && (!needs_ack || s.ack) && s.log.1 == 0 && s.log_error.is_none();
         let rows_model: Vec<RenameRow> = s
             .plan
             .as_ref()
@@ -621,19 +726,22 @@ fn push(ui: &MainWindow, c: &Ctx) {
         g.set_confirm(s.confirm);
         g.set_confirm_text(format!("Rename {changes} file(s) on disk now? Undo is kept in the rename log.").into());
         g.set_busy_text(busy.unwrap_or_default().into());
-        g.set_can_undo(s.log.0 && s.log.1 == 0 && s.job.is_none() && !s.log_error.is_some() && refusal(&act).is_none());
+        g.set_can_undo(s.log.0 && s.log.1 == 0 && !job_running && s.log_error.is_none() && refusal(&act).is_none());
         g.set_interrupted(s.log.1 as i32);
-        g.set_running(s.job.is_some());
+        g.set_running(job_running);
     });
 }
 
-/// File > Rename files…
+/// File > Rename files… While a rename runs the window opens in its running state (progress and Cancel).
 pub fn open(ui: &MainWindow, c: &Ctx) {
     if c.app.project.is_none() {
         return ui.set_status("Open a project first".into());
     }
-    let job_running = running();
-    if let Some(why) = refusal(&activity(ui, c, job_running)) {
+    if running() {
+        ui.global::<RenameUi>().set_open(true);
+        return push(ui, c);
+    }
+    if let Some(why) = refusal(&activity(ui, c, false)) {
         return ui.set_status(why.into());
     }
     ST.with(|s| s.borrow_mut().message = None);
@@ -643,12 +751,41 @@ pub fn open(ui: &MainWindow, c: &Ctx) {
     push(ui, c);
 }
 
-/// Refreshes what depends on the paths of the project after a job changed them.
-fn after_relink(ui: &MainWindow, c: &mut Ctx) {
+/// A project was shown (opened, created, switched): the caption sheet and the preview of the project before are gone;
+/// when this project has an interrupted rename the window opens with Recover, so nobody removes its "missing" files.
+pub fn project_shown(ui: &MainWindow, c: &Ctx) {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.sheet = None;
+        s.sheet_status = None;
+        s.plan = None;
+        s.blocks = None;
+        s.plan_error = None;
+        s.ack = false;
+        s.confirm = false;
+        s.message = None;
+        s.pending = false;
+    });
+    let g = ui.global::<RenameUi>();
+    g.set_open(false);
+    g.set_show_blocks(false);
+    refresh_log(c);
+    if c.app.project.is_some() && ST.with(|s| s.borrow().log.1) > 0 {
+        ui.set_status("A rename of this project was interrupted: use Recover in the Rename files window before anything else (files may look missing until then).".into());
+        replan(ui, c);
+        g.set_open(true);
+        push(ui, c);
+    }
+}
+
+/// Refreshes what depends on the paths of the project after a job changed them (or may have).
+fn after_relink(ui: &MainWindow, c: &mut Ctx, touch: bool) {
     if let Some(p) = c.app.project.as_ref() {
         c.provider.set_images(p.images());
     }
-    c.app.touch();
+    if touch {
+        c.app.touch();
+    }
     crate::refresh_gallery(ui, c);
     // Thumbnails that were being made from the old names are made again (finished tiles are kept: same images).
     if let Some(p) = c.app.project.as_ref() {
@@ -677,40 +814,120 @@ fn save_now(c: &mut Ctx) -> Option<String> {
     c.app.flush().err()
 }
 
-/// Collects the result of a running rename: the project follows (and is saved), or the error is shown.
+/// A job of a project that is not the open one (cannot happen while everything that switches projects waits for the
+/// job, but a result is never put into the wrong project): the stored project of the job is relinked and saved.
+fn finish_elsewhere(c: &mut Ctx, job: &RenameJob, result: Result<rawgraph_rename::RunReport, rawgraph_rename::RunError>) -> Result<Outcome, String> {
+    let mut p = c.app.library.load(&job.project).map_err(|e| format!("The project of the rename could not be loaded: {e}"))?;
+    let out = finish_job(&mut p, job, result)?;
+    if out.images > 0 {
+        c.app.library.save(&mut p, "Rename files").map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+/// Collects the result of a running rename or recovery: the project follows (and is saved), or the error is shown.
 fn poll(ui: &MainWindow, ctx: &Shared) {
     if !running() {
         return;
     }
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
+    poll_recover(ui, c);
+    poll_job(ui, c);
+}
+
+fn poll_job(ui: &MainWindow, c: &mut Ctx) {
     let (progress, result) = ST.with(|s| {
         let s = s.borrow();
         let Some(job) = s.job.as_ref() else { return (None, None) };
         match job.rx.try_recv() {
             Ok(r) => (None, Some(r)),
-            Err(std::sync::mpsc::TryRecvError::Empty) => (Some(job.progress()), None),
+            Err(std::sync::mpsc::TryRecvError::Empty) => (Some((job.progress(), job.undo)), None),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => (None, Some(Err(rawgraph_rename::RunError::Blocked("the rename thread stopped unexpectedly".into())))),
         }
     });
-    if let Some((done, total)) = progress {
+    if let Some(((done, total), undo)) = progress {
         let g = ui.global::<RenameUi>();
         g.set_frac(if total == 0 { 0.0 } else { (done as f32 / total as f32).clamp(0.0, 1.0) });
-        g.set_progress_text(format!("{} {done}/{total}", if ST.with(|s| s.borrow().job.as_ref().is_some_and(|j| j.undo)) { "Undoing" } else { "Renaming" }).into());
+        g.set_progress_text(format!("{} {done}/{total}", if undo { "Undoing" } else { "Renaming" }).into());
         return;
     }
     let Some(result) = result else { return };
     let Some(job) = ST.with(|s| s.borrow_mut().job.take()) else { return };
-    let outcome = match c.app.project.as_mut() {
-        Some(p) => finish_job(p, &job, result),
-        None => Err("No project is open".to_owned()),
+    let same = c.app.project.as_ref().is_some_and(|p| p.uuid() == job.project);
+    let outcome = if same {
+        match c.app.project.as_mut() {
+            Some(p) => finish_job(p, &job, result),
+            None => Err("No project is open".to_owned()),
+        }
+    } else {
+        finish_elsewhere(c, &job, result)
     };
     let mut message = outcome_message(job.undo, &outcome);
-    if let Ok(o) = &outcome {
-        if o.images > 0 {
-            after_relink(ui, c);
+    if same {
+        match &outcome {
+            Ok(o) => {
+                after_relink(ui, c, o.images > 0);
+                if o.images > 0 {
+                    if let Some(e) = save_now(c) {
+                        message = (true, format!("{} The project could not be saved ({e}); the rename log keeps the new names.", message.1));
+                    }
+                }
+            }
+            // The files may have been put back while the project could not follow: show what is really on disk.
+            Err(_) => {
+                if let Some(p) = c.app.project.as_mut() {
+                    p.refresh_missing();
+                }
+                after_relink(ui, c, false);
+            }
+        }
+    } else {
+        message.1.push_str(" (this was another project than the open one)");
+    }
+    ui.set_status(message.1.clone().into());
+    ST.with(|s| s.borrow_mut().message = Some(message));
+    refresh_log(c);
+    replan(ui, c);
+    ui.global::<RenameUi>().set_frac(0.0);
+    push(ui, c);
+}
+
+fn poll_recover(ui: &MainWindow, c: &mut Ctx) {
+    // None: no recovery; Some(None): still running; Some(Some(r)): finished.
+    let state = ST.with(|s| {
+        let s = s.borrow();
+        let job = s.recover.as_ref()?;
+        Some(match job.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("the recovery thread stopped unexpectedly".to_owned())),
+        })
+    });
+    let result = match state {
+        None => return,
+        Some(None) => {
+            let g = ui.global::<RenameUi>();
+            g.set_frac(0.0);
+            g.set_progress_text("Recovering an interrupted rename…".into());
+            return;
+        }
+        Some(Some(r)) => r,
+    };
+    let Some(job) = ST.with(|s| s.borrow_mut().recover.take()) else { return };
+    let same = c.app.project.as_ref().is_some_and(|p| p.uuid() == job.project);
+    let rec = match (result, c.app.project.as_mut()) {
+        (Ok(rep), Some(p)) if same => recover_apply(p, rep),
+        (Ok(_), _) => Recovered { text: "The files are in order, but another project is open now; open the project and run Recover again to relink it".to_owned(), followed: 0, failed: true },
+        (Err(e), _) => Recovered { text: e, followed: 0, failed: true },
+    };
+    let mut message = (rec.failed, format!("Recovery{}: {}", if rec.failed { " failed" } else { "" }, rec.text));
+    if same {
+        // Whatever the recovery moved, the project is saved when it followed at all (also after a partial success).
+        after_relink(ui, c, rec.followed > 0);
+        if rec.followed > 0 {
             if let Some(e) = save_now(c) {
-                message = (true, format!("{} The project could not be saved ({e}); the rename log keeps the new names.", message.1));
+                message = (true, format!("{} The project could not be saved ({e}).", message.1));
             }
         }
     }
@@ -722,38 +939,56 @@ fn poll(ui: &MainWindow, ctx: &Shared) {
     push(ui, c);
 }
 
+fn report(ui: &MainWindow, text: String) {
+    ST.with(|s| s.borrow_mut().message = Some((true, text.clone())));
+    ui.set_status(text.into());
+}
+
 /// File > Undo last rename (and the window's button): runs on its own thread like the rename.
 pub fn undo_command(ui: &MainWindow, c: &Ctx) {
     let Some(project) = c.app.project.as_ref() else { return ui.set_status("Open a project first".into()) };
-    let log = ST.with(|s| log_path(&s.borrow().root, project.uuid()));
-    let report = |text: String, ui: &MainWindow| {
-        ST.with(|s| s.borrow_mut().message = Some((true, text.clone())));
-        ui.set_status(text.into());
-    };
     if running() {
-        return report("Undo refused: another rename is running; wait until it has finished".to_owned(), ui);
+        return report(ui, "Undo refused: a rename is running; wait until it has finished".to_owned());
     }
+    let log = match log_for(project.uuid()) {
+        Ok(l) => l,
+        Err(e) => return report(ui, format!("Undo refused: {e}")),
+    };
     if let Some(why) = refusal(&activity(ui, c, false)) {
-        return report(format!("Undo refused: {why}"), ui);
+        return report(ui, format!("Undo refused: {why}"));
+    }
+    // A broken log or the log of another project is named before "nothing to undo".
+    if let Some(why) = log_refusal(project, &log, true) {
+        return report(ui, format!("Undo refused: {why}"));
     }
     if !log_state(&log).0 {
-        return report("Nothing to undo: no rename of this project is recorded".to_owned(), ui);
+        return report(ui, "Nothing to undo: no rename of this project is recorded".to_owned());
     }
-    if let Some(why) = log_refusal(project, &log, true) {
-        return report(format!("Undo refused: {why}"), ui);
+    match RenameJob::start(None, log, "undo".to_owned(), project.uuid().to_owned()) {
+        Ok(job) => {
+            ST.with(|s| {
+                let mut s = s.borrow_mut();
+                s.job = Some(job);
+                s.message = None;
+            });
+            ui.set_status("Undoing the last rename…".into());
+            push(ui, c);
+        }
+        Err(e) => report(ui, e),
     }
-    ST.with(|s| {
-        let mut s = s.borrow_mut();
-        s.job = Some(RenameJob::start(None, log, "undo".to_owned()));
-        s.message = None;
-    });
-    ui.set_status("Undoing the last rename…".into());
-    push(ui, c);
 }
 
 fn run(ui: &MainWindow, c: &Ctx) {
     let Some(project) = c.app.project.as_ref() else { return };
-    let log = ST.with(|s| log_path(&s.borrow().root, project.uuid()));
+    // A field changed a moment ago: the shown preview is not what would run.
+    if flush(ui, c) {
+        ST.with(|s| s.borrow_mut().message = Some((true, "The preview changed just now; check it and confirm again.".to_owned())));
+        return push(ui, c);
+    }
+    let log = match log_for(project.uuid()) {
+        Ok(l) => l,
+        Err(e) => return report(ui, e),
+    };
     refresh_log(c);
     let act = activity(ui, c, running());
     let checked = ST.with(|s| {
@@ -765,22 +1000,56 @@ fn run(ui: &MainWindow, c: &Ctx) {
         precheck(plan, &act, s.log, s.log_error.as_deref())
     });
     if let Err(why) = checked {
-        ST.with(|s| {
-            let mut s = s.borrow_mut();
-            s.message = Some((true, why));
-            s.confirm = false;
-        });
+        ST.with(|s| s.borrow_mut().confirm = false);
+        report(ui, why);
         return push(ui, c);
     }
-    ST.with(|s| {
-        let mut s = s.borrow_mut();
-        let Some(plan) = s.plan.clone() else { return };
-        let label = format!("{} file(s) in {}", plan.change_count(), c.app.name);
-        s.job = Some(RenameJob::start(Some(plan), log, label));
-        s.message = None;
-        s.confirm = false;
-    });
+    let Some(plan) = ST.with(|s| s.borrow().plan.clone()) else { return };
+    let label = format!("{} file(s) in {}", plan.change_count(), c.app.name);
+    match RenameJob::start(Some(plan), log, label, project.uuid().to_owned()) {
+        Ok(job) => ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.job = Some(job);
+            s.message = None;
+            s.confirm = false;
+        }),
+        Err(e) => ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.message = Some((true, e));
+            s.confirm = false;
+        }),
+    }
     push(ui, c);
+}
+
+/// "Recover": finishes or reverses the interrupted runs on its own thread (file work), then the project follows.
+fn recover_command(ui: &MainWindow, c: &Ctx) {
+    let Some(project) = c.app.project.as_ref() else { return };
+    if running() {
+        return report(ui, "Recovery refused: a rename is running; wait until it has finished".to_owned());
+    }
+    let log = match log_for(project.uuid()) {
+        Ok(l) => l,
+        Err(e) => return report(ui, format!("Recovery refused: {e}")),
+    };
+    if let Some(why) = refusal(&activity(ui, c, false)) {
+        return report(ui, format!("Recovery refused: {why}"));
+    }
+    if let Some(why) = log_refusal(project, &log, false) {
+        return report(ui, format!("Recovery refused: {why}"));
+    }
+    match RecoverJob::start(log, project.uuid().to_owned()) {
+        Ok(job) => {
+            ST.with(|s| {
+                let mut s = s.borrow_mut();
+                s.recover = Some(job);
+                s.message = None;
+            });
+            ui.set_status("Recovering an interrupted rename…".into());
+            push(ui, c);
+        }
+        Err(e) => report(ui, e),
+    }
 }
 
 fn load_sheet_now(ui: &MainWindow, c: &Ctx) {
@@ -812,31 +1081,34 @@ fn with(ui: &slint::Weak<MainWindow>, ctx: &Shared, f: impl FnOnce(&MainWindow, 
     f(&ui, &mut c);
 }
 
-/// Window closing: a running rename is stopped (every file is put back) and the result applied to the project, so
-/// the stored project and the disk agree.
-pub fn shutdown(c: &mut Ctx) {
-    let Some(job) = ST.with(|s| s.borrow_mut().job.take()) else { return };
-    job.cancel();
-    if let Ok(result) = job.rx.recv_timeout(Duration::from_secs(15)) {
-        if let Some(p) = c.app.project.as_mut() {
-            if finish_job(p, &job, result).is_ok_and(|o| o.images > 0) {
-                c.app.touch();
-            }
-        }
-    }
-}
-
-/// Wires the dialog and returns the progress timer (keep it alive). `root` is the application data folder.
-pub fn install(ui: &MainWindow, ctx: &Shared, root: PathBuf) -> slint::Timer {
-    ST.with(|s| s.borrow_mut().root = root);
+/// Wires the dialog and returns the progress timer (keep it alive). `root` is the application data folder (the undo
+/// logs live in `<root>/rename/`, one file per project, so they survive the project being saved or renamed); a root
+/// that is not known as an absolute path leaves renaming unavailable instead of writing the log relative to the
+/// current folder.
+pub fn install(ui: &MainWindow, ctx: &Shared, root: Option<PathBuf>) -> slint::Timer {
+    ST.with(|s| s.borrow_mut().root = normalize_root(root));
     let g = ui.global::<RenameUi>();
     g.on_edited({
         let (w, c) = (ui.as_weak(), ctx.clone());
         move || {
-            with(&w, &c, |ui, c| {
-                replan(ui, c);
-                push(ui, c);
-            })
+            ST.with(|s| {
+                let mut s = s.borrow_mut();
+                s.pending = true;
+                s.confirm = false;
+            });
+            if let Some(ui) = w.upgrade() {
+                let g = ui.global::<RenameUi>();
+                g.set_can_run(false);
+                g.set_confirm(false);
+            }
+            let (w, c) = (w.clone(), c.clone());
+            DEBOUNCE.with(|t| {
+                t.start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || {
+                    with(&w, &c, |ui, c| {
+                        flush(ui, c);
+                    })
+                })
+            });
         }
     });
     g.on_toggle_problems({
@@ -900,6 +1172,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared, root: PathBuf) -> slint::Timer {
         let (w, c) = (ui.as_weak(), ctx.clone());
         move || {
             with(&w, &c, |ui, c| {
+                flush(ui, c);
                 refresh_log(c);
                 push(ui, c);
                 if ui.global::<RenameUi>().get_can_run() {
@@ -928,33 +1201,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared, root: PathBuf) -> slint::Timer {
     });
     g.on_recover({
         let (w, c) = (ui.as_weak(), ctx.clone());
-        move || {
-            with(&w, &c, |ui, c| {
-                let Some(log) = ST.with(|s| log_of(c, &s.borrow().root)) else { return };
-                let act = activity(ui, c, running());
-                let result = match c.app.project.as_mut() {
-                    Some(p) => recover(p, &log, &act),
-                    None => Err("No project is open".to_owned()),
-                };
-                let message = match result {
-                    Ok((text, followed)) => {
-                        if followed > 0 {
-                            after_relink(ui, c);
-                            if let Some(e) = save_now(c) {
-                                ST.with(|s| s.borrow_mut().message = Some((true, format!("Recovery: the project could not be saved ({e})"))));
-                            }
-                        }
-                        (false, format!("Recovery: {text}"))
-                    }
-                    Err(e) => (true, format!("Recovery failed: {e}")),
-                };
-                ui.set_status(message.1.clone().into());
-                ST.with(|s| s.borrow_mut().message = Some(message));
-                refresh_log(c);
-                replan(ui, c);
-                push(ui, c);
-            })
-        }
+        move || with(&w, &c, |ui, c| recover_command(ui, c))
     });
     g.on_cancel(|| {
         ST.with(|s| {
@@ -981,8 +1228,6 @@ pub fn install(ui: &MainWindow, ctx: &Shared, root: PathBuf) -> slint::Timer {
             }
         }
     });
-    // Strings shown before the first open.
-    let _ = SharedString::default();
     timer
 }
 
@@ -1217,14 +1462,15 @@ mod tests {
         let (mut p, job, ids) = setup(tmp.path(), &["a.jpg", "b.jpg", "c.jpg"]);
         let log = tmp.path().join("t.rename-log.json");
         let plan = plan_for(&p, &ids, &counter_rules("J{counter}", 1, 2));
-        let j = RenameJob::start(Some(plan), log.clone(), "test".into());
+        let j = RenameJob::start(Some(plan), log.clone(), "test".into(), p.uuid().to_owned()).unwrap();
+        assert_eq!(j.project, p.uuid(), "the job knows its project");
         let result = j.rx.recv_timeout(Duration::from_secs(20)).expect("the rename thread answers");
         let (done, total) = j.progress();
         assert!(total > 0 && done == total, "progress reached its total ({done}/{total})");
         let out = finish_job(&mut p, &j, result).unwrap();
         assert_eq!((out.files, out.images), (3, 3));
         assert_eq!(names(&job), vec!["J01.jpg", "J02.jpg", "J03.jpg"]);
-        let u = RenameJob::start(None, log.clone(), "undo".into());
+        let u = RenameJob::start(None, log.clone(), "undo".into(), p.uuid().to_owned()).unwrap();
         assert!(u.undo);
         let result = u.rx.recv_timeout(Duration::from_secs(20)).unwrap();
         finish_job(&mut p, &u, result).unwrap();
@@ -1255,10 +1501,55 @@ mod tests {
         let log = tmp.path().join("r.rename-log.json");
         let plan = plan_for(&p, &ids, &counter_rules("R{counter}", 1, 1));
         run_sync(&mut p, &plan, &log).unwrap();
-        let (text, followed) = recover(&mut p, &log, &Activity::default()).unwrap();
-        assert_eq!(followed, 0, "{text}");
+        let rec = recover(&mut p, &log, &Activity::default()).unwrap();
+        assert_eq!((rec.followed, rec.failed), (0, false), "{}", rec.text);
         assert_eq!(names(&job), vec!["R1.jpg", "R2.jpg"]);
         assert!(recover(&mut p, &log, &Activity { scanning: true, ..Default::default() }).is_err(), "no recovery while a scan runs");
+    }
+
+    #[test]
+    fn a_partial_recovery_still_reports_what_followed_and_marks_the_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut p, job, ids) = setup(tmp.path(), &["a.jpg", "b.jpg"]);
+        let a = job.join("a.jpg");
+        let moved = job.join("a2.jpg");
+        std::fs::rename(&a, &moved).unwrap();
+        let report = |relink: Vec<Move>, stuck: usize| rawgraph_rename::RecoverReport { relink, completed_runs: 1, reverted_runs: 0, lines: vec!["one run finished".to_owned()], stuck_runs: stuck };
+        let mv = |old: &Path, new: &Path| Move { old: old.to_owned(), new: new.to_owned(), size: 1, exact_size: false };
+        // One run finished, another is stuck: the finished one is relinked and the result is a failure.
+        let rec = recover_apply(&mut p, report(vec![mv(&a, &moved)], 1));
+        assert_eq!(rec.followed, 1, "{}", rec.text);
+        assert!(rec.failed && rec.text.contains("could not be finished"), "{}", rec.text);
+        assert_eq!(p.image(ids[0]).unwrap().file_name(), "a2.jpg");
+        // The project cannot follow (the target is no file): nothing is changed, the failure is named.
+        let rec = recover_apply(&mut p, report(vec![mv(&moved, &job.join("nope.jpg"))], 0));
+        assert!(rec.failed && rec.followed == 0 && rec.text.contains("could not follow"), "{}", rec.text);
+        assert_eq!(p.image(ids[0]).unwrap().file_name(), "a2.jpg");
+        // Everything fine.
+        let rec = recover_apply(&mut p, report(Vec::new(), 0));
+        assert!(!rec.failed && rec.followed == 0);
+    }
+
+    #[test]
+    fn recovery_runs_on_its_thread_and_an_interrupted_log_blocks_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (p, _job, _ids) = setup(tmp.path(), &["a.jpg"]);
+        let log = tmp.path().join("none.rename-log.json");
+        assert!(interrupted_message(&log).is_none(), "no log, nothing interrupted");
+        let j = RecoverJob::start(log, p.uuid().to_owned()).unwrap();
+        assert_eq!(j.project, p.uuid());
+        let rep = j.rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+        assert!(rep.relink.is_empty() && rep.stuck_runs == 0);
+    }
+
+    #[test]
+    fn the_data_folder_must_be_absolute() {
+        assert_eq!(normalize_root(None), None);
+        assert_eq!(normalize_root(Some(PathBuf::new())), None, "an empty folder is not the current folder");
+        let abs = normalize_root(Some(PathBuf::from("rel-data"))).expect("a relative folder is made absolute");
+        assert!(abs.is_absolute() && abs.ends_with("rel-data"));
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(normalize_root(Some(tmp.path().to_owned())), Some(tmp.path().to_owned()));
     }
 
     #[test]

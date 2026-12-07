@@ -281,6 +281,12 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::export_nodes::open(ui, ctx, None);
         return;
     }
+    // Quitting while a rename runs: it is stopped first, the application is quit by the next request.
+    if action == Action::Quit {
+        if let Some(text) = crate::rename::close_blocked() {
+            return ui.set_status(text.into());
+        }
+    }
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
@@ -291,6 +297,9 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::MaskOverlay => crate::overlay::toggle(ui, c),
         Action::NewProject => {
+            if let Some(why) = crate::rename::running_reason() {
+                return ui.set_status(why.into());
+            }
             if let Err(e) = c.app.flush() {
                 return ui.set_status(e.into());
             }

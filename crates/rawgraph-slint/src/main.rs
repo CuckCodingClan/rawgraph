@@ -671,6 +671,7 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     ui.set_picking(false);
     panels::refresh(ui, &c.app, &mut c.panels);
     request_render(c);
+    rename::project_shown(ui, c);
 }
 
 /// Picks the Slint backend. Returns the `rawgraph-gpu` context when Slint renders through the wgpu
@@ -1169,10 +1170,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     source_controls::wire(&ui, &ctx);
     export_nodes::wire(&ui, &ctx);
     ui.window().on_close_requested({
-        let ctx = ctx.clone();
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {
+            // A running rename is stopped (every file is put back); the window stays until it has finished.
+            if let Some(text) = rename::close_blocked() {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_status(text.into());
+                }
+                return CloseRequestResponse::KeepWindowShown;
+            }
             clean_feed::shutdown();
-            if let Ok(mut c) = ctx.try_borrow_mut() { c.vcam.vcam.shutdown(); rename::shutdown(&mut c); }
+            if let Ok(mut c) = ctx.try_borrow_mut() { c.vcam.vcam.shutdown(); }
             if let Err(e) = ctx.borrow_mut().app.flush() {
                 eprintln!("{e}");
             }
@@ -1182,7 +1190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _capture_timer = capture::install(&ui, &ctx);
     let _vcam_timer = vcam::install(&ui, &ctx);
     let _export_timer = export::install(&ui, &ctx);
-    let _rename_timer = rename::install(&ui, &ctx, path.parent().map(PathBuf::from).unwrap_or_default());
+    let _rename_timer = rename::install(&ui, &ctx, path.parent().map(PathBuf::from));
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
