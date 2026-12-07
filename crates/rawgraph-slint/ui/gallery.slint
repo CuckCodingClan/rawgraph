@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, GalleryItem } from "types.slint";
 import { IconButton, Icons, PanelHeader, RgIcon } from "widgets.slint";
 import { GalleryState } from "gallery_state.slint";
+import { TimelapseState } from "timelapse.slint";
 
 component Chip inherits Rectangle {
     in property <string> text;
@@ -263,6 +264,9 @@ export component Gallery inherits Rectangle {
         width: root.width;
         height: root.height;
         key-pressed(event) => {
+            if (TimelapseState.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, event.modifiers.shift)) {
+                return accept;
+            }
             // Ctrl+A selects every listed image (Linux delivers "a", Windows the control character).
             if (event.modifiers.control && (event.text == "a" || event.text == "A" || event.text == "\u{1}")) {
                 GalleryState.select-all();

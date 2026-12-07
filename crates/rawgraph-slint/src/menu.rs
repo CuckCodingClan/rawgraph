@@ -111,6 +111,7 @@ pub static MENUS: &[Menu] = &[
             check("view.controls", "Controls"),
             check("view.metadata", "Metadata"),
             check("view.scopes", "Scopes"),
+            act("view.exposure-graph", "Exposure graph", ""),
             SEP,
             act("view.ws.single", "Workspace: Single", "Ctrl+Alt+1"),
             act("view.ws.dual", "Workspace: Dual", "Ctrl+Alt+2"),
@@ -179,6 +180,7 @@ pub enum Action {
     Shortcuts,
     About,
     RunExport,
+    ExposureGraph,
     ImportXmp,
     History,
     Recovery,
@@ -219,6 +221,7 @@ pub fn parse(id: &str) -> Option<Action> {
         "help.shortcuts" => Action::Shortcuts,
         "help.about" => Action::About,
         "file.run-export" => Action::RunExport,
+        "view.exposure-graph" => Action::ExposureGraph,
         "file.import-xmp" => Action::ImportXmp,
         "edit.history" => Action::History,
         "file.recovery" => Action::Recovery,
@@ -348,6 +351,10 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::export_nodes::open(ui, ctx, None);
         return;
     }
+    if action == Action::ExposureGraph {
+        crate::timelapse::toggle_graph(ui, ctx);
+        return;
+    }
     if action == Action::ImportXmp {
         crate::xmp::open(ui);
         return;
@@ -370,7 +377,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
-        Action::ProjectLibrary | Action::CleanFeed | Action::Workspace(_) | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ImportXmp | Action::History | Action::Recovery => {}
+        Action::ProjectLibrary | Action::CleanFeed | Action::Workspace(_) | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ImportXmp | Action::History | Action::Recovery | Action::ExposureGraph => {}
         Action::Export => crate::export::open(ui, c),
         Action::RenameFiles => crate::rename::open(ui, c),
         Action::UndoRename => crate::rename::undo_command(ui, c),
