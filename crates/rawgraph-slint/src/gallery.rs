@@ -336,12 +336,14 @@ pub fn count_text(shown: usize, total: usize) -> String {
 
 /// What a context-menu entry of a tile does (codes are the ones gallery.slint sends):
 /// 100..=105 rating 0..5, 110 pick, 111 reject, 112 unflag, 120 clear label, 121..=125 label,
-/// 200 reveal in the file manager, 210 remove from the project.
+/// 200 reveal in the file manager, 210 remove from the project, 220 locate the file, 221 relink the folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
     Command(Command),
     Reveal,
     Remove,
+    Locate,
+    RelinkFolder,
 }
 
 pub fn menu_action(code: i32) -> Option<MenuAction> {
@@ -354,6 +356,8 @@ pub fn menu_action(code: i32) -> Option<MenuAction> {
         121..=125 => MenuAction::Command(Command::ToggleLabel(label_from_index(code - 120)?)),
         200 => MenuAction::Reveal,
         210 => MenuAction::Remove,
+        220 => MenuAction::Locate,
+        221 => MenuAction::RelinkFolder,
         _ => return None,
     })
 }
@@ -586,6 +590,7 @@ mod tests {
         assert_eq!(menu_action(121), Some(MenuAction::Command(Command::ToggleLabel(ColorLabel::Red))));
         assert_eq!(menu_action(125), Some(MenuAction::Command(Command::ToggleLabel(ColorLabel::Purple))));
         assert_eq!((menu_action(200), menu_action(210)), (Some(MenuAction::Reveal), Some(MenuAction::Remove)));
+        assert_eq!((menu_action(220), menu_action(221)), (Some(MenuAction::Locate), Some(MenuAction::RelinkFolder)));
         assert_eq!((menu_action(106), menu_action(126), menu_action(0), menu_action(-1)), (None, None, None, None));
     }
 

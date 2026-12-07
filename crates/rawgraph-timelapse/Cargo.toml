@@ -1,0 +1,12 @@
+[package]
+name = "rawgraph-timelapse"
+description = "RawGraph timelapse maths: sequences, camera EV, Holy Grail, deflicker, keyframes, interpolation"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

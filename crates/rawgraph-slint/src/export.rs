@@ -540,6 +540,9 @@ fn start(ui: &MainWindow, ctx: &Shared) {
     if progress().running {
         return;
     }
+    if let Some(why) = crate::rename::running_reason() {
+        return ui.set_status(why.into());
+    }
     let Ok(c) = ctx.try_borrow() else { return };
     match build_run(&c, &options()) {
         Ok(run) => launch(ui, &c, run),
@@ -550,6 +553,9 @@ fn start(ui: &MainWindow, ctx: &Shared) {
 fn retry(ui: &MainWindow, ctx: &Shared) {
     if progress().running {
         return;
+    }
+    if let Some(why) = crate::rename::running_reason() {
+        return ui.set_status(why.into());
     }
     let Ok(c) = ctx.try_borrow() else { return };
     let Some(fin) = FINISHED.with(|f| f.borrow_mut().take()) else { return };

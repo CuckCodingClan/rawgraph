@@ -56,7 +56,7 @@ use serde::{Deserialize, Serialize};
 pub use fingerprint::{fingerprint_folder, FolderFingerprint};
 pub use history::HistoryEntry;
 pub use keywords::{add_to_list as add_keywords_to_list, count_keywords, remove_from_list as remove_keyword_from_list, KeywordCount, KeywordMatch};
-pub use recovery::{discard_recovery, list_recoveries, load_recovery, RecoveryInfo};
+pub use recovery::{discard_recovery, list_recoveries, load_recovery, recovery_file_for, RecoveryInfo};
 pub use thumbs::ThumbCache;
 pub use util::{content_hash, natural_cmp};
 pub use writemode::{always_rewrite, set_always_rewrite, write_mode, WriteChoice, WriteMode};

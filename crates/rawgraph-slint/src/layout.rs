@@ -4,6 +4,25 @@
 //! layout scales with the window. Slint only displays the values (`MainWindow` properties) and reports toggles and
 //! splitter drags; every rule lives here. The state is saved as `layout.json` in the data dir.
 
+/// Writes `text` to a temporary file next to `path` and puts it in place in one step: a crash never leaves a
+/// half-written file behind.
+pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// The panels that can be hidden from the top bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
@@ -51,6 +70,38 @@ impl Split {
             4 => Some(Split::Metadata),
             _ => None,
         }
+    }
+}
+
+/// The panel part of a layout (visibility and splitter fractions) as a workspace stores it: no window
+/// settings (zoom, colour management) and no clean-feed monitor, so applying a workspace never touches those.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PanelLayout {
+    pub gallery: bool,
+    /// The docked Scopes panel (a Scopes window has its own entry in the workspace).
+    pub scopes: bool,
+    pub metadata: bool,
+    pub controls: bool,
+    pub gallery_frac: f32,
+    pub right_frac: f32,
+    pub graph_frac: f32,
+    pub meta_max_frac: f32,
+    pub scopes_frac: f32,
+}
+
+impl Default for PanelLayout {
+    fn default() -> Self {
+        LayoutState::default().panels()
+    }
+}
+
+impl PanelLayout {
+    /// Every fraction inside its range (a file may come from an older or edited build).
+    pub fn sanitized(self) -> PanelLayout {
+        let mut s = LayoutState::default();
+        s.apply_panels(&self);
+        s.panels()
     }
 }
 
@@ -192,6 +243,35 @@ impl LayoutState {
         }
     }
 
+    /// The panel part of this layout.
+    pub fn panels(&self) -> PanelLayout {
+        PanelLayout {
+            gallery: self.gallery,
+            scopes: self.scopes,
+            metadata: self.metadata,
+            controls: self.controls,
+            gallery_frac: self.gallery_frac,
+            right_frac: self.right_frac,
+            graph_frac: self.graph_frac,
+            meta_max_frac: self.meta_max_frac,
+            scopes_frac: self.scopes_frac,
+        }
+    }
+
+    /// Takes over the panels of a workspace (clamped); zoom, colour management and clean feed stay as they are.
+    pub fn apply_panels(&mut self, p: &PanelLayout) {
+        self.gallery = p.gallery;
+        self.scopes = p.scopes;
+        self.metadata = p.metadata;
+        self.controls = p.controls;
+        self.gallery_frac = p.gallery_frac;
+        self.right_frac = p.right_frac;
+        self.graph_frac = p.graph_frac;
+        self.meta_max_frac = p.meta_max_frac;
+        self.scopes_frac = p.scopes_frac;
+        self.clamp_all();
+    }
+
     /// Shows or hides `panel`. Returns the new visibility.
     pub fn toggle(&mut self, panel: Panel) -> bool {
         let flag = match panel {
@@ -289,7 +369,7 @@ impl LayoutState {
     }
 
     pub fn save(&self, path: &std::path::Path) {
-        if let Err(e) = std::fs::write(path, self.to_json()) {
+        if let Err(e) = write_atomic(path, &self.to_json()) {
             eprintln!("layout not saved ({}): {e}", path.display());
         }
     }
@@ -493,6 +573,35 @@ mod tests {
         assert_eq!(LayoutState::load(&path), s);
         assert_eq!(LayoutState::load(&dir.join("missing.json")), LayoutState::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panels_round_trip_and_leave_the_other_settings_alone() {
+        let mut s = LayoutState::default();
+        s.toggle(Panel::Metadata);
+        s.drag(Split::Graph, 0.1);
+        s.zoom_percent = true;
+        s.click_zoom = 3.0;
+        s.clean_feed_monitor = Some("m".into());
+        let panels = s.panels();
+        let mut other = LayoutState { cm_enabled: false, ..LayoutState::default() };
+        other.apply_panels(&panels);
+        assert_eq!(other.panels(), panels);
+        assert!(!other.cm_enabled && !other.zoom_percent && other.clean_feed_monitor.is_none());
+        assert_eq!(PanelLayout::default(), LayoutState::default().panels());
+    }
+
+    #[test]
+    fn panel_layout_is_sanitized_and_reads_old_layout_files() {
+        let wild = PanelLayout { graph_frac: 9.0, gallery_frac: f32::NAN, scopes_frac: -1.0, ..PanelLayout::default() }.sanitized();
+        assert_eq!(wild.graph_frac, GRAPH_RANGE.1);
+        assert_eq!(wild.gallery_frac, GALLERY_RANGE.0);
+        assert_eq!(wild.scopes_frac, 0.0);
+        // A layout.json written before workspaces existed still loads, and its panels can be stored in a workspace.
+        let old = "{\"gallery\":false,\"scopes\":true,\"metadata\":true,\"controls\":true,\"graph_frac\":0.4}";
+        let l = LayoutState::from_json(old);
+        assert!(!l.gallery && l.panels().graph_frac == 0.4);
+        assert_eq!(serde_json::from_str::<PanelLayout>("{\"gallery\":false}").unwrap(), PanelLayout { gallery: false, ..PanelLayout::default() });
     }
 
     #[test]

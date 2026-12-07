@@ -11,6 +11,8 @@ pub struct MonitorInfo {
     pub name: String,
     pub rect: [i32; 4],
     pub primary: bool,
+    /// Device interface path of the monitor (stable while the display names are renumbered), where known.
+    pub device: Option<String>,
 }
 
 type Listener = Box<dyn Fn(&DisplayProfile)>;
@@ -62,6 +64,13 @@ fn read_profile(path: Result<Option<PathBuf>, String>) -> (DisplayProfile, Strin
 pub fn profile_for_monitor(id: &str) -> (DisplayProfile, String) { read_profile(profile_path(id)) }
 pub fn monitors() -> Vec<MonitorInfo> { platform::monitors() }
 pub fn monitor_of_window(w: &slint::Window) -> Option<String> { platform::monitor_of_window(w) }
+pub fn mouse_down() -> bool { platform::mouse_down() }
+
+/// Starts a re-announcement of the main window's profile (a window that borrowed the viewer profile gives it back).
+pub fn renotify() {
+    let p = LAST.with(|p| p.borrow().clone());
+    notify_main(&p);
+}
 
 pub struct ProfileWatch { key: Option<Key>, profile: DisplayProfile, note: String }
 impl Default for ProfileWatch {
@@ -108,7 +117,10 @@ mod platform {
                 text(&device.DeviceString)
             } else { id.clone() };
             let r = info.monitorInfo.rcMonitor;
-            let entry = MonitorInfo { id, name, rect: [r.left, r.top, r.right - r.left, r.bottom - r.top], primary: info.monitorInfo.dwFlags & 1 != 0 };
+            // EDD_GET_DEVICE_INTERFACE_NAME (1): DeviceID is the device path of the monitor.
+            let mut interface = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+            let device = (unsafe { EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut interface, 1) } != 0).then(|| text(&interface.DeviceID)).filter(|d| !d.is_empty());
+            let entry = MonitorInfo { id, name, rect: [r.left, r.top, r.right - r.left, r.bottom - r.top], primary: info.monitorInfo.dwFlags & 1 != 0, device };
             unsafe { &mut *(data as *mut Vec<MonitorInfo>) }.push(entry);
         }
         1
@@ -124,6 +136,13 @@ mod platform {
         let RawWindowHandle::Win32(handle) = handle.as_raw() else { return None };
         let monitor = unsafe { MonitorFromWindow(handle.hwnd.get() as _, MONITOR_DEFAULTTONEAREST) };
         info(monitor).map(|i| text(&i.szDevice))
+    }
+    /// True while a mouse button is held (a window is being dragged or resized). Both physical buttons count:
+    /// with swapped buttons the right one drags.
+    pub fn mouse_down() -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        let held = |vk: i32| (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0;
+        held(0x01) || held(0x02)
     }
     pub fn profile_path(id: &str) -> Result<Option<PathBuf>, String> {
         if id.is_empty() { return Ok(None); }
@@ -146,6 +165,7 @@ mod platform {
     use super::*;
     pub fn monitors() -> Vec<MonitorInfo> { Vec::new() }
     pub fn monitor_of_window(_: &slint::Window) -> Option<String> { None }
+    pub fn mouse_down() -> bool { false }
     pub fn profile_path(_: &str) -> Result<Option<PathBuf>, String> { Ok(None) }
 }
 

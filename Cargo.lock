@@ -5036,6 +5036,7 @@ version = "26.11.3"
 dependencies = [
  "rawgraph-io",
  "rawgraph-scopes",
+ "rawgraph-timelapse",
  "rayon",
  "serde",
  "serde_json",
@@ -5050,6 +5051,7 @@ dependencies = [
  "rawgraph-fx",
  "rawgraph-io",
  "rawgraph-scopes",
+ "rawgraph-timelapse",
  "rayon",
  "serde_json",
  "sha2",
@@ -5175,15 +5177,26 @@ dependencies = [
  "rawgraph-gpu",
  "rawgraph-io",
  "rawgraph-project",
+ "rawgraph-rename",
  "rawgraph-scope-prep",
  "rawgraph-scopes",
  "rawgraph-vcam",
  "rfd",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",
+ "tempfile",
  "wgpu",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rawgraph-timelapse"
+version = "26.11.3"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

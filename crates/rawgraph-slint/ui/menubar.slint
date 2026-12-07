@@ -93,6 +93,8 @@ export component AppMenuBar inherits Rectangle {
     in property <bool> show-controls;
     in property <bool> feed-open;
     in property <bool> mask-on;
+    in property <bool> scopes-window;
+    in property <bool> viewer-window;
     callback action(string);
     pure function is-checked(id: string) -> bool {
         return id == "view.gallery" ? root.show-gallery
@@ -102,6 +104,8 @@ export component AppMenuBar inherits Rectangle {
             : id == "view.clean-feed" ? root.feed-open
             : id == "view.missing-only" ? GalleryState.missing-only
             : id == "view.mask-overlay" ? root.mask-on
+            : id == "view.scopes-window" ? root.scopes-window
+            : id == "view.viewer-window" ? root.viewer-window
             : false;
     }
     min-width: row.preferred-width;

@@ -43,6 +43,7 @@ pub use graph::{
     CurveEntry, DataKind, Edge, Graph, GraphError, ImageId, Issue, Mode, NamedRange, Node, NodeData, NodeId, NodeKind, QueryMemo,
     OutputSpec, ParamKind, ParamSpec, PortType, Subgraph, CURVE_CHANNELS, GRAPH_FORMAT_VERSION, KEYWORD_OPS,
 };
+pub use graph::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
 pub use graph::{End, GroupDef, GroupPort, LevelEdge, MacroFile, Published, MACRO_FORMAT_VERSION, MAX_GROUP_DEPTH};
 pub use generator::{ColorStop, OpacityStop, GradientRamp};
 pub use tracking::{AnalysedFrame, AnalysedPose, Fnv, LineKind, StabilizeAnalysis, TrackLine, TrackPoint, TrackSet, MAX_ANALYSED_FRAMES, MAX_ANALYSIS_NOTES, MAX_TRACK_LINES, MAX_TRACK_POINTS};
