@@ -1236,6 +1236,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             graph_glue::commit(&mut c);
             if let Some(ui) = weak.upgrade() {
                 let c = &mut *c;
+                timelapse::reconcile_auto_keyframe(&ui, c);
                 sync_folders(&ui, c);
                 if c.collection.update(c.app.project.as_ref(), c.app.node, c.app.token) {
                     c.app.collection = c.collection.members(c.app.node).map(|m| (c.app.node.expect("membership has a node"), m.clone()));

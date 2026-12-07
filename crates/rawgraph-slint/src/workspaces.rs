@@ -21,7 +21,7 @@ use crate::display_profile::{self, MonitorInfo, ProfileWatch};
 use crate::layout::LayoutState;
 use crate::menu::Dynamic;
 use crate::workspace_model::{self as model, DisplayRef, DisplayTarget, Intent, Preset, Rescue, WindowRole, WindowSpec, WorkspaceSpec, WorkspaceStore};
-use crate::{request_render, CropState, MainWindow, ScopesState, ScopesWindow, Shared, ViewerWindow, WorkspaceRow, WorkspaceState};
+use crate::{request_render, CropState, MainWindow, ScopesState, ScopesWindow, Shared, TimelapseState, ViewerWindow, WorkspaceRow, WorkspaceState};
 
 // ------------------------------------------------------------------ secondary render output
 
@@ -637,6 +637,15 @@ fn mirror_viewer(ui: &MainWindow, v: &mut ViewerWin) {
         b.set_can_reset(a.get_can_reset());
     }
     v.crop_active = active;
+    // The Timelapse reference-area tool draws here too (its pointer goes to the main window's tool).
+    let (a, b) = (ui.global::<TimelapseState>(), w.global::<TimelapseState>());
+    b.set_rect_edit(a.get_rect_edit());
+    b.set_rect_visible(a.get_rect_visible());
+    b.set_rect_l(a.get_rect_l());
+    b.set_rect_t(a.get_rect_t());
+    b.set_rect_r(a.get_rect_r());
+    b.set_rect_b(a.get_rect_b());
+    b.set_rect_hot(a.get_rect_hot());
 }
 
 fn new_viewer_window(state: &State, ui: &MainWindow) -> Option<ViewerWin> {
@@ -673,6 +682,33 @@ fn new_viewer_window(state: &State, ui: &MainWindow) -> Option<ViewerWin> {
         move |percent, zoom| {
             if let Some(ui) = main.upgrade() {
                 ui.invoke_zoom_settings_changed(percent, zoom);
+            }
+        }
+    });
+    // Timelapse keys (K, Shift+K, Ctrl+Up / Down) and the reference-area tool act on the main window's state.
+    let tl = window.global::<TimelapseState>();
+    tl.on_key({
+        let main = main.clone();
+        move |text, ctrl, alt, meta, shift| {
+            let hit = main.upgrade().is_some_and(|ui| ui.global::<TimelapseState>().invoke_key(text, ctrl, alt, meta, shift));
+            mirror_viewer_now();
+            hit
+        }
+    });
+    tl.on_rect_grab({
+        let main = main.clone();
+        move |x, y, ix, iy, iw, ih| {
+            let hit = main.upgrade().is_some_and(|ui| ui.global::<TimelapseState>().invoke_rect_grab(x, y, ix, iy, iw, ih));
+            mirror_viewer_now();
+            hit
+        }
+    });
+    tl.on_rect_drag({
+        let main = main.clone();
+        move |kind, x, y, ix, iy, iw, ih| {
+            if let Some(ui) = main.upgrade() {
+                ui.global::<TimelapseState>().invoke_rect_drag(kind, x, y, ix, iy, iw, ih);
+                mirror_viewer_now();
             }
         }
     });

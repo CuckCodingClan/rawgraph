@@ -203,6 +203,8 @@ struct State {
     df_status: (String, bool),
     /// Residual of the last Deflicker run (the one metric shown on the card and in the graph summary).
     df_residual: Option<f32>,
+    /// The Timelapse node that run belongs to: another node shows neither its status nor its residual.
+    df_node: Option<NodeId>,
     /// The reference-area drag holds `App::gesture` (reset by `reconcile_gesture` when it is dropped).
     rect_gesture: bool,
     kf_mode: i32,
@@ -227,6 +229,7 @@ thread_local! {
         status: String::new(),
         df_status: (String::new(), false),
         df_residual: None,
+        df_node: None,
         rect_gesture: false,
         kf_mode: 0,
         tolerance: 0.15,
@@ -339,6 +342,12 @@ fn set_sliders(s: &TimelapseState<'_>, items: Vec<ParamItem>) {
 
 /// Pushes the editor card and the reference rectangle for the selected node (called with every Controls refresh).
 pub fn refresh(ui: &MainWindow, app: &App) {
+    refresh_card(ui, app);
+    // A detached viewer draws the reference area too.
+    crate::workspaces::mirror_viewer_now();
+}
+
+fn refresh_card(ui: &MainWindow, app: &App) {
     let s = ui.global::<TimelapseState>();
     let Some(node) = timelapse_node(app) else {
         s.set_card_shown(false);
@@ -381,7 +390,8 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     s.set_rect_set(d.reference_rect.is_some());
     let (busy, status, df, mode, tol, count, edit) = ST.with(|st| {
         let st = st.borrow();
-        (busy_flags(&st).1, st.status.clone(), st.df_status.clone(), st.kf_mode, st.tolerance, st.count, st.rect_edit)
+        let df = if st.df_node == Some(node) { st.df_status.clone() } else { (String::new(), false) };
+        (busy_flags(&st).1, st.status.clone(), df, st.kf_mode, st.tolerance, st.count, st.rect_edit)
     });
     s.set_busy(busy);
     s.set_status(status.into());
@@ -520,6 +530,7 @@ pub fn project_changed(ui: &MainWindow) {
         st.status.clear();
         st.df_status = (String::new(), false);
         st.df_residual = None;
+        st.df_node = None;
         st.rect_edit = false;
         st.rect_drag = None;
     });
@@ -549,11 +560,17 @@ fn fill_names(app: &App, series: &mut Series) {
 // ------------------------------------------------------------------ jobs
 
 fn start(ui: &MainWindow, c: &mut Ctx, ctx: &Shared, kind: JobKind) {
+    start_for(ui, c, ctx, kind, None);
+}
+
+/// [`start`] for the Timelapse node `node` (the re-measure after a run: the node may no longer be
+/// selected); `None` = the selected one.
+fn start_for(ui: &MainWindow, c: &mut Ctx, ctx: &Shared, kind: JobKind, node: Option<NodeId>) {
     if ST.with(|st| st.borrow().job.is_some()) {
         return;
     }
     let (Some(graph), Some(_)) = (c.app.graph().cloned(), c.app.project.as_ref()) else { return };
-    let tl_node = timelapse_node(&c.app).filter(|n| graph.input_of(*n, 0).is_some());
+    let tl_node = node.or_else(|| timelapse_node(&c.app)).filter(|n| graph.input_of(*n, 0).is_some());
     let tolerance = ST.with(|st| st.borrow().tolerance);
     let token = c.app.token;
     let (work, node, title) = match (kind, tl_node) {
@@ -712,7 +729,7 @@ fn finish(ui: &MainWindow, c: &mut Ctx, ctx: &Shared, job: &Job, msg: Msg) {
             ST.with(|st| {
                 let mut st = st.borrow_mut();
                 // One residual everywhere: the Deflicker run's (the analysis measures another metric).
-                s.residual = st.df_residual;
+                s.residual = st.df_residual.filter(|_| st.df_node == Some(node));
                 st.series = Some(s);
                 // The series is current for the graph as it is now; an edit made by this job moved it on.
                 st.series_token = (!changed && job.token == c.app.token).then_some(job.token);
@@ -731,6 +748,7 @@ fn finish(ui: &MainWindow, c: &mut Ctx, ctx: &Shared, job: &Job, msg: Msg) {
                     let mut st = st.borrow_mut();
                     st.df_status = (text, run.converged);
                     st.df_residual = Some(run.residual);
+                    st.df_node = Some(node);
                     st.status = "Deflicker offsets stored and switched on".to_owned();
                     if let Some(s) = st.series.as_mut().filter(|s| s.node == Some(node)) {
                         s.residual = Some(run.residual);
@@ -740,7 +758,7 @@ fn finish(ui: &MainWindow, c: &mut Ctx, ctx: &Shared, job: &Job, msg: Msg) {
                 edited(ui, c, node, changed);
                 if remeasure {
                     // The After and Target curves belong to the old offsets: measure them again.
-                    start(ui, c, ctx, JobKind::Graph);
+                    start_for(ui, c, ctx, JobKind::Graph, Some(node));
                 }
             }
         }
@@ -763,10 +781,34 @@ fn set_keyframe(ui: &MainWindow, c: &mut Ctx, on: Option<bool>) -> bool {
     }
     let on = on.unwrap_or(!keys.contains(&image));
     if let Some(new) = tg::with_keyframe(&keys, image, on) {
-        edit_node(&mut c.app, node, |d| d.keyframes = new);
+        // A new key keeps the picture as shown (the interpolated values become the key's own); a removed
+        // key drops them, so the image follows the curve again instead of staying a one-frame outlier.
+        if on {
+            c.app.freeze_for_keyframe(node, image);
+        } else {
+            c.app.clear_keyframe_values(node, image);
+        }
+        if !edit_node(&mut c.app, node, |d| d.keyframes = new) {
+            c.app.touch();
+        }
         edited(ui, c, node, true);
+        crate::refresh_params(ui, &c.app);
     }
     true
+}
+
+/// Called from the app's timer: an edit made the viewed image a keyframe by itself
+/// (`App::prepare_param_edit`). Brings the rows (no longer interpolated), the graph markers and the
+/// status line up to date.
+pub fn reconcile_auto_keyframe(ui: &MainWindow, c: &mut Ctx) {
+    let Some(node) = c.app.take_auto_keyframe() else { return };
+    edited(ui, c, node, false);
+    // In place, not rebuilt: the slider that made the key may still be dragged (same rows, new flags).
+    for (i, row) in c.app.params().iter().enumerate() {
+        crate::update_param_row(ui, i, row);
+    }
+    let text = c.app.status.clone();
+    crate::graph_glue::say(ui, c, text);
 }
 
 fn step_key(ui: &MainWindow, c: &mut Ctx, dir: i32) -> bool {

@@ -151,13 +151,16 @@ pub struct App {
     pub last_save: Option<(Instant, String)>,
     /// Query memo of the open project, dropped with every edit (`token`) and project change.
     queries: RefCell<Option<QueryCache>>,
+    /// Set when an edit made the viewed image a keyframe by itself (see [`App::prepare_param_edit`]):
+    /// the Timelapse node, taken by the UI timer to refresh the rows, the graph and the status line.
+    auto_keyframe: Option<NodeId>,
     /// The saved state the next revision's summary is compared against (History window).
     pub baseline: Option<crate::revisions::Baseline>,
 }
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), live_enabled: true, last_save: None, queries: RefCell::new(None), baseline: None }
+        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), live_enabled: true, last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None }
     }
 
     /// True while the members of the viewer's node are not known yet (a node was just selected and
@@ -512,32 +515,74 @@ impl App {
 
     /// [`App::set_params`] for an explicit node and image (a drag that started on them).
     pub fn set_params_for(&mut self, node: NodeId, image: ImageId, items: &[(&str, f32)]) -> Option<Vec<f32>> {
-        let auto = self.auto_keyframe_plan(node, image);
-        let g = &mut self.project.as_mut()?.graph;
-        g.node(node)?;
-        if let Some((timelapse, frozen)) = auto {
-            for (id, name, v) in frozen {
-                if let Some(n) = g.node_mut(id) {
-                    n.set_param(&name, image, v);
-                }
-            }
-            if let Some(mut d) = g.timelapse_data(timelapse).cloned() {
-                d.keyframes.push(image);
-                g.set_timelapse_data(timelapse, d);
-            }
-        }
-        let n = g.node_mut(node)?;
+        self.graph()?.node(node)?;
+        // Only when one of the names is a parameter of the node: an edit that stores nothing sets no keyframe.
+        let known = self.graph()?.node(node)?.param_specs().iter().any(|s| items.iter().any(|(n, _)| *n == s.name));
+        let keyed = known && self.prepare_param_edit(node, image);
+        let n = self.project.as_mut()?.graph.node_mut(node)?;
         let mut stored = Vec::with_capacity(items.len());
         let mut any = false;
         for (name, value) in items {
             any |= n.set_param(name, image, *value);
             stored.push(n.param(name, image));
         }
-        if !any {
+        if !any && !keyed {
             return None;
         }
         self.touch();
-        Some(stored)
+        any.then_some(stored)
+    }
+
+    /// Call before writing a parameter (or layer setting) of `node` for `image` by any path. On an
+    /// interpolated image behind a Timelapse node it makes the image a keyframe of that node and
+    /// freezes the values shown there (of every node behind the same Timelapse node) as the image's
+    /// own, so the edit bends the curve instead of leaving a one-frame outlier. True when it did; the
+    /// caller then stores its edit and calls `touch` (one undo step together).
+    pub fn prepare_param_edit(&mut self, node: NodeId, image: ImageId) -> bool {
+        let Some((timelapse, frozen)) = self.auto_keyframe_plan(node, image) else { return false };
+        let Some(g) = self.project.as_mut().map(|p| &mut p.graph) else { return false };
+        let Some(mut d) = g.timelapse_data(timelapse).cloned() else { return false };
+        d.keyframes.push(image);
+        // The core may refuse (keyframe limit): then nothing is frozen either.
+        if !g.set_timelapse_data(timelapse, d) || !g.timelapse_data(timelapse).is_some_and(|d| d.keyframes.contains(&image)) {
+            return false;
+        }
+        for (id, name, v) in frozen {
+            if let Some(n) = g.node_mut(id) {
+                n.set_param(&name, image, v);
+            }
+        }
+        self.auto_keyframe = Some(timelapse);
+        self.status = "This image is now a keyframe: its shown values became its own".to_owned();
+        true
+    }
+
+    /// The Timelapse node an edit just made a keyframe for (once).
+    pub fn take_auto_keyframe(&mut self) -> Option<NodeId> {
+        self.auto_keyframe.take()
+    }
+
+    /// Before the keyframe `image` of `timelapse` is removed: drops the image's own parameter values on
+    /// the nodes behind that Timelapse node (they were the keyframe's values; left alone they would be
+    /// a one-frame outlier). Own edit data (strokes, curves, ...) stays. True when something was dropped.
+    pub fn clear_keyframe_values(&mut self, timelapse: NodeId, image: ImageId) -> bool {
+        let Some(g) = self.graph() else { return false };
+        let behind: Vec<NodeId> = g.nodes().filter(|n| n.id != timelapse && n.mode == Mode::Individual && timelapse_upstream(g, n.id) == Some(timelapse)).map(|n| n.id).collect();
+        let Some(g) = self.project.as_mut().map(|p| &mut p.graph) else { return false };
+        let mut any = false;
+        for id in behind {
+            let Some(n) = g.node_mut(id) else { continue };
+            if !n.has_individual(image) {
+                continue;
+            }
+            let data = n.has_individual_data(image).then(|| n.data(image).cloned()).flatten();
+            n.clear_individual(image);
+            if data.is_some() {
+                n.set_data(image, data);
+            }
+            any = true;
+        }
+        any
     }
 
     /// When editing `node` for `image` would leave a one-frame outlier: the Timelapse node that gets
@@ -557,19 +602,36 @@ impl App {
         if data.keyframes.is_empty() || data.keyframes.contains(&image) || !self.timelapse_sequence(timelapse).contains(&image) {
             return None;
         }
+        Some((timelapse, self.freeze_plan(timelapse, image)))
+    }
+
+    /// The values shown for `image` that differ from what is stored, on every node `timelapse`
+    /// interpolates (one behind another Timelapse node keeps its own curve).
+    fn freeze_plan(&self, timelapse: NodeId, image: ImageId) -> Vec<(NodeId, String, f32)> {
+        let Some(g) = self.graph() else { return Vec::new() };
         let mut frozen = Vec::new();
-        for other in g.nodes() {
-            let Some(r) = self.shown_node(other.id, image) else { continue };
-            if let Cow::Owned(r) = r {
-                for spec in other.param_specs() {
-                    let v = r.param(spec.name, image);
-                    if (v - other.param(spec.name, image)).abs() > 1e-6 {
-                        frozen.push((other.id, spec.name.to_owned(), v));
-                    }
+        for other in g.nodes().filter(|o| timelapse_upstream(g, o.id) == Some(timelapse)) {
+            let Some(Cow::Owned(r)) = self.shown_node(other.id, image) else { continue };
+            for spec in other.param_specs() {
+                let v = r.param(spec.name, image);
+                if (v - other.param(spec.name, image)).abs() > 1e-6 {
+                    frozen.push((other.id, spec.name.to_owned(), v));
                 }
             }
         }
-        Some((timelapse, frozen))
+        frozen
+    }
+
+    /// Before `image` becomes a keyframe of `timelapse` by hand (K): stores the values shown there as
+    /// the image's own, so the picture does not jump to the All values. Call before adding the key.
+    pub fn freeze_for_keyframe(&mut self, timelapse: NodeId, image: ImageId) {
+        let frozen = self.freeze_plan(timelapse, image);
+        let Some(g) = self.project.as_mut().map(|p| &mut p.graph) else { return };
+        for (id, name, v) in frozen {
+            if let Some(n) = g.node_mut(id) {
+                n.set_param(&name, image, v);
+            }
+        }
     }
 
     pub fn node_title(&self) -> String {
@@ -640,8 +702,9 @@ impl App {
 }
 
 /// The nearest Timelapse node upstream of `node` that is not bypassed (same search as the core's
-/// interpolation: breadth first, lowest node id first).
-fn timelapse_upstream(g: &Graph, node: NodeId) -> Option<NodeId> {
+/// interpolation: breadth first, lowest node id first). Keep in step with
+/// `rawgraph_core::graph::timelapse` (private there); `pub(crate)` for the Timelapse card.
+pub(crate) fn timelapse_upstream(g: &Graph, node: NodeId) -> Option<NodeId> {
     let mut seen = std::collections::BTreeSet::from([node]);
     let mut queue = std::collections::VecDeque::from([node]);
     while let Some(cur) = queue.pop_front() {
@@ -1004,6 +1067,54 @@ mod tests {
         app.image = Some(ids[0]);
         assert!(app.set_param("ev", 0.5).is_some());
         assert_eq!(app.graph().unwrap().timelapse_data(tl).unwrap().keyframes.len(), 3);
+    }
+
+    #[test]
+    fn a_hand_keyframe_keeps_the_picture_and_removing_it_drops_the_values() {
+        let (mut app, ids, exposure, tl) = timelapse_project("tl-handkey");
+        let shown = |app: &App, i: ImageId| app.shown_node(exposure, i).map_or(-9.0, |n| n.param("ev", i));
+        let before = shown(&app, ids[1]);
+        assert!(before > 0.2 && before < 1.8);
+        // K: the interpolated value becomes b's own before b becomes a key.
+        app.freeze_for_keyframe(tl, ids[1]);
+        let g = &mut app.project.as_mut().unwrap().graph;
+        let mut d = g.timelapse_data(tl).unwrap().clone();
+        d.keyframes.push(ids[1]);
+        assert!(g.set_timelapse_data(tl, d.clone()));
+        app.touch();
+        assert!((shown(&app, ids[1]) - before).abs() < 1e-5, "no jump");
+        // Shift+K: the own value goes, b follows the curve again.
+        assert!(app.clear_keyframe_values(tl, ids[1]));
+        d.keyframes.retain(|k| *k != ids[1]);
+        assert!(app.project.as_mut().unwrap().graph.set_timelapse_data(tl, d));
+        app.touch();
+        assert!(!app.graph().unwrap().node(exposure).unwrap().has_individual(ids[1]));
+        assert!((shown(&app, ids[1]) - before).abs() < 1e-5, "back on the curve");
+    }
+
+    #[test]
+    fn an_edit_freezes_only_the_nodes_of_its_own_timelapse_node() {
+        let (mut app, ids, exposure, tl) = timelapse_project("tl-two");
+        // Exposure -> second Timelapse -> Noise reduction (Individual, its own keys on a and c).
+        let g = &mut app.project.as_mut().unwrap().graph;
+        let tl2 = g.add_node(NodeKind::Timelapse, [300.0, 0.0]);
+        let nr = g.add_node(NodeKind::NoiseReduction, [400.0, 0.0]);
+        g.connect(exposure, tl2, 0).unwrap();
+        g.connect(tl2, nr, 0).unwrap();
+        g.set_group_mode(nr, Mode::Individual);
+        let name = g.node(nr).unwrap().param_specs().iter().find(|s| matches!(s.kind, rawgraph_core::ParamKind::Continuous)).map(|s| s.name).unwrap();
+        let (lo, hi) = { let sp = g.node(nr).unwrap().param_spec(name).unwrap(); (sp.min, sp.max) };
+        let n = g.node_mut(nr).unwrap();
+        n.set_param(name, ids[0], lo);
+        n.set_param(name, ids[2], hi);
+        assert!(g.set_timelapse_data(tl2, rawgraph_core::TimelapseData { keyframes: vec![ids[0], ids[2]], ..Default::default() }));
+        app.touch();
+        app.image = Some(ids[1]);
+        assert!(app.set_param("ev", 1.5).is_some());
+        assert!(app.graph().unwrap().timelapse_data(tl).unwrap().keyframes.contains(&ids[1]));
+        assert!(!app.graph().unwrap().node(nr).unwrap().has_individual(ids[1]), "the node behind the other Timelapse node keeps its curve");
+        assert_eq!(app.take_auto_keyframe(), Some(tl));
+        assert_eq!(app.take_auto_keyframe(), None);
     }
 
     #[test]
