@@ -1316,8 +1316,28 @@ mod tests {
         let mut next = Intent::from_spec(&Preset::DualScopesClean.spec());
         next.adopt_placement(&intent);
         let a = next.reconcile(&m, Some(0));
+        // Three displays: the viewer stays on 2. The clean feed (fullscreen) never goes onto the main window's
+        // display, so it takes display 3 and the Scopes window (a normal window) moves next to the main window.
+        assert!(a.iter().all(|x| x.role != WindowRole::Viewer), "the viewer stays where it is");
+        let feed = a.iter().find(|x| x.role == WindowRole::CleanFeed).expect("the clean feed is new");
+        assert_eq!(feed.placement.monitor(), Some(2));
+        let scopes = a.iter().find(|x| x.role == WindowRole::Scopes).expect("the scopes make room");
+        assert_eq!(scopes.placement.monitor(), Some(0));
+        assert_eq!(a.len(), 2);
+    }
+
+    #[test]
+    fn with_enough_displays_only_the_clean_feed_is_new() {
+        let mut m = setup();
+        m.push(mon("d4", "Fourth", [6400, 0, 1920, 1080], false));
+        let mut intent = Intent::from_spec(&Preset::DualScopes.spec());
+        intent.reconcile(&m, Some(0));
+        let mut next = Intent::from_spec(&Preset::DualScopesClean.spec());
+        next.adopt_placement(&intent);
+        let a = next.reconcile(&m, Some(0));
         assert_eq!(a.len(), 1, "only the clean feed is new");
         assert_eq!(a[0].role, WindowRole::CleanFeed);
+        assert_eq!(a[0].placement.monitor(), Some(3));
     }
 
     #[test]
