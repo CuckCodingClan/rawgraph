@@ -121,6 +121,19 @@ impl Curve {
         Curve { xs, ys, m, interp, scale }
     }
 
+    /// The range the curve may take at `x`: the values of the two keys around it (the end key outside).
+    fn bounds(&self, x: f64) -> (f64, f64) {
+        let n = self.xs.len();
+        if x <= self.xs[0] {
+            return (self.ys[0], self.ys[0]);
+        }
+        if x >= self.xs[n - 1] {
+            return (self.ys[n - 1], self.ys[n - 1]);
+        }
+        let k = self.xs.partition_point(|v| *v <= x) - 1;
+        (self.ys[k].min(self.ys[k + 1]), self.ys[k].max(self.ys[k + 1]))
+    }
+
     fn base(&self, x: f64) -> f64 {
         let n = self.xs.len();
         if n == 1 || x <= self.xs[0] {
@@ -133,7 +146,7 @@ impl Curve {
         let (x0, x1, y0, y1) = (self.xs[k], self.xs[k + 1], self.ys[k], self.ys[k + 1]);
         let h = x1 - x0;
         let t = (x - x0) / h;
-        match self.interp {
+        let v = match self.interp {
             Interp::Hold => y0,
             Interp::Linear => y0 + (y1 - y0) * t,
             Interp::Ease => y0 + (y1 - y0) * smoothstep(t),
@@ -141,39 +154,88 @@ impl Curve {
                 let (t2, t3) = (t * t, t * t * t);
                 (2.0 * t3 - 3.0 * t2 + 1.0) * y0 + (t3 - 2.0 * t2 + t) * h * self.m[k] + (-2.0 * t3 + 3.0 * t2) * y1 + (t3 - t2) * h * self.m[k + 1]
             }
+        };
+        // Mired and log values must stay positive (they become kelvin / a quantity again): a spline
+        // that swings out may not leave the range of its neighbours there.
+        if self.interp == Interp::CatmullRom && matches!(self.scale, Scale::Mired | Scale::Log) {
+            return v.clamp(y0.min(y1), y0.max(y1));
         }
+        v
     }
 
-    fn value(&self, idx: usize, n: usize, smoothing: f32) -> f32 {
+    /// Gaussian-smoothed base at `i` (mirrored ends); `at(j)` is the base at frame `j`.
+    fn smooth_at(i: usize, n: usize, kernel: &[f64], at: &dyn Fn(usize) -> f64) -> f64 {
+        let radius = (kernel.len() / 2) as isize;
+        let (mut sum, mut wsum) = (0.0, 0.0);
+        for (k, w) in kernel.iter().enumerate() {
+            sum += w * at(mirror(i as isize + k as isize - radius, n));
+            wsum += w;
+        }
+        sum / wsum
+    }
+
+    fn kernel(sigma: f64) -> Vec<f64> {
+        let radius = (sigma * 3.0).ceil() as isize;
+        (-radius..=radius).map(|k| (-(k as f64).powi(2) / (2.0 * sigma * sigma)).exp()).collect()
+    }
+
+    /// Smoothing parameters: `Some((s, sigma, pin))`, or `None` when the plain curve is meant.
+    fn smoothing_params(&self, smoothing: f32, n: usize) -> Option<(f64, f64, f64)> {
         let s = if smoothing.is_finite() { smoothing.clamp(0.0, 1.0) as f64 } else { 0.0 };
         let keys = self.xs.len();
-        if s <= 0.0 || keys < 2 {
-            return inverse(self.scale, self.base(idx as f64));
+        if s <= 0.0 || keys < 2 || n == 0 {
+            return None;
         }
         let gap = (self.xs[keys - 1] - self.xs[0]) / (keys - 1) as f64;
         let sigma = s * gap * 0.5;
-        let base = self.base(idx as f64);
-        if sigma < 1e-3 || n == 0 {
-            return inverse(self.scale, base);
+        if sigma < 1e-3 {
+            return None;
         }
-        let radius = (sigma * 3.0).ceil() as isize;
-        let (mut sum, mut wsum) = (0.0, 0.0);
-        for k in -radius..=radius {
-            let w = (-(k as f64).powi(2) / (2.0 * sigma * sigma)).exp();
-            let j = mirror(idx as isize + k, n);
-            sum += w * self.base(j as f64);
-            wsum += w;
-        }
-        let smooth = sum / wsum;
-        let dist = {
-            let p = self.xs.partition_point(|v| *v < idx as f64);
-            let a = if p < keys { (self.xs[p] - idx as f64).abs() } else { f64::MAX };
-            let b = if p > 0 { (idx as f64 - self.xs[p - 1]).abs() } else { f64::MAX };
-            a.min(b)
-        };
         let pin = ((1.0 - s) / (1.0 - SMOOTHING_RELEASE_FROM as f64)).clamp(0.0, 1.0);
-        let taper = 1.0 + (smoothstep(dist / sigma) - 1.0) * pin;
-        inverse(self.scale, base + (smooth - base) * s * taper)
+        Some((s, sigma, pin))
+    }
+
+    /// The curve at every frame, smoothed when asked. Smoothing folds the Gaussian kernel once over the
+    /// sampled curve (O(n * kernel)) and adds `D`, the PCHIP through the per-key differences
+    /// `base - smooth`, so the keys keep their values while the pin holds and the curve does not pump
+    /// around them. The result is blended with the plain curve, clamped between the neighbouring keys
+    /// and, for the modes whose segments are monotone, made monotone again inside every segment.
+    fn series(&self, n: usize, smoothing: f32) -> Vec<f32> {
+        let Some((s, sigma, pin)) = self.smoothing_params(smoothing, n) else {
+            return (0..n).map(|i| inverse(self.scale, self.base(i as f64))).collect();
+        };
+        let kernel = Curve::kernel(sigma);
+        let base: Vec<f64> = (0..n).map(|i| self.base(i as f64)).collect();
+        let at = |j: usize| base[j];
+        let smooth: Vec<f64> = (0..n).map(|i| Curve::smooth_at(i, n, &kernel, &at)).collect();
+        let keys = self.xs.len();
+        let diffs: Vec<f64> = (0..keys).map(|k| self.ys[k] - smooth[(self.xs[k] as usize).min(n - 1)]).collect();
+        let correction = Curve { xs: self.xs.clone(), ys: diffs.clone(), m: tangents(&self.xs, &diffs, Interp::Pchip), interp: Interp::Pchip, scale: Scale::Linear };
+        let mut out: Vec<f64> = (0..n)
+            .map(|i| {
+                let smoothed = smooth[i] + correction.base(i as f64) * pin;
+                let v = base[i] + (smoothed - base[i]) * s;
+                let (lo, hi) = self.bounds(i as f64);
+                v.clamp(lo, hi)
+            })
+            .collect();
+        if matches!(self.interp, Interp::Linear | Interp::Hold | Interp::Ease | Interp::Pchip) {
+            for k in 0..keys - 1 {
+                let (a, b) = (self.xs[k] as usize, (self.xs[k + 1] as usize).min(n - 1));
+                let rising = self.ys[k + 1] >= self.ys[k];
+                for i in a + 1..=b.max(a) {
+                    if i < n {
+                        out[i] = if rising { out[i].max(out[i - 1]) } else { out[i].min(out[i - 1]) };
+                    }
+                }
+                // Do not let the running extreme overshoot the end key of the segment.
+                let (lo, hi) = (self.ys[k].min(self.ys[k + 1]), self.ys[k].max(self.ys[k + 1]));
+                for v in &mut out[a.min(n - 1)..=b] {
+                    *v = v.clamp(lo, hi);
+                }
+            }
+        }
+        out.into_iter().map(|y| inverse(self.scale, y)).collect()
     }
 }
 
@@ -225,12 +287,18 @@ fn tangents(xs: &[f64], ys: &[f64], interp: Interp) -> Vec<f64> {
 }
 
 /// Value of the curve through `keys` at frame `idx` of a sequence of `n` frames. `keys` need not be
-/// sorted; an empty list gives 0.
+/// sorted; an empty list gives 0. With smoothing this builds the whole [`series`] (O(n * kernel)).
 pub fn sample(keys: &[(usize, f32)], n: usize, idx: usize, interp: Interp, scale: Scale, smoothing: f32) -> f32 {
     if keys.is_empty() {
         return 0.0;
     }
-    Curve::new(keys, interp, scale).value(idx.min(n.saturating_sub(1)), n, smoothing)
+    let c = Curve::new(keys, interp, scale);
+    let i = idx.min(n.saturating_sub(1));
+    if c.smoothing_params(smoothing, n).is_none() {
+        return inverse(c.scale, c.base(i as f64));
+    }
+    // Smoothing needs the whole curve; callers that sample many frames should use `series` once.
+    c.series(n, smoothing)[i]
 }
 
 /// The curve at every frame `0..n`.
@@ -238,8 +306,7 @@ pub fn series(keys: &[(usize, f32)], n: usize, interp: Interp, scale: Scale, smo
     if keys.is_empty() {
         return vec![0.0; n];
     }
-    let c = Curve::new(keys, interp, scale);
-    (0..n).map(|i| c.value(i, n, smoothing)).collect()
+    Curve::new(keys, interp, scale).series(n, smoothing)
 }
 
 #[cfg(test)]
@@ -330,7 +397,7 @@ mod tests {
         let k = [(0, 0.0), (20, 10.0), (40, 0.0)];
         let plain = sample(&k, 41, 19, Interp::Linear, Scale::Linear, 0.0);
         let smooth = sample(&k, 41, 19, Interp::Linear, Scale::Linear, 0.8);
-        assert!(smooth < plain, "{smooth} {plain}");
+        assert!((smooth - plain).abs() > 1e-3 && smooth <= 10.0, "{smooth} {plain}");
         assert!((sample(&k, 41, 20, Interp::Linear, Scale::Linear, 0.8) - 10.0).abs() < 1e-4);
         // Full smoothing may move the key itself.
         assert!(sample(&k, 41, 20, Interp::Linear, Scale::Linear, 1.0) < 9.9);
@@ -361,5 +428,43 @@ mod tests {
         assert_eq!(serde_json::to_string(&Interp::CatmullRom).unwrap(), "\"CatmullRom\"");
         assert_eq!(serde_json::from_str::<Interp>("\"Pchip\"").unwrap(), Interp::Pchip);
         assert_eq!(Interp::default(), Interp::Pchip);
+    }
+
+    #[test]
+    fn monotone_stays_monotone_with_smoothing() {
+        for keys in [vec![(0usize, 0.0f32), (100, 2.0), (200, 2.0), (300, 2.0)], vec![(0, 0.0), (50, 0.1), (60, 5.0), (140, 5.2), (300, 9.0)], vec![(0, 9.0), (80, 3.0), (150, 3.0), (300, -1.0)]] {
+            let rising = keys.last().unwrap().1 > keys[0].1;
+            for interp in Interp::ALL {
+                for smoothing in [0.1f32, 0.5, 0.9, 0.97, 1.0] {
+                    let s = series(&keys, 301, interp, Scale::Linear, smoothing);
+                    let lo = keys.iter().map(|k| k.1).fold(f32::MAX, f32::min);
+                    let hi = keys.iter().map(|k| k.1).fold(f32::MIN, f32::max);
+                    assert!(s.iter().all(|v| *v >= lo - 1e-4 && *v <= hi + 1e-4), "{interp:?} {smoothing}");
+                    if matches!(interp, Interp::Linear | Interp::Pchip | Interp::Ease | Interp::Hold) {
+                        let ok = s.windows(2).all(|w| if rising { w[1] >= w[0] - 1e-3 } else { w[1] <= w[0] + 1e-3 });
+                        assert!(ok, "{interp:?} s={smoothing} not monotone: {:?}", &s[95..125]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn smoothing_does_not_pump_after_a_key() {
+        let k = [(0usize, 0.0f32), (100, 2.0), (200, 2.0), (300, 2.0)];
+        let s = series(&k, 301, Interp::Pchip, Scale::Linear, 0.9);
+        assert!(s[101..].iter().all(|v| *v <= 2.0 + 1e-4), "{}", s[101..].iter().cloned().fold(0.0, f32::max));
+        assert!((s[100] - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn catmull_rom_on_mired_never_goes_negative() {
+        let k = [(0usize, 2000.0f32), (2, 20000.0), (4, 2000.0), (6, 25000.0), (8, 2000.0)];
+        for smoothing in [0.0f32, 0.5, 1.0] {
+            let s = series(&k, 9, Interp::CatmullRom, Scale::Mired, smoothing);
+            assert!(s.iter().all(|v| v.is_finite() && *v >= 1999.0 && *v <= 25001.0), "{s:?}");
+        }
+        let k = [(0usize, 1.0f32), (1, 1000.0), (2, 1.0)];
+        assert!(series(&k, 3, Interp::CatmullRom, Scale::Log, 0.0).iter().all(|v| *v >= 1.0 - 1e-5));
     }
 }

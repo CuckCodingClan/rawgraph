@@ -26,7 +26,9 @@ pub struct Sequence {
 impl Sequence {
     pub fn new(mut frames: Vec<Frame>) -> Self {
         frames.sort_by_key(|f| (f.time_ms.is_none(), f.time_ms.unwrap_or(0), f.id));
-        frames.dedup_by_key(|f| f.id);
+        // The same id may appear with different times: keep the first (earliest) of each.
+        let mut seen = std::collections::HashSet::new();
+        frames.retain(|f| seen.insert(f.id));
         Sequence { frames }
     }
 
@@ -125,5 +127,16 @@ mod tests {
     fn duplicate_ids_collapse() {
         let s = Sequence::new(vec![Frame { id: 1, time_ms: Some(1) }, Frame { id: 1, time_ms: Some(1) }]);
         assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn duplicates_are_removed_even_when_not_adjacent() {
+        let s = Sequence::new(vec![
+            Frame { id: 1, time_ms: Some(10) },
+            Frame { id: 2, time_ms: Some(5) },
+            Frame { id: 1, time_ms: Some(20) },
+        ]);
+        assert_eq!(s.ids(), vec![2, 1]);
+        assert_eq!(s.frames()[1].time_ms, Some(10));
     }
 }

@@ -1,7 +1,26 @@
 //! Automatic keyframes: Douglas-Peucker on a curve (vertical deviation from the chord).
 
+/// Non-finite values take the nearest finite neighbour (0 when there is none).
 fn clean(values: &[f32]) -> Vec<f32> {
-    values.iter().map(|v| if v.is_finite() { *v } else { 0.0 }).collect()
+    let finite: Vec<usize> = (0..values.len()).filter(|i| values[*i].is_finite()).collect();
+    if finite.is_empty() {
+        return vec![0.0; values.len()];
+    }
+    (0..values.len()).map(|i| values[*finite.iter().min_by_key(|j| (**j as isize - i as isize).abs()).unwrap()]).collect()
+}
+
+/// The point of `lo+1..hi` furthest (vertically) from the chord `lo..hi`, with its deviation.
+fn worst_point(v: &[f32], lo: usize, hi: usize) -> Option<(usize, f32)> {
+    if hi <= lo + 1 {
+        return None;
+    }
+    let (a, b) = (v[lo] as f64, v[hi] as f64);
+    (lo + 1..hi)
+        .map(|i| {
+            let t = (i - lo) as f64 / (hi - lo) as f64;
+            (i, (v[i] as f64 - (a + (b - a) * t)).abs() as f32)
+        })
+        .max_by(|x, y| x.1.total_cmp(&y.1).then(y.0.cmp(&x.0)))
 }
 
 /// Indices in the order Douglas-Peucker would pick them after the two ends, each with the deviation
@@ -13,18 +32,7 @@ fn split_order(v: &[f32]) -> Vec<(usize, f32)> {
         return out;
     }
     // Segments (lo, hi) with their worst point; picking the global maximum each time.
-    let worst = |lo: usize, hi: usize| -> Option<(usize, f32)> {
-        if hi <= lo + 1 {
-            return None;
-        }
-        let (a, b) = (v[lo] as f64, v[hi] as f64);
-        (lo + 1..hi)
-            .map(|i| {
-                let t = (i - lo) as f64 / (hi - lo) as f64;
-                (i, (v[i] as f64 - (a + (b - a) * t)).abs() as f32)
-            })
-            .max_by(|x, y| x.1.total_cmp(&y.1).then(y.0.cmp(&x.0)))
-    };
+    let worst = |lo: usize, hi: usize| worst_point(v, lo, hi);
     let mut segs: Vec<(usize, usize, usize, f32)> = Vec::new();
     if let Some((i, d)) = worst(0, n - 1) {
         segs.push((0, n - 1, i, d));
@@ -50,10 +58,17 @@ pub fn auto_keyframes_tolerance(values: &[f32], tolerance: f32) -> Vec<usize> {
         return Vec::new();
     }
     let tol = if tolerance.is_finite() { tolerance.max(0.0) } else { 0.0 };
+    let v = clean(values);
     let mut keys = vec![0, n - 1];
-    for (i, d) in split_order(&clean(values)) {
-        if d > tol {
-            keys.push(i);
+    // Douglas-Peucker proper: a segment whose worst point is within the tolerance is final.
+    let mut stack = vec![(0usize, n - 1)];
+    while let Some((lo, hi)) = stack.pop() {
+        if let Some((i, d)) = worst_point(&v, lo, hi) {
+            if d > tol {
+                keys.push(i);
+                stack.push((lo, i));
+                stack.push((i, hi));
+            }
         }
     }
     finish(keys)
@@ -142,5 +157,33 @@ mod tests {
         assert_eq!(auto_keyframes_tolerance(&[1.0, 2.0], 0.1), vec![0, 1]);
         assert_eq!(auto_keyframes_count(&[5.0, f32::NAN, 1.0], 3), vec![0, 1, 2]);
         assert_eq!(auto_keyframes_tolerance(&[0.0, 1.0, 0.0], f32::NAN), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn noisy_curve_respects_the_tolerance_bound() {
+        // Deterministic noise (LCG) on a slow wave.
+        let mut state = 12345u32;
+        let mut rnd = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let v: Vec<f32> = (0..400).map(|i| (i as f32 * 0.03).sin() * 2.0 + rnd() * 0.4).collect();
+        for tol in [0.05f32, 0.15, 0.4, 1.0] {
+            let k = auto_keyframes_tolerance(&v, tol);
+            assert_eq!((k[0], *k.last().unwrap()), (0, 399));
+            for w in k.windows(2) {
+                for i in w[0]..=w[1] {
+                    let t = (i - w[0]) as f32 / (w[1] - w[0]) as f32;
+                    let line = v[w[0]] + (v[w[1]] - v[w[0]]) * t;
+                    assert!((line - v[i]).abs() <= tol + 1e-4, "tol {tol} at {i}: {}", (line - v[i]).abs());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nan_takes_the_nearest_neighbour() {
+        assert_eq!(clean(&[f32::NAN, 1.0, f32::NAN, f32::NAN, 5.0]), vec![1.0, 1.0, 1.0, 5.0, 5.0]);
+        assert_eq!(clean(&[f32::NAN, f32::NAN]), vec![0.0, 0.0]);
     }
 }

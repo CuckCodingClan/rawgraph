@@ -163,6 +163,12 @@ pub struct Evaluator {
     group_notes: HashMap<Key, (u64, Vec<String>)>,
 }
 
+/// What a run of evaluations shares, see [`Evaluator::shared_query`].
+pub struct SharedQuery {
+    images: Vec<ImageId>,
+    memo: QueryMemo,
+}
+
 /// Local tone grids kept (each is about 0.7 MB at most).
 const MAX_GRIDS: usize = 16;
 
@@ -509,6 +515,28 @@ impl Evaluator {
 
     /// Set the viewer tone used by Display-mode generators; exposure is intentionally excluded.
     pub fn set_view_tone(&mut self, tone: ToneMap) { self.view_tone = tone; }
+
+    /// The catalog and query memo for a run of many [`Evaluator::eval_image_shared`] calls over an
+    /// unchanged graph, provider and metadata (an analysis loop): sequence plans, captures and
+    /// membership are worked out once for the whole run instead of once per image.
+    pub fn shared_query(&self, provider: &dyn ImageProvider) -> SharedQuery {
+        SharedQuery { images: provider.images(), memo: QueryMemo::default() }
+    }
+
+    /// [`Evaluator::eval_image`] with a [`SharedQuery`]. The graph, the provider's images and its
+    /// capture data must not change while the query is in use.
+    pub fn eval_image_shared(
+        &mut self,
+        graph: &Graph,
+        node: NodeId,
+        image: ImageId,
+        provider: &dyn ImageProvider,
+        cancel: &CancelToken,
+        query: &SharedQuery,
+    ) -> Result<Arc<ImageBuf>, EvalError> {
+        let (node, port) = view_through(graph, node)?;
+        self.eval_image_env(graph, node, port, image, &Env { provider, images: &query.images, view_tone: self.view_tone, control: false, memo: &query.memo }, cancel)
+    }
 
     /// Like `eval` but requires an image result.
     pub fn eval_image(
@@ -1886,7 +1914,7 @@ enum TailStep {
 }
 
 fn gain_op(ev: f32) -> Vec<TailOp> {
-    let g = 2f32.powf(ev);
+    let g = ev.exp2(); // the same formula as the CPU nodes (`apply_gain(img, ev.exp2())`)
     if g == 1.0 {
         Vec::new()
     } else {
