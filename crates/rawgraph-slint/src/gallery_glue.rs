@@ -209,6 +209,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                     edit(&ui, &mut c, cmd);
                 }
                 Some(MenuAction::Reveal) => reveal(&ui, &mut c),
+                Some(MenuAction::SetReference) => crate::compare::set_reference_tile(&ui, &c, image),
                 Some(MenuAction::Remove) => remove_selected(&ui, &mut c),
                 Some(MenuAction::Locate | MenuAction::RelinkFolder) | None => {}
             }

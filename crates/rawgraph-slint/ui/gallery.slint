@@ -586,6 +586,7 @@ export component Gallery inherits Rectangle {
                     MiniButton { text: "×"; width: 24px; tint: Theme.dim; clicked => { GalleryState.menu-action(120); ctx-popup.close(); } }
                 }
                 Rectangle { height: 9px; Rectangle { y: 4px; height: 1px; background: Theme.line; } }
+                PopRow { text: "Set as reference"; clicked => { GalleryState.menu-action(230); ctx-popup.close(); } }
                 PopRow { text: "Show in file manager"; clicked => { GalleryState.menu-action(200); ctx-popup.close(); } }
                 if root.menu-missing: PopRow { text: "Locate file…"; clicked => { GalleryState.menu-action(220); ctx-popup.close(); } }
                 if root.menu-missing: PopRow { text: "Relink folder…"; clicked => { GalleryState.menu-action(221); ctx-popup.close(); } }

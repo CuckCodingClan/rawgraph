@@ -97,6 +97,12 @@ export component MainWindow inherits Window {
     in property <image> photo;
     // Red tint of the selected node's mask (View > Show mask overlay, key M).
     in property <image> mask-overlay;
+    // Compare view (src/compare.rs).
+    in property <image> ref-photo;
+    in property <string> ref-label;
+    in property <int> compare-mode: 0;
+    callback toggle-compare();
+    callback leave-compare();
     in property <bool> mask-on;
     callback toggle-mask();
     in property <string> status;
@@ -311,6 +317,11 @@ export component MainWindow inherits Window {
                     photo: root.photo;
                     overlay: root.mask-overlay;
                     toggle-mask() => { root.toggle-mask(); }
+                    ref-photo: root.ref-photo;
+                    ref-label: root.ref-label;
+                    compare-mode: root.compare-mode;
+                    toggle-compare() => { root.toggle-compare(); }
+                    leave-compare() => { root.leave-compare(); }
                     image-id: root.gallery-selected;
                     zoom-percent <=> root.zoom-percent;
                     click-zoom <=> root.click-zoom;

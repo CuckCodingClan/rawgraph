@@ -38,12 +38,23 @@ export component Viewer inherits Rectangle {
     callback key(string) -> bool;
     // Plain wheel over the viewer: step to the next (+1) / previous (-1) photo in gallery order.
     callback navigate(int);
+    // Compare (src/compare.rs): the reference still, 0 off / 1 split / 2 side by side, divider position (0..1)
+    // of the split. Both halves share this viewer's zoom and pan.
+    in property <image> ref-photo;
+    in property <string> ref-label;
+    in property <int> compare-mode: 0;
+    in-out property <float> divider: 0.5;
+    callback toggle-compare();
+    callback leave-compare();
     background: Theme.viewer;
     clip: true;
 
+    // Width of one picture pane: the whole viewer, or half of it side by side (the current photo is the right pane).
+    property <length> view-w: root.compare-mode == 2 ? root.width / 2 : root.width;
+    property <length> pane-off: root.compare-mode == 2 ? root.view-w : 0px;
     property <float> pw: root.photo.width * 1.0;
     property <float> ph: root.photo.height * 1.0;
-    property <float> fit: root.pw > 0 && root.ph > 0 ? min(max(1, root.width / 1px - 2 * root.fit-margin) / root.pw, max(1, root.height / 1px - root.fit-margin - root.fit-margin-top) / root.ph) : 1;
+    property <float> fit: root.pw > 0 && root.ph > 0 ? min(max(1, root.view-w / 1px - 2 * root.fit-margin) / root.pw, max(1, root.height / 1px - root.fit-margin - root.fit-margin-top) / root.ph) : 1;
     // Breathing room around the photo in Fit; the top reserves the zoom toolbar (height + 8).
     property <float> fit-margin: 12;
     property <float> toolbar-h: 30;
@@ -57,10 +68,10 @@ export component Viewer inherits Rectangle {
     property <bool> fitted: root.zoom <= 1.0005;
     property <length> img-w: root.pw * root.scale * 1px;
     property <length> img-h: root.ph * root.scale * 1px;
-    property <length> eff-pan-x: ViewerLogic.clamp-pan(root.pan-x / 1px, root.width / 1px, root.img-w / 1px, 0) * 1px;
+    property <length> eff-pan-x: ViewerLogic.clamp-pan(root.pan-x / 1px, root.view-w / 1px, root.img-w / 1px, 0) * 1px;
     property <length> eff-pan-y: ViewerLogic.clamp-pan(root.pan-y / 1px, root.height / 1px, root.img-h / 1px, root.fit-shift / 1px) * 1px;
     // Where the photo is drawn (viewer points). The overlay layer and every tool place themselves from this.
-    property <length> img-x: (root.width - root.img-w) / 2 + root.eff-pan-x;
+    property <length> img-x: (root.view-w - root.img-w) / 2 + root.eff-pan-x + root.pane-off;
     property <length> img-y: (root.height - root.img-h) / 2 + root.eff-pan-y + root.fit-shift;
     // A tool (crop handle) owns the current press: the photo does not pan.
     property <bool> tool-drag;
@@ -73,6 +84,10 @@ export component Viewer inherits Rectangle {
     // Wheel distance accumulated towards the next navigation step.
     property <float> nav-accum;
 
+    // Cursor x measured from the centre of the pane it is over (zoom anchor); each half is a pane side by side.
+    pure function rel-x(mx: length) -> length {
+        return root.compare-mode == 2 ? (mx < root.view-w ? mx - root.view-w / 2 : mx - root.view-w * 1.5) : mx - root.width / 2;
+    }
     pure function shift-at(z: float) -> length {
         return (root.fit-margin-top - root.fit-margin) / 2 * 1px * max(0, min(1, 2 - z));
     }
@@ -136,6 +151,45 @@ export component Viewer inherits Rectangle {
         image-rendering: ImageRendering.smooth;
     }
 
+    // Compare, side by side: the reference pane covers the left half (and whatever the zoomed current photo
+    // spills into it). Split: the reference is the part of the same rectangle left of the divider.
+    if root.compare-mode == 2: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.view-w;
+        height: root.height;
+        background: Theme.viewer;
+        clip: true;
+        Image {
+            visible: root.ref-photo.width > 0;
+            source: root.ref-photo;
+            width: root.img-w;
+            height: root.img-h;
+            x: root.img-x - root.view-w;
+            y: root.img-y;
+            image-fit: fill;
+            image-rendering: root.scale * ViewerLogic.dpr >= 4 ? ImageRendering.pixelated : ImageRendering.smooth;
+        }
+        Rectangle { x: parent.width - 1px; width: 1px; background: #ffffff40; }
+    }
+    if root.compare-mode == 1: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width * root.divider;
+        height: root.height;
+        clip: true;
+        Image {
+            visible: root.ref-photo.width > 0;
+            source: root.ref-photo;
+            width: root.img-w;
+            height: root.img-h;
+            x: root.img-x;
+            y: root.img-y;
+            image-fit: fill;
+            image-rendering: root.scale * ViewerLogic.dpr >= 4 ? ImageRendering.pixelated : ImageRendering.smooth;
+        }
+    }
+
     // Puts the keyboard focus on the viewer (a window that holds it).
     public function focus-view() { fs.focus(); }
 
@@ -185,6 +239,15 @@ export component Viewer inherits Rectangle {
             }
             if (event.modifiers.alt) {
                 return reject;
+            }
+            // Esc leaves the compare view; C toggles it (as in egui).
+            if event.text == Key.Escape && root.compare-mode != 0 {
+                root.leave-compare();
+                return accept;
+            }
+            if event.text == "c" || event.text == "C" {
+                root.toggle-compare();
+                return accept;
             }
             // Unmodified keys are the gallery's tools (arrows step, ratings, flags); M is the mask overlay.
             if (event.text == "m" || event.text == "M") {
@@ -250,7 +313,7 @@ export component Viewer inherits Rectangle {
         clicked => {
             if !root.dragged && root.pw > 0 {
                 if root.fitted {
-                    root.zoom-to(root.fit * root.click-zoom, self.mouse-x - root.width / 2, self.mouse-y - root.height / 2);
+                    root.zoom-to(root.fit * root.click-zoom, root.rel-x(self.mouse-x), self.mouse-y - root.height / 2);
                 } else {
                     root.fit-view();
                 }
@@ -280,7 +343,7 @@ export component Viewer inherits Rectangle {
             if root.pw <= 0 || event.delta-y == 0px {
                 return reject;
             }
-            root.zoom-to(ViewerLogic.wheel-scale(root.scale, event.delta-y / 1px, root.fit, ViewerLogic.dpr), self.mouse-x - root.width / 2, self.mouse-y - root.height / 2);
+            root.zoom-to(ViewerLogic.wheel-scale(root.scale, event.delta-y / 1px, root.fit, ViewerLogic.dpr), root.rel-x(self.mouse-x), self.mouse-y - root.height / 2);
             return accept;
         }
     }
@@ -371,6 +434,73 @@ export component Viewer inherits Rectangle {
                     root.zoom-percent = !root.zoom-percent;
                     root.zoom-settings-changed(root.zoom-percent, root.click-zoom);
                 } }
+            }
+        }
+    }
+    // Compare labels, and the draggable divider of the split (above the pointer area, so it takes its presses).
+    if root.compare-mode != 0: Rectangle {
+        x: 10px;
+        y: 8px;
+        height: 20px;
+        width: reftag.preferred-width + 14px;
+        background: #000000b0;
+        border-radius: Theme.radius-s;
+        reftag := Text {
+            x: 7px;
+            text: "REFERENCE  " + (root.ref-photo.width > 0 ? root.ref-label : "(none: set a reference first)");
+            color: #96cdff;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+    if root.compare-mode != 0: Rectangle {
+        x: root.compare-mode == 2 ? root.view-w + 10px : root.width * root.divider + 10px;
+        y: 8px;
+        height: 20px;
+        width: curtag.preferred-width + 14px;
+        background: #000000b0;
+        border-radius: Theme.radius-s;
+        curtag := Text {
+            x: 7px;
+            text: "CURRENT";
+            color: #ffd25a;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+    if root.compare-mode == 1: Rectangle {
+        x: root.width * root.divider - 1px;
+        y: 0px;
+        width: 2px;
+        height: root.height;
+        background: #ffffffc0;
+    }
+    if root.compare-mode == 1: Rectangle {
+        x: root.width * root.divider - 9px;
+        y: root.height / 2 - 9px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: #000000c0;
+        border-width: 1px;
+        border-color: #ffffffc0;
+    }
+    if root.compare-mode == 1: div-ta := TouchArea {
+        property <length> grab;
+        x: root.width * root.divider - 8px;
+        y: 0px;
+        width: 16px;
+        height: root.height;
+        mouse-cursor: MouseCursor.ew-resize;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                self.grab = self.mouse-x;
+                fs.focus();
+            }
+        }
+        moved => {
+            if self.pressed && root.width > 1px {
+                root.divider = max(0.02, min(0.98, (root.width * root.divider + self.mouse-x - self.grab) / root.width));
             }
         }
     }

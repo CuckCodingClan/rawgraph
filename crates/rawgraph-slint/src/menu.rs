@@ -124,7 +124,10 @@ pub static MENUS: &[Menu] = &[
             check("view.scopes-window", "Scopes window"),
             check("view.viewer-window", "Detached viewer"),
             check("view.clean-feed", "Clean feed (default display)"),
-            off("view.compare", "Compare", ""),
+            act("view.compare", "Compare (split / side by side / off)", "C"),
+            act("view.compare-split", "Compare: split view", ""),
+            act("view.compare-side", "Compare: side by side", ""),
+            act("view.set-reference", "Set viewed image as reference", ""),
             off("view.fit", "Fit", ""),
             Item { id: "view.mask-overlay", label: "Show mask overlay", shortcut: "M", kind: Kind::Check },
             check("view.missing-only", "Show missing files only"),
@@ -186,6 +189,10 @@ pub enum Action {
     Recovery,
     RenameFiles,
     UndoRename,
+    Compare,
+    CompareSplit,
+    CompareSide,
+    SetReference,
 }
 
 /// The pure dispatch table: menu id -> command (`None` for disabled or unknown ids).
@@ -227,6 +234,10 @@ pub fn parse(id: &str) -> Option<Action> {
         "file.recovery" => Action::Recovery,
         "file.rename-files" => Action::RenameFiles,
         "file.undo-rename" => Action::UndoRename,
+        "view.compare" => Action::Compare,
+        "view.compare-split" => Action::CompareSplit,
+        "view.compare-side" => Action::CompareSide,
+        "view.set-reference" => Action::SetReference,
         _ => return workspaces::parse_menu(id).map(Action::Workspace),
     })
 }
@@ -381,6 +392,10 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         Action::Export => crate::export::open(ui, c),
         Action::RenameFiles => crate::rename::open(ui, c),
         Action::UndoRename => crate::rename::undo_command(ui, c),
+        Action::Compare => crate::compare::cycle(ui),
+        Action::CompareSplit => crate::compare::choose(ui, crate::compare::Mode::Split),
+        Action::CompareSide => crate::compare::choose(ui, crate::compare::Mode::Side),
+        Action::SetReference => crate::compare::set_reference_viewed(ui, c),
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::MaskOverlay => crate::overlay::toggle(ui, c),
         Action::NewProject => {
