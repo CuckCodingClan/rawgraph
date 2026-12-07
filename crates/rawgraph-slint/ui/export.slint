@@ -197,7 +197,8 @@ export component ExportWindow inherits Rectangle {
                 VerticalLayout {
                     alignment: start;
                     spacing: Theme.s4;
-                    padding-right: Theme.s4;
+                    padding-right: Theme.s5;
+                    padding-bottom: Theme.s4;
                     Text {
                         text: "Exports the output of: \{ExportUi.node-text}";
                         color: Theme.dim;
@@ -332,10 +333,18 @@ export component ExportWindow inherits Rectangle {
         }
         HorizontalLayout {
             spacing: Theme.s3;
-            Rectangle { horizontal-stretch: 1; }
+            // Same left edge as the field column (label width + gap).
+            Rectangle { width: 112px + Theme.s4 - Theme.s3; }
+            Button { text: ExportUi.start-text; primary: true; enabled: ExportUi.can-start; clicked => { ExportUi.start(); } }
             if !ExportUi.running: Button { text: "Close"; clicked => { ExportUi.close(); } }
             if ExportUi.running: Button { text: "Cancel export"; clicked => { ExportUi.cancel(); } }
-            Button { text: ExportUi.start-text; primary: true; enabled: ExportUi.can-start; clicked => { ExportUi.start(); } }
+            if !ExportUi.can-start && !ExportUi.running && ExportUi.dir == "": Text {
+                text: "Choose an output folder";
+                color: Theme.dim;
+                font-size: Theme.font-s;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
     }
 }

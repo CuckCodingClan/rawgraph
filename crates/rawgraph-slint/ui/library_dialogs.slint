@@ -486,6 +486,8 @@ export component HistoryWindow inherits Rectangle {
                 VerticalLayout {
                     alignment: start;
                     spacing: 2px;
+                    padding-right: Theme.s4;
+                    padding-bottom: Theme.s3;
                     for line in HistoryUi.compare-lines: Text { text: line; color: Theme.text; font-size: Theme.font-s; wrap: word-wrap; }
                 }
             }
