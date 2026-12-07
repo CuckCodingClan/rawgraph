@@ -3,7 +3,7 @@
 
 use crate::capture::CaptureInfo;
 use crate::color::{absolute_white_balance_matrix, to_f32};
-use crate::graph::{ImageId, Node};
+use crate::graph::{ImageId, Node, WB_PRESETS};
 
 /// What a Develop node does to one image.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,15 +18,33 @@ pub struct DevelopSettings {
 
 const DEFAULT_AS_SHOT: (f32, f32) = (6500.0, 0.0);
 
-/// Resolves a Develop node for `image`. `capture` is the image's metadata, if known.
-pub fn develop_settings(node: &Node, image: ImageId, capture: Option<&CaptureInfo>) -> DevelopSettings {
-    let as_shot = (
+fn as_shot_of(capture: Option<&CaptureInfo>) -> (f32, f32) {
+    (
         capture.and_then(|c| c.as_shot_kelvin).filter(|k| k.is_finite() && *k > 0.0).unwrap_or(DEFAULT_AS_SHOT.0),
         capture.and_then(|c| c.as_shot_tint).filter(|t| t.is_finite()).unwrap_or(DEFAULT_AS_SHOT.1),
-    );
+    )
+}
 
-    let (effective, matrix) = if node.choice("wb", image) == 1 {
-        let target = (node.param("temperature", image), node.param("tint", image));
+/// The (kelvin, tint) the Temperature and Tint sliders must show for `image`: the as-shot values of
+/// the image (mode 0), the values of the chosen preset, or the node's own parameters (Custom).
+pub fn wb_target(node: &Node, image: ImageId, capture: Option<&CaptureInfo>) -> (f32, f32) {
+    let mode = node.choice("wb", image);
+    match mode {
+        0 => as_shot_of(capture),
+        1 => (node.param("temperature", image), node.param("tint", image)),
+        m => match WB_PRESETS.get(m) {
+            Some(&(_, k, t)) if k > 0.0 => (k, t),
+            _ => (node.param("temperature", image), node.param("tint", image)),
+        },
+    }
+}
+
+/// Resolves a Develop node for `image`. `capture` is the image's metadata, if known.
+pub fn develop_settings(node: &Node, image: ImageId, capture: Option<&CaptureInfo>) -> DevelopSettings {
+    let as_shot = as_shot_of(capture);
+
+    let (effective, matrix) = if node.choice("wb", image) != 0 {
+        let target = wb_target(node, image, capture);
         let same = (target.0 - as_shot.0).abs() < 1e-3 && (target.1 - as_shot.1).abs() < 1e-3;
         let matrix = (!same).then(|| {
             to_f32(&absolute_white_balance_matrix(
@@ -138,5 +156,60 @@ mod tests {
         let s = develop_settings(&n, A, Some(&raw(Some(4000.0), None, None)));
         assert_eq!(s.as_shot, (4000.0, 0.0));
         assert!(s.matrix.is_some());
+    }
+
+    #[test]
+    fn a_preset_resolves_like_custom_with_its_values() {
+        let cap = raw(Some(5200.0), Some(8.0), None);
+        let day = develop_node(|n| {
+            n.set_param("wb", A, 2.0);
+        });
+        let s = develop_settings(&day, A, Some(&cap));
+        assert_eq!(s.effective, (5500.0, 10.0));
+        let custom = develop_node(|n| {
+            n.set_param("wb", A, 1.0);
+            n.set_param("temperature", A, 5500.0);
+            n.set_param("tint", A, 10.0);
+        });
+        let c = develop_settings(&custom, A, Some(&cap));
+        assert!(s.matrix.is_some());
+        assert_eq!(s.matrix, c.matrix);
+        let expected = to_f32(&absolute_white_balance_matrix((5200.0, 8.0), (5500.0, 10.0)));
+        assert_eq!(s.matrix, Some(expected));
+    }
+
+    #[test]
+    fn wb_target_follows_the_mode() {
+        let cap = raw(Some(5200.0), Some(8.0), None);
+        let with = |wb: f32| {
+            develop_node(|n| {
+                n.set_param("wb", A, wb);
+                n.set_param("temperature", A, 4321.0);
+                n.set_param("tint", A, -7.0);
+            })
+        };
+        assert_eq!(wb_target(&with(0.0), A, Some(&cap)), (5200.0, 8.0));
+        assert_eq!(wb_target(&with(0.0), A, None), (6500.0, 0.0));
+        assert_eq!(wb_target(&with(1.0), A, Some(&cap)), (4321.0, -7.0));
+        for (i, &(_, k, t)) in WB_PRESETS.iter().enumerate().skip(2) {
+            assert_eq!(wb_target(&with(i as f32), A, Some(&cap)), (k, t), "preset {i}");
+        }
+        assert_eq!(wb_target(&with(5.0), A, Some(&cap)), (2850.0, 0.0));
+        assert_eq!(wb_target(&with(6.0), A, Some(&cap)), (3800.0, 21.0));
+    }
+
+    #[test]
+    fn old_files_with_wb_0_or_1_load_unchanged() {
+        let mut g = Graph::new();
+        let id = g.add_node(NodeKind::Develop, [0.0, 0.0]);
+        for (wb, t, tint) in [(0.0, 6500.0, 0.0), (1.0, 4000.0, 5.0)] {
+            let node = g.node_mut(id).unwrap();
+            node.set_param("wb", A, wb);
+            node.set_param("temperature", A, t);
+            node.set_param("tint", A, tint);
+            let back = Graph::from_json(&g.to_json()).expect("loads");
+            let n = back.node(id).unwrap();
+            assert_eq!((n.choice("wb", A), n.param("temperature", A), n.param("tint", A)), (wb as usize, t, tint));
+        }
     }
 }

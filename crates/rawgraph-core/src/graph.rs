@@ -432,7 +432,21 @@ const MERGE_INPUTS: &[InputSpec] = &[
     InputSpec { label: "D", ty: PortType::Images, required: false },
 ];
 
-const WB_OPTIONS: &[&str] = &["As shot", "Custom"];
+/// White-balance modes of the Develop node, index = stored `wb` choice. 0 As shot and 1 Custom come
+/// first (saved files keep their meaning); the presets are appended. Each entry is
+/// (label, kelvin, tint); kelvin 0 marks the modes without fixed values (As shot, Custom).
+pub const WB_PRESETS: &[(&str, f32, f32)] = &[
+    ("As shot", 0.0, 0.0),
+    ("Custom", 0.0, 0.0),
+    ("Daylight", 5500.0, 10.0),
+    ("Cloudy", 6500.0, 10.0),
+    ("Shade", 7500.0, 10.0),
+    ("Tungsten", 2850.0, 0.0),
+    ("Fluorescent", 3800.0, 21.0),
+    ("Flash", 5500.0, 0.0),
+];
+/// Labels of `WB_PRESETS`, same order (a const slice cannot be derived from it).
+const WB_OPTIONS: &[&str] = &["As shot", "Custom", "Daylight", "Cloudy", "Shade", "Tungsten", "Fluorescent", "Flash"];
 const DEVELOP_TONE_PARAMS: &[ParamSpec] = &[
     p("highlights", "Lights", "", -1.0, 1.0, 0.0),
     p("shadows", "Shadows", "", -1.0, 1.0, 0.0),
@@ -3653,7 +3667,8 @@ mod tests {
         let d = NodeKind::Develop;
         assert_eq!(d.label(), "White Balance");
         let wb = d.param_spec("wb").unwrap();
-        assert_eq!((wb.kind, wb.default), (ParamKind::Choice(&["As shot", "Custom"]), 0.0));
+        assert_eq!(wb.default, 0.0);
+        assert!(matches!(wb.kind, ParamKind::Choice(o) if o.len() == WB_PRESETS.len() && o[0] == "As shot" && o[1] == "Custom"));
         let t = d.param_spec("temperature").unwrap();
         assert_eq!((t.min, t.max, t.default, t.unit, t.logarithmic), (2000.0, 25000.0, 6500.0, "K", true));
         assert_eq!(table(d)[2], ("tint", -150.0, 150.0, 0.0));
@@ -3918,7 +3933,10 @@ mod tests {
         assert!(load(NodeKind::Develop, "temperature", json!(6500.0)).is_ok());
         assert_rejected(load(NodeKind::Develop, "temperature", json!(1999.0)), "outside 2000..25000");
         assert_rejected(load(NodeKind::Develop, "tint", json!(151.0)), "outside -150..150");
-        assert_rejected(load(NodeKind::Develop, "wb", json!(2)), "outside 0..1");
+        assert_rejected(load(NodeKind::Develop, "wb", json!(8)), "outside 0..7");
+        assert!(load(NodeKind::Develop, "wb", json!(7)).is_ok());
+        assert_eq!(WB_PRESETS.len(), WB_OPTIONS.len());
+        assert!(WB_PRESETS.iter().zip(WB_OPTIONS).all(|(p, o)| p.0 == *o));
         assert_rejected(load(NodeKind::ToneCurve, "darks", json!(-1.5)), "outside -1..1");
         assert_rejected(load(NodeKind::HueSaturation, "magenta_l", json!(1.01)), "outside -1..1");
         assert_rejected(load(NodeKind::Sharpen, "radius", json!(0.01)), "outside 0.05..2");
