@@ -281,6 +281,10 @@ fn edit_param_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
         update_param_row(ui, index, row);
     }
     source_controls::after_row(ui, &c.app);
+    // A White Balance edit may have switched the mode: the other slider shows its values too.
+    if c.app.wb_state().is_some() {
+        refresh_param_values(ui, &c.app);
+    }
     crop::push(ui, &c.app);
     request_render(c);
     thumbs_stale(c);
@@ -867,9 +871,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    ui.on_distribute_right(|body, scopes, meta, controls, meta_content, meta_max, scopes_frac| {
-        let h = layout::distribute(body, scopes, meta, controls, meta_content, meta_max, scopes_frac);
-        RightColumn { controls: h.controls, meta: h.meta, scopes: h.scopes }
+    ui.on_distribute_right(|body, scopes, controls, scopes_frac| {
+        let h = layout::distribute(body, scopes, controls, scopes_frac);
+        RightColumn { controls: h.controls, scopes: h.scopes }
+    });
+    ui.on_split_left(|body, gallery, meta, meta_content, meta_max| {
+        let h = layout::split_left(body, gallery, meta, meta_content, meta_max);
+        LeftColumn { meta: h.meta, gallery: h.gallery }
     });
     ui.on_set_panel_max({
         let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
@@ -988,9 +996,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         gs.on_scrolled({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
-            move |x, y, dy| {
+            move |x, y, dx, dy, zoom| {
                 let Some(ui) = weak.upgrade() else { return };
-                graph_glue::scrolled(&ui, &mut ctx.borrow_mut(), [x, y], dy);
+                graph_glue::scrolled(&ui, &mut ctx.borrow_mut(), [x, y], [dx, dy], zoom);
             }
         });
         gs.on_key({

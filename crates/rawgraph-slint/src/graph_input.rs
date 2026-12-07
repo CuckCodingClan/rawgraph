@@ -294,9 +294,16 @@ impl Interaction {
         }
     }
 
-    /// Wheel: zoom around the cursor (`delta_y` > 0 zooms in).
-    pub fn scroll(&mut self, p: P, delta_y: f32) {
-        self.view.zoom_at(p, (1.0 + delta_y / 600.0).clamp(0.5, 2.0));
+    /// Wheel / touchpad. `zoom` (Ctrl held, or a pinch): zoom around the cursor, `delta[1]` > 0
+    /// zooms in. Otherwise pan the view by the scroll delta, both axes (two-finger touchpad
+    /// scrolling moves the canvas like a document; a mouse wheel pans vertically, Shift+wheel
+    /// arrives as a horizontal delta).
+    pub fn scroll(&mut self, p: P, delta: P, zoom: bool) {
+        if zoom {
+            self.view.zoom_at(p, (1.0 + delta[1] / 600.0).clamp(0.5, 2.0));
+        } else {
+            self.view.pan_by(delta);
+        }
     }
 
     pub fn fit(&mut self, g: &Geometry, canvas: P) {

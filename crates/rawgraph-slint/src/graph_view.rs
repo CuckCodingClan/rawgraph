@@ -24,10 +24,12 @@ pub const PORT_R: f32 = 5.0;
 /// Lowest zoom the wheel reaches.
 pub const MIN_ZOOM: f32 = 0.4;
 /// Fit-all never shrinks below this: a bigger graph is scrolled (panned) instead, labels stay readable.
-pub const FIT_MIN_ZOOM: f32 = 0.8;
+pub const FIT_MIN_ZOOM: f32 = 0.65;
 /// Fit-all magnifies small graphs up to this, so they use the panel.
-pub const FIT_MAX_ZOOM: f32 = 2.0;
+pub const FIT_MAX_ZOOM: f32 = 1.4;
 pub const MAX_ZOOM: f32 = 2.5;
+/// Zoom of a fresh view (empty graph); fit-all of a small graph also stays near this.
+pub const DEFAULT_ZOOM: f32 = 0.85;
 /// Size of a group boundary stub (an input or output of the open group).
 pub const STUB_W: f32 = 110.0;
 pub const STUB_H: f32 = 26.0;
@@ -65,7 +67,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { pan: [24.0, 24.0], zoom: 1.0 }
+        Self { pan: [24.0, 24.0], zoom: DEFAULT_ZOOM }
     }
 }
 

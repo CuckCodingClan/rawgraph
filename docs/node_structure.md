@@ -305,7 +305,7 @@ Add Node → Develop → Develop preset group; new projects start with it. It is
 
 | Step | Node | Lightroom section |
 | --- | --- | --- |
-| 1 | White Balance (`Develop`) | Basic: white balance, RAW baseline |
+| 1 | White Balance (`Develop`) | Basic: white balance |
 | 2 | Exposure | Basic: exposure |
 | 3 | Contrast | Basic: contrast |
 | 4 | Tone (`DevelopTone`) | Basic: highlights, shadows, whites, blacks |
@@ -321,7 +321,7 @@ Each node also exists on its own; the group is a copy, editing it never changes 
 
 ### White Balance (`Develop`)
 
-The RAW stage: demosaiced camera data to scene-linear ACEScg with white balance and baseline exposure. No tone controls.
+The RAW stage: demosaiced camera data to scene-linear ACEScg with white balance. No tone controls.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
@@ -331,9 +331,8 @@ The RAW stage: demosaiced camera data to scene-linear ACEScg with white balance 
 | White balance | `wb` | As shot | As shot / Custom |
 | Temperature | `temperature` | 6500 | 2000 to 25000 K (log scale) |
 | Tint | `tint` | 0 | -150 to 150 |
-| Baseline exposure | `baseline` | On | Off / On (hidden) |
-| Default baseline | `baseline_default` | 0.35 | -2 to 3 EV (hidden) |
-| Brightness | `brightness` | 1.6 | -3 to 3 EV (hidden; RAW rendering offset) |
+
+The RAW gain (DNG BaselineExposure or +0.35 EV, plus the fixed rendering offset) is applied by the decoder for every RAW file, independent of this node. Older projects that still store `baseline`, `baseline_default` or `brightness` on this node load with those values dropped.
 
 The viewer's white-balance picker sets Custom temperature and tint; in single view it previews live while hovering.
 

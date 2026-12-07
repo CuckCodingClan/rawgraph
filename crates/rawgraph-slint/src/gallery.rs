@@ -377,17 +377,6 @@ pub fn empty_text(has_node: bool, loaded: bool, total: usize, shown: usize) -> &
     }
 }
 
-/// The line above the capture info: selection size or a missing file.
-pub fn info_line(selected: usize, missing: bool) -> String {
-    if selected > 1 {
-        format!("{selected} images selected")
-    } else if missing {
-        "File missing".to_owned()
-    } else {
-        String::new()
-    }
-}
-
 /// Program and arguments that show `path` in the file manager of `os` (`std::env::consts::OS`).
 pub fn reveal_args(os: &str, path: &Path) -> (String, Vec<String>) {
     match os {
@@ -713,9 +702,6 @@ mod tests {
         assert_eq!(empty_text(true, false, 0, 0), "Loading node collection…");
         assert_eq!(empty_text(true, true, 0, 0), "No images in this node.");
         assert_eq!(empty_text(true, true, 4, 0), "No images in this node match the filters.");
-        assert_eq!(info_line(3, true), "3 images selected");
-        assert_eq!(info_line(1, true), "File missing");
-        assert_eq!(info_line(1, false), "");
     }
 
     #[test]
