@@ -44,6 +44,8 @@ mod source_controls;
 mod statusbar;
 mod thumbs;
 mod viewer;
+mod workspace_model;
+mod workspaces;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -704,10 +706,13 @@ fn select_backend() -> (Option<Arc<rawgraph_gpu::GpuContext>>, String) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut data_dir = None;
     let mut screenshot = None;
+    let mut workspace = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
         if a == "--data-dir" {
             data_dir = Some(PathBuf::from(args.next().ok_or("--data-dir needs a folder")?));
+        } else if a == "--workspace" {
+            workspace = Some(args.next().ok_or("--workspace needs a name")?.to_string_lossy().into_owned());
         } else if a == "--screenshot" {
             screenshot = Some(PathBuf::from(args.next().ok_or("--screenshot needs a .png path")?));
         }
@@ -823,12 +828,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let _clean_feed_timer = clean_feed::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
+    let _workspaces_timer = workspaces::install(&ui, ctx.clone(), layout.clone(), layout_path.clone(), workspace);
     menu::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
     ui.on_toggle_panel({
         let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
         move |index| {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(panel) = Panel::from_index(index) {
+                // While the Scopes are in a window, the toggle closes it and docks the panel again.
+                if panel == Panel::Scopes && workspaces::intercept_scopes_toggle() {
+                    return;
+                }
                 let mut l = layout.borrow_mut();
                 l.toggle(panel);
                 push_layout(&ui, &l);
@@ -1166,6 +1176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {
+            workspaces::shutdown();
             clean_feed::shutdown();
             if let Ok(mut c) = ctx.try_borrow_mut() { c.vcam.vcam.shutdown(); }
             if let Err(e) = ctx.borrow_mut().app.flush() {

@@ -75,7 +75,15 @@ pub fn wheel_factor(delta: f32) -> f32 {
 
 /// Hooks the pure maths into the Slint `ViewerLogic` global and keeps its display scale current.
 pub fn wire(ui: &crate::MainWindow) {
-    use slint::ComponentHandle;
+    Box::leak(Box::new(wire_logic(ui)));
+}
+
+/// Same for any window that holds a `Viewer` (the detached viewer has its own `ViewerLogic`). The returned timer
+/// follows the display scale of the window; drop it with the window.
+pub fn wire_logic<C: slint::ComponentHandle + 'static>(ui: &C) -> slint::Timer
+where
+    for<'a> crate::ViewerLogic<'a>: slint::Global<'a, C>,
+{
     let logic = ui.global::<crate::ViewerLogic>();
     logic.set_dpr(ui.window().scale_factor());
     logic.on_clamp_pan(clamp_pan);
@@ -97,7 +105,7 @@ pub fn wire(ui: &crate::MainWindow) {
             }
         }
     });
-    Box::leak(Box::new(timer));
+    timer
 }
 
 /// Scale after a wheel event (positive delta zooms in).

@@ -9,7 +9,8 @@ use std::rc::Rc;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::graph_glue;
-use crate::layout::{LayoutState, Panel};
+use crate::layout::{LayoutState, PanelLayout, Panel};
+use crate::workspaces::{self, Cmd};
 use crate::{Shared, MainWindow, TopMenu, TopMenuItem};
 
 /// What a menu entry does.
@@ -110,12 +111,21 @@ pub static MENUS: &[Menu] = &[
             check("view.metadata", "Metadata"),
             check("view.scopes", "Scopes"),
             SEP,
+            act("view.ws.single", "Workspace: Single", ""),
+            act("view.ws.dual", "Workspace: Dual", ""),
+            act("view.ws.dual-scopes", "Workspace: Dual + Scopes", ""),
+            act("view.ws.dual-scopes-clean", "Workspace: Dual + Scopes + Clean Feed", ""),
+            act("view.ws.clean-feed", "Workspace: Clean Feed only", ""),
+            act("view.ws.save", "Save workspace…", ""),
+            act("view.ws.manage", "Manage workspaces…", ""),
+            SEP,
+            check("view.scopes-window", "Scopes window"),
+            check("view.viewer-window", "Detached viewer"),
             check("view.clean-feed", "Clean feed (default display)"),
             off("view.compare", "Compare", ""),
             off("view.fit", "Fit", ""),
             Item { id: "view.mask-overlay", label: "Show mask overlay", shortcut: "M", kind: Kind::Check },
             check("view.missing-only", "Show missing files only"),
-            off("view.scopes-position", "Scopes position", ""),
             SEP,
             act("view.reset-layout", "Reset layout", ""),
             act("view.settings", "Settings…", ""),
@@ -163,6 +173,7 @@ pub enum Action {
     MissingOnly,
     MaskOverlay,
     ResetLayout,
+    Workspace(Cmd),
     Settings,
     Shortcuts,
     About,
@@ -202,7 +213,7 @@ pub fn parse(id: &str) -> Option<Action> {
         "help.shortcuts" => Action::Shortcuts,
         "help.about" => Action::About,
         "file.run-export" => Action::RunExport,
-        _ => return None,
+        _ => return workspaces::parse_menu(id).map(Action::Workspace),
     })
 }
 
@@ -264,6 +275,10 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         }
         return;
     }
+    if let Action::Workspace(cmd) = action {
+        workspaces::run_command(ui, cmd);
+        return;
+    }
     if action == Action::Settings {
         ui.global::<crate::SettingsState>().set_open(true);
         return;
@@ -280,7 +295,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
-        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts | Action::RunExport => {}
+        Action::ProjectLibrary | Action::CleanFeed | Action::Workspace(_) | Action::Settings | Action::Shortcuts | Action::RunExport => {}
         Action::Export => crate::export::open(ui, c),
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::MaskOverlay => crate::overlay::toggle(ui, c),
@@ -309,6 +324,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
             ui.set_status(text.into());
         }
         Action::Quit => {
+            workspaces::shutdown();
             crate::clean_feed::shutdown();
             if let Err(e) = c.app.flush() {
                 eprintln!("{e}");
@@ -329,24 +345,20 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         Action::Bypass => graph_glue::bypass_selection(ui, c),
         Action::FrameAll => graph_glue::fit_now(ui, c),
         Action::TogglePanel(panel) => {
+            // While the Scopes are in a window, the toggle closes it and docks the panel again.
+            if panel == Panel::Scopes && workspaces::intercept_scopes_toggle() {
+                return;
+            }
             let mut l = layout.borrow_mut();
             l.toggle(panel);
             crate::push_layout(ui, &l);
             l.save(path);
         }
         Action::ResetLayout => {
-            let d = LayoutState::default();
+            // The default layout docks the Scopes: a Scopes window closes.
+            workspaces::intercept_scopes_toggle();
             let mut l = layout.borrow_mut();
-            l.gallery = d.gallery;
-            l.scopes = d.scopes;
-            l.metadata = d.metadata;
-            l.controls = d.controls;
-            l.gallery_frac = d.gallery_frac;
-            l.right_frac = d.right_frac;
-            l.graph_frac = d.graph_frac;
-            l.meta_max_frac = d.meta_max_frac;
-            l.scopes_frac = d.scopes_frac;
-            l.clamp_all();
+            l.apply_panels(&PanelLayout::default());
             crate::push_layout(ui, &l);
             l.save(path);
         }
@@ -368,6 +380,22 @@ mod tests {
                 Kind::Separator => assert!(item.id.is_empty()),
             }
         }
+    }
+
+    #[test]
+    fn the_view_menu_lists_every_workspace_command() {
+        let view = MENUS.iter().find(|m| m.title == "View").expect("View menu");
+        let ids: Vec<&str> = view.items.iter().map(|i| i.id).collect();
+        for preset in crate::workspace_model::Preset::ALL {
+            assert!(ids.contains(&preset.menu_id().as_str()), "no entry for {}", preset.name());
+            assert_eq!(parse(&preset.menu_id()), Some(Action::Workspace(Cmd::Apply(preset))));
+        }
+        for id in ["view.ws.save", "view.ws.manage", "view.scopes-window", "view.viewer-window"] {
+            assert!(ids.contains(&id), "no entry {id}");
+            assert!(matches!(parse(id), Some(Action::Workspace(_))));
+        }
+        // The old placeholders for these two are gone.
+        assert!(!ids.contains(&"view.scopes-position"));
     }
 
     #[test]

@@ -5179,6 +5179,7 @@ dependencies = [
  "rawgraph-scopes",
  "rawgraph-vcam",
  "rfd",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",
