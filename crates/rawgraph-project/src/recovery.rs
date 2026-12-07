@@ -59,6 +59,21 @@ fn info_of(file: &Path) -> Result<RecoveryInfo, ProjectError> {
     })
 }
 
+fn path_key_of(p: &Path) -> String {
+    format!("path:{}", util::path_key(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())))
+}
+
+fn file_for_key(dir: &Path, key: &str) -> PathBuf {
+    let digest = blake3::hash(key.as_bytes()).to_hex();
+    dir.join(format!("{FILE_PREFIX}{}.{FILE_EXT}", &digest.as_str()[..32]))
+}
+
+/// The file [`Project::save_recovery`] writes for `project_path` in `dir`, known before the write (a session
+/// lock can name it first).
+pub fn recovery_file_for(dir: &Path, project_path: &Path) -> PathBuf {
+    file_for_key(dir, &path_key_of(project_path))
+}
+
 impl Project {
     /// Writes a recovery copy of this project into `dir` (created if needed).
     /// There is one recovery file per `project_path`; `None` (an unsaved new
@@ -76,11 +91,10 @@ impl Project {
             std::fs::write(&marker, "RawGraph recovery directory\n").map_err(|e| io_err(&marker, e))?;
         }
         let key = match project_path {
-            Some(p) => format!("path:{}", util::path_key(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))),
+            Some(p) => path_key_of(p),
             None => format!("session:{session_key}"),
         };
-        let digest = blake3::hash(key.as_bytes()).to_hex();
-        let file = dir.join(format!("{FILE_PREFIX}{}.{FILE_EXT}", &digest.as_str()[..32]));
+        let file = file_for_key(dir, &key);
         let mut extra = vec![
             (META_MARKER, MARKER_VALUE.to_string()),
             ("recovery_saved_unix_ms", now_ms().to_string()),

@@ -428,6 +428,7 @@ export component Gallery inherits Rectangle {
                         }
                         root.menu-x = min(px - root.absolute-position.x, root.width - 196px);
                         root.menu-y = py - root.absolute-position.y;
+                        GalleryState.menu-image = entry.id;
                         root.menu-name = entry.name;
                         root.menu-missing = entry.missing;
                         ctx-popup.show();
@@ -586,8 +587,8 @@ export component Gallery inherits Rectangle {
                 }
                 Rectangle { height: 9px; Rectangle { y: 4px; height: 1px; background: Theme.line; } }
                 PopRow { text: "Show in file manager"; clicked => { GalleryState.menu-action(200); ctx-popup.close(); } }
-                if root.menu-missing: PopRow { text: "Locate file…"; enabled: false; note: "soon"; }
-                if root.menu-missing: PopRow { text: "Relink folder…"; enabled: false; note: "soon"; }
+                if root.menu-missing: PopRow { text: "Locate file…"; clicked => { GalleryState.menu-action(220); ctx-popup.close(); } }
+                if root.menu-missing: PopRow { text: "Relink folder…"; clicked => { GalleryState.menu-action(221); ctx-popup.close(); } }
                 PopRow { text: "Remove from project"; danger: true; clicked => { GalleryState.menu-action(210); ctx-popup.close(); } }
             }
         }

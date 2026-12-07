@@ -524,11 +524,20 @@ mod tests {
         let d = TimelapseData { keyframes: vec![A], smoothing: 0.4, ..Default::default() };
         assert!(g.set_timelapse_data(tl, d.clone()));
         assert_eq!(g.timelapse_data(tl), Some(&d));
-        // The mode of a Timelapse node must be All in a saved file.
-        let err = Graph::from_json(&g.to_json()).unwrap_err().to_string();
-        assert!(err.contains("mode All"), "{err}");
-        g.node_mut(tl).unwrap().mode = Mode::All;
-        assert_eq!(Graph::from_json(&g.to_json()).unwrap().timelapse_data(tl), Some(&d));
+        // A file with an Individual Timelapse node still loads: the mode goes back to All, the data stays.
+        let (loaded, notes) = Graph::from_json_with_notes(&g.to_json()).unwrap();
+        assert_eq!(loaded.node(tl).unwrap().mode, Mode::All);
+        assert_eq!(loaded.timelapse_data(tl), Some(&d));
+        assert!(notes.iter().any(|n| n.contains("switched back to All")), "{notes:?}");
+    }
+
+    #[test]
+    fn a_group_switch_leaves_the_timelapse_node_on_all_and_the_project_loads() {
+        let mut g = Graph::new();
+        let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
+        g.set_group_mode(tl, Mode::Individual);
+        assert_eq!(g.node(tl).unwrap().mode, Mode::All);
+        assert!(Graph::from_json(&g.to_json()).is_ok());
     }
 
     #[test]

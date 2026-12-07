@@ -136,11 +136,33 @@ export component Viewer inherits Rectangle {
         image-rendering: ImageRendering.smooth;
     }
 
+    // Puts the keyboard focus on the viewer (a window that holds it).
+    public function focus-view() { fs.focus(); }
+
     fs := FocusScope {
         key-pressed(event) => {
             // Timelapse node selected: K sets / toggles a keyframe, Shift+K removes it, Ctrl+Up / Down step through them.
             if (TimelapseState.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, event.modifiers.shift)) {
                 return accept;
+            }
+            // Ctrl+Alt+1..5: a workspace preset (handled by the owner of the key callback).
+            // Ctrl+Alt is AltGr on Windows: on a German keyboard AltGr+2/3 type "²"/"³", so those count as 2/3.
+            if (event.modifiers.control && event.modifiers.alt) {
+                if (event.text >= "1" && event.text <= "5") {
+                    if (root.key("ws" + event.text)) {
+                        return accept;
+                    }
+                }
+                if (event.text == "²") {
+                    if (root.key("ws2")) {
+                        return accept;
+                    }
+                }
+                if (event.text == "³") {
+                    if (root.key("ws3")) {
+                        return accept;
+                    }
+                }
             }
             if (event.modifiers.control || event.modifiers.meta) {
                 if (event.text == "0") {

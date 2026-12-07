@@ -2694,6 +2694,15 @@ impl Graph {
         if repair {
             notes.extend(graph.repair_groups());
         }
+        // A Timelapse node keeps one set of settings for all images; an older build (or a group switch)
+        // may have stored it as Individual. Its values stay; only the mode goes back to All.
+        let individual_timelapse: Vec<NodeId> = graph.nodes.values().filter(|n| n.kind == NodeKind::Timelapse && n.mode != Mode::All).map(|n| n.id).collect();
+        for id in individual_timelapse {
+            if let Some(n) = graph.nodes.get_mut(&id).map(Arc::make_mut) {
+                n.mode = Mode::All;
+            }
+            notes.push(format!("node {}: a Timelapse node keeps its settings for all images; switched back to All", id.0));
+        }
         graph.check_consistency()?;
         // Save successfully validated graphs using the current format.
         graph.format_version = GRAPH_FORMAT_VERSION;
@@ -3012,7 +3021,7 @@ impl Subgraph {
             let node = Node {
                 id,
                 kind: n.kind,
-                mode: n.mode,
+                mode: if n.kind == NodeKind::Timelapse { Mode::All } else { n.mode },
                 bypassed: n.bypassed,
                 all: n.all.clone(),
                 individual: BTreeMap::new(),
@@ -3119,7 +3128,7 @@ impl Graph {
                 node.exposed_outputs = n.exposed_outputs.clone();
                 node.layers = n.layers.clone();
                 node.next_layer = n.next_layer;
-                node.mode = n.mode;
+                node.mode = if n.kind == NodeKind::Timelapse { Mode::All } else { n.mode };
                 node.bypassed = n.bypassed;
                 node.all = n.all.iter().filter(|(k, _)| n.kind.param_spec(k).is_some()).map(|(k, v)| (k.clone(), *v)).collect();
                 node.data = n.data.clone().filter(|d| validate_data(n.kind, d).is_ok());

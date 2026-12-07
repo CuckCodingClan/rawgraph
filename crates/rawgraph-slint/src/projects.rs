@@ -407,6 +407,9 @@ pub fn install(ui: &MainWindow, ctx: &Shared, library_path: &Path, cache: Option
         }
     });
     bind!(on_create, |ui, c| {
+        if let Some(why) = crate::rename::running_reason() {
+            return fail(ui, &why);
+        }
         match create_and_open(&mut c.app) {
             Ok(id) => {
                 STATE.with(|s| {
@@ -534,6 +537,9 @@ fn select_row(index: i32) {
 }
 
 fn do_open(ui: &MainWindow, c: &mut Ctx, id: &str) {
+    if let Some(why) = crate::rename::running_reason() {
+        return fail(ui, &why);
+    }
     match open_project(&mut c.app, id) {
         Ok(true) => crate::show_project(ui, c),
         Ok(false) => ui.set_picking(false),
@@ -542,6 +548,9 @@ fn do_open(ui: &MainWindow, c: &mut Ctx, id: &str) {
 }
 
 fn do_delete(ui: &MainWindow, c: &mut Ctx, id: &str) {
+    if let Some(why) = crate::rename::running_reason() {
+        return fail(ui, &why);
+    }
     match delete(&mut c.app, id) {
         Ok(was_open) => {
             if was_open {
@@ -681,7 +690,8 @@ fn run_job(path: &Path, job: Job) -> Result<Done, String> {
         }
         Job::Import => {
             let Some(file) = rfd::FileDialog::new().set_title("Import project").add_filter("RawGraph project", &[PROJECT_EXTENSION]).pick_file() else { return cancelled() };
-            let (id, name) = import_from(&mut open()?, &file)?;
+            // An unfinished save beside the package is not a plain failure: the window offers the rollback.
+            let (id, name) = import_from(&mut open()?, &file).inspect_err(|_| crate::recovery::note_import_failure(&file))?;
             Ok(Done { select: Some(id), info: format!("Imported {name} into the library") })
         }
         Job::Export { id, name } => {
@@ -708,6 +718,9 @@ fn job_done(ui: &MainWindow, result: Result<Done, String>) {
         }
     });
     refresh_shared(ui);
+    if let Some(file) = crate::recovery::take_import_unfinished() {
+        crate::recovery::ask_unfinished(ui, file.clone(), crate::recovery::Retry::Import(file));
+    }
 }
 
 // ---- showing the state ----

@@ -29,7 +29,7 @@ pub fn gaussian_smooth(values: &[f32], sigma: f32) -> Vec<f32> {
 }
 
 /// [`gaussian_smooth`] with a choice of the edge treatment. With [`Edge::Linear`] a line stays exactly
-/// that line, ends included; beyond one series length the extension stays constant.
+/// that line, ends included; the edge lines continue without limit.
 pub fn gaussian_smooth_edge(values: &[f32], sigma: f32, edge: Edge) -> Vec<f32> {
     let n = values.len();
     if n == 0 || !sigma.is_finite() || sigma <= 0.0 {
@@ -41,7 +41,8 @@ pub fn gaussian_smooth_edge(values: &[f32], sigma: f32, edge: Edge) -> Vec<f32> 
     let total: f64 = kernel.iter().sum();
     // Edge lines: value at the end frame and slope per frame, from the nearest ~2 sigma frames.
     let m = (((2.0 * sigma).ceil() as usize) + 1).clamp(3, n.max(3)).min(n);
-    let fit = |from: usize, to: usize| -> (f64, f64) {
+    // `anchor`: the frame the returned value belongs to (the first or the last frame).
+    let fit = |from: usize, to: usize, anchor: usize| -> (f64, f64) {
         let len = (to - from) as f64;
         let mean_x = (from + to - 1) as f64 / 2.0;
         let mean_y = values[from..to].iter().map(|v| *v as f64).sum::<f64>() / len;
@@ -52,9 +53,9 @@ pub fn gaussian_smooth_edge(values: &[f32], sigma: f32, edge: Edge) -> Vec<f32> 
             sxx += dx * dx;
         }
         let slope = if sxx > 0.0 { sxy / sxx } else { 0.0 };
-        (mean_y + slope * ((if from == 0 { 0 } else { n - 1 }) as f64 - mean_x), slope)
+        (mean_y + slope * (anchor as f64 - mean_x), slope)
     };
-    let (left, right) = (fit(0, m), fit(n - m, n));
+    let (left, right) = (fit(0, m, 0), fit(n - m, n, n - 1));
     let at = |i: isize| -> f64 {
         let last = (n - 1) as isize;
         match edge {
@@ -213,4 +214,16 @@ mod tests {
         assert!(!is_converged(f32::NAN, 1.0));
         assert!(is_converged(0.0, 0.0));
     }
+    #[test]
+    fn a_short_ramp_keeps_its_end_with_linear_edges() {
+        // Fable R2 B3: when the fit window covered the whole series, the right line was anchored at frame 0.
+        for (n, sigma) in [(10usize, 5.0_f32), (11, 5.0), (30, 20.0), (3, 5.0)] {
+            let ramp: Vec<f32> = (0..n).map(|i| 0.1 * i as f32).collect();
+            let out = gaussian_smooth_edge(&ramp, sigma, Edge::Linear);
+            for (a, b) in ramp.iter().zip(&out) {
+                assert!((a - b).abs() < 1e-4, "n={n} sigma={sigma}: {a} -> {b}");
+            }
+        }
+    }
+
 }
