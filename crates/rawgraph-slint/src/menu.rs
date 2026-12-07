@@ -97,8 +97,8 @@ pub static MENUS: &[Menu] = &[
             act("graph.bypass", "Bypass / enable selection", "Ctrl+D"),
             SEP,
             off("graph.save-macro", "Save group as macro…", ""),
-            off("graph.save-recipe", "Save selection as recipe…", ""),
-            off("graph.recipes", "Manage recipes…", ""),
+            act("graph.save-recipe", "Save selection as recipe…", ""),
+            act("graph.recipes", "Recipes (insert, manage)…", ""),
             SEP,
             act("graph.frame-all", "Frame all nodes", ""),
             off("graph.view-selected", "View selected node", ""),
@@ -186,6 +186,8 @@ pub enum Action {
     Recovery,
     RenameFiles,
     UndoRename,
+    SaveRecipe,
+    Recipes,
 }
 
 /// The pure dispatch table: menu id -> command (`None` for disabled or unknown ids).
@@ -227,6 +229,8 @@ pub fn parse(id: &str) -> Option<Action> {
         "file.recovery" => Action::Recovery,
         "file.rename-files" => Action::RenameFiles,
         "file.undo-rename" => Action::UndoRename,
+        "graph.save-recipe" => Action::SaveRecipe,
+        "graph.recipes" => Action::Recipes,
         _ => return workspaces::parse_menu(id).map(Action::Workspace),
     })
 }
@@ -378,6 +382,8 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
     let c = &mut *c;
     match action {
         Action::ProjectLibrary | Action::CleanFeed | Action::Workspace(_) | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ImportXmp | Action::History | Action::Recovery | Action::ExposureGraph => {}
+        Action::SaveRecipe => crate::recipes::open_save(ui, c),
+        Action::Recipes => crate::recipes::open_manage(ui, c),
         Action::Export => crate::export::open(ui, c),
         Action::RenameFiles => crate::rename::open(ui, c),
         Action::UndoRename => crate::rename::undo_command(ui, c),

@@ -18,6 +18,8 @@ import { ExportWindow, ExportReportWindow, ExportUi, ReportLine } from "export.s
 import { WorkspaceState, WorkspaceRow, SaveWorkspaceDialog, ManageWorkspacesDialog, ScopesWindow, ViewerWindow } from "workspace_dialogs.slint";
 import { XmpWindow, XmpBanner, XmpUi, RelinkMismatchWindow, RelinkFolderWindow, RelinkUi, RecoveryWindow, RecoveryUi, UnfinishedWindow, UnfinishedUi, HistoryWindow, HistoryUi, LibRow, RecoveryRow, HistoryRow } from "library_dialogs.slint";
 import { RenameWindow, RenameUi, RenameRow } from "rename.slint";
+import { RecipesUi, RecipeRow, SaveRecipeDialog, ManageRecipesDialog } from "recipes.slint";
+export { RecipesUi, RecipeRow }
 import { Gallery } from "gallery.slint";
 import { ExposureGraphPanel, TimelapseState, TlLegend, TlTick, TlBand, TlKey } from "timelapse.slint";
 import { GalleryState, KwItem } from "gallery_state.slint";
@@ -468,6 +470,9 @@ export component MainWindow inherits Window {
     // View > Workspace (ui/workspace_dialogs.slint, src/workspaces.rs)
     if WorkspaceState.save-open: SaveWorkspaceDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
     if WorkspaceState.manage-open: ManageWorkspacesDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
+    // Graph > Recipes (ui/recipes.slint, src/recipes.rs)
+    if RecipesUi.save-open: SaveRecipeDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if RecipesUi.manage-open: ManageRecipesDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
     // Library dialogs (ui/library_dialogs.slint): XMP import, History, Locate / Relink, crash recovery.
     if XmpUi.banner-count > 0 && !XmpUi.open: XmpBanner { x: (root.width - self.width) / 2; y: root.height - Theme.status-h - self.height - 10px; }
     if XmpUi.open: XmpWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
