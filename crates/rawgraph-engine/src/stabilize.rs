@@ -104,6 +104,15 @@ struct StabProvider<'a> {
     edge: Option<u32>,
 }
 
+/// The capture without the level angles: whether a file's roll / pitch were read (a project scanned
+/// before they existed, or an export reading the file afresh) must not make an analysis out of date.
+fn without_angles(mut c: CaptureInfo) -> CaptureInfo {
+    c.roll_deg = None;
+    c.pitch_deg = None;
+    c.angles_read = false;
+    c
+}
+
 impl ImageProvider for StabProvider<'_> {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
         match self.edge {
@@ -112,14 +121,16 @@ impl ImageProvider for StabProvider<'_> {
         }
     }
     fn capture(&self, id: ImageId) -> Option<CaptureInfo> {
-        self.inner.capture(id)
+        // The analysis job reads the angles; the fingerprint of the inputs leaves them out.
+        let c = self.inner.capture(id);
+        if self.edge.is_some() { c } else { c.map(without_angles) }
     }
     fn images(&self) -> Vec<ImageId> {
         self.inner.images()
     }
-    fn full_size(&self, id: ImageId) -> Option<(u32, u32)> {
-        self.inner.full_size(id)
-    }
+    // `full_size` is not passed on: an export provider decodes the full file to answer it (all N files
+    // over the sequence), and a preview provider knows it only after loading, which would make the
+    // analysis out of date for nothing.
     fn lens_profile(&self, id: ImageId) -> Option<LensProfile> {
         self.inner.lens_profile(id)
     }
@@ -173,9 +184,6 @@ fn analysis_inputs(graph: &Graph, node: &rawgraph_core::Node, frames: &[ImageId]
         h.write_u64(m.0);
         port.hash(&mut h);
         h.write_u64(node_fingerprint(graph, up, m, &senv, &mut FingerprintMemo::new(), visiting)?);
-        if st.use_angles {
-            env.provider.capture(m).and_then(|c| c.roll_deg).map(f32::to_bits).hash(&mut h);
-        }
     }
     let v = h.finish();
     env.memo.set_scratch(node.id, SCRATCH_INPUTS, v);
@@ -383,7 +391,17 @@ impl Evaluator {
     ) -> Result<Option<Arc<StabPlan>>, EvalError> {
         let st = settings(node, frames[0]);
         let stored = tracks_of(node, frames[st.reference(frames.len())]).and_then(|t| t.analysis.as_ref());
-        let state = state_of(stored, analysis_inputs(graph, node, frames, env, visiting)?);
+        let inputs = match self.stab_inputs.as_ref().and_then(|m| m.get(&node.id)) {
+            Some(v) => *v,
+            None => {
+                let v = analysis_inputs(graph, node, frames, env, visiting)?;
+                if let Some(m) = self.stab_inputs.as_mut() {
+                    m.insert(node.id, v);
+                }
+                v
+            }
+        };
+        let state = state_of(stored, inputs);
         let mut h = Fnv::default();
         h.write_u8(state as u8);
         if let Some(a) = stored.filter(|_| state == StabilizeState::Current) {

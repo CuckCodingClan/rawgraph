@@ -296,6 +296,63 @@ fn a_changed_preview_size_or_revision_keeps_the_analysis_current() {
     assert_eq!(stabilize_status(&g, st, &big).unwrap().state, StabilizeState::Current);
 }
 
+/// The same sequence as an export provider sees it: the level angles read afresh from the files and the
+/// full size known (after decoding).
+struct ExportView<'a>(&'a SeqProvider);
+
+impl ImageProvider for ExportView<'_> {
+    fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        self.0.image(id)
+    }
+    fn images(&self) -> Vec<ImageId> {
+        self.0.images()
+    }
+    fn capture(&self, id: ImageId) -> Option<CaptureInfo> {
+        self.0.capture(id).map(|c| CaptureInfo { roll_deg: Some(0.7), pitch_deg: Some(-1.0), angles_read: true, ..c })
+    }
+    fn full_size(&self, _id: ImageId) -> Option<(u32, u32)> {
+        Some((6000, 4000))
+    }
+    fn image_at_most(&self, id: ImageId, max_edge: u32) -> Result<Arc<ImageBuf>, String> {
+        self.0.image_at_most(id, max_edge)
+    }
+}
+
+#[test]
+fn level_angles_and_the_full_size_do_not_make_the_analysis_out_of_date() {
+    // Fable R2 B-neu-2: a project scanned before the angles were read stabilised in the preview but an
+    // export (reading them afresh) found the analysis out of date and wrote unstabilised pictures.
+    let p = SeqProvider::new(5);
+    let (mut g, _, st) = graph();
+    analyse(&mut g, st, &p);
+    assert_eq!(stabilize_status(&g, st, &ExportView(&p)).unwrap().state, StabilizeState::Current);
+}
+
+#[test]
+fn an_export_keeps_the_plan_between_items() {
+    // Fable R2 S-neu-2: clearing per item recomputed the inputs over the whole sequence each time.
+    let p = SeqProvider::new(8);
+    let (mut g, _, st) = graph();
+    analyse(&mut g, st, &p);
+    let cancel = CancelToken::new();
+    let mut ev = Evaluator::new();
+    let mut outs = Vec::new();
+    for (k, id) in p.images().into_iter().enumerate() {
+        outs.push(ev.eval_image(&g, st, id, &p, &cancel).unwrap());
+        ev.clear_between_items();
+        // Kept from the second item on (the first runs before the evaluator knows it is a run).
+        assert_eq!(ev.stab_inputs.as_ref().is_some_and(|m| m.contains_key(&st)), k >= 1);
+    }
+    // Same pictures as a fresh evaluator per item.
+    for (id, o) in p.images().into_iter().zip(&outs) {
+        let fresh = Evaluator::new().eval_image(&g, st, id, &p, &cancel).unwrap();
+        assert_eq!(fresh.width(), o.width());
+        assert!(mean_diff(&fresh, o, 0) < 1e-6);
+    }
+    ev.clear();
+    assert!(ev.stab_inputs.is_none());
+}
+
 #[test]
 fn preview_and_export_size_give_the_same_poses_and_the_same_crop() {
     let (mut g, _, st) = graph();

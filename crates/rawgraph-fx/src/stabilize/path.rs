@@ -243,7 +243,7 @@ pub struct CropPlan {
 }
 
 /// The largest crop with the picture's aspect ratio (`w / h`) that lies inside every corrected frame (outliers
-/// left out), never below [`MIN_CROP`]. A factor above 0.999 means no crop.
+/// left out), never below [`MIN_CROP`]. A factor above 0.99999 (well under a pixel at any size) means no crop.
 pub fn plan_crop(corr: &[Sim], aspect: f64) -> CropPlan {
     let bad = outliers(corr);
     let kept: Vec<&Sim> = corr.iter().enumerate().filter(|(i, _)| bad.binary_search(i).is_err()).map(|(_, c)| c).collect();
@@ -251,7 +251,7 @@ pub fn plan_crop(corr: &[Sim], aspect: f64) -> CropPlan {
     let possible = solved.map_or(0.0, |c| c.k.min(1.0));
     let crop = match solved {
         Some(c) if c.k >= MIN_CROP => {
-            if c.k > 0.999 { Crop::FULL } else { c }
+            if c.k > 0.99999 { Crop::FULL } else { c }
         }
         _ => {
             // Centre on where the frames' centres lie.

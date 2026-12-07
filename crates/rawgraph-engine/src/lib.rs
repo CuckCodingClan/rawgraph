@@ -172,6 +172,9 @@ pub struct Evaluator {
     group_notes: HashMap<Key, (u64, Vec<String>)>,
     /// Stabilize: the analysis of each node's whole sequence (see `stabilize.rs`).
     stab: HashMap<NodeId, stabilize::StabCache>,
+    /// Stabilize: the analysis inputs of each node, kept between items of one export run
+    /// ([`Evaluator::clear_between_items`]); `None` = computed per evaluation.
+    stab_inputs: Option<HashMap<NodeId, u64>>,
 }
 
 /// Local tone grids kept (each is about 0.7 MB at most).
@@ -179,7 +182,7 @@ const MAX_GRIDS: usize = 16;
 
 impl Default for Evaluator {
     fn default() -> Self {
-        Self { cache: HashMap::new(), view_tone: ToneMap::Aces2, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new(), stab: HashMap::new() }
+        Self { cache: HashMap::new(), view_tone: ToneMap::Aces2, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new(), stab: HashMap::new(), stab_inputs: None }
     }
 }
 
@@ -587,9 +590,20 @@ impl Evaluator {
         // otherwise re-evaluate A on the CPU just to rebuild one (they age out in `tail_grid`).
     }
 
+    /// Between two items of one run over a fixed graph and image list (an export): drops every
+    /// picture like [`Evaluator::clear`] but keeps the Stabilize plans and their analysis inputs, which
+    /// depend on the whole sequence (recomputing them per item would cost O(N) each, O(N^2) in all).
+    pub fn clear_between_items(&mut self) {
+        let (stab, inputs) = (std::mem::take(&mut self.stab), self.stab_inputs.take().unwrap_or_default());
+        self.clear();
+        self.stab = stab;
+        self.stab_inputs = Some(inputs);
+    }
+
     pub fn clear(&mut self) {
         self.cache.clear();
         self.stab.clear();
+        self.stab_inputs = None;
         self.group_notes.clear();
         self.pre_tone.clear();
         self.grids.clear();

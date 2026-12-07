@@ -42,8 +42,12 @@ struct State {
     cancel: Option<CancelToken>,
     /// The node the running job belongs to.
     node: Option<NodeId>,
-    /// The status of the selected node, valid for one project state (`App::token`, node, image).
-    status: Option<((u64, NodeId, u64), Option<StabilizeStatus>)>,
+    /// The project the running job belongs to (`Ctx::project_gen` at its start): after a project change
+    /// the job is cancelled and its result dropped, never stored into a node of the same id elsewhere.
+    project: u64,
+    /// The status of the selected node, valid for one project state (`App::token`, node). It does not
+    /// depend on the viewed image.
+    status: Option<((u64, NodeId), Option<StabilizeStatus>)>,
     /// What the last job said when it failed.
     problem: String,
     polling: bool,
@@ -85,7 +89,7 @@ fn running_text(p: &Progress) -> String {
 pub fn refresh(ui: &MainWindow, app: &App) {
     let s = ui.global::<ControlsState>();
     let sel = app.graph().zip(app.node).zip(app.image).and_then(|((g, id), image)| Some((g, g.node(id)?, id, image))).filter(|(_, n, _, _)| n.group().is_none() && n.kind == NodeKind::Stabilize);
-    let Some((g, _, id, image)) = sel else {
+    let Some((g, _, id, _)) = sel else {
         s.set_stab_shown(false);
         return;
     };
@@ -98,7 +102,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     s.set_stab_frac(if p.total == 0 { 0.0 } else { (p.done as f32 / p.total as f32).clamp(0.0, 1.0) });
     s.set_stab_progress(if job_here { running_text(&p).into() } else { Default::default() });
 
-    let key = (app.token, id, image.0);
+    let key = (app.token, id);
     let status = ST.with(|st| {
         let mut st = st.borrow_mut();
         if st.status.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -162,6 +166,7 @@ fn start(ui: &MainWindow, c: &mut Ctx, restart: bool) {
         let mut st = st.borrow_mut();
         st.cancel = Some(cancel.clone());
         st.node = Some(node);
+        st.project = c.project_gen.load(std::sync::atomic::Ordering::SeqCst);
         st.problem.clear();
     });
     let token = cancel.clone();
@@ -182,7 +187,7 @@ fn start(ui: &MainWindow, c: &mut Ctx, restart: bool) {
         }));
         let result = match outcome {
             Ok(Ok(a)) => Ok(a),
-            Ok(Err(e)) => Err(format!("{e:?}")),
+            Ok(Err(e)) => Err(format!("{e}")),
             Err(_) => Err("internal error in the analysis".to_owned()),
         };
         *lock(&RESULT) = Some(result);
@@ -216,11 +221,13 @@ fn store(c: &mut Ctx, node: NodeId, a: StabilizeAnalysis) -> bool {
 /// Hands a finished job over to the project and shows the new state.
 fn finish(ui: &MainWindow, c: &mut Ctx, result: Result<StabilizeAnalysis, String>) {
     lock(&PROGRESS).running = false;
-    let node = ST.with(|st| {
+    let (node, project) = ST.with(|st| {
         let mut st = st.borrow_mut();
         st.cancel = None;
-        st.node.take()
+        (st.node.take(), st.project)
     });
+    // Another project is open now: the result belongs to the old one.
+    let node = node.filter(|_| project == c.project_gen.load(std::sync::atomic::Ordering::SeqCst));
     match (result, node) {
         (Ok(a), Some(node)) => {
             if !store(c, node, a) {
@@ -247,11 +254,18 @@ fn poll() {
         ST.with(|st| st.borrow_mut().polling = false);
         let Some((weak, ctx)) = ENV.with(|e| e.borrow().as_ref().map(|e| (e.weak.clone(), e.ctx.clone()))) else { return };
         let Some(ui) = weak.upgrade() else { return };
-        let finished = lock(&RESULT).take();
+        // Borrow first: a result taken while the context is busy would be lost (and the card stuck).
         let Ok(mut c) = ctx.try_borrow_mut() else {
             poll();
             return;
         };
+        let finished = lock(&RESULT).take();
+        // A project change stops the job; its result is dropped in `finish`.
+        if finished.is_none() && ST.with(|st| st.borrow().project) != c.project_gen.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Some(cancel) = ST.with(|st| st.borrow().cancel.clone()) {
+                cancel.cancel();
+            }
+        }
         match finished {
             Some(result) => finish(&ui, &mut c, result),
             None => {
