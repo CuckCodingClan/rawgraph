@@ -723,6 +723,13 @@ pub enum NodeAct {
     Ungroup,
     Copy,
     Delete,
+    Cut,
+    Reset,
+    View,
+    // Canvas (background) menu.
+    AddNode,
+    PasteHere,
+    SelectAll,
 }
 
 impl NodeAct {
@@ -734,7 +741,23 @@ impl NodeAct {
             NodeAct::Ungroup => "Ungroup",
             NodeAct::Copy => "Copy  Ctrl+C",
             NodeAct::Delete => "Delete  Del",
+            NodeAct::Cut => "Cut  Ctrl+X",
+            NodeAct::Reset => "Reset settings",
+            NodeAct::View => "View this node",
+            NodeAct::AddNode => "Add node…  Tab",
+            NodeAct::PasteHere => "Paste here  Ctrl+V",
+            NodeAct::SelectAll => "Select all  Ctrl+A",
         }
+    }
+
+    /// The entries for a right click on empty canvas.
+    pub fn for_canvas(can_paste: bool) -> Vec<NodeAct> {
+        let mut out = vec![NodeAct::AddNode];
+        if can_paste {
+            out.push(NodeAct::PasteHere);
+        }
+        out.push(NodeAct::SelectAll);
+        out
     }
 
     /// The entries for a right click on `id` with the current selection.
@@ -750,6 +773,11 @@ impl NodeAct {
             out.push(NodeAct::Ungroup);
         }
         out.push(NodeAct::Copy);
+        out.push(NodeAct::Cut);
+        if !is_group {
+            out.push(NodeAct::Reset);
+        }
+        out.push(NodeAct::View);
         out.push(NodeAct::Delete);
         out
     }
