@@ -98,6 +98,7 @@ pub struct Request {
     pub image: ImageId,
     /// Input port of `node` whose mask is tinted red over the picture (View > Show mask overlay).
     overlay: Option<usize>,
+    detail: Option<u32>,
     cancel: CancelToken,
 }
 
@@ -124,6 +125,7 @@ struct RequestKey {
     tone: ToneMap,
     /// Mask overlay port: switching the overlay on or off must render (the mask is a part of the frame).
     overlay: Option<usize>,
+    detail: Option<u32>,
 }
 
 pub struct Renderer {
@@ -132,13 +134,15 @@ pub struct Renderer {
     provider: Arc<Provider>,
     generation: Arc<AtomicU64>,
     /// Node and image of the newest request (an older frame of the same picture may still be shown).
-    wanted: Arc<Mutex<Option<(NodeId, ImageId)>>>,
+    wanted: Arc<Mutex<Option<(NodeId, ImageId, Option<u32>)>>>,
     secondary: Arc<Mutex<Option<DisplayProfile>>>,
     cancel: Mutex<Option<CancelToken>>,
     ui: slint::Weak<MainWindow>,
     stages: Arc<Mutex<(u64, u8)>>,
     /// Newest generation whose frame (or error) was delivered; below `generation` a render is pending.
     delivered: Arc<AtomicU64>,
+    detail: std::cell::Cell<Option<u32>>,
+    max_texture: u32,
 }
 
 /// Whether a finished frame may replace the picture. The newest request always may. An older frame
@@ -184,7 +188,7 @@ fn accept_stage(shown: (u64, u8), generation: u64, stage: u8, same_target: bool)
 
 /// The mask on input `port` of the rendered node as red RGBA8 pixels `(width, height, rgba)` (the
 /// luminance of the control image, as the egui overlay does).
-fn mask_pixels(eval: &mut Evaluator, req: &Request, port: usize, provider: &Provider) -> Option<(u32, u32, Vec<u8>)> {
+fn mask_pixels(eval: &mut Evaluator, req: &Request, port: usize, provider: &dyn ImageProvider) -> Option<(u32, u32, Vec<u8>)> {
     let map = eval.eval_control_image(&req.graph, req.node, port, req.image, provider, &req.cancel).ok().flatten()?;
     let [r, g, b] = rawgraph_core::color::AP1_LUMA;
     let luma: Vec<f32> = map.data().as_chunks::<4>().0.iter().map(|p| r * p[0] + g * p[1] + b * p[2]).collect();
@@ -329,7 +333,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn render(&mut self, req: &Request, provider: &Provider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<(Frame, Path), String> {
+    fn render(&mut self, req: &Request, provider: &dyn ImageProvider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<(Frame, Path), String> {
         let mut note = None;
         // A viewed Export node is shown through its codec: CPU only (egui `Export codec preview`).
         let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
@@ -354,7 +358,7 @@ impl Worker {
         self.render_cpu(req, provider, note, profile, secondary).map(|f| (f, Path::Cpu))
     }
 
-    fn render_cpu(&mut self, req: &Request, provider: &Provider, note: Option<String>, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<Frame, String> {
+    fn render_cpu(&mut self, req: &Request, provider: &dyn ImageProvider, note: Option<String>, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<Frame, String> {
         let img = self.eval.eval_image(&req.graph, req.node, req.image, provider, &req.cancel).map_err(|e| e.to_string())?;
         let transform = DisplayTransform { exposure_ev: 0.0, tone_map: tone() };
         // A viewed Export node shows the picture through its export settings (egui parity).
@@ -372,7 +376,7 @@ impl Worker {
         Ok(Frame::Cpu { width, height, rgba, secondary, note, codec })
     }
 
-    fn render_gpu(&mut self, req: &Request, provider: &Provider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> GpuOutcome {
+    fn render_gpu(&mut self, req: &Request, provider: &dyn ImageProvider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> GpuOutcome {
         let Some(viewer) = self.viewer.as_mut() else { return GpuOutcome::Fallback("no GPU".into()) };
         if let Err(e) = viewer.set_profile(profile) { return GpuOutcome::Fallback(e.to_string()); }
         if let Some(p) = secondary {
@@ -443,12 +447,13 @@ impl Renderer {
     /// `gpu` is the context on the device Slint renders with (see `gpu::GpuSetup`); `None` renders
     /// on the CPU only.
     pub fn spawn(provider: Arc<Provider>, ui: slint::Weak<MainWindow>, gpu: Option<Arc<GpuContext>>) -> Self {
+        let max_texture = gpu.as_ref().map_or(8192, |g| g.max_texture_dimension().min(16384));
         let (tx, rx) = mpsc::channel::<Request>();
         GPU_PRESENT.store(gpu.is_some(), Ordering::Relaxed);
         let provider_key = provider.clone();
         let generation = Arc::new(AtomicU64::new(0));
         let latest = generation.clone();
-        let wanted: Arc<Mutex<Option<(NodeId, ImageId)>>> = Arc::new(Mutex::new(None));
+        let wanted: Arc<Mutex<Option<(NodeId, ImageId, Option<u32>)>>> = Arc::new(Mutex::new(None));
         let shown_gen = Arc::new(AtomicU64::new(0));
         let delivered = shown_gen.clone();
         let wanted_ui = wanted.clone();
@@ -476,11 +481,11 @@ impl Renderer {
                     let live = provider.revision(req.image) & (1 << 63) != 0;
                     // A viewed Export node is only shown through its codec: no plain preview stage.
                     let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
-                    if let Some(img) = (!live && !export_view).then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten().filter(|_| !req.cancel.is_cancelled()) {
+                    if let Some(img) = (!live && !export_view && req.detail.is_none()).then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten().filter(|_| !req.cancel.is_cancelled()) {
                             let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: tone() }.apply_with_rgba8(&img);
                             profile.convert_srgb8(&mut rgba);
                             let (w, h) = (img.width(), img.height());
-                            let (target, key, generation, stages) = (wanted.clone(), (req.node, req.image), req.generation, stage_shown.clone());
+                            let (target, key, generation, stages) = (wanted.clone(), (req.node, req.image, req.detail), req.generation, stage_shown.clone());
                             let _ = ui.upgrade_in_event_loop(move |ui| {
                                 let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
                                 let mut shown = stages.lock().unwrap_or_else(PoisonError::into_inner);
@@ -492,16 +497,18 @@ impl Renderer {
                             });
                     }
                     if req.cancel.is_cancelled() { continue; }
-                    let result = worker.render(&req, provider.as_ref(), &profile, secondary.as_ref());
+                    let sized = req.detail.map(|size| crate::provider::SizedProvider::new(provider.as_ref(), size));
+                    let source: &dyn ImageProvider = sized.as_ref().map_or(provider.as_ref() as &dyn ImageProvider, |s| s);
+                    let result = worker.render(&req, source, &profile, secondary.as_ref());
                     if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
                     // The mask overlay is best effort: a mask that cannot be computed shows nothing.
                     let overlay = match (&result, req.overlay) {
-                        (Ok(_), Some(port)) => mask_pixels(&mut worker.eval, &req, port, provider.as_ref()),
+                        (Ok(_), Some(port)) => mask_pixels(&mut worker.eval, &req, port, source),
                         _ => None,
                     };
                     if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
                     let ms = start.elapsed().as_millis();
-                    let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image));
+                    let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image, req.detail));
                     let viewed = req.graph.node(req.node).map_or("this", |n| n.kind.label());
                     let stages = stage_shown.clone();
                     let _ = ui.upgrade_in_event_loop(move |ui| {
@@ -564,7 +571,7 @@ impl Renderer {
                 }
             })
             .expect("spawn render thread");
-        Self { tx, last: Mutex::new(None), provider: provider_key, generation, wanted: wanted_ui, secondary, cancel: Mutex::new(None), ui: ui_request, stages: stages_ui, delivered }
+        Self { tx, last: Mutex::new(None), provider: provider_key, generation, wanted: wanted_ui, secondary, cancel: Mutex::new(None), ui: ui_request, stages: stages_ui, delivered, detail: std::cell::Cell::new(None), max_texture }
     }
 
     /// A requested picture is still being made (status bar "rendering…").
@@ -582,7 +589,11 @@ impl Renderer {
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    pub fn set_detail(&self, detail: Option<u32>) { self.detail.set(detail); }
+    pub fn max_texture(&self) -> u32 { self.max_texture }
+
     pub fn clear_target(&self) {
+        self.detail.set(None);
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = None;
         if let Some(token) = self.cancel.lock().unwrap_or_else(PoisonError::into_inner).take() { token.cancel(); }
@@ -607,6 +618,7 @@ impl Renderer {
             cpu_only: cpu_only(),
             tone: tone(),
             overlay,
+            detail: self.detail.get(),
             graph,
             node,
             image,
@@ -618,13 +630,15 @@ impl Renderer {
             }
             *last = Some(key.clone());
         }
+        let detail = key.detail;
         let graph = key.graph;
         let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
-        let changed = *wanted != Some((node, image));
-        *wanted = Some((node, image));
+        let changed = wanted.as_ref().is_none_or(|(n, i, _)| *n != node || *i != image);
+        let resolution_changed = wanted.as_ref().is_some_and(|(n, i, d)| *n == node && *i == image && *d != detail);
+        *wanted = Some((node, image, detail));
         drop(wanted);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let cancel = target_token(&self.cancel, changed);
+        let cancel = target_token(&self.cancel, changed || resolution_changed);
         if changed {
             use slint::Model;
             if let Some(ui) = self.ui.upgrade() {
@@ -644,14 +658,14 @@ impl Renderer {
                     let target = self.wanted.clone();
                     let stages = self.stages.clone();
                     slint::Timer::single_shot(std::time::Duration::from_millis(150), move || {
-                        if *target.lock().unwrap_or_else(PoisonError::into_inner) == Some((node, image)) && *stages.lock().unwrap_or_else(PoisonError::into_inner) < (generation, 0) {
+                        if *target.lock().unwrap_or_else(PoisonError::into_inner) == Some((node, image, detail)) && *stages.lock().unwrap_or_else(PoisonError::into_inner) < (generation, 0) {
                             if let Some(ui) = weak.upgrade() { ui.set_photo(Image::default()); crate::workspaces::mirror_viewer_now(); }
                         }
                     });
                 }
             }
         }
-        let _ = self.tx.send(Request { generation, graph, node, image, overlay, cancel });
+        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel });
     }
 }
 
@@ -689,9 +703,10 @@ mod tests {
     fn a_repeated_request_is_dropped_but_any_change_renders() {
         let mut graph = Graph::default();
         let node = graph.add_node(rawgraph_core::NodeKind::Exposure, [0.0, 0.0]);
-        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2, lut: 0, cpu_only: false, tone: ToneMap::Aces2, overlay: None };
+        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2, lut: 0, cpu_only: false, tone: ToneMap::Aces2, overlay: None, detail: None };
         assert!(is_new_request(None, &key));
         assert!(!is_new_request(Some(&key), &key.clone()), "same picture again: keep the running render");
+        assert!(is_new_request(Some(&key), &RequestKey { detail: Some(5120), ..key.clone() }), "detail has a distinct request key");
         assert!(is_new_request(Some(&key), &RequestKey { image: ImageId(2), ..key.clone() }));
         assert!(is_new_request(Some(&key), &RequestKey { revision: 7, ..key.clone() }), "a new Live Capture frame");
         assert!(is_new_request(Some(&key), &RequestKey { step: 1, ..key.clone() }), "frequency scope needs every pixel");
