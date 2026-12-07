@@ -725,6 +725,25 @@ pub enum NodeAct {
     Ungroup,
     Copy,
     Delete,
+    Cut,
+    Reset,
+    View,
+    // Canvas (background) menu.
+    AddNode,
+    PasteHere,
+    SelectAll,
+    // Group colour: next preset / back to the default.
+    ColorNext,
+    ColorClear,
+}
+
+/// Preset group colours cycled by the group menu.
+pub const GROUP_COLORS: [[u8; 3]; 6] = [[200, 80, 80], [210, 150, 60], [90, 170, 90], [70, 150, 200], [140, 100, 200], [190, 90, 160]];
+
+/// The colour after `current` in [`GROUP_COLORS`] (the first one when it is not a preset).
+pub fn next_group_color(current: Option<[u8; 3]>) -> [u8; 3] {
+    let i = current.and_then(|c| GROUP_COLORS.iter().position(|p| *p == c));
+    GROUP_COLORS[i.map_or(0, |i| (i + 1) % GROUP_COLORS.len())]
 }
 
 impl NodeAct {
@@ -736,7 +755,25 @@ impl NodeAct {
             NodeAct::Ungroup => "Ungroup",
             NodeAct::Copy => "Copy  Ctrl+C",
             NodeAct::Delete => "Delete  Del",
+            NodeAct::Cut => "Cut  Ctrl+X",
+            NodeAct::Reset => "Reset settings",
+            NodeAct::View => "View this node",
+            NodeAct::AddNode => "Add node…  Tab",
+            NodeAct::PasteHere => "Paste here  Ctrl+V",
+            NodeAct::SelectAll => "Select all  Ctrl+A",
+            NodeAct::ColorNext => "Group colour: next",
+            NodeAct::ColorClear => "Group colour: default",
         }
+    }
+
+    /// The entries for a right click on empty canvas.
+    pub fn for_canvas(can_paste: bool) -> Vec<NodeAct> {
+        let mut out = vec![NodeAct::AddNode];
+        if can_paste {
+            out.push(NodeAct::PasteHere);
+        }
+        out.push(NodeAct::SelectAll);
+        out
     }
 
     /// The entries for a right click on `id` with the current selection.
@@ -750,8 +787,15 @@ impl NodeAct {
         out.push(NodeAct::Group);
         if is_group {
             out.push(NodeAct::Ungroup);
+            out.push(NodeAct::ColorNext);
+            out.push(NodeAct::ColorClear);
         }
         out.push(NodeAct::Copy);
+        out.push(NodeAct::Cut);
+        if !is_group {
+            out.push(NodeAct::Reset);
+        }
+        out.push(NodeAct::View);
         out.push(NodeAct::Delete);
         out
     }

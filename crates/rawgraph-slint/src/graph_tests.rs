@@ -516,6 +516,30 @@ fn add_linked_wires_the_new_node_or_splices_it_and_rolls_back_on_failure() {
 }
 
 #[test]
+fn canvas_menu_offers_paste_only_with_a_clipboard() {
+    assert_eq!(NodeAct::for_canvas(false), vec![NodeAct::AddNode, NodeAct::SelectAll]);
+    assert_eq!(NodeAct::for_canvas(true), vec![NodeAct::AddNode, NodeAct::PasteHere, NodeAct::SelectAll]);
+}
+
+#[test]
+fn node_menu_has_cut_reset_and_view_for_plain_nodes() {
+    let mut g = Graph::new();
+    let n = g.add_node(NodeKind::Vignette, [0.0, 0.0]);
+    let acts = NodeAct::for_node(&g, n);
+    for a in [NodeAct::Cut, NodeAct::Reset, NodeAct::View] {
+        assert!(acts.contains(&a), "{a:?}");
+    }
+}
+
+#[test]
+fn group_colour_cycles_through_the_presets() {
+    let first = next_group_color(None);
+    assert_eq!(first, GROUP_COLORS[0]);
+    assert_eq!(next_group_color(Some(GROUP_COLORS[5])), GROUP_COLORS[0]);
+    assert_eq!(next_group_color(Some([1, 2, 3])), GROUP_COLORS[0]);
+}
+
+#[test]
 fn plain_scroll_pans_and_ctrl_scroll_zooms_at_the_cursor() {
     let mut i = flat(ID);
     // Two-finger / wheel scroll: the view moves by the delta, zoom unchanged.

@@ -323,7 +323,16 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
         }
         Action::Menu(p) => {
             let at = c.graph.inter.view.to_graph(p);
-            open_search(ui, c, p, at, None, None);
+            c.graph.menu_at = Some(at);
+            c.graph.menu_node = None;
+            c.graph.node_menu = NodeAct::for_canvas(c.graph.clip.is_some());
+            let labels: Vec<String> = c.graph.node_menu.iter().map(|a| a.label().to_owned()).collect();
+            let gs = ui.global::<GraphState>();
+            gs.set_node_actions(strings(labels));
+            gs.set_menu_mode(1);
+            gs.set_menu_x(p[0]);
+            gs.set_menu_y(p[1]);
+            gs.set_menu_open(true);
         }
         Action::NodeMenu(id, p) => {
             if !c.graph.sel.contains(id) {
@@ -583,10 +592,18 @@ pub fn copy_selection(ui: &MainWindow, c: &mut Ctx) {
 }
 
 pub fn paste(ui: &MainWindow, c: &mut Ctx) {
-    let Some(sub) = c.graph.clip.clone() else { return say(ui, c, "Nothing copied".into()) };
+    if c.graph.clip.is_none() {
+        return say(ui, c, "Nothing copied".into());
+    }
     // Under the pointer when it is over the canvas, else shifted from the originals.
     let inside = c.graph.mouse.filter(|m| m[0] >= 0.0 && m[1] >= 0.0 && m[0] <= c.graph.canvas[0] && m[1] <= c.graph.canvas[1]);
     let anchor = inside.map_or(Anchor::Offset(c.graph.paste_count), |m| Anchor::At(c.graph.inter.view.to_graph(m)));
+    paste_at(ui, c, anchor);
+}
+
+/// Pastes the clipboard with its anchor at a graph point (or offset from the originals).
+fn paste_at(ui: &MainWindow, c: &mut Ctx, anchor: Anchor) {
+    let Some(sub) = c.graph.clip.clone() else { return say(ui, c, "Nothing copied".into()) };
     let level = c.graph.nav.level();
     match c.app.edit_graph(|g| graph_edit::paste(g, &sub, anchor, level)) {
         Ok(ids) => {
@@ -614,10 +631,37 @@ pub fn group_selection(ui: &MainWindow, c: &mut Ctx) {
 
 /// A command of the node context menu.
 pub fn menu_action(ui: &MainWindow, c: &mut Ctx, index: usize) {
-    let (act, target) = (c.graph.node_menu.get(index).copied(), c.graph.menu_node);
+    let (act, target, at) = (c.graph.node_menu.get(index).copied(), c.graph.menu_node, c.graph.menu_at);
+    let menu_screen = (ui.global::<GraphState>().get_menu_x(), ui.global::<GraphState>().get_menu_y());
     close_menu(ui, c);
+    // Canvas menu (no node under the click).
+    match (act, target) {
+        (Some(NodeAct::AddNode), None) => {
+            if let Some(at) = at {
+                open_search(ui, c, [menu_screen.0, menu_screen.1], at, None, None);
+            }
+            return;
+        }
+        (Some(NodeAct::PasteHere), None) => {
+            if let Some(at) = at {
+                paste_at(ui, c, Anchor::At(at));
+            }
+            return;
+        }
+        (Some(NodeAct::SelectAll), None) => return select_all(ui, c),
+        _ => {}
+    }
     let (Some(act), Some(id)) = (act, target) else { return };
     match act {
+        NodeAct::AddNode | NodeAct::PasteHere | NodeAct::SelectAll => {}
+        NodeAct::ColorNext | NodeAct::ColorClear => {
+            let cur = c.app.graph().and_then(|g| g.node(id)).and_then(|n| n.group()).and_then(|d| d.color);
+            let color = if act == NodeAct::ColorNext { Some(graph_view::next_group_color(cur)) } else { None };
+            match c.app.edit_graph(|g| g.set_group_color(id, color).map_err(|e| e.to_string())) {
+                Ok(()) => graph_edited(ui, c),
+                Err(e) => say(ui, c, e),
+            }
+        }
         NodeAct::Open => open_group(ui, c, id),
         NodeAct::Bypass => bypass_selection(ui, c),
         NodeAct::Group => group_selection(ui, c),
@@ -630,7 +674,40 @@ pub fn menu_action(ui: &MainWindow, c: &mut Ctx, index: usize) {
         },
         NodeAct::Copy => copy_selection(ui, c),
         NodeAct::Delete => delete_selection(ui, c),
+        NodeAct::Cut => cut_selection(ui, c),
+        NodeAct::Reset => reset_node(ui, c, id),
+        NodeAct::View => view_node(ui, c, id),
     }
+}
+
+/// Every setting of the node back to its default (one undo step; wiring and folders stay).
+pub fn reset_node(ui: &MainWindow, c: &mut Ctx, id: NodeId) {
+    let label = c.app.graph().and_then(|g| g.node(id)).map(|n| n.kind.label().to_owned());
+    let Some(label) = label else { return };
+    let res = c.app.edit_graph(|g| match g.node_mut(id) {
+        Some(n) => {
+            n.reset_settings();
+            Ok(())
+        }
+        None => Err("Node not found".to_owned()),
+    });
+    match res {
+        Ok(()) => {
+            graph_edited(ui, c);
+            say(ui, c, format!("Reset {label}"));
+        }
+        Err(e) => say(ui, c, e),
+    }
+}
+
+/// Makes the node the viewed one (viewer and Controls follow it).
+pub fn view_node(ui: &MainWindow, c: &mut Ctx, id: NodeId) {
+    c.app.select(None, Some(id));
+    c.graph.sel.replace(id);
+    crate::refresh_gallery(ui, c);
+    refresh_graph(ui, c);
+    refresh_params(ui, &c.app);
+    request_render(c);
 }
 
 /// Adds the kind chosen in the add-node list at the position the list was opened (inside the open
