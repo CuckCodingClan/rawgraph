@@ -456,15 +456,13 @@ fn source_size(session: &Session, node: NodeId, image: ImageId) -> Option<(u32, 
     Some((src.width(), src.height()))
 }
 
-/// The Develop inspector: white balance and baseline exposure blocks.
+/// The Develop inspector: the white balance block.
 fn develop_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: ImageId, groups_: &[ParamGroup], rest: &[&'static str]) {
-    use rawgraph_core::BaselineSource;
     let capture = session.current_entry().map(|e| e.capture.clone());
     let rendered = is_rendered(session);
     let settings = session.project.graph.node(id).map(|n| rawgraph_core::develop_settings(n, image, capture.as_ref()));
     let custom = session.project.graph.node(id).is_some_and(|n| n.choice("wb", image) == 1);
-    let (source, baseline, total) = settings.as_ref().map_or((BaselineSource::Off, 0.0, 0.0), |s| (s.baseline_source, s.baseline_ev, s.gain_ev));
-    let view = develop::develop_view(custom, capture.as_ref(), rendered, source, baseline, total);
+    let view = develop::develop_view(custom, capture.as_ref(), rendered);
     let kind = NodeKind::Develop;
 
     for group in groups_ {
@@ -953,13 +951,12 @@ mod tests {
     }
 
     #[test]
-    fn develop_params_form_the_two_blocks() {
-        let (groups, _) = groups::param_groups(NodeKind::Develop);
+    fn develop_params_form_the_white_balance_block() {
+        let (groups, rest) = groups::param_groups(NodeKind::Develop);
         assert_eq!(groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), vec!["White balance"]);
-        assert_eq!(widget_for(&NodeKind::Develop.param_spec("brightness").copied().unwrap()), WidgetKind::Slider);
+        assert!(rest.is_empty());
         let spec = |n: &str| *NodeKind::Develop.param_spec(n).unwrap();
         assert_eq!(widget_for(&spec("wb")), WidgetKind::Combo);
-        assert_eq!(widget_for(&spec("baseline")), WidgetKind::Check);
         assert_eq!(widget_for(&spec("temperature")), WidgetKind::LogSlider, "temperature is logarithmic");
     }
 

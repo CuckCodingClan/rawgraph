@@ -1219,9 +1219,55 @@ fn keyword_step<'a>(nodes: impl Iterator<Item = &'a mut Obj>) {
     }
 }
 
+/// Parameters the White Balance (Develop) node used to have. They never reach the pixels any more, so
+/// older files that still store them load with the values ignored (silently dropped).
+const RETIRED_DEVELOP_PARAMS: &[&str] = &["baseline", "baseline_default", "brightness"];
+
+/// Removes the retired Develop parameters from `nodes` (graph: object keyed by id, sub-graph: array),
+/// including per-image values and group entries that publish one of them.
+fn retired_develop_step(nodes: &mut Value) {
+    let mut list: Vec<(u64, &mut Value)> = match nodes {
+        Value::Object(m) => m.iter_mut().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect(),
+        Value::Array(a) => a.iter_mut().enumerate().map(|(i, v)| (i as u64, v)).collect(),
+        _ => return,
+    };
+    let mut develop = Vec::new();
+    for (id, node) in &mut list {
+        let Some(n) = node.as_object_mut() else { continue };
+        if n.get("kind").and_then(Value::as_str) != Some("Develop") {
+            continue;
+        }
+        develop.push(*id);
+        if let Some(Value::Object(all)) = n.get_mut("all") {
+            all.retain(|k, _| !RETIRED_DEVELOP_PARAMS.contains(&k.as_str()));
+        }
+        if let Some(Value::Object(ind)) = n.get_mut("individual") {
+            for v in ind.values_mut() {
+                if let Value::Object(p) = v {
+                    p.retain(|k, _| !RETIRED_DEVELOP_PARAMS.contains(&k.as_str()));
+                }
+            }
+        }
+    }
+    if develop.is_empty() {
+        return;
+    }
+    for (_, node) in &mut list {
+        let Some(Value::Array(published)) = node.get_mut("group").and_then(|g| g.get_mut("published")) else { continue };
+        published.retain(|p| {
+            let on_develop = p.get("node").and_then(Value::as_u64).is_some_and(|id| develop.contains(&id));
+            let retired = p.get("param").and_then(Value::as_str).is_some_and(|q| RETIRED_DEVELOP_PARAMS.contains(&q));
+            !(on_develop && retired)
+        });
+    }
+}
+
 /// Rewrites an older graph document in place into the current format and returns the notes:
 /// formats 1 and 2 lose the old mask nodes and ports, formats up to 3 get the Develop tone toggle.
 pub(crate) fn migrate_graph(root: &mut Value) -> Result<Vec<String>, GraphError> {
+    if let Some(nodes) = root.get_mut("nodes") {
+        retired_develop_step(nodes);
+    }
     let Some(obj) = root.as_object_mut() else { return Ok(Vec::new()) };
     let Some(version) = obj.get("format_version").and_then(Value::as_u64) else { return Ok(Vec::new()) };
     let mut tone_notes = Vec::new();
@@ -1260,6 +1306,9 @@ pub(crate) fn migrate_graph(root: &mut Value) -> Result<Vec<String>, GraphError>
 
 /// Rewrites an older sub-graph document in place into the current format and returns the notes.
 pub(crate) fn migrate_subgraph(root: &mut Value) -> Result<Vec<String>, GraphError> {
+    if let Some(nodes) = root.get_mut("nodes") {
+        retired_develop_step(nodes);
+    }
     let Some(obj) = root.as_object_mut() else { return Ok(Vec::new()) };
     let Some(version) = obj.get("format_version").and_then(Value::as_u64) else { return Ok(Vec::new()) };
     let mut tone_notes = Vec::new();

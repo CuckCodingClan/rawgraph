@@ -439,17 +439,12 @@ const DEVELOP_TONE_PARAMS: &[ParamSpec] = &[
     p("whites", "White", "", -1.0, 1.0, 0.0),
     p("blacks", "Black", "", -1.0, 1.0, 0.0),
 ];
-// Raw stage only: white balance and the RAW baseline. Tone and colour live in their own
+// Raw stage only: white balance (the RAW gain lives in the decoder). Tone and colour live in their own
 // small nodes (Exposure, Contrast, Tone, Presence) composed by the Develop preset group.
 const DEVELOP_PARAMS: &[ParamSpec] = &[
     choice("wb", "White balance", WB_OPTIONS, 0),
     plog("temperature", "Temperature", "K", 2000.0, 25000.0, 6500.0),
     p("tint", "Tint", "", -150.0, 150.0, 0.0),
-    toggle("baseline", "Baseline exposure", true),
-    p("baseline_default", "Default baseline", "EV", -2.0, 3.0, 0.35),
-    // Rendering offset for RAW files, calibrated against embedded camera previews
-    // (see examples/calibrate_brightness.rs).
-    p("brightness", "Brightness", "EV", -3.0, 3.0, 1.6),
 ];
 const TONE_CURVE_PARAMS: &[ParamSpec] = &[
     p("shadows", "Shadows", "", -1.0, 1.0, 0.0),
@@ -3662,12 +3657,7 @@ mod tests {
         let t = d.param_spec("temperature").unwrap();
         assert_eq!((t.min, t.max, t.default, t.unit, t.logarithmic), (2000.0, 25000.0, 6500.0, "K", true));
         assert_eq!(table(d)[2], ("tint", -150.0, 150.0, 0.0));
-        assert_eq!(d.param_spec("baseline").unwrap().kind, ParamKind::Toggle);
-        assert_eq!(d.param_spec("baseline").unwrap().default, 1.0);
-        let b = d.param_spec("baseline_default").unwrap();
-        assert_eq!((b.min, b.max, b.default, b.unit), (-2.0, 3.0, 0.35, "EV"));
-        let br = d.param_spec("brightness").unwrap();
-        assert_eq!((br.min, br.max, br.default, br.unit), (-3.0, 3.0, 1.6, "EV"));
+        assert_eq!(table(d).len(), 3, "wb, temperature, tint only");
 
         assert_eq!(
             table(NodeKind::ToneCurve),
@@ -3890,17 +3880,23 @@ mod tests {
     }
 
     #[test]
-    fn develop_nodes_saved_without_brightness_get_the_default() {
+    fn old_develop_nodes_with_baseline_and_brightness_load_and_the_keys_are_dropped() {
         let old = r#"{
             "format_version": 1,
             "nodes": {"1": {"id": 1, "kind": "Develop", "mode": "All",
-                "all": {"wb": 0, "baseline_default": 1.0}, "individual": {}, "pos": [0.0, 0.0]}},
+                "all": {"wb": 1, "temperature": 4000.0, "tint": 5.0, "baseline": 0, "baseline_default": 1.0, "brightness": 2.0},
+                "individual": {"1": {"temperature": 3000.0, "baseline_default": 1.0, "brightness": -1.0}}, "pos": [0.0, 0.0]}},
             "edges": [], "next_id": 2
         }"#;
-        let g = Graph::from_json(old).unwrap();
-        let n = g.node(NodeId(1)).unwrap();
-        assert_eq!(n.param("brightness", A), 1.6);
-        assert_eq!(n.param("baseline_default", A), 1.0);
+        for g in [Graph::from_json(old).unwrap(), Graph::from_json_repaired(old).unwrap().0] {
+            let n = g.node(NodeId(1)).unwrap();
+            assert_eq!((n.param("temperature", A), n.param("tint", A), n.choice("wb", A)), (4000.0, 5.0, 1));
+            let json = g.to_json();
+            for name in ["baseline", "baseline_default", "brightness"] {
+                assert!(!json.contains(name), "{name} is gone");
+            }
+            assert!(json.contains("3000"), "the per-image temperature stays");
+        }
     }
 
     #[test]
@@ -3923,7 +3919,6 @@ mod tests {
         assert_rejected(load(NodeKind::Develop, "temperature", json!(1999.0)), "outside 2000..25000");
         assert_rejected(load(NodeKind::Develop, "tint", json!(151.0)), "outside -150..150");
         assert_rejected(load(NodeKind::Develop, "wb", json!(2)), "outside 0..1");
-        assert_rejected(load(NodeKind::Develop, "baseline_default", json!(3.5)), "outside -2..3");
         assert_rejected(load(NodeKind::ToneCurve, "darks", json!(-1.5)), "outside -1..1");
         assert_rejected(load(NodeKind::HueSaturation, "magenta_l", json!(1.01)), "outside -1..1");
         assert_rejected(load(NodeKind::Sharpen, "radius", json!(0.01)), "outside 0.05..2");

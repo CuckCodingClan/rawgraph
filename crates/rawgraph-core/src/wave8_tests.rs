@@ -814,7 +814,7 @@ fn capture_ev_delta_follows_layers_and_exports() {
 fn develop_is_raw_stage_only() {
     let d = NodeKind::Develop;
     let names: Vec<&str> = d.params().iter().map(|s| s.name).collect();
-    assert_eq!(names, ["wb", "temperature", "tint", "baseline", "baseline_default", "brightness"]);
+    assert_eq!(names, ["wb", "temperature", "tint"]);
     let presence: Vec<&str> = NodeKind::Saturation.params().iter().map(|s| s.name).collect();
     assert_eq!(presence, ["vibrance", "amount"]);
     assert_eq!(NodeKind::Saturation.label(), "Presence");
@@ -1491,7 +1491,6 @@ fn version_3_fixture_round_trips_and_routes_images() {
     assert_eq!(find(NodeKind::Exposure).param("ev", a), 1.25);
     let dev = find(NodeKind::Develop);
     assert_eq!((dev.choice("wb", a), dev.param("temperature", a)), (1, 5200.0));
-    assert_eq!(dev.param("brightness", a), 1.6);
     assert_eq!(find(NodeKind::LensManual).param("distortion", a), 0.1);
     assert_eq!(find(NodeKind::LensManual).choice("mode", a), 0, "old lens nodes stay manual");
     // Data.

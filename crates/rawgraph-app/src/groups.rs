@@ -135,7 +135,7 @@ pub fn param_groups(kind: NodeKind) -> (Vec<ParamGroup>, Vec<&'static str>) {
         }
         _ => {}
     }
-    let rest: Vec<&'static str> = all.iter().copied().filter(|n| !(kind == NodeKind::Develop && ["baseline", "baseline_default", "brightness"].contains(n)) && !groups.iter().any(|g| g.names.contains(n))).collect();
+    let rest: Vec<&'static str> = all.iter().copied().filter(|n| !groups.iter().any(|g| g.names.contains(n))).collect();
     (groups, rest)
 }
 
@@ -185,7 +185,6 @@ pub fn all_rows(node: &Node, image: ImageId) -> Vec<Row> {
     node.kind
         .params()
         .iter()
-        .filter(|spec| !(node.kind == NodeKind::Develop && ["baseline", "baseline_default", "brightness"].contains(&spec.name)))
         .map(|spec| parameter_row(node, image, spec))
         .collect()
 }

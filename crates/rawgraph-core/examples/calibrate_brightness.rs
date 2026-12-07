@@ -1,5 +1,5 @@
 #![allow(clippy::chunks_exact_to_as_chunks)]
-//! Calibrates the default of the Develop node's `brightness` parameter.
+//! Prints the decoder's RAW rendering offset (the Develop node no longer has a `brightness` parameter).
 //!
 //! For every RAW file in a folder (default: the local samples folder) it
 //! compares the embedded preview (the camera's or Adobe's own rendering) with

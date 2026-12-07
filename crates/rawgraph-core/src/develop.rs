@@ -5,35 +5,15 @@ use crate::capture::CaptureInfo;
 use crate::color::{absolute_white_balance_matrix, to_f32};
 use crate::graph::{ImageId, Node};
 
-/// Where the baseline exposure of a Develop node came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BaselineSource {
-    /// The baseline toggle is off.
-    Off,
-    /// The value stored in the file (DNG BaselineExposure).
-    File,
-    /// The node's `baseline_default` parameter (RAW without a stored value).
-    Default,
-    /// Rendered or unknown source: never brightened.
-    NotRaw,
-}
-
 /// What a Develop node does to one image.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevelopSettings {
     /// ACEScg white-balance matrix; `None` = no white-balance change.
     pub matrix: Option<[[f32; 3]; 3]>,
-    /// Total exposure gain actually applied, in stops: `baseline_ev + brightness_ev`.
-    pub gain_ev: f32,
-    /// Baseline part (file value or default) alone; 0 when off or not RAW.
-    pub baseline_ev: f32,
-    /// Rendering offset (`brightness` parameter); 0 when the source is not RAW.
-    pub brightness_ev: f32,
     /// (kelvin, tint) used as reference; (6500, 0) when the file has none.
     pub as_shot: (f32, f32),
     /// (kelvin, tint) in effect.
     pub effective: (f32, f32),
-    pub baseline_source: BaselineSource,
 }
 
 const DEFAULT_AS_SHOT: (f32, f32) = (6500.0, 0.0);
@@ -59,11 +39,8 @@ pub fn develop_settings(node: &Node, image: ImageId, capture: Option<&CaptureInf
         (as_shot, None)
     };
 
-    // Legacy fields remain parseable but no longer affect pixels. RAW gain is
-    // applied by the decoder exactly once, even without a Develop node.
-    let (baseline_ev, brightness_ev, gain_ev, baseline_source) = (0.0, 0.0, 0.0, BaselineSource::Off);
-
-    DevelopSettings { matrix, gain_ev, baseline_ev, brightness_ev, as_shot, effective, baseline_source }
+    // RAW gain is applied by the decoder exactly once, even without a Develop node.
+    DevelopSettings { matrix, as_shot, effective }
 }
 
 #[cfg(test)]
@@ -161,31 +138,5 @@ mod tests {
         let s = develop_settings(&n, A, Some(&raw(Some(4000.0), None, None)));
         assert_eq!(s.as_shot, (4000.0, 0.0));
         assert!(s.matrix.is_some());
-    }
-
-    fn parts(s: &DevelopSettings) -> (BaselineSource, f32, f32, f32) {
-        (s.baseline_source, s.baseline_ev, s.brightness_ev, s.gain_ev)
-    }
-
-    #[test]
-    fn legacy_baseline_values_do_not_add_node_gain() {
-        let n = develop_node(|n| { n.set_param("baseline", A, 0.0); n.set_param("baseline_default", A, 1.0); n.set_param("brightness", A, 2.0); });
-        for cap in [Some(raw(Some(5200.0), None, Some(0.5))), Some(CaptureInfo { raw: Some(false), ..Default::default() }), None] {
-            assert_eq!(develop_settings(&n, A, cap.as_ref()).gain_ev, 0.0);
-        }
-    }
-
-    #[test]
-    fn baseline_and_brightness_parts() {
-        let n = develop_node(|_| {});
-        let off = develop_node(|n| { n.set_param("baseline", A, 0.0); n.set_param("baseline_default", A, -0.5); n.set_param("brightness", A, -1.0); });
-        let tagged = raw(None, None, Some(0.5));
-        let untagged = raw(None, None, None);
-        let rendered = CaptureInfo { raw: Some(false), baseline_exposure: Some(0.5), ..Default::default() };
-        for node in [&n, &off] {
-            for cap in [Some(&tagged), Some(&untagged), Some(&rendered), None] {
-                assert_eq!(parts(&develop_settings(node, A, cap)), (BaselineSource::Off, 0.0, 0.0, 0.0));
-            }
-        }
     }
 }
