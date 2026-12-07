@@ -513,6 +513,9 @@ impl Renderer {
                     }
                     if let Some(img) = preview.filter(|_| !req.cancel.is_cancelled()) {
                             let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: tone() }.apply_with_rgba8(&img);
+                            // The clean feed / detached windows get the fast picture too (their own profile), not
+                            // only the full stage: otherwise they lag behind the viewer by a whole render.
+                            let feed = secondary_pixels(secondary.as_ref(), &rgba);
                             profile.convert_srgb8(&mut rgba);
                             let (w, h) = (img.width(), img.height());
                             let (target, key, generation, stages) = (wanted.clone(), (req.node, req.image, req.detail), req.generation, stage_shown.clone());
@@ -521,6 +524,10 @@ impl Renderer {
                                 let mut shown = stages.lock().unwrap_or_else(PoisonError::into_inner);
                                 if accept_stage(*shown, generation, 1, same) {
                                     *shown = (generation, 1);
+                                    if let Some(pixels) = feed {
+                                        let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, w, h));
+                                        SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } });
+                                    }
                                     ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)));
                                     crate::workspaces::mirror_viewer_now();
                                 }
