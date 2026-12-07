@@ -60,14 +60,17 @@ component SettingRow inherits VerticalLayout {
     spacing: 4px;
     HorizontalLayout {
         spacing: Theme.s4;
+        // One shared label column: every control starts at the same x.
         Text {
             text: root.label;
             color: root.enabled ? Theme.text : Theme.dim;
             font-size: Theme.font-m;
             vertical-alignment: center;
-            horizontal-stretch: 1;
+            wrap: word-wrap;
+            width: 190px;
         }
         @children
+        Rectangle { horizontal-stretch: 1; }
     }
     if root.hint != "": Text {
         text: root.hint;
@@ -185,7 +188,8 @@ export component SettingsWindow inherits Rectangle {
                 VerticalLayout {
                     alignment: start;
                     spacing: Theme.s4;
-                    padding-right: Theme.s4;
+                    padding-right: Theme.s5;
+                    padding-bottom: Theme.s5;
                     if !SettingsState.project-tab: VerticalLayout {
                         spacing: Theme.s4;
                         Heading { text: "VIEWER"; }

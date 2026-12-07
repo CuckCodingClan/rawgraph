@@ -235,6 +235,7 @@ component ListPane inherits Rectangle {
                 height: parent.height;
                 VerticalLayout {
                     spacing: 2px;
+                    padding-right: Theme.s4;
                     for r[i] in ProjectsState.rows: ProjectRowView {
                         project: r;
                         renaming: ProjectsState.renaming && r.selected;
