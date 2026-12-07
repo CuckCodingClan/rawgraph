@@ -39,6 +39,13 @@ pub struct CaptureInfo {
     /// Focal length in 35-mm-equivalent millimetres (EXIF FocalLengthIn35mmFilm), when recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focal_35mm: Option<f32>,
+    /// Camera roll in degrees from the maker notes (positive = camera turned clockwise seen from behind;
+    /// each maker's sign is mapped to this in `rawgraph-io`), when the file records it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll_deg: Option<f32>,
+    /// Camera pitch (tilt up positive) in degrees from the maker notes, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_deg: Option<f32>,
     /// The reader has looked for the focal length (found or not). Records saved before it was read
     /// lack the flag and are read again in the background once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

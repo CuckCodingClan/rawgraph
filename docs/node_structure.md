@@ -527,6 +527,18 @@ Image input is optional: it supplies dimensions and collection membership when c
 | Red fringe | `ca_red` | 0 | -5 to 5 ‰ |
 | Blue fringe | `ca_blue` | 0 | -5 to 5 ‰ |
 
+### Stabilize (`Stabilize`)
+
+Aligns every image of the incoming collection (typically a timelapse; images are taken in capture-time order, project order when times are missing) to a reference image or to a smoothed camera path. One input, one output; each image keeps its identity.
+
+Analysis (once per sequence, cached until the image list, the upstream edits or an analysis setting changes; path settings do not redo it): each image is reduced to a grey plane of at most 1024 px (a perceptual `Y / (Y + 0.18)`), then registered against its predecessor by log-polar phase correlation (rotation, scale) and phase correlation (translation) on a 256 px level, refined by a brightness-normalised, robust Gauss-Newton fit of a similarity through the 512 and 1024 px levels. To stop errors adding up along the chain, an image is also registered straight against an anchor image (the first one, then the last image that still matched); the anchor moves on when the match gets weak. Images that cannot be matched keep the previous position and are reported. The transforms are similarities in units of the image's long side, so the preview and the export use the same track.
+
+Parameters: **Mode** (Fix to reference / Smoothed path: only the shake is removed, the slow camera movement stays), **Smoothing width** in images and **Smoothing filter** (Gaussian with sigma = width / 4, or Savitzky-Golay quadratic), **Reference image** (First / Middle / Keyframe) and **Keyframe number**, **Rotation** and **Scale** (off = translation only), **Edges** (Uniform crop: the largest crop with the picture's aspect ratio that lies inside every moved image, same size for all images, smaller than the input; Mirror edges: same size, borders mirrored; None: same size, transparent borders), **Analysis area** (left / top / right / bottom in %, to leave out e.g. a moving sky), **Use camera roll** (the roll angles from the file's maker notes add start values for the rotation; the registration stays authoritative) and **Automatic points** (number of corner points that are tracked in addition).
+
+Tracking points and guide lines (node data `Tracking`, coordinates normalised to the image, set in `TrackSet::add_point` / `add_line`): points are followed through the sequence by patch matching (normalised cross-correlation search, Lucas-Kanade refinement, re-snap to the reference patch) and give a robust (RANSAC) similarity per image, which replaces the registration's translation and scale. A line has two end points in the reference image and a kind: Horizontal (a horizon, stands level in every output image), Vertical (stands upright) or Free (keeps its reference angle). Lines are found again in every image from the edge profile across the line and a robust line fit; they take priority for the rotation, points for translation and scale. Points and lines below a confidence of 0.5 are left out for that image and reported as a note. The result per image (position, confidence, whether it was used) is available from `Evaluator::stabilize_analysis`.
+
+Warp: Catmull-Rom interpolation in linear light. Runs on the CPU; a base node of the GPU chain.
+
 ### Crop / Rotate (`Transform`)
 
 - **Inputs:** Images: Images (required)

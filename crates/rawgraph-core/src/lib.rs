@@ -20,6 +20,7 @@ mod migrate;
 pub mod lut;
 pub mod ops;
 pub mod stack;
+pub mod tracking;
 
 #[cfg(test)]
 mod migrate_tests;
@@ -44,6 +45,7 @@ pub use graph::{
 };
 pub use graph::{End, GroupDef, GroupPort, LevelEdge, MacroFile, Published, MACRO_FORMAT_VERSION, MAX_GROUP_DEPTH};
 pub use generator::{ColorStop, OpacityStop, GradientRamp};
+pub use tracking::{LineKind, TrackLine, TrackPoint, TrackSet, MAX_TRACK_LINES, MAX_TRACK_POINTS};
 pub use image::{ImageBuf, MaskBuf};
 pub use layer::{
     layer_key, layer_of_param, layer_settings, BlendMode, FitMode, LayerId, LayerSettings, ResampleFilter, DEFAULT_LAYERS,

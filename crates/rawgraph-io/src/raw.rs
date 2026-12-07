@@ -541,7 +541,10 @@ fn capture_from(md: &RawMetadata, header: impl FnOnce() -> Option<WbSource>, pat
         .as_ref()
         .and_then(|d| white_from_neutral(d.neutral?, d.matrices.clone()))
         .or_else(|| header().as_ref().and_then(as_shot_white));
+    let angles = crate::angles::from_file(path);
     CaptureInfo {
+        roll_deg: angles.roll,
+        pitch_deg: angles.pitch,
         make: nonempty(&md.make),
         model: nonempty(&md.model),
         lens: e.lens_model.as_deref().and_then(nonempty),

@@ -9,6 +9,7 @@
 pub mod depth;
 pub mod normals;
 pub mod onnx;
+mod stabilize;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -160,6 +161,8 @@ pub struct Evaluator {
     /// The findings of the result each group node holds in the cache (kept with its fingerprint), so
     /// a cache hit still has them to show; see [`Evaluator::current_notes`].
     group_notes: HashMap<Key, (u64, Vec<String>)>,
+    /// Stabilize: the analysis of each node's whole sequence (see `stabilize.rs`).
+    stab: HashMap<NodeId, stabilize::StabCache>,
 }
 
 /// Local tone grids kept (each is about 0.7 MB at most).
@@ -167,7 +170,7 @@ const MAX_GRIDS: usize = 16;
 
 impl Default for Evaluator {
     fn default() -> Self {
-        Self { cache: HashMap::new(), view_tone: ToneMap::Aces2, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new() }
+        Self { cache: HashMap::new(), view_tone: ToneMap::Aces2, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new(), stab: HashMap::new() }
     }
 }
 
@@ -754,6 +757,9 @@ impl Evaluator {
         }
         if node.kind == NodeKind::Layer {
             return self.eval_layer(graph, node, image, fingerprint, env, cancel, visiting);
+        }
+        if node.kind == NodeKind::Stabilize {
+            return self.eval_stabilize(graph, node, image, fingerprint, env, cancel, visiting, memo);
         }
         if group_kind(node.kind).is_some() {
             return self.eval_group(graph, node, image, fingerprint, env, cancel, visiting);
@@ -1466,6 +1472,22 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
             hasher.write_u8(9);
             text.hash(hasher);
         }
+        Some(NodeData::Tracking(t)) => {
+            hasher.write_u8(10);
+            t.reference.hash(hasher);
+            hasher.write_usize(t.points.len());
+            for p in &t.points {
+                hasher.write_u32(p.id);
+                point(&p.pos, hasher);
+            }
+            hasher.write_usize(t.lines.len());
+            for l in &t.lines {
+                hasher.write_u32(l.id);
+                point(&l.a, hasher);
+                point(&l.b, hasher);
+                l.kind.hash(hasher);
+            }
+        }
         Some(NodeData::Export(text)) => {
             hasher.write_u8(6);
             text.out_dir.hash(hasher);
@@ -1683,6 +1705,15 @@ fn node_fingerprint_inner(
         return Ok(hasher.finish());
     }
 
+    if node.kind == NodeKind::Stabilize {
+        // The pose of an image depends on every image of the sequence.
+        let frames = env.cat(|c| graph.stabilize_frames(id, c));
+        if !frames.contains(&image) {
+            return Err(EvalError::NotInCollection { node: id });
+        }
+        let k = stabilize::keys(graph, node, &frames, env, visiting)?;
+        k.hash_all(&mut hasher);
+    }
     if group_kind(node.kind).is_some() {
         // The group members are evaluated through the input, each as its own image.
         let group = env.cat(|c| graph.image_group(id, image, c)).ok_or(EvalError::NotInCollection { node: id })?;
@@ -2421,7 +2452,7 @@ fn compute(
             Ok(if ev == 0.0 { Value::Images(src) } else { modified(&src, |img| ops::apply_gain(img, ev.exp2())) })
         }
         // Develop is computed by `Evaluator::compute_develop` (pre-tone cache), Layer by `Evaluator::eval_layer`.
-        NodeKind::Develop | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => Err(EvalError::MissingInput { node: id, port: 0 }),
+        NodeKind::Develop | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Stabilize => Err(EvalError::MissingInput { node: id, port: 0 }),
         NodeKind::DevelopTone => {
             let src = input_image(inputs, 0, id)?;
             let h = parameter_values(node, image, inputs, "highlights", &src);
@@ -7009,6 +7040,8 @@ mod lut_tests {
 
 #[cfg(test)]
 mod pano_tests;
+#[cfg(test)]
+mod stabilize_tests;
 
 #[cfg(test)]
 mod colour_range_tests {

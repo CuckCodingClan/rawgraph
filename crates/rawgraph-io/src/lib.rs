@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use rawgraph_core::{CaptureInfo, ImageBuf};
 
+mod angles;
 mod avif;
 mod export;
 mod heic;

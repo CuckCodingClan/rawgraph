@@ -173,6 +173,13 @@ fn rational(field: &exif::Field) -> Option<f32> {
 }
 
 pub fn read_capture_info(path: &Path) -> Result<CaptureInfo, IoError> {
+    let mut info = read_capture_info_exif(path)?;
+    let angles = crate::angles::from_file(path);
+    (info.roll_deg, info.pitch_deg) = (angles.roll, angles.pitch);
+    Ok(info)
+}
+
+fn read_capture_info_exif(path: &Path) -> Result<CaptureInfo, IoError> {
     // Keep the same handle for validation and EXIF; an additional open can
     // be a network round trip on SMB. Borrow the reader only for validation.
     let reader = open_reader(path)?;

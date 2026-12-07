@@ -119,7 +119,7 @@ the CPU for that frame; the status bar then says why.
 | Filter: Gaussian and Box, low and high pass | neighbourhood node | separable passes; radii from 16 px on use the same box-downscaled approximation as the CPU |
 | Sharpen | neighbourhood node | log-luminance guide, true Gaussian below 4 px, box blur above, soft limiter |
 | Filter with a connected radius map, Filter Lens/Motion/Radial/Diamond/Median/Bilateral, Sharpen with an amount map | CPU base | |
-| Clarity, Dehaze, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, Colour Range, Pixel Sort, Grain, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
+| Clarity, Dehaze, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, Colour Range, Pixel Sort, Grain, Stabilize, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
 
 Measured on an RTX 3070 with the headless `slider_to_frame_cpu_against_gpu` test (1280 px
 picture, median of nine slider moves, evaluator time for the CPU, plan + chain + display for the
@@ -363,6 +363,10 @@ Choose **Adobe XMP** in an Export node to write ratings and colour labels for th
 ## Depth Map and Normal Map
 
 **Depth Map** outputs a grayscale relative-depth image (black near, white far; opaque alpha). It runs a bundled CPU model inside RawGraph. The first evaluation downloads the model (about 99 MB, checked by SHA-256) into the application data folder and shows the progress in the status bar; if the download is blocked, the node reports the error and the manual alternative. Later runs need no network. Details: [Depth Map](depth-estimate.md). **Normal Map** defaults to **Model**, estimating camera-facing surface directions with MoGe-2 ViT-B on the CPU. Its separate 419 MB model is downloaded and checksum-verified on first use, with progress and errors in the status bar; Detail trades speed for accuracy. **From height** retains the luminance-as-height method and its Strength, Smoothing and Flip Y controls. Switching an existing Normal Map to From height restores its earlier behaviour. If you want near depth to represent higher terrain, invert luminance before the Normal Map. For predictable numeric heights from Generator, choose Data output. Export via **PNG 16-bit data map** at Original size to preserve the encoded channels without photo color transforms.
+
+## Stabilize
+
+Add Node -> Geometry -> Stabilize behind a Source that holds the images of a timelapse (a folder, or a Metadata Filter on one shoot). The first analysis loads every image once and may take a while (about 40 ms per image plus the time to load it); afterwards moving to another image, changing the smoothing, the edges or the reference is immediate. **Mode** *Fix to reference* freezes the picture on the reference image; *Smoothed path* keeps slow camera movement and removes only the shake (set **Smoothing width** in images). Leave **Rotation** on if the camera rolled; turn on **Scale** for zoom or focus breathing. **Edges** *Uniform crop* leaves all images the same, somewhat smaller size without empty corners; the viewer notes how much is kept. If something moves in the picture (clouds, water), switch on **Analysis area** and give the rectangle that holds still. A horizon or a mast can be set as a guide line (kind Horizontal or Vertical) to keep it level or upright; the camera roll stored by Canon, Panasonic, OM System / Olympus and Fujifilm cameras and the gimbal angles of DJI drones only serve as a starting value.
 
 ## Dehaze
 
