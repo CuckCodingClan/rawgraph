@@ -1,0 +1,633 @@
+//! Timeline panel model (pure, no Slint): histogram of the gallery's images over capture time or any numeric
+//! capture property, split by a breakdown (z) dimension. `timeline_glue.rs` feeds it and shows the result.
+
+use std::collections::HashMap;
+
+use rawgraph_core::{CaptureInfo, ImageId};
+
+/// Most breakdown keys shown separately; the rest are merged into "Other".
+pub const MAX_Z: usize = 8;
+
+/// What the x axis measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XAxis {
+    Time,
+    Iso,
+    Aperture,
+    Shutter,
+    Focal,
+    Focal35,
+    Kelvin,
+    Tint,
+    BaselineExposure,
+    Roll,
+    Pitch,
+}
+
+pub const X_AXES: [XAxis; 11] = [
+    XAxis::Time,
+    XAxis::Iso,
+    XAxis::Aperture,
+    XAxis::Shutter,
+    XAxis::Focal,
+    XAxis::Focal35,
+    XAxis::Kelvin,
+    XAxis::Tint,
+    XAxis::BaselineExposure,
+    XAxis::Roll,
+    XAxis::Pitch,
+];
+
+impl XAxis {
+    pub fn from_index(i: usize) -> XAxis {
+        X_AXES.get(i).copied().unwrap_or(XAxis::Time)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            XAxis::Time => "Capture time",
+            XAxis::Iso => "ISO",
+            XAxis::Aperture => "Aperture",
+            XAxis::Shutter => "Shutter speed",
+            XAxis::Focal => "Focal length",
+            XAxis::Focal35 => "Focal length (35 mm eq.)",
+            XAxis::Kelvin => "White balance (K)",
+            XAxis::Tint => "White balance tint",
+            XAxis::BaselineExposure => "Baseline exposure",
+            XAxis::Roll => "Camera roll",
+            XAxis::Pitch => "Camera pitch",
+        }
+    }
+
+    /// Log-scaled axis (needs positive values).
+    pub fn is_log(self) -> bool {
+        matches!(self, XAxis::Iso | XAxis::Shutter)
+    }
+
+    /// The value of this property in `c` (seconds since the Unix epoch for the time), when it is recorded.
+    pub fn value(self, c: &CaptureInfo) -> Option<f64> {
+        let v = match self {
+            XAxis::Time => c.captured_unix_ms.map(|ms| ms as f64 / 1000.0),
+            XAxis::Iso => c.iso.map(f64::from),
+            XAxis::Aperture => c.aperture.map(f64::from),
+            XAxis::Shutter => c.shutter_s.map(f64::from),
+            XAxis::Focal => c.focal_mm.map(f64::from),
+            XAxis::Focal35 => c.focal_35mm.map(f64::from),
+            XAxis::Kelvin => c.as_shot_kelvin.map(f64::from),
+            XAxis::Tint => c.as_shot_tint.map(f64::from),
+            XAxis::BaselineExposure => c.baseline_exposure.map(f64::from),
+            XAxis::Roll => c.roll_deg.map(f64::from),
+            XAxis::Pitch => c.pitch_deg.map(f64::from),
+        }?;
+        if !v.is_finite() || (self.is_log() && v <= 0.0) {
+            return None;
+        }
+        Some(v)
+    }
+
+    /// A value of this axis as text (with its unit).
+    pub fn fmt(self, v: f64) -> String {
+        match self {
+            XAxis::Time => fmt_datetime(v as i64),
+            XAxis::Shutter => {
+                if v < 0.95 {
+                    format!("1/{}", (1.0 / v).round() as i64)
+                } else {
+                    format!("{}s", fmt_num(v))
+                }
+            }
+            XAxis::Aperture => format!("f/{}", fmt_num(v)),
+            XAxis::Focal | XAxis::Focal35 => format!("{} mm", fmt_num(v)),
+            XAxis::Kelvin => format!("{} K", fmt_num(v)),
+            XAxis::BaselineExposure => format!("{} EV", fmt_num(v)),
+            XAxis::Roll | XAxis::Pitch => format!("{}°", fmt_num(v)),
+            XAxis::Iso | XAxis::Tint => fmt_num(v),
+        }
+    }
+}
+
+/// The breakdown dimension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZAxis {
+    None,
+    Camera,
+    Lens,
+    FileType,
+    Flash,
+}
+
+pub const Z_AXES: [ZAxis; 5] = [ZAxis::None, ZAxis::Camera, ZAxis::Lens, ZAxis::FileType, ZAxis::Flash];
+
+impl ZAxis {
+    pub fn from_index(i: usize) -> ZAxis {
+        Z_AXES.get(i).copied().unwrap_or(ZAxis::None)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ZAxis::None => "None",
+            ZAxis::Camera => "Camera",
+            ZAxis::Lens => "Lens",
+            ZAxis::FileType => "File type",
+            ZAxis::Flash => "Flash",
+        }
+    }
+
+    pub fn key(self, c: &CaptureInfo) -> String {
+        let text = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        match self {
+            ZAxis::None => "All".to_owned(),
+            ZAxis::Camera => match (text(&c.make), text(&c.model)) {
+                (Some(make), Some(model)) => {
+                    if model.to_lowercase().starts_with(&make.to_lowercase()) {
+                        model
+                    } else {
+                        format!("{make} {model}")
+                    }
+                }
+                (None, Some(model)) => model,
+                (Some(make), None) => make,
+                (None, None) => "Unknown".to_owned(),
+            },
+            ZAxis::Lens => text(&c.lens).unwrap_or_else(|| "Unknown".to_owned()),
+            ZAxis::FileType => match c.raw {
+                Some(true) => "RAW",
+                Some(false) => "Rendered",
+                None => "Unknown",
+            }
+            .to_owned(),
+            ZAxis::Flash => match c.flash_fired {
+                Some(true) => "Flash",
+                Some(false) => "No flash",
+                None => "Unknown",
+            }
+            .to_owned(),
+        }
+    }
+}
+
+/// How the breakdown is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    Stacked,
+    Lanes,
+    Heatmap,
+}
+
+impl Style {
+    pub fn from_index(i: usize) -> Style {
+        match i {
+            1 => Style::Lanes,
+            2 => Style::Heatmap,
+            _ => Style::Stacked,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bin {
+    /// Range in data units (seconds for the time).
+    pub lo: f64,
+    pub hi: f64,
+    /// Images per breakdown key (index as in `Timeline::z_keys`).
+    pub counts: Vec<u32>,
+    pub total: u32,
+    /// The image with the smallest value in the bin.
+    pub first: Option<ImageId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tick {
+    /// Position along the axis, 0..=1.
+    pub frac: f32,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timeline {
+    pub x: XAxis,
+    pub z: ZAxis,
+    pub bins: Vec<Bin>,
+    pub z_keys: Vec<String>,
+    /// Images per breakdown key over all bins.
+    pub z_totals: Vec<u32>,
+    pub ticks: Vec<Tick>,
+    /// Axis range in the transformed space (ln for log axes).
+    pub t0: f64,
+    pub t1: f64,
+    /// Images with a value / without one ("no data").
+    pub used: usize,
+    pub missing: usize,
+    pub max_total: u32,
+}
+
+impl Timeline {
+    fn tf(&self, v: f64) -> f64 {
+        if self.x.is_log() {
+            v.ln()
+        } else {
+            v
+        }
+    }
+
+    /// The bin that holds the value `v`.
+    pub fn bin_of(&self, v: f64) -> usize {
+        let n = self.bins.len().max(1);
+        let f = (self.tf(v) - self.t0) / (self.t1 - self.t0);
+        ((f * n as f64).floor().max(0.0) as usize).min(n - 1)
+    }
+}
+
+/// Bins `items` over the axis `x`, split by `z`, into `n_bins` equal bins (equal in log space for log axes).
+pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize) -> Timeline {
+    let n = n_bins.max(1);
+    let log = x.is_log();
+    let mut pts: Vec<(ImageId, f64, String)> = Vec::new();
+    let mut missing = 0;
+    for (id, cap) in items {
+        match x.value(cap) {
+            Some(v) => pts.push((*id, v, z.key(cap))),
+            None => missing += 1,
+        }
+    }
+    let mut tl = Timeline { x, z, bins: Vec::new(), z_keys: Vec::new(), z_totals: Vec::new(), ticks: Vec::new(), t0: 0.0, t1: 1.0, used: pts.len(), missing, max_total: 0 };
+    if pts.is_empty() {
+        return tl;
+    }
+    let (mut t0, mut t1) = (f64::MAX, f64::MIN);
+    for (_, v, _) in &pts {
+        let t = tl.tf(*v);
+        t0 = t0.min(t);
+        t1 = t1.max(t);
+    }
+    if t1 - t0 < 1e-9 {
+        let pad = if x == XAxis::Time {
+            1800.0
+        } else if log {
+            0.1
+        } else {
+            (t0.abs() * 0.05).max(0.5)
+        };
+        t0 -= pad;
+        t1 += pad;
+    }
+    tl.t0 = t0;
+    tl.t1 = t1;
+
+    // Breakdown keys: the most frequent ones, the rest merged.
+    let mut freq: HashMap<&str, u32> = HashMap::new();
+    for (_, _, k) in &pts {
+        *freq.entry(k.as_str()).or_default() += 1;
+    }
+    let mut sorted: Vec<(&str, u32)> = freq.into_iter().collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut keys: Vec<String> = sorted.iter().take(MAX_Z).map(|(k, _)| (*k).to_owned()).collect();
+    let other = (sorted.len() > MAX_Z).then(|| {
+        keys.push("Other".to_owned());
+        keys.len() - 1
+    });
+    let index: HashMap<String, usize> = keys.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect();
+
+    let inv = |t: f64| if log { t.exp() } else { t };
+    let width = (t1 - t0) / n as f64;
+    let mut out: Vec<Bin> = (0..n)
+        .map(|i| Bin { lo: inv(t0 + i as f64 * width), hi: inv(t0 + (i + 1) as f64 * width), counts: vec![0; keys.len()], total: 0, first: None })
+        .collect();
+    let mut first_v: Vec<f64> = vec![f64::MAX; n];
+    let mut z_totals = vec![0u32; keys.len()];
+    for (id, v, k) in &pts {
+        let b = tl.bin_of(*v);
+        let zi = index.get(k).copied().or(other).unwrap_or(0);
+        out[b].counts[zi] += 1;
+        out[b].total += 1;
+        z_totals[zi] += 1;
+        if *v < first_v[b] || (*v == first_v[b] && out[b].first.is_some_and(|f| id.0 < f.0)) {
+            first_v[b] = *v;
+            out[b].first = Some(*id);
+        }
+    }
+    tl.max_total = out.iter().map(|b| b.total).max().unwrap_or(0);
+    tl.bins = out;
+    tl.z_keys = keys;
+    tl.z_totals = z_totals;
+    tl.ticks = ticks(&tl);
+    tl
+}
+
+/// The images whose value falls into bins `a..=b` of `tl` (same order as `items`).
+pub fn ids_in_bins(items: &[(ImageId, &CaptureInfo)], tl: &Timeline, a: usize, b: usize) -> Vec<ImageId> {
+    let (a, b) = (a.min(b), a.max(b));
+    items
+        .iter()
+        .filter_map(|(id, cap)| {
+            let v = tl.x.value(cap)?;
+            let bin = tl.bin_of(v);
+            (a..=b).contains(&bin).then_some(*id)
+        })
+        .collect()
+}
+
+/// Text of the data range of bins `a..=b`.
+pub fn range_label(tl: &Timeline, a: usize, b: usize) -> String {
+    let (a, b) = (a.min(b), a.max(b));
+    match (tl.bins.get(a), tl.bins.get(b)) {
+        (Some(first), Some(last)) => format!("{} – {}", tl.x.fmt(first.lo), tl.x.fmt(last.hi)),
+        _ => String::new(),
+    }
+}
+
+/// One rectangle of the chart, as fractions (0..=1) of the plot area.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Index into `Timeline::z_keys`.
+    pub z: usize,
+    pub bin: usize,
+    /// 1.0 for bars, 0.15..=1.0 for heatmap cells.
+    pub intensity: f32,
+}
+
+/// Rectangles of the chart in `style` (only bins with images).
+pub fn cells(tl: &Timeline, style: Style) -> Vec<Cell> {
+    let n = tl.bins.len();
+    let kz = tl.z_keys.len();
+    if n == 0 || kz == 0 {
+        return Vec::new();
+    }
+    let (w, nf) = (1.0 / n as f32, n as f32);
+    let mut out = Vec::new();
+    match style {
+        Style::Stacked => {
+            let max = tl.max_total.max(1) as f32;
+            for (i, b) in tl.bins.iter().enumerate() {
+                let mut cum = 0u32;
+                for (k, &c) in b.counts.iter().enumerate() {
+                    if c == 0 {
+                        continue;
+                    }
+                    cum += c;
+                    out.push(Cell { x: i as f32 / nf, y: 1.0 - cum as f32 / max, w, h: c as f32 / max, z: k, bin: i, intensity: 1.0 });
+                }
+            }
+        }
+        Style::Lanes => {
+            let lane = 1.0 / kz as f32;
+            for k in 0..kz {
+                let max = tl.bins.iter().map(|b| b.counts[k]).max().unwrap_or(0).max(1) as f32;
+                for (i, b) in tl.bins.iter().enumerate() {
+                    let c = b.counts[k];
+                    if c == 0 {
+                        continue;
+                    }
+                    let h = c as f32 / max * lane;
+                    out.push(Cell { x: i as f32 / nf, y: (k + 1) as f32 * lane - h, w, h, z: k, bin: i, intensity: 1.0 });
+                }
+            }
+        }
+        Style::Heatmap => {
+            let lane = 1.0 / kz as f32;
+            let max = tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap_or(0).max(1) as f32;
+            for (i, b) in tl.bins.iter().enumerate() {
+                for (k, &c) in b.counts.iter().enumerate() {
+                    if c == 0 {
+                        continue;
+                    }
+                    out.push(Cell { x: i as f32 / nf, y: k as f32 * lane, w, h: lane, z: k, bin: i, intensity: 0.15 + 0.85 * c as f32 / max });
+                }
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------- ticks
+
+fn ticks(tl: &Timeline) -> Vec<Tick> {
+    let log = tl.x.is_log();
+    let inv = |t: f64| if log { t.exp() } else { t };
+    let (lo, hi) = (inv(tl.t0), inv(tl.t1));
+    let frac = |v: f64| ((tl.tf(v) - tl.t0) / (tl.t1 - tl.t0)) as f32;
+    let values: Vec<f64> = match tl.x {
+        XAxis::Time => time_ticks(lo, hi),
+        XAxis::Iso => thin(standard(&[25.0, 50.0, 100.0, 200.0, 400.0, 800.0, 1600.0, 3200.0, 6400.0, 12800.0, 25600.0, 51200.0, 102400.0], lo, hi)),
+        XAxis::Shutter => thin(standard(
+            &[
+                1.0 / 8000.0, 1.0 / 4000.0, 1.0 / 2000.0, 1.0 / 1000.0, 1.0 / 500.0, 1.0 / 250.0, 1.0 / 125.0, 1.0 / 60.0, 1.0 / 30.0, 1.0 / 15.0, 1.0 / 8.0,
+                1.0 / 4.0, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 60.0,
+            ],
+            lo,
+            hi,
+        )),
+        _ => linear_ticks(lo, hi, 6),
+    };
+    let values = if values.is_empty() { vec![lo, hi] } else { values };
+    values
+        .into_iter()
+        .map(|v| {
+            let label = if tl.x == XAxis::Time { time_label(v as i64, time_step(hi - lo)) } else { tl.x.fmt(v) };
+            Tick { frac: frac(v).clamp(0.0, 1.0), label }
+        })
+        .collect()
+}
+
+fn standard(list: &[f64], lo: f64, hi: f64) -> Vec<f64> {
+    list.iter().copied().filter(|v| *v >= lo * 0.999 && *v <= hi * 1.001).collect()
+}
+
+/// At most 8 ticks: drops every second one until it fits.
+fn thin(mut v: Vec<f64>) -> Vec<f64> {
+    while v.len() > 8 {
+        v = v.into_iter().step_by(2).collect();
+    }
+    v
+}
+
+fn nice_step(raw: f64) -> f64 {
+    let mag = 10f64.powf(raw.log10().floor());
+    let r = raw / mag;
+    let m = if r <= 1.0 {
+        1.0
+    } else if r <= 2.0 {
+        2.0
+    } else if r <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    m * mag
+}
+
+fn linear_ticks(lo: f64, hi: f64, target: usize) -> Vec<f64> {
+    if hi.is_nan() || lo.is_nan() || hi <= lo {
+        return Vec::new();
+    }
+    let step = nice_step((hi - lo) / target as f64);
+    let (k0, k1) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
+    (k0..=k1).take(64).map(|k| k as f64 * step).collect()
+}
+
+const TIME_STEPS: [f64; 14] = [60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 21600.0, 43200.0, 86400.0, 172800.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
+
+fn time_step(span: f64) -> f64 {
+    TIME_STEPS.iter().copied().find(|s| span / s <= 8.0).unwrap_or_else(|| nice_step(span / 6.0))
+}
+
+fn time_ticks(lo: f64, hi: f64) -> Vec<f64> {
+    if hi.is_nan() || lo.is_nan() || hi <= lo {
+        return Vec::new();
+    }
+    let step = time_step(hi - lo);
+    let (k0, k1) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
+    (k0..=k1).take(64).map(|k| k as f64 * step).collect()
+}
+
+fn time_label(secs: i64, step: f64) -> String {
+    let (y, mo, d, h, mi) = civil(secs);
+    if step < 86400.0 {
+        if secs.rem_euclid(86400) == 0 {
+            format!("{mo:02}-{d:02}")
+        } else {
+            format!("{h:02}:{mi:02}")
+        }
+    } else if step >= 31_536_000.0 {
+        format!("{y}")
+    } else if step >= 2_592_000.0 {
+        format!("{y}-{mo:02}")
+    } else {
+        format!("{y}-{mo:02}-{d:02}")
+    }
+}
+
+/// UTC calendar fields (year, month, day, hour, minute) of Unix seconds.
+fn civil(secs: i64) -> (i64, u32, u32, u32, u32) {
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32)
+}
+
+fn fmt_datetime(secs: i64) -> String {
+    let (y, mo, d, h, mi) = civil(secs);
+    format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}")
+}
+
+fn fmt_num(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cap(iso: f32, t: i64) -> CaptureInfo {
+        CaptureInfo { iso: Some(iso), captured_unix_ms: Some(t * 1000), ..CaptureInfo::default() }
+    }
+
+    fn items(caps: &[CaptureInfo]) -> Vec<(ImageId, &CaptureInfo)> {
+        caps.iter().enumerate().map(|(i, c)| (ImageId(i as u64 + 1), c)).collect()
+    }
+
+    #[test]
+    fn civil_dates() {
+        assert_eq!(civil(1_700_000_000), (2023, 11, 14, 22, 13));
+        assert_eq!(civil(0), (1970, 1, 1, 0, 0));
+        assert_eq!(fmt_datetime(1_700_000_000), "2023-11-14 22:13");
+    }
+
+    #[test]
+    fn counts_sum_and_missing() {
+        let mut caps: Vec<CaptureInfo> = (0..10).map(|i| cap(100.0, 1_700_000_000 + i * 600)).collect();
+        caps.push(CaptureInfo::default());
+        let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 5);
+        assert_eq!(tl.bins.len(), 5);
+        assert_eq!(tl.used, 10);
+        assert_eq!(tl.missing, 1);
+        assert_eq!(tl.bins.iter().map(|b| b.total).sum::<u32>(), 10);
+        assert_eq!(tl.bins[0].first, Some(ImageId(1)));
+        assert_eq!(tl.bins[4].counts[0], tl.bins[4].total);
+        assert!(!tl.ticks.is_empty());
+    }
+
+    #[test]
+    fn single_value_gets_a_range() {
+        let caps = vec![cap(200.0, 5000), cap(200.0, 5000)];
+        let tl = bins(&items(&caps), XAxis::Iso, ZAxis::None, 10);
+        assert_eq!(tl.bins.iter().map(|b| b.total).sum::<u32>(), 2);
+        assert!(tl.t1 > tl.t0);
+    }
+
+    #[test]
+    fn z_groups_by_camera_and_merges_rest() {
+        let mut caps = Vec::new();
+        for i in 0..12 {
+            caps.push(CaptureInfo { make: Some("Maker".into()), model: Some(format!("Maker M{i}")), iso: Some(100.0), ..CaptureInfo::default() });
+        }
+        caps.push(CaptureInfo { make: Some("Maker".into()), model: Some("Maker M0".into()), iso: Some(400.0), ..CaptureInfo::default() });
+        let tl = bins(&items(&caps), XAxis::Iso, ZAxis::Camera, 4);
+        assert_eq!(tl.z_keys.len(), MAX_Z + 1);
+        assert_eq!(tl.z_keys[0], "Maker M0");
+        assert_eq!(tl.z_keys[MAX_Z], "Other");
+        assert_eq!(tl.z_totals.iter().sum::<u32>(), 13);
+        assert_eq!(ZAxis::FileType.key(&CaptureInfo { raw: Some(true), ..CaptureInfo::default() }), "RAW");
+        assert_eq!(ZAxis::Flash.key(&CaptureInfo::default()), "Unknown");
+    }
+
+    #[test]
+    fn log_axis_and_shutter_ticks() {
+        let caps: Vec<CaptureInfo> = [1.0 / 1000.0, 1.0 / 250.0, 1.0 / 60.0, 0.5].iter().map(|s| CaptureInfo { shutter_s: Some(*s as f32), ..CaptureInfo::default() }).collect();
+        let tl = bins(&items(&caps), XAxis::Shutter, ZAxis::None, 20);
+        assert!(tl.ticks.iter().any(|t| t.label == "1/250"));
+        assert!(tl.ticks.len() <= 8);
+        assert!(tl.ticks.windows(2).all(|w| w[0].frac < w[1].frac));
+        // Zero or negative shutter values are "no data" on a log axis.
+        let bad = [CaptureInfo { shutter_s: Some(0.0), ..CaptureInfo::default() }];
+        assert_eq!(bins(&items(&bad), XAxis::Shutter, ZAxis::None, 5).missing, 1);
+    }
+
+    #[test]
+    fn range_to_images() {
+        let caps: Vec<CaptureInfo> = (0..10).map(|i| cap(100.0, 1000 + i * 100)).collect();
+        let it = items(&caps);
+        let tl = bins(&it, XAxis::Time, ZAxis::None, 10);
+        let ids = ids_in_bins(&it, &tl, 0, 4);
+        assert_eq!(ids.len(), 5);
+        assert_eq!(ids_in_bins(&it, &tl, 4, 0), ids);
+        assert_eq!(ids_in_bins(&it, &tl, 0, 9).len(), 10);
+        assert!(!range_label(&tl, 0, 4).is_empty());
+    }
+
+    #[test]
+    fn cells_per_style() {
+        let caps: Vec<CaptureInfo> = (0..6)
+            .map(|i| CaptureInfo { raw: Some(i % 2 == 0), iso: Some(100.0 + i as f32), ..CaptureInfo::default() })
+            .collect();
+        let tl = bins(&items(&caps), XAxis::Iso, ZAxis::FileType, 3);
+        let stacked = cells(&tl, Style::Stacked);
+        assert!(stacked.iter().all(|c| c.y >= -1e-6 && c.y + c.h <= 1.0 + 1e-6));
+        assert!(stacked.iter().map(|c| c.h).fold(0.0f32, f32::max) <= 1.0);
+        let lanes = cells(&tl, Style::Lanes);
+        assert!(lanes.iter().all(|c| c.y + c.h <= 1.0 + 1e-6));
+        let heat = cells(&tl, Style::Heatmap);
+        assert!(heat.iter().all(|c| c.intensity >= 0.15 && c.intensity <= 1.0));
+        assert!(cells(&bins(&[], XAxis::Time, ZAxis::None, 5), Style::Stacked).is_empty());
+    }
+
+    #[test]
+    fn linear_ticks_are_nice() {
+        assert_eq!(linear_ticks(0.0, 10.0, 5), vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
+        assert_eq!(fmt_num(2.8), "2.8");
+        assert_eq!(fmt_num(5600.0), "5600");
+    }
+}
