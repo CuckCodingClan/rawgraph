@@ -131,11 +131,13 @@ pub struct App {
     pub live_enabled: bool,
     /// When and as which revision the last write succeeded (status bar tooltip).
     pub last_save: Option<(Instant, String)>,
+    /// The saved state the next revision's summary is compared against (History window).
+    pub baseline: Option<crate::revisions::Baseline>,
 }
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), live_enabled: true, last_save: None }
+        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), live_enabled: true, last_save: None, baseline: None }
     }
 
     /// True while the members of the viewer's node are not known yet (a node was just selected and
@@ -243,6 +245,7 @@ impl App {
         self.name = name.to_owned();
         self.collection = None;
         self.sel.clear();
+        self.baseline = Some(crate::revisions::Baseline::of(&project));
         self.project = Some(project);
         self.dirty = false;
         self.resume_dirty = false;
@@ -452,8 +455,10 @@ impl App {
         let Some(project) = self.project.as_mut() else { return Ok(()) };
         project.resume_node = self.node.filter(|id| project.graph.node(*id).is_some());
         project.resume_image = self.image.filter(|id| project.image(*id).is_some());
-        match self.library.save(project, "Edit in Slint") {
+        let summary = self.baseline.as_ref().map_or_else(|| "Edit in Slint".to_owned(), |b| b.summarize(project));
+        match self.library.save(project, &summary) {
             Ok(rev) => {
+                self.baseline = Some(crate::revisions::Baseline::of(project));
                 self.dirty = false;
                 self.resume_dirty = false;
                 self.live.saved();

@@ -347,6 +347,9 @@ pub fn open(ui: &MainWindow, ctx: &Shared, only: Option<NodeId>) {
 }
 
 fn start(ui: &MainWindow, ctx: &Shared) {
+    if let Some(why) = crate::rename::running_reason() {
+        return ui.set_status(why.into());
+    }
     let Ok(c) = ctx.try_borrow() else { return };
     let (Some(p), Some(graph)) = (c.app.project.as_ref(), c.app.graph()) else { return };
     let (nodes, scope) = ST.with(|st| {
