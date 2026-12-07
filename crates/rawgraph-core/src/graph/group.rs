@@ -219,7 +219,10 @@ impl Graph {
         let mut ids = self.descendants(root);
         ids.push(root);
         for id in ids {
-            if let Some(n) = self.nodes.get_mut(&id).map(Arc::make_mut) { n.mode = mode; }
+            // A Timelapse node is one curve over the whole sequence: it stays All.
+            if let Some(n) = self.nodes.get_mut(&id).map(Arc::make_mut) {
+                n.mode = if n.kind == super::NodeKind::Timelapse { super::Mode::All } else { mode };
+            }
         }
     }
 
