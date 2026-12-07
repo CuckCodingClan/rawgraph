@@ -1,0 +1,252 @@
+// Settings window (View > Settings…). Values and callbacks live in `SettingsState`; src/settings.rs owns them.
+// Entries without an effect in the Slint app are shown disabled with a hint.
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { ModalCard } from "modal.slint";
+
+export global SettingsState {
+    in-out property <bool> open;
+    in-out property <bool> project-tab;
+    // 0 Clip, 1 Soft highlights, 2 ACES 2.0
+    in property <int> tone;
+    // 0 Automatic, 1 CPU only
+    in property <int> renderer;
+    in property <bool> gpu-available;
+    // Index into 1280 / 1920 / 2560 / 3840 px
+    in property <int> preview-index;
+    in property <int> thumb-gib;
+    in property <int> editable-gib;
+    in property <bool> live-save;
+    in property <bool> always-rewrite;
+    callback set-tone(int);
+    callback set-renderer(int);
+    callback set-thumb-gib(int);
+    callback set-live-save(bool);
+    callback set-always-rewrite(bool);
+}
+
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: 26px;
+    min-width: lbl.preferred-width + 8px;
+    lbl := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.on ? Theme.text : Theme.dim;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Rectangle { x: 0px; y: parent.height - 2px; width: parent.width; height: 2px; background: Theme.accent; visible: root.on; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component Heading inherits Text {
+    color: Theme.dim;
+    font-size: Theme.font-xs;
+    font-weight: 600;
+}
+
+// A label, its control (the children) and an optional hint line below.
+component SettingRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: Theme.s4;
+        Text {
+            text: root.label;
+            color: root.enabled ? Theme.text : Theme.dim;
+            font-size: Theme.font-m;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        @children
+    }
+    if root.hint != "": Text {
+        text: root.hint;
+        color: Theme.dim;
+        font-size: Theme.font-s;
+        wrap: word-wrap;
+    }
+}
+
+component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    in property <bool> enabled: true;
+    callback picked(int);
+    height: 26px;
+    min-width: seg-row.preferred-width;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: Theme.line;
+    opacity: root.enabled ? 1.0 : 0.45;
+    clip: true;
+    seg-row := HorizontalLayout {
+        for o[i] in root.options: Rectangle {
+            background: i == root.current ? Theme.selected : (seg-ta.has-hover && root.enabled) ? Theme.hover : transparent;
+            min-width: seg-t.preferred-width + 20px;
+            seg-t := Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                text: o;
+                color: i == root.current ? Theme.accent : Theme.text;
+                font-size: Theme.font-m;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            seg-ta := TouchArea { enabled: root.enabled; clicked => { root.picked(i); } }
+        }
+    }
+}
+
+component SwitchPill inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 34px;
+    height: 18px;
+    border-radius: 9px;
+    background: root.on ? Theme.accent.with-alpha(0.55) : Theme.line;
+    opacity: root.enabled ? 1.0 : 0.45;
+    Rectangle {
+        x: root.on ? parent.width - self.width - 2px : 2px;
+        y: 2px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.text;
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.toggled(!root.on); } }
+}
+
+component StepButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 26px;
+    background: sb-ta.has-hover && root.enabled ? Theme.hover : transparent;
+    Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: root.text; color: Theme.text; font-size: Theme.font-l; horizontal-alignment: center; vertical-alignment: center; }
+    sb-ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component Stepper inherits Rectangle {
+    in property <int> value;
+    in property <int> minimum: 0;
+    in property <int> maximum: 128;
+    in property <bool> enabled: true;
+    callback edited(int);
+    height: 26px;
+    width: 120px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: Theme.line;
+    opacity: root.enabled ? 1.0 : 0.45;
+    clip: true;
+    HorizontalLayout {
+        StepButton { text: "−"; enabled: root.enabled && root.value > root.minimum; clicked => { root.edited(max(root.minimum, root.value - 1)); } }
+        Text { text: "\{root.value} GiB"; color: Theme.text; font-size: Theme.font-m; horizontal-alignment: center; vertical-alignment: center; horizontal-stretch: 1; }
+        StepButton { text: "+"; enabled: root.enabled && root.value < root.maximum; clicked => { root.edited(min(root.maximum, root.value + 1)); } }
+    }
+}
+
+export component SettingsWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Settings";
+        card-w: 560px;
+        card-h: 560px;
+        close => { SettingsState.open = false; }
+        HorizontalLayout {
+            spacing: Theme.s5;
+            TabButton { text: "Program"; on: !SettingsState.project-tab; clicked => { SettingsState.project-tab = false; } }
+            TabButton { text: "Project"; on: SettingsState.project-tab; clicked => { SettingsState.project-tab = true; } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: Theme.s4;
+                    padding-right: Theme.s4;
+                    if !SettingsState.project-tab: VerticalLayout {
+                        spacing: Theme.s4;
+                        Heading { text: "VIEWER"; }
+                        SettingRow {
+                            label: "View tone (session only)";
+                            hint: "Affects the viewer and the scopes. Not saved: every start uses ACES 2.0.";
+                            Segmented { options: ["Clip", "Soft highlights", "ACES 2.0"]; current: SettingsState.tone; picked(i) => { SettingsState.set-tone(i); } }
+                        }
+                        Heading { text: "PERFORMANCE"; }
+                        SettingRow {
+                            label: "Preview size (long edge)";
+                            enabled: false;
+                            hint: "No effect in this version yet: the viewer shows a 1600 px preview first, then the full picture.";
+                            Segmented { enabled: false; options: ["1280", "1920", "2560", "3840"]; current: SettingsState.preview-index; }
+                        }
+                        SettingRow {
+                            label: "Renderer";
+                            hint: SettingsState.gpu-available ? "Automatic uses the GPU where possible and falls back to the CPU. Collection counts and thumbnails always use the CPU." : "No GPU renderer in this session (software backend): every picture is made on the CPU either way.";
+                            Segmented { options: ["Automatic", "CPU only"]; current: SettingsState.renderer; picked(i) => { SettingsState.set-renderer(i); } }
+                        }
+                        SettingRow {
+                            label: "Thumbnail cache on disk";
+                            hint: "Thumbnails kept between sessions; the least recently used are removed above this size. Shared with the egui app.";
+                            Stepper { minimum: 1; value: SettingsState.thumb-gib; edited(n) => { SettingsState.set-thumb-gib(n); } }
+                        }
+                        SettingRow {
+                            label: "Editable thumbnail cache";
+                            enabled: false;
+                            hint: "No effect in this version yet: the Slint app keeps no editable-thumbnail cache.";
+                            Stepper { enabled: false; value: SettingsState.editable-gib; }
+                        }
+                        Heading { text: "SAVING"; }
+                        SettingRow {
+                            label: "Live Save";
+                            hint: "Save the open project into the library a moment after you stop editing. Switching projects and closing always save first.";
+                            SwitchPill { on: SettingsState.live-save; toggled(v) => { SettingsState.set-live-save(v); } }
+                        }
+                        SettingRow {
+                            label: "Always rewrite the whole project file";
+                            hint: "Write a complete new file instead of updating in place. Used automatically on network drives and in sync folders.";
+                            SwitchPill { on: SettingsState.always-rewrite; toggled(v) => { SettingsState.set-always-rewrite(v); } }
+                        }
+                    }
+                    if SettingsState.project-tab: VerticalLayout {
+                        spacing: Theme.s4;
+                        Heading { text: "PROJECT"; }
+                        Text {
+                            text: "Project-specific settings are edited in the Source, Develop and Export node controls and saved with the project.";
+                            color: Theme.text;
+                            font-size: Theme.font-m;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "View tone is a session setting under Program, not saved in the project.";
+                            color: Theme.dim;
+                            font-size: Theme.font-m;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

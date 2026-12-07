@@ -286,6 +286,17 @@ GPU preview: runs in the GPU tail unless an Amount map is connected (then the no
 | Clarity | `clarity` | 0 | -1 to 1 |
 | Texture | `texture` | 0 | -1 to 1 |
 
+### Dehaze (`Dehaze`)
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** Images: Images
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Amount | `amount` | 0 | -100 to 100 |
+
+Dark channel prior on scene-linear data: atmospheric light from the brightest 0.1 % of the patch dark channel, transmission `t = 1 - 0.95 * amount/100 * dark(I / A)` refined with a guided filter and clamped to 0.1 to 1, `J = (I - A) / t + A`. A negative amount blends uniformly toward the atmospheric light (adds haze, up to 60 %). Estimation runs on a fixed 960 px grid of cell means (smoothed over 5 x 5 cells against noise; radii are fractions of the long edge), so preview and export agree. The guide of the guided filter is `Y / (Y + 0.2 A_Y)` and cells above the 99th percentile of the cell luminances (light sources) are never candidates for A, so the result does not depend on exposure (scaling the image scales the result) and small bright lights do not raise A. Amount 0 passes the image through unchanged. CPU base node (no GPU tail). Added without a graph format change: older files simply do not contain the kind.
+
 ## Develop
 
 ### Develop preset group
@@ -364,6 +375,21 @@ GPU preview: the grid is estimated on the CPU (cached) and the per-pixel part ru
 | Amount | `amount` | 0 | -1 to 1 |
 | Midpoint | `midpoint` | 0.5 | 0 to 1 |
 | Feather | `feather` | 0.5 | 0 to 1 |
+
+### Grain (`Grain`)
+
+Film grain. The noise depends only on the full-resolution image position and the seed (no random state), so the same photo always gets the same grain and a reduced preview shows the same grain structure as the export: a preview pixel averages the noise of the full-resolution pixels it covers, exactly like box-downscaling the exported grain. Size is in pixels of the full-resolution file; Roughness mixes in a second octave at half that size. The grain is added in the logarithmic domain of scene-linear light, weighted by luminance (strongest in the midtones, weaker in deep shadows and highlights) and without changing the mean brightness; zero and negative values stay unchanged and the result is never NaN or negative for non-negative input. Colour off applies the same noise to red, green and blue (a grey photo stays grey); Colour on gives each channel its own. Amount 0 passes the input through. Runs on the CPU (no GPU kernel); it is a base node of the GPU chain.
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** Images: Images
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Amount | `amount` | 25 | 0 to 100 |
+| Size | `size` | 1 | 0.5 to 4 px (full resolution) |
+| Roughness | `roughness` | 50 | 0 to 100 |
+| Colour | `colour` | Off | Off / On |
+| Seed | `seed` | 0 | 0 to 65535 (integer) |
 
 ### Pixel Sort (`PixelSort`)
 
@@ -449,8 +475,8 @@ Image input is optional: it supplies dimensions and collection membership when c
 | --- | --- | --- | --- |
 | Width | `width` | 1024 | 1 to 8192 px |
 | Height | `height` | 1024 | 1 to 8192 px |
-| Type | `type` | Gradient | Gradient / Noise / Pattern |
-| Vertical gradient (legacy) | `vertical` | Off | Off / On |
+| Type | `type` | Gradient | Gradient / Noise / Pattern / Solid / Chart |
+| Chart | `chart` | SMPTE HD bars (RP 219) | SMPTE HD bars (RP 219) / EBU 75 % bars |
 | Gradient style | `gradient_style` | Linear | Linear / Radial / Angle / Reflected / Diamond |
 | Gradient angle | `gradient_angle` | 0 | -180 to 180 deg |
 | Gradient scale (Radial X) | `gradient_scale` | 100 | 1 to 400 % |
@@ -501,6 +527,22 @@ Image input is optional: it supplies dimensions and collection membership when c
 | Red fringe | `ca_red` | 0 | -5 to 5 ‰ |
 | Blue fringe | `ca_blue` | 0 | -5 to 5 ‰ |
 
+### Stabilize (`Stabilize`)
+
+Aligns every image of the incoming collection (typically a timelapse; images are taken in capture-time order, project order when times are missing) to a reference image or to a smoothed camera path. One input, one output; each image keeps its identity.
+
+Analysis is an explicit job (Slint app: Controls > Analysis > Analyze / Re-analyze, with progress, Cancel and Continue), not part of the evaluation. Each image is loaded at a fixed analysis size (long edge at most 1024 px, through `ImageProvider::image_at_most`, never at full resolution), reduced to a grey plane (a perceptual `Y / (Y + 0.18)`) and registered against its predecessor by log-polar phase correlation (rotation, scale) and phase correlation (translation) on a 256 px level, refined by a brightness-normalised, robust Gauss-Newton fit of a similarity through the 512 and 1024 px levels. To stop errors adding up along the chain, an image is also registered straight against an anchor image (the first one, then the last image that still matched); the anchor moves on when the match gets weak. The pixels of an image are freed as soon as it is done; grey copies are only kept during the job (and only when points or lines are wanted). Images that cannot be read, differ in shape from the first usable one or cannot be matched are skipped: they take the pose of their predecessor and are named in the notes. A stopped job keeps the images done (`complete == false`) and continues with the next image; the finished result equals that of one uninterrupted run.
+
+The result is node data (`TrackSet.analysis`, a `StabilizeAnalysis`): per image its `ImageId`, the pose (translation, rotation, scale as a similarity in units of the image's long side, so it does not depend on the size an image is evaluated at), the confidence, whether it was registered or skipped, plus notes and a fingerprint of the inputs (the image list, what each image looks like at the node's input, the registration settings, the reference image, points and lines; the provider revision and the preview size are left out). It is stored in the entry of the reference image (Individual mode: the settings of the first image apply to the whole sequence and the analysis, points and lines are those of the reference image). Projects without an analysis load as before.
+
+The evaluation only reads the stored poses (path smoothing, uniform crop, warp). Without an analysis, with a stopped one, or when the inputs changed since (the state is `NotAnalysed`, `Partial` or `OutOfDate`), the image passes through unchanged with the note "Stabilize: analysis needed / out of date" - never an error. Preview, thumbnails and export use the same poses and the same crop factor; the per-image fingerprint depends on the plan parameters and the digest of the stored analysis only, so a long sequence does not cost the cache anything per image. Smoothing and crop settings are not part of the analysis and take effect at once.
+
+Parameters: **Mode** (Fix to reference / Smoothed path: only the shake is removed, the slow camera movement stays), **Smoothing width** in images and **Smoothing filter** (Gaussian with sigma = width / 4 and the path continued past both ends by point mirroring, or Savitzky-Golay quadratic), **Reference image** (First / Middle / Keyframe) and **Keyframe number**, **Rotation** and **Scale** (off = translation only), **Edges** (Uniform crop: the largest crop with the picture's aspect ratio that lies inside every moved image, same size for all images, smaller than the input; the crop never gets smaller than half the width - images that would need more are left out of the crop (outliers, named in the notes) and the node says so when even that is not possible; Mirror edges: same size, borders mirrored; None: same size, transparent borders), **Analysis area** (left / top / right / bottom in %, to leave out e.g. a moving sky), **Use camera roll** (the roll angles from the file's maker notes add start values for the rotation; the registration stays authoritative) and **Automatic points** (number of corner points that are tracked in addition).
+
+Tracking points and guide lines (node data `Tracking`, coordinates normalised to the image, set in `TrackSet::add_point` / `add_line`): points are followed through the sequence by patch matching (normalised cross-correlation search, Lucas-Kanade refinement, re-snap to the reference patch) and give a robust (RANSAC) similarity per image, which replaces the registration's translation and scale. A line has two end points in the reference image and a kind: Horizontal (a horizon, stands level in every output image), Vertical (stands upright) or Free (keeps its reference angle). Lines are found again in every image from the edge profile across the line and a robust line fit; they take priority for the rotation, points for translation and scale. Points and lines below a confidence of 0.5 are left out for that image and reported as a note. A single usable point fixes the position only (rotation and scale stay those of the registration), which the notes say. A Free line keeps its own angle in the reference image as the target (not horizontal). Lines of length 0 and duplicate point or line ids are refused when node data is validated.
+
+Warp: Catmull-Rom interpolation in linear light. Runs on the CPU; a base node of the GPU chain.
+
 ### Crop / Rotate (`Transform`)
 
 - **Inputs:** Images: Images (required)
@@ -530,6 +572,29 @@ Choose a source folder; a new Source is empty until it is bound. Include subfold
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Include subfolders | `subfolders` | On | Off / On |
+
+### Live Capture (`LiveCapture`)
+
+Inputless Images source for one explicitly chosen local webcam or monitor (Windows only; other systems report that capture is unsupported). In Controls pick Webcam or Monitor, press **Find devices**, choose a device, then **Start**; **Stop** releases the device. Nothing starts automatically, and nothing is saved, recorded or sent: frames, device and region exist in memory for the open session only and are cleared on Stop, project switch and node removal. The node has one stable image identity; each new frame replaces its pixels and bumps its revision, so the ordinary viewer and graph show the newest frame (30 frames/s and more when the machine keeps up; the scopes follow every shown frame at a coarse pixel step and are read exactly once the stream stops). While running, the Controls show the measured rates (capture, view, scopes). The capture device is read on its own thread, so processing a frame never delays the next grab; a webcam opens at its fastest mode of at least 30 fps up to 1080p. On the GPU, each new frame is written into the same texture instead of allocating a new one. The graph is not rendered speculatively while a stream runs. Bypass mutes the node (no image output) and pauses the stream's reads.
+
+For a Monitor, drag a rectangle over the fitted full-screen preview to crop; the region is stored as fractions of the screen (clamped to it, so it is resolution independent). **Clear crop** returns to the whole screen. The preview is never cropped, so the region can be redrawn. Known limits: GDI cannot see protected or some exclusive-fullscreen content (black); OS camera privacy settings may deny access; the preview region UI exists only in the Controls panel (no on-viewer drag handles yet).
+
+- **Inputs:** None
+- **Outputs:** Images: Images
+- **Structured settings:** None (device and region are session-only)
+
+### Virtual Webcam (`VirtualWebcam`)
+
+Sink that publishes its input live as the Windows camera "RawGraph", which Teams, Zoom, OBS and browsers can select (Windows 11 only; other systems report that it is not implemented). Controls show **Start / Stop**, **Install / Update / Uninstall camera driver** (one administrator confirmation; the driver is copied to `%ProgramFiles%\RawGraph\VirtualCamera\` and registered there) and the status (stopped, waiting for an app, streaming size and rate, error). Nothing is published until Start; the camera and its state are session-only (never saved) and end on Stop, project switch, node removal and app exit. Frames are only rendered while a client app streams, in the size and rate it asked for (up to 1920 x 1080), from the node's input with the viewer's display transform (SDR sRGB, ACES). If the graph cannot keep up the camera repeats the last frame. One camera exists per session: a second Virtual Webcam node cannot start while another runs. Bypass pauses new frames. Saved graphs contain the kind `VirtualWebcam`, which older builds cannot open. See [Virtual Webcam](virtual-webcam.md).
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** None
+- **Structured settings:** None (Start/Stop is runtime state)
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Fit | `fit` | Fit (bars) | Fit (bars) / Fill (crop) |
+| Mirror | `mirror` | Off | Off / On |
 
 ### Output (`Output`)
 

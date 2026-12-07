@@ -87,7 +87,7 @@ impl OpKind {
     fn slot_count(self) -> usize {
         match self {
             OpKind::Matrix | OpKind::Cdl => 3,
-            OpKind::PointCurve => 2,
+            OpKind::PointCurve | OpKind::ToneCurve => 2,
             OpKind::HueSaturation => 5,
             OpKind::Lut { .. } => 6,
             _ => 1,
@@ -242,7 +242,8 @@ impl PointOp {
             }
             PointOp::ToneCurve { shadows, darks, lights, highlights } => {
                 let p = tone_params(*shadows, *darks, *lights, *highlights);
-                vec![[if p == [0.0; 4] { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0]]
+                // Second slot: the infinity bit pattern, used as an opaque mask by `finm`.
+                vec![[if p == [0.0; 4] { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0], [f32::INFINITY, 0.0, 0.0, 0.0]]
             }
             PointOp::PointCurve { points, channel } => {
                 let t_max = CURVE_V_MAX / (CURVE_V_MAX + GREY);
@@ -258,6 +259,8 @@ impl PointOp {
                     out[i / 4][i % 4] = *v;
                 }
                 out[4][2] = if active { 1.0 } else { 0.0 };
+                // The infinity bit pattern, used as an opaque mask by `finm`.
+                out[4][3] = f32::INFINITY;
                 out
             }
             PointOp::Vignette { amount, midpoint, feather } => {
@@ -362,10 +365,11 @@ const SNIPPET_CDL: &str = r#"    if (P[$0].w != 0.0) {
 "#;
 
 const SNIPPET_TONE: &str = r#"    if (P[$0].x != 0.0) {
+        FM = bitcast<u32>(P[$1].x);
         let y = LUMA.x * c.x + LUMA.y * c.y + LUMA.z * c.z;
         if (y > 0.0) {
             var pos = (y / (y + 0.18)) * 1023.0;
-            if (!fin(pos)) {
+            if (!finm(pos)) {
                 pos = 1.0;
             }
             let i = min(u32(pos), 1022u);
@@ -380,8 +384,8 @@ const SNIPPET_CURVE: &str = r#"    if (P[$0].x != 0.0) {
         let ch = u32(P[$0].y);
         let tmax = P[$0].z;
         let one = P[$0].w;
+        FM = bitcast<u32>(P[$1].x);
         if (ch >= 4u) {
-            FM = bitcast<u32>(P[$1].x);
             // Colour channels (Sat vs Sat 4, Hue vs Hue 5, Hue vs Sat 6), as `colour_curve` of rawgraph_fx.
             let r = c.x;
             let g = c.y;
@@ -425,16 +429,16 @@ const SNIPPET_CURVE: &str = r#"    if (P[$0].x != 0.0) {
             }
         } else if (ch == 0u) {
             let y = LUMA.x * c.x + LUMA.y * c.y + LUMA.z * c.z;
-            if (y > 0.0 && fin(y)) {
+            if (y > 0.0 && finm(y)) {
                 let gain = divc(curve_to_v(curve_lookup(divc(y, y + 0.18), $Tu, one), tmax), y);
-                if (fin(gain)) {
+                if (finm(gain)) {
                     c = c * gain;
                 }
             }
         } else {
             // No element is assigned through a runtime index (FXC / DX12 rejects that): pick with select().
             let v = select(select(c.x, c.y, ch == 2u), c.z, ch == 3u);
-            if (v >= 0.0 && fin(v)) {
+            if (v >= 0.0 && finm(v)) {
                 let nv = curve_to_v(curve_lookup(divc(v, v + 0.18), $Tu, one), tmax);
                 c = vec3<f32>(select(c.x, nv, ch == 1u), select(c.y, nv, ch == 2u), select(c.z, nv, ch == 3u));
             }
@@ -515,7 +519,7 @@ const SNIPPET_HUESAT_BODY: &str = r#"        let r = c.x;
         let a = r - 0.5 * (g + bl);
         let bb = SQRT3_2 * (g - bl);
         let chroma = sqrt(a * a + bb * bb);
-        if (chroma > 0.0 && fin(chroma)) {
+        if (chroma > 0.0 && finm(chroma)) {
             let inv = 1.0 / chroma;
             let x = a * inv;
             let y = bb * inv;
@@ -763,14 +767,10 @@ fn sstep(e0: f32, e1: f32, x: f32) -> f32 {{
     return t * t * (3.0 - 2.0 * t);
 }}
 
-// Finite (not NaN, not infinite), decided on the bits so it does not depend on NaN comparisons.
-fn fin(x: f32) -> bool {{
-    return (bitcast<u32>(x) & 0x7f800000u) != 0x7f800000u;
-}}
-
 // The exponent mask 0x7f800000 comes from the uniform buffer of the op (the bit pattern of infinity) and
-// is stored by the op before it uses these helpers. Shader compilers fold the constant-mask form of
-// `fin` to `true` (they may assume there are no NaN / infinity); with a mask they cannot see, the test stays.
+// is stored by the op before it uses these helpers. Shader compilers fold a constant-mask finiteness test
+// to `true` (they may assume there are no NaN / infinity); with a mask they cannot see, the test stays.
+// Finite (not NaN, not infinite) is decided on the bits so it does not depend on NaN comparisons.
 var<private> FM: u32 = 0u;
 
 fn finm(x: f32) -> bool {{
@@ -947,6 +947,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
             OpKind::Lut { n1, n3 } => s.push_str(&lut_snippet(b, offsets[k].unwrap_or(0), *n1, *n3)),
             OpKind::HueSaturation => {
                 let _ = writeln!(s, "    if (P[{}].z != 0.0) {{", b + 4);
+                let _ = writeln!(s, "        FM = bitcast<u32>(P[{}].w);", b + 4);
                 s.push_str("        var bnd: array<f32, 18>;\n");
                 for f in 0..18 {
                     let _ = writeln!(s, "        bnd[{f}] = P[{}].{};", b + f / 4, ['x', 'y', 'z', 'w'][f % 4]);

@@ -1,0 +1,255 @@
+// Workspaces (View > Workspace): the Save and Manage dialogs of the main window and the two extra windows, the
+// Scopes window and the detached Viewer. Values and callbacks live in `WorkspaceState`; src/workspaces.rs owns them.
+// The extra windows are separate components, so they hold their own copies of the globals (`ScopesState`,
+// `ViewerLogic`): src/workspaces.rs mirrors the Scopes state into the window and wires the viewer maths again.
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { ModalCard } from "modal.slint";
+import { ScopesPanel } from "scopes.slint";
+import { Viewer } from "viewer.slint";
+
+// One built-in or saved workspace of the Manage dialog.
+export struct WorkspaceRow { key: string, name: string, detail: string, preset: bool, is-default: bool }
+
+export global WorkspaceState {
+    in-out property <bool> save-open;
+    in-out property <bool> manage-open;
+    in-out property <string> save-name;
+    in property <[WorkspaceRow]> rows;
+    in property <string> error;
+    // Row being renamed ("" = none) and its new name.
+    in property <string> rename-key;
+    in-out property <string> rename-text;
+    // The extra windows are open (menu check marks).
+    in property <bool> scopes-window;
+    in property <bool> viewer-window;
+    callback save(string);
+    callback apply(string);
+    callback remove(string);
+    callback set-default(string, bool);
+    callback start-rename(string);
+    callback commit-rename(string, string);
+    callback cancel-rename;
+    callback close;
+}
+
+component WsButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> on: false;
+    callback clicked;
+    height: 26px;
+    min-width: label.preferred-width + 20px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.primary || root.on ? Theme.accent.with-alpha(0.55) : Theme.line;
+    background: ta.pressed ? Theme.selected
+        : ta.has-hover ? (root.primary ? Theme.accent.with-alpha(0.28) : Theme.hover)
+        : (root.primary || root.on ? Theme.accent.with-alpha(0.16) : transparent);
+    label := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.danger ? #e07878 : root.primary || root.on ? Theme.accent : Theme.text;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// View > Workspace > Save workspace…: the name of the current panels and windows.
+export component SaveWorkspaceDialog inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Save workspace";
+        card-w: 480px;
+        card-h: 250px;
+        close => { WorkspaceState.close(); }
+        Text {
+            text: "Saves the panels of the main window and the open windows (viewer, scopes, clean feed) with the display each one is on.";
+            color: Theme.dim;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+        }
+        name := LineEdit {
+            text <=> WorkspaceState.save-name;
+            placeholder-text: "Name of the workspace";
+            accepted(t) => { WorkspaceState.save(t); }
+            init => { self.focus(); }
+        }
+        Text {
+            text: WorkspaceState.error;
+            color: #e07878;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            alignment: end;
+            WsButton { text: "Cancel"; clicked => { WorkspaceState.close(); } }
+            WsButton { text: "Save"; primary: true; clicked => { WorkspaceState.save(WorkspaceState.save-name); } }
+        }
+    }
+}
+
+// View > Workspace > Manage workspaces…: apply, make the start workspace, rename and delete.
+export component ManageWorkspacesDialog inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Workspaces";
+        card-w: 720px;
+        card-h: 520px;
+        close => { WorkspaceState.close(); }
+        Text {
+            text: "The workspace marked Start is applied when RawGraph starts. Without one, the windows of the last session come back.";
+            color: Theme.dim;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+        }
+        Text {
+            text: WorkspaceState.error;
+            color: #e07878;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+            visible: WorkspaceState.error != "";
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for r in WorkspaceState.rows: Rectangle {
+                        height: 40px;
+                        background: wa.has-hover ? Theme.hover : transparent;
+                        border-radius: Theme.radius-s;
+                        wa := TouchArea { }
+                        if WorkspaceState.rename-key != r.key: HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            spacing: 6px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: r.name; color: Theme.text; font-size: Theme.font-m; overflow: elide; }
+                                Text { text: r.detail; color: Theme.dim; font-size: Theme.font-xs; overflow: elide; }
+                            }
+                            WsButton { text: "Apply"; clicked => { WorkspaceState.apply(r.key); } }
+                            WsButton { text: "Start"; on: r.is-default; clicked => { WorkspaceState.set-default(r.key, !r.is-default); } }
+                            if !r.preset: WsButton { text: "Rename"; clicked => { WorkspaceState.start-rename(r.key); } }
+                            if !r.preset: WsButton { text: "Delete"; danger: true; clicked => { WorkspaceState.remove(r.key); } }
+                        }
+                        if WorkspaceState.rename-key == r.key: HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            spacing: 6px;
+                            LineEdit {
+                               
+                                text <=> WorkspaceState.rename-text;
+                                horizontal-stretch: 1;
+                                accepted(t) => { WorkspaceState.commit-rename(r.key, t); }
+                                init => { self.focus(); }
+                            }
+                            WsButton { text: "OK"; primary: true; clicked => { WorkspaceState.commit-rename(r.key, WorkspaceState.rename-text); } }
+                            WsButton { text: "Cancel"; clicked => { WorkspaceState.cancel-rename(); } }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            WsButton { text: "Close"; clicked => { WorkspaceState.close(); } }
+        }
+    }
+}
+
+// The Scopes panel in a window of its own (View > Scopes window). F11 toggles fullscreen.
+export component ScopesWindow inherits Window {
+    title: "RawGraph - Scopes";
+    preferred-width: 960px;
+    preferred-height: 600px;
+    min-width: 240px;
+    min-height: 160px;
+    background: Theme.bg;
+    callback toggle-fullscreen;
+    callback close-window;
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.F11 { root.toggle-fullscreen(); return accept; }
+            if event.text == Key.Escape { root.close-window(); return accept; }
+            return reject;
+        }
+        ScopesPanel {
+            x: 6px;
+            y: 6px;
+            width: max(0px, root.width - 12px);
+            height: max(0px, root.height - 12px);
+        }
+    }
+}
+
+// The viewer detached from the main window (View > Detached viewer): same picture, its own zoom and pan. The crop
+// tool and the mask overlay of the main window work here too (src/workspaces.rs mirrors them and forwards the
+// pointer). Keys that are not the viewer's go to the main window's gallery keys; Esc closes, F11 toggles fullscreen.
+export component ViewerWindow inherits Window {
+    title: "RawGraph - Viewer";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 240px;
+    min-height: 160px;
+    background: Theme.viewer;
+    in property <image> photo;
+    in property <image> overlay;
+    in property <int> image-id: -1;
+    in-out property <float> click-zoom: 2;
+    in-out property <bool> zoom-percent: false;
+    callback key(string) -> bool;
+    callback navigate(int);
+    callback toggle-mask;
+    callback zoom-settings-changed(bool, float);
+    callback toggle-fullscreen;
+    callback close-window;
+    init => { view.focus-view(); }
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.F11 { root.toggle-fullscreen(); return accept; }
+            if event.text == Key.Escape { root.close-window(); return accept; }
+            return reject;
+        }
+        view := Viewer {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            photo: root.photo;
+            overlay: root.overlay;
+            image-id: root.image-id;
+            zoom-percent <=> root.zoom-percent;
+            click-zoom <=> root.click-zoom;
+            toggle-mask() => { root.toggle-mask(); }
+            zoom-settings-changed(percent, zoom) => { root.zoom-settings-changed(percent, zoom); }
+            key(t) => { root.key(t) }
+            navigate(step) => { root.navigate(step); }
+        }
+    }
+}

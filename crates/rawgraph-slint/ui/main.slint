@@ -1,0 +1,479 @@
+import { CleanFeedWindow } from "clean_feed.slint";
+export { CleanFeedWindow }
+import { ScrollView } from "std-widgets.slint";
+import { Theme, ProjectRow, GalleryItem, ParamItem, GroupItem } from "types.slint";
+import { ProjectManager, ProjectsState } from "projects.slint";
+import { Controls, ControlsState } from "controls.slint";
+import { DropdownLogic } from "dropdown.slint";
+import { Viewer, ViewerLogic } from "viewer.slint";
+import { CropState } from "viewer_overlay.slint";
+import { ScopesPanel, ScopesState } from "scopes.slint";
+import { ScopeSlot, ReadoutSpan } from "scope_parts.slint";
+import { AppMenuBar, TopMenu, TopMenuItem } from "menubar.slint";
+import { StatusBar, StatusState } from "statusbar.slint";
+import { SettingsWindow, SettingsState } from "settings.slint";
+import { RunExportWindow, ExportNodesState, ExportRow } from "export_nodes.slint";
+import { ShortcutsWindow, ShortcutsState, ShortcutRow } from "shortcuts.slint";
+import { ExportWindow, ExportReportWindow, ExportUi, ReportLine } from "export.slint";
+import { WorkspaceState, WorkspaceRow, SaveWorkspaceDialog, ManageWorkspacesDialog, ScopesWindow, ViewerWindow } from "workspace_dialogs.slint";
+import { XmpWindow, XmpBanner, XmpUi, RelinkMismatchWindow, RelinkFolderWindow, RelinkUi, RecoveryWindow, RecoveryUi, UnfinishedWindow, UnfinishedUi, HistoryWindow, HistoryUi, LibRow, RecoveryRow, HistoryRow } from "library_dialogs.slint";
+import { RenameWindow, RenameUi, RenameRow } from "rename.slint";
+import { Gallery } from "gallery.slint";
+import { ExposureGraphPanel, TimelapseState, TlLegend, TlTick, TlBand, TlKey } from "timelapse.slint";
+import { GalleryState, KwItem } from "gallery_state.slint";
+import { GalleryInfo } from "gallery_info.slint";
+import { MetadataPanel } from "metadata.slint";
+import { GraphPanel, GraphState } from "graph.slint";
+import { CaptureState } from "capture.slint";
+import { VcamState } from "vcam.slint";
+import { Icons, RgIcon, IconButton, PanelHeader, Splitter } from "widgets.slint";
+import { MetadataState, MetaRow } from "metadata.slint";
+import { KeywordsState, KeywordRow } from "keywords.slint";
+import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
+
+export { WorkspaceState, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey }
+
+component Row inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> dimmed;
+    callback clicked;
+    height: 28px;
+    background: root.selected ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    border-radius: Theme.radius-m;
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.text;
+        color: root.dimmed ? Theme.dim : Theme.text;
+        font-size: Theme.font-l;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Top bar button: icon + label, highlighted while its panel is shown.
+component PanelToggle inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> on;
+    callback clicked;
+    border-radius: Theme.radius-s;
+    background: root.on ? Theme.accent.with-alpha(0.12) : ta.has-hover ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s2;
+        RgIcon { source: root.icon; width: 1rem; tint: root.on ? Theme.accent : #6b7080; }
+        Text {
+            text: root.text;
+            color: root.on ? Theme.text : #6b7080;
+            font-size: Theme.font-m;
+            vertical-alignment: center;
+        }
+    }
+    // Active underline
+    Rectangle { y: parent.height - 2px; x: Theme.s2; width: parent.width - 2 * Theme.s2; height: 2px; background: Theme.accent; visible: root.on; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Heights of the right column's panels (filled by `distribute-right`, implemented in src/layout.rs).
+export struct FeedMonitor { id: string, label: string }
+export struct RightColumn { controls: length, meta: length, scopes: length }
+
+export component MainWindow inherits Window {
+    title: "RawGraph";
+    preferred-width: 1400px;
+    preferred-height: 860px;
+    background: Theme.bg;
+    in property <string> project-name;
+    in property <[GalleryItem]> gallery;
+    in property <int> gallery-selected: -1;
+    in property <string> gallery-count;
+    in property <string> node-title;
+    in property <[ParamItem]> params;
+    in property <image> photo;
+    // Red tint of the selected node's mask (View > Show mask overlay, key M).
+    in property <image> mask-overlay;
+    in property <bool> mask-on;
+    callback toggle-mask();
+    in property <string> status;
+    in property <bool> status-warn;
+    in property <string> cm-text: "Display: sRGB";
+    in property <bool> cm-warn;
+    callback toggle-cm();
+    in property <string> save-state;
+    in-out property <bool> picking: true;
+    // Window layout (src/layout.rs `LayoutState` owns the values; this window only shows them).
+    // Fractions: gallery-frac / right-frac of the window width, graph-frac / scopes-frac / metadata-frac of the body height.
+    in property <bool> show-gallery: true;
+    in property <bool> show-scopes: true;
+    in property <bool> show-metadata: true;
+    in property <bool> show-controls: true;
+    in property <float> gallery-frac: 0.17;
+    in property <float> right-frac: 0.22;
+    in property <float> graph-frac: 0.30;
+    // User max height of Metadata and user height of Scopes as fractions of the right column (0 = automatic).
+    in property <float> meta-max-frac: 0.0;
+    in property <float> scopes-frac: 0.0;
+    // Right column split (src/layout.rs `distribute`): Scopes get ~38 % (or the dragged height), Metadata hugs its
+    // content up to a cap, Controls take the rest. Args: column height, show scopes / metadata / controls, content
+    // height of Metadata (header included), user max fraction of Metadata, user fraction of Scopes.
+    pure callback distribute-right(length, bool, bool, bool, length, float, float) -> RightColumn;
+    // A dragged stacked splitter (3 Scopes edge: Scopes height, 4 Metadata edge: Metadata max), as a fraction.
+    callback set-panel-max(int, float);
+    // Panel index as in layout.rs: 0 Gallery, 1 Scopes, 2 Metadata, 3 Controls.
+    in property <[FeedMonitor]> feed-monitors;
+    in property <bool> feed-open;
+    // The viewer lives in a window of its own (src/workspaces.rs): the graph takes the whole body of this window.
+    in property <bool> viewer-detached;
+    callback feed-menu;
+    callback feed-select(string);
+    callback feed-close;
+    callback toggle-panel(int);
+    // Top menu bar (src/menu.rs builds the entries and dispatches the clicked id).
+    in property <[TopMenu]> menus;
+    callback menu-action(string);
+    // Split index (0 Gallery, 1 Right, 2 Graph, 3 Scopes, 4 Metadata) and the growth of that panel as a fraction.
+    callback drag-split(int, float);
+    callback select-image(int);
+    callback gallery-key(string) -> bool;
+    // Wheel over the viewer: step the selection by +1 / -1 in gallery order.
+    in-out property <bool> zoom-percent: false;
+    in-out property <float> click-zoom: 2;
+    callback zoom-settings-changed(bool, float);
+    callback viewer-navigate(int);
+    callback gallery-visible-range(int, int);
+    in property <bool> mode-shown;
+    in property <bool> individual;
+    in property <string> mode-note;
+    callback set-param(int, float);
+    callback set-param-text(int, string);
+    callback set-individual(bool);
+    callback gesture(bool);
+    callback show-picker;
+    // Group Controls (src/group_controls.rs)
+    in property <bool> group-shown;
+    in property <string> group-info;
+    in property <bool> group-editing;
+    in property <[GroupItem]> group-items;
+    callback group-set-param(int, float);
+    callback group-set-param-text(int, string);
+    callback group-toggle-section(int);
+    callback group-bypass(int);
+    callback group-toggle-edit;
+    callback group-rename(string);
+    callback group-unpublish(int);
+
+    // Derived geometry (only from the body size, which the window layout gives; no dependency on the children).
+    property <bool> right-visible: root.show-scopes || root.show-metadata || root.show-controls;
+    property <length> gallery-w: root.show-gallery ? round((root.width * root.gallery-frac) / 1px) * 1px : 0px;
+    property <length> right-w: root.right-visible ? round((root.width * root.right-frac) / 1px) * 1px : 0px;
+    property <length> centre-w: max(0px, root.width - root.gallery-w - root.right-w);
+    property <length> graph-h: root.viewer-detached ? root.body-h : round((root.body-h * root.graph-frac) / 1px) * 1px;
+    property <length> viewer-h: max(0px, root.body-h - root.graph-h);
+    // Content heights come from the preferred height of the panels' inner layouts (they do not depend on the
+    // panel height, so no binding loop).
+    property <RightColumn> rc: root.distribute-right(root.body-h, root.show-scopes, root.show-metadata, root.show-controls,
+        meta.content-h, root.meta-max-frac, root.scopes-frac);
+    property <length> scopes-h: root.rc.scopes;
+    property <length> meta-h: root.rc.meta;
+    property <length> controls-h: root.rc.controls;
+    property <length> info-h: round((root.body-h * 0.26) / 1px) * 1px;
+
+    // Top bar, body and status bar are placed explicitly from the window height (no stretch layout:
+    // a layout let leftover space leak in as blank bands above the columns).
+    property <length> body-h: max(0px, root.height - Theme.bar-h - Theme.status-h);
+
+    Rectangle {
+        // Top bar
+        Rectangle {
+            y: 0px;
+            width: root.width;
+            height: Theme.bar-h;
+            background: Theme.panel;
+            HorizontalLayout {
+                padding-left: Theme.s4;
+                padding-right: Theme.s3;
+                padding-top: 3px;
+                padding-bottom: 3px;
+                spacing: Theme.s2;
+                AppMenuBar {
+                    menus: root.menus;
+                    show-gallery: root.show-gallery;
+                    show-scopes: root.show-scopes;
+                    show-metadata: root.show-metadata;
+                    show-controls: root.show-controls;
+                    feed-open: root.feed-open;
+                    mask-on: root.mask-on;
+                    scopes-window: WorkspaceState.scopes-window;
+                    viewer-window: WorkspaceState.viewer-window;
+                    action(id) => { root.menu-action(id); }
+                }
+                // The status bar's home icon opens the project picker; no duplicate glyph here.
+                Text {
+                    text: root.project-name == "" ? "RawGraph" : root.project-name;
+                    color: Theme.text;
+                    font-size: Theme.font-l;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 110px;
+                    PanelToggle { text: "Clean feed"; icon: Icons.clean-feed; on: root.feed-open; clicked => { root.feed-menu(); feed-popup.show(); } }
+                    feed-popup := PopupWindow {
+                        y: Theme.bar-h;
+                        width: 300px;
+                        height: min(320px, 68px + root.feed-monitors.length * 28px);
+                        Rectangle {
+                            background: Theme.panel;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            VerticalLayout {
+                                padding: 4px;
+                                Row { text: "Open default display"; clicked => { root.feed-select(""); feed-popup.close(); } }
+                                if root.feed-open: Row { text: "Close clean feed"; clicked => { root.feed-close(); feed-popup.close(); } }
+                                for monitor in root.feed-monitors: Row {
+                                    text: monitor.label;
+                                    clicked => { root.feed-select(monitor.id); feed-popup.close(); }
+                                }
+                            }
+                        }
+                    }
+                }
+                PanelToggle { text: "Gallery"; icon: Icons.gallery; on: root.show-gallery; clicked => { root.toggle-panel(0); } }
+                PanelToggle { text: "Controls"; icon: Icons.controls; on: root.show-controls; clicked => { root.toggle-panel(3); } }
+                PanelToggle { text: "Metadata"; icon: Icons.metadata; on: root.show-metadata; clicked => { root.toggle-panel(2); } }
+                PanelToggle { text: "Scopes"; icon: Icons.scopes; on: root.show-scopes; clicked => { root.toggle-panel(1); } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        }
+
+        // Body: every panel is placed from the fractions above.
+        body := Rectangle {
+            y: Theme.bar-h;
+            width: root.width;
+            height: root.body-h;
+            clip: true;
+
+            // Left: Gallery column (thumbnails top to bottom, info slot at the bottom)
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: root.gallery-w;
+                height: parent.height;
+                clip: true;
+                Gallery {
+                    x: 0px;
+                    y: 0px;
+                    width: root.gallery-w;
+                    height: max(0px, parent.height - root.info-h);
+                    items: root.gallery;
+                    selected-index: root.gallery-selected;
+                    count-text: root.gallery-count;
+                    active: !root.picking;
+                    select(i) => { root.select-image(i); }
+                    key(t) => { root.gallery-key(t) }
+                    visible-range(first, last) => { root.gallery-visible-range(first, last); }
+                }
+                GalleryInfo {
+                    x: 0px;
+                    y: parent.height - root.info-h;
+                    width: root.gallery-w;
+                    height: root.info-h;
+                }
+                Rectangle { x: 0px; width: parent.width; y: parent.height - root.info-h; height: 1px; background: Theme.line; }
+            }
+
+            // Centre: viewer over the node graph
+            Rectangle {
+                x: root.gallery-w;
+                y: 0px;
+                width: root.centre-w;
+                height: parent.height;
+                clip: true;
+                Viewer {
+                    visible: !root.viewer-detached;
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: root.viewer-h;
+                    photo: root.photo;
+                    overlay: root.mask-overlay;
+                    toggle-mask() => { root.toggle-mask(); }
+                    image-id: root.gallery-selected;
+                    zoom-percent <=> root.zoom-percent;
+                    click-zoom <=> root.click-zoom;
+                    zoom-settings-changed(percent, zoom) => { root.zoom-settings-changed(percent, zoom); }
+                    key(t) => { root.gallery-key(t) }
+                    navigate(step) => { root.viewer-navigate(step); }
+                }
+                GraphPanel {
+                    x: 0px;
+                    y: root.viewer-h;
+                    width: parent.width;
+                    height: root.graph-h;
+                }
+                // Exposure graph (View > Exposure graph): over the lower part of the centre column.
+                if TimelapseState.graph-open: ExposureGraphPanel {
+                    x: 0px;
+                    y: parent.height - self.height;
+                    width: parent.width;
+                    height: min(parent.height * 0.6, max(240px, root.graph-h));
+                }
+            }
+
+            // Right: Controls, Metadata, Scopes (Scopes docked at the bottom)
+            Rectangle {
+                x: parent.width - root.right-w;
+                y: 0px;
+                width: root.right-w;
+                height: parent.height;
+                background: Theme.panel;
+                clip: true;
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: root.controls-h;
+                    background: Theme.panel;
+                    clip: true;
+                    PanelHeader { x: 0px; width: parent.width; y: 0px; title: "Controls"; icon: Icons.controls; }
+                    ctl := Controls {
+                        x: 0px;
+                        y: Theme.header-h;
+                        width: parent.width;
+                        height: max(0px, parent.height - Theme.header-h);
+                        node-title: root.node-title;
+                        params: root.params;
+                        save-state: root.save-state;
+                        mode-shown: root.mode-shown;
+                        individual: root.individual;
+                        mode-note: root.mode-note;
+                        set-param(i, v) => { root.set-param(i, v); }
+                        set-param-text(i, t) => { root.set-param-text(i, t); }
+                        set-individual(on) => { root.set-individual(on); }
+                        gesture(g) => { root.gesture(g); }
+                        group-shown: root.group-shown;
+                        group-info: root.group-info;
+                        group-editing: root.group-editing;
+                        group-items: root.group-items;
+                        group-set-param(i, v) => { root.group-set-param(i, v); }
+                        group-set-param-text(i, t) => { root.group-set-param-text(i, t); }
+                        group-toggle-section(i) => { root.group-toggle-section(i); }
+                        group-bypass(i) => { root.group-bypass(i); }
+                        group-toggle-edit => { root.group-toggle-edit(); }
+                        group-rename(t) => { root.group-rename(t); }
+                        group-unpublish(i) => { root.group-unpublish(i); }
+                    }
+                }
+                meta := MetadataPanel {
+                    x: 0px;
+                    y: root.controls-h;
+                    width: parent.width;
+                    height: root.meta-h;
+                    clip: true;
+                }
+                Rectangle {
+                    x: 0px;
+                    y: parent.height - root.scopes-h;
+                    width: parent.width;
+                    height: root.scopes-h;
+                    background: Theme.panel;
+                    clip: true;
+                    PanelHeader { x: 0px; width: parent.width; y: 0px; title: "Scopes"; icon: Icons.scopes; }
+                    ScopesPanel {
+                        x: 4px;
+                        y: Theme.header-h + 4px;
+                        width: max(0px, parent.width - 8px);
+                        height: max(0px, parent.height - Theme.header-h - 8px);
+                    }
+                }
+            }
+
+            // Splitters, last so they sit above the panels (hit area centred on the edge, 1px line).
+            if root.show-gallery: Splitter {
+                x: root.gallery-w - Theme.split-hit / 2;
+                width: Theme.split-hit;
+                height: parent.height;
+                dragged(d) => { root.drag-split(0, d / max(1px, root.width)); }
+            }
+            if root.right-visible: Splitter {
+                x: root.width - root.right-w - Theme.split-hit / 2;
+                width: Theme.split-hit;
+                height: parent.height;
+                dragged(d) => { root.drag-split(1, -d / max(1px, root.width)); }
+            }
+            if !root.viewer-detached: Splitter {
+                bar-is-vertical: false;
+                x: root.gallery-w;
+                y: root.viewer-h - Theme.split-hit / 2;
+                width: root.centre-w;
+                height: Theme.split-hit;
+                dragged(d) => { root.drag-split(2, -d / max(1px, root.body-h)); }
+            }
+            if root.show-scopes && (root.show-controls || root.show-metadata): Splitter {
+                bar-is-vertical: false;
+                x: root.width - root.right-w;
+                y: root.body-h - root.scopes-h - Theme.split-hit / 2;
+                width: root.right-w;
+                height: Theme.split-hit;
+                // The splitter sets the height of Scopes directly (dragging up grows them).
+                dragged(d) => { root.set-panel-max(3, ((root.scopes-h - d) / max(1px, root.body-h))); }
+            }
+            if root.show-metadata && root.show-controls: Splitter {
+                bar-is-vertical: false;
+                x: root.width - root.right-w;
+                y: root.controls-h - Theme.split-hit / 2;
+                width: root.right-w;
+                height: Theme.split-hit;
+                dragged(d) => { root.set-panel-max(4, ((root.meta-h - d) / max(1px, root.body-h))); }
+            }
+        }
+
+        // Status bar (ui/statusbar.slint, src/statusbar.rs)
+        StatusBar {
+            y: Theme.bar-h + root.body-h;
+            width: root.width;
+            height: Theme.status-h;
+            status: root.status;
+            status-warn: root.status-warn;
+            save-state: root.save-state;
+            cm-text: root.cm-text;
+            cm-warn: root.cm-warn;
+            toggle-cm => { root.toggle-cm(); }
+            show-picker => { root.show-picker(); }
+        }
+    }
+
+    // Project Manager (ui/projects.slint, src/projects.rs)
+    if root.picking: ProjectManager {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        can-close: root.project-name != "";
+        close => { root.picking = false; }
+    }
+    // View > Settings, Help > Shortcuts (ui/settings.slint, ui/shortcuts.slint)
+    if SettingsState.open: SettingsWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if ShortcutsState.open: ShortcutsWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    // File > Export… and its report (ui/export.slint, src/export.rs)
+    if ExportUi.open: ExportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if ExportUi.report-open: ExportReportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if RenameUi.open: RenameWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if ExportNodesState.open: RunExportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    // View > Workspace (ui/workspace_dialogs.slint, src/workspaces.rs)
+    if WorkspaceState.save-open: SaveWorkspaceDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if WorkspaceState.manage-open: ManageWorkspacesDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
+    // Library dialogs (ui/library_dialogs.slint): XMP import, History, Locate / Relink, crash recovery.
+    if XmpUi.banner-count > 0 && !XmpUi.open: XmpBanner { x: (root.width - self.width) / 2; y: root.height - Theme.status-h - self.height - 10px; }
+    if XmpUi.open: XmpWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if HistoryUi.open: HistoryWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if RelinkUi.folder-open: RelinkFolderWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if RelinkUi.mismatch-open: RelinkMismatchWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if RecoveryUi.open: RecoveryWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if UnfinishedUi.open: UnfinishedWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+}

@@ -1,0 +1,733 @@
+//! Gallery logic without Slint types: view (filter/sort) state and its mapping to the project
+//! crate's `Filter`/`SortKey`, keyboard shortcuts (same keys as the egui app), navigation, the
+//! multi-selection rules (Ctrl/Shift click, Ctrl+A) and the keyword filter list.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use rawgraph_core::keywords::{keyword_depth, keyword_key, keyword_leaf, keywords_equal, tree_paths};
+use rawgraph_core::ImageId;
+use rawgraph_project::{ColorLabel, Filter, Flag, KeywordCount, KeywordMatch, Project, SortKey};
+
+/// Slint `Key` characters (private use area) as delivered in `KeyEvent.text`.
+pub const KEY_LEFT: &str = "\u{F702}";
+pub const KEY_RIGHT: &str = "\u{F703}";
+pub const KEY_HOME: &str = "\u{F729}";
+pub const KEY_END: &str = "\u{F72B}";
+
+/// Index 1..=5 of `GalleryItem.label` -> label.
+pub const LABELS: [ColorLabel; 5] = [ColorLabel::Red, ColorLabel::Yellow, ColorLabel::Green, ColorLabel::Blue, ColorLabel::Purple];
+
+/// Sort index of the UI -> key (same list and order as the egui `SORT_KEYS`; the names are in gallery.slint).
+pub const SORT_KEYS: [SortKey; 6] = [SortKey::FileName, SortKey::ModifiedDate, SortKey::CaptureDate, SortKey::Iso, SortKey::Ev100, SortKey::Rating];
+/// Index of `SortKey::Rating` in [`SORT_KEYS`] (a rating edit reorders the list then).
+pub const SORT_RATING: i32 = 5;
+
+/// An edit of the selected images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Rating(u8),
+    Flag(Flag),
+    /// Sets the label, or clears it when every selected image already has it.
+    ToggleLabel(ColorLabel),
+    ClearLabel,
+}
+
+/// The filter bar state, as the integers the UI uses.
+/// `flag`: 0 any, 1 pick, 2 reject, 3 unflagged. `label`: 0 any, 1..=5 see [`LABELS`].
+/// `flash`: 0 any, 1 fired, 2 no flash. `sort`: index into [`SORT_KEYS`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    pub min_rating: i32,
+    pub flag: i32,
+    pub label: i32,
+    pub flash: i32,
+    pub sort: i32,
+    pub descending: bool,
+    /// Keywords the images must carry (see `keyword_all`); empty = no keyword filter.
+    pub keywords: Vec<String>,
+    /// All of `keywords` instead of any of them.
+    pub keyword_all: bool,
+    /// Only images without keywords.
+    pub no_keywords: bool,
+    /// View > Show missing files only.
+    pub missing_only: bool,
+}
+
+impl View {
+    pub fn filter(&self) -> Filter {
+        let flag = match self.flag {
+            1 => Some(Flag::Pick),
+            2 => Some(Flag::Reject),
+            3 => Some(Flag::None),
+            _ => None,
+        };
+        let flash_fired = match self.flash {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        };
+        Filter {
+            min_rating: (self.min_rating > 0).then(|| self.min_rating.clamp(1, 5) as u8),
+            flag,
+            flash_fired,
+            keywords: self.keywords.clone(),
+            keyword_match: if self.keyword_all { KeywordMatch::All } else { KeywordMatch::Any },
+            no_keywords: self.no_keywords,
+            // Missing files stay listed (with a badge) so they can be relinked; `missing_only` narrows below.
+            include_missing: true,
+            ..Filter::default()
+        }
+    }
+
+    pub fn label_filter(&self) -> Option<ColorLabel> {
+        label_from_index(self.label)
+    }
+
+    pub fn sort_key(&self) -> SortKey {
+        usize::try_from(self.sort).ok().and_then(|i| SORT_KEYS.get(i)).copied().unwrap_or(SortKey::FileName)
+    }
+
+    /// The images of `members` that pass the filters, in sort order.
+    pub fn select(&self, p: &Project, members: &HashSet<ImageId>) -> Vec<ImageId> {
+        let mut ids = p.filter(&self.filter());
+        ids.retain(|id| members.contains(id));
+        if let Some(label) = self.label_filter() {
+            ids.retain(|id| p.image(*id).is_some_and(|e| e.color_label == Some(label)));
+        }
+        if self.missing_only {
+            ids.retain(|id| p.image(*id).is_some_and(|e| e.missing));
+        }
+        p.sorted(&ids, self.sort_key(), self.descending)
+    }
+
+    /// A filter other than the sort is set (enables "Clear filters").
+    pub fn is_active(&self) -> bool {
+        self.min_rating > 0 || self.flag != 0 || self.label != 0 || self.flash != 0 || self.missing_only || self.keyword_filter_active()
+    }
+
+    /// True when an edit of rating/flag/label/keywords can change which images are listed or their order.
+    pub fn edit_changes_list(&self) -> bool {
+        self.is_active() || self.sort == SORT_RATING
+    }
+
+    /// A keyword filter is set (selected keywords or "no keywords").
+    pub fn keyword_filter_active(&self) -> bool {
+        self.no_keywords || !self.keywords.is_empty()
+    }
+
+    /// Adds or removes a keyword of the filter (case-insensitive); returns whether it is selected now.
+    pub fn toggle_keyword(&mut self, keyword: &str) -> bool {
+        let key = keyword_key(keyword);
+        let before = self.keywords.len();
+        self.keywords.retain(|k| keyword_key(k) != key);
+        if self.keywords.len() == before {
+            self.keywords.push(keyword.to_owned());
+            self.no_keywords = false;
+            return true;
+        }
+        false
+    }
+
+    /// The text of the keyword filter button.
+    pub fn keyword_summary(&self) -> String {
+        if self.no_keywords {
+            "No keywords".to_owned()
+        } else {
+            match self.keywords.len() {
+                0 => "Keywords".to_owned(),
+                1 => keyword_leaf(&self.keywords[0]).to_owned(),
+                n => format!("{n} keywords ({})", if self.keyword_all { "all" } else { "any" }),
+            }
+        }
+    }
+
+    /// "Clear filters": everything off except the sort (as in egui; the missing-only mode is a filter too).
+    pub fn cleared(&self) -> View {
+        View { sort: self.sort, descending: self.descending, ..View::default() }
+    }
+}
+
+pub fn label_from_index(i: i32) -> Option<ColorLabel> {
+    usize::try_from(i - 1).ok().and_then(|i| LABELS.get(i)).copied()
+}
+
+pub fn label_index(l: Option<ColorLabel>) -> i32 {
+    l.and_then(|l| LABELS.iter().position(|x| *x == l)).map_or(0, |i| i as i32 + 1)
+}
+
+pub fn flag_index(f: Flag) -> i32 {
+    match f {
+        Flag::None => 0,
+        Flag::Pick => 1,
+        Flag::Reject => -1,
+    }
+}
+
+/// The label a label key sets on a selection: cleared when every image has it already, else set on all.
+pub fn label_target(current: impl IntoIterator<Item = Option<ColorLabel>>, label: ColorLabel) -> Option<ColorLabel> {
+    let mut any = false;
+    let all_have = current.into_iter().all(|l| {
+        any = true;
+        l == Some(label)
+    });
+    if any && all_have { None } else { Some(label) }
+}
+
+/// Typed character -> edit: 0-5 rating, P/X/U pick/reject/none, 6-9 red/yellow/green/blue.
+pub fn key_command(text: &str) -> Option<Command> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    Some(match c {
+        '0'..='5' => Command::Rating(c as u8 - b'0'),
+        'p' | 'P' => Command::Flag(Flag::Pick),
+        'x' | 'X' => Command::Flag(Flag::Reject),
+        'u' | 'U' => Command::Flag(Flag::None),
+        '6'..='9' => Command::ToggleLabel(LABELS[(c as u8 - b'6') as usize]),
+        _ => return None,
+    })
+}
+
+/// Navigation key -> index to select in a list of `len` rows (`None`: not a navigation key or
+/// nothing to select). With no current row, Left/Right select the first.
+pub fn step(text: &str, current: Option<usize>, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    match text {
+        KEY_LEFT => Some(current.map_or(0, |c| c.saturating_sub(1))),
+        KEY_RIGHT => Some(current.map_or(0, |c| (c + 1).min(len - 1))),
+        KEY_HOME => Some(0),
+        KEY_END => Some(len - 1),
+        _ => None,
+    }
+}
+
+/// Rows assumed on screen before the UI reports its range (first screenful, 3 columns x ~12 rows).
+pub fn initial_visible(len: usize) -> std::ops::Range<usize> {
+    0..len.min(36)
+}
+
+// ------------------------------------------------------------------ multi-selection
+// `primary` is the viewed image (App.image); `set` holds the Ctrl/Shift selection, including the
+// primary one while it applies. Port of the egui `Session::click_image` rules.
+
+/// A click on image `id` of the list `ids`: plain = only this one, Ctrl = toggle it in the
+/// selection, Shift = everything between the primary image and this one.
+pub fn click_select(primary: &mut Option<ImageId>, set: &mut BTreeSet<ImageId>, id: ImageId, ctrl: bool, shift: bool, ids: &[ImageId]) {
+    // A set the primary image left (arrow keys, collection change) no longer applies.
+    if primary.is_none_or(|p| !set.contains(&p)) {
+        set.clear();
+    }
+    if shift {
+        let anchor = primary.and_then(|s| ids.iter().position(|x| *x == s));
+        let to = ids.iter().position(|x| *x == id);
+        if let (Some(a), Some(b)) = (anchor, to) {
+            set.extend(ids[a.min(b)..=a.max(b)].iter().copied());
+            return;
+        }
+    }
+    if ctrl {
+        if set.is_empty() {
+            set.extend(*primary);
+        }
+        if !set.remove(&id) {
+            set.insert(id);
+        }
+        if set.contains(&id) {
+            *primary = Some(id);
+        } else if *primary == Some(id) {
+            *primary = set.iter().next().copied().or(Some(id));
+        }
+        if set.len() <= 1 {
+            // One image left: back to the plain selection.
+            set.clear();
+        }
+        return;
+    }
+    set.clear();
+    *primary = Some(id);
+}
+
+/// The selected images: the multi-selection while the primary image is in it, else the primary image.
+pub fn effective_selection(primary: Option<ImageId>, set: &BTreeSet<ImageId>) -> Vec<ImageId> {
+    match primary {
+        Some(p) if set.contains(&p) => set.iter().copied().collect(),
+        Some(p) => vec![p],
+        None => Vec::new(),
+    }
+}
+
+pub fn is_selected(primary: Option<ImageId>, set: &BTreeSet<ImageId>, id: ImageId) -> bool {
+    match primary {
+        Some(p) if set.len() > 1 && set.contains(&p) => set.contains(&id),
+        _ => primary == Some(id),
+    }
+}
+
+/// Keeps only listed images in the selection; a selection of one is no multi-selection.
+pub fn prune_selection(set: &mut BTreeSet<ImageId>, ids: &[ImageId]) {
+    if set.is_empty() {
+        return;
+    }
+    let listed: HashSet<ImageId> = ids.iter().copied().collect();
+    set.retain(|id| listed.contains(id));
+    if set.len() <= 1 {
+        set.clear();
+    }
+}
+
+/// Ctrl+A: every listed image; the primary image stays when it is listed.
+pub fn select_all(primary: &mut Option<ImageId>, set: &mut BTreeSet<ImageId>, ids: &[ImageId]) {
+    set.clear();
+    if ids.len() > 1 {
+        set.extend(ids.iter().copied());
+    }
+    if primary.is_none_or(|p| !ids.contains(&p)) {
+        *primary = ids.first().copied();
+    }
+}
+
+// ------------------------------------------------------------------ keyword filter list
+
+/// One line of the keyword filter popup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KwRow {
+    pub path: String,
+    pub name: String,
+    pub depth: usize,
+    /// Images carrying this keyword or one below it.
+    pub below: usize,
+    pub on: bool,
+}
+
+/// The tree of all keywords of the project (parents first) with counts; `selected` are the filter's keywords.
+pub fn keyword_filter_rows(counts: &[KeywordCount], selected: &[String]) -> Vec<KwRow> {
+    let mut below: HashMap<String, usize> = HashMap::new();
+    for c in counts {
+        let key = keyword_key(&c.keyword);
+        for (i, _) in key.match_indices('|') {
+            *below.entry(key[..i].to_owned()).or_default() += c.images;
+        }
+        *below.entry(key).or_default() += c.images;
+    }
+    let all: Vec<String> = counts.iter().map(|c| c.keyword.clone()).collect();
+    tree_paths(&all)
+        .into_iter()
+        .map(|path| KwRow {
+            depth: keyword_depth(&path).saturating_sub(1),
+            name: keyword_leaf(&path).to_owned(),
+            below: below.get(&keyword_key(&path)).copied().unwrap_or(0),
+            on: selected.iter().any(|k| keywords_equal(k, &path)),
+            path,
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------ texts
+
+/// Header count: `visible / collection`.
+pub fn count_text(shown: usize, total: usize) -> String {
+    format!("{shown} / {total}")
+}
+
+/// What a context-menu entry of a tile does (codes are the ones gallery.slint sends):
+/// 100..=105 rating 0..5, 110 pick, 111 reject, 112 unflag, 120 clear label, 121..=125 label,
+/// 200 reveal in the file manager, 210 remove from the project, 220 locate the file, 221 relink the folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    Command(Command),
+    Reveal,
+    Remove,
+    Locate,
+    RelinkFolder,
+}
+
+pub fn menu_action(code: i32) -> Option<MenuAction> {
+    Some(match code {
+        100..=105 => MenuAction::Command(Command::Rating((code - 100) as u8)),
+        110 => MenuAction::Command(Command::Flag(Flag::Pick)),
+        111 => MenuAction::Command(Command::Flag(Flag::Reject)),
+        112 => MenuAction::Command(Command::Flag(Flag::None)),
+        120 => MenuAction::Command(Command::ClearLabel),
+        121..=125 => MenuAction::Command(Command::ToggleLabel(label_from_index(code - 120)?)),
+        200 => MenuAction::Reveal,
+        210 => MenuAction::Remove,
+        220 => MenuAction::Locate,
+        221 => MenuAction::RelinkFolder,
+        _ => return None,
+    })
+}
+
+/// What the empty gallery says (empty when there are rows).
+pub fn empty_text(has_node: bool, loaded: bool, total: usize, shown: usize) -> &'static str {
+    if shown > 0 {
+        ""
+    } else if !has_node {
+        "Select a node to see its images."
+    } else if !loaded {
+        "Loading node collection…"
+    } else if total == 0 {
+        "No images in this node."
+    } else {
+        "No images in this node match the filters."
+    }
+}
+
+/// The line above the capture info: selection size or a missing file.
+pub fn info_line(selected: usize, missing: bool) -> String {
+    if selected > 1 {
+        format!("{selected} images selected")
+    } else if missing {
+        "File missing".to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// Program and arguments that show `path` in the file manager of `os` (`std::env::consts::OS`).
+pub fn reveal_args(os: &str, path: &Path) -> (String, Vec<String>) {
+    match os {
+        "windows" => ("explorer".to_owned(), vec![format!("/select,{}", path.display())]),
+        "macos" => ("open".to_owned(), vec!["-R".to_owned(), path.display().to_string()]),
+        _ => ("xdg-open".to_owned(), vec![path.parent().unwrap_or(path).display().to_string()]),
+    }
+}
+
+/// Shows the file in the system file manager (does not wait for it).
+pub fn reveal(path: &Path) -> Result<(), String> {
+    let (program, args) = reveal_args(std::env::consts::OS, path);
+    std::process::Command::new(&program).args(&args).spawn().map(|_| ()).map_err(|e| format!("Cannot open the file manager ({program}): {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rawgraph_project::ImageEntry;
+    use std::path::PathBuf;
+
+    fn project_with(n: u64) -> Project {
+        let found: Vec<ImageEntry> = (1..=n)
+            .map(|id| ImageEntry {
+                id: ImageId(id),
+                uuid: format!("{id:032x}"),
+                path: PathBuf::from(format!("img{id}.cr3")),
+                content_hash: String::new(),
+                file_size: 0,
+                modified_unix_ms: None,
+                capture: Default::default(),
+                rating: 0,
+                flag: Flag::None,
+                color_label: None,
+                keywords: Vec::new(),
+                missing: false,
+            })
+            .collect();
+        let mut p = Project::new();
+        p.merge_found(&found);
+        p
+    }
+
+    fn all(p: &Project) -> HashSet<ImageId> {
+        p.images().iter().map(|e| e.id).collect()
+    }
+
+    fn ids(v: &[u64]) -> Vec<ImageId> {
+        v.iter().map(|i| ImageId(*i)).collect()
+    }
+
+    #[test]
+    fn unfiltered_gallery_has_one_row_per_image() {
+        for n in [0u64, 1, 7, 1326] {
+            let p = project_with(n);
+            let v = View::default();
+            let ids = p.sorted(&p.filter(&v.filter()), v.sort_key(), v.descending);
+            assert_eq!(ids.len(), n as usize);
+        }
+    }
+
+    #[test]
+    fn initial_visible_range_is_not_empty_with_images() {
+        assert!(!initial_visible(1326).is_empty());
+        assert_eq!(initial_visible(5), 0..5);
+        assert!(initial_visible(0).is_empty());
+    }
+
+    #[test]
+    fn default_view_is_unfiltered_by_name() {
+        let v = View::default();
+        let f = v.filter();
+        assert_eq!((f.min_rating, f.flag, f.flash_fired), (None, None, None));
+        assert!(f.include_missing && f.keywords.is_empty() && !f.no_keywords);
+        assert_eq!(v.sort_key(), SortKey::FileName);
+        assert_eq!(v.label_filter(), None);
+        assert!(!v.edit_changes_list() && !v.is_active());
+    }
+
+    #[test]
+    fn view_maps_indices() {
+        let v = View { min_rating: 3, flag: 2, label: 4, flash: 1, sort: 5, descending: true, ..View::default() };
+        let f = v.filter();
+        assert_eq!(f.min_rating, Some(3));
+        assert_eq!(f.flag, Some(Flag::Reject));
+        assert_eq!(f.flash_fired, Some(true));
+        assert_eq!(v.label_filter(), Some(ColorLabel::Blue));
+        assert_eq!(v.sort_key(), SortKey::Rating);
+        assert!(v.edit_changes_list());
+        assert_eq!(View { flag: 1, ..View::default() }.filter().flag, Some(Flag::Pick));
+        assert_eq!(View { flag: 3, ..View::default() }.filter().flag, Some(Flag::None));
+        assert_eq!(View { flash: 2, ..View::default() }.filter().flash_fired, Some(false));
+    }
+
+    #[test]
+    fn every_sort_index_maps_to_the_egui_order() {
+        let keys: Vec<SortKey> = (0..6).map(|sort| View { sort, ..View::default() }.sort_key()).collect();
+        assert_eq!(keys, SORT_KEYS.to_vec());
+        assert_eq!(SORT_KEYS[SORT_RATING as usize], SortKey::Rating);
+        assert_eq!(View { sort: 99, ..View::default() }.sort_key(), SortKey::FileName);
+        assert_eq!(View { sort: -1, ..View::default() }.sort_key(), SortKey::FileName);
+        assert!(View { sort: SORT_RATING, ..View::default() }.edit_changes_list());
+        assert!(!View { sort: 2, ..View::default() }.edit_changes_list());
+    }
+
+    #[test]
+    fn select_applies_flash_keywords_missing_label_and_collection() {
+        let mut p = project_with(4);
+        p.image_mut(ImageId(1)).unwrap().capture.flash_fired = Some(true);
+        p.image_mut(ImageId(2)).unwrap().capture.flash_fired = Some(false);
+        p.image_mut(ImageId(1)).unwrap().keywords = vec!["Reise|Graz".to_owned()];
+        p.image_mut(ImageId(2)).unwrap().keywords = vec!["Food".to_owned(), "Reise|Rom".to_owned()];
+        p.image_mut(ImageId(3)).unwrap().missing = true;
+        p.image_mut(ImageId(4)).unwrap().color_label = Some(ColorLabel::Red);
+        let members = all(&p);
+        let sel = |v: View| v.select(&p, &members);
+        assert_eq!(sel(View::default()), ids(&[1, 2, 3, 4]), "missing files stay listed");
+        assert_eq!(sel(View { flash: 1, ..View::default() }), ids(&[1]));
+        assert_eq!(sel(View { flash: 2, ..View::default() }), ids(&[2]));
+        assert_eq!(sel(View { keywords: vec!["Reise".into()], ..View::default() }), ids(&[1, 2]), "a parent keyword matches its children");
+        assert_eq!(sel(View { keywords: vec!["Food".into(), "Reise|Graz".into()], ..View::default() }), ids(&[1, 2]));
+        assert_eq!(sel(View { keywords: vec!["Food".into(), "Reise|Graz".into()], keyword_all: true, ..View::default() }), Vec::<ImageId>::new());
+        assert_eq!(sel(View { keywords: vec!["Food".into(), "Reise".into()], keyword_all: true, ..View::default() }), ids(&[2]));
+        assert_eq!(sel(View { no_keywords: true, ..View::default() }), ids(&[3, 4]));
+        assert_eq!(sel(View { missing_only: true, ..View::default() }), ids(&[3]));
+        assert_eq!(sel(View { label: 1, ..View::default() }), ids(&[4]));
+        let some: HashSet<ImageId> = [ImageId(2), ImageId(3)].into_iter().collect();
+        assert_eq!(View::default().select(&p, &some), ids(&[2, 3]), "the node collection comes first");
+    }
+
+    #[test]
+    fn sorting_by_rating_and_direction() {
+        let mut p = project_with(3);
+        p.image_mut(ImageId(2)).unwrap().rating = 5;
+        p.image_mut(ImageId(3)).unwrap().rating = 2;
+        let members = all(&p);
+        let by = |v: View| v.select(&p, &members);
+        assert_eq!(by(View { sort: SORT_RATING, descending: true, ..View::default() }), ids(&[2, 3, 1]));
+        assert_eq!(by(View { sort: 0, descending: true, ..View::default() }), ids(&[3, 2, 1]));
+    }
+
+    #[test]
+    fn keyword_filter_toggles_summarises_and_clears() {
+        let mut v = View::default();
+        assert!(!v.keyword_filter_active());
+        assert_eq!(v.keyword_summary(), "Keywords");
+        assert!(v.toggle_keyword("Reise|Graz"));
+        assert!(v.toggle_keyword("Food"));
+        assert!(!v.toggle_keyword("reise|graz"), "case-insensitive: the same keyword again removes it");
+        assert_eq!(v.keywords, vec!["Food".to_owned()]);
+        assert_eq!(v.keyword_summary(), "Food");
+        v.no_keywords = true;
+        assert_eq!(v.keyword_summary(), "No keywords");
+        assert!(v.toggle_keyword("Other"), "adding a keyword leaves \"no keywords\" off");
+        assert!(!v.no_keywords);
+        assert_eq!(v.keyword_summary(), "2 keywords (any)");
+        v.keyword_all = true;
+        assert_eq!(v.keyword_summary(), "2 keywords (all)");
+    }
+
+    #[test]
+    fn clear_filters_keeps_only_the_sort() {
+        let v = View { min_rating: 2, flag: 1, label: 3, flash: 2, sort: 3, descending: true, keywords: vec!["a".into()], keyword_all: true, no_keywords: false, missing_only: true };
+        assert!(v.is_active());
+        let c = v.cleared();
+        assert_eq!(c, View { sort: 3, descending: true, ..View::default() });
+        assert!(!c.is_active());
+    }
+
+    #[test]
+    fn label_and_flag_indices_round_trip() {
+        for (i, l) in LABELS.iter().enumerate() {
+            assert_eq!(label_index(Some(*l)), i as i32 + 1);
+            assert_eq!(label_from_index(i as i32 + 1), Some(*l));
+        }
+        assert_eq!(label_index(None), 0);
+        assert_eq!(label_from_index(0), None);
+        assert_eq!(label_from_index(6), None);
+        assert_eq!((flag_index(Flag::None), flag_index(Flag::Pick), flag_index(Flag::Reject)), (0, 1, -1));
+    }
+
+    #[test]
+    fn label_key_on_a_selection_sets_all_or_clears_all() {
+        let red = ColorLabel::Red;
+        assert_eq!(label_target([None, None], red), Some(red));
+        assert_eq!(label_target([Some(red), None], red), Some(red), "mixed: set on all");
+        assert_eq!(label_target([Some(red), Some(red)], red), None, "all have it: clear");
+        assert_eq!(label_target([Some(ColorLabel::Blue)], red), Some(red));
+        assert_eq!(label_target([], red), Some(red));
+    }
+
+    #[test]
+    fn context_menu_codes_map_to_actions() {
+        assert_eq!(menu_action(100), Some(MenuAction::Command(Command::Rating(0))));
+        assert_eq!(menu_action(105), Some(MenuAction::Command(Command::Rating(5))));
+        assert_eq!(menu_action(110), Some(MenuAction::Command(Command::Flag(Flag::Pick))));
+        assert_eq!(menu_action(111), Some(MenuAction::Command(Command::Flag(Flag::Reject))));
+        assert_eq!(menu_action(112), Some(MenuAction::Command(Command::Flag(Flag::None))));
+        assert_eq!(menu_action(120), Some(MenuAction::Command(Command::ClearLabel)));
+        assert_eq!(menu_action(121), Some(MenuAction::Command(Command::ToggleLabel(ColorLabel::Red))));
+        assert_eq!(menu_action(125), Some(MenuAction::Command(Command::ToggleLabel(ColorLabel::Purple))));
+        assert_eq!((menu_action(200), menu_action(210)), (Some(MenuAction::Reveal), Some(MenuAction::Remove)));
+        assert_eq!((menu_action(220), menu_action(221)), (Some(MenuAction::Locate), Some(MenuAction::RelinkFolder)));
+        assert_eq!((menu_action(106), menu_action(126), menu_action(0), menu_action(-1)), (None, None, None, None));
+    }
+
+    #[test]
+    fn keys_map_like_the_egui_app() {
+        assert_eq!(key_command("0"), Some(Command::Rating(0)));
+        assert_eq!(key_command("5"), Some(Command::Rating(5)));
+        assert_eq!(key_command("p"), Some(Command::Flag(Flag::Pick)));
+        assert_eq!(key_command("X"), Some(Command::Flag(Flag::Reject)));
+        assert_eq!(key_command("u"), Some(Command::Flag(Flag::None)));
+        assert_eq!(key_command("6"), Some(Command::ToggleLabel(ColorLabel::Red)));
+        assert_eq!(key_command("9"), Some(Command::ToggleLabel(ColorLabel::Blue)));
+        assert_eq!(key_command("a"), None);
+        assert_eq!(key_command("55"), None);
+        assert_eq!(key_command(""), None);
+        assert_eq!(key_command(KEY_LEFT), None);
+    }
+
+    #[test]
+    fn step_moves_and_clamps() {
+        assert_eq!(step(KEY_RIGHT, Some(1), 3), Some(2));
+        assert_eq!(step(KEY_RIGHT, Some(2), 3), Some(2));
+        assert_eq!(step(KEY_LEFT, Some(0), 3), Some(0));
+        assert_eq!(step(KEY_LEFT, Some(2), 3), Some(1));
+        assert_eq!(step(KEY_RIGHT, None, 3), Some(0));
+        assert_eq!(step(KEY_HOME, Some(2), 3), Some(0));
+        assert_eq!(step(KEY_END, Some(0), 3), Some(2));
+        assert_eq!(step(KEY_END, Some(0), 0), None);
+        assert_eq!(step("a", Some(0), 3), None);
+    }
+
+    fn set(v: &[u64]) -> BTreeSet<ImageId> {
+        v.iter().map(|i| ImageId(*i)).collect()
+    }
+
+    #[test]
+    fn plain_click_selects_one() {
+        let list = ids(&[1, 2, 3, 4, 5]);
+        let (mut primary, mut sel) = (Some(ImageId(1)), set(&[1, 2]));
+        click_select(&mut primary, &mut sel, ImageId(3), false, false, &list);
+        assert_eq!((primary, sel.len()), (Some(ImageId(3)), 0));
+        assert_eq!(effective_selection(primary, &sel), ids(&[3]));
+    }
+
+    #[test]
+    fn ctrl_click_toggles_and_the_last_one_falls_back_to_plain() {
+        let list = ids(&[1, 2, 3, 4, 5]);
+        let (mut primary, mut sel) = (Some(ImageId(1)), BTreeSet::new());
+        click_select(&mut primary, &mut sel, ImageId(3), true, false, &list);
+        assert_eq!((primary, &sel), (Some(ImageId(3)), &set(&[1, 3])));
+        assert_eq!(effective_selection(primary, &sel), ids(&[1, 3]));
+        assert!(is_selected(primary, &sel, ImageId(1)) && is_selected(primary, &sel, ImageId(3)) && !is_selected(primary, &sel, ImageId(2)));
+        click_select(&mut primary, &mut sel, ImageId(4), true, false, &list);
+        assert_eq!(sel, set(&[1, 3, 4]));
+        click_select(&mut primary, &mut sel, ImageId(4), true, false, &list);
+        assert_eq!(sel, set(&[1, 3]));
+        click_select(&mut primary, &mut sel, ImageId(3), true, false, &list);
+        assert!(sel.is_empty(), "one image left is a plain selection");
+        assert_eq!(primary, Some(ImageId(1)));
+        assert!(is_selected(primary, &sel, ImageId(1)) && !is_selected(primary, &sel, ImageId(3)));
+    }
+
+    #[test]
+    fn shift_click_selects_the_range_from_the_primary_image() {
+        let list = ids(&[1, 2, 3, 4, 5]);
+        let (mut primary, mut sel) = (Some(ImageId(4)), BTreeSet::new());
+        click_select(&mut primary, &mut sel, ImageId(2), false, true, &list);
+        assert_eq!((primary, &sel), (Some(ImageId(4)), &set(&[2, 3, 4])));
+        // Without a primary image (or one outside the list) shift behaves like a plain click.
+        let (mut none, mut empty) = (None, BTreeSet::new());
+        click_select(&mut none, &mut empty, ImageId(3), false, true, &list);
+        assert_eq!((none, empty.len()), (Some(ImageId(3)), 0));
+    }
+
+    #[test]
+    fn a_selection_the_primary_image_left_is_dropped() {
+        let list = ids(&[1, 2, 3, 4, 5]);
+        let (mut primary, mut sel) = (Some(ImageId(5)), set(&[1, 2]));
+        assert_eq!(effective_selection(primary, &sel), ids(&[5]));
+        assert!(!is_selected(primary, &sel, ImageId(1)));
+        click_select(&mut primary, &mut sel, ImageId(3), true, false, &list);
+        assert_eq!(sel, set(&[3, 5]));
+    }
+
+    #[test]
+    fn prune_and_select_all() {
+        let mut sel = set(&[1, 2, 3]);
+        prune_selection(&mut sel, &ids(&[2, 3, 9]));
+        assert_eq!(sel, set(&[2, 3]));
+        prune_selection(&mut sel, &ids(&[2]));
+        assert!(sel.is_empty());
+        let (mut primary, mut sel) = (None, BTreeSet::new());
+        let list = ids(&[7, 8, 9]);
+        select_all(&mut primary, &mut sel, &list);
+        assert_eq!((primary, &sel), (Some(ImageId(7)), &set(&[7, 8, 9])));
+        primary = Some(ImageId(8));
+        select_all(&mut primary, &mut sel, &list);
+        assert_eq!(primary, Some(ImageId(8)), "the viewed image stays");
+        select_all(&mut primary, &mut sel, &ids(&[3]));
+        assert_eq!((primary, sel.len()), (Some(ImageId(3)), 0), "one image is no multi-selection");
+        select_all(&mut primary, &mut sel, &[]);
+        assert_eq!(primary, None);
+    }
+
+    #[test]
+    fn keyword_rows_form_a_tree_with_counts_and_marks() {
+        let counts = vec![KeywordCount { keyword: "Reise|Graz".into(), images: 2 }, KeywordCount { keyword: "Food".into(), images: 1 }];
+        let rows = keyword_filter_rows(&counts, &["reise|graz".to_owned()]);
+        let got: Vec<(&str, usize, usize, bool)> = rows.iter().map(|r| (r.path.as_str(), r.depth, r.below, r.on)).collect();
+        assert_eq!(got, vec![("Food", 0, 1, false), ("Reise", 0, 2, false), ("Reise|Graz", 1, 2, true)]);
+        assert_eq!(rows[2].name, "Graz");
+        assert!(keyword_filter_rows(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn texts() {
+        assert_eq!(count_text(3, 10), "3 / 10");
+        assert_eq!(empty_text(true, true, 5, 2), "");
+        assert_eq!(empty_text(false, false, 0, 0), "Select a node to see its images.");
+        assert_eq!(empty_text(true, false, 0, 0), "Loading node collection…");
+        assert_eq!(empty_text(true, true, 0, 0), "No images in this node.");
+        assert_eq!(empty_text(true, true, 4, 0), "No images in this node match the filters.");
+        assert_eq!(info_line(3, true), "3 images selected");
+        assert_eq!(info_line(1, true), "File missing");
+        assert_eq!(info_line(1, false), "");
+    }
+
+    #[test]
+    fn reveal_command_per_os() {
+        let p = Path::new("/photos/a/img1.cr3");
+        let (prog, args) = reveal_args("windows", p);
+        assert_eq!(prog, "explorer");
+        assert!(args[0].starts_with("/select,") && args[0].ends_with("img1.cr3"));
+        let (prog, args) = reveal_args("macos", p);
+        assert_eq!((prog.as_str(), args[0].as_str()), ("open", "-R"));
+        let (prog, args) = reveal_args("linux", p);
+        assert_eq!(prog, "xdg-open");
+        assert!(args[0].ends_with("a") && !args[0].ends_with("img1.cr3"), "the folder, not the file");
+    }
+}

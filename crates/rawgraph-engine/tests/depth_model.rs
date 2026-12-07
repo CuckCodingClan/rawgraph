@@ -6,6 +6,8 @@
 //! A missing model is downloaded (and SHA-256 verified) into RAWGRAPH_MODEL_DIR, which must be set
 //! so the test never writes into a home directory. Optional: RAWGRAPH_DEPTH_MAX_DIM (long edge of
 //! the decoded proxy, default 2048; 0 = full resolution).
+#![cfg(feature = "depth-model")]
+
 
 use std::path::PathBuf;
 use std::time::Instant;

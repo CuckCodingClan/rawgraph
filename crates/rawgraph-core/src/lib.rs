@@ -20,6 +20,7 @@ mod migrate;
 pub mod lut;
 pub mod ops;
 pub mod stack;
+pub mod tracking;
 
 #[cfg(test)]
 mod migrate_tests;
@@ -38,12 +39,14 @@ pub use export::{
     EXPORT_FORMATS, EXPORT_SIZES,
 };
 pub use graph::{
-    cdl_params, curve_set, default_curve, iso_noise_scale, lut_file, lut_file_status, neutral_curve, BrushStroke, Catalog, CaptureFn, CdlParams,
+    cdl_params, curve_set, default_curve, iso_noise_scale, lut_file, lut_file_status, neutral_curve, BrushStroke, StrokePoints, Catalog, CaptureFn, CdlParams,
     CurveEntry, DataKind, Edge, Graph, GraphError, ImageId, Issue, Mode, NamedRange, Node, NodeData, NodeId, NodeKind, QueryMemo,
     OutputSpec, ParamKind, ParamSpec, PortType, Subgraph, CURVE_CHANNELS, GRAPH_FORMAT_VERSION, KEYWORD_OPS,
 };
+pub use graph::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
 pub use graph::{End, GroupDef, GroupPort, LevelEdge, MacroFile, Published, MACRO_FORMAT_VERSION, MAX_GROUP_DEPTH};
 pub use generator::{ColorStop, OpacityStop, GradientRamp};
+pub use tracking::{AnalysedFrame, AnalysedPose, Fnv, LineKind, StabilizeAnalysis, TrackLine, TrackPoint, TrackSet, MAX_ANALYSED_FRAMES, MAX_ANALYSIS_NOTES, MAX_TRACK_LINES, MAX_TRACK_POINTS};
 pub use image::{ImageBuf, MaskBuf};
 pub use layer::{
     layer_key, layer_of_param, layer_settings, BlendMode, FitMode, LayerId, LayerSettings, ResampleFilter, DEFAULT_LAYERS,

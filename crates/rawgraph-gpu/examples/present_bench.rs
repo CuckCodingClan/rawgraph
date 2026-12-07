@@ -90,26 +90,26 @@ fn main() {
 
     let mut ev = 0.0f32;
     // Warm-up builds the pipelines and the sample targets.
-    render_into(&ctx, &base, &scratch, &target, &ops, 0.0, GpuToneMap::AcesFit).expect("render");
+    render_into(&ctx, &base, &scratch, &target, &ops, 0.0, GpuToneMap::Aces2).expect("render");
     ctx.wait_idle();
     let (mn, md) = stats(|| {
         ev += 0.01;
-        render_into(&ctx, &base, &scratch, &target, &ops, ev, GpuToneMap::AcesFit).expect("render");
+        render_into(&ctx, &base, &scratch, &target, &ops, ev, GpuToneMap::Aces2).expect("render");
         ctx.wait_idle();
     });
     println!("GPU render_into, 5 ops + display, submit + wait: {mn:8.2} / {md:8.2}");
 
     for step in [1u32, 2, 4] {
-        display_samples(&ctx, &base, 0.0, GpuToneMap::AcesFit, step).expect("samples");
+        display_samples(&ctx, &base, 0.0, GpuToneMap::Aces2, step).expect("samples");
         let (mn, md) = stats(|| {
             ev += 0.01;
-            let d = display_samples(&ctx, &base, ev, GpuToneMap::AcesFit, step).expect("samples");
+            let d = display_samples(&ctx, &base, ev, GpuToneMap::Aces2, step).expect("samples");
             std::hint::black_box(d);
         });
         println!("GPU display_samples step {step}:                   {mn:8.2} / {md:8.2}");
     }
 
-    let t = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::AcesFit };
+    let t = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 };
     let req = |step: usize| ScopeRequest {
         waveform: Some((512, 256)),
         vectorscope: Some(256),
@@ -130,7 +130,7 @@ fn main() {
     for step in [2u32, 4] {
         let (mn, md) = stats(|| {
             ev += 0.01;
-            let d = display_samples(&ctx, &base, ev, GpuToneMap::AcesFit, step).expect("samples");
+            let d = display_samples(&ctx, &base, ev, GpuToneMap::Aces2, step).expect("samples");
             std::hint::black_box(analyze(&d, &req(1)));
         });
         println!("GPU display_samples + analyze, step {step}:         {mn:8.2} / {md:8.2}");

@@ -16,7 +16,7 @@ use rawgraph_scope_views::PrepareSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::autosave::{OwnFiles, Scheduler, WriteJob};
-use crate::capture_refresh::CaptureRefresh;
+use rawgraph_capture::CaptureRefresh;
 use crate::cli::Cli;
 use crate::collection::CollectionWorker;
 use crate::compare::{Compare, SharedView};
@@ -488,6 +488,10 @@ enum BenchPhase {
     Done,
 }
 
+/// What the warmed idle previews depend on: edits, live bumps, images, selection, preview size,
+/// LUT generation and the number of gallery images wanted.
+type WarmSignature = (u64, u64, u64, Option<ImageId>, Option<NodeId>, u32, u64, usize);
+
 pub struct App {
     session: Session,
     history: History,
@@ -520,6 +524,8 @@ pub struct App {
     /// Worker time of the last scope analysis in ms.
     scope_worker_ms: f32,
     prefetch: Prefetcher,
+    idle_preview: crate::idle_preview::IdlePreview,
+    warm_sig: Option<WarmSignature>,
     workspace: Workspace,
     viewer_win: AuxWindow,
     clean_win: AuxWindow,
@@ -769,7 +775,8 @@ impl App {
         editor.set_recipes_dir(Some(dirs.recipes()));
         // Screenshot and bench runs never touch the system clipboard.
         editor.use_system_clipboard = !screenshot_mode;
-        let prefetch = Prefetcher::new(provider);
+        let prefetch = Prefetcher::new(provider.clone());
+        let idle_preview = crate::idle_preview::IdlePreview::new(provider);
 
         let store = if screenshot_mode {
             WorkspaceStore::default()
@@ -857,6 +864,8 @@ impl App {
             scope_ms: 0.0,
             scope_worker_ms: 0.0,
             prefetch,
+            idle_preview,
+            warm_sig: None,
             workspace,
             viewer_win: AuxWindow::from_state(viewer_state),
             clean_win: AuxWindow::from_state(clean_state),
@@ -1086,7 +1095,7 @@ impl App {
 
     /// Asks about unsaved changes before an action that replaces the document.
     fn guard(&mut self, p: Pending, ctx: &egui::Context) {
-        if self.session.dirty && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() && !self.flush_live() {
+        if (self.session.dirty || (self.library_active.is_some() && self.session.resume_changed())) && self.shot.is_none() && self.bench.is_none() && self.first_frame.is_none() && !self.flush_live() {
             self.prompt = Some(p);
         } else {
             self.execute(p, ctx);
@@ -1156,7 +1165,7 @@ impl App {
             return;
         }
         let targets = self.session.capture_refresh_targets();
-        self.capture_job = (!targets.is_empty()).then(|| CaptureRefresh::start(ctx.clone(), targets));
+        self.capture_job = (!targets.is_empty()).then(|| CaptureRefresh::start({ let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) }, targets));
     }
 
     fn poll_capture_refresh(&mut self) {
@@ -1648,6 +1657,7 @@ impl App {
         if let Some(r) = self.renderer.take_refined().filter(|_| matches_selection && !self.compare.active()) {
             // The scopes of the resting GPU picture, now read at the full resolution.
             self.scope_panel.set_prepared(ctx, r.prepared);
+            self.session.live.note_scopes(Instant::now());
             self.scope_worker_ms = r.scopes_ms;
             if let Some(f) = &mut self.frame_info {
                 f.scope_step = r.step;
@@ -1704,6 +1714,7 @@ impl App {
         self.node_timings = f.node_timings.clone();
         self.timing_gpu_tail = f.gpu_tail;
         self.viewer.set_frame(ctx, f);
+        self.session.live.note_view(Instant::now());
         self.last_error = None;
         self.last_frame_at = Some(Instant::now());
         if let Some(ff) = &mut self.first_frame {
@@ -1754,7 +1765,43 @@ impl App {
             || self.first_frame.as_ref().is_some_and(ff_driver::Driver::cold);
         if f.image == self.session.current_image() && !cold_bench {
             self.prefetch.request(self.session.neighbours());
+            self.warm_idle_previews();
         }
+    }
+
+    /// Asks the background generator for the viewer pictures of the images most likely opened
+    /// next (neighbours, then the gallery rows around the view, then the list). A live graph
+    /// changes by itself: never rendered speculatively.
+    fn warm_idle_previews(&mut self) {
+        if self.bench.is_some() || self.first_frame.is_some() || self.compare.active() || self.session.scanning || self.session.live.any_running() { return; }
+        let Some((image, node, port)) = self.single_viewer_request() else { return };
+        let images = crate::idle_preview::plan_order(image, &self.session.neighbours(), self.filmstrip.wanted_ids(), self.session.visible(), crate::idle_preview::MAX_IMAGES);
+        self.warm_sig = Some(self.warm_signature());
+        self.idle_preview.request(self.idle_key(image, node, port), images);
+    }
+
+    /// Cheap fingerprint of everything the warmed pictures depend on.
+    fn warm_signature(&self) -> WarmSignature {
+        (self.session.edit_gen, self.live_bumps, self.session.images_gen, self.session.selected, self.session.selected_node,
+            self.session.provider.preview_size(), rawgraph_core::lut::generation(), self.filmstrip.wanted_ids().len())
+    }
+
+    /// Once per frame: after the picture is shown, restarts the warming whenever something it
+    /// depends on changed (a cancelled job, a new project, a scan that finished) and nothing runs.
+    fn idle_warm_step(&mut self) {
+        let shown = self.last_key.is_some() && self.viewer_render_pending_free();
+        if shown && self.idle_preview.idle() && self.warm_sig != Some(self.warm_signature()) {
+            self.warm_idle_previews();
+        }
+    }
+
+    fn viewer_render_pending_free(&self) -> bool {
+        !self.viewer.awaiting_final() && !self.renderer.pending()
+    }
+
+    fn idle_key(&self, image: ImageId, node: NodeId, port: Option<usize>) -> crate::idle_preview::Key {
+        let k = RequestKey::for_image(&self.session, image, node, port, None, None);
+        crate::idle_preview::Key { graph: k.graph, node, port, view: k.view, preview: k.preview, revision: k.revision, lut: k.lut_generation }
     }
 
     /// The graph with node positions zeroed: moving a node changes nothing that is computed.
@@ -1822,6 +1869,9 @@ impl App {
     }
 
     fn update_selection_preview(&mut self, ctx: &egui::Context) {
+        let warm = if self.compare.active() { None } else {
+            self.single_viewer_request().and_then(|(image, node, port)| self.idle_preview.get(&self.idle_key(image, node, port), image))
+        };
         let target = if self.compare.active() {
             let target = self.primary_target();
             target.image.zip(target.node)
@@ -1840,11 +1890,19 @@ impl App {
             self.quick_generation = self.quick_generation.wrapping_add(1);
             viewer.select(image, self.quick_generation);
             self.prefetch.forget();
+            self.idle_preview.cancel();
             self.scopes_stale = true;
             self.placeholder_edited = false;
             self.placeholder_src = "";
             let provider = &self.session.provider;
-            if let Some(tex) = edited.clone() {
+            if let Some(pixels) = warm {
+                let color = egui::ColorImage::from_rgba_unmultiplied([pixels.width as usize, pixels.height as usize], &pixels.rgba);
+                let tex = ctx.load_texture("idle viewer preview", color, egui::TextureOptions::LINEAR);
+                let geometry = crate::quick_preview::Geometry { size: [pixels.width, pixels.height], uv: [egui::pos2(0.0, 0.0), egui::pos2(1.0, 0.0), egui::pos2(1.0, 1.0), egui::pos2(0.0, 1.0)] };
+                viewer.set_placeholder(self.quick_generation, tex, geometry);
+                self.placeholder_edited = true;
+                self.placeholder_src = "idle viewer preview";
+            } else if let Some(tex) = edited.clone() {
                 viewer.set_placeholder(self.quick_generation, tex.clone(), edited_geometry(&self.session, node, image, &tex));
                 self.placeholder_edited = true;
                 self.placeholder_src = "edited thumbnail";
@@ -1931,6 +1989,17 @@ impl App {
         key.compare = self.compare.active();
         key.timing = self.timing_debug;
         if self.last_key.as_ref() != Some(&key) {
+            // Live capture overwrites its latest frame while the renderer works. Let a
+            // pending render complete if only that frame changed, or a slower graph may
+            // be cancelled on every tick and never show anything.
+            if key.revision >> 63 != 0 && self.renderer.pending() && self.last_key.as_ref().is_some_and(|last| {
+                let mut same = key.clone();
+                same.revision = last.revision;
+                *last == same
+            }) {
+                return;
+            }
+            self.idle_preview.cancel();
             self.detail_size = None;
             self.detail_generation = None;
             if let Some(scan) = &self.scan {
@@ -2929,7 +2998,7 @@ impl App {
                         ui.label("View tone (session only)");
                         for t in crate::session::ViewTone::ALL {
                             let response = ui.selectable_value(&mut self.session.view.tone, t, t.label());
-                            if t == crate::session::ViewTone::Aces { response.on_hover_text("Approximation of ACES 1.x SDR, not the reference transform."); }
+                            if t == crate::session::ViewTone::Aces { response.on_hover_text("ACES 2.0 SDR Output Transform (100 nit, Rec.709 limited), ported from OpenColorIO."); }
                         }
                     });
                     ui.label(RichText::new("Affects preview and scopes; exports can optionally apply it (EXR stays linear).").weak());
@@ -3580,6 +3649,8 @@ impl eframe::App for App {
         self.poll_renderer(&ctx);
         self.poll_scan(&ctx);
         self.poll_capture_refresh();
+        self.session.live.sync(&self.session.project.graph, &self.session.provider);
+        crate::vcam_ui::step(&mut self.session, &ctx);
         self.poll_export();
         self.advance_export_queue(&ctx);
         self.poll_dialog(&ctx);
@@ -3670,6 +3741,7 @@ impl eframe::App for App {
         self.submit_if_needed();
         self.submit_detail_if_needed(&ctx, gesture);
         self.update_scan_viewer_priority();
+        self.idle_warm_step();
         let target = self.primary_target();
         self.filmstrip.request_live(&ctx, &mut self.session, target, self.renderer_mode != RendererMode::Cpu && !self.cli.capture());
         self.filmstrip.poll(&ctx);
@@ -3701,6 +3773,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         // A clean quit: the recovery copies of this session are not needed any more.
         rawgraph_engine::onnx::unload_models();
+        self.session.vcam.shutdown();
         self.shutdown();
     }
 
@@ -4478,6 +4551,87 @@ mod tests {
         let id = app.viewer.texture_id().expect("preview texture");
         let size = ctx.tex_manager().read().meta(id).unwrap().size;
         assert_eq!(size, [w as usize, h as usize]);
+        app.shutdown();
+    }
+
+    #[test]
+    fn idle_preview_first_select_uses_full_frame_before_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        app.session.provider.set_preview_size(256);
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        assert!(app.session.visible().len() > 2);
+        ctx.run_ui(egui::RawInput::default(), |_| app.update_selection_preview(&ctx)).drop_without_applying_deltas();
+        app.submit_if_needed();
+        let until = Instant::now() + Duration::from_secs(60);
+        while app.viewer.awaiting_final() {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "initial render timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let image = app.session.visible()[2];
+        let (_, node, port) = app.single_viewer_request().unwrap();
+        let key = app.idle_key(image, node, port);
+        let pixels = loop {
+            if let Some(p) = app.idle_preview.get(&key, image) { break p; }
+            assert!(Instant::now() < until, "idle render timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        app.session.select_index(2);
+        ctx.run_ui(egui::RawInput::default(), |_| app.update_selection_preview(&ctx)).drop_without_applying_deltas();
+        assert_eq!(app.viewer.preview_image, Some(image));
+        assert_eq!(app.placeholder_src, "idle viewer preview");
+        assert_eq!(app.viewer.frame_size, [pixels.width, pixels.height]);
+        assert_eq!(ctx.tex_manager().read().meta(app.viewer.texture_id().unwrap()).unwrap().size, [pixels.width as usize, pixels.height as usize]);
+        let mut stale = key.clone();
+        stale.view.exposure_ev += 1.0;
+        assert!(app.idle_preview.get(&stale, image).is_none());
+        app.submit_if_needed();
+        while app.viewer.awaiting_final() {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "selected render timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.viewer.frame_size, [pixels.width, pixels.height]);
+        app.shutdown();
+    }
+
+    #[test]
+    fn idle_warming_restarts_by_itself_and_covers_every_listed_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = headless_app(dir.path());
+        let ctx = egui::Context::default();
+        app.session.provider.set_preview_size(256);
+        app.session.selected_node = app.session.node_by_index(0);
+        app.frames = SETTLE_FRAMES;
+        load_gallery(&mut app);
+        ctx.run_ui(egui::RawInput::default(), |_| app.update_selection_preview(&ctx)).drop_without_applying_deltas();
+        app.submit_if_needed();
+        let until = Instant::now() + Duration::from_secs(60);
+        while app.viewer.awaiting_final() {
+            ctx.run_ui(egui::RawInput::default(), |_| app.poll_renderer(&ctx)).drop_without_applying_deltas();
+            assert!(Instant::now() < until, "initial render timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Nothing asked for warming yet (no frame went through apply_frame): the step does it.
+        app.idle_warm_step();
+        let current = app.single_viewer_request().unwrap();
+        let others: Vec<_> = app.session.visible().iter().copied().filter(|id| *id != current.0).collect();
+        assert!(!others.is_empty());
+        loop {
+            let ready = others.iter().all(|id| app.idle_preview.has(&app.idle_key(*id, current.1, current.2), *id));
+            if ready && app.idle_preview.idle() { break; }
+            assert!(Instant::now() < until, "idle warming did not cover the list");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Opening any of them now hits the warm picture at full preview size: no low-res stage.
+        let image = *others.last().unwrap();
+        app.session.select_id(image);
+        ctx.run_ui(egui::RawInput::default(), |_| app.update_selection_preview(&ctx)).drop_without_applying_deltas();
+        assert_eq!(app.placeholder_src, "idle viewer preview");
         app.shutdown();
     }
 

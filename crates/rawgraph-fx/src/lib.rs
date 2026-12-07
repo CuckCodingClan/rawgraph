@@ -12,7 +12,9 @@ mod brush;
 mod colour_range;
 mod color;
 mod curve;
+mod dehaze;
 mod geometry;
+mod grain;
 mod hdr;
 mod layer;
 mod lens;
@@ -22,16 +24,19 @@ mod masks;
 mod pixel_sort;
 pub mod pano;
 mod sharpen;
+pub mod stabilize;
 mod tone;
 mod util;
 
 pub use brush::stroke_mask;
 pub use color::color_wheels;
 pub use colour_range::{colour_range_mask, ColourRange};
+pub use dehaze::dehaze;
 pub use curve::{curve_eval, point_curve, CurveChannel};
 pub use geometry::{
     lens_manual, transform, transform_input_to_output, transform_output_to_input, transform_size, TransformParams,
 };
+pub use grain::{grain, GrainParams, SEED_MAX as GRAIN_SEED_MAX};
 pub use hdr::{merge_hdr, merge_hdr_ex, HdrError, HdrParams, HDR_MAX_FRAMES};
 pub use layer::{blend_layer, place_layer};
 pub use lens::{vignette_radial, warp_rectilinear};

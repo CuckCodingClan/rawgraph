@@ -103,7 +103,7 @@ fn gpu_vs_cpu(graph: &Graph, out: NodeId, expect_tone_base: bool) -> Option<(u8,
     let mut ev = Evaluator::new();
     let cancel = CancelToken::new();
     let cpu_img = ev.eval_image(graph, out, IMG, &provider, &cancel).expect("cpu frame");
-    let transform = DisplayTransform { exposure_ev: 0.25, tone_map: ToneMap::AcesFit };
+    let transform = DisplayTransform { exposure_ev: 0.25, tone_map: ToneMap::Aces2 };
     let (_, cpu) = transform.apply_with_rgba8(&cpu_img);
     let plan = ev.plan_tail(graph, out, IMG, &provider).expect("plan");
     assert_eq!(plan.base_before_tone, expect_tone_base, "{:?}", plan.ops);
@@ -111,7 +111,7 @@ fn gpu_vs_cpu(graph: &Graph, out: NodeId, expect_tone_base: bool) -> Option<(u8,
     let mut session = GpuSession::new(RealBackend::headless(ctx), RendererMode::Auto, None);
     let key = BaseKey { image: IMG, fingerprint: plan.base_fingerprint, preview: 97, revision: 0 };
     assert!(!matches!(session.begin(&key, 1, 0), Begin::Cpu { .. }));
-    let display = DisplayArgs { exposure_ev: 0.25, tone: crate::gpu_session::gpu_tone(ToneMap::AcesFit) };
+    let display = DisplayArgs { exposure_ev: 0.25, tone: crate::gpu_session::gpu_tone(ToneMap::Aces2) };
     let shown = session.show(&key, Some(&base), &plan.ops, display, 1, 0);
     assert!(matches!(shown, Shown::Gpu(_)), "{shown:?}");
     let gpu = session.read_current().expect("readback");

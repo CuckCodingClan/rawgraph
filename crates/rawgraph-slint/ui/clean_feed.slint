@@ -1,0 +1,33 @@
+export component CleanFeedWindow inherits Window {
+    title: "Clean feed";
+    preferred-width: 960px;
+    preferred-height: 540px;
+    no-frame: true;
+    background: black;
+    in property <image> photo;
+    in property <bool> cursor-hidden;
+    callback activity;
+    callback close-feed;
+    callback toggle-fullscreen;
+    Image {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        source: root.photo;
+        image-fit: contain;
+    }
+    TouchArea {
+        mouse-cursor: root.cursor-hidden ? MouseCursor.none : MouseCursor.default;
+        moved => { root.activity(); }
+        double-clicked => { root.close-feed(); }
+    }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.close-feed(); accept }
+            else if event.text == "f" || event.text == "F" { root.toggle-fullscreen(); accept }
+            else { reject }
+        }
+    }
+}

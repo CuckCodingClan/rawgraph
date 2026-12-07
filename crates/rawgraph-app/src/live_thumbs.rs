@@ -25,6 +25,8 @@ const CACHE_KEY: u32 = (1 << 16) | EDGE;
 const INTERVAL: Duration = Duration::from_millis(100);
 const HEAVY_BUDGET: Duration = Duration::from_millis(40);
 const BATCH: usize = 4;
+/// How often a running Live Capture refreshes its gallery picture.
+const LIVE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Half the cores (2..=8) at below-normal priority: the viewer keeps the rest and wins ties.
 fn worker_threads() -> usize {
@@ -77,6 +79,10 @@ struct ThumbProvider {
 
 impl ImageProvider for ThumbProvider {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        // A Live Capture frame has no file: thumbnail its newest frame (never cached).
+        if let Some(frame) = self.live.live_frame(id) {
+            return Ok(Arc::new(frame.downscale_box(EDGE)));
+        }
         let key = (id, self.revision(id));
         if let Some(hit) = self.bases.lock().unwrap().memory.get(&key) { return Ok(hit); }
         if self.dragging { return Err("editable thumbnail base deferred until release".into()); }
@@ -106,6 +112,7 @@ impl ImageProvider for ThumbProvider {
     fn revision(&self, id: ImageId) -> u64 {
         let mut h = DefaultHasher::new();
         self.document.hash(&mut h);
+        if self.live.live_frame(id).is_some() { self.live.revision(id).hash(&mut h); }
         self.files.get(&id).hash(&mut h);
         h.finish()
     }
@@ -113,6 +120,7 @@ impl ImageProvider for ThumbProvider {
     fn capture(&self, id: ImageId) -> Option<CaptureInfo> { self.captures.get(&id).cloned() }
     fn images(&self) -> Vec<ImageId> { self.ids.as_ref().clone() }
     fn full_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        if let Some(frame) = self.live.live_frame(id) { return Some((frame.width(), frame.height())); }
         self.bases.lock().unwrap().sizes.get(&(id, self.revision(id))).copied()
     }
     fn lens_profile(&self, id: ImageId) -> Option<LensProfile> { self.live.lens_profile(id) }
@@ -121,6 +129,8 @@ impl ImageProvider for ThumbProvider {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct State {
     images: u64,
+    /// Live Capture frames seen (refreshed at most every [`LIVE_INTERVAL`]).
+    live: u64,
     stage: Stage,
     view: ViewSettings,
     dragging: bool,
@@ -275,7 +285,15 @@ impl LiveThumbs {
         let (wanted, visible) = wanted;
         let Some(stage) = session.render_viewer_target(target) else { self.suspend(); return; };
         let dragging = ctx.input(|i| i.pointer.primary_down());
-        let state = State { images: session.images_gen, stage, view: session.view, dragging, gpu: gpu && self.gpu_allowed };
+        let mut live = self.state.map_or(0, |s| s.live);
+        let newest = session.provider.live_revision();
+        if newest != live && wanted.iter().any(|&id| session.provider.live_frame(id).is_some()) {
+            match self.last.map(|t| LIVE_INTERVAL.saturating_sub(t.elapsed())).filter(|d| !d.is_zero()) {
+                Some(wait) => ctx.request_repaint_after(wait),
+                None => live = newest,
+            }
+        }
+        let state = State { images: session.images_gen, live, stage, view: session.view, dragging, gpu: gpu && self.gpu_allowed };
         let graph_matches = self.graph.as_ref().is_some_and(|g| **g == session.project.graph);
         if self.state == Some(state) && graph_matches && self.wanted_ids == wanted && self.visible == visible { return; }
         let now = Instant::now();
@@ -332,7 +350,7 @@ fn display_key(evaluator: &Evaluator, job: &Job, p: &dyn ImageProvider, id: Imag
     Some((id, stage, hash.finish()))
 }
 
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     #[cfg(windows)]
     // The pseudo-handle identifies only this background thread.
     unsafe {
@@ -533,7 +551,7 @@ mod tests {
         graph.connect(input, develop, 0).unwrap();
         let stage = (develop, None);
         let ids: Vec<_> = (1..=n).map(ImageId).collect();
-        let job = Job { generation: 1, document: 0, state: State { images: 0, stage, view: ViewSettings::default(), dragging: false, gpu: false },
+        let job = Job { generation: 1, document: 0, state: State { images: 0, live: 0, stage, view: ViewSettings::default(), dragging: false, gpu: false },
             graph: Arc::new(graph), files: Arc::default(), ids: Arc::new(ids.clone()), captures: Arc::default(),
             wanted: ids.iter().map(|&id| (id, stage)).collect(), visible: ids.len(), cancel: CancelToken::new(), resident: HashMap::new() };
         (Synthetic { source: Arc::new(source), ids }, job)
@@ -590,6 +608,23 @@ mod tests {
         cache.set_budget(0);
         cache.put("ab", CACHE_KEY, &bytes).unwrap();
         assert_eq!(cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn live_capture_frame_is_its_own_gallery_base() {
+        let live = Arc::new(FileProvider::new(1 << 26));
+        let id = ImageId(u64::MAX - 7);
+        let p = ThumbProvider { live: live.clone(), files: Arc::default(), ids: Arc::new(vec![id]), captures: Captures::default(),
+            disk: None, bases: Arc::new(Mutex::new(Bases { memory: LruBytes::new(1 << 20), sizes: HashMap::new() })), document: 0, dragging: false };
+        assert!(p.image(id).is_err(), "nothing before Start");
+        live.set_live(id, Arc::new(ImageBuf::new(1024, 512)));
+        let rev = p.revision(id);
+        let img = p.image(id).unwrap();
+        assert_eq!((img.width(), img.height()), (512, 256), "downscaled to the gallery edge");
+        assert_eq!(p.full_size(id), Some((1024, 512)));
+        live.set_live(id, Arc::new(ImageBuf::new(8, 8)));
+        assert_ne!(p.revision(id), rev, "a new frame is a new picture");
+        assert_eq!(p.image(id).unwrap().width(), 8);
     }
 
     #[test]

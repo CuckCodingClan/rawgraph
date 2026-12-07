@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use rawgraph_core::{CaptureInfo, ImageBuf};
 
+mod angles;
 mod avif;
 mod export;
 mod heic;
@@ -30,7 +31,7 @@ pub mod rendered;
 
 pub use export::{decode_webp8, encode_heic8, encode_heic8_detailed, encode_rgb, encode_webp8, save_avif8, save_heic8, save_webp8, save_exr, save_srgb16_with, save_srgb8, save_srgb8_with, SaveOptions};
 pub use heic::{embedded_icc, heic_available, HeicEncoded, HeicImage, HEIC_MIN_SIDE, HEIC_MISSING_MESSAGE};
-pub use icc::{icc_profile, srgb_icc_profile};
+pub use icc::{display_profile_from_icc, icc_profile, srgb8_to_space, srgb_icc_profile, thumbnail_to_space};
 pub use lens::read_lens_profile;
 /// Decodes a HEIC file with the operating system (Export preview and tests; not an import path).
 pub fn decode_heic8(bytes: &[u8]) -> Result<HeicImage, IoError> {
@@ -191,10 +192,15 @@ fn exif_date(s: &str) -> Option<i64> {
 /// Small sRGB preview for filmstrips: the embedded preview if the file has one, otherwise a
 /// decoded proxy. Returns (width, height, RGBA8), orientation applied, long edge <= `max_dim`.
 pub fn load_thumbnail(path: &Path, max_dim: u32) -> Result<(u32, u32, Vec<u8>), IoError> {
+    load_thumbnail_in(path, max_dim, rawgraph_core::OutputSpace::Srgb)
+}
+
+/// Decode a thumbnail directly into the requested output space, preserving embedded gamut.
+pub fn load_thumbnail_in(path: &Path, max_dim: u32, space: rawgraph_core::OutputSpace) -> Result<(u32, u32, Vec<u8>), IoError> {
     let max_dim = max_dim.max(1);
     match kind_or_err(path)? {
-        SourceKind::Raw => raw::load_thumbnail(path, max_dim),
-        SourceKind::Rendered => rendered::load_thumbnail(path, max_dim),
+        SourceKind::Raw => raw::load_thumbnail_in(path, max_dim, space),
+        SourceKind::Rendered => rendered::load_thumbnail_in(path, max_dim, space),
     }
 }
 

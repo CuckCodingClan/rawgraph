@@ -1,0 +1,72 @@
+import { Theme } from "types.slint";
+import { EditorLogic } from "editor_types.slint";
+
+// Angle that goes all the way round: drag around the centre (0 points right, 90 down), arrow keys
+// step 1 (Shift 10), past the end it carries on at the other end. Double-click resets.
+export component RgAngleDial inherits Rectangle {
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> default-value;
+    callback edited(float);
+    callback gesture(bool);
+    width: 2.2rem;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.accent : Theme.line;
+
+    property <float> a: root.value;
+    property <float> c: 50;
+    property <float> tip-x: root.c + 38 * Math.cos(root.a * 1deg);
+    property <float> tip-y: root.c + 38 * Math.sin(root.a * 1deg);
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M 50 50 L " + root.tip-x + " " + root.tip-y;
+        stroke: Theme.accent;
+        stroke-width: 2px;
+    }
+    Rectangle {
+        width: 0.3rem;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.accent;
+        x: root.tip-x / 100 * parent.width - self.width / 2;
+        y: root.tip-y / 100 * parent.height - self.height / 2;
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.RightArrow || e.text == Key.UpArrow) {
+                root.edited(EditorLogic.key-angle(root.value, true, e.modifiers.shift, root.minimum, root.maximum));
+                return accept;
+            }
+            if (e.text == Key.LeftArrow || e.text == Key.DownArrow) {
+                root.edited(EditorLogic.key-angle(root.value, false, e.modifiers.shift, root.minimum, root.maximum));
+                return accept;
+            }
+            return reject;
+        }
+    }
+    area := TouchArea {
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                fs.focus();
+                root.gesture(true);
+                root.edited(EditorLogic.pointer-angle((area.mouse-x - root.width / 2) / 1px, (area.mouse-y - root.height / 2) / 1px, root.minimum, root.maximum, root.value));
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                root.gesture(false);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.edited(EditorLogic.pointer-angle((area.mouse-x - root.width / 2) / 1px, (area.mouse-y - root.height / 2) / 1px, root.minimum, root.maximum, root.value));
+            }
+        }
+        double-clicked => { root.edited(root.default-value); }
+    }
+}

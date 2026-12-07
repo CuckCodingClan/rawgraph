@@ -1,0 +1,55 @@
+[package]
+name = "rawgraph-slint"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rawgraph-slint"
+path = "src/main.rs"
+
+[features]
+default = ["depth-model"]
+# ONNX depth / normal models (off for targets without prebuilt ONNX Runtime, e.g. gnullvm).
+depth-model = ["rawgraph-engine/depth-model", "rawgraph-batch/depth-model"]
+
+[dependencies]
+# Export pipeline (File > Export, Export nodes), same crate the egui app uses.
+rawgraph-batch = { path = "../rawgraph-batch", default-features = false }
+rawgraph-capture = { path = "../rawgraph-capture" }
+rawgraph-core.workspace = true
+rawgraph-fx = { path = "../rawgraph-fx" }
+rawgraph-engine = { path = "../rawgraph-engine", default-features = false }
+rawgraph-gpu = { path = "../rawgraph-gpu" }
+rawgraph-io = { path = "../rawgraph-io" }
+rawgraph-project = { path = "../rawgraph-project" }
+# File > Rename files: plan, safe two-phase rename, undo log (same crate the egui app uses).
+rawgraph-rename = { path = "../rawgraph-rename" }
+rawgraph-scope-prep = { path = "../rawgraph-scope-prep" }
+rawgraph-scopes = { path = "../rawgraph-scopes" }
+# Timelapse maths for the exposure graph and the Timelapse editor (interpolation kinds, luminance, keyframes).
+rawgraph-timelapse = { path = "../rawgraph-timelapse" }
+rawgraph-vcam = { path = "../rawgraph-vcam" }
+# Same codec and features as rawgraph-io (JPEG thumbnails of the shared disk cache).
+arboard = { version = "3", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "renderer-femtovg-wgpu", "unstable-wgpu-30", "unstable-winit-030", "compat-1-2", "raw-window-handle-06"] }
+
+# The very wgpu rawgraph-gpu and Slint (wgpu 30) share: one crate in the lock file, so the
+# Device/Queue/Texture types are the same on both sides.
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan"] }
+pollster = "1"
+serde.workspace = true
+serde_json.workspace = true
+# Folder picker of the Source Controls (same crate and version as rawgraph-app).
+rfd = "0.18.0"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[build-dependencies]
+slint-build = "=1.19.1"

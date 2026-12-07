@@ -29,7 +29,7 @@ fn real_main() -> Result<(), String> {
         return Err("no input files".into());
     }
     let selection: Vec<ImageId> = catalog.iter().map(|i| i.id).collect();
-    let display = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::AcesFit };
+    let display = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 };
 
     // (label, format index, colour space index, name suffix)
     for (label, format, space, suffix) in [("JPEG", 0.0, 0.0, "_srgb"), ("JPEG", 0.0, 1.0, "_p3"), ("AVIF", 6.0, 0.0, "_avif")] {

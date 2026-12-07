@@ -15,6 +15,10 @@ fn db(e: impl std::fmt::Display) -> ProjectError { ProjectError::Database(e.to_s
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     graph: String,
+    #[serde(default)]
+    resume_node: Option<rawgraph_core::NodeId>,
+    #[serde(default)]
+    resume_image: Option<rawgraph_core::ImageId>,
     images: Vec<ImageEntry>,
     next_image_id: u64,
     folders: Vec<SourceFolder>,
@@ -25,6 +29,7 @@ impl Snapshot {
     fn capture(p: &Project) -> Self {
         Self {
             graph: p.graph.to_json(), images: p.images.clone(), next_image_id: p.next_image_id,
+            resume_node: p.resume_node, resume_image: p.resume_image,
             folders: p.folders.clone(),
             history: p.history.entries.iter().cloned().zip(p.history.snapshots.iter().map(|s| s.as_deref().map(str::to_owned))).collect(),
         }
@@ -32,6 +37,8 @@ impl Snapshot {
     fn into_project(self, uuid: String, revision: u64) -> Result<Project, ProjectError> {
         let mut p = Project::new();
         p.graph = rawgraph_core::Graph::from_json_repaired(&self.graph).map_err(db)?.0;
+        p.resume_node = self.resume_node;
+        p.resume_image = self.resume_image;
         p.uuid = uuid;
         p.revision = revision;
         p.images = self.images;
@@ -118,6 +125,19 @@ impl Library {
         tx.commit().map_err(db)?;
         *p = copy;
         Ok(revision)
+    }
+    /// Stores only the resume selection of `id`: no new revision, no history entry and no
+    /// revision conflict (a selection is not a document edit).
+    pub fn set_resume(&mut self, id: &str, node: Option<rawgraph_core::NodeId>, image: Option<rawgraph_core::ImageId>) -> Result<(), ProjectError> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        let data: String = tx.query_row("SELECT snapshot FROM projects WHERE id=?1", [id], |r| r.get(0)).optional().map_err(db)?
+            .ok_or_else(|| db("Project no longer exists"))?;
+        let mut snap: Snapshot = serde_json::from_str(&data).map_err(db)?;
+        snap.resume_node = node;
+        snap.resume_image = image;
+        let data = serde_json::to_string(&snap).map_err(db)?;
+        tx.execute("UPDATE projects SET snapshot=?1 WHERE id=?2", params![data, id]).map_err(db)?;
+        tx.commit().map_err(db)
     }
     pub fn rename(&mut self, id: &str, name: &str) -> Result<(), ProjectError> {
         if name.trim().is_empty() { return Err(db("Project name cannot be empty")); }

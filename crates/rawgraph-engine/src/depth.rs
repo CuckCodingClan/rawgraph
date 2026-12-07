@@ -8,8 +8,12 @@
 //! 4. inference (the model outputs relative inverse depth, larger = closer);
 //! 5. bicubic resize of the float depth back to the frame, per-image min-max normalisation, then
 //!    inverted: black near, white far.
+#![cfg_attr(not(feature = "depth-model"), allow(dead_code))]
 
-use crate::onnx::{self, CancelGuard, ModelError, ModelSpec};
+
+#[cfg(feature = "depth-model")]
+use crate::onnx::CancelGuard;
+use crate::onnx::{self, ModelError, ModelSpec};
 use crate::CancelToken;
 
 pub use crate::onnx::ModelError as DepthError;
@@ -159,6 +163,7 @@ pub fn postprocess(output: &[f32], nw: usize, nh: usize, width: u32, height: u32
 /// Estimates depth for an RGBA f32 (linear ACEScg) image. Returns one sample in 0..=1 per pixel
 /// (black near, white far). Downloads and loads the model on first use; `cancel` also stops a
 /// running inference.
+#[cfg(feature = "depth-model")]
 pub fn estimate(width: u32, height: u32, rgba: &[f32], cancel: &CancelToken) -> Result<Vec<f32>, DepthError> {
     estimate_with(width, height, rgba, cancel, |input, nw, nh| {
         onnx::with_session(&MODEL, cancel, |session| {
@@ -176,8 +181,18 @@ pub fn estimate(width: u32, height: u32, rgba: &[f32], cancel: &CancelToken) -> 
     })
 }
 
+/// Without the `depth-model` feature there is no model: always an error (or `Cancelled`).
+#[cfg(not(feature = "depth-model"))]
+pub fn estimate(_width: u32, _height: u32, _rgba: &[f32], cancel: &CancelToken) -> Result<Vec<f32>, DepthError> {
+    if cancel.is_cancelled() {
+        return Err(ModelError::Cancelled);
+    }
+    Err(ModelError::Failed(format!("Depth Map: {}", onnx::UNAVAILABLE)))
+}
+
 /// [`estimate`] with the inference step injected: `infer(nchw_input, width, height)` returns the raw
 /// model output (`width` x `height`, larger = closer). Tests pass a fake here; no model is needed.
+#[cfg_attr(not(feature = "depth-model"), allow(dead_code))]
 fn estimate_with(
     width: u32,
     height: u32,

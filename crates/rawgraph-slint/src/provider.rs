@@ -1,0 +1,453 @@
+//! File-backed image provider for the Slint app: ImageId -> path -> decoded proxy,
+//! with a byte-bounded cache. Decoding happens on the render worker, never on the UI thread.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use rawgraph_core::{CaptureInfo, ImageBuf, ImageId, LensProfile};
+use rawgraph_engine::ImageProvider;
+use rawgraph_project::ImageEntry;
+
+/// Long edge of the decoded proxy the viewer renders from.
+pub const PROXY: u32 = 2560;
+/// Memory budget of the decoded proxies (same idea as the egui app's byte-bounded LRU).
+const CACHE_BYTES: usize = 2 << 30;
+
+/// LRU of decoded proxies bounded by bytes. An entry that is still referenced elsewhere
+/// (`Arc::strong_count > 1`, e.g. by the evaluator) and the entry just inserted are never evicted.
+struct LruBytes {
+    budget: usize,
+    used: usize,
+    tick: u64,
+    map: HashMap<ImageId, (Arc<ImageBuf>, usize, u64)>,
+}
+
+impl LruBytes {
+    fn new(budget: usize) -> Self {
+        Self { budget, used: 0, tick: 0, map: HashMap::new() }
+    }
+
+    fn get(&mut self, id: ImageId) -> Option<Arc<ImageBuf>> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(&id).map(|s| {
+            s.2 = tick;
+            s.0.clone()
+        })
+    }
+
+    fn peek(&self, id: ImageId) -> Option<&Arc<ImageBuf>> {
+        self.map.get(&id).map(|s| &s.0)
+    }
+
+    fn insert(&mut self, id: ImageId, value: Arc<ImageBuf>) {
+        self.tick += 1;
+        let bytes = std::mem::size_of_val(value.data());
+        if let Some(old) = self.map.insert(id, (value, bytes, self.tick)) {
+            self.used -= old.1;
+        }
+        self.used += bytes;
+        while self.used > self.budget {
+            let victim = self
+                .map
+                .iter()
+                .filter(|(k, s)| **k != id && Arc::strong_count(&s.0) == 1)
+                .min_by_key(|(_, s)| s.2)
+                .map(|(k, _)| *k);
+            let Some(victim) = victim else { break };
+            if let Some(s) = self.map.remove(&victim) {
+                self.used -= s.1;
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.used = 0;
+    }
+}
+
+/// Separate provider identity and evaluator cache for the small first render.
+pub struct PreviewProvider<'a>(pub &'a Provider);
+
+impl ImageProvider for PreviewProvider<'_> {
+    fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        if let Some(frame) = self.0.live_frame(id) { return Ok(frame); }
+        let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        let loaded = rawgraph_io::load(&path, Some(PREVIEW_EDGE)).map_err(|e| e.to_string())?;
+        self.0.note_full_size(id, generation, loaded.full_size);
+        self.0.note_decoded_size(id, generation, PREVIEW_EDGE, (loaded.image.width(), loaded.image.height()));
+        Ok(Arc::new(loaded.image))
+    }
+    fn revision(&self, id: ImageId) -> u64 { self.0.revision(id) }
+    fn capture(&self, id: ImageId) -> Option<CaptureInfo> { self.0.capture(id) }
+    fn images(&self) -> Vec<ImageId> { self.0.images() }
+    fn full_size(&self, id: ImageId) -> Option<(u32, u32)> { self.0.full_size(id) }
+    fn lens_profile(&self, id: ImageId) -> Option<LensProfile> { self.0.lens_profile(id) }
+    fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        if let Some(f) = self.0.live_frame(id) { return Some((f.width(), f.height())); }
+        self.0.decoded_size(id, PREVIEW_EDGE)
+    }
+}
+
+/// Long edge of the small first render's decode.
+const PREVIEW_EDGE: u32 = 1600;
+
+pub struct Provider {
+    paths: RwLock<Vec<(ImageId, PathBuf, CaptureInfo)>>,
+    cache: Mutex<LruBytes>,
+    /// Upright full-resolution size of every decoded file (the cache only keeps a proxy).
+    full_sizes: RwLock<HashMap<ImageId, (u32, u32)>>,
+    /// Size of the last uncached small decode per (image, long-edge limit): the decoders round the
+    /// size, so it cannot be computed from the full size.
+    decoded_sizes: RwLock<HashMap<(ImageId, u32), (u32, u32)>>,
+    /// Lens profile per image once read (`None`: the file has none).
+    lens: RwLock<HashMap<ImageId, Option<LensProfile>>>,
+    /// Newest frame of every Live Capture node (memory only); wins over the file lookup.
+    live: RwLock<HashMap<ImageId, Arc<ImageBuf>>>,
+    live_rev: AtomicU64,
+    file_rev: AtomicU64,
+    /// Lens profiles being read by `request_lens` right now.
+    lens_inflight: Mutex<HashSet<ImageId>>,
+    /// Bumped by `set_images` (a project switch): a decode that started before it must not store
+    /// its result under an id that now belongs to another project.
+    generation: AtomicU64,
+}
+
+impl Default for Provider {
+    fn default() -> Self {
+        Self::with_budget(CACHE_BYTES)
+    }
+}
+
+impl Provider {
+    fn with_budget(bytes: usize) -> Self {
+        Self {
+            paths: RwLock::default(),
+            cache: Mutex::new(LruBytes::new(bytes)),
+            full_sizes: RwLock::default(),
+            decoded_sizes: RwLock::default(),
+            lens: RwLock::default(),
+            live: RwLock::default(),
+            live_rev: AtomicU64::new(0),
+            file_rev: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
+            lens_inflight: Mutex::default(),
+        }
+    }
+
+    /// The lens profile of `id` if it has been read already: `Some(None)` means the file has none,
+    /// `None` that nobody has looked yet. Never touches the disk, so the UI thread may call it.
+    pub fn lens_known(&self, id: ImageId) -> Option<Option<LensProfile>> {
+        self.lens.read().ok()?.get(&id).cloned()
+    }
+
+    /// Reads the lens profile of `id` on a background thread (once); `lens_known` has it afterwards.
+    pub fn request_lens(self: &Arc<Self>, id: ImageId) {
+        if self.lens_known(id).is_some() {
+            return;
+        }
+        let Ok(mut inflight) = self.lens_inflight.lock() else { return };
+        if !inflight.insert(id) {
+            return;
+        }
+        drop(inflight);
+        let this = self.clone();
+        let spawned = std::thread::Builder::new().name("rawgraph-lens".into()).spawn(move || {
+            let _ = this.lens_profile(id);
+            if let Ok(mut inflight) = this.lens_inflight.lock() {
+                inflight.remove(&id);
+            }
+        });
+        if spawned.is_err() {
+            if let Ok(mut inflight) = self.lens_inflight.lock() {
+                inflight.remove(&id);
+            }
+        }
+    }
+
+    pub fn set_images(&self, images: &[ImageEntry]) {
+        self.file_rev.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut p) = self.paths.write() {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            // Size and lens profile stay valid only for files that are still where they were.
+            let same: HashSet<ImageId> = images.iter().filter(|e| p.iter().any(|o| o.0 == e.id && o.1 == e.path)).map(|e| e.id).collect();
+            if let Ok(mut l) = self.lens.write() {
+                l.retain(|id, _| same.contains(id));
+            }
+            if let Ok(mut f) = self.full_sizes.write() {
+                f.retain(|id, _| same.contains(id));
+            }
+            if let Ok(mut d) = self.decoded_sizes.write() {
+                d.retain(|(id, _), _| same.contains(id));
+            }
+            *p = images
+                .iter()
+                .map(|e| {
+                    let mut c = e.capture.clone();
+                    c.keywords = e.keywords.clone();
+                    c.path = Some(e.path.to_string_lossy().into_owned());
+                    (e.id, e.path.clone(), c)
+                })
+                .collect();
+        }
+        if let Ok(mut c) = self.cache.lock() {
+            c.clear();
+        }
+    }
+
+    /// Keywords of these images changed (the graph's Metadata nodes read them from the capture).
+    /// Bumps the revision so cached evaluations that read the keywords are recomputed.
+    pub fn set_keywords<'a>(&self, images: impl IntoIterator<Item = &'a ImageEntry>) {
+        self.file_rev.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut p) = self.paths.write() {
+            for e in images {
+                if let Some(slot) = p.iter_mut().find(|s| s.0 == e.id) {
+                    slot.2.keywords = e.keywords.clone();
+                }
+            }
+        }
+    }
+
+    /// How many project images the renderer knows (a mismatch with the project means a stale list).
+    pub fn image_count(&self) -> usize {
+        self.paths.read().map(|p| p.len()).unwrap_or(0)
+    }
+
+    /// Changes whenever any live frame is published or dropped.
+    pub fn live_revision(&self) -> u64 {
+        self.live_rev.load(Ordering::Relaxed)
+    }
+
+    fn live_frame(&self, id: ImageId) -> Option<Arc<ImageBuf>> {
+        self.live.read().ok()?.get(&id).cloned()
+    }
+
+    /// The project generation (tests; production code uses `path_and_generation`).
+    #[cfg(test)]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Runs `store` only while no `set_images` happened since `generation` was taken. The path list
+    /// is read-locked meanwhile, so a project switch cannot interleave with the store.
+    fn if_current<R>(&self, generation: u64, store: impl FnOnce() -> R) -> Option<R> {
+        let _paths = self.paths.read().ok()?;
+        (self.generation.load(Ordering::SeqCst) == generation).then(store)
+    }
+
+    /// Remembers the upright full-resolution size of a decoded file (dropped when the project changed
+    /// since `generation`).
+    pub(crate) fn note_full_size(&self, id: ImageId, generation: u64, size: (u32, u32)) {
+        self.if_current(generation, || {
+            if let Ok(mut m) = self.full_sizes.write() {
+                m.insert(id, size);
+            }
+        });
+    }
+
+    /// Records the size of an uncached decode of `id` limited to `edge` (see `decoded_size`).
+    pub(crate) fn note_decoded_size(&self, id: ImageId, generation: u64, edge: u32, size: (u32, u32)) {
+        self.if_current(generation, || {
+            if let Ok(mut m) = self.decoded_sizes.write() {
+                m.insert((id, edge), size);
+            }
+        });
+    }
+
+    /// The size an uncached decode of `id` limited to `edge` delivered, once one has run.
+    pub(crate) fn decoded_size(&self, id: ImageId, edge: u32) -> Option<(u32, u32)> {
+        self.decoded_sizes.read().ok()?.get(&(id, edge)).copied()
+    }
+
+    fn entry<T>(&self, id: ImageId, f: impl FnOnce(&(ImageId, PathBuf, CaptureInfo)) -> T) -> Option<T> {
+        self.paths.read().ok()?.iter().find(|e| e.0 == id).map(f)
+    }
+
+    /// The file of `id` and the generation it belongs to, read under one `paths` lock (`set_images`
+    /// bumps the generation under the write lock), so a decode can never pair an old path with a
+    /// new generation.
+    pub(crate) fn path_and_generation(&self, id: ImageId) -> Option<(PathBuf, u64)> {
+        let paths = self.paths.read().ok()?;
+        let path = paths.iter().find(|e| e.0 == id)?.1.clone();
+        Some((path, self.generation.load(Ordering::SeqCst)))
+    }
+}
+
+impl ImageProvider for Provider {
+    fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        if let Some(f) = self.live_frame(id) {
+            return Ok(f);
+        }
+        if let Some(hit) = self.cache.lock().map_err(|_| "image cache unavailable".to_owned())?.get(id) {
+            return Ok(hit);
+        }
+        let (path, generation) = self.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        if !path.is_file() {
+            return Err(format!("File not found: {}", path.display()));
+        }
+        let loaded = rawgraph_io::load(&path, Some(PROXY)).map_err(|e| e.to_string())?;
+        self.note_full_size(id, generation, loaded.full_size);
+        let image = Arc::new(loaded.image);
+        // Lock order: `paths` (inside if_current) before `cache`; nothing takes them the other way.
+        self.if_current(generation, || {
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.insert(id, image.clone());
+            }
+        });
+        Ok(image)
+    }
+
+    /// Analysis jobs: decoded small, straight from the file, without touching the viewer cache (so the same file
+    /// gives the same picture whatever the cache holds, and a long sequence does not evict what the viewer needs).
+    fn image_at_most(&self, id: ImageId, max_edge: u32) -> Result<Arc<ImageBuf>, String> {
+        let reduce = |img: Arc<ImageBuf>| if img.width().max(img.height()) > max_edge { Arc::new(img.downscale_box(max_edge)) } else { img };
+        if let Some(f) = self.live_frame(id) {
+            return Ok(reduce(f));
+        }
+        let (path, generation) = self.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        if !path.is_file() {
+            return Err(format!("File not found: {}", path.display()));
+        }
+        let loaded = rawgraph_io::load(&path, Some(max_edge)).map_err(|e| e.to_string())?;
+        self.note_full_size(id, generation, loaded.full_size);
+        Ok(reduce(Arc::new(loaded.image)))
+    }
+
+    fn revision(&self, id: ImageId) -> u64 {
+        if self.live_frame(id).is_some() { (1 << 63) | self.live_rev.load(Ordering::Relaxed) } else { self.file_rev.load(Ordering::Relaxed) }
+    }
+
+    fn full_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        if let Some(f) = self.live_frame(id) {
+            return Some((f.width(), f.height()));
+        }
+        self.full_sizes.read().ok()?.get(&id).copied()
+    }
+
+    fn lens_profile(&self, id: ImageId) -> Option<LensProfile> {
+        if let Some(known) = self.lens.read().ok()?.get(&id) {
+            return known.clone();
+        }
+        let (path, generation) = self.path_and_generation(id)?;
+        let profile = if path.is_file() { rawgraph_io::read_lens_profile(&path) } else { None };
+        self.if_current(generation, || {
+            if let Ok(mut l) = self.lens.write() {
+                l.insert(id, profile.clone());
+            }
+        });
+        profile
+    }
+
+    fn capture(&self, id: ImageId) -> Option<CaptureInfo> {
+        self.entry(id, |e| e.2.clone())
+    }
+
+    fn images(&self) -> Vec<ImageId> {
+        self.paths.read().map(|p| p.iter().map(|e| e.0).collect()).unwrap_or_default()
+    }
+
+    fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        if let Some(f) = self.live_frame(id) {
+            return Some((f.width(), f.height()));
+        }
+        self.cache.lock().ok()?.peek(id).map(|i| (i.width(), i.height()))
+    }
+}
+
+
+impl rawgraph_capture::LiveSink for Provider {
+    fn set_live(&self, id: ImageId, frame: Arc<ImageBuf>) {
+        self.live_rev.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut m) = self.live.write() {
+            m.insert(id, frame);
+        }
+    }
+
+    fn clear_live(&self, id: ImageId) {
+        self.live_rev.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut m) = self.live.write() {
+            m.remove(&id);
+        }
+    }
+
+    fn preview_size(&self) -> u32 {
+        PROXY
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buf(w: u32, h: u32) -> Arc<ImageBuf> {
+        Arc::new(ImageBuf::new(w, h))
+    }
+
+    #[test]
+    fn lru_is_bounded_by_bytes_and_spares_referenced_entries() {
+        let one = std::mem::size_of_val(buf(10, 10).data());
+        let mut lru = LruBytes::new(one * 2);
+        let keep = buf(10, 10);
+        lru.insert(ImageId(1), keep.clone()); // still referenced here: never evicted
+        lru.insert(ImageId(2), buf(10, 10));
+        lru.insert(ImageId(3), buf(10, 10));
+        assert!(lru.get(ImageId(1)).is_some());
+        assert!(lru.get(ImageId(2)).is_none(), "oldest unreferenced entry goes first");
+        assert!(lru.get(ImageId(3)).is_some(), "the entry just inserted stays");
+        assert!(lru.used <= one * 3);
+        drop(keep);
+        lru.insert(ImageId(4), buf(10, 10));
+        assert!(lru.used <= one * 2 + one, "back within the budget once nothing else holds entries");
+    }
+
+    #[test]
+    fn decodes_a_proxy_but_remembers_the_full_size() {
+        let dir = std::env::temp_dir().join(format!("rawgraph-provider-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wide.jpg");
+        image::RgbImage::from_pixel(3200, 40, image::Rgb([90, 120, 150])).save_with_format(&path, image::ImageFormat::Jpeg).unwrap();
+        let provider = Provider::default();
+        provider.paths.write().unwrap().push((ImageId(7), path.clone(), CaptureInfo::default()));
+        assert_eq!(provider.full_size(ImageId(7)), None, "unknown before the first decode");
+        let img = provider.image(ImageId(7)).unwrap();
+        assert!(img.width() <= PROXY, "decoded at proxy size, got {}", img.width());
+        assert_eq!(provider.full_size(ImageId(7)), Some((3200, 40)));
+        assert_eq!(provider.proxy_size(ImageId(7)), Some((img.width(), img.height())));
+        assert!(provider.lens_profile(ImageId(7)).is_none());
+        assert!(provider.lens.read().unwrap().contains_key(&ImageId(7)), "the lens answer is remembered");
+        // The small first-render path records the size too.
+        let small = Provider::default();
+        small.paths.write().unwrap().push((ImageId(7), path, CaptureInfo::default()));
+        let pp = PreviewProvider(&small);
+        assert_eq!(pp.proxy_size(ImageId(7)), None, "no size before the first small decode");
+        let first = pp.image(ImageId(7)).unwrap();
+        assert_eq!(small.full_size(ImageId(7)), Some((3200, 40)));
+        // The size the decoder actually delivered (it rounds), not one computed from the full size.
+        assert_eq!(pp.proxy_size(ImageId(7)), Some((first.width(), first.height())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_decode_that_started_before_a_project_switch_is_not_stored() {
+        let provider = Provider::default();
+        let started = provider.generation();
+        provider.note_full_size(ImageId(1), started, (10, 10));
+        assert_eq!(provider.full_size(ImageId(1)), Some((10, 10)), "same project: stored");
+        provider.set_images(&[]);
+        provider.note_full_size(ImageId(2), started, (20, 20));
+        assert_eq!(provider.full_size(ImageId(2)), None, "old project's size is dropped");
+        assert_eq!(provider.if_current(started, || 1), None);
+        assert_eq!(provider.if_current(provider.generation(), || 1), Some(1));
+    }
+
+    #[test]
+    fn keyword_changes_move_the_revision() {
+        let provider = Provider::default();
+        let before = provider.revision(ImageId(1));
+        provider.set_keywords(std::iter::empty());
+        assert_ne!(provider.revision(ImageId(1)), before);
+    }
+}

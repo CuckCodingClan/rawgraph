@@ -4,6 +4,7 @@ use crate::layout::{arrange, content_rect, PanelLayout, ScopeKind};
 use crate::prepare::{analyze_panes, PrepareSettings, PreparedScopes};
 use crate::readout::{clip_spans, saturation_spans, ReadoutSpan, SpanTone};
 use crate::style::{parade_mode_label, HistogramMode, ScaleKind, ScopeStyle, WaveformMode};
+use crate::freq_view::FrequencyView;
 use crate::views::{
     HistogramView, ParadeView, VectorscopeView, WaveformView, CLIP_HIGH, CLIP_LOW,
 };
@@ -22,6 +23,7 @@ struct Pane {
     parade: ParadeView,
     vectorscope: VectorscopeView,
     histogram: HistogramView,
+    frequency: FrequencyView,
 }
 
 /// Serializable settings only: no prepared data, textures, or transient pointer state.
@@ -42,7 +44,7 @@ pub struct PanePreferences {
 impl Default for PanelPreferences {
     fn default() -> Self {
         Self { layout: PanelLayout::Auto, focus: ScopeKind::Waveform,
-            panes: std::array::from_fn(|i| PanePreferences { kind: ScopeKind::ALL[i % 4], style: ScopeStyle::default() }) }
+            panes: std::array::from_fn(|i| PanePreferences { kind: ScopeKind::CLASSIC[i % 4], style: ScopeStyle::default() }) }
     }
 }
 
@@ -63,7 +65,7 @@ pub struct ScopePanel {
     pub vectorscope: VectorscopeView,
     pub histogram: HistogramView,
     /// Scopes drawn in the last frame (index = `ScopeKind`).
-    visible: [bool; 4],
+    visible: [bool; ScopeKind::COUNT],
     /// Settings the displayed data was prepared with.
     shown: Option<PrepareSettings>,
     /// Clipping statistics of the shown data.
@@ -92,11 +94,12 @@ impl ScopePanel {
             parade: ParadeView::new(),
             vectorscope: VectorscopeView::new(),
             histogram: HistogramView::new(),
-            visible: [true; 4],
+            // Before the first draw the default panes (the classic scopes) count as visible.
+            visible: std::array::from_fn(|i| ScopeKind::CLASSIC.contains(&ScopeKind::ALL[i])),
             shown: None,
             clipping: None,
             mean_saturation: None,
-            panes: std::array::from_fn(|i| Pane { kind: ScopeKind::ALL[i % 4], style: ScopeStyle::default(), waveform: WaveformView::new(), parade: ParadeView::new(), vectorscope: VectorscopeView::new(), histogram: HistogramView::new() }),
+            panes: std::array::from_fn(|i| Pane { kind: ScopeKind::CLASSIC[i % 4], style: ScopeStyle::default(), waveform: WaveformView::new(), parade: ParadeView::new(), vectorscope: VectorscopeView::new(), histogram: HistogramView::new(), frequency: FrequencyView::new() }),
             visible_count: 4,
         }
     }
@@ -124,11 +127,13 @@ impl ScopePanel {
                     parade: p.kind == ScopeKind::Parade,
                     vectorscope: p.kind == ScopeKind::Vectorscope,
                     histogram: p.kind == ScopeKind::Histogram,
+                    frequency: p.kind == ScopeKind::Frequency,
+                    frequency_2d: p.kind == ScopeKind::Frequency && p.style.frequency_2d,
                     step: self.sample_step.max(1),
                     clipping: self.style.clip_readout,
                     ..Default::default()
                 };
-                if p.kind != ScopeKind::Histogram {
+                if !matches!(p.kind, ScopeKind::Histogram | ScopeKind::Frequency) {
                     s.gain = p.style.gain;
                     s.colourise = p.style.colourise;
                 }
@@ -147,6 +152,8 @@ impl ScopePanel {
             parade: self.visible[ScopeKind::Parade.index()],
             vectorscope: self.visible[ScopeKind::Vectorscope.index()],
             histogram: self.visible[ScopeKind::Histogram.index()],
+            frequency: self.visible[ScopeKind::Frequency.index()],
+            frequency_2d: self.panes.iter().take(self.visible_count).any(|p| p.kind == ScopeKind::Frequency && p.style.frequency_2d),
             rgb_overlay: self.style.waveform_rgb,
             gain: self.style.gain,
             colourise: self.style.colourise,
@@ -156,6 +163,7 @@ impl ScopePanel {
             parade_mode: self.style.parade_mode,
             lowpass: self.style.lowpass,
             clipping: self.style.clip_readout || self.style.clip_markers,
+            vectorscope_band: rawgraph_scopes::LumaBand::Full,
         }
     }
 
@@ -179,10 +187,12 @@ impl ScopePanel {
             let parade = data.and_then(|d| d.parade_traces().map(|t| (d.parade_mode, t)));
             let vector = data.and_then(|d| d.vectorscope.as_ref());
             let hist = data.and_then(|d| d.histogram.as_ref());
+            let freq = data.and_then(|d| d.frequency.as_ref());
             match wave { Some(t) => pane.waveform.set_pixels(ctx, t), None => pane.waveform.clear() }
             match parade { Some((mode, t)) => pane.parade.set_planes(ctx, mode, t), None => pane.parade.clear() }
             match vector { Some(t) => pane.vectorscope.set_pixels(ctx, t), None => pane.vectorscope.clear() }
             match hist { Some(t) => pane.histogram.set_prepared(t), None => pane.histogram.clear() }
+            match freq { Some(f) => pane.frequency.set_prepared(ctx, f), None => pane.frequency.clear() }
         }
         match &prepared.waveform {
             Some(t) => self.waveform.set_pixels(ctx, t),
@@ -214,6 +224,11 @@ impl ScopePanel {
         self.set_prepared(ctx, prepared);
     }
 
+    /// True when a visible Frequency pane has its 2D spectrum texture.
+    pub fn frequency_spectrum_shown(&self) -> bool {
+        self.panes.iter().take(self.visible_count).any(|p| p.kind == ScopeKind::Frequency && p.frequency.has_spectrum())
+    }
+
     /// Forgets all data; the empty graticules are shown.
     pub fn clear(&mut self) {
         self.waveform.clear();
@@ -221,7 +236,7 @@ impl ScopePanel {
         self.vectorscope.clear();
         self.histogram.clear();
         for pane in &mut self.panes {
-            pane.waveform.clear(); pane.parade.clear(); pane.vectorscope.clear(); pane.histogram.clear();
+            pane.waveform.clear(); pane.parade.clear(); pane.vectorscope.clear(); pane.histogram.clear(); pane.frequency.clear();
         }
         self.clipping = None;
         self.mean_saturation = None;
@@ -367,7 +382,7 @@ impl ScopePanel {
             let area = Rect::from_min_max(pos2(full.left(), top), full.max);
             let cells = arrange(self.layout, area, self.focus);
             self.visible_count = cells.len();
-            self.visible = [false; 4];
+            self.visible = [false; ScopeKind::COUNT];
             for i in 0..cells.len() {
                 self.visible[self.panes[i].kind.index()] = true;
             }
@@ -407,6 +422,14 @@ impl ScopePanel {
                                     }
                                     ui.checkbox(&mut pane.style.clip_markers, "Clip markers");
                                 }
+                                ScopeKind::Frequency => {
+                                    ui.horizontal(|ui| {
+                                        ui.label("View");
+                                        ui.selectable_value(&mut pane.style.frequency_2d, false, "Curve");
+                                        ui.selectable_value(&mut pane.style.frequency_2d, true, "2D");
+                                    });
+                                    ui.checkbox(&mut pane.style.frequency_chroma, "Chroma");
+                                }
                                 ScopeKind::Parade => {
                                     for mode in [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr] {
                                         ui.selectable_value(&mut pane.style.parade_mode, mode, parade_mode_label(mode));
@@ -414,7 +437,7 @@ impl ScopePanel {
                                     ui.checkbox(&mut pane.style.clip_markers, "Clip markers");
                                 }
                             }
-                            if pane.kind != ScopeKind::Histogram {
+                            if !matches!(pane.kind, ScopeKind::Histogram | ScopeKind::Frequency) {
                                 crate::two_line_slider::two_line(ui, &mut pane.style.gain, 0.25..=4.0, 1.0, true, "Gain", 3);
                                 ui.checkbox(&mut pane.style.colourise, "Colorize");
                                 if matches!(pane.kind, ScopeKind::Waveform | ScopeKind::Parade) {
@@ -448,6 +471,7 @@ impl ScopePanel {
                         ScopeKind::Parade => pane.parade.show(ui, &style),
                         ScopeKind::Vectorscope => pane.vectorscope.show(ui, &style),
                         ScopeKind::Histogram => pane.histogram.show(ui, &style),
+                        ScopeKind::Frequency => pane.frequency.show(ui, &style),
                     };
                 });
             }
@@ -661,6 +685,46 @@ mod tests {
         p.style.clip_readout = false;
         p.style.clip_markers = false;
         assert!(!p.prepare_settings().request().clip_stats);
+    }
+
+    #[test]
+    fn frequency_pane_asks_for_the_analysis_only_while_visible() {
+        let mut panel = ScopePanel::new();
+        assert!(!panel.prepare_settings().wants_frequency(), "default panes are the four classic scopes");
+        assert_eq!(panel.panes[4].kind, ScopeKind::Waveform);
+        panel.layout = PanelLayout::Single(ScopeKind::Waveform);
+        panel.visible_count = 1;
+        panel.panes[0].kind = ScopeKind::Frequency;
+        panel.visible = [false, false, false, false, true];
+        let s = panel.prepare_settings();
+        assert!(s.frequency && s.wants_frequency() && !s.frequency_2d);
+        assert!(s.panes[0].frequency && !s.panes[0].waveform);
+        assert_eq!(s.effective_step(), 1);
+        panel.panes[0].style.frequency_2d = true;
+        assert!(panel.prepare_settings().panes[0].frequency_2d);
+        // A hidden frequency pane (not among the visible panes) costs nothing.
+        panel.visible = [true, false, false, false, false];
+        panel.visible_count = 1;
+        panel.panes[0].kind = ScopeKind::Waveform;
+        assert!(!panel.prepare_settings().wants_frequency());
+    }
+
+    #[test]
+    fn frequency_pane_draws_and_takes_prepared_data() {
+        let ctx = egui::Context::default();
+        let mut panel = ScopePanel::new();
+        panel.layout = PanelLayout::Single(ScopeKind::Frequency);
+        panel.panes[0].kind = ScopeKind::Frequency;
+        frame(&mut panel, &ctx, vec![]);
+        let img = patterns::flat(256, 256, [0.5; 3]);
+        panel.set_image(&ctx, &img);
+        assert!(!panel.needs_refresh());
+        assert!(panel.panes[0].frequency.has_data());
+        panel.panes[0].style.frequency_2d = true;
+        assert!(panel.needs_refresh(), "the 2D view needs the spectrum");
+        panel.set_image(&ctx, &img);
+        assert!(panel.panes[0].frequency.has_spectrum(), "the 2D view has its texture");
+        frame(&mut panel, &ctx, vec![]);
     }
 
     #[test]

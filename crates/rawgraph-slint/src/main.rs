@@ -1,0 +1,1272 @@
+mod app;
+mod capture;
+mod clock;
+mod vcam;
+mod clean_feed;
+mod collection;
+mod controls;
+mod crop;
+mod crop_logic;
+mod curve_logic;
+pub mod display_profile;
+mod editor_logic;
+mod editors;
+mod export_nodes;
+mod file_drop;
+mod folder_sync;
+mod gallery;
+mod gallery_glue;
+mod gpu;
+mod graph_edit;
+mod graph_glue;
+mod graph_input;
+mod export;
+mod graph_nav;
+#[cfg(test)]
+mod graph_tests;
+mod graph_view;
+mod group_controls;
+mod history;
+mod keywords;
+mod layout;
+mod live_save;
+mod menu;
+mod metadata;
+mod overlay;
+mod panels;
+mod provider;
+mod projects;
+mod recovery;
+mod relink;
+mod rename;
+mod render;
+mod revisions;
+mod scopes;
+mod settings;
+mod shortcuts;
+mod shot;
+mod source_controls;
+mod statusbar;
+mod thumbs;
+mod timelapse;
+mod timelapse_graph;
+mod viewer;
+mod workspace_model;
+mod workspaces;
+mod xmp;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rawgraph_core::ImageId;
+use rawgraph_project::library::Library;
+use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+
+use app::App;
+use graph_view::GraphUi;
+use layout::{LayoutState, Panel, Split};
+use provider::Provider;
+use render::Renderer;
+
+slint::include_modules!();
+
+struct Ctx {
+    app: App,
+    collection: collection::Worker,
+    folder_sync: folder_sync::Worker,
+    folder_check: std::time::Instant,
+    renderer: Renderer,
+    provider: Arc<Provider>,
+    /// Background thumbnail generation (cache first, then the file); `replace` on every gallery rebuild.
+    pool: Arc<thumbs::Pool>,
+    /// Image of each gallery row (filtered and sorted).
+    rows: Vec<ImageId>,
+    graph: GraphUi,
+    /// Metadata / keywords panels (src/panels.rs).
+    panels: panels::PanelState,
+    /// Live Capture runtime (never saved).
+    capture: capture::Capture,
+    /// Virtual Webcam runtime (never saved).
+    vcam: vcam::VcamRuntime,
+    /// A Controls edit waits to refresh the gallery thumbnails: when it happened and whether it
+    /// touched every image (All mode) or only the current one.
+    thumb_edit: Option<(std::time::Instant, bool)>,
+    /// Gallery rows on screen (refreshed first after an All-mode edit).
+    visible: std::ops::Range<usize>,
+    /// Bumped for every refresh batch; an older batch stops and its results are dropped.
+    thumb_epoch: Arc<AtomicU64>,
+    /// Bumped by `show_project`; pool results and edit-thumbnail batches of an older project are dropped.
+    project_gen: Arc<AtomicU64>,
+}
+
+/// Quiet time after the last Controls edit before the thumbnails are re-rendered.
+const THUMB_QUIET: Duration = Duration::from_millis(400);
+/// Most tiles re-rendered per batch (the visible ones; the rest follow when scrolled to).
+const THUMB_BATCH: usize = 60;
+
+type Shared = Rc<RefCell<Ctx>>;
+
+/// Shows the panel visibility and splitter fractions of `l` in the window.
+fn push_layout(ui: &MainWindow, l: &LayoutState) {
+    ui.set_show_gallery(l.gallery);
+    ui.set_show_scopes(l.scopes);
+    ui.set_show_metadata(l.metadata);
+    ui.set_show_controls(l.controls);
+    ui.set_gallery_frac(l.gallery_frac);
+    ui.set_right_frac(l.right_frac);
+    ui.set_graph_frac(l.graph_frac);
+    ui.set_meta_max_frac(l.meta_max_frac);
+    ui.set_scopes_frac(l.scopes_frac);
+    ui.set_zoom_percent(l.zoom_percent);
+    ui.set_click_zoom(l.click_zoom);
+}
+
+thread_local! {
+    /// Drag state of the Controls widgets and of the editors, to end a Controls gesture whose widget was destroyed.
+    static GESTURES: std::cell::Cell<controls::Gestures> = std::cell::Cell::new(controls::Gestures::default());
+}
+
+pub(crate) fn guard_update<R>(f: impl FnOnce(&mut controls::Gestures) -> R) -> R {
+    GESTURES.with(|g| {
+        let mut v = g.get();
+        let r = f(&mut v);
+        g.set(v);
+        r
+    })
+}
+
+/// A Controls widget reported a drag start/end (`gesture(bool)`): updates the app flag and the guard.
+pub(crate) fn controls_gesture(c: &mut Ctx, down: bool) {
+    guard_update(|g| g.controls_gesture(down));
+    c.app.gesture = guard_update(|g| g.any_down());
+}
+
+/// An editor (curve, gradient, colour picker) reported a drag start/end: only the app flag; a
+/// rebuild of the Controls models cannot orphan it.
+pub(crate) fn editor_gesture(c: &mut Ctx, down: bool) {
+    guard_update(|g| g.editor_gesture(down));
+    c.app.gesture = guard_update(|g| g.any_down());
+}
+
+/// Ends a Controls drag whose widget a model replacement destroyed (no release will arrive).
+fn release_orphaned_gesture(c: &mut Ctx) {
+    if guard_update(|g| g.take_orphaned_controls()) {
+        c.app.gesture = guard_update(|g| g.any_down());
+    }
+}
+
+/// Updates the values of all rows in place when the row count is unchanged (a colour picker keeps
+/// its drag: replacing the model would destroy the widget under the pointer), else rebuilds.
+fn refresh_param_values(ui: &MainWindow, app: &App) {
+    let rows = app.params();
+    if rows.len() != ui.get_params().row_count() {
+        refresh_params(ui, app);
+        return;
+    }
+    for (i, row) in rows.iter().enumerate() {
+        update_param_row(ui, i, row);
+    }
+    editors::refresh(ui, app);
+}
+
+fn refresh_params(ui: &MainWindow, app: &App) {
+    guard_update(|g| g.controls_replaced());
+    let items: Vec<ParamItem> = app
+        .params()
+        .into_iter()
+        .map(|p| ParamItem {
+            label: p.label.into(),
+            unit: p.unit.into(),
+            kind: p.kind,
+            value: p.value,
+            minimum: p.min,
+            maximum: p.max,
+            default_value: p.default,
+            choice: p.choice.into(),
+            text: p.text.into(),
+            choices: ModelRc::new(VecModel::from(p.choices.into_iter().map(SharedString::from).collect::<Vec<_>>())),
+            logarithmic: p.logarithmic,
+            interpolated: p.interpolated,
+        })
+        .collect();
+    ui.set_params(ModelRc::new(VecModel::from(items)));
+    editors::refresh(ui, app);
+    crop::refresh(ui, app);
+    source_controls::refresh(ui, app);
+    timelapse::refresh(ui, app);
+    let mode = app.mode_info();
+    ui.set_mode_shown(mode.shown);
+    ui.set_individual(mode.individual);
+    ui.set_mode_note(mode.note.into());
+    refresh_group(ui, app);
+}
+
+/// The Controls of the selected group (empty and hidden for any other node).
+fn refresh_group(ui: &MainWindow, app: &App) {
+    guard_update(|g| g.controls_replaced());
+    let Some(view) = app.group_view() else {
+        ui.set_group_shown(false);
+        ui.set_group_items(ModelRc::new(VecModel::from(Vec::<GroupItem>::new())));
+        return;
+    };
+    ui.set_group_shown(true);
+    ui.set_group_info(view.info.into());
+    ui.set_group_editing(view.editing);
+    ui.set_group_items(ModelRc::new(VecModel::from(view.rows.iter().map(group_item).collect::<Vec<_>>())));
+}
+
+fn param_item(p: &app::ParamRow) -> ParamItem {
+    ParamItem {
+        label: p.label.clone().into(),
+        unit: p.unit.into(),
+        kind: p.kind,
+        value: p.value,
+        minimum: p.min,
+        maximum: p.max,
+        default_value: p.default,
+        choice: p.choice.clone().into(),
+        text: p.text.clone().into(),
+        choices: ModelRc::new(VecModel::from(p.choices.iter().map(|c| SharedString::from(c.as_str())).collect::<Vec<_>>())),
+        logarithmic: p.logarithmic,
+        interpolated: p.interpolated,
+    }
+}
+
+fn group_item(r: &group_controls::GroupRow) -> GroupItem {
+    let param = r.param.as_ref().map_or_else(
+        || ParamItem { label: "".into(), unit: "".into(), kind: 0, value: 0.0, minimum: 0.0, maximum: 1.0, default_value: 0.0, choice: "".into(), text: "".into(), choices: ModelRc::new(VecModel::from(Vec::<SharedString>::new())), logarithmic: false, interpolated: false },
+        param_item,
+    );
+    GroupItem { kind: r.kind as i32, label: r.label.clone().into(), open: r.open, bypassed: r.bypassed, published: r.published as i32, param, input: r.input }
+}
+
+/// Updates one group Controls row in place (the slider keeps its drag position).
+fn update_group_row(ui: &MainWindow, index: usize, row: &group_controls::GroupRow) {
+    let items = ui.get_group_items();
+    if let (Some(mut item), Some(p)) = (items.row_data(index), row.param.as_ref()) {
+        item.param.value = p.value;
+        item.param.text = p.text.clone().into();
+        item.param.choice = p.choice.clone().into();
+        items.set_row_data(index, item);
+    }
+}
+
+/// Updates one Controls row in place (the slider keeps its drag position; the field shows what
+/// the node stored, after its clamp).
+fn update_param_row(ui: &MainWindow, index: usize, row: &app::ParamRow) {
+    let params = ui.get_params();
+    if let Some(mut item) = params.row_data(index) {
+        item.value = row.value;
+        item.text = row.text.clone().into();
+        item.choice = row.choice.clone().into();
+        item.interpolated = row.interpolated;
+        params.set_row_data(index, item);
+    }
+}
+
+/// Applies a Controls edit to row `index` (shown units). A Choice/Toggle that hides or shows other
+/// parameters (Blur kernel, Generator type, Metadata measure, Normal Map source) rebuilds the
+/// whole list, otherwise the row indices the widgets send back would address another parameter;
+/// a plain value only updates its row (a slider keeps its drag position).
+fn edit_param_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
+    let (before, editor) = (c.app.row_signature(), editors::editor_kind(&c.app));
+    let Some(row) = c.app.set_row(index, value) else { return };
+    if controls::row_edit_action(controls::row_set_changed(&before, &c.app.row_signature()) || editor != editors::editor_kind(&c.app), row.is_some()) == controls::RowEdit::Rebuild {
+        refresh_params(ui, &c.app);
+    } else if let Some(row) = &row {
+        update_param_row(ui, index, row);
+    }
+    source_controls::after_row(ui, &c.app);
+    crop::push(ui, &c.app);
+    request_render(c);
+    thumbs_stale(c);
+}
+
+/// Same for a row of the group Controls.
+fn edit_group_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
+    let before = c.app.group_signature();
+    let Some(row) = c.app.set_group_row(index, value) else { return };
+    if controls::row_edit_action(controls::row_set_changed(&before, &c.app.group_signature()), row.is_some()) == controls::RowEdit::Rebuild {
+        refresh_group(ui, &c.app);
+    } else if let Some(row) = &row {
+        update_group_row(ui, index, row);
+    }
+    request_render(c);
+    thumbs_stale(c);
+}
+
+fn mark_gallery(ui: &MainWindow, app: &App, rows: &[ImageId]) {
+    let gallery = ui.get_gallery();
+    for (i, id) in rows.iter().enumerate() {
+        if let Some(mut row) = gallery.row_data(i) {
+            let selected = gallery::is_selected(app.image, &app.sel, *id);
+            if row.selected != selected {
+                row.selected = selected;
+                gallery.set_row_data(i, row);
+            }
+        }
+    }
+    ui.set_gallery_selected(gallery_position(app, rows));
+}
+
+fn gallery_position(app: &App, rows: &[ImageId]) -> i32 {
+    app.image.and_then(|id| rows.iter().position(|r| *r == id)).map_or(-1, |i| i as i32)
+}
+
+/// A gallery row without its thumbnail.
+fn gallery_row(app: &App, id: ImageId) -> Option<GalleryItem> {
+    let e = app.project.as_ref()?.image(id)?;
+    Some(GalleryItem {
+        thumb: Image::default(),
+        has_thumb: false,
+        name: e.file_name().into(),
+        selected: gallery::is_selected(app.image, &app.sel, id),
+        id: id.0 as i32,
+        rating: i32::from(e.rating),
+        flag: gallery::flag_index(e.flag),
+        label: gallery::label_index(e.color_label),
+        missing: e.missing,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum GalleryDiff { Same, Changed { keep: Vec<ImageId>, add: Vec<ImageId> } }
+
+fn gallery_diff(old: &[ImageId], new: &[ImageId]) -> GalleryDiff {
+    if old == new { return GalleryDiff::Same; }
+    let previous: std::collections::HashSet<_> = old.iter().copied().collect();
+    let (keep, add) = new.iter().copied().partition(|id| previous.contains(id));
+    GalleryDiff::Changed { keep, add }
+}
+
+/// Update overlays in place when rows are unchanged, retaining decoded tiles otherwise.
+/// Updates selection, rating, flag, label and name of the shown rows in place.
+fn refresh_overlays(ui: &MainWindow, c: &Ctx) {
+    let gallery = ui.get_gallery();
+    for (index, id) in c.rows.iter().enumerate() {
+        if let (Some(mut row), Some(fresh)) = (gallery.row_data(index), gallery_row(&c.app, *id)) {
+            if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name || row.missing != fresh.missing {
+                row.selected = fresh.selected;
+                row.rating = fresh.rating;
+                row.flag = fresh.flag;
+                row.label = fresh.label;
+                row.name = fresh.name;
+                row.missing = fresh.missing;
+                gallery.set_row_data(index, row);
+            }
+        }
+    }
+    ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
+}
+
+fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
+    // The viewer's node changed and its members are still being computed: keep the rows and the
+    // decoded tiles on screen (only selection/overlays update) instead of flashing an empty strip.
+    if c.app.members_pending() && !c.rows.is_empty() {
+        refresh_overlays(ui, c);
+        return;
+    }
+    let rows = c.app.visible();
+    let diff = gallery_diff(&c.rows, &rows);
+    c.rows = rows;
+    gallery::prune_selection(&mut c.app.sel, &c.rows);
+    if c.app.collection.as_ref().is_some_and(|(node, members)| Some(*node) == c.app.node && c.app.image.is_none_or(|id| !members.contains(&id)))
+        && c.app.image != c.rows.first().copied() {
+        c.app.select_image(c.rows.first().copied());
+        refresh_params(ui, &c.app);
+        panels::refresh(ui, &c.app, &mut c.panels);
+        request_render(c);
+    }
+    let total = c.app.collection.as_ref().filter(|(node, _)| Some(*node) == c.app.node).map_or(0, |(_, members)| members.len());
+    ui.set_gallery_count(gallery::count_text(c.rows.len(), total).into());
+    gallery_glue::sync(ui, c);
+    if diff == GalleryDiff::Same {
+        refresh_overlays(ui, c);
+        return;
+    }
+    let Some(p) = c.app.project.as_ref() else { return };
+    let retained: std::collections::HashSet<u64> = c.rows.iter().map(|id| id.0).collect();
+    thumbs::retain_tiles(&retained);
+    let items: Vec<GalleryItem> = c.rows.iter().filter_map(|id| {
+        let mut row = gallery_row(&c.app, *id)?;
+        if let Some(image) = thumbs::retained_image(id.0) { row.thumb = image; row.has_thumb = true; }
+        Some(row)
+    }).collect();
+    ui.set_gallery(ModelRc::new(VecModel::from(items)));
+    ui.set_gallery_selected(gallery_position(&c.app, &c.rows));
+    let project = c.project_gen.load(Ordering::SeqCst);
+    let jobs: Vec<thumbs::Job> = c.rows.iter().enumerate().filter_map(|(index, id)| {
+        if thumbs::has_tile(id.0) { return None; }
+        let e = p.image(*id).filter(|e| !e.missing)?;
+        Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone(), project })
+    }).collect();
+    c.pool.set_visible(gallery::initial_visible(c.rows.len()));
+    c.pool.replace(jobs);
+}
+
+/// Delivers one finished thumbnail to its gallery row (UI thread). The row must still show the same image.
+fn put_thumb(ui: &MainWindow, job: &thumbs::Job, rgba: &thumbs::Rgba) {
+    let gallery = ui.get_gallery();
+    if let Some(mut row) = gallery.row_data(job.index) {
+        if row.id as u64 != job.id {
+            return;
+        }
+        row.thumb = thumbs::tile_image(job.id, rgba);
+        row.has_thumb = true;
+        gallery.set_row_data(job.index, row);
+    }
+}
+
+/// The background pool that fills the gallery; results hop to the UI thread.
+fn thumb_pool(ui: &MainWindow, cache: Option<Arc<rawgraph_project::ThumbCache>>, project_gen: Arc<AtomicU64>) -> Arc<thumbs::Pool> {
+    let weak = ui.as_weak();
+    let failures = Arc::new(AtomicU64::new(0));
+    Arc::new(thumbs::Pool::new(
+        cache,
+        Arc::new(move |job, outcome| match outcome {
+            thumbs::Outcome::Ready(t) => {
+                let project_gen = project_gen.clone();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if thumbs::is_current(job.project, &project_gen) {
+                        put_thumb(&ui, &job, &t);
+                    }
+                });
+            }
+            thumbs::Outcome::Failed(e) => {
+                // Visible in the console; the tile keeps its file name.
+                if failures.fetch_add(1, Ordering::Relaxed) < 10 {
+                    eprintln!("thumbnail {}: {e}", job.path.display());
+                }
+            }
+        }),
+    ))
+}
+
+/// Updates the overlays of one row after an edit (keeps its thumbnail).
+fn update_row(ui: &MainWindow, c: &Ctx, id: ImageId) {
+    let (Some(index), Some(fresh)) = (c.rows.iter().position(|r| *r == id), gallery_row(&c.app, id)) else { return };
+    let gallery = ui.get_gallery();
+    if let Some(mut row) = gallery.row_data(index) {
+        row.rating = fresh.rating;
+        row.flag = fresh.flag;
+        row.label = fresh.label;
+        gallery.set_row_data(index, row);
+    }
+}
+
+/// Remembers that a Controls edit changed the pictures: the thumbnails are re-rendered once the
+/// edits stop (All mode: every image, Individual: the current one).
+pub(crate) fn thumbs_stale(c: &mut Ctx) {
+    let all = c.app.node.and_then(|n| c.app.graph()?.node(n)).is_none_or(|n| n.mode == rawgraph_core::Mode::All);
+    let all = all || c.thumb_edit.is_some_and(|(_, a)| a);
+    c.thumb_edit = Some((std::time::Instant::now(), all));
+}
+
+/// Starts the re-render of the stale thumbnails when the quiet time is over (UI thread, from the
+/// timer). The work runs on its own thread at thumbnail size; each tile is replaced as it is done.
+fn refresh_thumbs(ui: &MainWindow, c: &mut Ctx) {
+    let Some((when, all)) = c.thumb_edit else { return };
+    if c.app.gesture || when.elapsed() < THUMB_QUIET {
+        return;
+    }
+    c.thumb_edit = None;
+    let (Some(g), Some(node)) = (c.app.graph().cloned(), c.app.node) else { return };
+    let mut ids: Vec<ImageId> = if all {
+        let end = c.visible.end.min(c.rows.len());
+        let start = c.visible.start.min(end);
+        let shown = &c.rows[start..end];
+        let mut v: Vec<ImageId> = c.app.image.into_iter().filter(|i| c.rows.contains(i)).collect();
+        v.extend(shown.iter().copied().filter(|i| Some(*i) != c.app.image));
+        v
+    } else {
+        c.app.image.into_iter().collect()
+    };
+    ids.truncate(THUMB_BATCH);
+    if ids.is_empty() {
+        return;
+    }
+    let epoch = c.thumb_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let (latest, provider, weak) = (c.thumb_epoch.clone(), c.provider.clone(), ui.as_weak());
+    let project = c.project_gen.load(Ordering::SeqCst);
+    let project_gen = c.project_gen.clone();
+    let _ = std::thread::Builder::new().name("rawgraph-thumb-edit".into()).spawn(move || {
+        let cancelled = || latest.load(Ordering::SeqCst) != epoch;
+        thumbs::render_graph_thumbs(&g, node, &ids, provider, &cancelled, &mut |id, result| {
+            if let Ok(t) = result {
+                let (latest, project_gen) = (latest.clone(), project_gen.clone());
+                // Checked again on the UI thread: a project switch may have happened while the tile was in flight.
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if thumbs::is_current(epoch, &latest) && thumbs::is_current(project, &project_gen) {
+                        put_thumb_by_id(&ui, id, &t);
+                    }
+                });
+            }
+        });
+    });
+}
+
+/// Replaces the picture of the tile of image `id` (it may have moved since the work started).
+fn put_thumb_by_id(ui: &MainWindow, id: ImageId, rgba: &thumbs::Rgba) {
+    let gallery = ui.get_gallery();
+    for index in 0..gallery.row_count() {
+        if let Some(mut row) = gallery.row_data(index) {
+            if row.id as u64 == id.0 {
+                row.thumb = thumbs::tile_image(id.0, rgba);
+                row.has_thumb = true;
+                gallery.set_row_data(index, row);
+                return;
+            }
+        }
+    }
+}
+
+fn request_render(c: &Ctx) {
+    if let (Some(g), Some(node)) = (c.app.graph(), c.app.node) {
+        // A Live Capture view shows its own generated picture, not the selected photo.
+        let Some(image) = capture::view_image(g, node, c.app.image, &c.provider) else { c.renderer.clear_target(); return };
+        // The crop tool shows the picture uncropped; the mask overlay names the port to tint.
+        let shown = crop::view_graph(g, node, image);
+        c.renderer.request(shown, node, image, overlay::request_port(g, node));
+    } else {
+        c.renderer.clear_target();
+    }
+}
+
+/// Selects the image of gallery row `index` and shows it.
+fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
+    let id = c.rows.get(index).copied();
+    c.app.sel.clear();
+    c.app.select(id, None);
+    mark_gallery(ui, &c.app, &c.rows);
+    gallery_glue::sync(ui, c);
+    refresh_params(ui, &c.app);
+    panels::refresh(ui, &c.app, &mut c.panels);
+    request_render(c);
+}
+
+/// Folders the project draws from: scanned folders plus the folder of every Source node.
+fn source_folders(p: &rawgraph_project::Project) -> Vec<folder_sync::Folder> {
+    let mut folders: Vec<folder_sync::Folder> = p.folders().iter().map(|f| (f.path.clone(), f.recursive)).collect();
+    for node in p.graph.nodes().filter(|n| n.kind.is_source()) {
+        if let Some(folder) = source_controls::folder_of(node).0 {
+            let item = (PathBuf::from(folder), source_controls::folder_of_recursive(node));
+            if !folders.contains(&item) {
+                folders.push(item);
+            }
+        }
+    }
+    folders
+}
+
+/// Applies a finished background scan to the live project and refreshes what depends on paths.
+fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanResult) {
+    let live = c.app.project.as_ref().map(|p| p.uuid().to_owned());
+    // A "Scanning ..." status ends with the scan, applied or not, changed or not.
+    if ui.get_status().starts_with("Scanning ") {
+        ui.set_status("".into());
+    }
+    if !c.folder_sync.accept(live.as_deref(), result) {
+        return;
+    }
+    let Some(p) = c.app.project.as_mut() else { return };
+    // `missing` comes from the worker's refresh_missing: no file is touched on the UI thread.
+    let changed = p.apply_scan_diff(&result.before, &result.scanned);
+    if !changed.is_empty() {
+        c.provider.set_images(p.images());
+        c.app.touch();
+        thumbs::invalidate_tiles(&changed);
+        let gallery = ui.get_gallery();
+        for (index, id) in c.rows.iter().enumerate() {
+            if changed.contains(id) {
+                if let Some(mut row) = gallery.row_data(index) {
+                    row.thumb = Image::default();
+                    row.has_thumb = false;
+                    gallery.set_row_data(index, row);
+                }
+            }
+        }
+        refresh_gallery(ui, c);
+        if let Some(p) = c.app.project.as_ref() {
+            let project = c.project_gen.load(Ordering::SeqCst);
+            let jobs = c
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(index, id)| {
+                    if thumbs::has_tile(id.0) {
+                        return None;
+                    }
+                    let e = p.image(*id).filter(|e| !e.missing)?;
+                    Some(thumbs::Job { index, id: id.0, path: e.path.clone(), hash: e.content_hash.clone(), project })
+                })
+                .collect();
+            c.pool.replace(jobs);
+        }
+        refresh_params(ui, &c.app);
+        panels::refresh(ui, &c.app, &mut c.panels);
+        if c.app.image.is_some_and(|id| changed.contains(&id)) {
+            request_render(c);
+        }
+    }
+    let text = folder_sync::summary(result);
+    if !text.is_empty() {
+        ui.set_status(text.into());
+    }
+}
+
+/// Keeps Source folders in sync (UI timer). The UI never scans: the worker checks fingerprints
+/// every few seconds (or at once when the folder list changed: a folder was dropped or chosen)
+/// and scans only folders that changed.
+fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
+    // A running rename must not meet a scan that looks at half-renamed files.
+    if rename::running() {
+        return;
+    }
+    // Safety net: the renderer must know every project image. A list that lags behind (images
+    // added by any path that forgot set_images) made new images look "filtered out" at a Source.
+    if let Some(p) = c.app.project.as_ref() {
+        if c.provider.image_count() != p.images().len() {
+            c.provider.set_images(p.images());
+            request_render(c);
+        }
+    }
+    match c.folder_sync.poll() {
+        Some(folder_sync::Reply::Changed { project, folders }) => {
+            if let Some(p) = c.app.project.as_ref().filter(|p| p.uuid() == project && !folders.is_empty()) {
+                ui.set_status(format!("Scanning {} source folder{}…", folders.len(), if folders.len() == 1 { "" } else { "s" }).into());
+                c.folder_sync.scan(p, folders);
+            }
+        }
+        Some(folder_sync::Reply::Scanned(result)) => apply_folder_scan(ui, c, &result),
+        None => {}
+    }
+    if c.folder_sync.busy {
+        return;
+    }
+    let Some(p) = c.app.project.as_ref() else { return };
+    let folders = source_folders(p);
+    if folders != c.folder_sync.last || c.folder_check.elapsed() >= Duration::from_secs(3) {
+        c.folder_check = std::time::Instant::now();
+        c.folder_sync.check(p.uuid(), folders);
+    }
+}
+
+fn show_project(ui: &MainWindow, c: &mut Ctx) {
+    // Pending/running thumbnail re-renders belong to the old project's graph; ImageIds repeat
+    // between projects, so a late result would land on the wrong picture.
+    c.thumb_epoch.fetch_add(1, Ordering::SeqCst);
+    c.project_gen.fetch_add(1, Ordering::SeqCst);
+    c.thumb_edit = None;
+    // A running timelapse measurement belongs to the old graph.
+    timelapse::project_changed(ui);
+    // Widgets of the old project are gone: no drag of theirs will report its end.
+    guard_update(|g| *g = controls::Gestures::default());
+    c.app.gesture = false;
+    capture::stop_all(c);
+    vcam::stop_all(c);
+    c.pool.replace(Vec::new());
+    thumbs::clear_tiles();
+    c.rows.clear();
+    ui.set_gallery(ModelRc::new(VecModel::from(Vec::<GalleryItem>::new())));
+    let Some(p) = c.app.project.as_ref() else { return };
+    c.provider.set_images(p.images());
+    ui.set_project_name(c.app.name.clone().into());
+    refresh_gallery(ui, c);
+    graph_glue::project_opened(c);
+    graph_glue::refresh_graph(ui, c);
+    if c.graph.canvas[0] > 0.0 {
+        c.graph.fit_pending = false;
+        graph_glue::fit_now(ui, c);
+    }
+    refresh_params(ui, &c.app);
+    ui.set_picking(false);
+    panels::refresh(ui, &c.app, &mut c.panels);
+    request_render(c);
+    rename::project_shown(ui, c);
+}
+
+/// Picks the Slint backend. Returns the `rawgraph-gpu` context when Slint renders through the wgpu
+/// device we created, `None` when the software renderer is used (and says why in the note).
+fn select_backend() -> (Option<Arc<rawgraph_gpu::GpuContext>>, String) {
+    let software = || slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select();
+    if std::env::var_os("RAWGRAPH_SOFTWARE").is_some() {
+        return match software() {
+            Ok(()) => (None, "software renderer (RAWGRAPH_SOFTWARE)".into()),
+            Err(e) => (None, format!("default Slint backend ({e})")),
+        };
+    }
+    let setup = match gpu::GpuSetup::new() {
+        Ok(s) => s,
+        Err(e) => {
+            let note = match software() {
+                Ok(()) => format!("software renderer ({e})"),
+                Err(e2) => format!("default Slint backend ({e}; {e2})"),
+            };
+            return (None, note);
+        }
+    };
+    match slint::BackendSelector::new().require_wgpu_30(setup.configuration()).select() {
+        Ok(()) => (Some(setup.context()), format!("GPU {}", setup.summary())),
+        Err(e) => {
+            // `select` fails without having installed a backend, so the software one can still be set.
+            let note = match software() {
+                Ok(()) => format!("software renderer (Slint wgpu: {e})"),
+                Err(e2) => format!("default Slint backend (Slint wgpu: {e}; {e2})"),
+            };
+            (None, note)
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut data_dir = None;
+    let mut screenshot = None;
+    let mut workspace = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(a) = args.next() {
+        if a == "--data-dir" {
+            data_dir = Some(PathBuf::from(args.next().ok_or("--data-dir needs a folder")?));
+        } else if a == "--workspace" {
+            workspace = Some(args.next().ok_or("--workspace needs a name")?.to_string_lossy().into_owned());
+        } else if a == "--screenshot" {
+            screenshot = Some(PathBuf::from(args.next().ok_or("--screenshot needs a .png path")?));
+        }
+    }
+    let path = app::library_path(data_dir);
+    let library = Library::open(&path).map_err(|e| format!("Project library unavailable ({}): {e}", path.display()))?;
+    // GPU first: our own wgpu device shared with Slint (femtovg-wgpu renderer) and rawgraph-gpu.
+    // No adapter, or Slint refusing the device: software renderer and CPU viewer.
+    let (gpu_ctx, backend_note) = select_backend();
+    let ui = MainWindow::new()?;
+    scopes::init(&ui, path.with_file_name("scopes.json"));
+    eprintln!("rawgraph-slint: {backend_note}");
+    let provider = Arc::new(Provider::default());
+    let renderer = Renderer::spawn(provider.clone(), ui.as_weak(), gpu_ctx);
+    thumbs::set_window(ui.as_weak());
+    crate::display_profile::on_change(|p| thumbs::set_display_profile(p.clone()));
+    let cache = thumbs::open_cache(&app::thumbs_dir(&path));
+    let app_thumb_cache = cache.clone();
+    let project_gen = Arc::new(AtomicU64::new(0));
+    let pool = thumb_pool(&ui, cache, project_gen.clone());
+    let ctx: Shared = Rc::new(RefCell::new(Ctx {
+        app: App::new(library),
+        collection: collection::Worker::new(),
+        folder_sync: folder_sync::Worker::new(),
+        folder_check: std::time::Instant::now() - Duration::from_secs(3),
+        renderer,
+        provider,
+        pool: pool.clone(),
+        rows: Vec::new(),
+        graph: GraphUi::default(),
+        panels: panels::PanelState::default(),
+        capture: capture::Capture::default(),
+        vcam: vcam::VcamRuntime::default(),
+        thumb_edit: None,
+        visible: 0..0,
+        thumb_epoch: Arc::new(AtomicU64::new(0)),
+        project_gen,
+    }));
+    file_drop::install(&ui, &ctx);
+    render::set_render_hook({
+        let ctx = Rc::downgrade(&ctx);
+        move || {
+            if let Some(ctx) = ctx.upgrade() {
+                if let Ok(c) = ctx.try_borrow() { request_render(&c); }
+            }
+        }
+    });
+    display_profile::on_change(|p| render::set_viewer_profile(p.clone()));
+    // Choosing a frequency scope needs every pixel: render the current image again.
+    scopes::set_resample_hook({
+        let ctx = ctx.clone();
+        move || {
+            if let Ok(c) = ctx.try_borrow() {
+                request_render(&c);
+            }
+        }
+    });
+    panels::wire(&ui, &ctx);
+
+    // The rename logs' home is known before the last project is reopened (its interrupted-run check needs it).
+    rename::set_root(path.parent().map(PathBuf::from));
+    // Reopen the last project (same "last opened" the egui app keeps).
+    {
+        let mut c = ctx.borrow_mut();
+        if let Ok(Some(id)) = c.app.library.last_opened() {
+            let name = c.app.list().ok().and_then(|l| l.into_iter().find(|p| p.id == id)).map(|p| p.name).unwrap_or_default();
+            if c.app.open(&id, &name).is_ok() {
+                show_project(&ui, &mut c);
+            }
+        }
+    }
+
+    // Window layout (panel toggles, splitters), saved as layout.json next to the library.
+    let layout_path = path.with_file_name("layout.json");
+    let layout = Rc::new(RefCell::new(LayoutState::load(&layout_path)));
+    push_layout(&ui, &layout.borrow());
+    ui.on_zoom_settings_changed({
+        let (layout, path) = (layout.clone(), layout_path.clone());
+        move |percent, zoom| {
+            let mut l = layout.borrow_mut();
+            l.zoom_percent = percent;
+            l.click_zoom = zoom;
+            l.clamp_all();
+            l.save(&path);
+        }
+    });
+    display_profile::set_enabled(layout.borrow().cm_enabled);
+    let profile_watch = Rc::new(RefCell::new(display_profile::ProfileWatch::new()));
+    ui.on_toggle_cm({
+        let (layout, path, weak, watch) = (layout.clone(), layout_path.clone(), ui.as_weak(), profile_watch.clone());
+        move || {
+            let mut l = layout.borrow_mut();
+            l.cm_enabled = !l.cm_enabled;
+            display_profile::set_enabled(l.cm_enabled);
+            l.save(&path);
+            if let Some(ui) = weak.upgrade() {
+                let watch = watch.borrow();
+                ui.set_cm_text(if l.cm_enabled { format!("Display: {}", watch.current().name).into() } else { "CM off".into() });
+                ui.set_cm_warn(l.cm_enabled && !watch.note().is_empty());
+            }
+        }
+    });
+    let cm_timer = slint::Timer::default();
+    cm_timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), {
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                let mut watch = profile_watch.borrow_mut();
+                if let Some(p) = watch.poll(ui.window()) {
+                    display_profile::notify_main(&p);
+                    ui.set_cm_text(if display_profile::enabled() { format!("Display: {}", watch.current().name).into() } else { "CM off".into() });
+                    ui.set_cm_warn(display_profile::enabled() && !watch.note().is_empty());
+                }
+            }
+        }
+    });
+    let _clean_feed_timer = clean_feed::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
+    let _workspaces_timer = workspaces::install(&ui, ctx.clone(), layout.clone(), layout_path.clone(), workspace, screenshot.is_some());
+    menu::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
+    ui.on_toggle_panel({
+        let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
+        move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(panel) = Panel::from_index(index) {
+                // While the Scopes are in a window, the toggle closes it and docks the panel again.
+                if panel == Panel::Scopes && workspaces::intercept_scopes_toggle() {
+                    return;
+                }
+                let mut l = layout.borrow_mut();
+                l.toggle(panel);
+                push_layout(&ui, &l);
+                l.save(&layout_path);
+            }
+        }
+    });
+    ui.on_distribute_right(|body, scopes, meta, controls, meta_content, meta_max, scopes_frac| {
+        let h = layout::distribute(body, scopes, meta, controls, meta_content, meta_max, scopes_frac);
+        RightColumn { controls: h.controls, meta: h.meta, scopes: h.scopes }
+    });
+    ui.on_set_panel_max({
+        let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
+        move |index, frac| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(split) = Split::from_index(index) {
+                let mut l = layout.borrow_mut();
+                let before = l.clone();
+                l.set_panel_max(split, frac);
+                push_layout(&ui, &l);
+                if *l != before {
+                    l.save(&layout_path);
+                }
+            }
+        }
+    });
+    ui.on_drag_split({
+        let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
+        move |index, delta| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(split) = Split::from_index(index) {
+                let mut l = layout.borrow_mut();
+                let before = l.clone();
+                l.drag(split, delta);
+                push_layout(&ui, &l);
+                // A drag fires many times: write only when the value moved (a few KB/s at most).
+                if *l != before {
+                    l.save(&layout_path);
+                }
+            }
+        }
+    });
+    ui.on_show_picker({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                projects::open(&ui, &ctx);
+            }
+        }
+    });
+    projects::install(&ui, &ctx, &path, app_thumb_cache.clone());
+    settings::install(&ui, &ctx, &path, app_thumb_cache);
+    shortcuts::install(&ui);
+    statusbar::install(&ui, &ctx);
+    // No project reopened: the manager is already showing (`picking` starts true), fill it.
+    if ctx.borrow().app.project.is_none() {
+        projects::open(&ui, &ctx);
+    }
+    ui.on_select_image({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            select_row(&ui, &mut c, index.max(0) as usize);
+        }
+    });
+    ui.on_viewer_navigate({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |step| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let current = c.app.image.and_then(|id| c.rows.iter().position(|r| *r == id));
+            if let Some(next) = viewer::step_index(current, step, c.rows.len()) {
+                if Some(next) != current {
+                    select_row(&ui, &mut c, next);
+                }
+            }
+        }
+    });
+    ui.on_gallery_key({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |text| {
+            let Some(ui) = weak.upgrade() else { return false };
+            if workspaces::key_command(&ui, text.as_str()) {
+                return true;
+            }
+            let mut c = ctx.borrow_mut();
+            if let Some(cmd) = gallery::key_command(&text) {
+                // Always handled (the key is ours), even when nothing changes.
+                if c.app.image.is_none() {
+                    return true;
+                }
+                gallery_glue::edit(&ui, &mut c, cmd);
+                return true;
+            }
+            let current = c.app.image.and_then(|id| c.rows.iter().position(|r| *r == id));
+            if let Some(next) = gallery::step(&text, current, c.rows.len()) {
+                if Some(next) != current {
+                    select_row(&ui, &mut c, next);
+                }
+                return true;
+            }
+            false
+        }
+    });
+    // Rows on screen first (the Gallery component reports them while scrolling or resizing).
+    ui.on_gallery_visible_range({
+        let ctx = ctx.clone();
+        move |first, last| {
+            let range = first.max(0) as usize..last.max(0) as usize;
+            pool.set_visible(range.clone());
+            if let Ok(mut c) = ctx.try_borrow_mut() {
+                c.visible = range;
+            }
+        }
+    });
+    gallery_glue::install(&ui, &ctx);
+    {
+        let gs = ui.global::<GraphState>();
+        gs.on_pointer({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |kind, button, x, y, mods| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::pointer(&ui, &mut ctx.borrow_mut(), kind, button, [x, y], mods);
+            }
+        });
+        gs.on_scrolled({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |x, y, dy| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::scrolled(&ui, &mut ctx.borrow_mut(), [x, y], dy);
+            }
+        });
+        gs.on_key({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |text, ctrl, shift| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::key(&ui, &mut ctx.borrow_mut(), text.as_str(), ctrl, shift);
+            }
+        });
+        gs.on_key_released({
+            let ctx = ctx.clone();
+            move |text| graph_glue::key_released(&mut ctx.borrow_mut(), text.as_str())
+        });
+        gs.on_fit({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::fit_now(&ui, &mut ctx.borrow_mut());
+            }
+        });
+        gs.on_resized({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |w, h| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::resized(&ui, &mut ctx.borrow_mut(), w, h);
+            }
+        });
+        gs.on_query({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |text| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::set_choices(&ui, &mut ctx.borrow_mut(), text.as_str());
+            }
+        });
+        gs.on_choose({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |index| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::choose(&ui, &mut ctx.borrow_mut(), index.max(0) as usize);
+            }
+        });
+        gs.on_act({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |index| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::menu_action(&ui, &mut ctx.borrow_mut(), index.max(0) as usize);
+            }
+        });
+        gs.on_crumb({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |depth| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::go_to_depth(&ui, &mut ctx.borrow_mut(), depth.max(0) as usize);
+            }
+        });
+        gs.on_close_menu({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    graph_glue::close_menu(&ui, &mut ctx.borrow_mut());
+                }
+            }
+        });
+    }
+    // Marching dashes of the wires, and the catch-all undo step (Controls edits).
+    let flow_timer = slint::Timer::default();
+    flow_timer.start(slint::TimerMode::Repeated, Duration::from_millis(60), {
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            if let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) {
+                // Nobody sees the dashes of a minimised or hidden window: no model rebuild then.
+                if graph_glue::animation_wanted(ui.window().is_visible(), ui.window().is_minimized()) {
+                    graph_glue::tick(&ui, &mut c);
+                }
+            }
+        }
+    });
+    ui.on_set_param({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |index, value| {
+            if let Some(ui) = weak.upgrade() {
+                edit_param_row(&ui, &mut ctx.borrow_mut(), index as usize, value);
+            }
+        }
+    });
+    // A value typed into the field of a slider (shown units; `,` is accepted as the decimal point).
+    ui.on_set_param_text({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |index, text| {
+            let Some(value) = controls::parse_value(&text) else {
+                // Unreadable: put the stored text back.
+                if let Some(ui) = weak.upgrade() {
+                    refresh_params(&ui, &ctx.borrow().app);
+                }
+                return;
+            };
+            if let Some(ui) = weak.upgrade() {
+                edit_param_row(&ui, &mut ctx.borrow_mut(), index as usize, value);
+            }
+        }
+    });
+    // Group Controls: edits go to the real child nodes (same Live Save / render path as a node).
+    let group_edit = {
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        Rc::new(move |index: i32, value: f32| {
+            if let Some(ui) = weak.upgrade() {
+                edit_group_row(&ui, &mut ctx.borrow_mut(), index as usize, value);
+            }
+        })
+    };
+    ui.on_group_set_param({
+        let edit = group_edit.clone();
+        move |i, v| edit(i, v)
+    });
+    ui.on_group_set_param_text(move |i, t| {
+        if let Some(v) = controls::parse_value(&t) {
+            group_edit(i, v);
+        }
+    });
+    ui.on_group_toggle_section({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |index| {
+            let mut c = ctx.borrow_mut();
+            if c.app.toggle_group_section(index as usize) {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_group(&ui, &c.app);
+                }
+            }
+        }
+    });
+    ui.on_group_bypass({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |index| {
+            let mut c = ctx.borrow_mut();
+            if c.app.toggle_group_bypass(index as usize) {
+                if let Some(ui) = weak.upgrade() {
+                    graph_glue::graph_edited(&ui, &mut c);
+                }
+            }
+        }
+    });
+    ui.on_group_toggle_edit({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let mut c = ctx.borrow_mut();
+            if c.app.toggle_group_edit() {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_group(&ui, &c.app);
+                }
+            }
+        }
+    });
+    ui.on_group_rename({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |name| {
+            let mut c = ctx.borrow_mut();
+            if c.app.rename_group(&name) {
+                if let Some(ui) = weak.upgrade() {
+                    graph_glue::refresh_graph(&ui, &mut c);
+                }
+            }
+        }
+    });
+    ui.on_group_unpublish({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |published| {
+            let mut c = ctx.borrow_mut();
+            if c.app.unpublish_group_entry(published as usize) {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_group(&ui, &c.app);
+                }
+            }
+        }
+    });
+    ui.on_set_individual({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |on| {
+            let mut c = ctx.borrow_mut();
+            if c.app.set_individual(on) {
+                if let Some(ui) = weak.upgrade() {
+                    refresh_params(&ui, &c.app);
+                }
+                request_render(&c);
+            }
+        }
+    });
+    // Type-ahead of the choice dropdown: the rules are in controls.rs.
+    {
+        let logic = ui.global::<DropdownLogic>();
+        logic.on_matches(|label, query| controls::matches(&label, &query));
+        let labels = |m: ModelRc<SharedString>| -> Vec<String> { m.iter().map(|s| s.to_string()).collect() };
+        logic.on_pick(move |m, active, query| controls::pick(&labels(m), active, &query));
+        logic.on_step(move |m, active, query, dir| controls::step(&labels(m), active, &query, dir));
+        logic.on_edit_query(|query, key| controls::edit_query(&query, &key).into());
+        logic.on_visible_index(move |m, index, query| controls::visible_index(&labels(m), index, &query));
+    }
+    ui.on_gesture({
+        let ctx = ctx.clone();
+        move |down| controls_gesture(&mut ctx.borrow_mut(), down)
+    });
+    editors::wire(&ui, &ctx);
+    crop::wire(&ui, &ctx);
+    overlay::wire(&ui, &ctx);
+    viewer::wire(&ui);
+    source_controls::wire(&ui, &ctx);
+    export_nodes::wire(&ui, &ctx);
+    timelapse::wire(&ui, &ctx);
+    relink::install(&ui, &ctx);
+    let _xmp_timer = xmp::install(&ui, &ctx);
+    let _history_timer = revisions::install(&ui, &ctx);
+    let _recovery_timer = recovery::install(&ui, &ctx, &path);
+    ui.window().on_close_requested({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            workspaces::shutdown();
+            // A running rename is stopped (every file is put back); the window stays until it has finished.
+            if let Some(text) = rename::close_blocked() {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_status(text.into());
+                }
+                return CloseRequestResponse::KeepWindowShown;
+            }
+            clean_feed::shutdown();
+            if let Ok(mut c) = ctx.try_borrow_mut() { c.vcam.vcam.shutdown(); }
+            if let Err(e) = ctx.borrow_mut().app.flush() {
+                eprintln!("{e}");
+            }
+            CloseRequestResponse::HideWindow
+        }
+    });
+    let _capture_timer = capture::install(&ui, &ctx);
+    let _vcam_timer = vcam::install(&ui, &ctx);
+    let _export_timer = export::install(&ui, &ctx);
+    let _rename_timer = rename::install(&ui, &ctx, path.parent().map(PathBuf::from));
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), {
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let mut c = ctx.borrow_mut();
+            release_orphaned_gesture(&mut c);
+            timelapse::reconcile_gesture(&mut c);
+            c.app.live_step();
+            graph_glue::commit(&mut c);
+            if let Some(ui) = weak.upgrade() {
+                let c = &mut *c;
+                timelapse::reconcile_auto_keyframe(&ui, c);
+                sync_folders(&ui, c);
+                if c.collection.update(c.app.project.as_ref(), c.app.node, c.app.token) {
+                    c.app.collection = c.collection.members(c.app.node).map(|m| (c.app.node.expect("membership has a node"), m.clone()));
+                    refresh_gallery(&ui, c);
+                }
+                panels::tick(&ui, &c.app, &mut c.panels);
+                ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
+                refresh_thumbs(&ui, c);
+                statusbar::tick(&ui, c);
+            }
+        }
+    });
+    let _shot_timer = screenshot.map(|p| shot::install(&ui, p));
+    let ran = ui.run();
+    // A clean close (everything saved) removes this session's recovery copies; the lock goes either way.
+    recovery::shutdown(ctx.try_borrow().is_ok_and(|c| !c.app.dirty));
+    ran?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod gallery_diff_tests {
+    use super::*;
+
+    #[test]
+    fn same_rows_and_retained_ids() {
+        let a = ImageId(1);
+        let b = ImageId(2);
+        let c = ImageId(3);
+        assert_eq!(gallery_diff(&[a, b], &[a, b]), GalleryDiff::Same);
+        assert_eq!(gallery_diff(&[a, b], &[b, c]), GalleryDiff::Changed { keep: vec![b], add: vec![c] });
+    }
+}

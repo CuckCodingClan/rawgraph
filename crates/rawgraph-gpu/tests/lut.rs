@@ -100,8 +100,8 @@ fn lut_op_matches_the_cpu_in_float_and_after_the_display_transform() {
                 }
                 worst_float = worst_float.max(err);
                 assert!(err <= 2e-4, "{name} {space:?} {strength}: float error {err}");
-                let g = display_rgba8(ctx, &gpu, 0.0, GpuToneMap::AcesFit).unwrap();
-                let c = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::AcesFit }.apply_with_rgba8(&want).1;
+                let g = display_rgba8(ctx, &gpu, 0.0, GpuToneMap::Aces2).unwrap();
+                let c = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&want).1;
                 let d = g.iter().zip(&c).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
                 worst_code = worst_code.max(d);
                 assert!(d <= 1, "{name} {space:?} {strength}: {d} code values");

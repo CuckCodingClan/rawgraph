@@ -62,38 +62,55 @@ pub(crate) fn create_texture(
     }
 }
 
+/// Copies `img` into `texture` (same size, `Rgba32Float`) in bands and flushes the staging copies.
+fn write_bands(ctx: &GpuContext, texture: &wgpu::Texture, img: &ImageBuf) {
+    let (w, h) = (img.width(), img.height());
+    let row_bytes = w as usize * 16;
+    let rows_per_band = (UPLOAD_BAND_BYTES / row_bytes).max(1) as u32;
+    let mut y = 0u32;
+    while y < h {
+        let rows = rows_per_band.min(h - y);
+        let start = y as usize * w as usize * 4;
+        let end = start + rows as usize * w as usize * 4;
+        ctx.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&img.data()[start..end]),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes as u32),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+        );
+        y += rows;
+    }
+    // Flush so the staging copies are scheduled now, not at the next unrelated submit.
+    ctx.queue.submit(std::iter::empty());
+}
+
 impl GpuImage {
     /// Uploads a CPU image bit-exactly.
     pub fn upload(ctx: &GpuContext, img: &ImageBuf) -> Result<GpuImage, GpuError> {
         let (w, h) = (img.width(), img.height());
         let texture = create_texture(ctx, "rawgraph image", w, h, wgpu::TextureFormat::Rgba32Float, FLOAT_USAGE)?;
-        let row_bytes = w as usize * 16;
-        let rows_per_band = (UPLOAD_BAND_BYTES / row_bytes).max(1) as u32;
-        let mut y = 0u32;
-        while y < h {
-            let rows = rows_per_band.min(h - y);
-            let start = y as usize * w as usize * 4;
-            let end = start + rows as usize * w as usize * 4;
-            ctx.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y, z: 0 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                bytemuck::cast_slice(&img.data()[start..end]),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row_bytes as u32),
-                    rows_per_image: Some(rows),
-                },
-                wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
-            );
-            y += rows;
-        }
-        // Flush so the staging copies are scheduled now, not at the next unrelated submit.
-        ctx.queue.submit(std::iter::empty());
+        write_bands(ctx, &texture, img);
         Ok(GpuImage::from_texture(texture, w, h))
+    }
+
+    /// Replaces the pixels of this image with `img` of the same size, in place: no allocation (a
+    /// live source writes every frame into one texture). Work submitted earlier still sees the old
+    /// pixels, work submitted afterwards the new ones.
+    pub fn overwrite(&self, ctx: &GpuContext, img: &ImageBuf) -> Result<(), GpuError> {
+        if (img.width(), img.height()) != (self.width, self.height) {
+            return Err(GpuError::SizeMismatch { expected: (img.width(), img.height()), actual: (self.width, self.height) });
+        }
+        write_bands(ctx, &self.texture, img);
+        Ok(())
     }
 
     /// An uninitialised (all-zero on every driver we know, but not guaranteed by this API)

@@ -33,9 +33,10 @@ icons! {
     Scopes => "scopes", Metadata => "metadata", Controls => "controls",
     SortAscending => "sort-ascending", SortDescending => "sort-descending", Home => "home",
     Settings => "settings", Edit => "edit", Power => "power", Info => "info", Drag => "drag", Input => "input",
-    Hide => "hide",
+    Hide => "hide", Fit => "fit", Reload => "reload", CleanFeed => "clean-feed",
     LayoutSingle => "layout-single", LayoutSideBySide => "layout-side-by-side",
     Layout2x2 => "layout-2x2", LayoutFourStacked => "layout-four-stacked", Layout3x3 => "layout-3x3",
+    ChevronDown => "chevron-down", ChevronUp => "chevron-up", ChevronRight => "chevron-right", More => "more",
 }
 
 /// Rasterise an icon to a `px` x `px` white, premultiplied image. Errors mean a broken SVG file.

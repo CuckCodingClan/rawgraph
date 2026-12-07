@@ -9,6 +9,10 @@
 pub mod depth;
 pub mod normals;
 pub mod onnx;
+mod stabilize;
+
+pub use stabilize::{analyze_stabilize, stabilize_data_image, stabilize_status, StabilizeState, StabilizeStatus};
+pub mod timelapse;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -54,6 +58,13 @@ pub trait ImageProvider: Send + Sync {
     /// anything (for example from a cache). `None` makes callers fall back to `image(id)`.
     fn proxy_size(&self, _id: ImageId) -> Option<(u32, u32)> {
         None
+    }
+    /// The picture of `id` with its long edge at most `max_edge` pixels, for analysis jobs (the Stabilize analysis
+    /// looks at every image of a sequence once). The default takes `image(id)` and reduces it; a provider that can
+    /// decode small pictures directly (and without filling its viewer cache with them) should do that instead.
+    fn image_at_most(&self, id: ImageId, max_edge: u32) -> Result<Arc<ImageBuf>, String> {
+        let img = self.image(id)?;
+        Ok(if img.width().max(img.height()) > max_edge { Arc::new(img.downscale_box(max_edge)) } else { img })
     }
 }
 
@@ -160,6 +171,17 @@ pub struct Evaluator {
     /// The findings of the result each group node holds in the cache (kept with its fingerprint), so
     /// a cache hit still has them to show; see [`Evaluator::current_notes`].
     group_notes: HashMap<Key, (u64, Vec<String>)>,
+    /// Stabilize: the analysis of each node's whole sequence (see `stabilize.rs`).
+    stab: HashMap<NodeId, stabilize::StabCache>,
+    /// Stabilize: the analysis inputs of each node, kept between items of one export run
+    /// ([`Evaluator::clear_between_items`]); `None` = computed per evaluation.
+    stab_inputs: Option<HashMap<NodeId, u64>>,
+}
+
+/// What a run of evaluations shares, see [`Evaluator::shared_query`].
+pub struct SharedQuery {
+    images: Vec<ImageId>,
+    memo: QueryMemo,
 }
 
 /// Local tone grids kept (each is about 0.7 MB at most).
@@ -167,7 +189,7 @@ const MAX_GRIDS: usize = 16;
 
 impl Default for Evaluator {
     fn default() -> Self {
-        Self { cache: HashMap::new(), view_tone: ToneMap::AcesFit, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new() }
+        Self { cache: HashMap::new(), view_tone: ToneMap::Aces2, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new(), stab: HashMap::new(), stab_inputs: None }
     }
 }
 
@@ -386,13 +408,13 @@ impl Evaluator {
         let (mut cur, mut cur_port) = (node, 0usize);
         let base_before_tone = false;
         loop {
-            let n = graph.node(cur).ok_or(EvalError::UnknownNode(cur))?;
-            if output_channel(n, cur_port).is_some() { break; }
+            let n = env.cat(|c| graph.resolved_node(cur, image, c)).ok_or(EvalError::UnknownNode(cur))?;
+            if output_channel(&n, cur_port).is_some() { break; }
             if visited.contains(&cur) {
                 return Err(EvalError::MissingInput { node: cur, port: 0 });
             }
             visited.push(cur);
-            match tail_step(graph, n, image, provider, gpu) {
+            match tail_step(graph, &n, image, provider, gpu) {
                 TailStep::Base => break,
                 TailStep::Through(ops) => groups.push(ops),
             }
@@ -408,8 +430,8 @@ impl Evaluator {
         }
         let mut ops: Vec<TailOp> = groups.into_iter().rev().flatten().collect();
         let base_fingerprint = if base_before_tone {
-            let develop = graph.node(cur).ok_or(EvalError::UnknownNode(cur))?;
-            pre_tone_fingerprint(graph, develop, image, &env, &mut memo)?
+            let develop = env.cat(|c| graph.resolved_node(cur, image, c)).ok_or(EvalError::UnknownNode(cur))?;
+            pre_tone_fingerprint(graph, &develop, image, &env, &mut memo)?
         } else {
             match memo.get(&(cur, false)) {
                 Some(&fp) => fp,
@@ -509,6 +531,28 @@ impl Evaluator {
     /// Set the viewer tone used by Display-mode generators; exposure is intentionally excluded.
     pub fn set_view_tone(&mut self, tone: ToneMap) { self.view_tone = tone; }
 
+    /// The catalog and query memo for a run of many [`Evaluator::eval_image_shared`] calls over an
+    /// unchanged graph, provider and metadata (an analysis loop): sequence plans, captures and
+    /// membership are worked out once for the whole run instead of once per image.
+    pub fn shared_query(&self, provider: &dyn ImageProvider) -> SharedQuery {
+        SharedQuery { images: provider.images(), memo: QueryMemo::default() }
+    }
+
+    /// [`Evaluator::eval_image`] with a [`SharedQuery`]. The graph, the provider's images and its
+    /// capture data must not change while the query is in use.
+    pub fn eval_image_shared(
+        &mut self,
+        graph: &Graph,
+        node: NodeId,
+        image: ImageId,
+        provider: &dyn ImageProvider,
+        cancel: &CancelToken,
+        query: &SharedQuery,
+    ) -> Result<Arc<ImageBuf>, EvalError> {
+        let (node, port) = view_through(graph, node)?;
+        self.eval_image_env(graph, node, port, image, &Env { provider, images: &query.images, view_tone: self.view_tone, control: false, memo: &query.memo }, cancel)
+    }
+
     /// Like `eval` but requires an image result.
     pub fn eval_image(
         &mut self,
@@ -575,8 +619,20 @@ impl Evaluator {
         // otherwise re-evaluate A on the CPU just to rebuild one (they age out in `tail_grid`).
     }
 
+    /// Between two items of one run over a fixed graph and image list (an export): drops every
+    /// picture like [`Evaluator::clear`] but keeps the Stabilize plans and their analysis inputs, which
+    /// depend on the whole sequence (recomputing them per item would cost O(N) each, O(N^2) in all).
+    pub fn clear_between_items(&mut self) {
+        let (stab, inputs) = (std::mem::take(&mut self.stab), self.stab_inputs.take().unwrap_or_default());
+        self.clear();
+        self.stab = stab;
+        self.stab_inputs = Some(inputs);
+    }
+
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.stab.clear();
+        self.stab_inputs = None;
         self.group_notes.clear();
         self.pre_tone.clear();
         self.grids.clear();
@@ -643,7 +699,8 @@ impl Evaluator {
     /// `image` whose results are still cached: unlike [`Evaluator::notes`] they are also there after a
     /// cache hit, and they go with the result (a changed graph recomputes them).
     pub fn current_notes(&self, graph: &Graph, node: NodeId, image: ImageId) -> Vec<String> {
-        let mut out = Vec::new();
+        // Stabilize nodes above `node`: what their analysis found, for every image of the sequence.
+        let mut out = self.stabilize_notes(graph, node, image);
         let mut cur = graph.upstream_group_node(node);
         for _ in 0..8 {
             let Some(g) = cur else { break };
@@ -698,7 +755,7 @@ impl Evaluator {
         if cancel.is_cancelled() {
             return Err(EvalError::Cancelled);
         }
-        let node = graph.node(id).ok_or(EvalError::UnknownNode(id))?;
+        let node = env.cat(|c| graph.resolved_node(id, image, c)).ok_or(EvalError::UnknownNode(id))?;
         if visiting.contains(&id) {
             // Graphs built through `connect` are acyclic; a hand-edited file may not be.
             return Err(EvalError::MissingInput { node: id, port: 0 });
@@ -709,7 +766,7 @@ impl Evaluator {
             self.timing_hit.push(false);
         }
         visiting.push(id);
-        let result = self.eval_node_inner(graph, node, image, env, cancel, visiting, memo);
+        let result = self.eval_node_inner(graph, &node, image, env, cancel, visiting, memo);
         visiting.pop();
         if let Some(start) = start {
             let elapsed = start.elapsed();
@@ -754,6 +811,9 @@ impl Evaluator {
         }
         if node.kind == NodeKind::Layer {
             return self.eval_layer(graph, node, image, fingerprint, env, cancel, visiting);
+        }
+        if node.kind == NodeKind::Stabilize {
+            return self.eval_stabilize(graph, node, image, fingerprint, env, cancel, visiting, memo);
         }
         if group_kind(node.kind).is_some() {
             return self.eval_group(graph, node, image, fingerprint, env, cancel, visiting);
@@ -867,13 +927,13 @@ impl Evaluator {
         env: &Env,
         cancel: &CancelToken,
     ) -> Result<Arc<ImageBuf>, EvalError> {
-        let node = graph.node(id).ok_or(EvalError::UnknownNode(id))?;
+        let node = env.cat(|c| graph.resolved_node(id, image, c)).ok_or(EvalError::UnknownNode(id))?;
         if node.kind != NodeKind::Develop {
             return Err(EvalError::WrongType { node: id, port: 0 });
         }
         let mut memo = FingerprintMemo::new();
         node_fingerprint(graph, id, image, env, &mut memo, &mut Vec::new())?;
-        let fp_pre = pre_tone_fingerprint(graph, node, image, env, &mut memo)?;
+        let fp_pre = pre_tone_fingerprint(graph, &node, image, env, &mut memo)?;
         if let Some(entry) = self.pre_tone.get(&(id, image, env.control)) {
             if entry.fingerprint == fp_pre {
                 let Value::Images(img) = &entry.value;
@@ -888,7 +948,7 @@ impl Evaluator {
         let mut visiting = vec![id];
         let (_, value) = self.eval_node(graph, up, image, env, cancel, &mut visiting, &mut memo)?;
         let Value::Images(src) = output_value(graph, up, up_port, value);
-        let out = self.develop_pre_from(node, image, src, fp_pre, env.provider, env.control);
+        let out = self.develop_pre_from(&node, image, src, fp_pre, env.provider, env.control);
         self.release(&[up], image);
         Ok(out)
     }
@@ -1406,6 +1466,8 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
     }
     match data {
         None => hasher.write_u8(0),
+        // The offset that applies to the image is hashed by the node itself; the rest does not touch pixels.
+        Some(NodeData::Timelapse(_)) => hasher.write_u8(12),
         Some(NodeData::GradientRamp(r)) => {
             hasher.write_u8(7);
             hasher.write_usize(r.colors.len());
@@ -1465,6 +1527,24 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
         Some(NodeData::Keyword(text)) => {
             hasher.write_u8(9);
             text.hash(hasher);
+        }
+        Some(NodeData::Tracking(t)) => {
+            hasher.write_u8(10);
+            // The analysis counts through its digest (the poses are not hashed again for every image).
+            t.analysis.as_ref().map(|a| (a.digest, a.complete)).hash(hasher);
+            t.reference.hash(hasher);
+            hasher.write_usize(t.points.len());
+            for p in &t.points {
+                hasher.write_u32(p.id);
+                point(&p.pos, hasher);
+            }
+            hasher.write_usize(t.lines.len());
+            for l in &t.lines {
+                hasher.write_u32(l.id);
+                point(&l.a, hasher);
+                point(&l.b, hasher);
+                l.kind.hash(hasher);
+            }
         }
         Some(NodeData::Export(text)) => {
             hasher.write_u8(6);
@@ -1533,13 +1613,13 @@ fn node_fingerprint(
     if let Some(&fp) = memo.get(&(id, env.control)) {
         return Ok(fp);
     }
-    let node = graph.node(id).ok_or(EvalError::UnknownNode(id))?;
+    let node = env.cat(|c| graph.resolved_node(id, image, c)).ok_or(EvalError::UnknownNode(id))?;
     if visiting.contains(&id) {
         // Graphs built through `connect` are acyclic; a hand-edited file may not be.
         return Err(EvalError::MissingInput { node: id, port: 0 });
     }
     visiting.push(id);
-    let result = node_fingerprint_inner(graph, node, image, env, memo, visiting, false);
+    let result = node_fingerprint_inner(graph, &node, image, env, memo, visiting, false);
     visiting.pop();
     if let Ok(fp) = result {
         memo.insert((id, env.control), fp);
@@ -1582,7 +1662,12 @@ fn node_fingerprint_inner(
         return Ok(hasher.finish());
     }
     env.control.hash(&mut hasher);
-    if node.kind == NodeKind::Generator && node.choice("output", image) == 0 && !env.control {
+    let display_referred = match node.kind {
+        NodeKind::Generator => node.choice("output", image) == 0,
+        NodeKind::LiveCapture => true,
+        _ => false,
+    };
+    if display_referred && !env.control {
         (env.view_tone as u8).hash(&mut hasher);
     }
     if node.kind == NodeKind::Lut {
@@ -1620,7 +1705,7 @@ fn node_fingerprint_inner(
     } else {
         None
     };
-    if matches!(node.kind, NodeKind::MetadataFilter | NodeKind::Source) {
+    if matches!(node.kind, NodeKind::MetadataFilter | NodeKind::Source | NodeKind::TimelapseSource) {
         // Filter: the metadata decision. Source: the folder membership (the folder itself is
         // node data, but the answer also depends on the image's path).
         env.cat(|c| graph.contains_in(id, image, c)).hash(&mut hasher);
@@ -1632,6 +1717,11 @@ fn node_fingerprint_inner(
         // The strengths are scaled by the capture ISO, so it is part of the result.
         provider.capture(image).and_then(|c| c.iso).map(f32::to_bits).hash(&mut hasher);
     }
+    if node.kind == NodeKind::Grain {
+        // The grain is laid out in full-resolution pixels: the ratio of the file to the proxy is part of the result.
+        provider.revision(image).hash(&mut hasher);
+        provider_full_size(provider, image).hash(&mut hasher);
+    }
     if node.kind == NodeKind::MetadataSplit {
         // Which range an image falls into depends on its metadata, not on the pixels.
         env.cat(|c| graph.split_port_in(id, image, c)).hash(&mut hasher);
@@ -1641,6 +1731,10 @@ fn node_fingerprint_inner(
         let usable = graph.lens_auto_usable(id);
         usable.hash(&mut hasher);
         hash_lens_profile(lens_profile_for(graph, node, image, provider).as_ref(), &mut hasher);
+    }
+    if let Some(t) = node.timelapse() {
+        // Only the exposure offset of this image changes what the node outputs.
+        t.exposure_offset(image).to_bits().hash(&mut hasher);
     }
     // The effective data (curves, folder, strokes, ranges, export text) for this image, hashed by content.
     hash_node_data(node.data(image), &mut hasher);
@@ -1673,6 +1767,15 @@ fn node_fingerprint_inner(
         return Ok(hasher.finish());
     }
 
+    if node.kind == NodeKind::Stabilize {
+        // Whether the stored analysis is current (and which) decides the result; the images of the sequence are
+        // hashed once per evaluation call, not per image.
+        let frames = env.cat(|c| graph.stabilize_frames(id, c));
+        if !frames.contains(&image) {
+            return Err(EvalError::NotInCollection { node: id });
+        }
+        stabilize::hash_state(graph, node, &frames, env, visiting, &mut hasher)?;
+    }
     if group_kind(node.kind).is_some() {
         // The group members are evaluated through the input, each as its own image.
         let group = env.cat(|c| graph.image_group(id, image, c)).ok_or(EvalError::NotInCollection { node: id })?;
@@ -1815,6 +1918,25 @@ fn lut_space(choice: usize) -> Option<rawgraph_core::LutSpace> {
     }
 }
 
+/// A captured frame is display-referred (what was on the screen or came from the camera as
+/// sRGB): the provider holds it as Rec.709 primaries decoded to ACEScg. Run it through the inverse
+/// of the current view transform so the viewer shows the captured pixels unchanged (like a
+/// Generator in Display mode); edits then work on those values.
+fn live_capture_display(frame: &ImageBuf, tone: ToneMap) -> ImageBuf {
+    use rayon::prelude::*;
+    let inverse = InverseDisplayTransform::new(tone);
+    let to_709 = rawgraph_core::color::to_f32(&rawgraph_core::color::acescg_to_rec709());
+    let mut out = frame.clone();
+    let width = out.width() as usize;
+    out.data_mut().par_chunks_mut(width.max(1) * 4).for_each(|row| {
+        for px in row.as_chunks_mut::<4>().0 {
+            let code = to_709.map(|m| rawgraph_core::color::srgb_oetf((m[0] * px[0] + m[1] * px[1] + m[2] * px[2]).clamp(0.0, 1.0)));
+            px[..3].copy_from_slice(&inverse.apply(code));
+        }
+    });
+    out
+}
+
 /// Display mode: view transform (zero exposure), table, inverse view transform.
 fn lut_display(img: &mut ImageBuf, lut: &rawgraph_core::Lut, strength: f32, tone: ToneMap) {
     let shown = rawgraph_scopes::DisplayTransform { exposure_ev: 0.0, tone_map: tone }.apply(img);
@@ -1850,7 +1972,7 @@ enum TailStep {
 }
 
 fn gain_op(ev: f32) -> Vec<TailOp> {
-    let g = 2f32.powf(ev);
+    let g = ev.exp2(); // the same formula as the CPU nodes (`apply_gain(img, ev.exp2())`)
     if g == 1.0 {
         Vec::new()
     } else {
@@ -1907,13 +2029,14 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
     let id = node.id;
     let param = |name: &str| node.param(name, image);
     let images = provider.images();
-    let env = Env { provider, images: &images, view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() }; // membership only
+    let env = Env { provider, images: &images, view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() }; // membership only
     let masked = (0..node.input_len()).any(|port| node.is_control_input(port) && env.control_edge(graph, id, port, image).is_some());
     match node.kind {
-        NodeKind::Output | NodeKind::Export | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge => {
+        NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge => {
             TailStep::Through(Vec::new())
         }
         NodeKind::CaptureEv => TailStep::Through(gain_op(param("delta"))),
+        NodeKind::Timelapse => TailStep::Through(gain_op(node.timelapse().map_or(0.0, |t| t.exposure_offset(image)))),
         NodeKind::Exposure if !masked => TailStep::Through(gain_op(param("ev"))),
         NodeKind::DevelopTone => {
             if masked { return TailStep::Base; }
@@ -2246,6 +2369,7 @@ fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, heig
         1 => Pattern::Noise { seed: param("seed").round() as u32 },
         2 => Pattern::Checker { cell_size: (param("cell_size").round() as u32).max(1), invert: node.toggle("invert", image) },
         3 => Pattern::Solid { color: [param("solid_r"), param("solid_g"), param("solid_b")] },
+        4 => Pattern::Chart { chart: rawgraph_core::generator::Chart::from_index(node.choice("chart", image)) },
         _ => Pattern::StyledGradient {
             ramp: rawgraph_core::generator::Ramp {
                 color_middle: node.toggle("ramp_middle_color", image).then(|| (param("ramp_color_position") / 100.0, [param("ramp_color_r"), param("ramp_color_g"), param("ramp_color_b")])),
@@ -2264,7 +2388,6 @@ fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, heig
             reverse: node.toggle("gradient_reverse", image),
             start: [param("start_r"), param("start_g"), param("start_b")],
             end: [param("end_r"), param("end_g"), param("end_b")],
-            vertical: node.toggle("vertical", image),
             frame_axes: node.toggle("gradient_frame_axes", image),
         },
     };
@@ -2370,12 +2493,22 @@ fn compute(
             let values = src.data().as_chunks::<4>().0.iter().map(luma).collect();
             Ok(Value::Images(Arc::new(normals_map(src.width(), src.height(), values, param("strength"), param("smoothing"), node.toggle("flip_y", image)))))
         }
-        NodeKind::Source => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
+        NodeKind::Source | NodeKind::TimelapseSource => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
+        NodeKind::Timelapse => {
+            let src = input_image(inputs, 0, id)?;
+            let ev = node.timelapse().map_or(0.0, |t| t.exposure_offset(image));
+            Ok(if ev == 0.0 { Value::Images(src) } else { modified(&src, |img| ops::apply_gain(img, ev.exp2())) })
+        }
+        NodeKind::LiveCapture => {
+            let frame = provider.image(image).map_err(EvalError::Provider)?;
+            if env.control { return Ok(Value::Images(frame)); }
+            Ok(Value::Images(Arc::new(live_capture_display(&frame, env.view_tone))))
+        }
         NodeKind::DepthMap => {
             let src = input_image(inputs, 0, id)?;
             depth_map(&src, cancel)
         }
-        NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export => {
+        NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
         }
         NodeKind::CaptureEv | NodeKind::Exposure => {
@@ -2387,7 +2520,7 @@ fn compute(
             Ok(if ev == 0.0 { Value::Images(src) } else { modified(&src, |img| ops::apply_gain(img, ev.exp2())) })
         }
         // Develop is computed by `Evaluator::compute_develop` (pre-tone cache), Layer by `Evaluator::eval_layer`.
-        NodeKind::Develop | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => Err(EvalError::MissingInput { node: id, port: 0 }),
+        NodeKind::Develop | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Stabilize => Err(EvalError::MissingInput { node: id, port: 0 }),
         NodeKind::DevelopTone => {
             let src = input_image(inputs, 0, id)?;
             let h = parameter_values(node, image, inputs, "highlights", &src);
@@ -2451,6 +2584,14 @@ fn compute(
             }
             Ok(Value::Images(Arc::new(fx::local_contrast(&src, clarity, texture))))
         }
+        NodeKind::Dehaze => {
+            let src = input_image(inputs, 0, id)?;
+            let amount = param("amount");
+            if amount == 0.0 {
+                return Ok(Value::Images(src));
+            }
+            Ok(Value::Images(Arc::new(fx::dehaze(&src, amount))))
+        }
         NodeKind::Merge => match inputs.iter().flatten().next() {
             Some(v) => Ok(v.clone()),
             None => Err(EvalError::NotInCollection { node: id }),
@@ -2510,6 +2651,22 @@ fn compute(
             }
             let (mid, feather) = (param("midpoint"), param("feather"));
             Ok(modified(&src, |img| fx::vignette(img, amount, mid, feather)))
+        }
+        NodeKind::Grain => {
+            let src = input_image(inputs, 0, id)?;
+            let amount = param("amount");
+            if amount.is_nan() || amount <= 0.0 {
+                return Ok(Value::Images(src));
+            }
+            let params = fx::GrainParams {
+                amount,
+                size: param("size"),
+                roughness: param("roughness"),
+                colour: node.toggle("colour", image),
+                seed: param("seed").round().clamp(0.0, fx::GRAIN_SEED_MAX as f32) as u32,
+                scale: grain_scale(provider, image, &src),
+            };
+            Ok(modified(&src, |img| fx::grain(img, &params)))
         }
         NodeKind::BlackWhite => {
             let src = input_image(inputs, 0, id)?;
@@ -2578,6 +2735,32 @@ fn compute(
             }
             Ok(Value::Images(Arc::new(high_pass(low, &src))))
         }
+    }
+}
+
+/// Full-resolution pixels per pixel of the picture the provider delivers for `image` (1 when the
+/// picture is the full file or the sizes are unknown). Grain is defined in full-resolution pixels,
+/// so a reduced preview samples it at this scale; a crop upstream does not change it.
+///
+/// Never decodes: without a known proxy size the size of the input picture stands in (exact unless
+/// something upstream crops, which then only makes the grain a little coarser in the preview).
+fn grain_scale(provider: &dyn ImageProvider, image: ImageId, input: &ImageBuf) -> f32 {
+    let Some((fw, fh)) = provider_full_size(provider, image) else { return 1.0 };
+    // The size of the decoded source picture (not of `input`, which a crop upstream may have made
+    // smaller). Providers that decode without a cache report it through `proxy_size`; the others
+    // answer `image()` from their cache.
+    let (pw, ph) = match provider.proxy_size(image).filter(|&(w, h)| w > 0 && h > 0) {
+        Some(s) => s,
+        None => match provider.image(image) {
+            Ok(i) => (i.width(), i.height()),
+            Err(_) => (input.width(), input.height()),
+        },
+    };
+    let scale = fw.max(fh) as f32 / pw.max(ph).max(1) as f32;
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
     }
 }
 
@@ -3000,7 +3183,7 @@ mod tests {
         let port = g.expose_parameter(dev, "ev", PortType::Images).unwrap();
         g.connect(maps, dev, port).unwrap();
         assert_eq!(*plain, *run(&g, dev, A, &p, &mut ev));
-        let env = Env { provider: &p, images: &[A, B, c], view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() };
+        let env = Env { provider: &p, images: &[A, B, c], view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() };
         assert!(env.control_edge(&g, dev, port, A).is_none());
         assert_eq!(env.cat(|catalog| g.members(dev, 0, catalog)), vec![A, B, c]);
     }
@@ -3017,7 +3200,7 @@ mod tests {
         let mut ev = Evaluator::new();
         let cancel = CancelToken::new();
         let mut previous = None;
-        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit] {
+        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2] {
             ev.set_view_tone(tone);
             let plan = ev.plan_tail(&g, generator, id, &p).unwrap();
             assert_eq!(plan.base, generator);
@@ -3043,6 +3226,78 @@ mod tests {
         ev.set_view_tone(ToneMap::Clip);
         assert_eq!(fp, ev.plan_tail(&g, generator, id, &p).unwrap().base_fingerprint);
         assert!(Arc::ptr_eq(&first, &ev.eval_image(&g, generator, id, &p, &cancel).unwrap()));
+    }
+
+    #[test]
+    fn live_capture_is_shown_unchanged_in_every_view_tone() {
+        use rawgraph_scopes::DisplayTransform;
+        let mut g = Graph::new();
+        let live = g.add_node(NodeKind::LiveCapture, [0.0; 2]);
+        let id = ImageId(u64::MAX - live.0);
+        // 75 % bars and white, decoded the way the capture node publishes frames.
+        let codes: [[f32; 3]; 4] = [[1.0, 1.0, 1.0], [0.75, 0.75, 0.0], [0.0, 0.75, 0.75], [0.75, 0.0, 0.0]];
+        let m = rawgraph_core::color::to_f32(&rawgraph_core::color::rec709_to_acescg());
+        let mut data = Vec::new();
+        for c in codes {
+            let l = c.map(rawgraph_core::color::srgb_eotf);
+            for row in m { data.push(row[0] * l[0] + row[1] * l[1] + row[2] * l[2]); }
+            data.push(1.0);
+        }
+        let frame = Arc::new(ImageBuf::from_rgba(4, 1, data).unwrap());
+        struct Live(Arc<ImageBuf>);
+        impl ImageProvider for Live {
+            fn images(&self) -> Vec<ImageId> { Vec::new() }
+            fn image(&self, _: ImageId) -> Result<Arc<ImageBuf>, String> { Ok(self.0.clone()) }
+        }
+        let p = Live(frame.clone());
+        let mut ev = Evaluator::new();
+        let mut previous = None;
+        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2] {
+            ev.set_view_tone(tone);
+            let fp = ev.plan_tail(&g, live, id, &p).unwrap().base_fingerprint;
+            if let Some(old) = previous { assert_ne!(old, fp, "the view tone is part of the result"); }
+            previous = Some(fp);
+            let shown = DisplayTransform { exposure_ev: 0.0, tone_map: tone }.apply(&ev.eval_image(&g, live, id, &p, &CancelToken::new()).unwrap());
+            for (x, c) in codes.iter().enumerate() {
+                for k in 0..3 {
+                    let v = shown.rgb[x * 3 + k];
+                    assert!((v - c[k]).abs() < 2e-3, "{tone:?} bar {x} channel {k}: {v} != {}", c[k]);
+                }
+            }
+        }
+        let env = Env { provider: &p, images: &[], view_tone: ToneMap::Aces2, control: true, memo: &QueryMemo::default() };
+        let (_, Value::Images(control)) = ev.eval_node(&g, live, id, &env, &CancelToken::new(), &mut vec![], &mut FingerprintMemo::new()).unwrap();
+        assert_eq!(*control, *frame, "intensity maps get the frame itself");
+    }
+
+    #[test]
+    fn display_charts_show_their_code_values_in_every_view_tone() {
+        use rawgraph_scopes::DisplayTransform;
+        let mut g = Graph::new();
+        let generator = g.add_node(NodeKind::Generator, [0.0; 2]);
+        let id = ImageId(u64::MAX - generator.0);
+        set(&mut g, generator, "type", id, 4.0);
+        set(&mut g, generator, "chart", id, 1.0);
+        set(&mut g, generator, "width", id, 8.0);
+        set(&mut g, generator, "height", id, 1.0);
+        let p = TestProvider::default();
+        let mut ev = Evaluator::new();
+        let want = [[1.0, 1.0, 1.0], [0.75, 0.75, 0.0], [0.0, 0.75, 0.75], [0.0, 0.75, 0.0], [0.75, 0.0, 0.75], [0.75, 0.0, 0.0], [0.0, 0.0, 0.75], [0.0, 0.0, 0.0]];
+        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2] {
+            ev.set_view_tone(tone);
+            let frame = ev.eval_image(&g, generator, id, &p, &CancelToken::new()).unwrap();
+            let shown = DisplayTransform { exposure_ev: 0.0, tone_map: tone }.apply(&frame);
+            for (x, w) in want.iter().enumerate() {
+                for c in 0..3 {
+                    let v = shown.rgb[x * 3 + c];
+                    assert!((v - w[c]).abs() < 2e-3, "{tone:?} bar {x} channel {c}: {v} != {}", w[c]);
+                }
+            }
+        }
+        // Data output keeps the code values themselves.
+        set(&mut g, generator, "output", id, 1.0);
+        let data = ev.eval_image(&g, generator, id, &p, &CancelToken::new()).unwrap();
+        assert_eq!(data.pixel(1, 0), [0.75, 0.75, 0.0, 1.0]);
     }
 
     #[test]
@@ -3235,7 +3490,7 @@ mod tests {
         *p.catalog.lock().unwrap() = vec![A, B];
         p.paths.lock().unwrap().insert(A.0, "/a/yes.jpg".into());
         p.paths.lock().unwrap().insert(B.0, "/b/no.jpg".into());
-        let env = Env { provider: &p, images: &[A, B], view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() };
+        let env = Env { provider: &p, images: &[A, B], view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() };
         assert_eq!(g.node(depth).unwrap().kind.output(), Some(PortType::Images));
         assert_eq!(env.cat(|c| g.members(depth, 0, c)), vec![A]);
         assert!(env.contains_output(&g, depth, 0, A));
@@ -3263,7 +3518,7 @@ mod tests {
         *p.catalog.lock().unwrap() = vec![A, B];
         p.paths.lock().unwrap().insert(A.0, "/a/b/one.jpg".into());
         p.paths.lock().unwrap().insert(B.0, "/a/two.jpg".into());
-        let env = Env { provider: &p, images: &[A, B], view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() };
+        let env = Env { provider: &p, images: &[A, B], view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() };
         assert_eq!(env.cat(|c| g.members(out, 0, c)), vec![A, B]);
         assert_eq!(env.input_edge(&g, out, 0, A), Some((first, 0)));
         assert_eq!(env.input_edge(&g, out, 0, B), Some((second, 0)));
@@ -3321,7 +3576,7 @@ mod tests {
 
     fn fingerprint_of(g: &Graph, n: NodeId, img: ImageId, p: &dyn ImageProvider) -> u64 {
         let images = p.images();
-        node_fingerprint(g, n, img, &Env { provider: p, images: &images, view_tone: ToneMap::AcesFit, control: false, memo: &QueryMemo::default() }, &mut FingerprintMemo::new(), &mut Vec::new()).unwrap()
+        node_fingerprint(g, n, img, &Env { provider: p, images: &images, view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() }, &mut FingerprintMemo::new(), &mut Vec::new()).unwrap()
     }
 
     fn set(g: &mut Graph, n: NodeId, name: &str, img: ImageId, v: f32) {
@@ -3867,6 +4122,52 @@ mod tests {
     }
 
     #[test]
+    fn grain_node_matches_fx_follows_seed_scale_and_amount() {
+        let p = TestProvider::default();
+        let mut ev = Evaluator::new();
+        let base = p.image(A).unwrap();
+        let (mut g, _, n) = one(NodeKind::Grain);
+        // Amount 0: the input itself.
+        set(&mut g, n, "amount", A, 0.0);
+        assert_eq!(*base, *run(&g, n, A, &p, &mut ev));
+        set(&mut g, n, "amount", A, 40.0);
+        set(&mut g, n, "size", A, 1.5);
+        set(&mut g, n, "seed", A, 9.0);
+        let params = |scale: f32, colour: bool, seed: u32| fx::GrainParams { amount: 40.0, size: 1.5, roughness: 50.0, colour, seed, scale };
+        let mut expect = (*base).clone();
+        fx::grain(&mut expect, &params(1.0, false, 9));
+        let out = run(&g, n, A, &p, &mut ev);
+        assert_eq!(*out, expect);
+        assert!(*out != *base);
+        // The picture is a half-size proxy of a 128 px file: grain is laid out in file pixels.
+        let fp_full_unknown = fingerprint_of(&g, n, A, &p);
+        p.full.lock().unwrap().insert(A.0, (128, 128));
+        let mut expect2 = (*base).clone();
+        fx::grain(&mut expect2, &params(2.0, false, 9));
+        assert_eq!(*run(&g, n, A, &p, &mut ev), expect2);
+        assert!(expect2 != expect);
+        assert_ne!(fingerprint_of(&g, n, A, &p), fp_full_unknown);
+        // Seed and colour change the picture and the cache key; the same settings give the same picture.
+        let fp = fingerprint_of(&g, n, A, &p);
+        set(&mut g, n, "seed", A, 10.0);
+        assert_ne!(fingerprint_of(&g, n, A, &p), fp);
+        let other = run(&g, n, A, &p, &mut ev);
+        assert!(*other != expect2);
+        set(&mut g, n, "seed", A, 9.0);
+        assert_eq!(*run(&g, n, A, &p, &mut ev), expect2);
+        set(&mut g, n, "colour", A, 1.0);
+        let mut coloured = (*base).clone();
+        fx::grain(&mut coloured, &params(2.0, true, 9));
+        assert_eq!(*run(&g, n, A, &p, &mut ev), coloured);
+        // Colour off keeps a grey picture grey.
+        p.flat.lock().unwrap().insert(B.0, [0.2; 3]);
+        set(&mut g, n, "colour", A, 0.0);
+        let grey = run(&g, n, B, &p, &mut ev);
+        assert!(grey.data().as_chunks::<4>().0.iter().all(|px| px[0] == px[1] && px[1] == px[2]));
+        assert!(grey.data().as_chunks::<4>().0.iter().any(|px| px[0] != 0.2));
+    }
+
+    #[test]
     fn new_image_nodes_match_fx() {
         let p = TestProvider::default();
         let mut ev = Evaluator::new();
@@ -4251,7 +4552,7 @@ mod tests {
     }
 
     fn stroke() -> rawgraph_core::BrushStroke {
-        rawgraph_core::BrushStroke { points: vec![[0.2, 0.2], [0.6, 0.5]], radius: 0.1, hardness: 0.5, flow: 1.0, erase: false }
+        rawgraph_core::BrushStroke { points: vec![[0.2, 0.2], [0.6, 0.5]].into(), radius: 0.1, hardness: 0.5, flow: 1.0, erase: false }
     }
 
     #[test]
@@ -4352,7 +4653,7 @@ mod tests {
         g.node_mut(brush).unwrap().mode = rawgraph_core::Mode::Individual;
         set_data(&mut g, brush, A, Some(NodeData::Strokes(vec![stroke()])));
         let mut other = stroke();
-        other.points = vec![[0.8, 0.8], [0.9, 0.7]];
+        other.points = vec![[0.8, 0.8], [0.9, 0.7]].into();
         set_data(&mut g, brush, B, Some(NodeData::Strokes(vec![other])));
         let mut ev = Evaluator::new();
         let a1 = run(&g, exp, A, &p, &mut ev);
@@ -4995,10 +5296,10 @@ mod tests {
         a[0].erase = false;
         assert_eq!(d(&a), base);
         // Splitting the same points into strokes differently must not collide.
-        let joined = vec![rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 4], ..stroke() }];
+        let joined = vec![rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 4].into(), ..stroke() }];
         let split = vec![
-            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2], ..stroke() },
-            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2], ..stroke() },
+            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2].into(), ..stroke() },
+            rawgraph_core::BrushStroke { points: vec![[0.1, 0.1]; 2].into(), ..stroke() },
         ];
         assert_ne!(d(&joined), d(&split));
         let curve = NodeData::Curve(vec![[0.0, 0.0], [1.0, 1.0]]);
@@ -5112,6 +5413,19 @@ mod tests {
         let got = run(&g, n, A, &p, &mut ev);
         assert_eq!(*got, expect);
         assert!(*got != *base);
+    }
+
+    #[test]
+    fn dehaze_matches_fx_and_identity() {
+        let (mut g, src, n) = one(NodeKind::Dehaze);
+        let (p, mut ev) = (TestProvider::default(), Evaluator::new());
+        p.texture.store(true, Ordering::Relaxed);
+        let base = run(&g, src, A, &p, &mut ev);
+        assert!(Arc::ptr_eq(&base, &run(&g, n, A, &p, &mut ev)), "amount 0 returns the input Arc");
+        for amount in [60.0, -40.0] {
+            set(&mut g, n, "amount", A, amount);
+            assert_eq!(*run(&g, n, A, &p, &mut ev), fx::dehaze(&base, amount), "amount {amount}");
+        }
     }
 
     #[test]
@@ -6598,7 +6912,7 @@ mod lut_tests {
         let f = d.join("id.cube");
         std::fs::write(&f, cube(17, |v| v)).unwrap();
         let src = Flat.image(A).unwrap();
-        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit] {
+        for tone in [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2] {
             for space in [0.0, 1.0, 2.0, 3.0] {
                 let (g, lut) = graph(Some(&f), space, 1.0);
                 let mut ev = Evaluator::new();
@@ -6724,7 +7038,7 @@ mod lut_tests {
         let mut ev = Evaluator::new();
         ev.set_view_tone(ToneMap::Clip);
         let a = eval(&mut ev, &g, lut, A);
-        ev.set_view_tone(ToneMap::AcesFit);
+        ev.set_view_tone(ToneMap::Aces2);
         let b = eval(&mut ev, &g, lut, A);
         assert!(max_diff(&a, &b) > 1e-3, "a new view tone is a new result");
         let _ = std::fs::remove_dir_all(&d);
@@ -6794,6 +7108,8 @@ mod lut_tests {
 
 #[cfg(test)]
 mod pano_tests;
+#[cfg(test)]
+mod stabilize_tests;
 
 #[cfg(test)]
 mod colour_range_tests {
@@ -6837,7 +7153,7 @@ mod colour_range_tests {
     #[test]
     fn selects_stored_values_of_data_maps_independent_of_view_tone() {
         // A flat Normal Map is stored as (0.5, 0.5, 1.0): hue 240, saturation 0.5.
-        for tone in [ToneMap::AcesFit, ToneMap::Clip] {
+        for tone in [ToneMap::Aces2, ToneMap::Clip] {
             let mut g = Graph::new();
             let gen = solid(&mut g, [0.5, 0.5, 0.5]);
             let normals = g.add_node(NodeKind::NormalMap, [0.0; 2]);

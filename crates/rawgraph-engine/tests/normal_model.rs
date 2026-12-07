@@ -1,4 +1,6 @@
 //! Real model smoke test; intentionally ignored (large download and CPU inference).
+#![cfg(feature = "depth-model")]
+
 use rawgraph_engine::{normals, onnx, CancelToken};
 
 #[test]

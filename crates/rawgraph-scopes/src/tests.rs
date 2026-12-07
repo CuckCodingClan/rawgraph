@@ -161,7 +161,7 @@ fn counts_sum_to_pixels() {
 
 #[test]
 fn huge_and_infinite_values_display_white_in_every_mode() {
-    let modes = [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::AcesFit];
+    let modes = [ToneMap::Clip, ToneMap::SoftHighlights, ToneMap::Aces2];
     for tone_map in modes {
         let t = DisplayTransform {
             exposure_ev: 0.0,
@@ -320,6 +320,19 @@ fn assert_analyze_matches(img: &DisplayImage) {
 }
 
 #[test]
+fn vectorscope_luma_bands_count_only_matching_pixels() {
+    let img = DisplayImage { width: 5, height: 1, rgb: vec![
+        0.1, 0.1, 0.1, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5,
+        0.75, 0.75, 0.75, 0.9, 0.9, 0.9,
+    ] };
+    let request = ScopeRequest { vectorscope: Some(64), ..Default::default() };
+    for (band, expected) in [(LumaBand::Full, 5), (LumaBand::Low, 1), (LumaBand::Mid, 3), (LumaBand::High, 1)] {
+        let count: u32 = analyze_band(&img, &request, band).vectorscope.unwrap().counts.iter().sum();
+        assert_eq!(count, expected, "{band:?}");
+    }
+}
+
+#[test]
 fn analyze_step_one_equals_single_scopes() {
     assert_analyze_matches(&nasty());
     assert_analyze_matches(&color_bars(640, 64, 0.75));
@@ -372,7 +385,7 @@ fn analyze_step_samples_and_partial_requests() {
 fn aces() -> DisplayTransform {
     DisplayTransform {
         exposure_ev: 0.0,
-        tone_map: ToneMap::AcesFit,
+        tone_map: ToneMap::Aces2,
     }
 }
 
@@ -382,7 +395,7 @@ fn aces_neutral(v: f32) -> [f32; 3] {
 }
 
 #[test]
-fn aces_fit_black_and_neutral() {
+fn aces2_black_and_neutral() {
     for c in aces_neutral(0.0) {
         assert!(c.abs() <= 1e-3, "{c}");
     }
@@ -396,7 +409,7 @@ fn aces_fit_black_and_neutral() {
 }
 
 #[test]
-fn aces_fit_monotonic_and_bounded() {
+fn aces2_monotonic_and_bounded() {
     let mut prev = -1.0;
     for i in 0..=6400 {
         let o = aces_neutral(i as f32 / 100.0);
@@ -418,25 +431,22 @@ fn aces_fit_monotonic_and_bounded() {
 }
 
 #[test]
-fn aces_fit_reference_values() {
+fn aces2_grey_target_and_roof() {
+    // init_ToneScaleParams: 18 % grey -> c_d = 10.013 nits at 100 nit peak, i.e. linear 0.10013,
+    // sRGB-encoded ~0.349 (the core is not an exact tone curve, hence the band).
     let g = aces_neutral(0.18)[1];
-    println!(
-        "AcesFit encoded: 0.18 -> {g}, 1.0 -> {}, 4.0 -> {}, 16.0 -> {}",
-        aces_neutral(1.0)[1],
-        aces_neutral(4.0)[1],
-        aces_neutral(16.0)[1]
-    );
-    assert!((0.35..=0.50).contains(&g), "{g}");
-    assert!(aces_neutral(16.0)[1] > 0.97);
+    assert!((0.33..=0.37).contains(&g), "{g}");
+    // The scene value `r_hit` (128 at 100 nit) reaches the display maximum.
+    assert!(aces_neutral(200.0)[1] > 0.99);
 }
 
 #[test]
-fn aces_fit_fused_matches_and_exposure_acts_before_tone_map() {
+fn aces2_fused_matches_and_exposure_acts_before_tone_map() {
     let img = gradient(97, 53);
     for ev in [0.0f32, -2.0, 1.5] {
         let tr = DisplayTransform {
             exposure_ev: ev,
-            tone_map: ToneMap::AcesFit,
+            tone_map: ToneMap::Aces2,
         };
         let (d, rgba) = tr.apply_with_rgba8(&img);
         assert_eq!(d, tr.apply(&img));
@@ -445,7 +455,7 @@ fn aces_fit_fused_matches_and_exposure_acts_before_tone_map() {
     // +1 EV on 0.18 equals the tone-mapped 0.36 (exposure precedes the curve).
     let up = DisplayTransform {
         exposure_ev: 1.0,
-        tone_map: ToneMap::AcesFit,
+        tone_map: ToneMap::Aces2,
     }
     .apply(&neutral(1, 1, 0.18));
     let direct = aces_neutral(0.36);
@@ -507,13 +517,13 @@ fn perf_smoke() {
     println!("--- new path ---");
     let aces_tr = DisplayTransform {
         exposure_ev: 0.0,
-        tone_map: ToneMap::AcesFit,
+        tone_map: ToneMap::Aces2,
     };
     let clip_tr = clip(0.0);
     t("apply_with_rgba8 Clip", &mut || {
         std::hint::black_box(clip_tr.apply_with_rgba8(&img));
     });
-    t("apply_with_rgba8 AcesFit", &mut || {
+    t("apply_with_rgba8 Aces2", &mut || {
         std::hint::black_box(aces_tr.apply_with_rgba8(&img));
     });
     let a = t("apply (LUT)", &mut || {

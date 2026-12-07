@@ -32,7 +32,7 @@ Antworten bitte mit der Nummer. Wo ein Vorschlag steht, reicht „Vorschlag“.
 - **Nicht alles läuft auf der GPU:** u. a. Layer, Lens Correction, Rauschminderung, Klarheit, Masken, Vergleichsansicht und Export rechnen auf der CPU ([What runs on the GPU](user-guide.md#what-runs-on-the-gpu)).
 - **Pinsel reagiert träge:** rund 50 ms von der Mausbewegung bis zum Bild bei 30 Strichen.
 - **Weichzeichner mit großem Radius** rechnet auf einem verkleinerten Bild; Abweichung 1–2 %, vor allem am Rand.
-- **Rückgängig-Speicher:** Wird derselbe Knoten in jedem Schritt geändert (z. B. Strich für Strich in einem Draw-Knoten mit Tausenden Strichen), hält jeder Schritt eine Kopie dieses Knotens.
+- **Rückgängig-Speicher:** Die Punkte eines Strichs sind jetzt geteilt (`StrokePoints`, Arc, Kopie erst beim Schreiben), JSON unverändert. Gemessen: 3000 Striche à 40 Punkte, je einer pro Schritt, 200 Schritte behalten: Punktdaten 186,5 MB (private Kopien) auf 0,96 MB (Faktor 194). Offen: die Strichliste selbst (Kopf je Strich, 48 Byte) wird je Schritt kopiert, rund 70 KB je Schritt bei 1500 Strichen, 14 MB bei 200 Schritten.
 - **Statuszeile:** „autosave“ bleibt auch bei langen Meldungen sichtbar; Meldungen werden bei Platzmangel abgeschnitten (headloser Statusleisten-Test).
 - **Arbeitsspeicher beim Export:** 1,4 GB je Bild, mit Rauschminderung in voller Größe 3,1 GB; ein Layer-Bild braucht das je Ebene.
 - **Weitergabe-Paket:** nicht signiert (Windows warnt beim Start), kein Installer, auf keinem zweiten Rechner gestartet. Das Paketskript ist seit der Umstellung der Paketnamen auf `YYMM.N` nicht gelaufen.
@@ -59,15 +59,16 @@ Reihenfolge nach meinem Vorschlag; Details im [Fahrplan](roadmap.md).
 1. **Layer-Modus „All combinations“:** jede Kombination als eigener Galerie-Eintrag „A × B“, Export-Name aus beiden Dateinamen.
 2. **Höhere Auflösung beim Zoomen** auch in Split View.
 3. **Pinsel, Zuschnitt und Ausrichten in der geteilten Ansicht.**
-4. **ACES-Ausgabe und HDR:** echte Output-Transforms nach ACES 2.0, HDR-Vorschau und -Export in PQ (HDR10), Scopes mit Nits-Skala (Frage 19).
+4. **ACES-Ausgabe und HDR:** SDR erledigt: ACES 2.0 Output Transform (100 nit, Rec.709-limitiert, Port der OpenColorIO-Referenz in `rawgraph-scopes/src/aces2.rs`; Viewer, Scopes und Export nutzen eine gebackene 97³-3D-LUT, Schaper ACEScct 0..1024, Ausgabe sRGB-kodiert; gegen OCIO 2.6 ≤0,15 % Codewert auf dem Referenzsatz; Inverse als 129³-LUT, die die Vorwärts-LUT invertiert, sodass Display-Quellen 1:1 erscheinen). Offen: HDR-Vorschau und -Export in PQ (HDR10), Scopes mit Nits-Skala (Frage 19).
 5. **Objektivdatenbank** für Verzeichnung und Vignette (Frage 27); Farbsäume aus dem Bild schätzen; Kameraprofile.
 6. **GPU-Rechenweg ausbauen:** Masken, Layer, Rauschminderung, Lens Correction, Geometrie, Scopes; Filter mit Radius-Karte.
-7. **Lokale Werkzeuge:** Dunst entfernen, Fleckenentfernung.
+7. **Lokale Werkzeuge:** Fleckenentfernung.
 8. **Graph-Bedienung:** Kommentare, Ausrichten.
-9. **Weitere Nodes:** Körnung; KI-Masken (Motiv, Himmel), importiertes Bild.
+9. **Weitere Nodes:** KI-Masken (Motiv, Himmel), importiertes Bild.
 10. **Mehrbild-Funktionen:** Fokus-Stapel; HDR-Ausrichtung mit Drehung/Subpixel; Gruppen per Auswahl in der Galerie bilden.
 11. **Bibliothek:** Stapel, Analyse-Filter (Helligkeit); Stichwörter in HEIC-Dateien.
 12. **Zusammenarbeit:** Zusammenführen gleichzeitiger Änderungen, Sperren, Rechte (Frage 29).
 13. **Scopes:** HDR-Skalen, CIE-Farbtafel, Vergleich mit Resolve an Testbildern.
 14. **Arbeitsbereiche:** Scopes und Clean Feed auf drittem und viertem Monitor.
 15. **Betrieb:** Installer, Signatur, macOS und Linux (HEIC dort ohne Encoder).
+16. **Virtuelle Webcam als Ausgabe:** ein Node, der das Ergebnis des Graphen live als virtuelle Kamera bereitstellt (z. B. eine bearbeitete Live Capture für Teams, Zoom, OBS). Zuerst Windows, später macOS und Linux; Details im [Fahrplan](roadmap.md).

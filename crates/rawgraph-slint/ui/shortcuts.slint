@@ -1,0 +1,74 @@
+// Help > Shortcuts. The rows come from src/shortcuts.rs (they list the keys the Slint app really handles).
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { ModalCard } from "modal.slint";
+
+// header: a group title (text in `what`); otherwise `keys` and what they do.
+export struct ShortcutRow { header: bool, keys: string, what: string }
+
+export global ShortcutsState {
+    in-out property <bool> open;
+    in property <[ShortcutRow]> rows;
+}
+
+export component ShortcutsWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Keyboard shortcuts";
+        card-w: 680px;
+        card-h: 620px;
+        close => { ShortcutsState.open = false; }
+        Rectangle {
+            vertical-stretch: 1;
+            ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for r in ShortcutsState.rows: Rectangle {
+                        height: r.header ? 34px : 22px;
+                        if r.header: Text {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height - 4px;
+                            text: r.what.to-uppercase();
+                            color: Theme.dim;
+                            font-size: Theme.font-xs;
+                            font-weight: 600;
+                            vertical-alignment: bottom;
+                        }
+                        if !r.header: Text {
+                            x: 0px;
+                            y: 0px;
+                            width: 230px;
+                            height: parent.height;
+                            text: r.keys;
+                            color: Theme.accent;
+                            font-size: Theme.font-s;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if !r.header: Text {
+                            x: 240px;
+                            y: 0px;
+                            width: max(0px, parent.width - 252px);
+                            height: parent.height;
+                            text: r.what;
+                            color: Theme.text;
+                            font-size: Theme.font-s;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

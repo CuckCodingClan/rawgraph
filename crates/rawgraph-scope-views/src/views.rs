@@ -30,17 +30,17 @@ const HIST_FOOTER: f32 = 15.0;
 
 static NEXT_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 
-fn texture_name(kind: &str) -> String {
+pub(crate) fn texture_name(kind: &str) -> String {
     format!("rawgraph-scope-views/{kind}/{}", NEXT_TEXTURE.fetch_add(1, Ordering::Relaxed))
 }
 
-fn alloc(ui: &mut Ui) -> (Rect, Response) {
+pub(crate) fn alloc(ui: &mut Ui) -> (Rect, Response) {
     let avail = ui.available_size();
     let size = vec2(avail.x.clamp(1.0, 4000.0), avail.y.clamp(1.0, 4000.0));
     ui.allocate_exact_size(size, Sense::hover())
 }
 
-fn upload(
+pub(crate) fn upload(
     ctx: &Context,
     slot: &mut Option<TextureHandle>,
     name: &str,
@@ -63,11 +63,11 @@ fn upload_trace(ctx: &Context, slot: &mut Option<TextureHandle>, name: &str, t: 
     upload(ctx, slot, name, &t.rgba, t.width, t.height);
 }
 
-fn label_font(style: &ScopeStyle) -> FontId {
+pub(crate) fn label_font(style: &ScopeStyle) -> FontId {
     FontId::proportional(style.label_size)
 }
 
-fn pointer(resp: &Response, style: &ScopeStyle) -> Option<Pos2> {
+pub(crate) fn pointer(resp: &Response, style: &ScopeStyle) -> Option<Pos2> {
     if !style.readout {
         return None;
     }
@@ -75,7 +75,7 @@ fn pointer(resp: &Response, style: &ScopeStyle) -> Option<Pos2> {
 }
 
 /// Draws `text` in a dark badge; `anchor` says which corner of the badge sits at `pos`.
-fn badge(p: &Painter, pos: Pos2, anchor: Align2, text: String, style: &ScopeStyle, color: Color32) {
+pub(crate) fn badge(p: &Painter, pos: Pos2, anchor: Align2, text: String, style: &ScopeStyle, color: Color32) {
     let galley = p.layout_no_wrap(text, label_font(style), color);
     let size = galley.size();
     let rect = anchor.anchor_size(pos, size);
@@ -83,7 +83,7 @@ fn badge(p: &Painter, pos: Pos2, anchor: Align2, text: String, style: &ScopeStyl
     p.galley(rect.min, galley, color);
 }
 
-const CURSOR: Color32 = Color32::from_rgb(255, 214, 90);
+pub(crate) const CURSOR: Color32 = Color32::from_rgb(255, 214, 90);
 
 /// Colour of the markers at the top edge of columns with clipped highlights.
 pub(crate) const CLIP_HIGH: Color32 = Color32::from_rgb(255, 176, 32);
@@ -657,11 +657,7 @@ impl HistogramView {
         p.rect_filled(plot, 0.0, style.background);
         let mut max = 0;
         if let Some(d) = &self.data {
-            max = [&d.r, &d.g, &d.b, &d.luma]
-                .iter()
-                .flat_map(|v| v.iter().copied())
-                .max()
-                .unwrap_or(0);
+            max = histogram_scale(&[&d.r[..], &d.g[..], &d.b[..], &d.luma[..]]);
             // Alpha 0 premultiplied: the areas add up, so overlaps read as secondary
             // colours and, with all three, white.
             let f = histogram_fills(style.colourise);
@@ -701,6 +697,8 @@ impl HistogramView {
                     ];
                     let all = [&d.r, &d.g, &d.b, &d.luma];
                     for (i, row) in rows.iter().enumerate() {
+                        // Each row is its own plot: scale it to its own channel.
+                        let max = histogram_scale(&[&all[i][..]]);
                         if i < 3 {
                             let (bins, color) = fills[i];
                             p.add(Shape::mesh(histogram_mesh(*row, bins, max, style, color)));
@@ -772,6 +770,18 @@ impl HistogramView {
     }
 }
 
+/// The count drawn at full height. Pure black and pure white (the end bins) collect every
+/// clipped pixel and would flatten the rest of the curve, so they are left out of the scale
+/// and simply reach the top when they are higher. Only when nothing else has any count do they
+/// set it.
+fn histogram_scale(channels: &[&[u32]]) -> u32 {
+    let peak = |range: fn(&[u32]) -> &[u32]| channels.iter().flat_map(|c| range(c).iter().copied()).max().unwrap_or(0);
+    match peak(|c| c.get(1..c.len().saturating_sub(1)).unwrap_or(&[])) {
+        0 => peak(|c| c),
+        m => m,
+    }
+}
+
 fn histogram_points(plot: Rect, bins: &[u32], max: u32, style: &ScopeStyle) -> Vec<Pos2> {
     bins.iter()
         .enumerate()
@@ -795,4 +805,29 @@ fn histogram_mesh(plot: Rect, bins: &[u32], max: u32, style: &ScopeStyle, color:
         mesh.add_triangle(base, base + 2, base + 3);
     }
     mesh
+}
+
+#[cfg(test)]
+mod histogram_scale_tests {
+    use super::histogram_scale;
+
+    #[test]
+    fn clipped_end_bins_do_not_flatten_the_curve() {
+        let mut bins = vec![10u32; 256];
+        bins[128] = 400;
+        bins[0] = 50_000;
+        bins[255] = 9_000;
+        assert_eq!(histogram_scale(&[&bins[..]]), 400, "the tallest inner bin reaches the top");
+        let other = vec![0u32; 256];
+        assert_eq!(histogram_scale(&[&other[..], &bins[..]]), 400, "the tallest channel sets the scale");
+    }
+
+    #[test]
+    fn only_end_bins_or_nothing() {
+        let mut bins = vec![0u32; 256];
+        assert_eq!(histogram_scale(&[&bins[..]]), 0);
+        bins[0] = 7;
+        bins[255] = 3;
+        assert_eq!(histogram_scale(&[&bins[..]]), 7, "a black or white frame still shows its peak");
+    }
 }

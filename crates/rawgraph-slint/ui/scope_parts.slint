@@ -1,0 +1,153 @@
+import { Theme } from "types.slint";
+
+// One scope slot as the panel shows it (built by src/scopes/mod.rs).
+// kind: 0 waveform, 1 parade, 2 vectorscope, 3 histogram, 4 frequency.
+// waveform-mode 0 luma / 1 RGB / 2 R / 3 G / 4 B; parade-mode 0 RGB / 1 YRGB / 2 YCbCr.
+export struct ScopeSlot {
+    kind: int,
+    picture: image,
+    waveform-mode: int,
+    parade-mode: int,
+    hist-log: bool,
+    hist-mode: int,
+    scale-percent: bool,
+    freq-2d: bool,
+    vector-band: int,
+    vector-zoom: int,
+    vector-targets: bool,
+    vector-skin: bool,
+    colourise: bool,
+    gain: float,
+    graticule: bool,
+    hover: bool,
+    frequency-chroma: bool,
+    clip-markers: bool,
+    glow: bool,
+    lowpass: bool,
+    // Parade columns (3 or 4).
+    planes: int,
+    // Histogram: the low / high end bin runs off the top of the plot.
+    hist-clip-lo: bool,
+    hist-clip-hi: bool,
+    // Frequency curves in plot pixels (SVG path commands) and their fractions of the plot.
+    curve-y: string,
+    curve-cb: string,
+    curve-cr: string,
+    noise-line: float,
+    res-line: float,
+    axis-end: string,
+    noise-text: string,
+    res-text: string,
+}
+
+// A coloured piece of the readout line.
+export struct ReadoutSpan {
+    text: string,
+    color: color,
+}
+
+// State of the panel, set by src/scopes/mod.rs. `slots` holds only the visible slots; the
+// settings of hidden slots stay in Rust.
+export global ScopesState {
+    in property <[string]> histogram-modes;
+    in property <[string]> scale-modes;
+    in property <[ScopeSlot]> slots;
+    in property <[ReadoutSpan]> spans;
+    in property <int> layout: 2;
+    in property <int> cols: 2;
+    in property <int> rows: 2;
+    in property <int> focus: 0;
+    in property <bool> show-readout: true;
+    callback set-focus(int);
+    callback set-readout(bool);
+    callback set-area(float, float);
+    in property <string> readout;
+    // 75 % vectorscope target centres as fractions of the picture.
+    in property <[float]> target-x;
+    in property <[float]> target-y;
+    in property <[float]> target-100-x;
+    in property <[float]> target-100-y;
+    callback set-layout(int);
+    callback set-kind(int, int);
+    // 0 waveform, 1 parade, 2 histogram log, 3 histogram mode, 4 frequency 2D;
+    // 15 clip markers, 16 scale (10-bit/percent).
+    callback set-mode(int, int, int);
+    callback plot-size(int, float, float);
+    callback set-gain(int, float);
+    callback set-gain-text(int, string);
+    pure callback freq-hover(int, float) -> string;
+}
+
+// Black plot with the picture stretched over it; children draw the graticule in plot pixels.
+export component PlotBox inherits Rectangle {
+    in property <image> picture;
+    background: #000000;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    Image {
+        source: root.picture;
+        width: parent.width;
+        height: parent.height;
+        image-fit: fill;
+    }
+    @children
+}
+
+// Cursor readout: the text comes from Rust for the position (fractions of this area).
+export component Hover inherits TouchArea {
+    pure callback text(float, float) -> string;
+    property <string> shown: root.has-hover ? root.text(root.mouse-x / max(root.width, 1px), root.mouse-y / max(root.height, 1px)) : "";
+    Rectangle {
+        visible: root.shown != "";
+        width: label.preferred-width + 8px;
+        height: label.preferred-height + 4px;
+        x: max(0px, min(root.mouse-x + 10px, root.width - self.width));
+        y: max(0px, min(root.mouse-y + 12px, root.height - self.height));
+        background: #000000c0;
+        border-radius: 2px;
+        label := Text {
+            x: 4px;
+            y: 2px;
+            text: root.shown;
+            color: #e8e8e8;
+            font-size: 10px;
+        }
+    }
+}
+
+// Small text button (kind selector, mode choices).
+export component Pill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked;
+    height: 18px;
+    border-radius: 3px;
+    background: ta.has-hover ? #ffffff20 : (root.active ? #ffffff14 : transparent);
+    Text {
+        x: 6px;
+        width: parent.width - 12px;
+        text: root.label;
+        color: root.active ? Theme.accent : Theme.text;
+        font-size: 10px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Row of exclusive choices.
+export component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    callback picked(int);
+    height: 18px;
+    HorizontalLayout {
+        spacing: 2px;
+        for o[i] in root.options: Pill {
+            label: o;
+            active: i == root.current;
+            clicked => { root.picked(i); }
+        }
+    }
+}

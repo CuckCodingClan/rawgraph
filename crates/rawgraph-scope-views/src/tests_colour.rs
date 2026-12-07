@@ -44,25 +44,27 @@ fn mono(st: PrepareSettings) -> PrepareSettings {
     PrepareSettings { colourise: false, ..st }
 }
 
-/// Hashes of the prepared pixels of the last version without Colorize (recorded before the
-/// change with the then default `colourise: false`): the Colorize-off look must stay
-/// byte-identical. `(picture, case, hashes of waveform pixels / edges, parade, vectorscope,
+/// Hashes of the prepared pixels with Colorize off. Waveform luma / RGB overlay, vectorscope and
+/// histogram are byte-identical to the version before Colorize existed. Since `6f4090d` (per-pane
+/// Colorize of the Slint scopes) "off" also means a monochrome trace for the parade planes and the
+/// single-channel waveform (`LUMA_TINT` instead of the R/G/B/Cb/Cr tints), so the `pa=` hashes and
+/// the `red` waveform hashes were re-recorded then; nothing else moved. `(picture, case, hashes of waveform pixels / edges, parade, vectorscope,
 /// histogram counts)`.
 const MONO_HASHES: &[(&str, &str, &str)] = &[
-    ("bars", "default", "wf=5439c152dc685330/5791726c2c435025 pa=ecde75a7a159d6bd vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
-    ("bars", "noglow", "wf=54617415de902325/5791726c2c435025 pa=d0a37a510db16b25 vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
-    ("bars", "overlay", "wf=f35610236f88f7ff/0e1f529b67e06e25 pa=94917c6e47178066 vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
-    ("bars", "red", "wf=b0ea52a9ea4b73d1/e4815cbcb3af5f25 pa=ecde75a7a159d6bd vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
-    ("bars", "yrgb", "wf=5439c152dc685330/5791726c2c435025 pa=644e452754f3482d vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
-    ("bars", "ycbcr", "wf=731aead5ec357844/5791726c2c435025 pa=5b14d9596a591425 vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
-    ("bars", "step3", "wf=166e9297187ee114/d2fafae4291b97a7 pa=a972c57fe5358182 vs=3c4931db2c641866 hi=79574a3cd6c4eb69"),
-    ("photo", "default", "wf=32d4b679f8eb17a4/7da144b97d054b25 pa=100b6d89289c1fa2 vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
-    ("photo", "noglow", "wf=90a5fbcaae33c9df/7da144b97d054b25 pa=3529c80719b2b3a0 vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
-    ("photo", "overlay", "wf=e27ca4bd515776a4/7da144b97d054b25 pa=aa80350c68123ed1 vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
-    ("photo", "red", "wf=492fc7d9cdb422b1/7da144b97d054b25 pa=100b6d89289c1fa2 vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
-    ("photo", "yrgb", "wf=32d4b679f8eb17a4/7da144b97d054b25 pa=e679724ea7d4a6c6 vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
-    ("photo", "ycbcr", "wf=8774f16477c8b94e/7da144b97d054b25 pa=86ba5b47a719a207 vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
-    ("photo", "step3", "wf=841db1c74b6e5646/7da144b97d054b25 pa=caa48ff430265273 vs=e12b875eef4a62d5 hi=c9ab212f33331137"),
+    ("bars", "default", "wf=5439c152dc685330/5791726c2c435025 pa=1402f763a26718d5 vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
+    ("bars", "noglow", "wf=54617415de902325/5791726c2c435025 pa=9aac3e16141a7b25 vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
+    ("bars", "overlay", "wf=f35610236f88f7ff/0e1f529b67e06e25 pa=5146684d349f5eb0 vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
+    ("bars", "red", "wf=f6b0a4cae86bfdb0/e4815cbcb3af5f25 pa=1402f763a26718d5 vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
+    ("bars", "yrgb", "wf=5439c152dc685330/5791726c2c435025 pa=fe633b5b92144445 vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
+    ("bars", "ycbcr", "wf=731aead5ec357844/5791726c2c435025 pa=2976073b2c88f609 vs=9fdc164735d946d6 hi=9495f3aa9ce118a5"),
+    ("bars", "step3", "wf=166e9297187ee114/d2fafae4291b97a7 pa=ce366c1c34261b59 vs=3c4931db2c641866 hi=79574a3cd6c4eb69"),
+    ("photo", "default", "wf=32d4b679f8eb17a4/7da144b97d054b25 pa=7699951024a9d9eb vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
+    ("photo", "noglow", "wf=90a5fbcaae33c9df/7da144b97d054b25 pa=891c61d1ae8c3911 vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
+    ("photo", "overlay", "wf=e27ca4bd515776a4/7da144b97d054b25 pa=02ab0eb08a3f7c31 vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
+    ("photo", "red", "wf=628b0c2e45b407bb/7da144b97d054b25 pa=7699951024a9d9eb vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
+    ("photo", "yrgb", "wf=32d4b679f8eb17a4/7da144b97d054b25 pa=5a4196d0a44882f7 vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
+    ("photo", "ycbcr", "wf=8774f16477c8b94e/7da144b97d054b25 pa=b92f88e514a69298 vs=4489eb484f07ea55 hi=dffb56dec19b44b2"),
+    ("photo", "step3", "wf=841db1c74b6e5646/7da144b97d054b25 pa=157a57b4546e1b98 vs=e12b875eef4a62d5 hi=c9ab212f33331137"),
 ];
 
 fn hash_line(p: &PreparedScopes) -> String {
@@ -86,7 +88,7 @@ fn hash_line(p: &PreparedScopes) -> String {
 }
 
 #[test]
-fn colorize_off_reproduces_the_previous_pixels() {
+fn colorize_off_pixels_are_stable() {
     let imgs = [("bars", patterns::color_bars(256, 64, 0.75)), ("photo", photo(512, 128))];
     let cases: Vec<(&str, PrepareSettings)> = vec![
         ("default", PrepareSettings::default()),

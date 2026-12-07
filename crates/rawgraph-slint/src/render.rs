@@ -1,0 +1,683 @@
+//! Render worker: the UI thread sends the newest (graph, node, image); the worker drops everything
+//! but the latest request and renders it. With a GPU the base is evaluated on the CPU once per
+//! image, uploaded, the tail chain and the display transform run on the GPU into a texture, and
+//! the UI thread wraps that texture in a `slint::Image` (no pixel copies). Without a GPU, or when
+//! the GPU path fails, the picture is evaluated and display-transformed on the CPU.
+//! Results come back through the Slint event loop.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
+use std::cell::RefCell;
+use std::rc::Rc;
+use rawgraph_core::color::DisplayProfile;
+use std::time::Instant;
+
+use rawgraph_core::{Graph, ImageId, NodeId};
+use rawgraph_engine::{CancelToken, Evaluator, ImageProvider};
+use rawgraph_gpu::GpuContext;
+use rawgraph_scopes::{DisplayTransform, ToneMap};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+
+use crate::gpu::{gpu_nodes, gpu_tone, BaseKey, GpuViewer};
+use crate::provider::Provider;
+use crate::MainWindow;
+
+type ImageSink = Box<dyn Fn(Image)>;
+type RenderHook = Rc<dyn Fn()>;
+thread_local! {
+    static SECONDARY_SINK: RefCell<Option<ImageSink>> = const { RefCell::new(None) };
+    static RENDER_HOOK: RefCell<Option<RenderHook>> = const { RefCell::new(None) };
+}
+
+fn viewer_profile() -> &'static Mutex<DisplayProfile> {
+    static PROFILE: OnceLock<Mutex<DisplayProfile>> = OnceLock::new();
+    PROFILE.get_or_init(|| Mutex::new(DisplayProfile::srgb()))
+}
+
+static PROFILE_OVERRIDE: AtomicBool = AtomicBool::new(false);
+
+/// While the viewer lives in a window of its own the picture is made for THAT window's display: its profile replaces
+/// the main window's. `None` gives the main window's profile back.
+pub fn set_viewer_override(p: Option<DisplayProfile>) {
+    match p {
+        Some(p) => {
+            PROFILE_OVERRIDE.store(true, Ordering::SeqCst);
+            apply_viewer_profile(p);
+        }
+        None => {
+            if PROFILE_OVERRIDE.swap(false, Ordering::SeqCst) {
+                crate::display_profile::renotify();
+            }
+        }
+    }
+}
+
+/// The main window's profile (ignored while another window's profile is in use).
+pub fn set_viewer_profile(p: DisplayProfile) {
+    if !PROFILE_OVERRIDE.load(Ordering::SeqCst) {
+        apply_viewer_profile(p);
+    }
+}
+
+fn apply_viewer_profile(p: DisplayProfile) {
+    {
+        let mut current = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner);
+        // The watcher reports the profile once at start (and on every poll that sees a change):
+        // the same profile again must not restart the render that is running.
+        if *current == p {
+            return;
+        }
+        *current = p;
+    }
+    RENDER_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() { hook(); }
+    });
+}
+
+pub fn set_render_hook(f: impl Fn() + 'static) {
+    RENDER_HOOK.with(|hook| *hook.borrow_mut() = Some(Rc::new(f)));
+}
+
+#[allow(dead_code)] // Called by the clean-feed window when that branch is integrated.
+pub fn set_secondary_sink(f: impl Fn(Image) + 'static) {
+    SECONDARY_SINK.with(|sink| *sink.borrow_mut() = Some(Box::new(f)));
+}
+
+fn secondary_pixels(profile: Option<&DisplayProfile>, rgba: &[u8]) -> Option<Vec<u8>> {
+    profile.map(|p| {
+        let mut pixels = rgba.to_vec();
+        p.convert_srgb8(&mut pixels);
+        pixels
+    })
+}
+
+pub struct Request {
+    pub generation: u64,
+    pub graph: Graph,
+    pub node: NodeId,
+    pub image: ImageId,
+    /// Input port of `node` whose mask is tinted red over the picture (View > Show mask overlay).
+    overlay: Option<usize>,
+    cancel: CancelToken,
+}
+
+/// Everything a finished frame depends on. A request equal to the previous one is dropped: timers
+/// (Live Capture frames of another node, the display-profile watcher, the clean feed) asked for the
+/// same picture again, and each repeat cancelled the full-resolution render before it finished, so
+/// the viewer stayed on the preview and the scopes never got a frame.
+#[derive(Clone, PartialEq)]
+struct RequestKey {
+    graph: Graph,
+    node: NodeId,
+    image: ImageId,
+    /// Changes with every Live Capture frame of `image` (0 for a photo).
+    revision: u64,
+    profile: DisplayProfile,
+    secondary: Option<DisplayProfile>,
+    /// Scope sampling step (a frequency scope needs every pixel: a new render).
+    step: usize,
+    /// Moves when a LUT file was loaded, changed on disk or reloaded (`rawgraph_core::lut::generation`).
+    lut: u64,
+    /// Settings > Renderer > CPU only (the same picture is made again on the other path).
+    cpu_only: bool,
+    /// Settings > View tone.
+    tone: ToneMap,
+    /// Mask overlay port: switching the overlay on or off must render (the mask is a part of the frame).
+    overlay: Option<usize>,
+}
+
+pub struct Renderer {
+    tx: mpsc::Sender<Request>,
+    last: Mutex<Option<RequestKey>>,
+    provider: Arc<Provider>,
+    generation: Arc<AtomicU64>,
+    /// Node and image of the newest request (an older frame of the same picture may still be shown).
+    wanted: Arc<Mutex<Option<(NodeId, ImageId)>>>,
+    secondary: Arc<Mutex<Option<DisplayProfile>>>,
+    cancel: Mutex<Option<CancelToken>>,
+    ui: slint::Weak<MainWindow>,
+    stages: Arc<Mutex<(u64, u8)>>,
+    /// Newest generation whose frame (or error) was delivered; below `generation` a render is pending.
+    delivered: Arc<AtomicU64>,
+}
+
+/// Whether a finished frame may replace the picture. The newest request always may. An older frame
+/// of the SAME node and image may too, but never one older than what is already shown: while a
+/// slider is dragged every request is superseded before its frame is done, and dropping every
+/// superseded frame showed nothing until the mouse stopped. A frame of another node/image is dropped.
+pub fn should_deliver(shown: &AtomicU64, latest: u64, generation: u64, same_target: bool) -> bool {
+    same_target && generation <= latest && shown.fetch_max(generation, Ordering::SeqCst) <= generation
+}
+
+fn is_new_request(last: Option<&RequestKey>, next: &RequestKey) -> bool {
+    last != Some(next)
+}
+
+/// One cancel token per target (node, image). A request for another target cancels the old token
+/// and gets a new one; a request for the SAME target shares the existing token, so a superseded
+/// request of the same picture (slider drag, Live Capture) is left to finish (its frame is still
+/// delivered, see `should_deliver`) and a later target change or `clear_target` cancels every one
+/// of them, however many were queued.
+fn target_token(slot: &Mutex<Option<CancelToken>>, target_changed: bool) -> CancelToken {
+    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    match slot.as_ref() {
+        Some(t) if !target_changed && !t.is_cancelled() => t.clone(),
+        _ => {
+            if let Some(old) = slot.take() { old.cancel(); }
+            let t = CancelToken::new();
+            *slot = Some(t.clone());
+            t
+        }
+    }
+}
+
+/// A cancelled request that still produced a picture is delivered (the target check on the UI
+/// thread drops it when the picture is no longer wanted); a cancelled one that failed is dropped
+/// (its error is only "cancelled").
+fn drop_after_render<T, E>(cancelled: bool, result: &Result<T, E>) -> bool {
+    cancelled && result.is_err()
+}
+
+fn accept_stage(shown: (u64, u8), generation: u64, stage: u8, same_target: bool) -> bool {
+    same_target && (generation, stage) >= shown
+}
+
+/// The mask on input `port` of the rendered node as red RGBA8 pixels `(width, height, rgba)` (the
+/// luminance of the control image, as the egui overlay does).
+fn mask_pixels(eval: &mut Evaluator, req: &Request, port: usize, provider: &Provider) -> Option<(u32, u32, Vec<u8>)> {
+    let map = eval.eval_control_image(&req.graph, req.node, port, req.image, provider, &req.cancel).ok().flatten()?;
+    let [r, g, b] = rawgraph_core::color::AP1_LUMA;
+    let luma: Vec<f32> = map.data().as_chunks::<4>().0.iter().map(|p| r * p[0] + g * p[1] + b * p[2]).collect();
+    Some((map.width(), map.height(), crate::overlay::mask_rgba(&luma)))
+}
+
+/// After this many GPU failures in a row the worker stays on the CPU.
+const MAX_GPU_FAILURES: u32 = 3;
+
+/// Which path made a frame (the status text names it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    Gpu,
+    Cpu,
+}
+
+static CPU_ONLY: AtomicBool = AtomicBool::new(false);
+static GPU_PRESENT: AtomicBool = AtomicBool::new(false);
+static TONE: AtomicU8 = AtomicU8::new(TONE_ACES);
+
+/// View tone indices of the Settings window (egui `ViewTone::ALL` order).
+pub const TONE_ACES: u8 = 2;
+
+/// Settings > Renderer: with true the viewer never uses the GPU path (egui `RendererMode::Cpu`).
+pub fn set_cpu_only(on: bool) {
+    CPU_ONLY.store(on, Ordering::Relaxed);
+}
+
+pub fn cpu_only() -> bool {
+    CPU_ONLY.load(Ordering::Relaxed)
+}
+
+/// True when the render worker has a GPU viewer (false with the software Slint backend).
+pub fn gpu_present() -> bool {
+    GPU_PRESENT.load(Ordering::Relaxed)
+}
+
+/// Settings > View tone (session only, like egui): 0 Clip, 1 Soft highlights, 2 ACES 2.0.
+pub fn set_tone(index: u8) {
+    TONE.store(index.min(TONE_ACES), Ordering::Relaxed);
+}
+
+pub fn tone() -> ToneMap {
+    tone_of(TONE.load(Ordering::Relaxed))
+}
+
+pub fn tone_of(index: u8) -> ToneMap {
+    match index {
+        0 => ToneMap::Clip,
+        1 => ToneMap::SoftHighlights,
+        _ => ToneMap::Aces2,
+    }
+}
+
+/// Counts consecutive GPU failures; a lost device or `MAX_GPU_FAILURES` in a row switches the
+/// GPU off for the rest of the session. A success resets the count.
+#[derive(Default, Debug)]
+pub struct GpuGate {
+    failures: u32,
+    off: bool,
+}
+
+impl GpuGate {
+    pub fn usable(&self) -> bool {
+        !self.off
+    }
+
+    pub fn success(&mut self) {
+        self.failures = 0;
+    }
+
+    pub fn failure(&mut self, device_lost: bool) {
+        self.failures += 1;
+        if device_lost || self.failures >= MAX_GPU_FAILURES {
+            self.off = true;
+        }
+    }
+}
+
+enum Frame {
+    /// A texture rendered on the GPU (`Send`; the `Image` is built on the UI thread).
+    Gpu { texture: wgpu::Texture, secondary: Option<wgpu::Texture>, width: u32, height: u32 },
+    Cpu { width: u32, height: u32, rgba: Vec<u8>, secondary: Option<Vec<u8>>, note: Option<String> },
+}
+
+enum GpuOutcome {
+    Frame(Frame),
+    /// Evaluation (not the GPU) failed: report it, do not fall back.
+    Error(String),
+    /// The GPU failed or is unsuitable for this picture: use the CPU for this frame.
+    Fallback(String),
+}
+
+struct Worker {
+    eval: Evaluator,
+    viewer: Option<GpuViewer>,
+    gate: GpuGate,
+    secondary_profile: Option<(DisplayProfile, rawgraph_gpu::GpuDisplayProfile)>,
+}
+
+impl Worker {
+    fn render(&mut self, req: &Request, provider: &Provider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<(Frame, Path), String> {
+        let mut note = None;
+        if self.viewer.is_some() && self.gate.usable() && !cpu_only() {
+            match self.render_gpu(req, provider, profile, secondary) {
+                GpuOutcome::Frame(f) => {
+                    self.gate.success();
+                    return Ok((f, Path::Gpu));
+                }
+                GpuOutcome::Error(e) => return Err(e),
+                GpuOutcome::Fallback(reason) => {
+                    let lost = self.viewer.as_ref().is_some_and(GpuViewer::device_lost);
+                    self.gate.failure(lost);
+                    if let Some(v) = self.viewer.as_mut() {
+                        v.reset();
+                    }
+                    eprintln!("GPU path failed, using the CPU for this frame: {reason}");
+                    note = Some(format!("GPU failed: {reason}"));
+                }
+            }
+        }
+        self.render_cpu(req, provider, note, profile, secondary).map(|f| (f, Path::Cpu))
+    }
+
+    fn render_cpu(&mut self, req: &Request, provider: &Provider, note: Option<String>, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<Frame, String> {
+        let img = self.eval.eval_image(&req.graph, req.node, req.image, provider, &req.cancel).map_err(|e| e.to_string())?;
+        let (display, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: tone() }.apply_with_rgba8(&img);
+        crate::scopes::submit(display, 1);
+        let secondary = secondary_pixels(secondary, &rgba);
+        profile.convert_srgb8(&mut rgba);
+        Ok(Frame::Cpu { width: img.width(), height: img.height(), rgba, secondary, note })
+    }
+
+    fn render_gpu(&mut self, req: &Request, provider: &Provider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> GpuOutcome {
+        let Some(viewer) = self.viewer.as_mut() else { return GpuOutcome::Fallback("no GPU".into()) };
+        if let Err(e) = viewer.set_profile(profile) { return GpuOutcome::Fallback(e.to_string()); }
+        if let Some(p) = secondary {
+            if self.secondary_profile.as_ref().is_none_or(|(old, _)| old != p) {
+                match viewer.make_profile(p) {
+                    Ok(gpu) => self.secondary_profile = Some((p.clone(), gpu)),
+                    Err(e) => return GpuOutcome::Fallback(e.to_string()),
+                }
+            }
+        } else { self.secondary_profile = None; }
+        let cancel = &req.cancel;
+        let plan = match self.eval.plan_tail_gpu(&req.graph, req.node, req.image, provider) {
+            Ok(p) => p,
+            Err(e) => return GpuOutcome::Error(e.to_string()),
+        };
+        let key = BaseKey { image: req.image, fingerprint: plan.base_fingerprint };
+        if !viewer.has_base(&key) {
+            let base = match self.eval.eval_base(&req.graph, &plan, req.image, provider, cancel) {
+                Ok(b) => b,
+                Err(e) => return GpuOutcome::Error(e.to_string()),
+            };
+            if let Err(e) = viewer.set_base(key, &base) {
+                return GpuOutcome::Fallback(e.to_string());
+            }
+        }
+        // The edge-aware base of a local tone operation is estimated on the CPU and cached by id.
+        let mut grids = Vec::with_capacity(plan.ops.len());
+        for (i, op) in plan.ops.iter().enumerate() {
+            if matches!(op, rawgraph_engine::TailOp::LocalTone { .. }) {
+                match self.eval.tail_grid(&req.graph, &plan, i, req.image, provider, cancel) {
+                    Ok(g) => grids.push(Some(g)),
+                    Err(e) => return GpuOutcome::Error(e.to_string()),
+                }
+            } else {
+                grids.push(None);
+            }
+        }
+        let Some((width, height)) = viewer.base_size() else { return GpuOutcome::Fallback("no base on the GPU".into()) };
+        let nodes = match gpu_nodes(&plan.ops, &grids, (width, height)) {
+            Ok(n) => n,
+            Err(e) => return GpuOutcome::Fallback(e.to_string()),
+        };
+        match viewer.render(&nodes, 0.0, gpu_tone(tone())) {
+            Ok(texture) => {
+                // SCOPES HOOK (GPU frames): the texture has no CPU copy, so the scopes get the
+                // display-encoded picture sampled on the GPU at every 2nd pixel (FAST_STEP), or at
+                // every pixel while a frequency scope is visible (it measures the real picture).
+                let step = crate::scopes::sample_step();
+                match viewer.scope_samples(0.0, gpu_tone(tone()), step as u32) {
+                    Ok(display) => crate::scopes::submit(display, step),
+                    Err(e) => eprintln!("GPU scope readback failed (scopes not updated for this frame): {e}"),
+                }
+                let secondary = if let Some((_, p)) = self.secondary_profile.as_ref() {
+                    match viewer.render_secondary(p) {
+                        Ok(texture) => Some(texture),
+                        Err(e) => return GpuOutcome::Fallback(e.to_string()),
+                    }
+                } else { None };
+                GpuOutcome::Frame(Frame::Gpu { texture, secondary, width, height })
+            }
+            Err(e) => GpuOutcome::Fallback(e.to_string()),
+        }
+    }
+}
+
+impl Renderer {
+    /// `gpu` is the context on the device Slint renders with (see `gpu::GpuSetup`); `None` renders
+    /// on the CPU only.
+    pub fn spawn(provider: Arc<Provider>, ui: slint::Weak<MainWindow>, gpu: Option<Arc<GpuContext>>) -> Self {
+        let (tx, rx) = mpsc::channel::<Request>();
+        GPU_PRESENT.store(gpu.is_some(), Ordering::Relaxed);
+        let provider_key = provider.clone();
+        let generation = Arc::new(AtomicU64::new(0));
+        let latest = generation.clone();
+        let wanted: Arc<Mutex<Option<(NodeId, ImageId)>>> = Arc::new(Mutex::new(None));
+        let shown_gen = Arc::new(AtomicU64::new(0));
+        let delivered = shown_gen.clone();
+        let wanted_ui = wanted.clone();
+        let secondary = Arc::new(Mutex::new(None::<DisplayProfile>));
+        let secondary_worker = secondary.clone();
+        let ui_request = ui.clone();
+        let stage_shown = Arc::new(Mutex::new((0u64, 0u8)));
+        let stages_ui = stage_shown.clone();
+        std::thread::Builder::new()
+            .name("rawgraph-render".into())
+            .spawn(move || {
+                let mut worker = Worker { eval: Evaluator::new(), viewer: gpu.map(GpuViewer::new), gate: GpuGate::default(), secondary_profile: None };
+                let mut preview_eval = Evaluator::new();
+                while let Ok(mut req) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        req = newer;
+                    }
+                    if latest.load(Ordering::SeqCst) != req.generation {
+                        continue;
+                    }
+                    let start = Instant::now();
+                    let profile = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    let secondary = secondary_worker.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(crate::display_profile::effective);
+                    // A Live Capture frame is small and arrives 30 times a second: no preview stage.
+                    let live = provider.revision(req.image) & (1 << 63) != 0;
+                    if let Some(img) = (!live).then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten().filter(|_| !req.cancel.is_cancelled()) {
+                            let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: tone() }.apply_with_rgba8(&img);
+                            profile.convert_srgb8(&mut rgba);
+                            let (w, h) = (img.width(), img.height());
+                            let (target, key, generation, stages) = (wanted.clone(), (req.node, req.image), req.generation, stage_shown.clone());
+                            let _ = ui.upgrade_in_event_loop(move |ui| {
+                                let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
+                                let mut shown = stages.lock().unwrap_or_else(PoisonError::into_inner);
+                                if accept_stage(*shown, generation, 1, same) {
+                                    *shown = (generation, 1);
+                                    ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)));
+                                    crate::workspaces::mirror_viewer_now();
+                                }
+                            });
+                    }
+                    if req.cancel.is_cancelled() { continue; }
+                    let result = worker.render(&req, provider.as_ref(), &profile, secondary.as_ref());
+                    if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
+                    // The mask overlay is best effort: a mask that cannot be computed shows nothing.
+                    let overlay = match (&result, req.overlay) {
+                        (Ok(_), Some(port)) => mask_pixels(&mut worker.eval, &req, port, provider.as_ref()),
+                        _ => None,
+                    };
+                    if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
+                    let ms = start.elapsed().as_millis();
+                    let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image));
+                    let viewed = req.graph.node(req.node).map_or("this", |n| n.kind.label());
+                    let stages = stage_shown.clone();
+                    let _ = ui.upgrade_in_event_loop(move |ui| {
+                        let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
+                        if !should_deliver(&shown, gate.load(Ordering::SeqCst), generation, same) {
+                            return;
+                        }
+                        if result.is_ok() {
+                            let mut shown = stages.lock().unwrap_or_else(PoisonError::into_inner);
+                            if !accept_stage(*shown, generation, 2, same) { return; }
+                            *shown = (generation, 2);
+                            ui.set_mask_overlay(overlay.map_or_else(Image::default, |(w, h, px)| Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h))));
+                            crate::workspaces::mirror_viewer_now();
+                        }
+                        // A frame replaces an earlier render error, but never another message ("Saved", scan summaries).
+                        let had_error = ui.get_status_warn();
+                        ui.set_status_warn(false);
+                        if result.is_ok() && had_error {
+                            ui.set_status(slint::SharedString::default());
+                        }
+                        match result {
+                            Ok((Frame::Gpu { texture, secondary, width, height }, path)) => match Image::try_from(texture) {
+                                // Slint keeps this clone of the texture alive while it shows it.
+                                Ok(image) => {
+                                    if let Some(texture) = secondary {
+                                        match Image::try_from(texture) {
+                                            Ok(image) => SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } }),
+                                            Err(e) => eprintln!("secondary GPU texture rejected by Slint: {e}"),
+                                        }
+                                    }
+                                    ui.set_photo(image);
+                                    crate::workspaces::mirror_viewer_now();
+                                    crate::capture::note_view();
+                                    crate::statusbar::frame_done(&ui, width, height, path, ms, None);
+                                }
+                                Err(e) => ui.set_status(format!("GPU texture rejected by Slint: {e}").into()),
+                            },
+                            Ok((Frame::Cpu { width, height, rgba, secondary, note }, path)) => {
+                                if let Some(pixels) = secondary {
+                                    let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, width, height));
+                                    SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } });
+                                }
+                                ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height)));
+                                crate::workspaces::mirror_viewer_now();
+                                crate::capture::note_view();
+                                crate::statusbar::frame_done(&ui, width, height, path, ms, note.as_deref());
+                            }
+                            Err(e) => {
+                                // Engine wording ("not part of the collection at node N") is jargon: say what it means.
+                                let text = if e.contains("not part of the collection") {
+                                    format!("This image is not in the collection of the {viewed} node (outside a Source folder, or filtered out on the way)")
+                                } else {
+                                    e
+                                };
+                                ui.set_status_warn(true);
+                                ui.set_status(text.into());
+                            }
+                        }
+                    });
+                }
+            })
+            .expect("spawn render thread");
+        Self { tx, last: Mutex::new(None), provider: provider_key, generation, wanted: wanted_ui, secondary, cancel: Mutex::new(None), ui: ui_request, stages: stages_ui, delivered }
+    }
+
+    /// A requested picture is still being made (status bar "rendering…").
+    pub fn pending(&self) -> bool {
+        self.generation.load(Ordering::SeqCst) > self.delivered.load(Ordering::SeqCst)
+    }
+
+    #[allow(dead_code)] // Called by the clean-feed window when integrated.
+    pub fn set_secondary(&self, profile: Option<DisplayProfile>) {
+        *self.secondary.lock().unwrap_or_else(PoisonError::into_inner) = profile;
+    }
+
+    /// Forget the last request: the next one renders even when nothing changed (a new window wants the picture).
+    pub fn invalidate(&self) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    pub fn clear_target(&self) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        if let Some(token) = self.cancel.lock().unwrap_or_else(PoisonError::into_inner).take() { token.cancel(); }
+        // The cancelled render never delivers: nothing is pending any more.
+        self.delivered.fetch_max(self.generation.load(Ordering::SeqCst), Ordering::SeqCst);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_photo(Image::default());
+            crate::workspaces::mirror_viewer_now();
+            crate::statusbar::frame_cleared(&ui);
+        }
+    }
+
+    /// Latest request wins: older queued or running ones are discarded. `overlay`: the input port of
+    /// `node` whose mask is tinted red over the picture, if any.
+    pub fn request(&self, graph: Graph, node: NodeId, image: ImageId, overlay: Option<usize>) {
+        let key = RequestKey {
+            revision: self.provider.revision(image),
+            profile: viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            secondary: self.secondary.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            step: crate::scopes::sample_step(),
+            lut: rawgraph_core::lut::generation(),
+            cpu_only: cpu_only(),
+            tone: tone(),
+            overlay,
+            graph,
+            node,
+            image,
+        };
+        {
+            let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+            if !is_new_request(last.as_ref(), &key) {
+                return;
+            }
+            *last = Some(key.clone());
+        }
+        let graph = key.graph;
+        let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = *wanted != Some((node, image));
+        *wanted = Some((node, image));
+        drop(wanted);
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let cancel = target_token(&self.cancel, changed);
+        if changed {
+            use slint::Model;
+            if let Some(ui) = self.ui.upgrade() {
+                // Another picture: the size / path / time of the old one no longer describe it.
+                crate::statusbar::frame_cleared(&ui);
+                // The tint belongs to the picture it was computed for.
+                ui.set_mask_overlay(Image::default());
+                crate::workspaces::mirror_viewer_now();
+                let gallery = ui.get_gallery();
+                let thumb = (0..gallery.row_count()).filter_map(|i| gallery.row_data(i)).find(|r| r.id as u64 == image.0 && r.has_thumb).map(|r| r.thumb);
+                if let Some(thumb) = thumb {
+                    ui.set_photo(thumb);
+                    crate::workspaces::mirror_viewer_now();
+                    *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 0);
+                } else {
+                    let weak = self.ui.clone();
+                    let target = self.wanted.clone();
+                    let stages = self.stages.clone();
+                    slint::Timer::single_shot(std::time::Duration::from_millis(150), move || {
+                        if *target.lock().unwrap_or_else(PoisonError::into_inner) == Some((node, image)) && *stages.lock().unwrap_or_else(PoisonError::into_inner) < (generation, 0) {
+                            if let Some(ui) = weak.upgrade() { ui.set_photo(Image::default()); crate::workspaces::mirror_viewer_now(); }
+                        }
+                    });
+                }
+            }
+        }
+        let _ = self.tx.send(Request { generation, graph, node, image, overlay, cancel });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeated_request_is_dropped_but_any_change_renders() {
+        let mut graph = Graph::default();
+        let node = graph.add_node(rawgraph_core::NodeKind::Exposure, [0.0, 0.0]);
+        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2, lut: 0, cpu_only: false, tone: ToneMap::Aces2, overlay: None };
+        assert!(is_new_request(None, &key));
+        assert!(!is_new_request(Some(&key), &key.clone()), "same picture again: keep the running render");
+        assert!(is_new_request(Some(&key), &RequestKey { image: ImageId(2), ..key.clone() }));
+        assert!(is_new_request(Some(&key), &RequestKey { revision: 7, ..key.clone() }), "a new Live Capture frame");
+        assert!(is_new_request(Some(&key), &RequestKey { step: 1, ..key.clone() }), "frequency scope needs every pixel");
+        assert!(is_new_request(Some(&key), &RequestKey { lut: 3, ..key.clone() }), "a LUT file was loaded or reloaded");
+        assert!(is_new_request(Some(&key), &RequestKey { cpu_only: true, ..key.clone() }), "Settings > Renderer changed");
+        assert!(is_new_request(Some(&key), &RequestKey { tone: ToneMap::Clip, ..key.clone() }), "Settings > View tone changed");
+        assert!(is_new_request(Some(&key), &RequestKey { overlay: Some(2), ..key.clone() }), "the mask overlay switched on");
+        let mut p3 = DisplayProfile::srgb();
+        p3.name = "P3".into();
+        p3.matrix[0][1] = 0.1;
+        assert!(is_new_request(Some(&key), &RequestKey { profile: p3, ..key.clone() }));
+        let mut edited = graph;
+        edited.node_mut(node).unwrap().set_param("ev", ImageId(1), 1.0);
+        assert!(is_new_request(Some(&key), &RequestKey { graph: edited, ..key.clone() }), "an edit");
+    }
+
+    #[test]
+    fn no_secondary_profile_produces_no_secondary_pixels() {
+        assert!(secondary_pixels(None, &[255, 0, 0, 255]).is_none());
+        assert_eq!(secondary_pixels(Some(&DisplayProfile::srgb()), &[255, 0, 0, 255]), Some(vec![255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn superseded_frames_of_the_same_picture_are_shown_in_order() {
+        let shown = AtomicU64::new(0);
+        assert!(should_deliver(&shown, 5, 3, true), "a slider drag keeps showing frames");
+        assert!(should_deliver(&shown, 5, 4, true));
+        assert!(!should_deliver(&shown, 5, 3, true), "never go back to an older frame");
+        assert!(!should_deliver(&shown, 6, 5, false), "another image or node is dropped");
+        assert!(!should_deliver(&shown, 6, 6, false), "even the newest generation must match the wanted target");
+        assert!(should_deliver(&shown, 6, 6, true));
+    }
+
+    #[test]
+    fn stages_and_cancellation_follow_the_current_request() {
+        assert!(accept_stage((3, 0), 3, 1, true));
+        assert!(!accept_stage((3, 0), 3, 1, false));
+        assert!(accept_stage((3, 1), 3, 2, true));
+        assert!(!accept_stage((3, 2), 3, 1, true));
+        let slot = Mutex::new(None);
+        let first = target_token(&slot, true);
+        let second = target_token(&slot, false);
+        assert!(!first.is_cancelled(), "same picture: the running render finishes and is delivered");
+        for _ in 0..20 { target_token(&slot, false); }
+        let third = target_token(&slot, true);
+        assert!(first.is_cancelled() && second.is_cancelled(), "another picture: every older render is cancelled, however many were queued");
+        assert!(!third.is_cancelled());
+        let cleared = slot.lock().unwrap().take().unwrap();
+        cleared.cancel();
+        assert!(third.is_cancelled());
+        assert!(drop_after_render(true, &Err::<(), _>("cancelled")));
+        assert!(!drop_after_render(true, &Ok::<_, ()>(1)), "a finished superseded frame is delivered");
+        assert!(!drop_after_render(false, &Err::<(), _>("real error")), "a real error is shown");
+    }
+
+    #[test]
+    fn gate_switches_off_after_repeated_failures_or_a_lost_device() {
+        let mut g = GpuGate::default();
+        assert!(g.usable());
+        g.failure(false);
+        g.failure(false);
+        g.success();
+        g.failure(false);
+        g.failure(false);
+        assert!(g.usable(), "a success resets the count");
+        g.failure(false);
+        assert!(!g.usable());
+        let mut lost = GpuGate::default();
+        lost.failure(true);
+        assert!(!lost.usable());
+    }
+}

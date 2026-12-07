@@ -46,6 +46,7 @@ See the [RawGraph design rules](../README.md#design-rule-dimensions-and-position
 - [ ] Source/folder and image-sequence nodes; metadata filter/split nodes with multiple named ranges and explicit unmatched handling.
 - [ ] Analysis filters for image measures such as brightness; make heuristic nature clear. Support configurable flash-related filtering.
 - [ ] Merge/collect and export nodes with defined ordering, duplicate, partial-failure, and retry behavior.
+- [ ] Virtual Webcam output node: publish the graph result live as a virtual camera device that video-call and streaming apps (Teams, Zoom, OBS, browsers) can select, e.g. a Live Capture source graded through the graph. Windows first (Media Foundation virtual camera, Windows 11 `MFCreateVirtualCamera`; check the Windows 10 fallback), later macOS (CoreMediaIO camera extension) and Linux (v4l2loopback). Defined output size, frame rate and SDR encoding (display transform applied, like the viewer), explicit Start/Stop with nothing published until started, and behaviour when the graph cannot keep up (repeat the last frame).
 - [ ] Rust graph evaluator with validation, bounded scheduling, progress, cancellation, caching, logs, and reproducible execution.
 - [ ] Demonstrate end-to-end: folder → ISO ranges → separate noise-reduction settings → merge → export.
 
@@ -56,6 +57,10 @@ See the [RawGraph design rules](../README.md#design-rule-dimensions-and-position
 - [ ] Add All- and Individual-mode adjustment nodes; persist Individual parameters per image identity and verify sequential composition without flattening edits.
 - [ ] Extend per-pixel image controls to more effects and add composable curve/range remapping.
 - [ ] Establish camera/lens profile and color-managed preview/export strategy using ACES and a 32-bit floating-point pipeline; validate HDR scopes, display transforms, and HDR export.
+- [x] Frequency scope (radial spectrum, noise floor per channel, resolution marker, 2D spectrum; measured on the analysed preview at every pixel).
+  - [ ] Detail-map overlay in the viewer.
+  - [ ] A/B curve overlay before/after a node.
+  - [ ] Region-of-interest analysis at full resolution.
 - [ ] Implement histogram, waveform, RGB parade, and vectorscope in the Rust rendering path; define sampling, modes, scales, color-space interpretation, and update behavior.
 - [ ] Verify scope values against generated reference patterns and high-bit-depth inputs; compare capabilities and workflow with DaVinci Resolve.
 - [ ] Compare RAW output against selected reference converters; document camera-specific limitations rather than claiming unverified parity.
@@ -91,6 +96,7 @@ crates/
   rawgraph-gpu/                # GPU pixel path (wgpu): display transform and pointwise operations, verified
                                #   against the CPU reference; used by the application's interactive preview
   rawgraph-app/                # Desktop application (eframe/egui 0.37, wgpu)
+  rawgraph-slint/              # Slint frontend, migration in progress (docs/slint-migration.md)
 docs/offene-punkte.md          # Open questions and open points (German)
 docs/project-format.md         # Project file format 3: schema, migration, revisions, conflict rule
 packaging/                     # Script that builds the distributable folder and zip (static runtime, licences)

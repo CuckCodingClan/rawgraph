@@ -35,7 +35,7 @@ fn ours(img: &ImageBuf, ev: f32) -> (f32, f32) {
             *v *= g;
         }
     }
-    let d = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::AcesFit }.apply(&scaled);
+    let d = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply(&scaled);
     stats(luma_linear(d.rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2]])))
 }
 

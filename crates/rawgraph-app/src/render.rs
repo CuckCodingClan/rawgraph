@@ -22,7 +22,7 @@ use rawgraph_scope_views::{PrepareSettings, PreparedScopes};
 use rawgraph_scopes::DisplayImage;
 
 use crate::frames::OverlayFrame;
-use crate::gpu_path::{BaseKey, Preloader, RenderPath, RendererMode, REASON_CROP_TOOL, REASON_MASK_OVERLAY};
+use crate::gpu_path::{is_live_revision, BaseKey, Preloader, RenderPath, RendererMode, REASON_CROP_TOOL, REASON_MASK_OVERLAY};
 use crate::gpu_real::{GpuSetup, RealBackend};
 use crate::gpu_session::{gpu_tone, Backend, Begin, DisplayArgs, GpuPicture, GpuSession, Preloaded, Shown};
 use crate::session::ViewSettings;
@@ -135,9 +135,23 @@ pub struct HistogramReply {
 /// Exact scopes of the resting picture (sent once after the requests stopped).
 pub struct Refined {
     pub generation: u64,
+    /// Coarse reading of a frame of a live source, sent right after that frame. It stays valid
+    /// while newer frames are shown (a stream is always a frame ahead), see [`accept_refined`].
+    pub live: bool,
     pub prepared: PreparedScopes,
     pub step: usize,
     pub scopes_ms: f32,
+}
+
+/// Pixel step of the scopes of a live frame: coarse enough to be read and drawn within a frame.
+pub const LIVE_SCOPE_STEP: usize = 4;
+
+/// Whether a reading for `generation` is shown while `shown` is on screen and `applied` was the
+/// generation of the last reading used. An exact reading only fits the frame on screen; a live
+/// reading is also taken when it is for an older frame, as long as it is newer than what the
+/// scopes show already (otherwise a stream would drop nearly every reading).
+pub fn accept_refined(generation: u64, live: bool, shown: u64, applied: u64) -> bool {
+    generation == shown || (live && generation < shown && generation > applied)
 }
 
 pub enum Reply {
@@ -245,6 +259,8 @@ pub struct Renderer {
     shown: Arc<AtomicU64>,
     /// Exact scopes that arrived for the frame on screen.
     refined: Option<Box<Refined>>,
+    /// Generation of the last reading handed out by `take_refined`.
+    refined_applied: u64,
     dumped: Option<(PathBuf, Result<(), String>)>,
     histogram: Option<Box<HistogramReply>>,
 }
@@ -290,7 +306,7 @@ impl Renderer {
             .name("rawgraph-render".into())
             .spawn(move || worker(worker_rx, worker_tx, provider, ctx, session, no_gpu_reason, mode, shown_for_worker, ready))
             .ok();
-        Self { tx, rx, gate: FrameGate::default(), cancel: CancelToken::new(), handle, shown, refined: None, dumped: None, histogram: None }
+        Self { tx, rx, gate: FrameGate::default(), cancel: CancelToken::new(), handle, shown, refined: None, refined_applied: 0, dumped: None, histogram: None }
     }
 
     /// Queues a CPU render (the compare view); any evaluation still running for an older request
@@ -338,8 +354,7 @@ impl Renderer {
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
                 Reply::Refined(r) => {
-                    // Exact scopes only belong to the frame that is on screen.
-                    if r.generation == self.gate.shown() {
+                    if accept_refined(r.generation, r.live, self.gate.shown(), self.refined_applied) {
                         self.refined = Some(r);
                     }
                 }
@@ -352,7 +367,10 @@ impl Renderer {
                 other => {
                     if self.gate.accept(other.generation()) {
                         self.shown.store(self.gate.shown(), Ordering::Relaxed);
-                        self.refined = None;
+                        // A live reading outlives the next frame (see `accept_refined`).
+                        if self.refined.as_ref().is_some_and(|r| !r.live) {
+                            self.refined = None;
+                        }
                         latest = Some(other);
                     }
                 }
@@ -363,7 +381,9 @@ impl Renderer {
 
     /// The exact scopes that arrived after the frame on screen.
     pub fn take_refined(&mut self) -> Option<Box<Refined>> {
-        self.refined.take().filter(|r| r.generation == self.gate.shown())
+        let r = self.refined.take().filter(|r| accept_refined(r.generation, r.live, self.gate.shown(), self.refined_applied))?;
+        self.refined_applied = self.refined_applied.max(r.generation);
+        Some(r)
     }
 
     /// The curve histogram that arrived for the frame on screen.
@@ -414,6 +434,11 @@ enum Next {
 /// Blocks for one message (until `deadline` when given), then drains the queue and keeps only
 /// the newest render request. A dump request that follows stays queued in `stash`.
 fn next_message(rx: &Receiver<Msg>, stash: &mut Option<Msg>, deadline: Option<Instant>) -> Next {
+    // A due reading goes first: a live source keeps the queue busy, and a reading that waits for
+    // an empty queue would never run.
+    if stash.is_none() && deadline.is_some_and(|t| Instant::now() >= t) {
+        return Next::Refine;
+    }
     let first = match stash.take() {
         Some(m) => m,
         None => match deadline {
@@ -483,7 +508,9 @@ fn worker<B: Backend>(
     let mut evaluator = Evaluator::new();
     let mut stash = None;
     let mut resting: Option<RestingScopes> = None;
-    let mut cpu_resting: Option<(Instant, u64, Arc<DisplayImage>, PrepareSettings, CancelToken)> = None;
+    let mut cpu_resting: Option<(Instant, u64, Arc<DisplayImage>, PrepareSettings, CancelToken, bool)> = None;
+    // When the oldest CPU frame whose scopes are still unread arrived (see `SCOPE_MAX_WAIT`).
+    let mut cpu_pending_since: Option<Instant> = None;
     let base_ms: Cell<Option<f32>> = Cell::new(None);
     let mut preloader = Preloader::default();
     let mut job: Option<PreloadJob> = None;
@@ -510,6 +537,8 @@ fn worker<B: Backend>(
                     continue;
                 }
                 let env = Env { no_gpu_reason: &no_gpu_reason, mode, shown: shown.load(Ordering::Relaxed), base_ms: &base_ms };
+                // The frame reports this request's cache hits and misses, not running totals.
+                let counts_before = request.detail_provider.is_none().then(|| (evaluator.hits(), evaluator.misses()));
                 let mut reply = if let Some(detail) = &request.detail_provider {
                     // Its short-lived evaluator drops all intermediate float images after this frame.
                     let mut detail_evaluator = Evaluator::new();
@@ -522,13 +551,27 @@ fn worker<B: Backend>(
                 evaluator.take_notes();
                 if let Some(Reply::Frame(f)) = &mut reply {
                     f.warnings = evaluator.current_notes(&request.graph, request.node, request.image);
+                    if let Some((h, m)) = counts_before {
+                        f.hits = f.hits.saturating_sub(h);
+                        f.misses = f.misses.saturating_sub(m);
+                    }
                 }
                 if let Some(reply) = reply {
                     let gpu_frame = matches!(&reply, Reply::Frame(f) if f.path.is_gpu());
                     if let Reply::Frame(frame) = &reply {
                         if !frame.path.is_gpu() {
                             if let Some(settings) = &request.scopes {
-                                cpu_resting = Some((Instant::now() + crate::gpu_path::SCOPE_IDLE, request.generation, frame.display.clone(), settings.clone(), request.cancel.clone()));
+                                let now = Instant::now();
+                                let since = *cpu_pending_since.get_or_insert(now);
+                                // The panel's settings stay the identity of the result; the
+                                // coarse live step is applied when the scopes are analysed.
+                                let settings = settings.clone();
+                                let due = if is_live_revision(request.hints.revision) {
+                                    now
+                                } else {
+                                    (now + crate::gpu_path::SCOPE_IDLE).min(since + crate::gpu_path::SCOPE_MAX_WAIT)
+                                };
+                                cpu_resting = Some((due, request.generation, frame.display.clone(), settings, request.cancel.clone(), is_live_revision(request.hints.revision)));
                             }
                         }
                     }
@@ -537,6 +580,24 @@ fn worker<B: Backend>(
                         return;
                     }
                     ctx.request_repaint();
+                    if gpu_frame && is_live_revision(request.hints.revision) {
+                        // A stream: coarse scopes of this very frame, read right away (a small
+                        // readback), so they keep up with the picture. The exact reading follows
+                        // when the frames stop.
+                        if let (Some(g), Some(rest)) = (gpu.as_mut(), resting.as_ref()) {
+                            let t = Instant::now();
+                            let settings = live_settings(&rest.settings);
+                            let step = settings.effective_step();
+                            if let Some(mut prepared) = read_scopes(g, &settings, step, rest.generation) {
+                                prepared.settings = rest.settings.clone();
+                                let refined = Refined { generation: rest.generation, live: true, prepared, step, scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
+                                if tx.send(Reply::Refined(Box::new(refined))).is_err() {
+                                    return;
+                                }
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
                     if let Some(node) = hist {
                         if let Some(h) = histogram_reply(&mut evaluator, &request, node, provider.as_ref()) {
                             if tx.send(Reply::Histogram(Box::new(h))).is_err() {
@@ -576,12 +637,15 @@ fn worker<B: Backend>(
             Next::Refine => {
                 let now = Instant::now();
                 if cpu_resting.as_ref().is_some_and(|r| now >= r.0) {
-                    let (_, generation, display, settings, cancel) = cpu_resting.take().unwrap();
+                    let (_, generation, display, settings, cancel, live) = cpu_resting.take().unwrap();
+                    cpu_pending_since = None;
                     if !cancel.is_cancelled() {
                         let t = Instant::now();
-                        let prepared = rawgraph_scope_views::analyze_panes(&display, &settings, false);
+                        let used = if live { live_settings(&settings) } else { settings.clone() };
+                        let mut prepared = rawgraph_scope_views::analyze_panes(&display, &used, false);
+                        prepared.settings = settings.clone();
                         if !cancel.is_cancelled() {
-                            let refined = Refined { generation, prepared, step: settings.step.max(1), scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
+                            let refined = Refined { generation, live, prepared, step: used.effective_step(), scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                             if tx.send(Reply::Refined(Box::new(refined))).is_err() { return; }
                             ctx.request_repaint();
                         }
@@ -610,9 +674,10 @@ fn worker<B: Backend>(
                     continue;
                 }
                 let t = Instant::now();
-                let step = rest.settings.step.max(1);
+                // Frequency analysis needs every pixel: never subsample for it.
+                let step = rest.settings.effective_step();
                 if let Some(prepared) = read_scopes(g, &rest.settings, step, rest.generation) {
-                    let refined = Refined { generation: rest.generation, prepared, step, scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
+                    let refined = Refined { generation: rest.generation, live: false, prepared, step, scopes_ms: t.elapsed().as_secs_f32() * 1000.0 };
                     if tx.send(Reply::Refined(Box::new(refined))).is_err() {
                         return;
                     }
@@ -634,7 +699,9 @@ pub fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -
     image::save_buffer(path, rgba, width, height, image::ColorType::Rgba8).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Reads the scopes of the GPU picture at `step` and prepares them. `None` when the reading
+/// Reads the scopes of the GPU picture at `step` and prepares them. `step` is already 1 when
+/// a frequency scope is shown ([`PrepareSettings::effective_step`]); the analysis then sees the
+/// whole analysed picture. `None` when the reading
 /// failed; the picture itself is fine then.
 fn read_scopes<B: Backend>(gpu: &mut GpuSession<B>, settings: &PrepareSettings, step: usize, generation: u64) -> Option<PreparedScopes> {
     match gpu.samples(sample_step(step) as u32) {
@@ -729,6 +796,20 @@ fn run_request<B: Backend>(
     run_cpu(evaluator, req, provider, started, path, notice)
 }
 
+/// The settings a live frame is analysed with: the coarse [`LIVE_SCOPE_STEP`] (not for the
+/// Frequency scope, which always reads every pixel). Only used for the analysis: the result
+/// keeps the panel's own settings, or `ScopePanel::set_prepared` would drop it.
+fn live_settings(settings: &PrepareSettings) -> PrepareSettings {
+    let mut s = settings.clone();
+    if !s.wants_frequency() {
+        s.step = s.step.max(LIVE_SCOPE_STEP);
+        for p in &mut s.panes {
+            p.step = p.step.max(LIVE_SCOPE_STEP);
+        }
+    }
+    s
+}
+
 /// The GPU sampler agrees with the CPU `analyze` only for steps 1, 2 and 4.
 fn sample_step(step: usize) -> usize {
     match step {
@@ -804,9 +885,13 @@ fn run_gpu<B: Backend>(
     let now = Instant::now();
     let scope_step = match &req.scopes {
         Some(settings) => {
-            gpu.scopes.on_request(now, settings.step);
+            if is_live_revision(req.hints.revision) {
+                gpu.scopes.on_live_request(now);
+            } else {
+                gpu.scopes.on_request(now, settings.effective_step());
+            }
             *resting = Some(RestingScopes { generation: req.generation, settings: settings.clone() });
-            settings.step.max(1)
+            settings.effective_step()
         }
         None => {
             gpu.scopes.on_request_without_scopes(now);
@@ -986,7 +1071,7 @@ fn run_cpu(evaluator: &mut Evaluator, req: &Request, provider: &dyn ImageProvide
     } else { req.view.transform().apply_with_rgba8(&buf) };
     let notice = codec_note.or(notice);
     let display_ms = t.elapsed().as_secs_f32() * 1000.0;
-    let scope_step = req.scopes.as_ref().map_or(1, |s| s.step.max(1));
+    let scope_step = req.scopes.as_ref().map_or(1, |s| s.effective_step());
     let node_timings = evaluator.timings();
     // The overlay is best effort: a mask that cannot be computed just shows nothing.
     let overlay = req.overlay.and_then(|n| match &req.hints.overlay_frame {
@@ -1182,6 +1267,19 @@ pub fn describe_error(graph: &Graph, e: &EvalError) -> String {
 mod tests {
     use super::*;
     use rawgraph_core::NodeKind;
+
+    #[test]
+    fn exact_scopes_only_fit_the_shown_frame_but_live_ones_survive_newer_frames() {
+        // Exact reading: only for the frame on screen.
+        assert!(accept_refined(5, false, 5, 0));
+        assert!(!accept_refined(4, false, 5, 0));
+        // Live reading: also one frame behind, but never older than what the scopes show.
+        assert!(accept_refined(4, true, 5, 3));
+        assert!(!accept_refined(3, true, 5, 3), "already applied");
+        assert!(!accept_refined(2, true, 5, 3), "older than the applied reading");
+        assert!(!accept_refined(6, true, 5, 3), "a frame that is not shown yet");
+        assert!(accept_refined(5, true, 5, 4));
+    }
 
     #[test]
     fn stale_replies_are_dropped() {
@@ -1780,6 +1878,91 @@ mod tests {
         let mut session = Some(gpu);
         let f = frame_of(run(&mut session, RendererMode::Auto, &with_revision(request_for(&g, out, ImageId(2), 2, 0.5, false), prov.as_ref()), &mut ev, prov.as_ref()));
         assert!(f.path.is_gpu());
+    }
+
+    /// A panel showing a Frequency pane (2D view), as the app would request it.
+    fn frequency_2d_panel(ctx: &egui::Context, step: usize) -> rawgraph_scope_views::ScopePanel {
+        use rawgraph_scope_views::{PanelLayout, ScopeKind, ScopePanel};
+        let mut panel = ScopePanel::new();
+        panel.layout = PanelLayout::Single(ScopeKind::Frequency);
+        let mut prefs = panel.preferences();
+        prefs.panes[0].kind = ScopeKind::Frequency;
+        prefs.panes[0].style.frequency_2d = true;
+        panel.apply_preferences(&prefs);
+        panel.sample_step = step;
+        ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() }, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| panel.show(ui));
+        }).drop_without_applying_deltas();
+        panel
+    }
+
+    fn first_refined(replies: &Receiver<Reply>, live: bool) -> Box<Refined> {
+        let timeout = std::time::Duration::from_secs(30);
+        loop {
+            if let Reply::Refined(r) = replies.recv_timeout(timeout).unwrap() {
+                if r.live == live { return r; }
+            }
+        }
+    }
+
+    fn run_worker_scopes(mode: RendererMode, gpu: bool, revision: u64, settings: PrepareSettings) -> Box<Refined> {
+        let (requests, rx) = channel();
+        let (tx, replies) = channel();
+        let provider = demo_provider();
+        let graph = crate::session::demo_graph();
+        let out = output_node(&graph);
+        let thread = std::thread::spawn(move || {
+            let session = gpu.then(|| GpuSession::new(FakeBackend::new(), mode, None));
+            worker(rx, tx, provider, egui::Context::default(), session, String::new(), mode, Arc::new(AtomicU64::new(0)), None);
+        });
+        let mut req = request(&graph, out, 1, 0.0, false);
+        req.scopes = Some(settings);
+        req.hints.revision = revision;
+        let live = is_live_revision(revision);
+        requests.send(Msg::Render(req)).unwrap();
+        let refined = first_refined(&replies, live);
+        requests.send(Msg::Shutdown).unwrap();
+        thread.join().unwrap();
+        refined
+    }
+
+    #[test]
+    fn live_gpu_scopes_are_accepted_by_the_panel() {
+        let ctx = egui::Context::default();
+        let mut panel = rawgraph_scope_views::ScopePanel::new();
+        panel.sample_step = 1;
+        let settings = panel.prepare_settings();
+        let r = run_worker_scopes(RendererMode::Auto, true, 1 << 63, settings.clone());
+        assert_eq!(r.prepared.settings, settings, "the result keeps the panel's settings, not the live step");
+        panel.set_prepared(&ctx, r.prepared);
+        assert!(!panel.needs_refresh(), "the panel took the live scopes");
+    }
+
+    #[test]
+    fn live_cpu_scopes_are_accepted_by_the_panel() {
+        let ctx = egui::Context::default();
+        let mut panel = rawgraph_scope_views::ScopePanel::new();
+        let settings = panel.prepare_settings();
+        let r = run_worker_scopes(RendererMode::Cpu, false, 1 << 63, settings.clone());
+        assert_eq!(r.prepared.settings, settings);
+        assert!(r.step >= LIVE_SCOPE_STEP, "the coarse step was used for the analysis");
+        panel.set_prepared(&ctx, r.prepared);
+        assert!(!panel.needs_refresh());
+    }
+
+    #[test]
+    fn frequency_2d_scopes_reach_the_panel_texture_on_every_path() {
+        for (mode, gpu, revision) in [(RendererMode::Auto, true, 0), (RendererMode::Cpu, false, 0), (RendererMode::Auto, true, 1 << 63), (RendererMode::Cpu, false, 1 << 63)] {
+            let ctx = egui::Context::default();
+            let mut panel = frequency_2d_panel(&ctx, 1);
+            let settings = panel.prepare_settings();
+            assert!(settings.panes[0].frequency_2d);
+            let r = run_worker_scopes(mode, gpu, revision, settings);
+            assert_eq!(r.step, 1, "frequency reads every pixel");
+            panel.set_prepared(&ctx, r.prepared);
+            assert!(!panel.needs_refresh(), "{mode:?} gpu={gpu} rev={revision}");
+            assert!(panel.frequency_spectrum_shown(), "{mode:?} gpu={gpu} rev={revision}: the 2D texture is set");
+        }
     }
 
     #[test]

@@ -1,0 +1,58 @@
+export global Theme {
+    // Colours
+    out property <color> bg: #15161a;
+    out property <color> panel: #1d1e23;
+    out property <color> panel-header: #212227;
+    out property <color> viewer: #0e0f12;
+    out property <color> line: #2c2e35;
+    out property <color> hover: #2a2c33;
+    out property <color> selected: #2a3550;
+    out property <color> text: #d8dbe0;
+    out property <color> dim: #868b95;
+    out property <color> accent: #8fb4ff;
+    out property <color> warn: #e0b040;
+    // Spacing scale
+    out property <length> s1: 2px;
+    out property <length> s2: 4px;
+    out property <length> s3: 8px;
+    out property <length> s4: 12px;
+    out property <length> s5: 16px;
+    // Corner radii
+    out property <length> radius-s: 3px;
+    out property <length> radius-m: 5px;
+    out property <length> radius-l: 8px;
+    // Font sizes in logical px (a global cannot use rem; logical px follow the OS scale factor).
+    // xs 11 (headers, small caps), s 12 (readouts), m 13.5 (body), l 14.5, xl 18.
+    out property <length> font-xs: 11px;
+    out property <length> font-s: 12px;
+    out property <length> font-m: 13.5px;
+    out property <length> font-l: 14.5px;
+    out property <length> font-xl: 18px;
+    // Chrome sizes (from the font, so text never clips)
+    out property <length> bar-h: 35px;
+    out property <length> header-h: 29px;
+    out property <length> status-h: 30px;
+    out property <length> split-hit: 7px;
+}
+
+// Project Manager list row (src/projects.rs): `meta` is "2 h ago · 120 images".
+export struct ProjectRow { id: string, name: string, meta: string, active: bool, selected: bool, has-thumb: bool, thumb: image }
+// id: ImageId (project images are numbered from 1, so it fits an int). rating 0..5, flag -1 reject / 0 / 1 pick,
+// label 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
+export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool, id: int, rating: int, flag: int, label: int, missing: bool }
+// Node graph canvas (screen-space, built by graph_view.rs). role: 0 normal, 1 source, 2 sink
+export struct GNode { x: length, y: length, w: length, h: length, title-h: length, font: length, label: string, accent: color, selected: bool, bypassed: bool, role: int, summary: string, summary-y: length, summary-h: length, summary-font: length }
+export struct GStub { x: length, y: length, w: length, h: length, font: length, label: string, output: bool }
+export struct GPort { x: length, y: length, r: length, connected: bool, output: bool, label: string, font: length, label-w: length }
+export struct GWire { commands: string, selected: bool, target: bool, active: bool }
+// kind: 0 continuous, 1 choice, 2 toggle, 3 angle dial (full-turn angle), 4 colour (Generator solid colour; one picker for solid_r/g/b)
+export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string,
+    // Shown value text (decimals as in the egui editors), the Choice labels, log-scaled track.
+    text: string, choices: [string], logarithmic: bool,
+    // Behind a Timelapse node: the shown value is interpolated between keyframes, not stored for this image.
+    interpolated: bool }
+// Group Controls (src/group_controls.rs). kind: 0 section header, 1 parameter row, 2 curve editor placeholder,
+// 3 edit-mode entry, 4 edit-mode slider input row. `published` indexes the group's published list. `param` is only filled for kind 1.
+export struct GroupItem { kind: int, label: string, open: bool, bypassed: bool, published: int, param: ParamItem,
+    // Edit mode: intensity-map input of the slider (-1 none possible, 0 not added, 1 added), kinds 3 and 4.
+    input: int }

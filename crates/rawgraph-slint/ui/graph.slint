@@ -1,0 +1,419 @@
+import { Theme, GNode, GPort, GWire, GStub } from "types.slint";
+import { RgIcon, Icons } from "widgets.slint";
+
+// Everything the node graph canvas exchanges with Rust (src/graph_glue.rs, src/graph_view.rs).
+// Pointer coordinates are canvas-local; pan, zoom and hit testing live in Rust.
+export global GraphState {
+    in-out property <bool> drop-hover;
+    in-out property <length> canvas-x;
+    in-out property <length> canvas-y;
+    in-out property <length> canvas-w;
+    in-out property <length> canvas-h;
+    in property <[GNode]> nodes;
+    in property <[GPort]> ports;
+    in property <[GWire]> wires;
+    in property <[GStub]> stubs;
+    // Marching-dash path of each wire (parallel to `wires`), refreshed ~20 times a second.
+    in property <[string]> flow;
+    in property <string> preview;
+    // Rubber band (canvas px); zero width when none.
+    in property <length> band-x;
+    in property <length> band-y;
+    in property <length> band-w;
+    in property <length> band-h;
+    // Breadcrumb of the open groups; shown when there is more than the root.
+    in property <[string]> crumbs;
+    in property <bool> menu-open;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    in property <[string]> choices;
+    // Category of each choice (parallel to `choices`) and the highlighted row (Up/Down, Enter adds it).
+    in property <[string]> choice-cats;
+    in-out property <int> menu-sel;
+    // Node context menu entries, used when menu-mode is 1 (0 is the add-node list).
+    in property <[string]> node-actions;
+    in property <int> menu-mode;
+    in property <string> hint;
+    // kind: 0 down, 1 move, 2 up; button: 0 left, 1 middle, 2 right, 3 other; mods: 1 shift + 2 ctrl
+    callback pointer(int, int, length, length, int);
+    callback scrolled(length, length, length);
+    // text, ctrl, shift
+    callback key(string, bool, bool);
+    callback key-released(string);
+    callback fit;
+    callback resized(length, length);
+    callback query(string);
+    callback choose(int);
+    callback act(int);
+    callback crumb(int);
+    callback close-menu;
+}
+
+export component GraphPanel inherits Rectangle {
+    background: #17181c;
+    clip: true;
+    in-out property <bool> help-open: false;
+    function report-canvas() {
+        GraphState.canvas-x = root.absolute-position.x;
+        GraphState.canvas-y = root.absolute-position.y;
+        GraphState.canvas-w = root.width;
+        GraphState.canvas-h = root.height;
+    }
+    if GraphState.drop-hover: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: #4aab6640;
+        border-width: 2px;
+        border-color: #78e68c;
+    }
+    changed absolute-position => { root.report-canvas(); }
+    changed width => { root.report-canvas(); GraphState.resized(root.width, root.height); }
+    changed height => { root.report-canvas(); GraphState.resized(root.width, root.height); }
+    init => { root.report-canvas(); GraphState.resized(root.width, root.height); }
+
+    function button-id(b: PointerEventButton) -> int {
+        return b == PointerEventButton.left ? 0 : b == PointerEventButton.middle ? 1 : b == PointerEventButton.right ? 2 : 3;
+    }
+    function mods(m: KeyboardModifiers) -> int {
+        return (m.shift ? 1 : 0) + (m.control ? 2 : 0);
+    }
+
+    // Give the canvas the keyboard back when the add-node list or menu closes.
+    property <bool> menu-shown: GraphState.menu-open;
+    changed menu-shown => {
+        if !root.menu-shown {
+            fs.focus();
+        }
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            // Unmodified keys stay free for tools; commands need Ctrl. Space pans, Delete removes.
+            if e.text == Key.Delete || e.text == Key.Backspace || e.text == Key.Escape || e.text == Key.Tab || e.text == " " || e.modifiers.control {
+                GraphState.key(e.text, e.modifiers.control, e.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+        key-released(e) => {
+            if e.text == " " {
+                GraphState.key-released(e.text);
+                return accept;
+            }
+            return reject;
+        }
+
+        TouchArea {
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    fs.focus();
+                    GraphState.pointer(0, root.button-id(event.button), self.mouse-x, self.mouse-y, root.mods(event.modifiers));
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    GraphState.pointer(2, root.button-id(event.button), self.mouse-x, self.mouse-y, root.mods(event.modifiers));
+                }
+            }
+            moved => { GraphState.pointer(1, 0, self.mouse-x, self.mouse-y, 0); }
+            scroll-event(event) => {
+                GraphState.scrolled(self.mouse-x, self.mouse-y, event.delta-y);
+                return accept;
+            }
+        }
+
+        // Wires (below the boxes). Path commands are canvas-local, so the viewbox is the canvas.
+        for w in GraphState.wires: Path {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: w.commands;
+            stroke: w.target ? #78e68c : w.selected ? Theme.accent : w.active ? #8a93a8 : #4a4f5c;
+            stroke-width: w.target ? 4px : w.selected ? 3px : w.active ? 2.5px : 1.5px;
+        }
+        // Marching dashes only on wires that feed the viewed node (the active path).
+        for f in GraphState.flow: Path {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: f;
+            stroke: #d6e2ff;
+            stroke-width: 2.5px;
+        }
+        if GraphState.preview != "": Path {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: GraphState.preview;
+            stroke: Theme.accent;
+            stroke-width: 2px;
+        }
+
+        for s in GraphState.stubs: Rectangle {
+            x: s.x;
+            y: s.y;
+            width: s.w;
+            height: s.h;
+            background: #20232b;
+            border-radius: s.h / 2;
+            border-width: 1px;
+            border-color: #4a4f60;
+            Text {
+                x: 10px;
+                width: parent.width - 20px;
+                text: (s.output ? "→ " : "← ") + s.label;
+                color: Theme.dim;
+                font-size: s.font;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        for n in GraphState.nodes: Rectangle {
+            x: n.x;
+            y: n.y;
+            width: n.w;
+            height: n.h;
+            background: #2a2d36;
+            border-radius: 6px;
+            border-width: n.selected ? 2px : 1px;
+            border-color: n.selected ? #ffd25a : n.role == 3 ? n.accent : #3d414d;
+            opacity: n.bypassed ? 0.45 : 1.0;
+            clip: true;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: n.title-h;
+                background: n.accent;
+                Text {
+                    x: 10px;
+                    y: 0px;
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    text: n.label;
+                    color: #ffffff;
+                    font-size: n.font;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if n.summary != "": Text {
+                x: 10px;
+                y: n.summary-y;
+                width: parent.width - 20px;
+                height: n.summary-h;
+                text: n.summary;
+                color: #8a90a0;
+                font-size: n.summary-font;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        for p in GraphState.ports: Rectangle {
+            x: p.x - p.r;
+            y: p.y - p.r;
+            width: p.r * 2;
+            height: p.r * 2;
+            border-radius: p.r;
+            background: p.connected ? Theme.accent : #15161a;
+            border-width: 1px;
+            border-color: p.output ? #9bd0a8 : Theme.accent;
+        }
+        // Port labels beside their ports: inputs to the right of the left edge, outputs to the left of the right edge.
+        for p in GraphState.ports: Text {
+            visible: p.label != "" && p.font >= 9px;
+            x: p.output ? p.x - p.r * 2 - 4px - p.label-w : p.x + p.r * 2 + 4px;
+            y: p.y - p.font;
+            width: p.label-w;
+            height: p.font * 2;
+            text: p.label;
+            color: #b4b9c6;
+            font-size: p.font;
+            vertical-alignment: center;
+            horizontal-alignment: p.output ? right : left;
+            overflow: elide;
+        }
+
+        if GraphState.band-w > 0px: Rectangle {
+            x: GraphState.band-x;
+            y: GraphState.band-y;
+            width: GraphState.band-w;
+            height: GraphState.band-h;
+            background: #8fb4ff22;
+            border-width: 1px;
+            border-color: Theme.accent;
+        }
+
+        // Breadcrumb of the open groups: click an entry to go back there.
+        if GraphState.crumbs.length > 1: Rectangle {
+            x: 6px;
+            y: 6px;
+            height: 24px;
+            width: crumb-row.preferred-width;
+            border-radius: 4px;
+            background: #000000aa;
+            crumb-row := HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 6px;
+                for c[i] in GraphState.crumbs: Rectangle {
+                    width: ct.preferred-width;
+                    ct := Text {
+                        text: (i == 0 ? "" : "› ") + c;
+                        color: i == GraphState.crumbs.length - 1 ? Theme.text : Theme.accent;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { GraphState.crumb(i); } }
+                }
+            }
+        }
+        Rectangle {
+            x: root.width - 34px;
+            y: 6px;
+            width: 28px;
+            height: 24px;
+            border-radius: 4px;
+            background: fit-ta.has-hover ? Theme.line : #00000088;
+            RgIcon { source: Icons.fit; width: 14px; height: 14px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; tint: fit-ta.has-hover ? Theme.text : Theme.dim; }
+            fit-ta := TouchArea { clicked => { GraphState.fit(); } }
+        }
+        // Shortcuts: a small '?' button opens a popup instead of a run-on line.
+        Rectangle {
+            x: root.width - 66px;
+            y: 6px;
+            width: 28px;
+            height: 24px;
+            border-radius: 4px;
+            background: help-ta.has-hover || root.help-open ? Theme.line : #00000088;
+            Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: "?"; color: help-ta.has-hover || root.help-open ? Theme.text : Theme.dim; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            help-ta := TouchArea { clicked => { root.help-open = !root.help-open; } }
+        }
+        if root.help-open: Rectangle {
+            x: root.width - self.width - 6px;
+            y: 36px;
+            width: 270px;
+            height: help-text.preferred-height + 20px;
+            background: Theme.panel;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.line;
+            help-text := Text {
+                x: 10px;
+                y: 10px;
+                width: parent.width - 20px;
+                text: GraphState.hint;
+                color: Theme.text;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            TouchArea { clicked => { root.help-open = false; } }
+        }
+
+        // Add-node list (type to filter, Enter adds the top result) or the node context menu.
+        if GraphState.menu-open: Rectangle {
+            TouchArea { clicked => { GraphState.close-menu(); } }
+            menu := Rectangle {
+                x: clamp(GraphState.menu-x, 0px, max(0px, root.width - self.width));
+                y: clamp(GraphState.menu-y, 0px, max(0px, root.height - self.height));
+                width: GraphState.menu-mode == 1 ? 210px : 270px;
+                height: GraphState.menu-mode == 1 ? 8px + GraphState.node-actions.length * 26px : 38px + min(12, max(1, GraphState.choices.length)) * 24px;
+                background: Theme.panel;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.line;
+                FocusScope {
+                    key-pressed(e) => {
+                        if e.text == Key.Escape {
+                            GraphState.close-menu();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    if GraphState.menu-mode == 1: Rectangle {
+                        for a[i] in GraphState.node-actions: Rectangle {
+                            y: 4px + i * 26px;
+                            height: 26px;
+                            background: act-ta.has-hover ? Theme.line : transparent;
+                            Text { x: 10px; text: a; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                            act-ta := TouchArea { clicked => { GraphState.act(i); } }
+                        }
+                    }
+                    if GraphState.menu-mode == 0: Rectangle {
+                        FocusScope {
+                            // Up/Down move the highlighted row (before the text field sees them).
+                            capture-key-pressed(e) => {
+                                if e.text == Key.DownArrow || e.text == Key.UpArrow {
+                                    if GraphState.choices.length > 0 {
+                                        GraphState.menu-sel = e.text == Key.DownArrow ? Math.mod(GraphState.menu-sel + 1, GraphState.choices.length) : Math.mod(GraphState.menu-sel + GraphState.choices.length - 1, GraphState.choices.length);
+                                        if GraphState.menu-sel * 24px < -list.content-y {
+                                            list.content-y = -GraphState.menu-sel * 24px;
+                                        } else if (GraphState.menu-sel + 1) * 24px > -list.content-y + list.height {
+                                            list.content-y = list.height - (GraphState.menu-sel + 1) * 24px;
+                                        }
+                                    }
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            TextInput {
+                                x: 10px;
+                                y: 9px;
+                                width: parent.width - 20px;
+                                height: 18px;
+                                color: Theme.text;
+                                font-size: 13px;
+                                init => { self.focus(); }
+                                edited => {
+                                    GraphState.menu-sel = 0;
+                                    list.content-y = 0px;
+                                    GraphState.query(self.text);
+                                }
+                                accepted => { GraphState.choose(GraphState.menu-sel); }
+                            }
+                            if GraphState.choices.length == 0: Text {
+                                x: 10px;
+                                y: 38px;
+                                height: 24px;
+                                text: "No matching node";
+                                color: Theme.dim;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            list := Flickable {
+                                x: 0px;
+                                y: 38px;
+                                width: parent.width;
+                                height: parent.height - 38px;
+                                content-width: self.width;
+                                content-height: GraphState.choices.length * 24px;
+                                for c[i] in GraphState.choices: Rectangle {
+                                    x: 0px;
+                                    y: i * 24px;
+                                    width: list.width;
+                                    height: 24px;
+                                    background: i == GraphState.menu-sel ? #2c3142 : row-ta.has-hover ? Theme.line : transparent;
+                                    Text { x: 10px; width: parent.width - 100px; text: c; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                    Text { x: parent.width - 94px; width: 84px; text: GraphState.choice-cats[i]; color: Theme.dim; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                    row-ta := TouchArea { clicked => { GraphState.choose(i); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

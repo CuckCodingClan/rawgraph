@@ -1,0 +1,60 @@
+// Shared state of the specialised Controls editors (curve editor, gradient editor, colour picker).
+// Everything shown here is computed in src/editors.rs; the components only draw it and forward
+// pointer events (pixels relative to the editor's top-left corner, plus its size).
+export struct CurvePt { x: float, y: float, selected: bool }
+// Colour picker: `color` is what is stored (clamped to 0..1), h/s/v the marker (kept when the colour loses its hue).
+export struct PickerState { color: color, h: float, s: float, v: float, hex: string, previous: color }
+// Gradient stop marker: pos 0..1 along the bar, lane 0 colour (below the bar) / 1 opacity (above).
+export struct GradStop { pos: float, lane: int, selected: bool, color: color }
+
+export global EditorState {
+    // 0 none, 1 curve editor (Curves node), 2 gradient editor (Generator, type Gradient)
+    in property <int> kind;
+
+    // ---- curve editor ----
+    in property <int> curve-channel;
+    in property <[bool]> curve-modified;
+    in property <string> curve-path;
+    in property <string> curve-ref-path;
+    in property <string> curve-grid-path;
+    in property <[CurvePt]> curve-points;
+    in property <string> curve-readout;
+    in property <string> curve-message;
+    // Hue vs Hue / Hue vs Sat: a hue strip under the plot.
+    in property <bool> curve-hue-strip;
+    // event: 0 down, 1 move, 2 up, 3 double-click, 4 right-click; x, y, width, height in px of the plot
+    callback curve-event(int, float, float, float, float);
+    callback curve-channel-picked(int);
+
+    // ---- gradient editor ----
+    in property <image> grad-bar;
+    in property <[GradStop]> grad-stops;
+    // Selected stop: lane (-1 none), and its fields as shown text/values.
+    in property <int> grad-lane: -1;
+    in property <float> grad-position;
+    in property <float> grad-opacity;
+    in property <float> grad-midpoint;
+    in property <bool> grad-has-midpoint;
+    // event: 0 down, 1 move, 2 up, 3 double-click; x, y, width, height in px of the bar area
+    callback grad-event(int, float, float, float, float);
+    // field: 0 position, 1 opacity, 2 midpoint
+    callback grad-set(int, float);
+
+    // ---- colour pickers: target 0 = solid colour of the Generator, 1 = selected gradient stop ----
+    in property <PickerState> solid;
+    in property <PickerState> stop;
+    callback picker-open(int);
+    callback picker-hsv(int, float, float, float);
+    callback picker-hex(int, string);
+    callback picker-previous(int);
+    // Edits (drags) keep Live Save from writing mid-gesture.
+    callback gesture(bool);
+}
+
+// Rules that live in Rust (editor_logic.rs).
+export global EditorLogic {
+    // dx, dy from the dial centre, minimum, maximum, current -> angle in degrees
+    pure callback pointer-angle(float, float, float, float, float) -> float;
+    // value, forward, shift, minimum, maximum -> value
+    pure callback key-angle(float, bool, bool, float, float) -> float;
+}

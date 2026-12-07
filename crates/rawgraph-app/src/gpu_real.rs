@@ -78,6 +78,15 @@ impl Backend for RealBackend {
         GpuImage::upload(&self.ctx, image)
     }
 
+    fn overwrite(&mut self, image: &mut GpuImage, data: &ImageBuf) -> Result<(), GpuError> {
+        match self.inject {
+            Some(GpuFailure::Oom) => return Err(GpuError::OutOfMemory("injected by --gpu-fail oom".into())),
+            Some(GpuFailure::Other) => return Err(GpuError::Readback("injected by --gpu-fail other".into())),
+            _ => {}
+        }
+        image.overwrite(&self.ctx, data)
+    }
+
     fn new_class(&mut self, width: u32, height: u32) -> Result<RealClass, GpuError> {
         let scratch = ChainScratch::new();
         let target = DisplayTarget::new(&self.ctx, width, height)?;
@@ -109,7 +118,7 @@ impl Backend for RealBackend {
 
     fn render(&mut self, base: &GpuImage, class: &mut RealClass, nodes: &[GpuNode], exposure_ev: f32, tone: GpuToneMap) -> Result<(), GpuError> {
         class.result = Loc::Base;
-        let first = render_chain_into(&self.ctx, base, &mut class.scratch, &class.target, nodes, exposure_ev, tone);
+        let first = render_chain_into(&self.ctx, base, &mut class.scratch, &class.target, nodes, exposure_ev, tone, None);
         class.result = match first {
             Ok(loc) => loc,
             // Out of memory: free everything this class and the grid cache hold and try once more
@@ -117,7 +126,7 @@ impl Backend for RealBackend {
             Err(GpuError::OutOfMemory(_)) => {
                 class.scratch.release();
                 self.ctx.clear_grid_cache();
-                render_chain_into(&self.ctx, base, &mut class.scratch, &class.target, nodes, exposure_ev, tone)?
+                render_chain_into(&self.ctx, base, &mut class.scratch, &class.target, nodes, exposure_ev, tone, None)?
             }
             Err(e) => return Err(e),
         };
@@ -239,7 +248,7 @@ mod tests {
         ];
         let mut session = GpuSession::new(RealBackend::headless(ctx), RendererMode::Auto, None);
         let key = BaseKey { image: ImageId(1), fingerprint: 5, preview: 97, revision: 0 };
-        for tone in [rawgraph_scopes::ToneMap::Clip, rawgraph_scopes::ToneMap::SoftHighlights, rawgraph_scopes::ToneMap::AcesFit] {
+        for tone in [rawgraph_scopes::ToneMap::Clip, rawgraph_scopes::ToneMap::SoftHighlights, rawgraph_scopes::ToneMap::Aces2] {
             let display = DisplayArgs { exposure_ev: 0.25, tone: crate::gpu_session::gpu_tone(tone) };
             match session.begin(&key, 1, 0) {
                 Begin::Cpu { reason, .. } => panic!("unexpected CPU: {reason}"),
@@ -266,7 +275,7 @@ mod tests {
         let base = synthetic(97, 61);
         let mut session = GpuSession::new(RealBackend::headless(ctx), RendererMode::Auto, None);
         let key = BaseKey { image: ImageId(1), fingerprint: 5, preview: 97, revision: 0 };
-        let tone = rawgraph_scopes::ToneMap::AcesFit;
+        let tone = rawgraph_scopes::ToneMap::Aces2;
         let display = DisplayArgs { exposure_ev: 0.25, tone: crate::gpu_session::gpu_tone(tone) };
         assert!(!matches!(session.begin(&key, 1, 0), Begin::Cpu { .. }));
         let shown = session.show(&key, Some(&base), ops, display, 1, 0);

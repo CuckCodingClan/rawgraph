@@ -1,0 +1,190 @@
+//! Background membership of the node displayed by the viewer.
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use rawgraph_core::{CaptureInfo, Catalog, Graph, ImageId, NodeId, NodeKind};
+
+/// Mirrors `rawgraph-app/src/collection.rs` view_members and node_members.
+pub fn collection_members(graph: &Graph, ids: &[ImageId], captures: &HashMap<ImageId, CaptureInfo>, node: NodeId) -> HashSet<ImageId> {
+    let capture = |id| captures.get(&id).cloned();
+    let catalog = Catalog { images: ids, capture: &capture, memo: None };
+    let Some(n) = graph.node(node) else { return HashSet::new() };
+    match n.kind {
+        NodeKind::Group => graph.view_target(node).map(|(n, port)| graph.members(n, port, &catalog)).unwrap_or_default().into_iter().collect(),
+        NodeKind::MetadataSplit => graph.input_edges(node, 0).flat_map(|edge| graph.members(edge.from, edge.from_port, &catalog)).collect(),
+        _ => graph.members(node, 0, &catalog).into_iter().collect(),
+    }
+}
+
+#[derive(PartialEq, Debug)]
+struct Key { graph: serde_json::Value, node: Option<NodeId>, project: String, metadata: u64, count: usize }
+
+// Keep graph wiring, ports, groups and bypass state; only these kinds use parameter/data
+// values to calculate membership. HDR/Panorama grouping also depends on their settings.
+fn membership_graph(graph: &Graph) -> serde_json::Value {
+    let mut value = serde_json::to_value(graph).expect("graph is serializable");
+    if let Some(nodes) = value.get_mut("nodes").and_then(serde_json::Value::as_object_mut) {
+        for n in graph.nodes() {
+            if let Some(object) = nodes.get_mut(&n.id.0.to_string()).and_then(serde_json::Value::as_object_mut) {
+                object.remove("pos");
+                if !matches!(n.kind, NodeKind::Source | NodeKind::TimelapseSource | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Group | NodeKind::Layer) {
+                    for field in ["all", "individual", "data", "individual_data", "mode"] { object.remove(field); }
+                }
+            }
+        }
+    }
+    value
+}
+
+fn key(p: &rawgraph_project::Project, node: Option<NodeId>) -> Key {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    for e in p.images() {
+        e.id.0.hash(&mut hash);
+        e.path.hash(&mut hash);
+        e.keywords.hash(&mut hash);
+        // CaptureInfo's serialized representation covers metadata used by filters and grouping.
+        serde_json::to_string(&e.capture).expect("capture is serializable").hash(&mut hash);
+    }
+    Key { graph: membership_graph(&p.graph), node, project: p.uuid().to_owned(), metadata: hash.finish(), count: p.images().len() }
+}
+struct Request { generation: u64, graph: Graph, node: NodeId, ids: Vec<ImageId>, captures: HashMap<ImageId, CaptureInfo> }
+
+pub struct Worker {
+    tx: Sender<Request>, rx: Receiver<(u64, NodeId, HashSet<ImageId>)>, generation: u64,
+    key: Option<Key>, result: Option<(NodeId, HashSet<ImageId>)>,
+    /// (project, edit token, image count, node) of the last `key` computation: while it is
+    /// unchanged the key cannot have changed, so the graph is not serialised again.
+    stamp: Option<(String, u64, usize, Option<NodeId>)>,
+    /// How often `key` was computed (tests).
+    pub keys_computed: usize,
+}
+impl Worker {
+    pub fn new() -> Self {
+        let (tx, requests) = channel::<Request>();
+        let (results, rx) = channel();
+        let _ = std::thread::Builder::new().name("slint-collection".into()).spawn(move || {
+            while let Ok(mut r) = requests.recv() {
+                while let Ok(newer) = requests.try_recv() { r = newer; }
+                let members = collection_members(&r.graph, &r.ids, &r.captures, r.node);
+                if results.send((r.generation, r.node, members)).is_err() { break; }
+            }
+        });
+        Self { tx, rx, generation: 0, key: None, result: None, stamp: None, keys_computed: 0 }
+    }
+    pub fn members(&self, node: Option<NodeId>) -> Option<&HashSet<ImageId>> {
+        self.result.as_ref().filter(|(n, _)| Some(*n) == node).map(|(_, m)| m)
+    }
+    /// `token` changes with every project edit (`App::token`); the key is only recomputed then.
+    pub fn update(&mut self, project: Option<&rawgraph_project::Project>, node: Option<NodeId>, token: u64) -> bool {
+        let Some(p) = project else { self.key = None; self.stamp = None; self.result = None; self.generation += 1; return false };
+        let stamp = (p.uuid().to_owned(), token, p.images().len(), node);
+        let mut changed = false;
+        if self.stamp.as_ref() != Some(&stamp) {
+            self.stamp = Some(stamp);
+            self.keys_computed += 1;
+            let key = key(p, node);
+            changed = self.request(p, node, key);
+        }
+        while let Ok((generation, node, members)) = self.rx.try_recv() {
+            if generation == self.generation { self.result = Some((node, members)); changed = true; }
+        }
+        changed
+    }
+
+    fn request(&mut self, p: &rawgraph_project::Project, node: Option<NodeId>, key: Key) -> bool {
+        let mut changed = false;
+        if self.key.as_ref() != Some(&key) {
+            if self.key.as_ref().is_none_or(|old| old.node != node || old.project != key.project) { self.result = None; changed = true; }
+            self.generation += 1;
+            if let Some(node) = node {
+                let ids = p.images().iter().map(|e| e.id).collect();
+                let captures = p.images().iter().map(|e| {
+                    let mut capture = e.capture.clone();
+                    capture.path = Some(e.path.to_string_lossy().into_owned());
+                    capture.keywords = e.keywords.clone();
+                    (e.id, capture)
+                }).collect();
+                let _ = self.tx.send(Request { generation: self.generation, graph: p.graph.clone(), node, ids, captures });
+            }
+            self.key = Some(key);
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_output_group_and_empty_members() {
+        let ids = [ImageId(1), ImageId(2)];
+        let captures = HashMap::from([
+            (ids[0], CaptureInfo { iso: Some(100.0), ..Default::default() }),
+            (ids[1], CaptureInfo { iso: Some(800.0), ..Default::default() }),
+        ]);
+        let mut graph = Graph::new();
+        let source = graph.add_node(NodeKind::Source, [0.0, 0.0]);
+        let filter = graph.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        let output = graph.add_node(NodeKind::Output, [0.0, 0.0]);
+        let empty = graph.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        graph.connect(source, filter, 0).unwrap();
+        graph.connect(filter, output, 0).unwrap();
+        graph.node_mut(filter).unwrap().set_param("max", ImageId(0), 400.0);
+        let expected = HashSet::from([ids[0]]);
+        assert_eq!(collection_members(&graph, &ids, &captures, output), expected);
+        assert!(collection_members(&graph, &ids, &captures, empty).is_empty());
+        let group = graph.group_nodes(&[filter], "filter").unwrap();
+        assert_eq!(collection_members(&graph, &ids, &captures, group), expected);
+    }
+
+    #[test]
+    fn collection_key_ignores_resume_selection() {
+        let mut project = rawgraph_project::Project::new();
+        let original = key(&project, None);
+        project.resume_image = Some(ImageId(17));
+        project.resume_node = Some(NodeId(1));
+        assert_eq!(key(&project, None), original);
+    }
+
+    #[test]
+    fn membership_key_ignores_pixel_edits_but_not_filters() {
+        let mut graph = Graph::new();
+        let exposure = graph.add_node(NodeKind::Exposure, [1.0, 2.0]);
+        let filter = graph.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        let original = membership_graph(&graph);
+        graph.node_mut(exposure).unwrap().set_param("exposure", ImageId(0), 2.0);
+        graph.node_mut(exposure).unwrap().pos = [50.0, 30.0];
+        assert_eq!(membership_graph(&graph), original);
+        graph.node_mut(filter).unwrap().set_param("max", ImageId(0), 400.0);
+        assert_ne!(membership_graph(&graph), original);
+    }
+
+    #[test]
+    fn key_is_not_recomputed_without_edits() {
+        let mut worker = Worker::new();
+        let mut project = rawgraph_project::Project::new();
+        let node = project.graph.children(None).first().copied();
+        worker.update(Some(&project), node, 0);
+        worker.update(Some(&project), node, 0);
+        worker.update(Some(&project), node, 0);
+        assert_eq!(worker.keys_computed, 1, "same token, node and image count: cached");
+        worker.update(Some(&project), node, 1);
+        assert_eq!(worker.keys_computed, 2, "an edit recomputes it");
+        worker.update(Some(&project), None, 1);
+        assert_eq!(worker.keys_computed, 3, "another node recomputes it");
+        project.graph.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        worker.update(Some(&project), None, 2);
+        assert_eq!(worker.keys_computed, 4);
+    }
+
+    #[test]
+    fn cached_result_is_only_visible_for_its_node() {
+        let mut worker = Worker::new();
+        let a = NodeId(1);
+        let b = NodeId(2);
+        worker.result = Some((a, HashSet::from([ImageId(1)])));
+        assert!(worker.members(Some(a)).is_some());
+        assert!(worker.members(Some(b)).is_none());
+    }
+}

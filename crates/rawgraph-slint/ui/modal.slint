@@ -1,0 +1,57 @@
+// Modal card used by the Settings and Shortcuts windows: dims the window, closes on a click outside the card
+// and on Escape, shows a title and a close button, and puts its children in a column below the title.
+import { Theme } from "types.slint";
+
+export component ModalCard inherits Rectangle {
+    in property <string> title;
+    in property <length> card-w: 520px;
+    in property <length> card-h: 440px;
+    callback close;
+    background: #000000b8;
+    TouchArea { clicked => { root.close(); } }
+    FocusScope {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        init => { self.focus(); }
+        capture-key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+        card := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(root.card-w, parent.width - 48px);
+            height: min(root.card-h, parent.height - 48px);
+            background: Theme.panel;
+            border-radius: Theme.radius-l;
+            border-width: 1px;
+            border-color: Theme.line;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                padding: Theme.s5;
+                spacing: Theme.s4;
+                HorizontalLayout {
+                    spacing: Theme.s3;
+                    Text { text: root.title; color: Theme.text; font-size: Theme.font-xl; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        border-radius: Theme.radius-s;
+                        background: closer.has-hover ? Theme.hover : transparent;
+                        Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: "×"; color: Theme.dim; font-size: Theme.font-xl; horizontal-alignment: center; vertical-alignment: center; }
+                        closer := TouchArea { clicked => { root.close(); } }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                @children
+            }
+        }
+    }
+}

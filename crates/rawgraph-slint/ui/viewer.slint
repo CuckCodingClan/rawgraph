@@ -1,0 +1,408 @@
+import { Theme } from "types.slint";
+import { Icons, IconButton } from "widgets.slint";
+import { CropOverlay, CropState } from "viewer_overlay.slint";
+import { RefRectOverlay, TimelapseState } from "timelapse.slint";
+
+// Rules that live in Rust (src/viewer.rs). Scales are logical px per photo pixel.
+export global ViewerLogic {
+    in-out property <float> dpr: 1;
+    // pan, view size, photo size, fit-shift -> pan
+    pure callback clamp-pan(float, float, float, float) -> float;
+    // Wheel navigation (egui accumulate_navigation): accumulator, dx, dy -> new accumulator / step (-1, 0, +1)
+    pure callback nav-accum(float, float, float) -> float;
+    pure callback nav-step(float, float, float) -> int;
+    // pan, cursor from centre, old scale, new scale -> pan
+    pure callback zoom-pan(float, float, float, float) -> float;
+    // scale, fit, dpr -> scale
+    pure callback clamp-scale(float, float, float) -> float;
+    // scale, wheel delta, fit, dpr -> scale
+    pure callback wheel-scale(float, float, float, float) -> float;
+    // fitted, scale, dpr, fit, percent -> text
+    pure callback readout(bool, float, float, float, bool) -> string;
+}
+
+// Zoom is a multiple of Fit (so a new preview resolution keeps the picture the same size);
+// pan is the photo centre's offset from the view centre. Fit is computed from whatever rect
+// the viewer gets, so the photo is always centred in it.
+export component Viewer inherits Rectangle {
+    in property <image> photo;
+    // Red mask tint of the selected node (View > Show mask overlay), drawn over the photo.
+    in property <image> overlay;
+    callback toggle-mask();
+    in property <string> status;
+    // Changes when another photo is selected: back to Fit.
+    in property <int> image-id: -1;
+    in-out property <float> click-zoom: 2;
+    in-out property <bool> zoom-percent: false;
+    callback zoom-settings-changed(bool, float);
+    callback key(string) -> bool;
+    // Plain wheel over the viewer: step to the next (+1) / previous (-1) photo in gallery order.
+    callback navigate(int);
+    background: Theme.viewer;
+    clip: true;
+
+    property <float> pw: root.photo.width * 1.0;
+    property <float> ph: root.photo.height * 1.0;
+    property <float> fit: root.pw > 0 && root.ph > 0 ? min(max(1, root.width / 1px - 2 * root.fit-margin) / root.pw, max(1, root.height / 1px - root.fit-margin - root.fit-margin-top) / root.ph) : 1;
+    // Breathing room around the photo in Fit; the top reserves the zoom toolbar (height + 8).
+    property <float> fit-margin: 12;
+    property <float> toolbar-h: 30;
+    property <float> fit-margin-top: root.toolbar-h + 8;
+    // Vertical shift of the fitted photo (centres it in the area below the toolbar); fades out between 1x and 2x Fit.
+    property <length> fit-shift: root.shift-at(root.zoom);
+    property <float> zoom: 1;
+    property <length> pan-x;
+    property <length> pan-y;
+    property <float> scale: root.fit * root.zoom;
+    property <bool> fitted: root.zoom <= 1.0005;
+    property <length> img-w: root.pw * root.scale * 1px;
+    property <length> img-h: root.ph * root.scale * 1px;
+    property <length> eff-pan-x: ViewerLogic.clamp-pan(root.pan-x / 1px, root.width / 1px, root.img-w / 1px, 0) * 1px;
+    property <length> eff-pan-y: ViewerLogic.clamp-pan(root.pan-y / 1px, root.height / 1px, root.img-h / 1px, root.fit-shift / 1px) * 1px;
+    // Where the photo is drawn (viewer points). The overlay layer and every tool place themselves from this.
+    property <length> img-x: (root.width - root.img-w) / 2 + root.eff-pan-x;
+    property <length> img-y: (root.height - root.img-h) / 2 + root.eff-pan-y + root.fit-shift;
+    // A tool (crop handle) owns the current press: the photo does not pan.
+    property <bool> tool-drag;
+    property <length> start-x;
+    property <length> start-y;
+    property <length> press-x;
+    property <length> press-y;
+    property <bool> down;
+    property <bool> dragged;
+    // Wheel distance accumulated towards the next navigation step.
+    property <float> nav-accum;
+
+    pure function shift-at(z: float) -> length {
+        return (root.fit-margin-top - root.fit-margin) / 2 * 1px * max(0, min(1, 2 - z));
+    }
+
+    function fit-view() {
+        root.zoom = 1;
+        root.pan-x = 0px;
+        root.pan-y = 0px;
+    }
+    // Zoom to a logical scale keeping the photo point under (cx, cy) (from the view centre) fixed.
+    function zoom-to(target: float, cx: length, cy: length) {
+        let next = ViewerLogic.clamp-scale(target, root.fit, ViewerLogic.dpr);
+        if (next <= root.fit * 1.0005) {
+            root.fit-view();
+        } else {
+            let old = root.scale;
+            let nz = next / root.fit;
+            // The photo is drawn at pan + fit-shift, so zoom around the drawn position.
+            let drawn-y = ViewerLogic.zoom-pan((root.eff-pan-y + root.fit-shift) / 1px, cy / 1px, old, next) * 1px;
+            root.pan-x = ViewerLogic.zoom-pan(root.eff-pan-x / 1px, cx / 1px, old, next) * 1px;
+            root.pan-y = drawn-y - root.shift-at(nz);
+            root.zoom = nz;
+        }
+    }
+    changed image-id => { root.fit-view(); }
+
+    // Pointer position for the active tool: x, y, then the rectangle the photo is drawn in, then the picture size.
+    function tool-event(kind: int) {
+        if TimelapseState.rect-edit {
+            TimelapseState.rect-drag(kind, ta.mouse-x / 1px, ta.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px);
+            return;
+        }
+        CropState.drag(kind, ta.mouse-x / 1px, ta.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px, root.pw, root.ph);
+    }
+    pure function tool-cursor(h: int) -> MouseCursor {
+        return h == 0 || h == 4 ? MouseCursor.nwse-resize
+            : h == 2 || h == 6 ? MouseCursor.nesw-resize
+            : h == 1 || h == 5 ? MouseCursor.ns-resize
+            : h == 3 || h == 7 ? MouseCursor.ew-resize
+            : MouseCursor.move;
+    }
+
+    Image {
+        source: root.photo;
+        width: root.img-w;
+        height: root.img-h;
+        x: root.img-x;
+        y: root.img-y;
+        image-fit: fill;
+        image-rendering: root.scale * ViewerLogic.dpr >= 4 ? ImageRendering.pixelated : ImageRendering.smooth;
+    }
+    // Mask overlay: the same rectangle as the photo.
+    Image {
+        visible: root.overlay.width > 0 && root.pw > 0;
+        source: root.overlay;
+        width: root.img-w;
+        height: root.img-h;
+        x: root.img-x;
+        y: root.img-y;
+        image-fit: fill;
+        image-rendering: ImageRendering.smooth;
+    }
+
+    // Puts the keyboard focus on the viewer (a window that holds it).
+    public function focus-view() { fs.focus(); }
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            // Timelapse node selected: K sets / toggles a keyframe, Shift+K removes it, Ctrl+Up / Down step through them.
+            if (TimelapseState.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, event.modifiers.shift)) {
+                return accept;
+            }
+            // Ctrl+Alt+1..5: a workspace preset (handled by the owner of the key callback).
+            // Ctrl+Alt is AltGr on Windows: on a German keyboard AltGr+2/3 type "²"/"³", so those count as 2/3.
+            if (event.modifiers.control && event.modifiers.alt) {
+                if (event.text >= "1" && event.text <= "5") {
+                    if (root.key("ws" + event.text)) {
+                        return accept;
+                    }
+                }
+                if (event.text == "²") {
+                    if (root.key("ws2")) {
+                        return accept;
+                    }
+                }
+                if (event.text == "³") {
+                    if (root.key("ws3")) {
+                        return accept;
+                    }
+                }
+            }
+            if (event.modifiers.control || event.modifiers.meta) {
+                if (event.text == "0") {
+                    root.fit-view();
+                    return accept;
+                }
+                if (event.text == "1") {
+                    root.zoom-to(1 / ViewerLogic.dpr, 0px, 0px);
+                    return accept;
+                }
+                if (event.text == "+" || event.text == "=") {
+                    root.zoom-to(root.scale * 1.25, 0px, 0px);
+                    return accept;
+                }
+                if (event.text == "-") {
+                    root.zoom-to(root.scale / 1.25, 0px, 0px);
+                    return accept;
+                }
+                return reject;
+            }
+            if (event.modifiers.alt) {
+                return reject;
+            }
+            // Unmodified keys are the gallery's tools (arrows step, ratings, flags); M is the mask overlay.
+            if (event.text == "m" || event.text == "M") {
+                root.toggle-mask();
+                return accept;
+            }
+            if (root.key(event.text)) {
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: TimelapseState.rect-edit ? (TimelapseState.rect-hot >= 0 ? root.tool-cursor(TimelapseState.rect-hot) : MouseCursor.crosshair) : CropState.active && CropState.hot >= 0 ? root.tool-cursor(CropState.hot) : self.pressed && root.dragged ? MouseCursor.grabbing : root.fitted ? MouseCursor.default : MouseCursor.grab;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.start-x = root.eff-pan-x;
+                root.start-y = root.eff-pan-y;
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
+                root.down = true;
+                root.dragged = false;
+                fs.focus();
+                // The crop tool takes a press on one of its handles (or inside a smaller crop): no pan, no click-zoom.
+                if event.button == PointerEventButton.left && CropState.active && CropState.grab(self.mouse-x / 1px, self.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px) {
+                    root.tool-drag = true;
+                    root.dragged = true;
+                }
+                // The reference-area tool of the Timelapse editor takes every press on the photo.
+                if event.button == PointerEventButton.left && TimelapseState.rect-edit && TimelapseState.rect-grab(self.mouse-x / 1px, self.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px) {
+                    root.tool-drag = true;
+                    root.dragged = true;
+                }
+            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                root.down = false;
+                if root.tool-drag {
+                    root.tool-drag = false;
+                    root.tool-event(2);
+                }
+            }
+        }
+        // Any button drags (left, and the middle button as in egui). Dragging from Fit keeps the
+        // scale and pans (the clamp decides how far the photo can actually move).
+        moved => {
+            if root.tool-drag {
+                root.tool-event(1);
+            } else if root.down {
+                let dx = self.mouse-x - root.press-x;
+                let dy = self.mouse-y - root.press-y;
+                if (abs(dx / 1px) + abs(dy / 1px) > 4) {
+                    root.dragged = true;
+                }
+                if root.dragged {
+                    root.pan-x = root.start-x + dx;
+                    root.pan-y = root.start-y + dy;
+                }
+            } else if CropState.active || TimelapseState.rect-edit {
+                root.tool-event(3);
+            }
+        }
+        // Click toggles Fit <-> click-zoom x Fit at the cursor (as the egui viewer does).
+        clicked => {
+            if !root.dragged && root.pw > 0 {
+                if root.fitted {
+                    root.zoom-to(root.fit * root.click-zoom, self.mouse-x - root.width / 2, self.mouse-y - root.height / 2);
+                } else {
+                    root.fit-view();
+                }
+            }
+        }
+        double-clicked => {
+            // The reference area tool never reacts to a double-click (Clear is on the card): a fast
+            // second drag must not delete the rectangle just drawn.
+            if !TimelapseState.rect-edit && (!CropState.active || CropState.hot < 0) {
+                root.fit-view();
+            }
+        }
+        scroll-event(event) => {
+            if event.modifiers.alt {
+                return reject;
+            }
+            // Plain wheel steps through the gallery (a step per 30 px, as in egui).
+            if !(event.modifiers.control || event.modifiers.meta) {
+                let step = ViewerLogic.nav-step(root.nav-accum, event.delta-x / 1px, event.delta-y / 1px);
+                root.nav-accum = ViewerLogic.nav-accum(root.nav-accum, event.delta-x / 1px, event.delta-y / 1px);
+                if step != 0 {
+                    root.navigate(step);
+                }
+                return accept;
+            }
+            // Ctrl+wheel zooms around the cursor; back to <= Fit snaps to Fit (zoom-to).
+            if root.pw <= 0 || event.delta-y == 0px {
+                return reject;
+            }
+            root.zoom-to(ViewerLogic.wheel-scale(root.scale, event.delta-y / 1px, root.fit, ViewerLogic.dpr), self.mouse-x - root.width / 2, self.mouse-y - root.height / 2);
+            return accept;
+        }
+    }
+
+    // Zoom toolbar: presets, readout, and unit switch.
+    Rectangle {
+        visible: root.pw > 0;
+        width: root.zoom-percent ? 316px : 280px;
+        height: root.toolbar-h * 1px;
+        x: root.width - self.width - 10px;
+        y: 8px;
+        background: #000000b0;
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: #ffffff1a;
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 0px;
+            // Fit
+            Rectangle {
+                width: 32px;
+                IconButton {
+                    icon: Icons.fit;
+                    on: root.fitted;
+                    width: 26px;
+                    height: 22px;
+                    clicked => { root.fit-view(); }
+                }
+                Rectangle { x: parent.width - 1px; y: 3px; width: 1px; height: parent.height - 6px; background: #ffffff2e; }
+            }
+            // Presets: one segment each
+            for p[i] in [2.0, 3.0, 4.0]: Rectangle {
+                property <float> value: root.zoom-percent ? (i == 0 ? 1 : i == 1 ? 2 : 4) : p;
+                property <bool> selected: abs((root.zoom-percent ? root.scale * ViewerLogic.dpr : root.zoom) - self.value) < 0.005;
+                width: root.zoom-percent ? 56px : 44px;
+                Rectangle {
+                    x: 2px;
+                    width: parent.width - 5px;
+                    height: 22px;
+                    border-radius: Theme.radius-s;
+                    background: parent.selected ? Theme.selected : pta.has-hover ? Theme.hover : transparent;
+                    Text {
+                        text: root.zoom-percent ? "\{round((i == 0 ? 1 : i == 1 ? 2 : 4) * 100)}%" : "\{round(p)}×";
+                        color: abs((root.zoom-percent ? root.scale * ViewerLogic.dpr - (i == 0 ? 1 : i == 1 ? 2 : 4) : root.zoom - p)) < 0.005 ? Theme.accent : pta.has-hover ? Theme.text : #c4c8d0;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    visible: !root.zoom-percent && root.click-zoom == p;
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - 2px;
+                    width: 14px; height: 2px;
+                    background: Theme.accent;
+                }
+                Rectangle { x: parent.width - 1px; y: 3px; width: 1px; height: parent.height - 6px; background: #ffffff2e; }
+                pta := TouchArea { clicked => {
+                    if root.zoom-percent {
+                        root.zoom-to(parent.value / ViewerLogic.dpr, 0px, 0px);
+                    } else {
+                        root.click-zoom = p;
+                        root.zoom-settings-changed(root.zoom-percent, root.click-zoom);
+                        root.zoom-to(root.fit * p, 0px, 0px);
+                    }
+                } }
+            }
+            // Readout
+            Text {
+                horizontal-stretch: 1;
+                text: ViewerLogic.readout(root.fitted, root.scale, ViewerLogic.dpr, root.fit, root.zoom-percent);
+                color: #c4c8d0;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                width: 26px;
+                Rectangle { x: 0px; y: 3px; width: 1px; height: parent.height - 6px; background: #ffffff2e; }
+                Text {
+                    text: root.zoom-percent ? "%" : "×";
+                    color: unit-area.has-hover ? Theme.text : #c4c8d0;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                unit-area := TouchArea { clicked => {
+                    root.zoom-percent = !root.zoom-percent;
+                    root.zoom-settings-changed(root.zoom-percent, root.click-zoom);
+                } }
+            }
+        }
+    }
+    // Crop tool layer (ui/viewer_overlay.slint): above the pointer area, so its bar takes clicks;
+    // the rectangle and handles themselves have no pointer handling (the area above routes them).
+    CropOverlay {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        ix: root.img-x;
+        iy: root.img-y;
+        iw: root.img-w;
+        ih: root.img-h;
+        pw: root.pw;
+        ph: root.ph;
+    }
+    RefRectOverlay {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        ix: root.img-x;
+        iy: root.img-y;
+        iw: root.img-w;
+        ih: root.img-h;
+    }
+    Text {
+        x: 10px;
+        y: root.height - 22px;
+        text: root.status;
+        color: Theme.dim;
+        font-size: 11px;
+    }
+}

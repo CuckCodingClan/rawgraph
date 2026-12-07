@@ -13,7 +13,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 mod group;
+mod timelapse;
 
+use timelapse::time_sorted;
+pub use timelapse::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
 pub use group::{develop_preset, GroupDef, GroupPort, MacroFile, Published, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
 pub use crate::capture::path_in_folder;
 use crate::capture::{name_key, CaptureInfo, Measure};
@@ -26,7 +29,9 @@ use crate::layer::{layer_of_param, layer_param_spec, LayerId, DEFAULT_LAYERS, LA
 use crate::lens::LENS_MODES;
 use crate::stack::{group_images, group_kind, GroupSettings, ImageGroup, GROUP_MAX_GAP_S, GROUP_MIN_SIZE};
 
-/// Bumped whenever the serialized graph layout changes incompatibly.
+/// Bumped whenever the serialized graph layout changes incompatibly. New node kinds and data variants that
+/// only add to the format (Grain, Timelapse) do not bump it; an older build refuses such a file with an
+/// "unknown variant" error.
 /// Version 2 added the Layer and Export kinds, Source folders, curve sets and
 /// the Develop tone parameters; version 1 files still load. Version 5 added the Export "Keywords"
 /// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are.
@@ -124,6 +129,24 @@ pub enum NodeKind {
     Panorama,
     /// Selects pixels by hue, saturation and luminance range; outputs a grayscale map (white = selected).
     ColourRange,
+    /// Inputless Images source fed by an explicitly started local webcam or monitor capture.
+    /// Device, region and frames are session-only (never saved).
+    LiveCapture,
+    /// Sink: publishes its input live as a Windows virtual camera (Teams, Zoom, OBS, browsers).
+    /// Start / Stop and the camera itself are session-only (never saved).
+    VirtualWebcam,
+    /// Removes (or adds) atmospheric haze: dark channel prior with a guided-filter transmission.
+    Dehaze,
+    /// Deterministic film grain (see `rawgraph_fx::grain`).
+    Grain,
+    /// Aligns every image of the incoming collection (a timelapse) to a reference or to a smoothed
+    /// camera path (see `rawgraph_fx::stabilize`); tracking points and lines are node data.
+    Stabilize,
+    /// Like Source (same folder choice), but lists its images in capture-time order as a timelapse sequence.
+    TimelapseSource,
+    /// Timelapse processing: exposure compensation (Holy Grail, deflicker) and keyframe interpolation of
+    /// the parameters of every node behind it. Its input must come from a Timelapse Source.
+    Timelapse,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -277,9 +300,9 @@ const LUT_PARAMS: &[ParamSpec] = &[
 const GENERATOR_PARAMS: &[ParamSpec] = &[
     p("width", "Width", "px", 1.0, 8192.0, 1024.0),
     p("height", "Height", "px", 1.0, 8192.0, 1024.0),
-    choice("type", "Type", &["Gradient", "Noise", "Pattern", "Solid"], 0),
+    choice("type", "Type", &["Gradient", "Noise", "Pattern", "Solid", "Chart"], 0),
+    choice("chart", "Chart", &["SMPTE HD bars (RP 219)", "EBU 75 % bars"], 0),
     p("solid_r", "Solid red", "", -4.0, 4.0, 1.0), p("solid_g", "Solid green", "", -4.0, 4.0, 1.0), p("solid_b", "Solid blue", "", -4.0, 4.0, 1.0),
-    toggle("vertical", "Vertical gradient (legacy)", false),
     choice("gradient_style", "Gradient style", &["Linear", "Radial", "Angle", "Reflected", "Diamond"], 0),
     p("gradient_angle", "Gradient angle", "deg", -180.0, 180.0, 0.0),
     p("gradient_scale", "Gradient scale", "%", 1.0, 400.0, 100.0),
@@ -373,6 +396,7 @@ const CLARITY_PARAMS: &[ParamSpec] = &[
     p("clarity", "Clarity", "", -1.0, 1.0, 0.0),
     p("texture", "Texture", "", -1.0, 1.0, 0.0),
 ];
+const DEHAZE_PARAMS: &[ParamSpec] = &[p("amount", "Amount", "", -100.0, 100.0, 0.0)];
 const MEASURE_OPTIONS: &[&str] = &Measure::LABELS;
 /// The two tests of the Keyword measure.
 pub const KEYWORD_OPS: [&str; 2] = ["contains", "does not contain"];
@@ -432,6 +456,34 @@ const TONE_CURVE_PARAMS: &[ParamSpec] = &[
     p("darks", "Darks", "", -1.0, 1.0, 0.0),
     p("lights", "Lights", "", -1.0, 1.0, 0.0),
     p("highlights", "Highlights", "", -1.0, 1.0, 0.0),
+];
+const STABILIZE_MODES: &[&str] = &["Fix to reference", "Smoothed path"];
+const STABILIZE_REFERENCES: &[&str] = &["First image", "Middle image", "Keyframe"];
+const STABILIZE_CROPS: &[&str] = &["Uniform crop", "Mirror edges", "None"];
+const STABILIZE_FILTERS: &[&str] = &["Gaussian", "Savitzky-Golay"];
+const STABILIZE_PARAMS: &[ParamSpec] = &[
+    choice("mode", "Mode", STABILIZE_MODES, 0),
+    p("smooth_frames", "Smoothing width", "images", 3.0, 301.0, 25.0),
+    choice("smooth_filter", "Smoothing filter", STABILIZE_FILTERS, 0),
+    choice("reference", "Reference image", STABILIZE_REFERENCES, 0),
+    p("keyframe", "Keyframe number", "image no.", 1.0, 100000.0, 1.0),
+    toggle("rotation", "Rotation", true),
+    toggle("scale", "Scale", false),
+    choice("crop", "Edges", STABILIZE_CROPS, 0),
+    toggle("roi_on", "Analysis area", false),
+    p("roi_left", "Area left", "%", 0.0, 100.0, 0.0),
+    p("roi_top", "Area top", "%", 0.0, 100.0, 0.0),
+    p("roi_right", "Area right", "%", 0.0, 100.0, 100.0),
+    p("roi_bottom", "Area bottom", "%", 0.0, 100.0, 100.0),
+    toggle("use_angles", "Use camera roll", true),
+    p("auto_points", "Automatic points", "count", 0.0, 200.0, 0.0),
+];
+const GRAIN_PARAMS: &[ParamSpec] = &[
+    p("amount", "Amount", "", 0.0, 100.0, 25.0),
+    p("size", "Size", "px", 0.5, 4.0, 1.0),
+    p("roughness", "Roughness", "", 0.0, 100.0, 50.0),
+    toggle("colour", "Colour", false),
+    p("seed", "Seed", "", 0.0, 65535.0, 0.0),
 ];
 const HUE_SATURATION_PARAMS: &[ParamSpec] = &[
     p("red_h", "Red hue", "", -1.0, 1.0, 0.0),
@@ -567,6 +619,12 @@ const EXPORT_PARAMS: &[ParamSpec] = &[
     toggle("meta_software", "Software", true),
     toggle("meta_keywords", "Keywords", true),
 ];
+/// How the picture meets the camera frame when the aspect ratios differ.
+pub const VCAM_FIT_OPTIONS: &[&str] = &["Fit (bars)", "Fill (crop)"];
+const VIRTUAL_WEBCAM_PARAMS: &[ParamSpec] = &[
+    choice("fit", "Fit", VCAM_FIT_OPTIONS, 0),
+    toggle("mirror", "Mirror", false),
+];
 const DRAW_PARAMS: &[ParamSpec] = &[
     p("width", "Width", "px", 1.0, 8192.0, 1024.0),
     p("height", "Height", "px", 1.0, 8192.0, 1024.0),
@@ -671,8 +729,11 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
     entries
 }
 
+/// Stable identity of the picture a generated or live source node (no photo behind it) produces.
+pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
+
 impl NodeKind {
-    pub const ALL: [NodeKind; 35] = [
+    pub const ALL: [NodeKind; 42] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
@@ -710,12 +771,24 @@ impl NodeKind {
         NodeKind::HdrMerge,
         NodeKind::Panorama,
         NodeKind::ColourRange,
+        NodeKind::LiveCapture,
+        NodeKind::VirtualWebcam,
+        NodeKind::Dehaze,
+        NodeKind::Grain,
+        NodeKind::Stabilize,
+        NodeKind::TimelapseSource,
+        NodeKind::Timelapse,
     ];
+
+    /// A folder source: Source or Timelapse Source (same folder choice and "Include subfolders" option).
+    pub fn is_source(self) -> bool {
+        matches!(self, NodeKind::Source | NodeKind::TimelapseSource)
+    }
 
     /// Menu group of this kind.
     pub fn category(self) -> &'static str {
         match self {
-            NodeKind::Source | NodeKind::Output | NodeKind::Export => "Input/Output",
+            NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => "Input/Output",
             NodeKind::Develop | NodeKind::DevelopTone | NodeKind::CaptureEv => "Develop",
             NodeKind::Exposure
             | NodeKind::Contrast
@@ -723,10 +796,10 @@ impl NodeKind {
             | NodeKind::PointCurve => "Tone",
             NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
             NodeKind::ColorWheels | NodeKind::Lut => "Colour",
-            NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity => "Detail",
-            NodeKind::Transform | NodeKind::LensManual => "Geometry",
-            NodeKind::Vignette | NodeKind::PixelSort => "Effects",
-            NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => "Collection",
+            NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity | NodeKind::Dehaze => "Detail",
+            NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize => "Geometry",
+            NodeKind::Vignette | NodeKind::PixelSort | NodeKind::Grain => "Effects",
+            NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Timelapse => "Collection",
             NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange => "Generators",
             NodeKind::Group => "Structure",
         }
@@ -772,16 +845,24 @@ impl NodeKind {
             NodeKind::Group => "Group",
             NodeKind::Panorama => "Panorama",
             NodeKind::ColourRange => "Colour Range",
+            NodeKind::LiveCapture => "Live Capture",
+            NodeKind::VirtualWebcam => "Virtual Webcam",
+            NodeKind::Dehaze => "Dehaze",
+            NodeKind::Grain => "Grain",
+            NodeKind::Stabilize => "Stabilize",
+            NodeKind::TimelapseSource => "Timelapse Source",
+            NodeKind::Timelapse => "Timelapse",
         }
     }
 
     pub fn params(self) -> &'static [ParamSpec] {
         match self {
             NodeKind::Output => &[],
-            NodeKind::Source => SOURCE_PARAMS,
+            NodeKind::Source | NodeKind::TimelapseSource => SOURCE_PARAMS,
             NodeKind::Merge => MERGE_PARAMS,
             NodeKind::Layer => LAYER_PARAMS,
             NodeKind::Export => EXPORT_PARAMS,
+            NodeKind::VirtualWebcam => VIRTUAL_WEBCAM_PARAMS,
             NodeKind::CaptureEv => CAPTURE_EV_PARAMS,
             NodeKind::Exposure => EXPOSURE_PARAMS,
             NodeKind::WhiteBalance => WHITE_BALANCE_PARAMS,
@@ -806,9 +887,12 @@ impl NodeKind {
             NodeKind::MetadataSplit => METADATA_SPLIT_PARAMS,
             NodeKind::ColorWheels => COLOR_WHEELS_PARAMS,
             NodeKind::Clarity => CLARITY_PARAMS,
+            NodeKind::Dehaze => DEHAZE_PARAMS,
             NodeKind::PixelSort => PIXEL_SORT_PARAMS,
+            NodeKind::Grain => GRAIN_PARAMS,
+            NodeKind::Stabilize => STABILIZE_PARAMS,
             NodeKind::NormalMap => NORMALS_PARAMS,
-            NodeKind::DepthMap | NodeKind::Group => &[],
+            NodeKind::DepthMap | NodeKind::Group | NodeKind::LiveCapture | NodeKind::Timelapse => &[],
             NodeKind::Generator => GENERATOR_PARAMS,
             NodeKind::Lut => LUT_PARAMS,
             NodeKind::HdrMerge => HDR_MERGE_PARAMS,
@@ -819,7 +903,7 @@ impl NodeKind {
 
     pub fn inputs(self) -> &'static [InputSpec] {
         match self {
-            NodeKind::Source | NodeKind::Group => &[],
+            NodeKind::Source | NodeKind::TimelapseSource | NodeKind::Group | NodeKind::LiveCapture => &[],
             NodeKind::Generator | NodeKind::Draw => OPTIONAL_IMAGE_INPUTS,
             NodeKind::Merge => MERGE_INPUTS,
             NodeKind::Layer => LAYER_INPUTS,
@@ -830,7 +914,7 @@ impl NodeKind {
     /// All output ports: none for Output and Export, one for most kinds, seven for Split by Metadata.
     pub fn outputs(self) -> &'static [OutputSpec] {
         match self {
-            NodeKind::Output | NodeKind::Export | NodeKind::Group => NO_OUTPUTS,
+            NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::Group => NO_OUTPUTS,
             NodeKind::MetadataSplit => SPLIT_OUTPUTS,
             _ => IMAGE_OUTPUTS,
         }
@@ -856,9 +940,11 @@ impl NodeKind {
             NodeKind::Draw => &[DataKind::Strokes],
             NodeKind::MetadataSplit => &[DataKind::Ranges],
             NodeKind::MetadataFilter => &[DataKind::Keyword],
-            NodeKind::Source => &[DataKind::Folder],
+            NodeKind::Source | NodeKind::TimelapseSource => &[DataKind::Folder],
+            NodeKind::Timelapse => &[DataKind::Timelapse],
             NodeKind::Export => &[DataKind::Export],
             NodeKind::Lut => &[DataKind::LutFile],
+            NodeKind::Stabilize => &[DataKind::Tracking],
             _ => &[],
         }
     }
@@ -875,11 +961,69 @@ impl NodeKind {
 /// edge (0.0005..0.5), `hardness` and `flow` are 0..1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BrushStroke {
-    pub points: Vec<[f32; 2]>,
+    pub points: StrokePoints,
     pub radius: f32,
     pub hardness: f32,
     pub flow: f32,
     pub erase: bool,
+}
+
+/// The points of one brush stroke, reference counted: cloning a stroke (an undo snapshot of a
+/// Draw node with thousands of strokes) shares the points instead of copying them; a write
+/// through `DerefMut` copies them first when they are shared. Serialises as a plain list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StrokePoints(Arc<Vec<[f32; 2]>>);
+
+impl StrokePoints {
+    /// Address of the shared allocation (undo history accounting, tests).
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+}
+
+impl std::ops::Deref for StrokePoints {
+    type Target = Vec<[f32; 2]>;
+    fn deref(&self) -> &Vec<[f32; 2]> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for StrokePoints {
+    fn deref_mut(&mut self) -> &mut Vec<[f32; 2]> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<'a> IntoIterator for &'a StrokePoints {
+    type Item = &'a [f32; 2];
+    type IntoIter = std::slice::Iter<'a, [f32; 2]>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl From<Vec<[f32; 2]>> for StrokePoints {
+    fn from(v: Vec<[f32; 2]>) -> Self {
+        Self(Arc::new(v))
+    }
+}
+
+impl FromIterator<[f32; 2]> for StrokePoints {
+    fn from_iter<I: IntoIterator<Item = [f32; 2]>>(iter: I) -> Self {
+        Self::from(iter.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl Serialize for StrokePoints {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_slice().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StrokePoints {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<[f32; 2]>::deserialize(deserializer).map(Self::from)
+    }
 }
 
 /// A named inclusive value range of a Split by Metadata node.
@@ -909,6 +1053,10 @@ pub enum NodeData {
     LutFile(String),
     /// Metadata Filter with the Keyword measure: the text to look for.
     Keyword(String),
+    /// Stabilize: tracking points and guide lines (normalised image coordinates).
+    Tracking(crate::tracking::TrackSet),
+    /// Timelapse: keyframes, interpolation, reference area, Holy Grail / deflicker settings and offsets.
+    Timelapse(TimelapseData),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -922,6 +1070,8 @@ pub enum DataKind {
     Export,
     LutFile,
     Keyword,
+    Tracking,
+    Timelapse,
 }
 
 impl NodeData {
@@ -936,12 +1086,17 @@ impl NodeData {
             NodeData::Export(_) => DataKind::Export,
             NodeData::LutFile(_) => DataKind::LutFile,
             NodeData::Keyword(_) => DataKind::Keyword,
+            NodeData::Tracking(_) => DataKind::Tracking,
+            NodeData::Timelapse(_) => DataKind::Timelapse,
         }
     }
 }
 
 /// Clamps brush parameters into their ranges (non-finite values stay and fail validation).
 fn clamp_data(data: &mut NodeData) {
+    if let NodeData::Timelapse(t) = data {
+        t.clamp();
+    }
     if let NodeData::Strokes(strokes) = data {
         for s in strokes {
             s.radius = s.radius.clamp(BRUSH_RADIUS_MIN, BRUSH_RADIUS_MAX);
@@ -980,6 +1135,8 @@ fn validate_data(kind: NodeKind, data: &NodeData) -> Result<(), String> {
         NodeData::Folder(path) => validate_text("folder", path)?,
         NodeData::LutFile(path) => validate_text("LUT file", path)?,
         NodeData::Keyword(text) => validate_text("keyword", text)?,
+        NodeData::Tracking(t) => t.validate()?,
+        NodeData::Timelapse(t) => t.validate()?,
         NodeData::Export(t) => {
             validate_text("output folder", &t.out_dir)?;
             validate_text("name template", &t.name_template)?;
@@ -1469,6 +1626,8 @@ fn split_value(n: &Node, image: ImageId, cap: Option<&CaptureInfo>) -> Option<us
 /// most once, and collections already listed are remembered.
 /// A shared list of images.
 type Listing = Rc<Vec<ImageId>>;
+/// A shared curve of one value per frame.
+type Listing32 = Rc<Vec<f32>>;
 /// The images of a Merge with the input port each comes from.
 type MergeEntries = Vec<(ImageId, usize)>;
 
@@ -1482,6 +1641,23 @@ pub struct QueryMemo {
     members: RefCell<HashMap<(NodeId, usize), Listing>>,
     merges: RefCell<HashMap<NodeId, Rc<MergeEntries>>>,
     groups: RefCell<HashMap<NodeId, Rc<Vec<ImageGroup>>>>,
+    timelapse: RefCell<HashMap<NodeId, Rc<timelapse::TimelapsePlan>>>,
+    /// Smoothed keyframe curves of the parameters behind a Timelapse node, by (node, parameter).
+    curves: RefCell<HashMap<(NodeId, &'static str), Listing32>>,
+    /// One number per (node, tag) a caller computed once for this evaluation (the Stabilize node keeps what the
+    /// images of its whole sequence look like there, so a batch does not hash them again for every image).
+    scratch: RefCell<HashMap<(NodeId, u8), u64>>,
+}
+
+impl QueryMemo {
+    /// A number stored with [`QueryMemo::set_scratch`] under `(node, tag)`.
+    pub fn scratch(&self, node: NodeId, tag: u8) -> Option<u64> {
+        self.scratch.borrow().get(&(node, tag)).copied()
+    }
+
+    pub fn set_scratch(&self, node: NodeId, tag: u8, value: u64) {
+        self.scratch.borrow_mut().insert((node, tag), value);
+    }
 }
 
 struct Ctx<'c> {
@@ -1875,6 +2051,7 @@ impl Graph {
     pub fn validate(&self) -> Vec<Issue> {
         let mut issues = Vec::new();
         for node in self.nodes.values() {
+            issues.extend(self.timelapse_issues(node));
             let mut add_with = |message: String, per_item: bool| issues.push(Issue { node: node.id, message, per_item });
             let label = node.kind.label();
             macro_rules! add {
@@ -1959,7 +2136,7 @@ impl Graph {
 
     /// True if the Lens Correction `node` can use the lens profile of its
     /// images: walking upstream from its image input reaches a Source through
-    /// nodes that keep the frame. A Crop / Rotate, another Lens Correction or a
+    /// nodes that keep the frame. A Crop / Rotate, a Stabilize, another Lens Correction or a
     /// Layer in between (the profile describes the full upright frame), a
     /// missing input or a node that is not a Lens Correction give `false`.
     /// At a Merge the first connected input counts.
@@ -1971,8 +2148,8 @@ impl Graph {
         for _ in 0..MAX_WALK {
             let Some(n) = self.node(cur) else { return false };
             match n.kind {
-                NodeKind::Source => return true,
-                NodeKind::Transform | NodeKind::LensManual | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => return false,
+                NodeKind::Source | NodeKind::TimelapseSource => return true,
+                NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => return false,
                 _ => {}
             }
             let next = n
@@ -2181,7 +2358,8 @@ impl Graph {
         let result = match n.kind {
             _ if n.is_bypassed() => self.bypass_input(node).is_some_and(|p| self.input_contains_ctx(ctx, node, p, image)),
             NodeKind::Generator | NodeKind::Draw if self.input_edges(node, 0).next().is_none() => image == ImageId(u64::MAX - node.0) && !ctx.catalog.images.contains(&image),
-            NodeKind::Source => match source_folder(n) {
+            NodeKind::LiveCapture => image == generated_image(node) && !ctx.catalog.images.contains(&image),
+            NodeKind::Source | NodeKind::TimelapseSource => match source_folder(n) {
                 None => true,
                 Some((folder, recursive)) => !folder.is_empty() && ctx
                     .cap(image)
@@ -2244,6 +2422,22 @@ impl Graph {
         list
     }
 
+    /// The catalog images a (Timelapse) Source lists, in catalog order.
+    fn source_members(&self, ctx: &Ctx, n: &Node) -> Rc<Vec<ImageId>> {
+        match source_folder(n) {
+            None => Rc::new(ctx.catalog.images.to_vec()),
+            Some(("", _)) => Rc::new(Vec::new()),
+            Some((folder, recursive)) => Rc::new(
+                ctx.catalog
+                    .images
+                    .iter()
+                    .copied()
+                    .filter(|&i| ctx.cap(i).is_some_and(|c| c.path.as_deref().is_some_and(|p| path_in_folder(p, folder, recursive))))
+                    .collect(),
+            ),
+        }
+    }
+
     fn compute_members(&self, ctx: &Ctx, node: NodeId, port: usize) -> Rc<Vec<ImageId>> {
         let none = || Rc::new(Vec::new());
         let Some(n) = self.node(node) else { return none() };
@@ -2255,6 +2449,10 @@ impl Graph {
             port
         };
         match n.kind {
+            NodeKind::LiveCapture if port == 0 => {
+                let image = generated_image(node);
+                if ctx.catalog.images.contains(&image) { none() } else { Rc::new(vec![image]) }
+            }
             NodeKind::Generator | NodeKind::Draw if port == 0 && self.input_edges(node, 0).next().is_none() => {
                 let image = ImageId(u64::MAX - node.0);
                 if ctx.catalog.images.contains(&image) { none() } else { Rc::new(vec![image]) }
@@ -2276,20 +2474,9 @@ impl Graph {
                 )
             }
             _ if port != 0 => none(),
-            NodeKind::Source => match source_folder(n) {
-                None => Rc::new(ctx.catalog.images.to_vec()),
-                Some(("", _)) => none(),
-                Some((folder, recursive)) => Rc::new(
-                    ctx.catalog
-                        .images
-                        .iter()
-                        .copied()
-                        .filter(|&i| {
-                            ctx.cap(i).is_some_and(|c| c.path.as_deref().is_some_and(|p| path_in_folder(p, folder, recursive)))
-                        })
-                        .collect(),
-                ),
-            },
+            NodeKind::Timelapse => Rc::new(time_sorted(ctx, self.input_members(ctx, node, 0).to_vec())),
+            NodeKind::TimelapseSource => Rc::new(time_sorted(ctx, self.source_members(ctx, n).to_vec())),
+            NodeKind::Source => self.source_members(ctx, n),
             NodeKind::MetadataFilter => {
                 let input = self.input_members(ctx, node, 0);
                 Rc::new(
@@ -2424,6 +2611,23 @@ impl Graph {
         self.group_plan(&ctx, node).iter().find(|g| g.reference == image).cloned()
     }
 
+    /// The images a Stabilize node aligns: its input collection in capture-time order (project order
+    /// where the capture times are not all known). Empty for other kinds.
+    pub fn stabilize_frames(&self, node: NodeId, catalog: &Catalog) -> Vec<ImageId> {
+        if !self.node(node).is_some_and(|n| n.kind == NodeKind::Stabilize) {
+            return Vec::new();
+        }
+        let ctx = Ctx::new(catalog);
+        let mut frames = self.input_members(&ctx, node, 0).as_ref().clone();
+        let times: Vec<Option<i64>> = frames.iter().map(|&i| ctx.cap(i).and_then(|c| c.captured_unix_ms)).collect();
+        if times.iter().all(Option::is_some) {
+            let mut keyed: Vec<(i64, usize, ImageId)> = frames.iter().enumerate().map(|(k, &i)| (times[k].unwrap_or(0), k, i)).collect();
+            keyed.sort();
+            frames = keyed.into_iter().map(|k| k.2).collect();
+        }
+        frames
+    }
+
     /// Every group of a group node, listed by the input position of the reference
     /// (the order of its output collection). Empty if `node` makes no groups or the
     /// catalog is empty. One query for all images: use it instead of asking per image.
@@ -2542,12 +2746,26 @@ impl Graph {
             return Err(GraphError::UnsupportedVersion(u32::try_from(v).unwrap_or(u32::MAX)));
         }
         let mut notes = crate::migrate::migrate_graph(&mut value)?;
-        let mut graph: Graph = serde_json::from_value(value).map_err(|e| GraphError::Parse(e.to_string()))?;
+        // Kinds and data variants added later (Grain, Timelapse, ...) do not bump the format version, so a
+        // file from a newer build shows up here as an unknown variant: say what that means.
+        let mut graph: Graph = serde_json::from_value(value).map_err(|e| {
+            let text = e.to_string();
+            GraphError::Parse(if text.contains("unknown variant") { format!("{text} (the project may come from a newer version of RawGraph)") } else { text })
+        })?;
         if graph.format_version > GRAPH_FORMAT_VERSION {
             return Err(GraphError::UnsupportedVersion(graph.format_version));
         }
         if repair {
             notes.extend(graph.repair_groups());
+        }
+        // A Timelapse node keeps one set of settings for all images; an older build (or a group switch)
+        // may have stored it as Individual. Its values stay; only the mode goes back to All.
+        let individual_timelapse: Vec<NodeId> = graph.nodes.values().filter(|n| n.kind == NodeKind::Timelapse && n.mode != Mode::All).map(|n| n.id).collect();
+        for id in individual_timelapse {
+            if let Some(n) = graph.nodes.get_mut(&id).map(Arc::make_mut) {
+                n.mode = Mode::All;
+            }
+            notes.push(format!("node {}: a Timelapse node keeps its settings for all images; switched back to All", id.0));
         }
         graph.check_consistency()?;
         // Save successfully validated graphs using the current format.
@@ -2566,6 +2784,9 @@ impl Graph {
             }
             if node.id.0 >= self.next_id {
                 return bad(format!("next_id {} is not greater than node id {}", self.next_id, node.id.0));
+            }
+            if node.kind == NodeKind::Timelapse && node.mode != Mode::All {
+                return bad(format!("node {}: a Timelapse node keeps its settings for all images (mode All)", node.id.0));
             }
             if (node.kind == NodeKind::Group) != node.group.is_some() {
                 return bad(format!("node {}: a group definition belongs to Group nodes and only to them", node.id.0));
@@ -2864,7 +3085,7 @@ impl Subgraph {
             let node = Node {
                 id,
                 kind: n.kind,
-                mode: n.mode,
+                mode: if n.kind == NodeKind::Timelapse { Mode::All } else { n.mode },
                 bypassed: n.bypassed,
                 all: n.all.clone(),
                 individual: BTreeMap::new(),
@@ -2971,7 +3192,7 @@ impl Graph {
                 node.exposed_outputs = n.exposed_outputs.clone();
                 node.layers = n.layers.clone();
                 node.next_layer = n.next_layer;
-                node.mode = n.mode;
+                node.mode = if n.kind == NodeKind::Timelapse { Mode::All } else { n.mode };
                 node.bypassed = n.bypassed;
                 node.all = n.all.iter().filter(|(k, _)| n.kind.param_spec(k).is_some()).map(|(k, v)| (k.clone(), *v)).collect();
                 node.data = n.data.clone().filter(|d| validate_data(n.kind, d).is_ok());
@@ -3553,7 +3774,14 @@ mod tests {
             (NodeKind::HdrMerge, "HDR Merge", "Collection"),
             (NodeKind::Panorama, "Panorama", "Collection"),
             (NodeKind::ColourRange, "Colour Range", "Generators"),
+            (NodeKind::LiveCapture, "Live Capture", "Input/Output"),
+            (NodeKind::VirtualWebcam, "Virtual Webcam", "Input/Output"),
+            (NodeKind::Grain, "Grain", "Effects"),
+            (NodeKind::Stabilize, "Stabilize", "Geometry"),
             (NodeKind::DevelopTone, "Tone", "Develop"),
+            (NodeKind::Dehaze, "Dehaze", "Detail"),
+            (NodeKind::TimelapseSource, "Timelapse Source", "Input/Output"),
+            (NodeKind::Timelapse, "Timelapse", "Collection"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
         for (kind, label, category) in labels {
@@ -3571,6 +3799,94 @@ mod tests {
         // Serialized names of existing kinds are unchanged.
         assert_eq!(serde_json::to_string(&NodeKind::Contrast).unwrap(), "\"Contrast\"");
         assert_eq!(serde_json::to_string(&NodeKind::Transform).unwrap(), "\"Transform\"");
+    }
+
+    #[test]
+    fn virtual_webcam_is_a_sink_with_fit_and_mirror() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let cam = g.add_node(NodeKind::VirtualWebcam, [1.0; 2]);
+        g.connect(src, cam, 0).unwrap();
+        let n = g.node(cam).unwrap();
+        assert_eq!((n.choice("fit", A), n.toggle("mirror", A)), (0, false));
+        assert_eq!(NodeKind::VirtualWebcam.params().iter().map(|s| s.name).collect::<Vec<_>>(), ["fit", "mirror"]);
+        assert!(NodeKind::VirtualWebcam.outputs().is_empty());
+        assert_eq!(serde_json::to_string(&NodeKind::VirtualWebcam).unwrap(), "\"VirtualWebcam\"");
+        let back = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(back.node(cam).unwrap().kind, NodeKind::VirtualWebcam);
+    }
+
+    #[test]
+    fn stabilize_parameters_tracking_data_and_round_trip() {
+        let k = NodeKind::Stabilize;
+        assert_eq!((k.label(), k.category(), k.inputs().len(), k.outputs().len()), ("Stabilize", "Geometry", 1, 1));
+        assert_eq!(k.data_kind(), Some(DataKind::Tracking));
+        for (name, def) in [("mode", 0.0), ("smooth_frames", 25.0), ("reference", 0.0), ("rotation", 1.0), ("scale", 0.0), ("crop", 0.0), ("roi_on", 0.0), ("use_angles", 1.0), ("auto_points", 0.0)] {
+            assert_eq!(k.param_spec(name).unwrap().default, def, "{name}");
+        }
+        assert_eq!(k.param_spec("crop").unwrap().kind, ParamKind::Choice(&["Uniform crop", "Mirror edges", "None"]));
+        assert_eq!(serde_json::to_string(&k).unwrap(), "\"Stabilize\"");
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let id = g.add_node(k, [1.0; 2]);
+        g.connect(src, id, 0).unwrap();
+        let mut set = crate::tracking::TrackSet::new(Some(ImageId(7)));
+        set.add_point([0.3, 0.4]).unwrap();
+        set.add_line([0.0, 0.5], [1.0, 0.52], crate::tracking::LineKind::Horizontal).unwrap();
+        assert!(g.node_mut(id).unwrap().set_data(A, Some(NodeData::Tracking(set.clone()))));
+        assert!(!g.node_mut(id).unwrap().set_data(A, Some(NodeData::Folder("x".into()))), "wrong kind");
+        let mut bad = set.clone();
+        bad.points[0].pos = [5.0, 5.0];
+        assert!(!g.node_mut(id).unwrap().set_data(A, Some(NodeData::Tracking(bad))));
+        let back = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(back.node(id).unwrap().data(A), Some(&NodeData::Tracking(set)));
+    }
+
+    #[test]
+    fn dehaze_has_one_amount_and_round_trips() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let d = g.add_node(NodeKind::Dehaze, [1.0; 2]);
+        g.connect(src, d, 0).unwrap();
+        assert_eq!(NodeKind::Dehaze.params().iter().map(|s| (s.name, s.min, s.max, s.default)).collect::<Vec<_>>(), [("amount", -100.0, 100.0, 0.0)]);
+        assert_eq!(serde_json::to_string(&NodeKind::Dehaze).unwrap(), "\"Dehaze\"");
+        let back = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(back.node(d).unwrap().kind, NodeKind::Dehaze);
+        assert_eq!(back.node(d).unwrap().param("amount", A), 0.0);
+    }
+
+    #[test]
+    fn grain_parameter_table_and_round_trip() {
+        let k = NodeKind::Grain;
+        assert_eq!((k.label(), k.category(), k.inputs().len(), k.outputs().len()), ("Grain", "Effects", 1, 1));
+        assert_eq!(
+            table(k),
+            vec![
+                ("amount", 0.0, 100.0, 25.0),
+                ("size", 0.5, 4.0, 1.0),
+                ("roughness", 0.0, 100.0, 50.0),
+                ("colour", 0.0, 1.0, 0.0),
+                ("seed", 0.0, 65535.0, 0.0)
+            ]
+        );
+        assert_eq!(k.param_spec("colour").unwrap().kind, ParamKind::Toggle);
+        assert_eq!(serde_json::to_string(&k).unwrap(), "\"Grain\"");
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let id = g.add_node(k, [1.0; 2]);
+        g.connect(src, id, 0).unwrap();
+        for (name, v) in [("amount", 61.0), ("size", 2.5), ("roughness", 10.0), ("colour", 1.0), ("seed", 4242.0)] {
+            assert!(g.node_mut(id).unwrap().set_param(name, A, v));
+        }
+        // Out-of-range values are clamped like everywhere else.
+        g.node_mut(id).unwrap().set_param("size", A, 99.0);
+        assert_eq!(g.node(id).unwrap().param("size", A), 4.0);
+        g.node_mut(id).unwrap().set_param("size", A, 2.5);
+        let back = Graph::from_json(&g.to_json()).unwrap();
+        let n = back.node(id).unwrap();
+        assert_eq!(n.kind, k);
+        assert_eq!((n.param("amount", A), n.param("size", A), n.param("roughness", A), n.toggle("colour", A), n.param("seed", A)), (61.0, 2.5, 10.0, true, 4242.0));
+        assert_eq!(back.to_json(), g.to_json());
     }
 
     #[test]
@@ -3862,7 +4178,7 @@ mod tests {
     use serde_json::json;
 
     fn stroke(points: usize) -> BrushStroke {
-        BrushStroke { points: vec![[0.5, 0.5]; points], radius: 0.05, hardness: 0.5, flow: 1.0, erase: false }
+        BrushStroke { points: vec![[0.5, 0.5]; points].into(), radius: 0.05, hardness: 0.5, flow: 1.0, erase: false }
     }
 
     fn range(name: &str, min: f32, max: f32) -> NamedRange {
@@ -4011,7 +4327,7 @@ mod tests {
             let outs = kind.outputs();
             assert_eq!(kind.output(), outs.first().map(|o| o.ty), "{kind:?}");
             match kind {
-                NodeKind::Output | NodeKind::Export => assert!(outs.is_empty()),
+                NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => assert!(outs.is_empty()),
                 NodeKind::MetadataSplit => {
                     assert_eq!(outs.len(), 7);
                     let labels: Vec<&str> = outs.iter().map(|o| o.label).collect();
@@ -4033,10 +4349,12 @@ mod tests {
                 NodeKind::PointCurve => Some(DataKind::Curve),
                 NodeKind::Draw => Some(DataKind::Strokes),
                 NodeKind::MetadataSplit => Some(DataKind::Ranges),
-                NodeKind::Source => Some(DataKind::Folder),
+                NodeKind::Source | NodeKind::TimelapseSource => Some(DataKind::Folder),
+                NodeKind::Timelapse => Some(DataKind::Timelapse),
                 NodeKind::Export => Some(DataKind::Export),
                 NodeKind::Lut => Some(DataKind::LutFile),
                 NodeKind::MetadataFilter => Some(DataKind::Keyword),
+                NodeKind::Stabilize => Some(DataKind::Tracking),
                 _ => None,
             };
             assert_eq!(kind.data_kind(), expected, "{kind:?}");
@@ -4074,7 +4392,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 35);
+        assert_eq!(NodeKind::ALL.len(), 42);
     }
 
     #[test]
@@ -4136,13 +4454,13 @@ mod tests {
 
         // Points may slightly exceed the image but must be finite.
         s.radius = 0.1;
-        s.points = vec![[-0.1, 1.2]];
+        s.points = vec![[-0.1, 1.2]].into();
         assert!(n.set_data(B, strokes(vec![s.clone()])));
         for bad in [[f32::NAN, 0.0], [0.0, f32::INFINITY]] {
-            s.points = vec![bad];
+            s.points = vec![bad].into();
             assert!(!n.set_data(B, strokes(vec![s.clone()])), "{bad:?}");
         }
-        s.points = vec![[0.5, 0.5]];
+        s.points = vec![[0.5, 0.5]].into();
         for set in [|s: &mut BrushStroke| s.radius = f32::NAN, |s: &mut BrushStroke| s.flow = f32::NAN, |s: &mut BrushStroke| s.hardness = f32::NAN] {
             let mut t = s.clone();
             set(&mut t);
@@ -4966,7 +5284,7 @@ mod exposed_port_tests {
     #[test]
     fn fixed_ports_only_carry_images() {
         for kind in NodeKind::ALL {
-            let count = match kind { NodeKind::Source => 0, NodeKind::Merge => 4, NodeKind::Layer => 1, _ => 1 };
+            let count = match kind { NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture => 0, NodeKind::Merge => 4, NodeKind::Layer => 1, _ => 1 };
             assert_eq!(kind.inputs().len(), count, "{kind:?}");
             assert!(kind.inputs().iter().all(|p| p.ty == PortType::Images));
             assert!(kind.outputs().iter().all(|p| p.ty == PortType::Images));

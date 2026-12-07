@@ -57,3 +57,24 @@ fn last_opened_persists_and_must_reference_an_existing_project() {
     assert_eq!(lib.last_opened().unwrap().as_deref(), Some(a.uuid.as_str()));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn set_resume_keeps_revision_and_history() {
+    let root = std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let path = root.join(format!("rawgraph-library-resume-{}.db", super::ids::new_uuid()));
+    let mut lib = Library::open(&path).unwrap();
+    let mut p = lib.create("R").unwrap();
+    add_image(&mut p, "r");
+    let node = p.graph.add_node(NodeKind::Develop, [1.0, 1.0]);
+    lib.save(&mut p, "edit").unwrap();
+    let id = p.uuid().to_owned();
+    lib.set_resume(&id, Some(node), Some(ImageId(1))).unwrap();
+    let loaded = lib.load(&id).unwrap();
+    assert_eq!((loaded.resume_node, loaded.resume_image), (Some(node), Some(ImageId(1))));
+    assert_eq!(loaded.revision(), p.revision());
+    assert_eq!(loaded.history().len(), p.history().len());
+    lib.save(&mut p, "again").unwrap();
+    assert!(lib.set_resume("missing", None, None).is_err());
+    drop(lib);
+    std::fs::remove_file(path).unwrap();
+}

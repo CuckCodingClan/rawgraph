@@ -179,6 +179,18 @@ fn thumbnail_of_rendered_file() {
     assert!(px.as_chunks::<4>().0.iter().all(|c| c[3] == 255 && (c[0] as i32 - 118).abs() <= 1));
 }
 
+#[test]
+fn untagged_srgb_red_is_converted_to_display_p3() {
+    let t = Tmp::new("thumb-p3");
+    let p = t.file("red.png");
+    image::RgbImage::from_pixel(2, 2, image::Rgb([255, 0, 0])).save(&p).unwrap();
+    let (_, _, mut expected) = rawgraph_io::load_thumbnail(&p, 2).unwrap();
+    rawgraph_io::srgb8_to_space(&mut expected, rawgraph_core::OutputSpace::DisplayP3);
+    let (_, _, actual) = rawgraph_io::load_thumbnail_in(&p, 2, rawgraph_core::OutputSpace::DisplayP3).unwrap();
+    assert_eq!(actual, expected);
+    assert!(actual[0] < 255 && actual[1] > 0);
+}
+
 fn rgb_gradient(w: u32, h: u32) -> Vec<u8> {
     let mut v = Vec::new();
     for y in 0..h {
@@ -349,7 +361,7 @@ fn jpeg_without_exif_has_empty_capture_info() {
     let p = t.file("plain.jpg");
     save_srgb8(&p, 16, 16, &rgb_gradient(16, 16), 90, false).unwrap();
     // Only the source-type flag is known (and that the focal length was looked for); every other field is missing.
-    let expect = rawgraph_core::CaptureInfo { raw: Some(false), focal_read: true, ..Default::default() };
+    let expect = rawgraph_core::CaptureInfo { raw: Some(false), focal_read: true, angles_read: true, ..Default::default() };
     assert_eq!(read_capture_info(&p).unwrap(), expect);
 }
 

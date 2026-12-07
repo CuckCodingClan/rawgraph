@@ -59,7 +59,7 @@ impl ImageProvider for TestImages {
 pub enum ViewTone {
     Clip,
     Soft,
-    /// Approximate ACES 1.x SDR rendering.
+    /// ACES 2.0 SDR Output Transform (100 nit, Rec.709).
     Aces,
 }
 
@@ -70,7 +70,7 @@ impl ViewTone {
         match self {
             ViewTone::Clip => "Clip",
             ViewTone::Soft => "Soft highlights",
-            ViewTone::Aces => "ACES (approx.)",
+            ViewTone::Aces => "ACES 2.0",
         }
     }
 
@@ -78,7 +78,7 @@ impl ViewTone {
         match self {
             ViewTone::Clip => ToneMap::Clip,
             ViewTone::Soft => ToneMap::SoftHighlights,
-            ViewTone::Aces => ToneMap::AcesFit,
+            ViewTone::Aces => ToneMap::Aces2,
         }
     }
 }
@@ -233,6 +233,10 @@ pub struct Session {
     pub scan_folder: Option<(PathBuf, bool)>,
     /// Collection info for the graph (filled by the background worker).
     pub collection: CollectionResult,
+    /// Runtime of the Live Capture nodes (devices, regions, streams); never saved.
+    pub live: rawgraph_capture::LiveCaptures,
+    /// The Virtual Webcam camera (one per session); never saved.
+    pub vcam: rawgraph_vcam::Vcam,
     /// Bumped whenever the set of images or their metadata changes.
     pub images_gen: u64,
     capture_cache: Option<(u64, Arc<Vec<ImageId>>, Captures)>,
@@ -290,6 +294,8 @@ impl Session {
             scan_folder: None,
             gallery_memory: HashMap::new(),
             collection: CollectionResult::default(),
+            live: Default::default(),
+            vcam: Default::default(),
             images_gen: 1,
             capture_cache: None,
         };
@@ -306,6 +312,8 @@ impl Session {
     }
 
     pub fn enter_demo(&mut self) {
+        self.live.stop_all(&self.provider);
+        self.vcam.stop();
         let mut project = Project::new();
         project.graph = demo_graph();
         self.baseline = Baseline::of(&project);
@@ -561,14 +569,14 @@ impl Session {
     }
 
     /// Entries whose capture metadata predates the as-shot fields or the focal length (both are
-    /// `focal_read == false`; a file that failed to read is marked read too, so it is not retried at
+    /// `focal_read == false` or `angles_read == false`; a file that failed to read is marked read too, so it is not retried at
     /// every start). Opening an old project may mark it changed once. The worker skips the ones
     /// whose file does not exist.
     pub fn capture_refresh_targets(&self) -> Vec<(ImageId, PathBuf)> {
         if self.demo {
             return Vec::new();
         }
-        self.project.images().iter().filter(|e| !e.capture.scan_pending && !e.capture.focal_read).map(|e| (e.id, e.path.clone())).collect()
+        self.project.images().iter().filter(|e| !e.capture.scan_pending && !(e.capture.focal_read && e.capture.angles_read)).map(|e| (e.id, e.path.clone())).collect()
     }
 
     /// Applies re-read capture metadata. Marks the project unsaved when
@@ -582,10 +590,11 @@ impl Session {
         for (id, info) in updates {
             let mut hit = false;
             for entry in self.project.image_mut(id).into_iter().chain(self.scan_map.get_mut(&id)) {
-                if crate::capture_refresh::is_failure_marker(&info) {
+                if rawgraph_capture::is_failure_marker(&info) {
                     // The file could not be read: remember that (no retry at every start), keep the rest.
-                    if !entry.capture.focal_read {
+                    if !(entry.capture.focal_read && entry.capture.angles_read) {
                         entry.capture.focal_read = true;
+                        entry.capture.angles_read = true;
                         hit = true;
                     }
                 } else if entry.capture != info {
@@ -896,7 +905,25 @@ impl Session {
             let found: Vec<ImageEntry> = self.scan_map.values().cloned().collect();
             project.merge_found(&found);
         }
+        project.resume_node = self.selected_node.filter(|id| project.graph.node(*id).is_some());
+        project.resume_image = self.selected.filter(|id| project.image(*id).is_some());
         project
+    }
+
+    /// The selection a save would store: only nodes of the graph and images the project holds.
+    pub fn resume_target(&self) -> (Option<NodeId>, Option<ImageId>) {
+        (self.selected_node.filter(|id| self.project.graph.node(*id).is_some()), self.selected.filter(|id| self.project.image(*id).is_some()))
+    }
+
+    /// Selection changes are saved without making an undoable document edit.
+    pub fn resume_changed(&self) -> bool {
+        self.resume_target() != (self.project.resume_node, self.project.resume_image)
+    }
+
+    /// The stored selection was written (without a new revision).
+    pub fn resume_saved(&mut self, node: Option<NodeId>, image: Option<ImageId>) {
+        self.project.resume_node = node;
+        self.project.resume_image = image;
     }
 
     pub fn count_for(&self, node: &rawgraph_core::Node) -> Option<usize> {
@@ -965,6 +992,8 @@ impl Session {
         // The scan worked on a copy: carry over the commit state (revision, history) of the
         // project the user may have saved meanwhile, or the next save would conflict with it.
         finished.inherit_versioning(&self.project);
+        finished.resume_node = self.project.resume_node;
+        finished.resume_image = self.project.resume_image;
         finished.graph = self.project.graph.clone();
         for (id, (r, f, l, k)) in std::mem::take(&mut self.scan_edits) {
             if let Some(e) = finished.image_mut(id) {
@@ -1030,6 +1059,8 @@ impl Session {
 
     /// Replaces the whole document (new/opened project).
     pub fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
+        self.live.stop_all(&self.provider);
+        self.vcam.stop();
         self.baseline = Baseline::of(&project);
         self.project = project;
         self.project_path = path;
@@ -1040,10 +1071,11 @@ impl Session {
         self.scan_folder = None;
         self.scan_map.clear();
         self.scan_edits.clear();
-        self.selected_node = None;
+        self.selected_node = self.project.resume_node.filter(|id| self.project.graph.node(*id).is_some());
         self.node_sel.clear();
+        if let Some(id) = self.selected_node { self.node_sel.set_single(id); }
         self.viewed_node = None;
-        self.selected = None;
+        self.selected = self.project.resume_image.filter(|id| self.project.image(*id).is_some());
         self.gallery_memory.clear();
 
         self.clear_image_sel();
@@ -1067,6 +1099,8 @@ impl Session {
 
     /// Replaces only the graph (import of a `.rawgraph.json`).
     pub fn set_graph(&mut self, graph: Graph) {
+        self.live.stop_all(&self.provider);
+        self.vcam.stop();
         self.project.graph = graph;
         self.selected_node = None;
         self.node_sel.clear();
@@ -1674,7 +1708,7 @@ pub mod tests {
         assert_eq!(s.capture_refresh_targets().len(), 3);
         assert!(!s.dirty);
         let before = s.images_gen;
-        let mut job = crate::capture_refresh::CaptureRefresh::start(eframe::egui::Context::default(), s.capture_refresh_targets());
+        let mut job = rawgraph_capture::CaptureRefresh::start(std::sync::Arc::new(|| {}), s.capture_refresh_targets());
         let started = std::time::Instant::now();
         let mut changed = 0;
         loop {
@@ -1709,7 +1743,7 @@ pub mod tests {
         project.image_mut(ids[0]).unwrap().capture.focal_read = false;
         let mut s = Session::new(project, provider());
         assert_eq!(s.capture_refresh_targets().len(), 1);
-        let mut job = crate::capture_refresh::CaptureRefresh::start(eframe::egui::Context::default(), s.capture_refresh_targets());
+        let mut job = rawgraph_capture::CaptureRefresh::start(std::sync::Arc::new(|| {}), s.capture_refresh_targets());
         let started = std::time::Instant::now();
         loop {
             let (items, finished) = job.poll();
@@ -1724,6 +1758,21 @@ pub mod tests {
     }
 
     #[test]
+    fn records_saved_before_the_angles_were_read_are_read_again_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = png_project(dir.path(), 2);
+        let ids: Vec<ImageId> = project.images().iter().map(|e| e.id).collect();
+        assert!(project.images().iter().all(|e| e.capture.angles_read));
+        assert!(Session::new(project.clone(), provider()).capture_refresh_targets().is_empty());
+        // An old record: the focal length was read, the roll angle never.
+        project.image_mut(ids[1]).unwrap().capture.angles_read = false;
+        let mut s = Session::new(project, provider());
+        assert_eq!(s.capture_refresh_targets().len(), 1);
+        assert_eq!(s.apply_capture_updates(vec![(ids[1], rawgraph_capture::failure_marker())]), 1);
+        assert!(s.capture_refresh_targets().is_empty(), "read once");
+    }
+
+    #[test]
     fn a_file_that_fails_to_read_is_remembered_and_not_retried() {
         let dir = tempfile::tempdir().unwrap();
         let mut project = png_project(dir.path(), 2);
@@ -1734,12 +1783,12 @@ pub mod tests {
         let mut s = Session::new(project, provider());
         assert_eq!(s.capture_refresh_targets().len(), 1);
         // The reader reports a failure with the marker.
-        assert_eq!(s.apply_capture_updates(vec![(ids[0], crate::capture_refresh::failure_marker())]), 1);
+        assert_eq!(s.apply_capture_updates(vec![(ids[0], rawgraph_capture::failure_marker())]), 1);
         assert!(s.capture_refresh_targets().is_empty(), "not read again at the next start");
         let c = &s.entry(ids[0]).unwrap().capture;
         assert!(c.focal_read && c.focal_mm.is_none() && c.focal_35mm.is_none());
         assert_eq!(c.iso, Some(400.0), "the rest of the record stays");
-        assert_eq!(s.apply_capture_updates(vec![(ids[0], crate::capture_refresh::failure_marker())]), 0);
+        assert_eq!(s.apply_capture_updates(vec![(ids[0], rawgraph_capture::failure_marker())]), 0);
     }
 
     #[test]

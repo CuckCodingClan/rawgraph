@@ -1,0 +1,759 @@
+//! Glue between the node graph canvas (`graph.slint`), its pure logic (`graph_view`, `graph_input`,
+//! `graph_edit`, `graph_nav`, `history`) and the app state. Everything Slint-specific about the
+//! canvas that is not in `main.rs` lives here.
+
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use rawgraph_core::{Edge, NodeId, NodeKind};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use crate::graph_edit::{self, Anchor};
+use crate::graph_input::{ctrl_letter, Action, Button, Drag, Mods};
+use crate::graph_view::{self, Conn, NodeAct};
+use crate::{capture, refresh_params, request_render, Ctx, GNode, GPort, GStub, GWire, GraphState, MainWindow};
+
+pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nSpace + drag / middle-drag: pan\nWheel: zoom · Fit button: show all\nRight-click: add node / node menu\nCtrl+D bypass · Ctrl+G group\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nDelete: remove · Esc: leave group\nMarching wires feed the viewed node";
+
+fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn strings(list: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(list.into_iter().map(SharedString::from).collect::<Vec<_>>()))
+}
+
+/// Rebuilds the geometry from the graph (after any graph, selection or level change) and the models.
+pub fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
+    ui.set_node_title(c.app.node_title().into());
+    capture::refresh_panel(ui, c);
+    let Some(g) = c.app.graph() else { return };
+    c.graph.viewed = c.app.node;
+    c.graph.rebuild(g);
+    let crumbs = c.graph.nav.crumbs(g);
+    ui.global::<GraphState>().set_crumbs(strings(crumbs));
+    push_visuals(ui, c);
+}
+
+/// Rebuilds the geometry for the open level without touching any model (the caller pushes the visuals).
+fn rebuild_geometry(c: &mut Ctx) {
+    let Some(g) = c.app.graph() else { return };
+    c.graph.viewed = c.app.node;
+    c.graph.rebuild(g);
+}
+
+/// Copies the screen-space visuals into the canvas models (no geometry rebuild: pan, zoom, band).
+pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
+    let v = c.graph.visuals();
+    let gs = ui.global::<GraphState>();
+    gs.set_nodes(ModelRc::new(VecModel::from(
+        v.nodes
+            .into_iter()
+            .map(|n| GNode {
+                x: n.x,
+                y: n.y,
+                w: n.w,
+                h: n.h,
+                title_h: n.title_h,
+                font: n.font,
+                label: n.label.into(),
+                accent: slint::Color::from_rgb_u8(n.accent[0], n.accent[1], n.accent[2]),
+                selected: n.selected,
+                bypassed: n.bypassed,
+                role: n.role,
+                summary: n.summary.into(),
+                summary_y: n.summary_y,
+                summary_h: n.summary_h,
+                summary_font: n.summary_font,
+            })
+            .collect::<Vec<_>>(),
+    )));
+    gs.set_ports(ModelRc::new(VecModel::from(
+        v.ports
+            .into_iter()
+            .map(|p| GPort { x: p.x, y: p.y, r: p.r, connected: p.connected, output: p.output, label: p.label.into(), font: p.font, label_w: p.label_w })
+            .collect::<Vec<_>>(),
+    )));
+    gs.set_wires(ModelRc::new(VecModel::from(
+        v.wires.into_iter().map(|w| GWire { commands: w.commands.into(), selected: w.selected, target: w.target, active: w.active }).collect::<Vec<_>>(),
+    )));
+    gs.set_stubs(ModelRc::new(VecModel::from(
+        v.stubs.into_iter().map(|s| GStub { x: s.x, y: s.y, w: s.w, h: s.h, font: s.font, label: s.label.into(), output: s.output }).collect::<Vec<_>>(),
+    )));
+    gs.set_flow(strings(c.graph.flow()));
+    gs.set_preview(v.preview.into());
+    gs.set_band_x(v.band[0]);
+    gs.set_band_y(v.band[1]);
+    gs.set_band_w(v.band[2]);
+    gs.set_band_h(v.band[3]);
+    gs.set_hint(HINT.into());
+}
+
+/// Whether the marching dashes are worth drawing: only for a window somebody can see.
+pub fn animation_wanted(visible: bool, minimized: bool) -> bool {
+    visible && !minimized
+}
+
+/// Animation tick (about 15 times a second): moves the marching dashes.
+pub fn tick(ui: &MainWindow, c: &mut Ctx) {
+    if !c.graph.has_flow() {
+        return;
+    }
+    c.graph.phase = (c.graph.phase + 1.6) % 16.0;
+    ui.global::<GraphState>().set_flow(strings(c.graph.flow()));
+}
+
+/// Records an undo step when the graph differs from the last one (also called from a timer so
+/// Controls edits are caught without a call; a slider drag is one step because the timer skips
+/// gestures).
+pub fn commit(c: &mut Ctx) {
+    if c.app.gesture || c.graph.inter.is_dragging() {
+        return;
+    }
+    if let Some(g) = c.app.project.as_ref().map(|p| &p.graph) {
+        c.graph.history.commit(g);
+    }
+}
+
+pub fn close_menu(ui: &MainWindow, c: &mut Ctx) {
+    c.graph.menu_at = None;
+    c.graph.menu_node = None;
+    c.graph.choices.clear();
+    c.graph.search_conn = None;
+    c.graph.search_splice = None;
+    c.graph.node_menu.clear();
+    ui.global::<GraphState>().set_menu_open(false);
+}
+
+pub fn set_choices(ui: &MainWindow, c: &mut Ctx, query: &str) {
+    let level = c.graph.nav.level();
+    let (conn, splice) = (c.graph.search_conn, c.graph.search_splice);
+    c.graph.choices = c.app.graph().map_or_else(Vec::new, |g| graph_view::search_kinds(g, query, conn, splice, level));
+    let labels: Vec<String> = c.graph.choices.iter().map(|k| k.label().to_owned()).collect();
+    let cats: Vec<String> = c.graph.choices.iter().map(|k| k.category().to_owned()).collect();
+    let gs = ui.global::<GraphState>();
+    gs.set_choices(strings(labels));
+    gs.set_choice_cats(strings(cats));
+    gs.set_menu_sel(0);
+}
+
+/// Opens the add-node search at screen point `p`; the node lands at graph point `at`. `conn` is a
+/// dragged connection the new node is wired to, `splice` a wire it is inserted into.
+fn open_search(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>) {
+    c.graph.menu_at = Some(at);
+    c.graph.menu_node = None;
+    c.graph.search_conn = conn;
+    c.graph.search_splice = splice;
+    set_choices(ui, c, "");
+    let gs = ui.global::<GraphState>();
+    gs.set_menu_mode(0);
+    gs.set_menu_x(p[0]);
+    gs.set_menu_y(p[1]);
+    gs.set_menu_open(true);
+}
+
+/// Pointer position for a keyboard-opened search: the cursor when it is over the canvas, else the centre.
+fn key_anchor(c: &Ctx) -> [f32; 2] {
+    let size = c.graph.canvas;
+    c.graph.mouse.filter(|m| m[0] >= 0.0 && m[1] >= 0.0 && m[0] <= size[0] && m[1] <= size[1]).unwrap_or([size[0] / 2.0, size[1] / 2.0])
+}
+
+/// Tab / Ctrl+Space: add-node search at the cursor; Ctrl+Space with a selected wire splices into it.
+fn search_from_key(ui: &MainWindow, c: &mut Ctx, ctrl: bool) {
+    if ctrl {
+        if let Some(edge) = c.graph.wire {
+            let mid = c.graph.geo.wires.iter().position(|w| w.edge == edge).and_then(|i| c.graph.geo.wire_curve(i)).map(|cv| graph_view::bezier_at(&cv, 0.5));
+            if let Some(mid) = mid {
+                let screen = c.graph.inter.view.to_screen(mid);
+                open_search(ui, c, screen, mid, None, Some(edge));
+                return;
+            }
+        }
+    }
+    let p = key_anchor(c);
+    open_search(ui, c, p, c.graph.inter.view.to_graph(p), None, None);
+}
+
+pub fn say(ui: &MainWindow, c: &mut Ctx, text: String) {
+    c.app.status = text.clone();
+    ui.set_status(text.into());
+}
+
+/// After an edit that changes what the viewer shows: records the undo step and refreshes everything.
+pub fn graph_edited(ui: &MainWindow, c: &mut Ctx) {
+    commit(c);
+    refresh_graph(ui, c);
+    refresh_params(ui, &c.app);
+    request_render(c);
+}
+
+/// The primary selected box drives the viewer and Controls.
+fn sync_primary(ui: &MainWindow, c: &mut Ctx) {
+    if let Some(p) = c.graph.sel.primary() {
+        if c.app.node != Some(p) {
+            c.app.select(None, Some(p));
+            crate::refresh_gallery(ui, c);
+            ui.set_node_title(c.app.node_title().into());
+            refresh_graph(ui, c);
+            refresh_params(ui, &c.app);
+            request_render(c);
+        }
+    }
+}
+
+pub fn pointer(ui: &MainWindow, c: &mut Ctx, kind: i32, button: i32, p: [f32; 2], mods: i32) {
+    let mods = Mods { shift: mods & 1 != 0, ctrl: mods & 2 != 0 };
+    let g = &mut c.graph;
+    let action = match kind {
+        0 => {
+            let b = match button {
+                0 => Some(Button::Left),
+                1 => Some(Button::Middle),
+                2 => Some(Button::Right),
+                _ => None,
+            };
+            let a = b.map_or(Action::None, |b| g.inter.press(&g.geo, &g.sel, p, b, mods, now_ms()));
+            if matches!(g.inter.drag, Drag::Pan { .. }) {
+                g.view_touched = true;
+            }
+            a
+        }
+        1 => {
+            g.mouse = Some(p);
+            if matches!(g.inter.drag, Drag::Idle) {
+                // Plain hover: nothing on screen depends on the pointer, so no model is rebuilt.
+                return;
+            }
+            g.inter.moved(&g.geo, p)
+        }
+        _ => g.inter.release(&g.geo, p),
+    };
+    if kind == 2 {
+        // The gesture is over: the undo step and Live Save may proceed.
+        c.app.gesture = false;
+    }
+    let view_only = matches!(action, Action::None);
+    apply(ui, c, action);
+    if view_only {
+        push_visuals(ui, c);
+    }
+    if kind == 2 {
+        c.graph.drop_target = None;
+    }
+    if kind != 1 {
+        sync_primary(ui, c);
+    }
+    // A drag edits the graph: keep Live Save from writing mid-gesture.
+    c.app.gesture = matches!(c.graph.inter.drag, Drag::Nodes { moved: true, .. });
+}
+
+fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
+    match action {
+        Action::None => {}
+        Action::Select(id) => {
+            c.graph.wire = None;
+            c.graph.sel.replace(id);
+            refresh_graph(ui, c);
+        }
+        Action::Toggle(id) => {
+            c.graph.wire = None;
+            c.graph.sel.toggle(id);
+            refresh_graph(ui, c);
+        }
+        Action::SetSelection(ids) => {
+            c.graph.sel.set(ids);
+            refresh_graph(ui, c);
+        }
+        Action::ClearSelection => {
+            c.graph.wire = None;
+            c.graph.sel.clear();
+            refresh_graph(ui, c);
+        }
+        Action::SelectWire(edge) => {
+            c.graph.wire = Some(edge);
+            c.graph.sel.clear();
+            refresh_graph(ui, c);
+        }
+        Action::Move(list) => {
+            for (id, pos) in &list {
+                c.app.set_node_pos(*id, *pos);
+            }
+            // Only the geometry changes while a box is dragged: no title or Live Capture panel refresh.
+            rebuild_geometry(c);
+            // A single free node over a wire would be inserted into it: highlight that wire.
+            c.graph.drop_target = match list.as_slice() {
+                [(id, _)] => c.graph.geo.insert_target(*id).and_then(|i| c.graph.geo.wires.get(i)).map(|w| w.edge),
+                _ => None,
+            };
+            push_visuals(ui, c);
+        }
+        Action::MoveDone(ids) => {
+            let target = c.graph.drop_target.take();
+            c.app.touch();
+            if let (Some(edge), [id]) = (target, ids.as_slice()) {
+                if let Err(e) = c.app.edit_graph(|g| graph_edit::insert_on_wire(g, edge, *id)) {
+                    say(ui, c, e);
+                }
+            }
+            graph_edited(ui, c);
+        }
+        Action::Connect { from, from_port, to, to_port } => match c.app.connect(from, from_port, to, to_port) {
+            Ok(()) => graph_edited(ui, c),
+            Err(e) => say(ui, c, e),
+        },
+        Action::Open(id) => open_group(ui, c, id),
+        Action::DeleteWire(edge) => {
+            c.graph.wire = None;
+            if c.app.disconnect(edge) {
+                graph_edited(ui, c);
+            } else {
+                refresh_graph(ui, c);
+            }
+        }
+        Action::Search(p) => {
+            let at = c.graph.inter.view.to_graph(p);
+            open_search(ui, c, p, at, None, None);
+        }
+        Action::WireToBlank { node, port, output, at } => {
+            let conn = if output { Conn::FromOutput { node, port } } else { Conn::FromInput { node, port } };
+            let g = c.graph.inter.view.to_graph(at);
+            open_search(ui, c, at, g, Some(conn), None);
+            push_visuals(ui, c);
+        }
+        Action::Menu(p) => {
+            let at = c.graph.inter.view.to_graph(p);
+            open_search(ui, c, p, at, None, None);
+        }
+        Action::NodeMenu(id, p) => {
+            if !c.graph.sel.contains(id) {
+                c.graph.sel.replace(id);
+                refresh_graph(ui, c);
+            }
+            let Some(g) = c.app.graph() else { return };
+            c.graph.node_menu = NodeAct::for_node(g, id);
+            c.graph.menu_node = Some(id);
+            let labels: Vec<String> = c.graph.node_menu.iter().map(|a| a.label().to_owned()).collect();
+            let gs = ui.global::<GraphState>();
+            gs.set_node_actions(strings(labels));
+            gs.set_menu_mode(1);
+            gs.set_menu_x(p[0]);
+            gs.set_menu_y(p[1]);
+            gs.set_menu_open(true);
+        }
+    }
+}
+
+pub fn open_group(ui: &MainWindow, c: &mut Ctx, id: NodeId) {
+    let Some(g) = c.app.graph() else { return };
+    if !c.graph.nav.open(g, id) {
+        return;
+    }
+    c.graph.saved_views.push(c.graph.inter.view);
+    c.graph.sel.clear();
+    c.graph.wire = None;
+    refresh_graph(ui, c);
+    fit_now(ui, c);
+}
+
+/// Back to `depth` open groups (0 = the root); restores the view the level had.
+pub fn go_to_depth(ui: &MainWindow, c: &mut Ctx, depth: usize) {
+    let mut restored = None;
+    while c.graph.nav.depth() > depth {
+        c.graph.nav.up();
+        restored = c.graph.saved_views.pop();
+    }
+    c.graph.sel.clear();
+    c.graph.wire = None;
+    refresh_graph(ui, c);
+    match restored {
+        Some(v) => {
+            c.graph.inter.view = v;
+            push_visuals(ui, c);
+        }
+        None => fit_now(ui, c),
+    }
+}
+
+/// Fit all into the panel (button, group open, project open).
+pub fn fit_now(ui: &MainWindow, c: &mut Ctx) {
+    let (geo, canvas) = (c.graph.geo.clone(), c.graph.canvas);
+    if canvas[0] > 0.0 && canvas[1] > 0.0 {
+        c.graph.inter.fit(&geo, canvas);
+        c.graph.view_touched = false;
+    }
+    push_visuals(ui, c);
+}
+
+/// The panel changed size: fit again until the user took the view into their own hands.
+pub fn resized(ui: &MainWindow, c: &mut Ctx, w: f32, h: f32) {
+    c.graph.canvas = [w, h];
+    if w > 0.0 && h > 0.0 && !c.graph.geo.nodes.is_empty() && (c.graph.fit_pending || !c.graph.view_touched) {
+        c.graph.fit_pending = false;
+        let geo = c.graph.geo.clone();
+        c.graph.inter.fit(&geo, [w, h]);
+        push_visuals(ui, c);
+    }
+}
+
+pub fn scrolled(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], dy: f32) {
+    c.graph.inter.scroll(p, dy);
+    c.graph.view_touched = true;
+    push_visuals(ui, c);
+}
+
+pub fn key_released(c: &mut Ctx, text: &str) {
+    if text == " " {
+        c.graph.inter.pan_key = false;
+    }
+}
+
+/// Keyboard on the canvas. Unmodified keys are tools (Space pans); commands need Ctrl: D bypass,
+/// Z undo, Shift+Z / Y redo, C/V copy/paste, G group, A select all. Delete removes the selected
+/// wire or boxes; Escape drops the wire selection, then leaves the open group.
+pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
+    if ui.global::<GraphState>().get_menu_open() {
+        return;
+    }
+    // Ctrl+Space (some platforms deliver NUL): add-node search; with a selected wire it splices.
+    if ctrl && (text == " " || text == "\u{0}") {
+        search_from_key(ui, c, true);
+        return;
+    }
+    if text == "\t" {
+        search_from_key(ui, c, false);
+        return;
+    }
+    // Ctrl+E: File > Export… (Windows delivers the control character).
+    if ctrl && (text == "e" || text == "E" || text == "\u{5}") {
+        crate::export::open(ui, c);
+        return;
+    }
+    if text == " " {
+        c.graph.inter.pan_key = true;
+        return;
+    }
+    if text == "\u{7f}" || text == "\u{8}" {
+        delete_selection(ui, c);
+    } else if text == "\u{1b}" {
+        if c.graph.wire.take().is_some() {
+            push_visuals(ui, c);
+        } else if let Some(up) = c.graph.nav.depth().checked_sub(1) {
+            go_to_depth(ui, c, up);
+        }
+    } else if text == "\n" || text == "\r" {
+        open_selected_group(ui, c);
+    } else if ctrl {
+        match ctrl_letter(text) {
+            Some('d') => bypass_selection(ui, c),
+            Some('z') if shift => redo(ui, c),
+            Some('z') => undo(ui, c),
+            Some('y') => redo(ui, c),
+            Some('c') => copy_selection(ui, c),
+            Some('v') => paste(ui, c),
+            Some('g') if shift => ungroup_selection(ui, c),
+            Some('g') => group_selection(ui, c),
+            Some('x') => cut_selection(ui, c),
+            Some('a') => select_all(ui, c),
+            _ => {}
+        }
+    }
+}
+
+/// Copies the selected boxes, then removes them.
+pub fn cut_selection(ui: &MainWindow, c: &mut Ctx) {
+    copy_selection(ui, c);
+    delete_selection(ui, c);
+}
+
+/// Selects every box of the open level (Ctrl+A, Edit menu).
+pub fn select_all(ui: &MainWindow, c: &mut Ctx) {
+    let ids: Vec<NodeId> = c.graph.geo.nodes.iter().map(|n| n.id).collect();
+    c.graph.sel.set(ids);
+    refresh_graph(ui, c);
+    sync_primary(ui, c);
+}
+
+/// Dissolves the selected group (Graph menu); says why when the selection is not one group.
+pub fn ungroup_selection(ui: &MainWindow, c: &mut Ctx) {
+    let Some(id) = c.graph.sel.primary().filter(|id| c.app.graph().and_then(|g| g.node(*id)).is_some_and(|n| n.group().is_some())) else {
+        return say(ui, c, "Select a group to ungroup".into());
+    };
+    match c.app.edit_graph(|g| graph_edit::ungroup(g, id)) {
+        Ok(members) => {
+            c.graph.sel.set(members);
+            graph_edited(ui, c);
+        }
+        Err(e) => say(ui, c, e),
+    }
+}
+
+/// Opens the selected group (Graph menu, Enter); says why when the selection is not one group.
+pub fn open_selected_group(ui: &MainWindow, c: &mut Ctx) {
+    match c.graph.sel.primary().filter(|id| c.app.graph().and_then(|g| g.node(*id)).is_some_and(|n| n.group().is_some())) {
+        Some(id) => open_group(ui, c, id),
+        None => say(ui, c, "Select a group to open".into()),
+    }
+}
+
+/// Leaves the open group (Graph menu, Esc).
+pub fn up_one_level(ui: &MainWindow, c: &mut Ctx) {
+    if let Some(up) = c.graph.nav.depth().checked_sub(1) {
+        go_to_depth(ui, c, up);
+    }
+}
+
+pub fn delete_selection(ui: &MainWindow, c: &mut Ctx) {
+    if let Some(edge) = c.graph.wire.take() {
+        if c.app.disconnect(edge) {
+            graph_edited(ui, c);
+        }
+        return;
+    }
+    let ids = c.graph.sel.ids().to_vec();
+    let mut any = false;
+    for id in ids {
+        any |= c.app.delete_node(id);
+    }
+    if any {
+        c.graph.sel.clear();
+        graph_edited(ui, c);
+    }
+}
+
+pub fn bypass_selection(ui: &MainWindow, c: &mut Ctx) {
+    // All selected boxes get the opposite of the primary one's state.
+    let ids = c.graph.sel.ids().to_vec();
+    let Some(now) = c.graph.sel.primary().and_then(|p| c.app.graph().map(|g| g.is_bypassed(p))) else { return };
+    let mut any = false;
+    for id in ids {
+        let state = c.app.graph().is_some_and(|g| g.is_bypassed(id));
+        if state == now {
+            any |= c.app.toggle_bypass(id);
+        }
+    }
+    if any {
+        graph_edited(ui, c);
+    }
+}
+
+pub fn undo(ui: &MainWindow, c: &mut Ctx) {
+    // Edits not yet committed (a slider moved a moment ago) become their own step first.
+    if let Some(g) = c.app.project.as_ref().map(|p| &p.graph) {
+        c.graph.history.commit(g);
+    }
+    match c.graph.history.undo() {
+        Some(g) => {
+            c.app.replace_graph(g);
+            graph_edited_restored(ui, c);
+        }
+        None => say(ui, c, "Nothing to undo".into()),
+    }
+}
+
+pub fn redo(ui: &MainWindow, c: &mut Ctx) {
+    match c.graph.history.redo() {
+        Some(g) => {
+            c.app.replace_graph(g);
+            graph_edited_restored(ui, c);
+        }
+        None => say(ui, c, "Nothing to redo".into()),
+    }
+}
+
+/// After undo/redo: the history already holds this state, so no new step is recorded.
+fn graph_edited_restored(ui: &MainWindow, c: &mut Ctx) {
+    refresh_graph(ui, c);
+    refresh_params(ui, &c.app);
+    request_render(c);
+}
+
+pub fn copy_selection(ui: &MainWindow, c: &mut Ctx) {
+    let Some(g) = c.app.graph() else { return };
+    match graph_edit::copy(g, c.graph.sel.ids()) {
+        Some(sub) => {
+            let n = sub.node_count();
+            c.graph.clip = Some(sub);
+            c.graph.paste_count = 0;
+            say(ui, c, format!("Copied {n} node(s)"));
+        }
+        None => say(ui, c, "Select nodes first".into()),
+    }
+}
+
+pub fn paste(ui: &MainWindow, c: &mut Ctx) {
+    let Some(sub) = c.graph.clip.clone() else { return say(ui, c, "Nothing copied".into()) };
+    // Under the pointer when it is over the canvas, else shifted from the originals.
+    let inside = c.graph.mouse.filter(|m| m[0] >= 0.0 && m[1] >= 0.0 && m[0] <= c.graph.canvas[0] && m[1] <= c.graph.canvas[1]);
+    let anchor = inside.map_or(Anchor::Offset(c.graph.paste_count), |m| Anchor::At(c.graph.inter.view.to_graph(m)));
+    let level = c.graph.nav.level();
+    match c.app.edit_graph(|g| graph_edit::paste(g, &sub, anchor, level)) {
+        Ok(ids) => {
+            c.graph.paste_count += 1;
+            c.graph.sel.set(ids);
+            graph_edited(ui, c);
+            sync_primary(ui, c);
+            say(ui, c, format!("Pasted {} node(s)", sub.node_count()));
+        }
+        Err(e) => say(ui, c, e),
+    }
+}
+
+pub fn group_selection(ui: &MainWindow, c: &mut Ctx) {
+    let ids = c.graph.sel.ids().to_vec();
+    match c.app.edit_graph(|g| graph_edit::group(g, &ids)) {
+        Ok(id) => {
+            c.graph.sel.replace(id);
+            graph_edited(ui, c);
+            sync_primary(ui, c);
+        }
+        Err(e) => say(ui, c, e),
+    }
+}
+
+/// A command of the node context menu.
+pub fn menu_action(ui: &MainWindow, c: &mut Ctx, index: usize) {
+    let (act, target) = (c.graph.node_menu.get(index).copied(), c.graph.menu_node);
+    close_menu(ui, c);
+    let (Some(act), Some(id)) = (act, target) else { return };
+    match act {
+        NodeAct::Open => open_group(ui, c, id),
+        NodeAct::Bypass => bypass_selection(ui, c),
+        NodeAct::Group => group_selection(ui, c),
+        NodeAct::Ungroup => match c.app.edit_graph(|g| graph_edit::ungroup(g, id)) {
+            Ok(members) => {
+                c.graph.sel.set(members);
+                graph_edited(ui, c);
+            }
+            Err(e) => say(ui, c, e),
+        },
+        NodeAct::Copy => copy_selection(ui, c),
+        NodeAct::Delete => delete_selection(ui, c),
+    }
+}
+
+/// Adds the kind chosen in the add-node list at the position the list was opened (inside the open
+/// group); a dragged connection or a selected wire wires the new node in (one undo step).
+pub fn choose(ui: &MainWindow, c: &mut Ctx, index: usize) {
+    let (kind, at) = (c.graph.choices.get(index).copied(), c.graph.menu_at);
+    let (conn, splice, level) = (c.graph.search_conn, c.graph.search_splice, c.graph.nav.level());
+    close_menu(ui, c);
+    let (Some(kind), Some(at)) = (kind, at) else { return };
+    let pos = match (splice, conn) {
+        (Some(_), _) => graph_view::splice_drop_pos(at),
+        (None, Some(cn)) => graph_view::blank_drop_pos(at, matches!(cn, Conn::FromOutput { .. })),
+        _ => at,
+    };
+    let pos = [pos[0].round(), pos[1].round()];
+    match c.app.edit_graph(|g| graph_edit::add_linked(g, kind, pos, level, conn, splice)) {
+        Ok(id) => {
+            c.graph.wire = None;
+            c.graph.sel.replace(id);
+            graph_edited(ui, c);
+            sync_primary(ui, c);
+        }
+        Err(e) => say(ui, c, e),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DropAction {
+    SetSourceFolder,
+    NewSource,
+    Ignore,
+}
+
+fn drop_action(hit: Option<NodeKind>, is_dir: bool) -> DropAction {
+    if !is_dir {
+        return DropAction::Ignore;
+    }
+    match hit {
+        Some(NodeKind::Source | NodeKind::TimelapseSource) => DropAction::SetSourceFolder,
+        // On any other node (or a drop placed at the canvas centre over one): a new Source, never
+        // a silently ignored drop.
+        _ => DropAction::NewSource,
+    }
+}
+
+/// Import folders at a canvas-local position, using the same Source path as the picker.
+pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], position: [f32; 2]) {
+    use graph_view::Hit;
+    let hit = match c.graph.geo.hit(&c.graph.inter.view, position) {
+        Hit::Node(id) | Hit::Port { node: id, .. } => Some(id),
+        _ => None,
+    };
+    let kind = hit.and_then(|id| c.app.graph()?.node(id).map(|node| node.kind));
+    let at = c.graph.inter.view.to_graph(position);
+    let mut created = 0;
+    let mut changed = false;
+    for path in paths {
+        let folder = Some(path.to_string_lossy().into_owned());
+        match drop_action(kind, path.is_dir()) {
+            DropAction::SetSourceFolder => {
+                if let Some(id) = hit {
+                    changed |= c.app.set_source_folder_for(id, folder);
+                }
+            }
+            DropAction::NewSource => {
+                let Some(id) = c.app.add_node(NodeKind::Source, [at[0], at[1] + created as f32 * 160.0]) else { continue };
+                if let Some(group) = c.graph.nav.level() {
+                    if let Err(e) = c.app.edit_graph(|g| g.adopt(group, &[id]).map_err(|e| e.to_string())) {
+                        say(ui, c, e);
+                    }
+                }
+                c.app.set_source_folder_for(id, folder);
+                c.graph.sel.replace(id);
+                created += 1;
+                changed = true;
+            }
+            DropAction::Ignore => {}
+        }
+    }
+    if changed {
+        graph_edited(ui, c);
+        if created > 0 {
+            sync_primary(ui, c);
+        }
+        crate::refresh_gallery(ui, c);
+        request_render(c);
+    }
+}
+
+/// Project opened: level, selection, history and view start over.
+pub fn project_opened(c: &mut Ctx) {
+    c.graph.wire = None;
+    c.graph.nav.clear();
+    c.graph.saved_views.clear();
+    c.graph.sel.clear();
+    if let Some(n) = c.app.node {
+        c.graph.sel.replace(n);
+    }
+    c.graph.drop_target = None;
+    c.graph.fit_pending = true;
+    c.graph.view_touched = false;
+    c.graph.inter.drag = Drag::Idle;
+    c.graph.inter.pan_key = false;
+    if let Some(g) = c.app.project.as_ref().map(|p| &p.graph) {
+        c.graph.history.reset(g);
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn folder_action_respects_node_kind_and_file_type() {
+        assert_eq!(drop_action(Some(NodeKind::Source), true), DropAction::SetSourceFolder);
+        assert_eq!(drop_action(None, true), DropAction::NewSource);
+        assert_eq!(drop_action(Some(NodeKind::Exposure), true), DropAction::NewSource);
+        assert_eq!(drop_action(None, false), DropAction::Ignore);
+    }
+
+    #[test]
+    fn dashes_animate_only_for_a_visible_window() {
+        assert!(animation_wanted(true, false));
+        assert!(!animation_wanted(true, true), "minimised");
+        assert!(!animation_wanted(false, false), "hidden");
+    }
+}

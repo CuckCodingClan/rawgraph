@@ -1,15 +1,16 @@
 //! Display transform: exposure, ACEScg -> Rec.709, tone map, sRGB OETF, 8-bit quantisation.
 //!
-//! Mirrors `rawgraph_scopes::DisplayTransform::apply_with_rgba8` (the CPU reference). Differences
+//! Mirrors `rawgraph_scopes::DisplayTransform::apply_with_rgba8` (the CPU reference); `Aces2` samples the same baked table. Differences
 //! by design: the sRGB encoding is computed exactly per pixel instead of through the CPU's
 //! 4096-entry lookup table, which can move a value across a rounding boundary by one code.
 
-use rawgraph_core::color::{acescg_to_rec709, mul, to_f32};
+use rawgraph_core::color::{acescg_to_rec709, to_f32};
+use rawgraph_scopes::aces2_lut::{view_lut, SIZE as LUT_SIZE};
 
 use crate::context::GpuContext;
 use crate::error::GpuError;
 use crate::image::{check_size, create_texture, GpuImage};
-use crate::pass::{build_pass, run_pass, Pass};
+use crate::pass::{build_pass, build_pass_inner, run_pass, run_pass_inner, Pass};
 use crate::point_ops::{apply_point_ops_into, PointOp};
 use crate::readback::{read_texture, MAX_STAGING_BYTES};
 use rawgraph_scopes::DisplayImage;
@@ -21,8 +22,9 @@ pub enum GpuToneMap {
     Clip,
     /// Extended Reinhard per channel, white point 8.0, negatives set to 0.
     SoftHighlights,
-    /// Stephen Hill's fit of the ACES 1.x RRT + sRGB ODT (not a certified ACES transform).
-    AcesFit,
+    /// ACES 2.0 Output Transform, SDR 100 nit Rec.709 limited: the baked 97^3 table of
+    /// `rawgraph_scopes::aces2_lut` (storage buffer, tetrahedral interpolation).
+    Aces2,
 }
 
 impl GpuToneMap {
@@ -30,17 +32,29 @@ impl GpuToneMap {
         match self {
             GpuToneMap::Clip => 0,
             GpuToneMap::SoftHighlights => 1,
-            GpuToneMap::AcesFit => 2,
+            GpuToneMap::Aces2 => 2,
         }
     }
 }
 
-/// Copy of the (private) input matrix of the CPU ACES fit.
-const ACES_FIT_IN: [[f64; 3]; 3] = [
-    [0.59719, 0.35458, 0.04823],
-    [0.07600, 0.90834, 0.01566],
-    [0.02840, 0.13383, 0.83777],
-];
+/// A display's linear Rec.709 matrix and channel encoding tables on the GPU.
+pub struct GpuDisplayProfile {
+    buffer: wgpu::Buffer,
+    matrix: [[f32; 4]; 3],
+    is_srgb: bool,
+}
+
+impl GpuDisplayProfile {
+    pub fn new(ctx: &GpuContext, p: &rawgraph_core::color::DisplayProfile) -> Result<Self, GpuError> {
+        if p.encode.len() != 3 * rawgraph_core::color::DISPLAY_LUT_SIZE {
+            return Err(GpuError::InvalidArgument("invalid display profile LUT size".into()));
+        }
+        let buffer = ctx.create_buffer("display profile LUT", (p.encode.len() * 4) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST)?;
+        ctx.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(p.encode.as_slice()));
+        let matrix = p.matrix.map(|r| [r[0], r[1], r[2], 0.0]);
+        Ok(Self { buffer, matrix, is_srgb: p.is_srgb() })
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -51,6 +65,13 @@ struct DisplayParams {
     /// `display_samples`: distance between the visited source pixels (0 and unused otherwise).
     step: u32,
     pad: u32,
+    /// ACEScct code range of the table's input axis (`ViewLut::shaper_min`, 1 / range).
+    shaper_min: f32,
+    shaper_inv: f32,
+    pad2: [f32; 2],
+    prof_m: [[f32; 4]; 3],
+    prof_on: u32,
+    prof_pad: [u32; 3],
 }
 
 pub(crate) struct DisplayPipeline {
@@ -61,6 +82,7 @@ pub(crate) struct DisplayPipeline {
 /// scene-referred pixel to the UNQUANTISED, unclamped display-encoded value (what the CPU
 /// `DisplayTransform::apply` produces).
 const WGSL_COMMON: &str = "
+const LUT_N: u32 = 97u;
 @group(0) @binding(0) var src: texture_2d<f32>;
 
 struct Params {
@@ -71,8 +93,20 @@ struct Params {
     tone: u32,
     stride: u32,
     pad: u32,
+    smin: f32,
+    sinv: f32,
+    pad2: vec2<f32>,
+    prof_m0: vec4<f32>,
+    prof_m1: vec4<f32>,
+    prof_m2: vec4<f32>,
+    prof_on: u32,
+    prof_pad0: u32,
+    prof_pad1: u32,
+    prof_pad2: u32,
 }
 @group(0) @binding(2) var<uniform> U: Params;
+// Baked ACES 2.0 forward table (sRGB-encoded Rec.709 out), red fastest; see rawgraph_scopes::aces2_lut.
+@group(0) @binding(3) var<storage, read> T: array<f32>;
 
 // Shader compilers may assume there are no NaNs, so test the bit pattern instead of x != x.
 fn is_nan(v: f32) -> bool {
@@ -99,9 +133,50 @@ fn soft_highlights(x: f32) -> f32 {
     return v * (1.0 + v / 64.0) / (1.0 + v);
 }
 
-fn aces_curve(x: f32) -> f32 {
-    let v = clamp(nan_to_zero(x), 0.0, 1.0e15);
-    return (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081);
+fn cct_enc(x: f32) -> f32 {
+    return select((log2(x) + 9.72) / 17.52, 10.540238 * x + 0.07290553, x <= 0.0078125);
+}
+
+fn lut_row(i: u32) -> vec3<f32> {
+    return vec3<f32>(T[i * 3u], T[i * 3u + 1u], T[i * 3u + 2u]);
+}
+
+// Tetrahedral interpolation, the same cut as rawgraph_core::lut / the LUT node; v in ACEScg.
+fn aces2_lut(v: vec3<f32>) -> vec3<f32> {
+    let n = LUT_N;
+    let nm1 = f32(n - 1u);
+    let t = clamp((vec3<f32>(cct_enc(clamp(nan_to_zero(v.x), 0.0, 1.0e30)), cct_enc(clamp(nan_to_zero(v.y), 0.0, 1.0e30)), cct_enc(clamp(nan_to_zero(v.z), 0.0, 1.0e30))) - vec3<f32>(U.smin)) * U.sinv, vec3<f32>(0.0), vec3<f32>(1.0)) * nm1;
+    let i0 = vec3<u32>(min(u32(t.x), n - 2u), min(u32(t.y), n - 2u), min(u32(t.z), n - 2u));
+    let f = t - vec3<f32>(i0);
+    let base = i0.x + i0.y * n + i0.z * n * n;
+    let dr = 1u;
+    let dg = n;
+    let db = n * n;
+    let c000 = lut_row(base);
+    let c111 = lut_row(base + dr + dg + db);
+    var w1 = f.x;
+    var o1 = dr;
+    var w2 = f.y;
+    var o2 = dg;
+    var w3 = f.z;
+    if (f.x >= f.y) {
+        if (f.y >= f.z) {
+        } else if (f.x >= f.z) {
+            w2 = f.z; o2 = db; w3 = f.y;
+        } else {
+            w1 = f.z; o1 = db; w2 = f.x; o2 = dr; w3 = f.y;
+        }
+    } else if (f.z >= f.y) {
+        w1 = f.z; o1 = db; w2 = f.y; o2 = dg; w3 = f.x;
+    } else if (f.z >= f.x) {
+        w1 = f.y; o1 = dg; w2 = f.z; o2 = db; w3 = f.x;
+    } else {
+        w1 = f.y; o1 = dg; w2 = f.x; o2 = dr; w3 = f.z;
+    }
+    let v1 = lut_row(base + o1);
+    let v2 = lut_row(base + o1 + o2);
+    // The table holds unclamped values; clamp after interpolating (as the CPU does).
+    return clamp(c000 + w1 * (v1 - c000) + w2 * (v2 - v1) + w3 * (c111 - v2), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn quantize(v: f32) -> f32 {
@@ -123,15 +198,7 @@ fn encode(pxin: vec4<f32>) -> vec3<f32> {
         U.m2.x * rgb.x + U.m2.y * rgb.y + U.m2.z * rgb.z);
     var e: vec3<f32>;
     if (U.tone == 2u) {
-        let fr = aces_curve(v.x);
-        let fg = aces_curve(v.y);
-        let fb = aces_curve(v.z);
-        let o = vec3<f32>(
-            1.60475 * fr - 0.53108 * fg - 0.07367 * fb,
-            -0.10208 * fr + 1.10813 * fg - 0.00605 * fb,
-            -0.00327 * fr - 0.07276 * fg + 1.07602 * fb);
-        let oc = clamp(o, vec3<f32>(0.0), vec3<f32>(1.0));
-        e = vec3<f32>(srgb_oetf(oc.x), srgb_oetf(oc.y), srgb_oetf(oc.z));
+        e = aces2_lut(rgb);
     } else if (U.tone == 1u) {
         e = vec3<f32>(srgb_oetf(soft_highlights(v.x)), srgb_oetf(soft_highlights(v.y)), srgb_oetf(soft_highlights(v.z)));
     } else {
@@ -144,6 +211,18 @@ fn encode(pxin: vec4<f32>) -> vec3<f32> {
 /// 8-bit variant: quantised, alpha 1, one thread per source pixel, written to `Rgba8Unorm`.
 const WGSL_RGBA8: &str = "
 @group(0) @binding(1) var dst: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(4) var<storage, read> D: array<f32>;
+fn eotf(x: f32) -> f32 {
+    if (x <= 0.04045) { return x / 12.92; }
+    return pow((x + 0.055) / 1.055, 2.4);
+}
+fn profile_lut(x: f32, channel: u32) -> f32 {
+    let t = clamp(x, 0.0, 1.0) * 4095.0;
+    let i = min(u32(t), 4094u);
+    let a = D[channel * 4096u + i];
+    let b = D[channel * 4096u + i + 1u];
+    return a + (b - a) * (t - f32(i));
+}
 
 @compute @workgroup_size(16, 16, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -152,7 +231,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let pos = vec2<i32>(gid.xy);
-    let e = encode(textureLoad(src, pos, 0));
+    var e = encode(textureLoad(src, pos, 0));
+    if (U.prof_on == 1u) {
+        let c = clamp(e, vec3<f32>(0.0), vec3<f32>(1.0));
+        let v = vec3<f32>(eotf(c.x), eotf(c.y), eotf(c.z));
+        let p = vec3<f32>(dot(U.prof_m0.xyz, v), dot(U.prof_m1.xyz, v), dot(U.prof_m2.xyz, v));
+        e = vec3<f32>(profile_lut(p.x, 0u), profile_lut(p.y, 1u), profile_lut(p.z, 2u));
+    }
     textureStore(dst, pos, vec4<f32>(quantize(e.x), quantize(e.y), quantize(e.z), 1.0));
 }
 ";
@@ -176,13 +261,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 fn pipeline(ctx: &GpuContext) -> &DisplayPipeline {
     ctx.display_pipeline.get_or_init(|| DisplayPipeline {
-        pass: build_pass(
+        pass: build_pass_inner(
             ctx,
             "rawgraph display",
             &format!("{WGSL_COMMON}{WGSL_RGBA8}"),
             wgpu::TextureFormat::Rgba8Unorm,
             std::mem::size_of::<DisplayParams>() as u64,
-            None,
+            Some(lut_bytes()),
+            0,
+            true,
         ),
     })
 }
@@ -195,15 +282,14 @@ fn float_pipeline(ctx: &GpuContext) -> &DisplayPipeline {
             &format!("{WGSL_COMMON}{WGSL_SAMPLES}"),
             wgpu::TextureFormat::Rgba32Float,
             std::mem::size_of::<DisplayParams>() as u64,
-            None,
+            Some(lut_bytes()),
         ),
     })
 }
 
 fn params(exposure_ev: f32, tone: GpuToneMap) -> DisplayParams {
-    let m709 = acescg_to_rec709();
-    // Same as the CPU: for the ACES fit the input matrix is folded in once.
-    let m = if tone == GpuToneMap::AcesFit { to_f32(&mul(&ACES_FIT_IN, &m709)) } else { to_f32(&m709) };
+    let m = to_f32(&acescg_to_rec709());
+    let lut = view_lut();
     DisplayParams {
         m: [
             [m[0][0], m[0][1], m[0][2], 0.0],
@@ -214,12 +300,37 @@ fn params(exposure_ev: f32, tone: GpuToneMap) -> DisplayParams {
         tone: tone.code(),
         step: 0,
         pad: 0,
+        shaper_min: lut.shaper_min,
+        shaper_inv: lut.shaper_inv_range(),
+        pad2: [0.0; 2],
+        prof_m: [[0.0; 4]; 3],
+        prof_on: 0,
+        prof_pad: [0; 3],
     }
+}
+
+const _: () = assert!(LUT_SIZE == 97, "LUT_N in the shader");
+
+fn lut_bytes() -> u64 {
+    (LUT_SIZE * LUT_SIZE * LUT_SIZE * 3 * 4) as u64
+}
+
+/// The forward table as a storage buffer, uploaded once per context.
+fn lut_buffer(ctx: &GpuContext) -> Result<&wgpu::Buffer, GpuError> {
+    if let Some(b) = ctx.display_table.get() {
+        return Ok(b);
+    }
+    let buf = ctx.create_buffer("rawgraph aces2 table", lut_bytes(), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST)?;
+    ctx.queue.write_buffer(&buf, 0, bytemuck::cast_slice(&view_lut().forward));
+    Ok(ctx.display_table.get_or_init(|| buf))
 }
 
 const DISPLAY_TARGET_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
     .union(wgpu::TextureUsages::STORAGE_BINDING)
     .union(wgpu::TextureUsages::COPY_SRC);
+
+/// [`DISPLAY_TARGET_USAGE`] plus what a UI toolkit that draws the texture itself (Slint) demands.
+const UI_TARGET_USAGE: wgpu::TextureUsages = DISPLAY_TARGET_USAGE.union(wgpu::TextureUsages::RENDER_ATTACHMENT);
 
 /// Display transform into an `Rgba8Unorm` texture (already sRGB-encoded, alpha 1), for direct
 /// presentation. The texture has `TEXTURE_BINDING | STORAGE_BINDING | COPY_SRC` usage.
@@ -252,7 +363,7 @@ pub fn display_into(
         return Err(GpuError::SizeMismatch { expected: (w, h), actual: (dst.width(), dst.height()) });
     }
     let view = dst.create_view(&wgpu::TextureViewDescriptor::default());
-    display_into_view(ctx, src.view(), &view, (w, h), exposure_ev, tone)
+    display_into_view(ctx, src.view(), &view, (w, h), exposure_ev, tone, None)
 }
 
 pub(crate) fn display_into_view(
@@ -262,10 +373,29 @@ pub(crate) fn display_into_view(
     size: (u32, u32),
     exposure_ev: f32,
     tone: GpuToneMap,
+    profile: Option<&GpuDisplayProfile>,
 ) -> Result<(), GpuError> {
     let pipe = pipeline(ctx);
-    let p = params(exposure_ev, tone);
-    run_pass(ctx, &pipe.pass, src, dst, bytemuck::bytes_of(&p), None, size)
+    let mut p = params(exposure_ev, tone);
+    let profile = profile.filter(|p| !p.is_srgb);
+    let buffer = if let Some(profile) = profile {
+        p.prof_m = profile.matrix;
+        p.prof_on = 1;
+        &profile.buffer
+    } else if let Some(buffer) = ctx.display_dummy.get() {
+        buffer
+    } else {
+        let buffer = ctx.create_buffer("display profile dummy", 4, wgpu::BufferUsages::STORAGE)?;
+        ctx.display_dummy.get_or_init(|| buffer)
+    };
+    run_pass_inner(ctx, &pipe.pass, src, dst, bytemuck::bytes_of(&p), Some(lut_buffer(ctx)?), &[], Some(buffer), size)
+}
+
+pub fn display_profiled_into(ctx: &GpuContext, src: &GpuImage, target: &DisplayTarget, exposure_ev: f32, tone: GpuToneMap, profile: Option<&GpuDisplayProfile>) -> Result<(), GpuError> {
+    if src.size() != target.size() {
+        return Err(GpuError::SizeMismatch { expected: src.size(), actual: target.size() });
+    }
+    display_into_view(ctx, src.view(), target.egui_view(), src.size(), exposure_ev, tone, profile)
 }
 
 /// Display transform with readback: sRGB-encoded RGBA8, 4 bytes per pixel, alpha 255.
@@ -317,14 +447,18 @@ impl DisplayTarget {
     /// Allocates the target. Fails with `EmptyImage`/`TooLarge` or [`GpuError::OutOfMemory`];
     /// the context stays usable after an error.
     pub fn new(ctx: &GpuContext, width: u32, height: u32) -> Result<Self, GpuError> {
-        let texture = create_texture(
-            ctx,
-            "rawgraph display target",
-            width,
-            height,
-            wgpu::TextureFormat::Rgba8Unorm,
-            DISPLAY_TARGET_USAGE,
-        )?;
+        Self::with_usage(ctx, width, height, DISPLAY_TARGET_USAGE)
+    }
+
+    /// Like [`DisplayTarget::new`] with `RENDER_ATTACHMENT` added, which Slint requires of a
+    /// texture it imports (`slint::Image::try_from(wgpu::Texture)` needs `Rgba8Unorm`,
+    /// `TEXTURE_BINDING` and `RENDER_ATTACHMENT`). Clone [`DisplayTarget::texture`] to hand it over.
+    pub fn new_for_ui(ctx: &GpuContext, width: u32, height: u32) -> Result<Self, GpuError> {
+        Self::with_usage(ctx, width, height, UI_TARGET_USAGE)
+    }
+
+    fn with_usage(ctx: &GpuContext, width: u32, height: u32, usage: wgpu::TextureUsages) -> Result<Self, GpuError> {
+        let texture = create_texture(ctx, "rawgraph display target", width, height, wgpu::TextureFormat::Rgba8Unorm, usage)?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Ok(Self { texture, view, width, height })
     }
@@ -410,10 +544,10 @@ pub fn render_into(
         return Err(GpuError::SizeMismatch { expected: (w, h), actual: target.size() });
     }
     if ops.is_empty() {
-        return display_into_view(ctx, base.view(), target.egui_view(), (w, h), exposure_ev, tone);
+        return display_into_view(ctx, base.view(), target.egui_view(), (w, h), exposure_ev, tone, None);
     }
     apply_point_ops_into(ctx, base, scratch, ops)?;
-    display_into_view(ctx, scratch.view(), target.egui_view(), (w, h), exposure_ev, tone)
+    display_into_view(ctx, scratch.view(), target.egui_view(), (w, h), exposure_ev, tone, None)
 }
 
 /// Reusable targets of [`display_samples`] for one output size.
@@ -484,7 +618,7 @@ pub fn display_samples(
     };
     let mut p = params(exposure_ev, tone);
     p.step = step;
-    run_pass(ctx, &float_pipeline(ctx).pass, src.view(), &t.view, bytemuck::bytes_of(&p), None, (ow, oh))?;
+    run_pass(ctx, &float_pipeline(ctx).pass, src.view(), &t.view, bytemuck::bytes_of(&p), Some(lut_buffer(ctx)?), (ow, oh))?;
 
     let mut rgb = Vec::with_capacity(ow as usize * oh as usize * 3);
     let result = match &t.staging {
@@ -551,4 +685,17 @@ fn read_samples(ctx: &GpuContext, t: &SampleTargets, staging: &wgpu::Buffer, rgb
     }
     staging.unmap();
     Ok(())
+}
+
+#[cfg(test)]
+mod ui_usage_tests {
+    use super::*;
+
+    #[test]
+    fn ui_usage_adds_render_attachment_only() {
+        assert!(UI_TARGET_USAGE.contains(wgpu::TextureUsages::RENDER_ATTACHMENT));
+        assert!(UI_TARGET_USAGE.contains(wgpu::TextureUsages::TEXTURE_BINDING));
+        assert!(UI_TARGET_USAGE.contains(DISPLAY_TARGET_USAGE));
+        assert!(!DISPLAY_TARGET_USAGE.contains(wgpu::TextureUsages::RENDER_ATTACHMENT));
+    }
 }

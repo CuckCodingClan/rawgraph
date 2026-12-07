@@ -4,21 +4,29 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["depth-model"]
+# In-process ONNX depth / normal models (ONNX Runtime via `ort`, model download via `ureq`/rustls,
+# SHA-256 check). Off: the nodes still exist but evaluating them fails with a clear error. Needed
+# off for targets without prebuilt ONNX Runtime binaries (x86_64-pc-windows-gnullvm).
+depth-model = ["dep:ort", "dep:ureq", "dep:sha2"]
+
 [dependencies]
 rawgraph-core.workspace = true
 rawgraph-scopes = { path = "../rawgraph-scopes" }
 rawgraph-fx = { path = "../rawgraph-fx" }
+rawgraph-timelapse = { path = "../rawgraph-timelapse" }
 # In-process ONNX Runtime (MIT OR Apache-2.0). `download-binaries` makes the build script fetch a
 # statically linked ONNX Runtime from pyke's CDN (hash-checked against the crate's dist.tsv), so a
 # plain `cargo run` needs no DLL install. rustls (not native-tls) keeps Linux free of OpenSSL headers.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-23"] }
+ort = { optional = true, version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-23"] }
 # Model download (runtime, not build script) and its SHA-256 check.
-ureq = { version = "3", default-features = false, features = ["rustls"] }
-sha2 = "0.10"
+ureq = { optional = true, version = "3", default-features = false, features = ["rustls"] }
+sha2 = { version = "0.10", optional = true }
+rayon.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-rayon.workspace = true
 rawgraph-io = { path = "../rawgraph-io" }
 
 [target.'cfg(windows)'.dependencies]

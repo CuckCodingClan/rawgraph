@@ -137,13 +137,15 @@ pub fn load(path: &Path, max_dim: Option<u32>) -> Result<Loaded, IoError> {
 
 /// Thumbnail in sRGB: pictures that carry a matrix/TRC profile (Adobe RGB, Display P3, ...) are
 /// converted with it after the shrink (so the cost is per thumbnail pixel, not per source pixel).
-pub fn load_thumbnail(path: &Path, max_dim: u32) -> Result<(u32, u32, Vec<u8>), IoError> {
+pub fn load_thumbnail_in(path: &Path, max_dim: u32, space: rawgraph_core::OutputSpace) -> Result<(u32, u32, Vec<u8>), IoError> {
     let (img, icc) = guard("image", || decode_oriented_with_icc(path))?;
     // 32-bit float files are linear Rec.709 by definition; a profile does not change that.
     let is_float = matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
     let (w, h, mut rgba) = crate::dynamic_to_thumb(img, max_dim);
-    if !is_float {
-        crate::icc::thumbnail_to_srgb(icc.as_deref(), &mut rgba);
+    if is_float {
+        crate::srgb8_to_space(&mut rgba, space);
+    } else {
+        crate::thumbnail_to_space(icc.as_deref(), &mut rgba, space);
     }
     Ok((w, h, rgba))
 }
@@ -171,6 +173,10 @@ fn rational(field: &exif::Field) -> Option<f32> {
 }
 
 pub fn read_capture_info(path: &Path) -> Result<CaptureInfo, IoError> {
+    read_capture_info_inner(path)
+}
+
+fn read_capture_info_inner(path: &Path) -> Result<CaptureInfo, IoError> {
     // Keep the same handle for validation and EXIF; an additional open can
     // be a network round trip on SMB. Borrow the reader only for validation.
     let reader = open_reader(path)?;
@@ -182,7 +188,11 @@ pub fn read_capture_info(path: &Path) -> Result<CaptureInfo, IoError> {
         reader.into_decoder().map(|_| ()).map_err(|e| IoError::Decode(e.to_string()))
     })?;
 
-    let mut info = CaptureInfo { raw: Some(false), focal_read: true, ..Default::default() };
+    let mut info = CaptureInfo { raw: Some(false), focal_read: true, angles_read: true, ..Default::default() };
+    // The camera angles come from the head of the same handle (no second open).
+    if file.rewind().is_err() { return Ok(info); }
+    let angles = crate::angles::from_reader(&mut file);
+    (info.roll_deg, info.pitch_deg) = (angles.roll, angles.pitch);
     if file.rewind().is_err() { return Ok(info); }
     let Ok(ex) = exif::Reader::new().read_from_container(&mut file) else { return Ok(info) };
     let get = |tag| ex.get_field(tag, exif::In::PRIMARY);

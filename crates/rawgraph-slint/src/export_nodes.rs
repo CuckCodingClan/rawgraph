@@ -1,0 +1,668 @@
+//! Export nodes in the Slint app: the destination card of the Controls column (folder, file name,
+//! artist / copyright / description; the other settings are the generic parameter rows, so every
+//! edit is an ordinary undoable graph edit) and File > Run Export nodes. Ported from
+//! `rawgraph-app/src/export.rs` (`export_nodes`, `node_blocker`, `node_settings`, the node dialog).
+//!
+//! The run happens on a worker thread (`rawgraph_batch::export_node`) with progress and cancel; the UI
+//! thread only drains messages from a timer. The plan the worker gets is a snapshot taken when
+//! Run is clicked. Pure rules (the list, the problems, the scope, the report text) are at the top and
+//! tested; the Slint wiring is below.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rawgraph_batch::{export_node, ExportItem, ExportProgress, ExportReport, ItemStatus};
+use rawgraph_core::{export_spec, CaptureInfo, Catalog, ExportFileFormat, ExportSpec, ExportText, Graph, ImageId, NodeData, NodeId, NodeKind, OutputSpace};
+use rawgraph_engine::CancelToken;
+use rawgraph_scopes::DisplayTransform;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use crate::app::App;
+use crate::{Ctx, ExportNodesState, ExportRow, MainWindow, Shared};
+
+// ------------------------------------------------------------------------------ pure rules
+
+/// Why a combination of the Export node cannot work, if it cannot (egui `node_ui::export_conflict`).
+pub fn conflict(format: ExportFileFormat, space: OutputSpace) -> Option<&'static str> {
+    (format == ExportFileFormat::Avif && space == OutputSpace::AdobeRgb).then_some("AVIF cannot carry Adobe RGB (1998): choose another colour space or another format")
+}
+
+/// Whether the quality setting applies to `format`.
+pub fn quality_applies(format: ExportFileFormat) -> bool {
+    matches!(format, ExportFileFormat::Jpeg | ExportFileFormat::Avif | ExportFileFormat::Webp | ExportFileFormat::Heic)
+}
+
+/// Whether the colour space (and the embedded profile) apply to `format`.
+pub fn colour_space_applies(format: ExportFileFormat) -> bool {
+    !matches!(format, ExportFileFormat::Exr | ExportFileFormat::Png16Data)
+}
+
+pub const EXR_SPACE_NOTE: &str = "EXR files are linear ACEScg: the colour space and the profile do not apply.";
+pub const NAME_TEMPLATE_HELP: &str = "{name} source name, {index} / {index:04} position, {id} image id, {keywords} last level of each keyword joined with -";
+
+/// Whether parameter `name` of an Export node is left out of the generic rows in the node's current
+/// state (`choice(other)` reads another Choice parameter). Used by `controls::hidden`.
+pub fn param_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
+    let format = ExportFileFormat::from_index(choice("format"));
+    match name {
+        "quality" => !quality_applies(format),
+        "webp_lossless" => format != ExportFileFormat::Webp,
+        "long_edge" => choice("size") != 1,
+        "percent" => choice("size") != 2,
+        "color_space" | "profile" => !colour_space_applies(format),
+        _ => false,
+    }
+}
+
+/// Why an Export node cannot run, if it cannot (egui `node_blocker` plus the checks of the list).
+pub fn problem(spec: &ExportSpec, has_input: bool) -> Option<String> {
+    if spec.text.out_dir.trim().is_empty() {
+        Some("The Export node has no output folder".to_owned())
+    } else if !has_input {
+        Some("The Export node has no input connected".to_owned())
+    } else if spec.format == ExportFileFormat::Xmp {
+        Some("XMP sidecars are not yet exported from the Slint app".to_owned())
+    } else {
+        conflict(spec.format, spec.space).map(str::to_owned)
+    }
+}
+
+/// One Export node as the Run Export nodes list shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub node: NodeId,
+    pub label: String,
+    pub problem: Option<String>,
+    pub checked: bool,
+}
+
+/// Every Export node of the graph, in graph order, with a short description (egui `export_nodes`).
+/// Nodes that cannot run start unchecked.
+pub fn entries(g: &Graph, image: ImageId) -> Vec<Entry> {
+    g.nodes()
+        .filter(|n| n.kind == NodeKind::Export)
+        .enumerate()
+        .map(|(i, n)| {
+            let spec = export_spec(n, image);
+            let dir = if spec.text.out_dir.trim().is_empty() { "no folder".to_owned() } else { crate::source_controls::folder_name(&spec.text.out_dir) };
+            let problem = problem(&spec, g.input_of(n.id, 0).is_some());
+            Entry { node: n.id, label: format!("Export {} \u{2014} {}, {}", i + 1, spec.format.label(), dir), checked: problem.is_none(), problem }
+        })
+        .collect()
+}
+
+/// Which images of a node's collection a run writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Selected,
+    Filtered,
+    All,
+}
+
+impl Scope {
+    pub fn from_index(i: i32) -> Scope {
+        match i {
+            0 => Scope::Selected,
+            2 => Scope::All,
+            _ => Scope::Filtered,
+        }
+    }
+}
+
+/// The images a node export writes: the node's collection `members` limited to the selected image,
+/// to the gallery's filtered list (in its order), or all of it (in the collection's order).
+pub fn selection(members: &[ImageId], scope: Scope, selected: Option<ImageId>, visible: &[ImageId]) -> Vec<ImageId> {
+    let set: HashSet<ImageId> = members.iter().copied().collect();
+    match scope {
+        Scope::Selected => selected.filter(|id| set.contains(id)).into_iter().collect(),
+        Scope::Filtered => visible.iter().copied().filter(|id| set.contains(id)).collect(),
+        Scope::All => members.to_vec(),
+    }
+}
+
+/// Replaces one text field of the Export node's text (0 folder, 1 file name, 2 artist, 3 copyright,
+/// 4 description).
+pub fn with_field(mut t: ExportText, field: i32, value: &str) -> ExportText {
+    let slot = match field {
+        0 => &mut t.out_dir,
+        1 => &mut t.name_template,
+        2 => &mut t.artist,
+        3 => &mut t.copyright,
+        _ => &mut t.description,
+    };
+    *slot = value.to_owned();
+    t
+}
+
+fn field_label(field: i32) -> &'static str {
+    ["Output folder", "File name", "Artist", "Copyright", "Description"].get(field.max(0) as usize).copied().unwrap_or("Text")
+}
+
+/// Writes one text field of an Export node for `image` (every image in All mode). Refused text (too
+/// long, control characters) leaves the node alone and says so.
+pub fn set_text(g: &mut Graph, id: NodeId, image: ImageId, field: i32, value: &str) -> Result<(), String> {
+    let Some(n) = g.node_mut(id).filter(|n| n.kind == NodeKind::Export) else { return Err("The node is not an Export node".to_owned()) };
+    let text = with_field(export_spec(n, image).text, field, value);
+    if n.set_data(image, Some(NodeData::Export(text))) {
+        Ok(())
+    } else {
+        Err(format!("{} was refused: at most 1024 characters, no control characters", field_label(field)))
+    }
+}
+
+/// The lines the report shows for one node: a summary, then the failures (at most `MAX_FAILURES`).
+pub fn report_lines(label: &str, r: &ExportReport, names: &HashMap<ImageId, PathBuf>) -> Vec<String> {
+    const MAX_FAILURES: usize = 20;
+    let mut parts = vec![format!("{} written", r.written())];
+    for (n, what) in [(r.skipped(), "skipped (file exists)"), (r.failed(), "failed"), (r.cancelled(), "cancelled"), (r.excluded(), "not in the collection"), (r.merged(), "merged")] {
+        if n > 0 {
+            parts.push(format!("{n} {what}"));
+        }
+    }
+    let mut out = vec![format!("{label}: {}", parts.join(", "))];
+    let name = |id: &ImageId| names.get(id).and_then(|p| p.file_name()).map_or_else(|| format!("image {}", id.0), |f| f.to_string_lossy().into_owned());
+    let failures: Vec<String> = r.items.iter().filter_map(|(id, s)| if let ItemStatus::Failed(e) = s { Some(format!("    {}: {e}", name(id))) } else { None }).collect();
+    let more = failures.len().saturating_sub(MAX_FAILURES);
+    out.extend(failures.into_iter().take(MAX_FAILURES));
+    if more > 0 {
+        out.push(format!("    \u{2026} and {more} more failed"));
+    }
+    if !r.warnings.is_empty() {
+        out.push(format!("    {} warning{}: {}", r.warnings.len(), if r.warnings.len() == 1 { "" } else { "s" }, r.warnings[0].1));
+    }
+    out
+}
+
+// ------------------------------------------------------------------------------ the worker
+
+/// Everything the worker needs, a snapshot taken when Run is clicked.
+struct Plan {
+    graph: Graph,
+    catalog: Vec<ExportItem>,
+    captures: HashMap<ImageId, CaptureInfo>,
+    display: DisplayTransform,
+    nodes: Vec<(NodeId, String)>,
+    scope: Scope,
+    selected: Option<ImageId>,
+    visible: Vec<ImageId>,
+}
+
+enum Msg {
+    Progress { node: usize, done: usize, total: usize },
+    Node { node: usize, lines: Vec<String>, failed: bool },
+    Finished,
+}
+
+fn work(plan: Plan, cancel: CancelToken, stop: Arc<AtomicBool>, tx: Sender<Msg>) {
+    let ids: Vec<ImageId> = plan.catalog.iter().map(|i| i.id).collect();
+    let names: HashMap<ImageId, PathBuf> = plan.catalog.iter().map(|i| (i.id, i.source.clone())).collect();
+    let capture = |id: ImageId| plan.captures.get(&id).cloned();
+    for (k, (node, label)) in plan.nodes.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            let _ = tx.send(Msg::Node { node: k, lines: vec![format!("{label}: cancelled")], failed: false });
+            continue;
+        }
+        let members = {
+            let catalog = Catalog { images: &ids, capture: &capture, memo: None };
+            plan.graph.members(*node, 0, &catalog)
+        };
+        let chosen = selection(&members, plan.scope, plan.selected, &plan.visible);
+        if chosen.is_empty() {
+            let _ = tx.send(Msg::Node { node: k, lines: vec![format!("{label}: no images in the chosen scope")], failed: false });
+            continue;
+        }
+        let result = export_node(&plan.graph, *node, &plan.catalog, &chosen, plan.display, &cancel, &mut |p: &ExportProgress| {
+            let _ = tx.send(Msg::Progress { node: k, done: p.done, total: p.total });
+        });
+        let msg = match result {
+            Ok(r) => Msg::Node { node: k, lines: report_lines(label, &r, &names), failed: r.failed() > 0 },
+            Err(e) => Msg::Node { node: k, lines: vec![format!("{label}: {e}")], failed: true },
+        };
+        let _ = tx.send(msg);
+    }
+    let _ = tx.send(Msg::Finished);
+}
+
+/// Overall progress 0..1: finished nodes plus the share of the running one.
+pub fn overall(node: usize, nodes: usize, done: usize, total: usize) -> f32 {
+    if nodes == 0 {
+        return 0.0;
+    }
+    let part = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+    ((node as f32 + part) / nodes as f32).clamp(0.0, 1.0)
+}
+
+// ------------------------------------------------------------------------------ the dialog state
+
+struct Run {
+    rx: Receiver<Msg>,
+    cancel: CancelToken,
+    stop: Arc<AtomicBool>,
+    nodes: usize,
+    lines: Vec<String>,
+    failed: bool,
+}
+
+#[derive(Default)]
+struct State {
+    entries: Vec<Entry>,
+    scope: i32,
+    phase: i32,
+    status: String,
+    progress: f32,
+    lines: Vec<String>,
+    run: Option<Run>,
+    timer: Option<slint::Timer>,
+}
+
+thread_local! {
+    static ST: RefCell<State> = RefCell::new(State { scope: 1, ..State::default() });
+}
+
+fn push_card(ui: &MainWindow, app: &App) {
+    let s = ui.global::<ExportNodesState>();
+    let sel = app.graph().zip(app.node).zip(app.image).and_then(|((g, id), image)| Some((g, g.node(id)?, id, image))).filter(|(_, n, _, _)| n.kind == NodeKind::Export && n.group().is_none());
+    let Some((g, n, id, image)) = sel else {
+        s.set_card_shown(false);
+        return;
+    };
+    let spec = export_spec(n, image);
+    let blocker = problem(&spec, g.input_of(id, 0).is_some());
+    let (note, warn) = match (conflict(spec.format, spec.space), colour_space_applies(spec.format)) {
+        (Some(c), _) => (c.to_owned(), true),
+        (None, false) if spec.format == ExportFileFormat::Exr => (EXR_SPACE_NOTE.to_owned(), false),
+        _ => (String::new(), false),
+    };
+    s.set_card_folder(spec.text.out_dir.clone().into());
+    s.set_card_template(spec.text.name_template.clone().into());
+    s.set_card_artist(spec.text.artist.clone().into());
+    s.set_card_copyright(spec.text.copyright.clone().into());
+    s.set_card_description(spec.text.description.clone().into());
+    s.set_card_help(NAME_TEMPLATE_HELP.into());
+    s.set_card_note(note.into());
+    s.set_card_note_warn(warn);
+    s.set_card_blocker(blocker.unwrap_or_default().into());
+    s.set_card_shown(true);
+}
+
+/// Pushes the destination card of the selected Export node (called from `source_controls::refresh`).
+pub fn refresh(ui: &MainWindow, app: &App) {
+    push_card(ui, app);
+}
+
+fn push_dialog(ui: &MainWindow) {
+    let s = ui.global::<ExportNodesState>();
+    ST.with(|st| {
+        let st = st.borrow();
+        let rows: Vec<ExportRow> = st.entries.iter().map(|e| ExportRow { label: e.label.clone().into(), problem: e.problem.clone().unwrap_or_default().into(), checked: e.checked }).collect();
+        let current = s.get_entries();
+        if current.row_count() == rows.len() {
+            for (i, r) in rows.into_iter().enumerate() {
+                if current.row_data(i).as_ref() != Some(&r) {
+                    current.set_row_data(i, r);
+                }
+            }
+        } else {
+            s.set_entries(ModelRc::new(VecModel::from(rows)));
+        }
+        s.set_scope(st.scope);
+        s.set_phase(st.phase);
+        s.set_status(st.status.clone().into());
+        s.set_progress(st.progress);
+        s.set_can_start(st.run.is_none() && st.entries.iter().any(|e| e.checked && e.problem.is_none()));
+        s.set_report(ModelRc::new(VecModel::from(st.lines.iter().map(|l| SharedString::from(l.as_str())).collect::<Vec<_>>())));
+    });
+}
+
+/// Opens the dialog; `only` pre-checks just that node ("Run this node" of the Controls).
+pub fn open(ui: &MainWindow, ctx: &Shared, only: Option<NodeId>) {
+    let running = ST.with(|st| st.borrow().run.is_some());
+    if !running {
+        let Ok(c) = ctx.try_borrow() else { return };
+        let list = c.app.graph().map(|g| entries(g, c.app.image.unwrap_or(ImageId(0)))).unwrap_or_default();
+        ST.with(|st| {
+            let mut st = st.borrow_mut();
+            st.entries = list
+                .into_iter()
+                .map(|mut e| {
+                    if let Some(n) = only {
+                        e.checked = e.node == n && e.problem.is_none();
+                    }
+                    e
+                })
+                .collect();
+            st.phase = 0;
+            st.progress = 0.0;
+            st.status.clear();
+            st.lines.clear();
+        });
+    }
+    push_dialog(ui);
+    ui.global::<ExportNodesState>().set_open(true);
+}
+
+fn start(ui: &MainWindow, ctx: &Shared) {
+    if let Some(why) = crate::rename::running_reason() {
+        return ui.set_status(why.into());
+    }
+    let Ok(c) = ctx.try_borrow() else { return };
+    let (Some(p), Some(graph)) = (c.app.project.as_ref(), c.app.graph()) else { return };
+    let (nodes, scope) = ST.with(|st| {
+        let st = st.borrow();
+        (st.entries.iter().filter(|e| e.checked && e.problem.is_none()).map(|e| (e.node, e.label.clone())).collect::<Vec<_>>(), Scope::from_index(st.scope))
+    });
+    if nodes.is_empty() || ST.with(|st| st.borrow().run.is_some()) {
+        return;
+    }
+    let plan = Plan {
+        graph: graph.clone(),
+        catalog: p.images().iter().map(|e| ExportItem { id: e.id, source: e.path.clone(), keywords: e.keywords.clone() }).collect(),
+        captures: p.images().iter().map(|e| (e.id, e.capture.clone())).collect(),
+        display: DisplayTransform { exposure_ev: 0.0, tone_map: crate::render::tone() },
+        nodes,
+        scope,
+        selected: c.app.image,
+        visible: c.app.visible(),
+    };
+    drop(c);
+    let (tx, rx) = channel();
+    let (cancel, stop) = (CancelToken::new(), Arc::new(AtomicBool::new(false)));
+    let n = plan.nodes.len();
+    let spawned = std::thread::Builder::new().name("rawgraph-export-nodes".into()).spawn({
+        let (cancel, stop) = (cancel.clone(), stop.clone());
+        move || work(plan, cancel, stop, tx)
+    });
+    if spawned.is_err() {
+        ST.with(|st| st.borrow_mut().status = "The export could not be started (no thread)".to_owned());
+        push_dialog(ui);
+        return;
+    }
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.run = Some(Run { rx, cancel, stop, nodes: n, lines: Vec::new(), failed: false });
+        st.phase = 1;
+        st.progress = 0.0;
+        st.lines.clear();
+        st.status = format!("Exporting through {n} node{}\u{2026}", if n == 1 { "" } else { "s" });
+        let timer = slint::Timer::default();
+        let weak = ui.as_weak();
+        timer.start(slint::TimerMode::Repeated, Duration::from_millis(120), move || {
+            if let Some(ui) = weak.upgrade() {
+                tick(&ui);
+            }
+        });
+        st.timer = Some(timer);
+    });
+    push_dialog(ui);
+}
+
+/// Drains the worker's messages; the report appears when it finishes.
+fn tick(ui: &MainWindow) {
+    let mut finished = false;
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        let mut progress = None;
+        let mut status = None;
+        let mut new_lines: Vec<String> = Vec::new();
+        let mut failed = false;
+        let mut nodes = 0;
+        if let Some(run) = st.run.as_ref() {
+            nodes = run.nodes;
+            loop {
+                match run.rx.try_recv() {
+                    Ok(Msg::Progress { node, done, total }) => {
+                        progress = Some(overall(node, run.nodes, done, total));
+                        status = Some(format!("Node {} of {}: {done} of {total} images", node + 1, run.nodes));
+                    }
+                    Ok(Msg::Node { node, lines, failed: f }) => {
+                        progress = Some(overall(node + 1, run.nodes, 0, 0));
+                        new_lines.extend(lines);
+                        failed |= f;
+                    }
+                    Ok(Msg::Finished) | Err(TryRecvError::Disconnected) => {
+                        finished = true;
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+        }
+        if let Some(run) = st.run.as_mut() {
+            run.lines.extend(new_lines);
+            run.failed |= failed;
+        }
+        if let Some(p) = progress {
+            st.progress = p;
+        }
+        if let Some(s) = status {
+            st.status = s;
+        }
+        if finished {
+            let (lines, failed) = st.run.take().map(|r| (r.lines, r.failed)).unwrap_or_default();
+            st.status = if failed { "Finished with failures".to_owned() } else { format!("Finished ({nodes} node{})", if nodes == 1 { "" } else { "s" }) };
+            st.lines = lines;
+            st.phase = 2;
+            st.progress = 1.0;
+            st.timer = None;
+        }
+    });
+    push_dialog(ui);
+    if finished {
+        // The report comes back even when the window was hidden meanwhile.
+        ui.global::<ExportNodesState>().set_open(true);
+        let text = ST.with(|st| st.borrow().status.clone());
+        ui.set_status(format!("Export nodes: {text}").into());
+    }
+}
+
+pub fn wire(ui: &MainWindow, ctx: &Shared) {
+    let s = ui.global::<ExportNodesState>();
+
+    // Controls card: text fields (one undoable graph edit per commit).
+    s.on_card_commit({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |field, text| {
+            let (Some(ui), Ok(mut guard)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
+            edit_text(&ui, &mut guard, field, &text);
+        }
+    });
+    s.on_card_pick_folder({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            // The dialog is modal: it runs before the project is borrowed.
+            let Some(dir) = rfd::FileDialog::new().set_title("Choose the export folder").pick_folder() else { return };
+            let (Some(ui), Ok(mut guard)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
+            edit_text(&ui, &mut guard, 0, &dir.to_string_lossy());
+        }
+    });
+    s.on_card_run({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let node = ctx.try_borrow().ok().and_then(|c| c.app.node);
+            open(&ui, &ctx, node);
+        }
+    });
+
+    // Run Export nodes dialog.
+    s.on_toggled({
+        let weak = ui.as_weak();
+        move |i, on| {
+            ST.with(|st| {
+                if let Some(e) = st.borrow_mut().entries.get_mut(i.max(0) as usize).filter(|e| e.problem.is_none()) {
+                    e.checked = on;
+                }
+            });
+            if let Some(ui) = weak.upgrade() {
+                push_dialog(&ui);
+            }
+        }
+    });
+    s.on_scope_picked({
+        let weak = ui.as_weak();
+        move |i| {
+            ST.with(|st| st.borrow_mut().scope = i.clamp(0, 2));
+            if let Some(ui) = weak.upgrade() {
+                push_dialog(&ui);
+            }
+        }
+    });
+    s.on_start({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                start(&ui, &ctx);
+            }
+        }
+    });
+    s.on_cancel(|| {
+        ST.with(|st| {
+            if let Some(run) = st.borrow().run.as_ref() {
+                run.stop.store(true, Ordering::Relaxed);
+                run.cancel.cancel();
+            }
+        });
+    });
+    s.on_close({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<ExportNodesState>().set_open(false);
+            }
+        }
+    });
+}
+
+fn edit_text(ui: &MainWindow, c: &mut Ctx, field: i32, text: &str) {
+    let (Some(id), Some(image)) = (c.app.node, c.app.image) else {
+        return crate::graph_glue::say(ui, c, "No image selected".to_owned());
+    };
+    let Some(p) = c.app.project.as_mut() else { return };
+    match set_text(&mut p.graph, id, image, field, text) {
+        Ok(()) => {
+            c.app.touch();
+            crate::graph_glue::graph_edited(ui, c);
+        }
+        Err(e) => {
+            crate::graph_glue::say(ui, c, e);
+            crate::refresh_params(ui, &c.app);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IMG: ImageId = ImageId(1);
+
+    fn export_graph() -> (Graph, NodeId, NodeId) {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        let a = g.add_node(NodeKind::Export, [0.0, 0.0]);
+        let b = g.add_node(NodeKind::Export, [0.0, 0.0]);
+        g.connect(src, a, 0).unwrap();
+        (g, a, b)
+    }
+
+    #[test]
+    fn list_has_every_export_node_and_unchecks_the_ones_that_cannot_run() {
+        let (mut g, a, b) = export_graph();
+        let list = entries(&g, IMG);
+        assert_eq!(list.iter().map(|e| e.node).collect::<Vec<_>>(), [a, b]);
+        assert_eq!(list[0].problem.as_deref(), Some("The Export node has no output folder"));
+        assert!(!list[0].checked && !list[1].checked);
+        set_text(&mut g, a, IMG, 0, "D:\\Out\\Web").unwrap();
+        let list = entries(&g, IMG);
+        assert!(list[0].problem.is_none() && list[0].checked, "folder set and connected");
+        assert_eq!(list[0].label, "Export 1 \u{2014} JPEG, Web");
+        // Folder set but no input.
+        set_text(&mut g, b, IMG, 0, "/out").unwrap();
+        assert_eq!(entries(&g, IMG)[1].problem.as_deref(), Some("The Export node has no input connected"));
+    }
+
+    #[test]
+    fn problems_name_the_conflicts() {
+        let mut spec = ExportSpec::default();
+        spec.text.out_dir = "/x".to_owned();
+        assert_eq!(problem(&spec, true), None);
+        spec.format = ExportFileFormat::Avif;
+        spec.space = OutputSpace::AdobeRgb;
+        assert!(problem(&spec, true).unwrap().starts_with("AVIF cannot carry"));
+        spec.format = ExportFileFormat::Xmp;
+        assert!(problem(&spec, true).unwrap().starts_with("XMP"));
+        spec.text.out_dir = "  ".to_owned();
+        assert!(problem(&spec, true).unwrap().contains("no output folder"));
+    }
+
+    #[test]
+    fn rows_follow_the_format_and_size() {
+        let at = |pairs: &'static [(&'static str, usize)]| move |n: &str| pairs.iter().find(|(k, _)| *k == n).map_or(0, |(_, v)| *v);
+        let jpeg = at(&[]);
+        assert!(!param_hidden("quality", &jpeg) && param_hidden("webp_lossless", &jpeg) && param_hidden("long_edge", &jpeg) && param_hidden("percent", &jpeg));
+        let png_long = at(&[("format", 1), ("size", 1)]);
+        assert!(param_hidden("quality", &png_long) && !param_hidden("long_edge", &png_long) && !param_hidden("color_space", &png_long));
+        let exr = at(&[("format", 5), ("size", 2)]);
+        assert!(param_hidden("color_space", &exr) && param_hidden("profile", &exr) && !param_hidden("percent", &exr));
+        let webp = at(&[("format", 9)]);
+        assert!(!param_hidden("webp_lossless", &webp) && !param_hidden("quality", &webp));
+    }
+
+    #[test]
+    fn text_fields_are_written_per_field_and_refused_when_invalid() {
+        let (mut g, a, _) = export_graph();
+        set_text(&mut g, a, IMG, 1, "{index:04}_{name}").unwrap();
+        set_text(&mut g, a, IMG, 2, "Ann").unwrap();
+        let t = export_spec(g.node(a).unwrap(), IMG).text;
+        assert_eq!((t.name_template.as_str(), t.artist.as_str(), t.out_dir.as_str()), ("{index:04}_{name}", "Ann", ""));
+        assert!(set_text(&mut g, a, IMG, 3, &"x".repeat(2000)).is_err());
+        assert_eq!(export_spec(g.node(a).unwrap(), IMG).text.copyright, "");
+        let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        assert!(set_text(&mut g, src, IMG, 0, "x").is_err());
+    }
+
+    #[test]
+    fn scope_limits_the_collection() {
+        let ids: Vec<ImageId> = (1..=4).map(ImageId).collect();
+        let visible = [ImageId(4), ImageId(2), ImageId(9)];
+        assert_eq!(selection(&ids, Scope::All, Some(ImageId(2)), &visible), ids);
+        assert_eq!(selection(&ids, Scope::Selected, Some(ImageId(2)), &visible), [ImageId(2)]);
+        assert!(selection(&ids, Scope::Selected, Some(ImageId(9)), &visible).is_empty(), "not in the collection");
+        assert_eq!(selection(&ids, Scope::Filtered, None, &visible), [ImageId(4), ImageId(2)], "gallery order, members only");
+        assert_eq!(Scope::from_index(0), Scope::Selected);
+        assert_eq!(Scope::from_index(2), Scope::All);
+    }
+
+    #[test]
+    fn report_counts_and_lists_failures() {
+        let names: HashMap<ImageId, PathBuf> = [(ImageId(1), PathBuf::from("/p/a.nef")), (ImageId(2), PathBuf::from("/p/b.nef"))].into();
+        let r = ExportReport {
+            items: vec![
+                (ImageId(1), ItemStatus::Written { path: PathBuf::from("/o/a.jpg"), width: 1, height: 1 }),
+                (ImageId(2), ItemStatus::Failed("disk full".to_owned())),
+                (ImageId(3), ItemStatus::Failed("bad".to_owned())),
+                (ImageId(4), ItemStatus::Excluded),
+            ],
+            warnings: Vec::new(),
+        };
+        let lines = report_lines("Export 1", &r, &names);
+        assert_eq!(lines[0], "Export 1: 1 written, 2 failed, 1 not in the collection");
+        assert_eq!(lines[1], "    b.nef: disk full");
+        assert_eq!(lines[2], "    image 3: bad");
+        assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn progress_spans_the_nodes() {
+        assert_eq!(overall(0, 2, 0, 10), 0.0);
+        assert_eq!(overall(0, 2, 5, 10), 0.25);
+        assert_eq!(overall(1, 2, 10, 10), 1.0);
+        assert_eq!(overall(0, 0, 1, 1), 0.0);
+        assert_eq!(overall(0, 1, 0, 0), 0.0);
+    }
+}

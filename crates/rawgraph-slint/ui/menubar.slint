@@ -1,0 +1,120 @@
+// Top menu bar (File, Edit, Graph, View, Library, Help). Drawn in the Theme style, not the std-widgets
+// MenuBar (that one follows the OS/style palette and registers its own shortcuts, which would fire next to the
+// canvas key handler). The entries come from src/menu.rs; every click reports the entry id to `action`.
+import { Theme } from "types.slint";
+import { GalleryState } from "gallery_state.slint";
+
+export struct TopMenuItem { id: string, label: string, shortcut: string, enabled: bool, separator: bool, check: bool }
+// `height`: popup height in px (src/menu.rs sums the rows).
+export struct TopMenu { title: string, entries: [TopMenuItem], height: length }
+
+component MenuRow inherits Rectangle {
+    in property <TopMenuItem> entry;
+    in property <bool> checked;
+    callback activated;
+    height: root.entry.separator ? 9px : 26px;
+    border-radius: Theme.radius-s;
+    background: ta.has-hover && root.entry.enabled && !root.entry.separator ? Theme.hover : transparent;
+    Rectangle { x: 8px; y: 4px; width: parent.width - 16px; height: 1px; background: Theme.line; visible: root.entry.separator; }
+    // Check mark of the panel toggles.
+    Rectangle {
+        x: 9px;
+        y: (parent.height - 6px) / 2;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.accent;
+        visible: root.entry.check && root.checked;
+    }
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 12px;
+        spacing: 24px;
+        Text {
+            text: root.entry.label;
+            color: root.entry.enabled ? Theme.text : Theme.dim.with-alpha(0.55);
+            font-size: Theme.font-m;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.entry.shortcut;
+            color: Theme.dim;
+            font-size: Theme.font-s;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.entry.enabled && !root.entry.separator;
+        clicked => { root.activated(); }
+    }
+}
+
+component MenuTitle inherits Rectangle {
+    in property <TopMenu> group;
+    pure callback is-checked(string) -> bool;
+    callback action(string);
+    border-radius: Theme.radius-s;
+    background: ta.has-hover ? Theme.hover : transparent;
+    min-width: lbl.preferred-width + 2 * Theme.s3;
+    horizontal-stretch: 0;
+    lbl := Text { x: Theme.s3; text: root.group.title; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; height: parent.height; }
+    ta := TouchArea { clicked => { pop.show(); } }
+    pop := PopupWindow {
+        x: 0px;
+        y: root.height + 3px;
+        width: 340px;
+        height: root.group.height;
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-m;
+            VerticalLayout {
+                padding: 4px;
+                for e in root.group.entries: MenuRow {
+                    entry: e;
+                    checked: root.is-checked(e.id);
+                    // Act first: closing the popup destroys this row (and `e` with it).
+                    activated => { root.action(e.id); pop.close(); }
+                }
+            }
+        }
+    }
+}
+
+export component AppMenuBar inherits Rectangle {
+    in property <[TopMenu]> menus;
+    in property <bool> show-gallery;
+    in property <bool> show-scopes;
+    in property <bool> show-metadata;
+    in property <bool> show-controls;
+    in property <bool> feed-open;
+    in property <bool> mask-on;
+    in property <bool> scopes-window;
+    in property <bool> viewer-window;
+    callback action(string);
+    pure function is-checked(id: string) -> bool {
+        return id == "view.gallery" ? root.show-gallery
+            : id == "view.controls" ? root.show-controls
+            : id == "view.metadata" ? root.show-metadata
+            : id == "view.scopes" ? root.show-scopes
+            : id == "view.clean-feed" ? root.feed-open
+            : id == "view.missing-only" ? GalleryState.missing-only
+            : id == "view.mask-overlay" ? root.mask-on
+            : id == "view.scopes-window" ? root.scopes-window
+            : id == "view.viewer-window" ? root.viewer-window
+            : false;
+    }
+    min-width: row.preferred-width;
+    row := HorizontalLayout {
+        spacing: 0px;
+        for g in root.menus: MenuTitle {
+            group: g;
+            is-checked(id) => { root.is-checked(id) }
+            action(id) => { root.action(id); }
+        }
+    }
+}

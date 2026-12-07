@@ -1,0 +1,505 @@
+// Library dialogs (Slint parity WP-H): XMP import (window + banner), Locate / Relink of missing files, crash
+// recovery, the unfinished-save hint and the History (revisions) window. Values and callbacks live in the
+// globals below; src/xmp.rs, src/relink.rs, src/recovery.rs and src/revisions.rs own them.
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { ModalCard } from "modal.slint";
+
+export struct LibRow { label: string, value: string }
+// Recovery list: `title` is the project name, `detail` "time | n images | place".
+export struct RecoveryRow { title: string, detail: string }
+// History list (newest first). `who` is "author @ device".
+export struct HistoryRow { revision: int, when: string, who: string, summary: string, selected: bool }
+
+// ---------------------------------------------------------------- XMP import
+
+export global XmpUi {
+    in-out property <bool> open;
+    in property <bool> running;
+    in-out property <bool> sidecars: true;
+    in-out property <bool> embedded: true;
+    in-out property <bool> only-unrated: true;
+    in-out property <bool> merge-keywords: true;
+    // Progress of the running read: 0..1 and the text.
+    in property <float> frac;
+    in property <string> progress-text;
+    in property <string> message;
+    in property <bool> has-summary;
+    in property <[LibRow]> summary-rows;
+    in property <string> summary-note;
+    // Banner: images of this project carry star ratings in XMP (0 hides it).
+    in property <int> banner-count;
+
+    callback start();
+    callback cancel();
+    callback close();
+    callback banner-import();
+    callback banner-dismiss();
+}
+
+// ---------------------------------------------------------------- Locate / Relink
+
+export global RelinkUi {
+    // "This is not the same file" (the chosen file differs from the original).
+    in-out property <bool> mismatch-open;
+    in property <string> mismatch-message;
+    in property <string> mismatch-path;
+    in-out property <bool> mismatch-confirm;
+    // "Relink folder".
+    in-out property <bool> folder-open;
+    in-out property <string> old-folder;
+    in-out property <string> new-folder;
+    in property <string> preview-text;
+    in property <bool> preview-good;
+    in property <string> preview-note;
+    in property <string> folder-error;
+    in property <bool> can-check;
+    in property <bool> can-apply;
+
+    callback mismatch-use-anyway();
+    callback mismatch-close();
+    callback folder-browse();
+    callback folder-edited();
+    callback folder-check();
+    callback folder-apply();
+    callback folder-close();
+}
+
+// ---------------------------------------------------------------- crash recovery + unfinished save
+
+export global RecoveryUi {
+    in-out property <bool> open;
+    in property <[RecoveryRow]> items;
+    // Row whose Discard waits for the second click (-1 none).
+    in-out property <int> confirm: -1;
+
+    callback recover(int);
+    callback discard(int);
+    callback later();
+}
+
+export global UnfinishedUi {
+    in-out property <bool> open;
+    in property <string> file;
+    in property <string> error;
+
+    callback recover();
+    callback cancel();
+}
+
+// ---------------------------------------------------------------- History
+
+export global HistoryUi {
+    in-out property <bool> open;
+    in property <[HistoryRow]> rows;
+    in property <string> empty-text;
+    in property <string> compare-title;
+    in property <[string]> compare-lines;
+    in property <bool> has-selection;
+    in property <bool> can-restore;
+
+    callback select(int);
+    callback restore();
+    callback close();
+}
+
+// ---------------------------------------------------------------- shared widgets (same look as export.slint)
+
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    callback clicked;
+    height: 28px;
+    min-width: bl.preferred-width + 24px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.danger && root.enabled ? #e07070 : root.primary && root.enabled ? Theme.accent : Theme.line;
+    background: ba.has-hover && root.enabled ? Theme.hover : transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
+    bl := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.danger ? #e07070 : root.primary ? Theme.accent : Theme.text;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ba := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component Check inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    height: 22px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    HorizontalLayout {
+        spacing: Theme.s3;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: Theme.radius-s;
+            border-width: 1px;
+            border-color: root.on ? Theme.accent : Theme.line;
+            background: root.on ? Theme.accent.with-alpha(0.35) : transparent;
+        }
+        Text { text: root.text; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.toggled(!root.on); } }
+}
+
+component Bar inherits Rectangle {
+    in property <float> frac;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.line;
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width * max(0, min(1, root.frac));
+        height: parent.height;
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+}
+
+component Note inherits Text {
+    color: Theme.dim;
+    font-size: Theme.font-s;
+    wrap: word-wrap;
+}
+
+component Warn inherits Text {
+    color: Theme.warn;
+    font-size: Theme.font-s;
+    wrap: word-wrap;
+}
+
+// ---------------------------------------------------------------- XMP windows
+
+export component XmpWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Import ratings and keywords from XMP";
+        card-w: 540px;
+        card-h: 470px;
+        // While the files are read the window only closes through Cancel.
+        close => { if (!XmpUi.running) { XmpUi.close(); } }
+        Note { text: "Reads star ratings, reject marks, colour labels and keywords. The image files and their XMP sidecars are only read, never changed."; }
+        VerticalLayout {
+            spacing: Theme.s2;
+            Check { text: "Sidecar files (.xmp)"; on: XmpUi.sidecars; enabled: !XmpUi.running; toggled(v) => { XmpUi.sidecars = v; } }
+            Check { text: "Embedded in the files"; on: XmpUi.embedded; enabled: !XmpUi.running; toggled(v) => { XmpUi.embedded = v; } }
+            Check { text: "Only images I have not rated here"; on: XmpUi.only-unrated; enabled: !XmpUi.running; toggled(v) => { XmpUi.only-unrated = v; } }
+            Check { text: "Merge keywords (dc:subject, lr:hierarchicalSubject; keywords already there stay)"; on: XmpUi.merge-keywords; enabled: !XmpUi.running; toggled(v) => { XmpUi.merge-keywords = v; } }
+        }
+        Note { text: "When an image has both, the sidecar wins for the rating; keywords of both are merged."; font-size: Theme.font-xs; }
+        if XmpUi.running: VerticalLayout {
+            spacing: Theme.s2;
+            Bar { frac: XmpUi.frac; }
+            Text { text: XmpUi.progress-text; color: Theme.dim; font-size: Theme.font-s; overflow: elide; }
+        }
+        if XmpUi.message != "": Warn { text: XmpUi.message; }
+        Rectangle {
+            vertical-stretch: 1;
+            if XmpUi.has-summary: VerticalLayout {
+                alignment: start;
+                spacing: Theme.s2;
+                Rectangle { height: 1px; background: Theme.line; }
+                for r in XmpUi.summary-rows: HorizontalLayout {
+                    height: 20px;
+                    Text { text: r.label; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: r.value; color: r.label == "Errors" && r.value != "0" ? #ff9678 : Theme.text; font-size: Theme.font-m; vertical-alignment: center; horizontal-alignment: right; width: 60px; }
+                }
+                Note { text: XmpUi.summary-note; font-size: Theme.font-xs; }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Rectangle { horizontal-stretch: 1; }
+            if !XmpUi.running: Button { text: "Close"; clicked => { XmpUi.close(); } }
+            if XmpUi.running: Button { text: "Cancel"; clicked => { XmpUi.cancel(); } }
+            Button { text: "Import"; primary: true; enabled: !XmpUi.running && (XmpUi.sidecars || XmpUi.embedded); clicked => { XmpUi.start(); } }
+        }
+    }
+}
+
+// Floating strip above the status bar: "n images have ratings in XMP".
+export component XmpBanner inherits Rectangle {
+    width: 560px;
+    height: 40px;
+    background: Theme.panel;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: Theme.accent;
+    HorizontalLayout {
+        padding-left: Theme.s4;
+        padding-right: Theme.s3;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: Theme.s3;
+        Text {
+            text: XmpUi.banner-count == 1 ? "1 image has a rating in XMP." : "\{XmpUi.banner-count} images have ratings in XMP.";
+            color: Theme.text;
+            font-size: Theme.font-m;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Button { text: "Import"; primary: true; clicked => { XmpUi.banner-import(); } }
+        Button { text: "Dismiss"; clicked => { XmpUi.banner-dismiss(); } }
+    }
+}
+
+// ---------------------------------------------------------------- Locate / Relink windows
+
+export component RelinkMismatchWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "This is not the same file";
+        card-w: 560px;
+        card-h: 260px;
+        close => { RelinkUi.mismatch-close(); }
+        Text { text: RelinkUi.mismatch-message; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; }
+        Text { text: RelinkUi.mismatch-path; color: Theme.dim; font-size: Theme.font-xs; overflow: elide; }
+        if RelinkUi.mismatch-confirm: Warn { text: "Use it anyway? The image keeps its rating and edits but now stands for this file."; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Rectangle { horizontal-stretch: 1; }
+            if !RelinkUi.mismatch-confirm: Button { text: "Cancel"; clicked => { RelinkUi.mismatch-close(); } }
+            if !RelinkUi.mismatch-confirm: Button { text: "Use anyway"; clicked => { RelinkUi.mismatch-confirm = true; } }
+            if RelinkUi.mismatch-confirm: Button { text: "No"; clicked => { RelinkUi.mismatch-close(); } }
+            if RelinkUi.mismatch-confirm: Button { text: "Yes, use this file"; danger: true; clicked => { RelinkUi.mismatch-use-anyway(); } }
+        }
+    }
+}
+
+export component RelinkFolderWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Relink folder";
+        card-w: 660px;
+        card-h: 360px;
+        close => { RelinkUi.folder-close(); }
+        Note { text: "The folder moved. Point the images below the old folder at the same files in the new place. Nothing on disk changes."; }
+        HorizontalLayout {
+            spacing: Theme.s4;
+            Text { text: "Old folder"; color: Theme.dim; font-size: Theme.font-m; width: 100px; vertical-alignment: center; }
+            LineEdit {
+                text <=> RelinkUi.old-folder;
+                edited(t) => { RelinkUi.folder-edited(); }
+                horizontal-stretch: 1;
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s4;
+            Text { text: "New location"; color: Theme.dim; font-size: Theme.font-m; width: 100px; vertical-alignment: center; }
+            LineEdit {
+                text <=> RelinkUi.new-folder;
+                placeholder-text: "choose the folder the files are in now";
+                edited(t) => { RelinkUi.folder-edited(); }
+                horizontal-stretch: 1;
+            }
+            Button { text: "Browse…"; clicked => { RelinkUi.folder-browse(); } }
+        }
+        HorizontalLayout {
+            spacing: Theme.s4;
+            Button { text: "Check"; enabled: RelinkUi.can-check; clicked => { RelinkUi.folder-check(); } }
+            Text {
+                text: RelinkUi.preview-text;
+                color: RelinkUi.preview-good ? #82dc96 : #ff9678;
+                font-size: Theme.font-m;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        if RelinkUi.preview-note != "": Warn { text: RelinkUi.preview-note; }
+        if RelinkUi.folder-error != "": Text { text: RelinkUi.folder-error; color: #ff9678; font-size: Theme.font-s; wrap: word-wrap; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Cancel"; clicked => { RelinkUi.folder-close(); } }
+            Button { text: "Relink"; primary: true; enabled: RelinkUi.can-apply; clicked => { RelinkUi.folder-apply(); } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- recovery + unfinished save
+
+export component RecoveryWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Recover unsaved work";
+        card-w: 640px;
+        card-h: 420px;
+        close => { RecoveryUi.later(); }
+        Text { text: "RawGraph did not close properly last time. These projects had unsaved changes that were kept automatically."; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; }
+        Note { text: "Recovering adds a copy to the project library as \"<name> (recovered)\"; the saved project is not touched."; }
+        Rectangle {
+            vertical-stretch: 1;
+            ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: Theme.s3;
+                    padding-right: Theme.s4;
+                    for item[i] in RecoveryUi.items: Rectangle {
+                        height: 54px;
+                        border-radius: Theme.radius-m;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        HorizontalLayout {
+                            padding: Theme.s3;
+                            spacing: Theme.s3;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: item.title; color: Theme.text; font-size: Theme.font-m; font-weight: 600; overflow: elide; }
+                                Text { text: item.detail; color: Theme.dim; font-size: Theme.font-xs; overflow: elide; }
+                            }
+                            if RecoveryUi.confirm == i: Text { text: "Delete this copy?"; color: Theme.warn; font-size: Theme.font-s; vertical-alignment: center; }
+                            if RecoveryUi.confirm == i: Button { text: "Cancel"; clicked => { RecoveryUi.confirm = -1; } }
+                            if RecoveryUi.confirm == i: Button { text: "Discard for good"; danger: true; clicked => { RecoveryUi.discard(i); } }
+                            if RecoveryUi.confirm != i: Button { text: "Discard"; clicked => { RecoveryUi.confirm = i; } }
+                            if RecoveryUi.confirm != i: Button { text: "Recover"; primary: true; clicked => { RecoveryUi.recover(i); } }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Button { text: "Later"; clicked => { RecoveryUi.later(); } }
+            Note { text: "Later asks again at the next start."; font-size: Theme.font-xs; vertical-alignment: center; }
+        }
+    }
+}
+
+export component UnfinishedWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Unfinished save";
+        card-w: 600px;
+        card-h: 340px;
+        close => { UnfinishedUi.cancel(); }
+        Text { text: UnfinishedUi.file; color: Theme.text; font-size: Theme.font-m; font-weight: 600; overflow: elide; }
+        Text { text: "A save of this project was interrupted (the program or the computer stopped while it was writing), or another computer is saving it right now. The project cannot be read until that is cleared up."; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; }
+        Text { text: "\"Recover unfinished save\" rolls the file back to its last complete state. Your last save may be lost; nothing else is."; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; }
+        Warn { text: "Do this only if no other computer is saving this project right now."; }
+        if UnfinishedUi.error != "": Text { text: UnfinishedUi.error; color: #ff9678; font-size: Theme.font-s; wrap: word-wrap; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Cancel"; clicked => { UnfinishedUi.cancel(); } }
+            Button { text: "Recover unfinished save"; primary: true; clicked => { UnfinishedUi.recover(); } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- History window
+
+export component HistoryWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "History";
+        card-w: 820px;
+        card-h: 560px;
+        close => { HistoryUi.close(); }
+        if HistoryUi.rows.length == 0: Text { text: HistoryUi.empty-text; color: Theme.dim; font-size: Theme.font-m; wrap: word-wrap; }
+        if HistoryUi.rows.length > 0: HorizontalLayout {
+            spacing: Theme.s3;
+            padding-right: Theme.s4;
+            Text { text: "Revision"; color: Theme.dim; font-size: Theme.font-xs; width: 64px; }
+            Text { text: "Date"; color: Theme.dim; font-size: Theme.font-xs; width: 150px; }
+            Text { text: "Author / device"; color: Theme.dim; font-size: Theme.font-xs; width: 170px; }
+            Text { text: "Summary"; color: Theme.dim; font-size: Theme.font-xs; horizontal-stretch: 1; }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 120px;
+            if HistoryUi.rows.length > 0: ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 1px;
+                    padding-right: Theme.s4;
+                    for r in HistoryUi.rows: Rectangle {
+                        height: 24px;
+                        border-radius: Theme.radius-s;
+                        background: r.selected ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+                        HorizontalLayout {
+                            padding-left: Theme.s2;
+                            spacing: Theme.s3;
+                            Text { text: "\{r.revision}"; color: r.selected ? Theme.accent : Theme.text; font-size: Theme.font-s; width: 56px; vertical-alignment: center; }
+                            Text { text: r.when; color: Theme.text; font-size: Theme.font-s; width: 150px; vertical-alignment: center; overflow: elide; }
+                            Text { text: r.who; color: Theme.dim; font-size: Theme.font-s; width: 170px; vertical-alignment: center; overflow: elide; }
+                            Text { text: r.summary; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        }
+                        ta := TouchArea { clicked => { HistoryUi.select(r.revision); } }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        VerticalLayout {
+            spacing: Theme.s2;
+            height: 170px;
+            if !HistoryUi.has-selection: Note { text: "Select a revision to compare it with the current graph."; }
+            if HistoryUi.has-selection: Text { text: HistoryUi.compare-title; color: Theme.text; font-size: Theme.font-m; font-weight: 600; overflow: elide; }
+            if HistoryUi.has-selection: ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for line in HistoryUi.compare-lines: Text { text: line; color: Theme.text; font-size: Theme.font-s; wrap: word-wrap; }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Button {
+                    text: "Restore this graph";
+                    primary: true;
+                    enabled: HistoryUi.can-restore;
+                    clicked => { HistoryUi.restore(); }
+                }
+                Note { text: "Replaces the current graph; Undo brings the previous one back. Ratings, flags, labels and the image list are not touched."; font-size: Theme.font-xs; horizontal-stretch: 1; }
+                Button { text: "Close"; clicked => { HistoryUi.close(); } }
+            }
+        }
+    }
+}

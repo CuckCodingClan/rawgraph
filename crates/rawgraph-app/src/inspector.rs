@@ -128,14 +128,19 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
     let Some(kind) = session.project.graph.node(id).map(|n| n.kind) else { return };
     let image = if kind == NodeKind::Draw { session.draw_image(id, session.current_image()) } else { session.current_image() };
     let specs = kind.params();
-    if specs.is_empty() {
+    if kind == NodeKind::VirtualWebcam {
+        crate::vcam_ui::section(ui, session, id);
+    }
+    if kind == NodeKind::LiveCapture {
+        crate::live_capture::section(ui, session, id);
+    } else if specs.is_empty() {
         if !in_group { ui.label(RichText::new("This node has no parameters.").weak()); }
     } else {
         // All | Individual toggle. Switching only changes the mode; the core keeps all values.
         // A Source and a Merge only have collection-level settings, which cannot differ per image.
         let mut mode = session.project.graph.node(id).map_or(Mode::All, |n| n.mode);
         let before = mode;
-        if session.project.graph.parent_of(id).is_none() && !matches!(kind, NodeKind::Source | NodeKind::Merge) {
+        if session.project.graph.parent_of(id).is_none() && !matches!(kind, NodeKind::Source | NodeKind::TimelapseSource | NodeKind::Timelapse | NodeKind::Merge | NodeKind::VirtualWebcam) {
             ui.horizontal(|ui| {
                 ui.label("Mode");
                 ui.selectable_value(&mut mode, Mode::All, "All").on_hover_text("One set of values for every image");
@@ -185,6 +190,9 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
                 }
             }
         } else {
+            if kind == NodeKind::Stabilize {
+                ui.label(RichText::new("The analysis of the sequence runs in the Slint app (Controls > Analysis). Until then the images pass through unchanged.").weak());
+            }
             let keyword_measure = matches!(kind, NodeKind::MetadataFilter | NodeKind::MetadataSplit)
                 && session.project.graph.node(id).is_some_and(|n| n.choice("measure", image) == rawgraph_core::Measure::Keyword as usize);
             for name in rest {
@@ -215,10 +223,10 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
                 if kind == NodeKind::Generator {
                     let Some(node) = session.project.graph.node(id) else { continue };
                     let ty = node.choice("type", image);
-                    if (ty != 0 && (name == "vertical" || name.starts_with("gradient_") || name.starts_with("ramp_")))
+                    if (ty != 0 && (name.starts_with("gradient_") || name.starts_with("ramp_")))
                         || (ty != 1 && name == "seed") || (ty != 2 && matches!(name, "cell_size" | "invert"))
+                        || (ty != 4 && name == "chart")
                         || (ty == 0 && node.choice("gradient_style", image) != 1 && matches!(name, "gradient_scale_y" | "gradient_frame_axes"))
-                        || (ty == 0 && node.choice("gradient_style", image) == 1 && name == "vertical")
                         || (name == "ramp_smoothness" && node.choice("ramp_interpolation", image) != 1) { continue; }
                 }
                 if kind == NodeKind::Generator && (name.starts_with("start_") || name.starts_with("end_") || (name.starts_with("ramp_") && !matches!(name, "ramp_interpolation" | "ramp_smoothness" | "ramp_dither"))) { continue; }

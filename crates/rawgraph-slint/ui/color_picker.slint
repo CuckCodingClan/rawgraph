@@ -1,0 +1,125 @@
+import { Theme } from "types.slint";
+import { PickerState, EditorState } from "editor_types.slint";
+
+// Colour picker: a swatch button; open, it shows a saturation/value square, a hue strip, the new
+// and previous colours and a hex field. `target` tells Rust which colour this is (0 solid colour,
+// 1 selected gradient stop). Display-encoded RGB in 0..1; values outside it stay untouched until
+// the colour is edited (Rust side).
+export component RgColorPicker inherits VerticalLayout {
+    // Placed inside a Controls row (rebuilt with the row model): drags report through
+    // `row-gesture` like the other row widgets, so a rebuild can end an orphaned drag.
+    in property <bool> in-rows: false;
+    callback row-gesture(bool);
+    in property <int> target;
+    in property <PickerState> picker;
+    property <bool> open;
+    property <length> size: 11rem;
+    spacing: 0.3rem;
+
+    Rectangle {
+        height: 1.4rem;
+        width: 3rem;
+        border-radius: 0.25rem;
+        background: root.picker.color;
+        border-width: 1px;
+        border-color: sw.has-hover || root.open ? Theme.accent : Theme.line;
+        sw := TouchArea {
+            clicked => {
+                if (!root.open) {
+                    EditorState.picker-open(root.target);
+                }
+                root.open = !root.open;
+            }
+        }
+    }
+    if root.open: VerticalLayout {
+        spacing: 0.3rem;
+        HorizontalLayout {
+            spacing: 0.4rem;
+            height: root.size;
+            // Saturation (x) / value (up) at the marker's hue: hue colour -> white to the left,
+            // black gradient on top.
+            square := Rectangle {
+                width: root.size;
+                height: root.size;
+                background: @linear-gradient(90deg, #ffffff 0%, Colors.hsv(root.picker.h * 360, 1, 1, 1) 100%);
+                Rectangle { background: @linear-gradient(180deg, #00000000 0%, #000000 100%); }
+                Rectangle {
+                    width: 0.7rem;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    border-width: 2px;
+                    border-color: #ffffff;
+                    x: root.picker.s * parent.width - self.width / 2;
+                    y: (1 - root.picker.v) * parent.height - self.height / 2;
+                }
+                TouchArea {
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                            if (root.in-rows) { root.row-gesture(true); } else { EditorState.gesture(true); }
+                            EditorState.picker-hsv(root.target, root.picker.h, clamp(self.mouse-x / self.width, 0, 1), 1 - clamp(self.mouse-y / self.height, 0, 1));
+                        } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                            if (root.in-rows) { root.row-gesture(false); } else { EditorState.gesture(false); }
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            EditorState.picker-hsv(root.target, root.picker.h, clamp(self.mouse-x / self.width, 0, 1), 1 - clamp(self.mouse-y / self.height, 0, 1));
+                        }
+                    }
+                }
+            }
+            strip := Rectangle {
+                width: 1.1rem;
+                background: @linear-gradient(180deg, #ff0000 0%, #ffff00 16.7%, #00ff00 33.3%, #00ffff 50%, #0000ff 66.7%, #ff00ff 83.3%, #ff0000 100%);
+                Rectangle {
+                    height: 2px;
+                    background: #ffffff;
+                    y: root.picker.h * parent.height - 1px;
+                }
+                TouchArea {
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                            if (root.in-rows) { root.row-gesture(true); } else { EditorState.gesture(true); }
+                            EditorState.picker-hsv(root.target, clamp(self.mouse-y / self.height, 0, 0.9999), root.picker.s, root.picker.v);
+                        } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                            if (root.in-rows) { root.row-gesture(false); } else { EditorState.gesture(false); }
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            EditorState.picker-hsv(root.target, clamp(self.mouse-y / self.height, 0, 0.9999), root.picker.s, root.picker.v);
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            height: 1.4rem;
+            Rectangle { width: 2.2rem; border-radius: 0.2rem; background: root.picker.color; }
+            Rectangle {
+                width: 2.2rem;
+                border-radius: 0.2rem;
+                background: root.picker.previous;
+                border-width: pv.has-hover ? 1px : 0px;
+                border-color: Theme.accent;
+                pv := TouchArea { clicked => { EditorState.picker-previous(root.target); } }
+            }
+            Rectangle {
+                background: Theme.bg;
+                border-radius: 0.2rem;
+                TextInput {
+                    x: 0.3rem;
+                    width: parent.width - 0.6rem;
+                    text: root.picker.hex;
+                    color: Theme.text;
+                    font-size: 0.9rem;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accepted => { EditorState.picker-hex(root.target, self.text); }
+                }
+            }
+        }
+    }
+}

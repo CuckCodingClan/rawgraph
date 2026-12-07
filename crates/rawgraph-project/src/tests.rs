@@ -62,6 +62,23 @@ fn names(project: &Project, ids: &[ImageId]) -> Vec<String> {
 }
 
 #[test]
+fn folder_fingerprint_tracks_add_rename_and_modify() {
+    let t = Tmp::new();
+    let fingerprint = || fingerprint_folder(&t.0, false, &supported).unwrap();
+    let empty = fingerprint();
+    assert_eq!(empty, fingerprint());
+    t.write("a.raw", "a");
+    let added = fingerprint();
+    assert_ne!(empty, added);
+    assert_eq!(added, fingerprint());
+    fs::rename(t.path("a.raw"), t.path("b.raw")).unwrap();
+    let renamed = fingerprint();
+    assert_ne!(added, renamed);
+    t.write("b.raw", "longer");
+    assert_ne!(renamed, fingerprint());
+}
+
+#[test]
 fn new_project_has_connected_source_and_output() {
     let p = Project::new();
     let kinds: Vec<NodeKind> = p.graph.nodes().map(|n| n.kind).collect();
@@ -115,6 +132,38 @@ fn renamed_file_is_relinked_with_its_settings() {
     assert_eq!(e.file_name(), "renamed.raw");
     assert_eq!((e.rating, e.flag, e.color_label), (4, Flag::Pick, Some(ColorLabel::Green)));
     assert!(!e.missing);
+}
+
+#[test]
+fn background_scan_merge_keeps_live_edits_and_allocates_fresh_ids() {
+    let t = Tmp::new();
+    t.write("a.raw", "original");
+    let mut live = Project::new();
+    scan(&mut live, &t.0, false);
+    let id = live.images()[0].id;
+    let before = live.clone();
+    fs::rename(t.path("a.raw"), t.path("renamed.raw")).unwrap();
+    t.write("new.raw", "new content");
+    let mut scanned = before.clone();
+    scan(&mut scanned, &t.0, false);
+    live.image_mut(id).unwrap().rating = 4;
+    live.image_mut(id).unwrap().keywords = vec!["Nature".into()];
+    let other = Tmp::new();
+    other.write("other.raw", "other content");
+    scan(&mut live, &other.0, false);
+    let existing = live.images()[1].id;
+    let changed = live.apply_scan_diff(&before, &scanned);
+    assert!(changed.contains(&id));
+    let renamed = live.image(id).unwrap();
+    assert_eq!(renamed.file_name(), "renamed.raw");
+    assert_eq!(renamed.rating, 4);
+    assert_eq!(renamed.keywords, ["Nature"]);
+    let added = live.images().iter().find(|e| e.file_name() == "new.raw").unwrap();
+    assert_ne!(added.id, existing);
+    assert_ne!(added.id, id);
+    fs::remove_file(t.path("renamed.raw")).unwrap();
+    assert_eq!(live.refresh_missing(), 1);
+    assert!(live.image(id).unwrap().missing);
 }
 
 #[test]

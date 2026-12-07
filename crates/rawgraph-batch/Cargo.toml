@@ -4,9 +4,13 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["depth-model"]
+depth-model = ["rawgraph-engine/depth-model"]
+
 [dependencies]
 rawgraph-core.workspace = true
-rawgraph-engine = { path = "../rawgraph-engine" }
+rawgraph-engine = { path = "../rawgraph-engine", default-features = false }
 rawgraph-scopes = { path = "../rawgraph-scopes" }
 rawgraph-io = { path = "../rawgraph-io" }
 rawgraph-rename = { path = "../rawgraph-rename" }

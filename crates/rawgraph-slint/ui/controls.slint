@@ -1,0 +1,450 @@
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { Theme, ParamItem, GroupItem } from "types.slint";
+import { RgParamSlider } from "slider.slint";
+import { RgDropdown } from "dropdown.slint";
+import { EditorState, EditorLogic } from "editor_types.slint";
+import { CurveEditor } from "curve_editor.slint";
+import { GradientEditor } from "gradient_editor.slint";
+import { RgColorPicker } from "color_picker.slint";
+import { RgAngleDial } from "angle_dial.slint";
+import { CapturePanel, CaptureState } from "capture.slint";
+import { VcamPanel, VcamState } from "vcam.slint";
+import { IconButton, RgIcon, Icons } from "widgets.slint";
+import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, FilterCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, LayerItem, RangeItem, InfoRow } from "node_sections.slint";
+import { ExportCard, ExportNodesState } from "export_nodes.slint";
+import { TimelapseCard, TimelapseState } from "timelapse.slint";
+
+// Controls state that is not a parameter row: the Source folder card and the note of kinds whose
+// editor is not ported yet. Filled by src/source_controls.rs.
+export global ControlsState {
+    in property <bool> source-shown;
+    in property <string> source-name;
+    in property <string> source-path;
+    in property <string> source-count;
+    in property <bool> source-has-folder;
+    in property <bool> source-recursive;
+    in property <string> note;
+    // Line above the parameters (Merge rule, Lens status).
+    in property <string> extra-note;
+    in property <bool> extra-warn;
+    callback source-pick();
+    callback source-clear();
+    callback source-set-recursive(bool);
+    // LUT node.
+    in property <bool> lut-shown;
+    in property <string> lut-file;
+    in property <bool> lut-has-file;
+    in property <string> lut-status;
+    in property <bool> lut-warn;
+    in property <string> lut-note;
+    callback lut-pick();
+    callback lut-reload();
+    callback lut-clear();
+    // Stabilize node: the analysis job.
+    in property <bool> stab-shown;
+    in property <string> stab-status;
+    in property <bool> stab-warn;
+    in property <string> stab-note;
+    in property <string> stab-label;
+    in property <bool> stab-running;
+    in property <bool> stab-busy;
+    in property <bool> stab-can-restart;
+    in property <float> stab-frac;
+    in property <string> stab-progress;
+    callback stab-analyze();
+    callback stab-restart();
+    callback stab-cancel();
+    // Metadata Filter node.
+    in property <bool> filter-shown;
+    in property <bool> filter-keyword;
+    in property <string> filter-text;
+    in property <string> filter-hint;
+    callback filter-commit(string);
+    // Split by Metadata node.
+    in property <bool> split-shown;
+    in property <bool> split-keyword;
+    in property <[RangeItem]> split-rows;
+    in property <string> split-message;
+    in property <string> split-hint;
+    in property <bool> split-can-add;
+    callback split-edit(int, int, string);
+    callback split-add();
+    callback split-remove(int);
+    // Layer node.
+    in property <bool> layers-shown;
+    in property <[LayerItem]> layers;
+    in property <[string]> layer-blends;
+    in property <[string]> layer-fits;
+    in property <[string]> layer-filters;
+    in property <string> layer-note;
+    in property <bool> layer-warn;
+    callback layer-set(int, int, float);
+    callback layer-text(int, string);
+    callback layer-reset(int);
+    callback layer-remove(int);
+    callback layer-add();
+    // Draw node (brush settings are shared with the brush tool).
+    in property <bool> draw-shown;
+    in property <[ParamItem]> draw-params;
+    in property <string> draw-count;
+    in property <string> draw-note;
+    in property <bool> draw-note-warn;
+    in property <bool> draw-can-undo;
+    in property <bool> draw-confirm;
+    in property <string> draw-hint;
+    callback draw-set(int, float);
+    callback draw-text(int, string);
+    callback draw-undo();
+    callback draw-clear();
+    callback draw-clear-yes();
+    callback draw-clear-cancel();
+    // Capture EV node.
+    in property <bool> capture-shown;
+    in property <[InfoRow]> capture-rows;
+    in property <[ParamItem]> capture-ev;
+    in property <string> capture-line;
+    in property <bool> capture-warn;
+    callback capture-ev-set(float);
+    callback capture-ev-text(string);
+    // A node inside a group: publish parameters on the group.
+    in property <bool> publish-shown;
+    in property <[string]> publish-choices;
+    callback publish-picked(int);
+    // Lift / Gamma / Gain: Reset of the group whose heading is row `index` of the parameter list.
+    callback wheel-reset(int);
+    // Group edit mode: move entry `published` up (-1) or down (+1); rename it.
+    callback group-move(int, int);
+    // Edit mode: add / remove the intensity-map input of the slider of group row `i`.
+    callback group-input(int);
+    callback group-rename-entry(int, string);
+}
+
+// Folder icon drawn as a path (no asset for it).
+component FolderGlyph inherits Path {
+    in property <color> tint: Theme.dim;
+    width: 1.1rem;
+    height: 1.1rem;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    commands: "M2 4 h4 l1.5 2 h6.5 v7 h-12 z";
+    stroke: root.tint;
+    stroke-width: 1.2px;
+    fill: transparent;
+}
+
+// Source node: the folder it shows, pick/clear, and how many images it holds.
+component SourceCard inherits Rectangle {
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.25rem;
+        HorizontalLayout {
+            spacing: 0.4rem;
+            FolderGlyph { tint: ControlsState.source-has-folder ? Theme.text : Theme.dim; y: 0.2rem; }
+            Text { text: ControlsState.source-name; color: Theme.text; font-size: 1rem; font-weight: 700; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            Rectangle {
+                width: 4.4rem;
+                height: 1.5rem;
+                border-radius: 0.25rem;
+                background: pick.has-hover ? Theme.line : Theme.panel;
+                Text { text: "Choose…"; color: Theme.text; font-size: 0.85rem; horizontal-alignment: center; vertical-alignment: center; }
+                pick := TouchArea { clicked => { ControlsState.source-pick(); } }
+            }
+            if ControlsState.source-has-folder: IconButton {
+                icon: @image-url("../../../assets/icons/delete.svg");
+                clicked => { ControlsState.source-clear(); }
+            }
+        }
+        if ControlsState.source-path != "": Text { text: ControlsState.source-path; color: Theme.dim; font-size: 0.8rem; overflow: elide; }
+        Text { text: ControlsState.source-count; color: #82beaf; font-size: 0.85rem; }
+        HorizontalLayout {
+            spacing: 0.7rem;
+            alignment: start;
+            Text { text: "Include subfolders"; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; }
+            RgSwitch {
+                checked: ControlsState.source-recursive;
+                toggled(on) => { ControlsState.source-set-recursive(on); }
+            }
+        }
+    }
+}
+
+// All | Individual, as in the egui inspector.
+component ModeSwitch inherits Rectangle {
+    in property <bool> individual;
+    callback chosen(bool);
+    height: 1.5rem;
+    border-radius: 0.25rem;
+    background: Theme.bg;
+    HorizontalLayout {
+        padding: 0.1rem;
+        for name[i] in ["All", "Individual"]: Rectangle {
+            border-radius: 0.2rem;
+            background: (i == 1) == root.individual ? Theme.line : transparent;
+            Text {
+                text: name;
+                color: (i == 1) == root.individual ? Theme.text : Theme.dim;
+                font-size: 0.9rem;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea { clicked => { root.chosen(i == 1); } }
+        }
+    }
+}
+
+// Small icon button; `on` keeps it highlighted.
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active;
+    callback clicked;
+    out property <bool> hovered: ta.has-hover;
+    width: 1.6rem;
+    height: 1.5rem;
+    border-radius: 0.25rem;
+    background: root.active ? Theme.line : ta.has-hover ? Theme.bg : transparent;
+    Image {
+        source: root.icon;
+        colorize: root.active || ta.has-hover ? Theme.text : Theme.dim;
+        width: 1.1rem;
+        height: 1.1rem;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// The Controls panel: node title, the All | Individual switch, and one widget per parameter
+// (two-line slider, dropdown, switch). Everything the panel shows is decided in Rust.
+export component Controls inherits Rectangle {
+    in property <string> node-title;
+    in property <[ParamItem]> params;
+    in property <string> save-state;
+    in property <bool> mode-shown;
+    in property <bool> individual;
+    in property <string> mode-note;
+    callback set-param(int, float);
+    callback set-param-text(int, string);
+    callback set-individual(bool);
+    callback gesture(bool);
+    // Group Controls (src/group_controls.rs): shown instead of the node title/parameters for a group.
+    in property <bool> group-shown;
+    in property <string> group-info;
+    in property <bool> group-editing;
+    in property <[GroupItem]> group-items;
+    callback group-set-param(int, float);
+    callback group-set-param-text(int, string);
+    callback group-toggle-section(int);
+    callback group-bypass(int);
+    callback group-toggle-edit;
+    callback group-rename(string);
+    callback group-unpublish(int);
+    property <bool> info-hover;
+    // Height the panel would like without its header: padding, title, mode switch, the parameter list at its
+    // preferred height and the save line. Read by the window to size the panel (it never depends on the
+    // panel's own height, so there is no binding loop).
+    out property <length> content-h: 1.8rem + 1.6rem + 0.6rem
+        + (root.mode-shown ? 0.6rem + 1.5rem + (root.mode-note != "" ? 1.2rem : 0rem) : 0rem)
+        + inner.preferred-height + 0.6rem + 1rem;
+    background: Theme.panel;
+    VerticalLayout {
+        padding: 0.9rem;
+        spacing: 0.6rem;
+        if !root.group-shown: Text { text: root.node-title; color: Theme.text; font-size: 1.25rem; overflow: elide; }
+        if root.group-shown: HorizontalLayout {
+            spacing: 0.2rem;
+            if !root.group-editing: Text { text: root.node-title; color: Theme.text; font-size: 1.25rem; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            if root.group-editing: LineEdit {
+                text: root.node-title;
+                horizontal-stretch: 1;
+                accepted(t) => { root.group-rename(t); }
+            }
+            IconButton {
+                icon: @image-url("../../../assets/icons/info.svg");
+                changed hovered => { root.info-hover = self.hovered; }
+            }
+            IconButton { icon: @image-url("../../../assets/icons/edit.svg"); active: root.group-editing; clicked => { root.group-toggle-edit(); } }
+        }
+        if root.mode-shown: VerticalLayout {
+            spacing: 0.2rem;
+            ModeSwitch { individual: root.individual; chosen(i) => { root.set-individual(i); } }
+            if root.mode-note != "": Text { text: root.mode-note; color: Theme.dim; font-size: 0.8rem; overflow: elide; }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            inner := VerticalLayout {
+                alignment: start;
+                spacing: 0.8rem;
+                if CaptureState.shown: CapturePanel { }
+                if VcamState.shown: VcamPanel { }
+                if ControlsState.source-shown: SourceCard { }
+                if ControlsState.extra-note != "": Text { text: ControlsState.extra-note; color: ControlsState.extra-warn ? Theme.warn : Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
+                if ControlsState.lut-shown: LutCard {
+                    file: ControlsState.lut-file;
+                    has-file: ControlsState.lut-has-file;
+                    status: ControlsState.lut-status;
+                    warn: ControlsState.lut-warn;
+                    note: ControlsState.lut-note;
+                    pick => { ControlsState.lut-pick(); }
+                    reload => { ControlsState.lut-reload(); }
+                    clear => { ControlsState.lut-clear(); }
+                }
+                if ControlsState.stab-shown: StabilizeCard {
+                    status: ControlsState.stab-status;
+                    warn: ControlsState.stab-warn;
+                    note: ControlsState.stab-note;
+                    label: ControlsState.stab-label;
+                    running: ControlsState.stab-running;
+                    busy: ControlsState.stab-busy;
+                    can-restart: ControlsState.stab-can-restart;
+                    frac: ControlsState.stab-frac;
+                    progress: ControlsState.stab-progress;
+                    analyze => { ControlsState.stab-analyze(); }
+                    restart => { ControlsState.stab-restart(); }
+                    cancel => { ControlsState.stab-cancel(); }
+                }
+                for g[i] in root.group-items: VerticalLayout {
+                    spacing: 0.15rem;
+                    // Section header: name (click folds), power = bypass of that node.
+                    if g.kind == 0: HorizontalLayout {
+                        spacing: 0.3rem;
+                        RgIcon { source: g.open ? Icons.chevron-down : Icons.chevron-right; tint: Theme.dim; width: 0.8rem; height: 0.8rem; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: g.label;
+                                color: g.bypassed ? Theme.dim : Theme.text;
+                                font-size: 1rem;
+                                font-weight: 700;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            TouchArea { clicked => { root.group-toggle-section(i); } }
+                        }
+                        IconButton {
+                            icon: @image-url("../../../assets/icons/power.svg");
+                            active: !g.bypassed;
+                            clicked => { root.group-bypass(i); }
+                        }
+                    }
+                    if g.kind == 1: ParamView {
+                        p: g.param;
+                        edited(v) => { root.group-set-param(i, v); }
+                        text-edited(t) => { root.group-set-param-text(i, t); }
+                        gesture(gs) => { root.gesture(gs); }
+                    }
+                    if g.kind == 2: CurveEditor { side: min(root.width - 2rem, 22rem); in-rows: true; row-gesture(gs) => { root.gesture(gs); } }
+                    if g.kind == 3: HorizontalLayout {
+                        spacing: 0.3rem;
+                        CommitEdit { horizontal-stretch: 1; text: g.label; committed(t) => { ControlsState.group-rename-entry(g.published, t); } }
+                        if g.input >= 0: IconButton {
+                            icon: @image-url("../../../assets/icons/input.svg");
+                            active: g.input == 1;
+                            clicked => { ControlsState.group-input(i); }
+                        }
+                        TextButton { text: "\u{2191}"; clicked => { ControlsState.group-move(g.published, -1); } }
+                        TextButton { text: "\u{2193}"; clicked => { ControlsState.group-move(g.published, 1); } }
+                        IconButton { icon: @image-url("../../../assets/icons/delete.svg"); clicked => { root.group-unpublish(g.published); } }
+                    }
+                    if g.kind == 4: HorizontalLayout {
+                        spacing: 0.3rem;
+                        Text { text: "   " + g.label; color: Theme.dim; font-size: 0.9rem; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                        IconButton {
+                            icon: @image-url("../../../assets/icons/input.svg");
+                            active: g.input == 1;
+                            clicked => { ControlsState.group-input(i); }
+                        }
+                    }
+                }
+                for p[i] in root.params: ParamView {
+                    p: p;
+                    allow-picker: true;
+                    edited(v) => { root.set-param(i, v); }
+                    text-edited(t) => { root.set-param-text(i, t); }
+                    gesture(g) => { root.gesture(g); }
+                    reset => { ControlsState.wheel-reset(i); }
+                }
+                if ControlsState.layers-shown: LayersSection {
+                    layers: ControlsState.layers;
+                    blends: ControlsState.layer-blends;
+                    fits: ControlsState.layer-fits;
+                    filters: ControlsState.layer-filters;
+                    note: ControlsState.layer-note;
+                    warn: ControlsState.layer-warn;
+                    change(pos, field, v) => { ControlsState.layer-set(pos, field, v); }
+                    typed(pos, t) => { ControlsState.layer-text(pos, t); }
+                    reset(pos) => { ControlsState.layer-reset(pos); }
+                    remove(pos) => { ControlsState.layer-remove(pos); }
+                    add => { ControlsState.layer-add(); }
+                    gesture(g) => { root.gesture(g); }
+                }
+                if ControlsState.draw-shown: DrawCard {
+                    params: ControlsState.draw-params;
+                    count: ControlsState.draw-count;
+                    note: ControlsState.draw-note;
+                    note-warn: ControlsState.draw-note-warn;
+                    can-undo: ControlsState.draw-can-undo;
+                    confirm: ControlsState.draw-confirm;
+                    hint: ControlsState.draw-hint;
+                    change(i, v) => { ControlsState.draw-set(i, v); }
+                    change-text(i, t) => { ControlsState.draw-text(i, t); }
+                    undo => { ControlsState.draw-undo(); }
+                    clear => { ControlsState.draw-clear(); }
+                    clear-yes => { ControlsState.draw-clear-yes(); }
+                    clear-cancel => { ControlsState.draw-clear-cancel(); }
+                    gesture(g) => { root.gesture(g); }
+                }
+                if ControlsState.capture-shown: CaptureInfoCard {
+                    rows: ControlsState.capture-rows;
+                    ev: ControlsState.capture-ev;
+                    line: ControlsState.capture-line;
+                    warn: ControlsState.capture-warn;
+                    ev-set(v) => { ControlsState.capture-ev-set(v); }
+                    ev-text(t) => { ControlsState.capture-ev-text(t); }
+                    gesture(g) => { root.gesture(g); }
+                }
+                if ControlsState.filter-shown: FilterCard {
+                    keyword: ControlsState.filter-keyword;
+                    text: ControlsState.filter-text;
+                    hint: ControlsState.filter-hint;
+                    committed(t) => { ControlsState.filter-commit(t); }
+                }
+                if ControlsState.split-shown: SplitCard {
+                    keyword: ControlsState.split-keyword;
+                    rows: ControlsState.split-rows;
+                    message: ControlsState.split-message;
+                    hint: ControlsState.split-hint;
+                    can-add: ControlsState.split-can-add;
+                    edit(i, field, t) => { ControlsState.split-edit(i, field, t); }
+                    add => { ControlsState.split-add(); }
+                    remove(i) => { ControlsState.split-remove(i); }
+                }
+                if ControlsState.publish-shown: PublishCard {
+                    choices: ControlsState.publish-choices;
+                    picked(i) => { ControlsState.publish-picked(i); }
+                }
+                if ExportNodesState.card-shown: ExportCard { }
+                if TimelapseState.card-shown && !root.group-shown: TimelapseCard { }
+                if EditorState.kind == 1 && !root.group-shown: CurveEditor { side: min(root.width - 2rem, 22rem); }
+                if EditorState.kind == 2: GradientEditor { }
+                if ControlsState.note != "": Text { text: ControlsState.note; color: Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
+            }
+        }
+        Text { text: root.save-state; color: Theme.dim; font-size: 0.8rem; }
+    }
+    // Tooltip of the info icon (node count, macro origin); drawn over the panel, outside the layout.
+    if root.info-hover && root.group-shown: Rectangle {
+        x: 0.9rem;
+        y: 3rem;
+        width: root.width - 1.8rem;
+        height: tip.preferred-height + 0.6rem;
+        background: Theme.bg;
+        border-color: Theme.line;
+        border-width: 1px;
+        border-radius: 0.25rem;
+        tip := Text { x: 0.3rem; y: 0.3rem; width: parent.width - 0.6rem; text: root.group-info; color: Theme.text; font-size: 0.85rem; wrap: word-wrap; }
+    }
+}

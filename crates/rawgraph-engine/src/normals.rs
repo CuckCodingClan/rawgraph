@@ -1,6 +1,10 @@
 //! MoGe-2 camera-space surface normals, encoded as RawGraph data-map RGB.
+#![cfg_attr(not(feature = "depth-model"), allow(dead_code))]
+
 use crate::depth::{resize_bicubic, srgb_encode, ACESCG_TO_SRGB};
-use crate::onnx::{self, CancelGuard, ModelError, ModelSpec};
+#[cfg(feature = "depth-model")]
+use crate::onnx::CancelGuard;
+use crate::onnx::{self, ModelError, ModelSpec};
 use crate::CancelToken;
 
 /// The pinned normal model.
@@ -80,7 +84,17 @@ fn postprocess(normal: &[f32], mask: &[f32], nw: usize, nh: usize, width: u32, h
     Ok(out)
 }
 
+/// Without the `depth-model` feature there is no model: always an error (or `Cancelled`).
+#[cfg(not(feature = "depth-model"))]
+pub fn estimate(_width: u32, _height: u32, _rgba: &[f32], _tokens: usize, cancel: &CancelToken) -> Result<Vec<f32>, ModelError> {
+    if cancel.is_cancelled() {
+        return Err(ModelError::Cancelled);
+    }
+    Err(failed(onnx::UNAVAILABLE))
+}
+
 /// Estimate an opaque encoded normal map from linear ACEScg RGBA pixels.
+#[cfg(feature = "depth-model")]
 pub fn estimate(width: u32, height: u32, rgba: &[f32], tokens: usize, cancel: &CancelToken) -> Result<Vec<f32>, ModelError> {
     if cancel.is_cancelled() { return Err(ModelError::Cancelled); }
     let (input, nw, nh) = preprocess(width, height, rgba, tokens)?;

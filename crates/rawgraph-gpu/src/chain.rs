@@ -17,7 +17,7 @@ use rawgraph_core::ops::{low_res_scale, LocalToneGrid, LOW_RES_MIN_RADIUS};
 use rawgraph_core::ImageBuf;
 
 use crate::context::GpuContext;
-use crate::display::{display_into_view, DisplayTarget, GpuToneMap};
+use crate::display::{display_into_view, DisplayTarget, GpuDisplayProfile, GpuToneMap};
 use crate::error::GpuError;
 use crate::image::{check_size, GpuImage};
 use crate::pass::{build_pass_ext, run_pass_ext, Pass};
@@ -488,6 +488,7 @@ pub fn run_chain(ctx: &GpuContext, base: &GpuImage, scratch: &mut ChainScratch, 
 
 /// Chain + display transform into `target` without a readback. Returns where the float result
 /// (the scopes read it) lives.
+#[allow(clippy::too_many_arguments)]
 pub fn render_chain_into(
     ctx: &GpuContext,
     base: &GpuImage,
@@ -496,6 +497,7 @@ pub fn render_chain_into(
     nodes: &[GpuNode],
     exposure_ev: f32,
     tone: GpuToneMap,
+    profile: Option<&GpuDisplayProfile>,
 ) -> Result<Loc, GpuError> {
     let (w, h) = base.size();
     check_size(ctx, w, h)?;
@@ -503,7 +505,7 @@ pub fn render_chain_into(
         return Err(GpuError::SizeMismatch { expected: (w, h), actual: target.size() });
     }
     let loc = run_chain(ctx, base, scratch, nodes)?;
-    display_into_view(ctx, scratch.resolve(base, loc).view(), target.egui_view(), (w, h), exposure_ev, tone)?;
+    display_into_view(ctx, scratch.resolve(base, loc).view(), target.egui_view(), (w, h), exposure_ev, tone, profile)?;
     Ok(loc)
 }
 

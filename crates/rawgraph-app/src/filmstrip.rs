@@ -336,6 +336,9 @@ impl Filmstrip {
         self.live_visible = ((range.end - range.start) * columns).min(self.live_wanted.len());
     }
 
+    /// Gallery images in the order the thumbnails are wanted: visible rows first, then near ones.
+    pub fn wanted_ids(&self) -> &[rawgraph_core::ImageId] { &self.live_wanted }
+
     pub(crate) fn request_live(&mut self, ctx: &egui::Context, session: &mut Session, target: ViewerTarget, gpu: bool) {
         if self.live_wanted.is_empty() { self.live.suspend(); }
         else { self.live.request(ctx, session, target, (&self.live_wanted, self.live_visible), gpu); }

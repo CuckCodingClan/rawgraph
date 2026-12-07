@@ -1,0 +1,464 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { ScopeSlot, ScopesState, PlotBox, Hover, Pill, Segmented } from "scope_parts.slint";
+import { FreqView } from "scope_freq.slint";
+import { RgParamSlider } from "slider.slint";
+import { RgIcon, Icons } from "widgets.slint";
+
+export { ScopesState }
+
+// Horizontal lines at 0 / 25 / 50 / 75 / 100 % of the plot height.
+component LevelLines inherits Rectangle {
+    for f in [0.0, 0.25, 0.5, 0.75, 1.0]: Rectangle {
+        y: min((1 - f) * parent.height, parent.height - 1px);
+        width: parent.width;
+        height: 1px;
+        background: (f == 0.0 || f == 1.0) ? #ffffff50 : #ffffff28;
+    }
+}
+
+// 10-bit code values in the gutter left of the plot, right-aligned (mirrors src/scopes/axis.rs):
+// every 128 when tall, every 256 when tight, only the ends when tiny.
+component CodeLabels inherits Rectangle {
+    in property <bool> percent;
+    for code[i] in [0, 128, 256, 384, 512, 640, 768, 896, 1023]: Text {
+        visible: (root.percent ? ((root.height >= 56px && mod(i, 2) == 0) || i == 0 || i == 8) : (root.height >= 130px || (root.height >= 56px && mod(i, 2) == 0) || i == 0 || i == 8));
+        width: root.width;
+        horizontal-alignment: right;
+        y: max(0px, min((1 - code / 1023) * root.height - 5px, root.height - 10px));
+        text: root.percent ? "\{Math.round(code * 100 / 1023)} %" : "\{code}";
+        color: #b0b5be;
+        font-size: 10px;
+    }
+}
+
+// Drawn chevron (the font has no triangle glyph).
+component Chevron inherits Path {
+    viewbox-width: 10;
+    viewbox-height: 10;
+    commands: "M 1.5 3.5 L 5 7 L 8.5 3.5";
+    stroke: Theme.dim;
+    stroke-width: 1.4px;
+    width: 8px;
+    height: 8px;
+}
+
+// Kind selector: name and a chevron.
+component KindButton inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+    border-radius: 3px;
+    background: kta.has-hover ? #ffffff20 : transparent;
+    Text {
+        x: 6px;
+        text: root.label;
+        color: Theme.text;
+        font-size: 10px;
+        vertical-alignment: center;
+    }
+    Chevron { x: parent.width - 14px; y: (parent.height - self.height) / 2; }
+    kta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component ScopeTile inherits Rectangle {
+    in property <ScopeSlot> slot;
+    in property <int> index;
+    in property <length> panel-height;
+    property <[string]> kinds: ["Waveform", "Parade", "Vectorscope", "Histogram", "Frequency"];
+    // Small cells drop the selector row (below 36 px) and the axis strips / labels (below 70 px). Derived from the
+    // tile size, which the grid sets explicitly, so there is no layout loop.
+    property <bool> show-header: root.height >= 36px;
+    property <bool> show-axes: root.height >= 70px;
+
+    kind-popup := PopupWindow {
+        x: 0px;
+        y: 20px;
+        width: 118px;
+        height: 5 * 18px + 6px;
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 3px;
+                spacing: 0px;
+                for name[i] in root.kinds: Pill {
+                    label: name;
+                    active: i == root.slot.kind;
+                    clicked => { ScopesState.set-kind(root.index, i); }
+                }
+            }
+        }
+    }
+    mode-popup := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: max(0px, root.width - 220px);
+        y: 20px;
+        width: 220px;
+        height: min(root.panel-height, root.slot.kind == 4 ? 95px : 220px);
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            ScrollView {
+            VerticalLayout {
+                padding: 5px;
+                if root.slot.kind == 0: Segmented {
+                    options: ["Luma", "RGB", "R", "G", "B"];
+                    current: root.slot.waveform-mode;
+                    picked(i) => { ScopesState.set-mode(root.index, 0, i); }
+                }
+                if root.slot.kind == 1: Segmented {
+                    options: ["RGB", "YRGB", "YCbCr"];
+                    current: root.slot.parade-mode;
+                    picked(i) => { ScopesState.set-mode(root.index, 1, i); }
+                }
+                if root.slot.kind == 2: VerticalLayout {
+                    spacing: 3px;
+                    HorizontalLayout {
+                        Text { text: "Range"; color: Theme.dim; font-size: 10px; width: 43px; }
+                        Segmented { options: ["Full", "Low", "Mid", "High"]; current: root.slot.vector-band; picked(i) => { ScopesState.set-mode(root.index, 5, i); } }
+                    }
+                    HorizontalLayout {
+                        Text { text: "Zoom"; color: Theme.dim; font-size: 10px; width: 43px; }
+                        Segmented { options: ["1×", "2×", "4×"]; current: root.slot.vector-zoom; picked(i) => { ScopesState.set-mode(root.index, 6, i); } }
+                    }
+                    HorizontalLayout {
+                        Text { text: "Targets"; color: Theme.dim; font-size: 10px; width: 43px; }
+                        Segmented { options: ["75%", "100%"]; current: root.slot.vector-targets ? 1 : 0; picked(i) => { ScopesState.set-mode(root.index, 7, i); } }
+                    }
+                    Pill { label: "Skin line"; active: root.slot.vector-skin; clicked => { ScopesState.set-mode(root.index, 8, root.slot.vector-skin ? 0 : 1); } }
+                }
+                if root.slot.kind == 3: Pill {
+                    label: "Log";
+                    active: root.slot.hist-log;
+                    clicked => { ScopesState.set-mode(root.index, 2, root.slot.hist-log ? 0 : 1); }
+                }
+                if root.slot.kind == 3: Segmented {
+                    options: ScopesState.histogram-modes;
+                    current: root.slot.hist-mode;
+                    picked(i) => { ScopesState.set-mode(root.index, 3, i); }
+                }
+                if root.slot.kind == 4: Segmented {
+                    options: ["Curve", "2D"];
+                    current: root.slot.freq-2d ? 1 : 0;
+                    picked(i) => { ScopesState.set-mode(root.index, 4, i); }
+                }
+                if root.slot.kind == 4: Pill { label: "Chroma"; active: root.slot.frequency-chroma; clicked => { ScopesState.set-mode(root.index, 13, root.slot.frequency-chroma ? 0 : 1); } }
+                if root.slot.kind != 4: RgParamSlider {
+                    label: "Gain"; value: root.slot.gain; text: "\{Math.round(root.slot.gain * 100) / 100}";
+                    minimum: 0.25; maximum: 4; default-value: 1;
+                    edited(v) => { ScopesState.set-gain(root.index, v); }
+                    text-edited(t) => { ScopesState.set-gain-text(root.index, t); }
+                }
+                if root.slot.kind != 4: Pill {
+                    label: "Colorize"; active: root.slot.colourise;
+                    clicked => { ScopesState.set-mode(root.index, 9, root.slot.colourise ? 0 : 1); }
+                }
+                if root.slot.kind == 0 || root.slot.kind == 1: HorizontalLayout {
+                    Pill { label: "Glow"; active: root.slot.glow; clicked => { ScopesState.set-mode(root.index, 16, root.slot.glow ? 0 : 1); } }
+                    Pill { label: "Low-pass"; active: root.slot.lowpass; clicked => { ScopesState.set-mode(root.index, 17, root.slot.lowpass ? 0 : 1); } }
+                }
+                if root.slot.kind == 0 || root.slot.kind == 1: Pill {
+                    label: "Clip markers"; active: root.slot.clip-markers;
+                    clicked => { ScopesState.set-mode(root.index, 15, root.slot.clip-markers ? 0 : 1); }
+                }
+                if root.slot.kind == 0 || root.slot.kind == 1 || root.slot.kind == 3: Segmented {
+                    options: ScopesState.scale-modes;
+                    current: root.slot.scale-percent ? 1 : 0;
+                    picked(i) => { ScopesState.set-mode(root.index, 18, i); }
+                }
+                HorizontalLayout {
+                    Pill { label: "Graticule"; active: root.slot.graticule; clicked => { ScopesState.set-mode(root.index, 11, root.slot.graticule ? 0 : 1); } }
+                    Pill { label: "Hover"; active: root.slot.hover; clicked => { ScopesState.set-mode(root.index, 12, root.slot.hover ? 0 : 1); } }
+                }
+                Pill { label: "Reset pane settings"; clicked => { ScopesState.set-mode(root.index, 14, 1); } }
+            }
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 2px;
+        if root.show-header: HorizontalLayout {
+            height: 18px;
+            spacing: 2px;
+            KindButton {
+                width: 96px;
+                label: root.kinds[root.slot.kind];
+                clicked => { kind-popup.show(); }
+            }
+            Rectangle { }
+            Rectangle {
+                width: 18px;
+                border-radius: 3px;
+                background: gear.has-hover ? #ffffff20 : transparent;
+                Image {
+                    source: @image-url("../../../assets/icons/settings.svg");
+                    colorize: Theme.dim;
+                    width: 14px;
+                    height: 14px;
+                }
+                gear := TouchArea { clicked => { mode-popup.show(); } }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            if root.slot.kind == 0: Rectangle {
+                CodeLabels { percent: root.slot.scale-percent; visible: root.show-axes && root.slot.graticule; x: 0px; width: root.slot.scale-percent ? 37px : 25px; height: parent.height; }
+                PlotBox {
+                    x: root.show-axes ? (root.slot.scale-percent ? 40px : 28px) : 0px;
+                    width: parent.width - self.x;
+                    height: parent.height;
+                    picture: root.slot.picture;
+                    LevelLines { visible: root.slot.graticule; width: parent.width; height: parent.height; }
+                    Hover {
+                        enabled: root.slot.hover;
+                        text(hx, hy) => { root.slot.scale-percent ? "\{Math.round((1 - hy) * 100)} %" : "code \{Math.round((1 - hy) * 1023)}" }
+                    }
+                }
+            }
+            if root.slot.kind == 1: Rectangle {
+                CodeLabels { percent: root.slot.scale-percent; visible: root.show-axes && root.slot.graticule; x: 0px; width: root.slot.scale-percent ? 37px : 25px; height: parent.height; }
+                PlotBox {
+                    x: root.show-axes ? (root.slot.scale-percent ? 40px : 28px) : 0px;
+                    width: parent.width - self.x;
+                    height: parent.height;
+                    picture: root.slot.picture;
+                    LevelLines { visible: root.slot.graticule; width: parent.width; height: parent.height; }
+                    for k in root.slot.planes - 1: Rectangle {
+                        visible: root.slot.graticule;
+                        x: parent.width * (k + 1) / root.slot.planes;
+                        width: 1px;
+                        height: parent.height;
+                        background: #ffffff28;
+                    }
+                    Hover {
+                        enabled: root.slot.hover;
+                        text(hx, hy) => {
+                            (root.slot.parade-mode == 2 ? (hx * 3 < 1 ? "Y" : (hx * 3 < 2 ? "Cb" : "Cr"))
+                             : (root.slot.parade-mode == 1 ? (hx * 4 < 1 ? "Y" : (hx * 4 < 2 ? "R" : (hx * 4 < 3 ? "G" : "B")))
+                             : (hx * 3 < 1 ? "R" : (hx * 3 < 2 ? "G" : "B")))) + (root.slot.scale-percent ? " \{Math.round((1 - hy) * 100)} %" : " code \{Math.round((1 - hy) * 1023)}")
+                        }
+                    }
+                }
+            }
+            if root.slot.kind == 2: Rectangle {
+                width: min(parent.width, parent.height);
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                PlotBox {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    picture: root.slot.picture;
+                    Rectangle {
+                        visible: root.slot.graticule;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width * (root.slot.vector-zoom == 0 ? 1 : (root.slot.vector-zoom == 1 ? 2 : 4));
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        border-width: 1px;
+                        border-color: #ffffff50;
+                    }
+                    Rectangle { visible: root.slot.graticule; x: parent.width / 2; width: 1px; height: parent.height; background: #ffffff30; }
+                    Rectangle { visible: root.slot.graticule; y: parent.height / 2; width: parent.width; height: 1px; background: #ffffff30; }
+                    // Skin tone line (I line, 123 degrees from +Cb).
+                    if root.slot.vector-skin && root.slot.graticule: Path {
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-width: 100;
+                        viewbox-height: 100;
+                        commands: "M 50 50 L 22.7 8.1";
+                        stroke: #e8a040c0;
+                        stroke-width: 1px;
+                    }
+                    // 75 % colour bar targets.
+                    for tx[i] in ScopesState.target-x: Rectangle {
+                        visible: root.slot.graticule;
+                        x: (0.5 + ((root.slot.vector-targets ? ScopesState.target-100-x[i] : tx) - 0.5) * (root.slot.vector-zoom == 0 ? 1 : (root.slot.vector-zoom == 1 ? 2 : 4))) * parent.width - 5px;
+                        y: (0.5 + ((root.slot.vector-targets ? ScopesState.target-100-y[i] : ScopesState.target-y[i]) - 0.5) * (root.slot.vector-zoom == 0 ? 1 : (root.slot.vector-zoom == 1 ? 2 : 4))) * parent.height - 5px;
+                        width: 10px;
+                        height: 10px;
+                        border-width: 1px;
+                        border-color: #ffffffd0;
+                    }
+                    if root.slot.vector-band > 0: Text {
+                        x: 4px; y: 3px;
+                        text: ["", "Low", "Mid", "High"][root.slot.vector-band];
+                        color: Theme.text; font-size: 10px;
+                    }
+                    Hover {
+                        enabled: root.slot.hover;
+                        text(hx, hy) => { "Cb \{Math.round((hx - 0.5) * 100 / (root.slot.vector-zoom == 0 ? 1 : (root.slot.vector-zoom == 1 ? 2 : 4)))} %  Cr \{Math.round((0.5 - hy) * 100 / (root.slot.vector-zoom == 0 ? 1 : (root.slot.vector-zoom == 1 ? 2 : 4)))} %" }
+                    }
+                }
+            }
+            if root.slot.kind == 3: Rectangle {
+                PlotBox {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: max(1px, parent.height - (root.show-axes ? 14px : 0px));
+                    picture: root.slot.picture;
+                    for f in [0.25, 0.5, 0.75]: Rectangle {
+                        visible: root.slot.graticule;
+                        x: f * parent.width;
+                        width: 1px;
+                        height: parent.height;
+                        background: #ffffff20;
+                    }
+                    for r in (root.slot.hist-mode == 1 && root.slot.graticule ? 3 : 0): Rectangle {
+                        y: (r + 1) * parent.height / 4;
+                        width: parent.width;
+                        height: 1px;
+                        background: #ffffff30;
+                    }
+                    // Clipped end bins run off the top: mark them with a triangle.
+                    if root.slot.hist-clip-lo: Path {
+                        x: 1px;
+                        y: 1px;
+                        width: 7px;
+                        height: 6px;
+                        viewbox-width: 7;
+                        viewbox-height: 6;
+                        commands: "M 0 6 L 3.5 0 L 7 6 Z";
+                        fill: #ff6b6b;
+                    }
+                    if root.slot.hist-clip-hi: Path {
+                        x: parent.width - 8px;
+                        y: 1px;
+                        width: 7px;
+                        height: 6px;
+                        viewbox-width: 7;
+                        viewbox-height: 6;
+                        commands: "M 0 6 L 3.5 0 L 7 6 Z";
+                        fill: #ff6b6b;
+                    }
+                    Hover {
+                        enabled: root.slot.hover;
+                        text(hx, hy) => { root.slot.scale-percent ? "\{Math.round(hx * 100)} %" : "code \{Math.round(hx * 1023)}" }
+                    }
+                }
+                // Bottom axis below the plot; the last label is right-aligned inside the plot width (2 px padding).
+                for code[i] in [0, 256, 512, 768, 1023]: Text {
+                    visible: root.show-axes && root.slot.graticule;
+                    x: max(0px, min(code / 1023 * parent.width - self.preferred-width / 2, parent.width - self.preferred-width - 2px));
+                    y: parent.height - 12px;
+                    text: root.slot.scale-percent ? "\{Math.round(code * 100 / 1023)} %" : "\{code}";
+                    color: #b0b5be;
+                    font-size: 10px;
+                }
+            }
+            if root.slot.kind == 4: FreqView {
+                width: parent.width;
+                height: parent.height;
+                slot: root.slot;
+                index: root.index;
+                compact: !root.show-axes;
+            }
+        }
+    }
+}
+
+export component ScopesPanel inherits Rectangle {
+    background: transparent;
+    property <length> gap: 4px;
+    property <int> hovered-layout: -1;
+
+    panel-popup := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: max(0px, root.width - 205px); y: 24px; width: 203px; height: 26px;
+        Rectangle {
+            background: Theme.panel; border-width: 1px; border-color: Theme.line;
+            Pill {
+                label: (ScopesState.show-readout ? "✓ " : "  ") + "Clip + saturation readout";
+                active: ScopesState.show-readout;
+                clicked => { ScopesState.set-readout(!ScopesState.show-readout); panel-popup.close(); }
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 4px;
+        // Layout selector row: hidden when the panel is very short (the grid needs the room).
+        if root.height >= 120px: HorizontalLayout {
+            height: 22px;
+            spacing: 2px;
+            for icon[i] in [@image-url("../../../assets/icons/layout-single.svg"), @image-url("../../../assets/icons/layout-side-by-side.svg"), @image-url("../../../assets/icons/layout-2x2.svg"), @image-url("../../../assets/icons/layout-four-stacked.svg"), @image-url("../../../assets/icons/layout-3x3.svg"), @image-url("../../../assets/icons/layout-four-stacked.svg"), @image-url("../../../assets/icons/layout-2x2.svg")]: Rectangle {
+                width: 26px;
+                border-radius: 3px;
+                border-width: ScopesState.layout == i ? 1px : 0px;
+                border-color: Theme.accent;
+                background: ScopesState.layout == i ? #8fb4ff30 : (ta.has-hover ? #ffffff10 : transparent);
+                Image {
+                    visible: i != 5;
+                    source: icon;
+                    colorize: ScopesState.layout == i ? Theme.accent : Theme.dim;
+                    width: 16px;
+                    height: 16px;
+                }
+                if i == 5: Path {
+                    width: 16px; height: 16px;
+                    viewbox-width: 16; viewbox-height: 16;
+                    commands: "M 1 3 L 4 3 L 4 13 L 1 13 Z M 5 3 L 8 3 L 8 13 L 5 13 Z M 9 3 L 12 3 L 12 13 L 9 13 Z M 13 3 L 15 3 L 15 13 L 13 13 Z";
+                    stroke: ScopesState.layout == i ? Theme.accent : Theme.dim;
+                    stroke-width: 1px;
+                }
+                if i == 6: Text { x: 16px; y: 10px; text: "A"; color: Theme.accent; font-size: 9px; }
+                ta := TouchArea {
+                    clicked => { ScopesState.set-layout(i); }
+                    changed has-hover => { root.hovered-layout = self.has-hover ? i : (root.hovered-layout == i ? -1 : root.hovered-layout); }
+                }
+            }
+            // Name of the layout under the pointer (stands in for a tooltip).
+            Rectangle { width: 6px; }
+            Text {
+                text: root.hovered-layout >= 0 ? ["Single", "Side by side", "2 × 2 grid", "Four stacked", "3 × 3 grid", "Row of four", "Auto"][root.hovered-layout] : "";
+                color: Theme.dim;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+            Rectangle { }
+            Rectangle {
+                width: 22px;
+                background: menu-touch.has-hover ? #ffffff20 : transparent;
+                RgIcon { source: Icons.more; tint: Theme.text; width: 16px; height: 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                menu-touch := TouchArea { clicked => { panel-popup.show(); } }
+            }
+        }
+        area := Rectangle {
+            changed width => { ScopesState.set-area(self.width / 1px, self.height / 1px); }
+            changed height => { ScopesState.set-area(self.width / 1px, self.height / 1px); }
+            vertical-stretch: 1;
+            for s[i] in ScopesState.slots: ScopeTile {
+                slot: s;
+                index: i;
+                panel-height: root.height;
+                width: (area.width - (ScopesState.cols - 1) * root.gap) / ScopesState.cols;
+                height: (area.height - (ScopesState.rows - 1) * root.gap) / ScopesState.rows;
+                x: mod(i, ScopesState.cols) * (self.width + root.gap);
+                y: floor(i / ScopesState.cols) * (self.height + root.gap);
+            }
+        }
+        // Clipping / saturation readout: coloured pieces; hidden when the panel is short.
+        // Shown from the panel height (not the grid area: that would be a layout loop).
+        if root.height >= 160px && ScopesState.show-readout: HorizontalLayout {
+            height: 14px;
+            spacing: 0px;
+            for s in ScopesState.spans: Text {
+                text: s.text;
+                color: s.color;
+                font-size: 10.5px;
+                vertical-alignment: center;
+                overflow: clip;
+            }
+            Rectangle { }
+        }
+        // 4 px above the status bar.
+        if root.height >= 160px && ScopesState.show-readout: Rectangle { height: 4px; }
+    }
+}

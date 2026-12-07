@@ -220,6 +220,7 @@ impl App {
 
     /// Clean shutdown: wait for a running write, remove this session's recovery files and its lock.
     pub(super) fn shutdown(&mut self) {
+        self.session.live.stop_all(&self.session.provider);
         // A rename still running (the window was closed by force): stop it and wait for the put-back, so no
         // file stays under a temporary name. The journal covers the rest if even that does not finish.
         if let Some(job) = self.rename_job.take() {
@@ -227,9 +228,7 @@ impl App {
             let _ = job.rx.recv_timeout(Duration::from_secs(60));
         }
         // Forced close: whatever Live Save has not written yet goes into the library first.
-        if self.session.dirty {
-            self.flush_live();
-        }
+        self.flush_live();
         if let Some(job) = self.autosave_job.take() {
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(5) {

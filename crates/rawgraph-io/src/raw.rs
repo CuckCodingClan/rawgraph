@@ -522,7 +522,7 @@ fn arw_wb_source(buf: &[u8]) -> Option<WbSource> {
 
 // `..Default::default()` keeps this building when `CaptureInfo` gains fields.
 #[allow(clippy::needless_update)]
-fn capture_from(md: &RawMetadata, header: impl FnOnce() -> Option<WbSource>, path: &Path) -> CaptureInfo {
+fn capture_from(md: &RawMetadata, header: impl FnOnce() -> Option<WbSource>, path: &Path, angles: Option<crate::angles::Angles>) -> CaptureInfo {
     let e = &md.exif;
     let nonempty = |s: &str| {
         let s = s.trim().trim_matches('\0').trim();
@@ -541,7 +541,12 @@ fn capture_from(md: &RawMetadata, header: impl FnOnce() -> Option<WbSource>, pat
         .as_ref()
         .and_then(|d| white_from_neutral(d.neutral?, d.matrices.clone()))
         .or_else(|| header().as_ref().and_then(as_shot_white));
+    // The camera angles are read by the scan only (`read_capture_info`, from the bytes it has in memory already),
+    // not on every decode.
     CaptureInfo {
+        roll_deg: angles.and_then(|a| a.roll),
+        pitch_deg: angles.and_then(|a| a.pitch),
+        angles_read: angles.is_some(),
         make: nonempty(&md.make),
         model: nonempty(&md.model),
         lens: e.lens_model.as_deref().and_then(nonempty),
@@ -575,7 +580,8 @@ pub fn read_capture_info(path: &Path) -> Result<CaptureInfo, IoError> {
         // camera database matrices); a dummy decode reads it without touching the sensor data.
         // Sony ARW: read the encrypted SR2 block directly (a dummy decode copies the whole file).
         let header = || arw_wb_source(src.buf()).or_else(|| decoder.raw_image(&src, &params, true).ok().map(|r| WbSource::of(&r)));
-        Ok(capture_from(&md, header, path))
+        let angles = crate::angles::from_head(&src.buf()[..src.buf().len().min(crate::angles::HEAD as usize)]);
+        Ok(capture_from(&md, header, path, Some(angles)))
     })
 }
 
@@ -1057,7 +1063,7 @@ fn load_inner(path: &Path, options: &LoadOptions, mode: Mode) -> Result<(Loaded,
     let params = RawDecodeParams::default();
     let md = decoder.raw_metadata(&src, &params).map_err(rawler_err)?;
     let raw = st.time("decompress", || decoder.raw_image(&src, &params, false).map_err(rawler_err))?;
-    let capture = capture_from(&md, || Some(WbSource::of(&raw)), path);
+    let capture = capture_from(&md, || Some(WbSource::of(&raw)), path, None);
     let orientation = orientation_of(&md);
     // Multiply after the matrix exactly as in the former separate baseline pass.
     let gain = 2.0f32.powf(capture.baseline_exposure.filter(|v| v.is_finite()).unwrap_or(0.35) + 1.6);
@@ -1152,12 +1158,12 @@ fn upright_embedded(img: image::DynamicImage, orientation: u16) -> image::Dynami
 
 /// Extracts a camera preview without falling back to sensor decode.
 pub fn load_embedded_preview(path: &Path, max_dim: u32) -> Result<Option<PreviewPixels>, IoError> {
-    embedded_preview(path, max_dim.max(1), 1)
+    embedded_preview(path, max_dim.max(1), 1, rawgraph_core::OutputSpace::Srgb)
 }
 
 type PreviewPixels = (u32, u32, Vec<u8>);
 
-fn embedded_preview(path: &Path, max_dim: u32, min_dim: u32) -> Result<Option<PreviewPixels>, IoError> {
+fn embedded_preview(path: &Path, max_dim: u32, min_dim: u32, space: rawgraph_core::OutputSpace) -> Result<Option<PreviewPixels>, IoError> {
     guard("raw", || {
         let src = open_source(path)?;
         let decoder = rawler::get_decoder(&src).map_err(rawler_err)?;
@@ -1183,24 +1189,25 @@ fn embedded_preview(path: &Path, max_dim: u32, min_dim: u32) -> Result<Option<Pr
     }).map(|found| found.map(|(img, icc)| {
         // The preview is sRGB pixels unless its JPEG carries a profile (e.g. Adobe RGB).
         let (w, h, mut rgba) = crate::dynamic_to_thumb(img, max_dim);
-        crate::icc::thumbnail_to_srgb(icc.as_deref(), &mut rgba);
+        crate::thumbnail_to_space(icc.as_deref(), &mut rgba, space);
         (w, h, rgba)
     }))
 }
 
-pub fn load_thumbnail(path: &Path, max_dim: u32) -> Result<PreviewPixels, IoError> {
-    if let Ok(Some(img)) = embedded_preview(path, max_dim, max_dim / 2) {
+pub fn load_thumbnail_in(path: &Path, max_dim: u32, space: rawgraph_core::OutputSpace) -> Result<PreviewPixels, IoError> {
+    if let Ok(Some(img)) = embedded_preview(path, max_dim, max_dim / 2, space) {
         return Ok(img);
     }
     // No (usable) embedded preview: decode a proxy and encode it as sRGB.
     let loaded = load(path, &LoadOptions { max_dim: Some(max_dim), ..Default::default() })?;
     let (w, h) = (loaded.image.width(), loaded.image.height());
-    let m = color::to_f32(&color::acescg_to_rec709());
+    // Transform directly from the decoded working space, before clipping to the output gamut.
+    let m = color::to_f32(&color::acescg_to_output(space));
     let mut out = vec![255u8; w as usize * h as usize * 4];
     out.par_chunks_exact_mut(4).zip(loaded.image.data().par_chunks_exact(4)).for_each(|(o, s)| {
         for k in 0..3 {
             let lin = m[k][0] * s[0] + m[k][1] * s[1] + m[k][2] * s[2];
-            o[k] = (color::srgb_oetf(lin).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            o[k] = (space.encode(lin).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
     });
     Ok((w, h, out))
