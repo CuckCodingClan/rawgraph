@@ -3,9 +3,10 @@
 //! the Slint glue (`bind`).
 //!
 //! The render worker hands every finished frame to [`submit`] together with the pixel step it
-//! was sampled with. The scope thread keeps only the newest one (latest wins), analyses it
-//! quickly while frames keep arriving and once more with every pixel after `sched::IDLE`. While a
-//! frequency pane is visible the step is 1 everywhere ([`sample_step`]).
+//! was read back with. The scope thread keeps only the newest one (latest wins) and analyses it
+//! once at the working resolution chosen in the panel (Full / Half / Quarter); there is no idle
+//! refinement. A visible frequency pane (or Full) makes the readback step 1; the other panes
+//! then sub-sample that picture to the chosen step, so they look the same with or without it.
 
 // Pure axis-label placement, mirrored by the Slint drawing; kept with its tests as the reference.
 #[cfg(test)]
@@ -21,14 +22,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
-use rawgraph_scope_prep::analyze_panes;
+use rawgraph_scope_prep::analyze_panes_at;
 use rawgraph_scopes::DisplayImage;
 
-use layout::Panel;
+use layout::{Panel, Resolution};
 use sched::{Poll, Scheduler};
 
 pub use bind::{init, set_resample_hook};
-use sched::FAST_STEP;
 
 static LAST_MS: AtomicU32 = AtomicU32::new(0);
 
@@ -66,10 +66,10 @@ impl Shared {
 
 static HANDLE: OnceLock<Arc<Shared>> = OnceLock::new();
 
-/// Pixel step the next frame must be sampled with: [`FAST_STEP`], or 1 while a frequency pane is
-/// visible (the frequency analysis needs every pixel).
+/// Pixel step the next frame must be read back with: the working resolution, or 1 while a
+/// frequency pane is visible or the resolution is Full (the other panes then sub-sample).
 pub fn sample_step() -> usize {
-    HANDLE.get().map_or(FAST_STEP, |s| s.lock().panel.sample_step(FAST_STEP))
+    HANDLE.get().map_or(Resolution::default().step(), |s| s.lock().panel.sample_step())
 }
 
 /// Hand the newest display-transformed frame to the scopes (latest wins). Cheap; call it from the
@@ -81,11 +81,11 @@ pub fn submit(image: DisplayImage, step: usize) {
     }
 }
 
-/// True when the newest frame was sampled coarser than the visible panes need (a frequency pane
-/// was just chosen): the render worker has to make a new one.
+/// True when the newest frame was read back coarser than the panel needs now (a frequency pane
+/// was chosen or the resolution got finer): the render worker has to make a new one.
 fn needs_resample(shared: &Shared) -> bool {
     let inner = shared.lock();
-    inner.sched.current().is_some_and(|c| c.step > inner.panel.sample_step(FAST_STEP))
+    inner.sched.current().is_some_and(|c| c.step > inner.panel.sample_step())
 }
 
 /// Starts the scope thread; `deliver` gets every finished frame (on the scope thread).
@@ -93,9 +93,7 @@ fn spawn_thread(shared: Arc<Shared>, deliver: impl Fn(view::Frame) + Send + 'sta
     std::thread::Builder::new()
         .name("rawgraph-scopes".into())
         .spawn(move || {
-            // Last analysis: (frame pointer, panel). A refinement of a frame that was sampled
-            // already (step > 1) with the same panel cannot give a different picture.
-            let mut done: Option<(usize, Panel)> = None;
+            // Last analysis: the panel it was made for, to redraw instead of re-analysing.
             let mut cached: Option<(Panel, rawgraph_scope_prep::PreparedScopes)> = None;
             let mut inner = shared.lock();
             loop {
@@ -111,31 +109,22 @@ fn spawn_thread(shared: Arc<Shared>, deliver: impl Fn(view::Frame) + Send + 'sta
                         }
                     }
                 }
-                let now = Instant::now();
-                let fast = inner.panel.sample_step(FAST_STEP);
-                match inner.sched.poll(now, fast) {
-                    Poll::Run { item, step } => {
+                match inner.sched.poll() {
+                    Poll::Run { item } => {
                         let panel = inner.panel.clone();
-                        let ptr = Arc::as_ptr(&item) as usize;
-                        if step == 1 && item.step > 1 && done.as_ref().is_some_and(|d| d.0 == ptr && d.1 == panel) {
-                            continue;
-                        }
                         drop(inner);
                         let started = Instant::now();
-                        let prepared = analyze_panes(&item.image, &panel.prepare_settings(step), item.step > 1);
+                        // Every pane analyses at the working resolution, whatever the readback step.
+                        let prepared = analyze_panes_at(&item.image, &panel.prepare_settings(panel.step()), item.step);
                         LAST_MS.store(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32, Ordering::Relaxed);
                         deliver(view::frame_from(&panel, &prepared));
                         cached = Some((panel.clone(), prepared));
-                        done = Some((ptr, panel));
                         inner = shared.lock();
                         if let Some((cached_panel, _)) = &cached {
                             if cached_panel != &inner.panel && !bind::needs_reanalysis(cached_panel, &inner.panel) {
                                 inner.redraw = true;
                             }
                         }
-                    }
-                    Poll::WaitUntil(at) => {
-                        inner = shared.wake.wait_timeout(inner, at.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0;
                     }
                     Poll::Idle => inner = shared.wake.wait(inner).unwrap_or_else(|e| e.into_inner()),
                 }

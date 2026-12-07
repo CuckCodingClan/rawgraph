@@ -249,7 +249,7 @@ fn real_main() -> Result<(), String> {
                 Some(node) => {
                     let id = p.last.as_ref().map_or(ImageId(0), |(id, _)| *id);
                     let s = rawgraph_core::develop_settings(node, id, cap.as_ref());
-                    format!(" develop: baseline {:?} {:+.2} EV + brightness {:+.2} EV = {:+.2} EV, wb {:.0} K / {:+.0}", s.baseline_source, s.baseline_ev, s.brightness_ev, s.gain_ev, s.effective.0, s.effective.1)
+                    format!(" develop: wb {:.0} K / {:+.0}", s.effective.0, s.effective.1)
                 }
                 None => String::new(),
             };

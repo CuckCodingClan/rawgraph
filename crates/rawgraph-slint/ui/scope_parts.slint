@@ -58,6 +58,9 @@ export global ScopesState {
     in property <int> rows: 2;
     in property <int> focus: 0;
     in property <bool> show-readout: true;
+    // Working resolution: 0 full, 1 half, 2 quarter.
+    in property <int> resolution: 1;
+    callback set-resolution(int);
     callback set-focus(int);
     callback set-readout(bool);
     callback set-area(float, float);

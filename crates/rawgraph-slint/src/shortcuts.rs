@@ -59,8 +59,8 @@ pub static GROUPS: &[Group] = &[
             ("Delete, Backspace", "Delete the selected wire or nodes"),
             ("Ctrl+Z", "Undo (graph edits)"),
             ("Ctrl+Y, Ctrl+Shift+Z", "Redo"),
-            ("Middle-drag, Space+drag", "Pan the graph"),
-            ("Scroll", "Zoom the graph around the pointer"),
+            ("Middle-drag, Space+drag, scroll", "Pan the graph (two-finger scroll on a touchpad)"),
+            ("Ctrl+scroll, pinch", "Zoom the graph around the pointer"),
         ],
     },
     Group {

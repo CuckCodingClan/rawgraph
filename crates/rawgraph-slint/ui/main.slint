@@ -22,7 +22,6 @@ import { Gallery } from "gallery.slint";
 import { ExposureGraphPanel, TimelapseState, TlLegend, TlTick, TlBand, TlKey } from "timelapse.slint";
 import { GalleryState, KwItem } from "gallery_state.slint";
 import { TimelinePanel, TimelineState, TmCell, TmKey, TmTick } from "timeline.slint";
-import { GalleryInfo } from "gallery_info.slint";
 import { MetadataPanel } from "metadata.slint";
 import { GraphPanel, GraphState } from "graph.slint";
 import { CaptureState } from "capture.slint";
@@ -79,9 +78,11 @@ component PanelToggle inherits Rectangle {
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
-// Heights of the right column's panels (filled by `distribute-right`, implemented in src/layout.rs).
+// Heights of the right column's panels (filled by `distribute-right`) and of the left column's (`split-left`);
+// both are implemented in src/layout.rs.
 export struct FeedMonitor { id: string, label: string }
-export struct RightColumn { controls: length, meta: length, scopes: length }
+export struct RightColumn { controls: length, scopes: length }
+export struct LeftColumn { meta: length, gallery: length }
 
 export component MainWindow inherits Window {
     title: "RawGraph";
@@ -117,14 +118,17 @@ export component MainWindow inherits Window {
     in property <float> gallery-frac: 0.17;
     in property <float> right-frac: 0.22;
     in property <float> graph-frac: 0.30;
-    // User max height of Metadata and user height of Scopes as fractions of the right column (0 = automatic).
+    // User max height of Metadata (fraction of the LEFT column, Metadata above Gallery) and user height of Scopes
+    // (fraction of the right column); 0 = automatic. `meta-max-frac` kept its name from when Metadata was on the right.
     in property <float> meta-max-frac: 0.0;
     in property <float> scopes-frac: 0.0;
-    // Right column split (src/layout.rs `distribute`): Scopes get ~38 % (or the dragged height), Metadata hugs its
-    // content up to a cap, Controls take the rest. Args: column height, show scopes / metadata / controls, content
-    // height of Metadata (header included), user max fraction of Metadata, user fraction of Scopes.
-    pure callback distribute-right(length, bool, bool, bool, length, float, float) -> RightColumn;
-    // A dragged stacked splitter (3 Scopes edge: Scopes height, 4 Metadata edge: Metadata max), as a fraction.
+    // Right column split (src/layout.rs `distribute`): Scopes get ~38 % (or the dragged height), Controls the rest.
+    // Args: column height, show scopes / controls, user fraction of Scopes.
+    pure callback distribute-right(length, bool, bool, float) -> RightColumn;
+    // Left column split (src/layout.rs `split_left`): Metadata hugs its content up to a cap, Gallery takes the rest.
+    // Args: column height, show gallery / metadata, content height of Metadata (header included), user max fraction.
+    pure callback split-left(length, bool, bool, length, float) -> LeftColumn;
+    // A dragged stacked splitter (3 Scopes edge: Scopes height, 4 Metadata|Gallery edge: Metadata max), as a fraction.
     callback set-panel-max(int, float);
     // Panel index as in layout.rs: 0 Gallery, 1 Scopes, 2 Metadata, 3 Controls.
     in property <[FeedMonitor]> feed-monitors;
@@ -170,20 +174,22 @@ export component MainWindow inherits Window {
     callback group-unpublish(int);
 
     // Derived geometry (only from the body size, which the window layout gives; no dependency on the children).
-    property <bool> right-visible: root.show-scopes || root.show-metadata || root.show-controls;
-    property <length> gallery-w: root.show-gallery ? round((root.width * root.gallery-frac) / 1px) * 1px : 0px;
+    property <bool> right-visible: root.show-scopes || root.show-controls;
+    // Left column = Metadata above Gallery; its width is `gallery-frac`.
+    property <bool> left-visible: root.show-gallery || root.show-metadata;
+    property <length> gallery-w: root.left-visible ? round((root.width * root.gallery-frac) / 1px) * 1px : 0px;
     property <length> right-w: root.right-visible ? round((root.width * root.right-frac) / 1px) * 1px : 0px;
     property <length> centre-w: max(0px, root.width - root.gallery-w - root.right-w);
     property <length> graph-h: root.viewer-detached ? root.body-h : round((root.body-h * root.graph-frac) / 1px) * 1px;
     property <length> viewer-h: max(0px, root.body-h - root.graph-h);
     // Content heights come from the preferred height of the panels' inner layouts (they do not depend on the
     // panel height, so no binding loop).
-    property <RightColumn> rc: root.distribute-right(root.body-h, root.show-scopes, root.show-metadata, root.show-controls,
-        meta.content-h, root.meta-max-frac, root.scopes-frac);
+    property <RightColumn> rc: root.distribute-right(root.body-h, root.show-scopes, root.show-controls, root.scopes-frac);
     property <length> scopes-h: root.rc.scopes;
-    property <length> meta-h: root.rc.meta;
     property <length> controls-h: root.rc.controls;
-    property <length> info-h: round((root.body-h * 0.26) / 1px) * 1px;
+    property <LeftColumn> lc: root.split-left(root.body-h, root.show-gallery, root.show-metadata, meta.content-h, root.meta-max-frac);
+    property <length> meta-h: root.lc.meta;
+    property <length> gallery-h: root.lc.gallery;
 
     // Top bar, body and status bar are placed explicitly from the window height (no stretch layout:
     // a layout let leftover space leak in as blank bands above the columns).
@@ -265,18 +271,27 @@ export component MainWindow inherits Window {
             height: root.body-h;
             clip: true;
 
-            // Left: Gallery column (thumbnails top to bottom, info slot at the bottom)
+            // Left: Metadata on top, Gallery below (thumbnails top to bottom)
             Rectangle {
                 x: 0px;
                 y: 0px;
                 width: root.gallery-w;
                 height: parent.height;
+                background: Theme.panel;
                 clip: true;
-                Gallery {
+                meta := MetadataPanel {
                     x: 0px;
                     y: 0px;
+                    width: parent.width;
+                    height: root.meta-h;
+                    clip: true;
+                }
+                Gallery {
+                    visible: root.show-gallery;
+                    x: 0px;
+                    y: root.meta-h;
                     width: root.gallery-w;
-                    height: max(0px, parent.height - root.info-h);
+                    height: root.gallery-h;
                     items: root.gallery;
                     selected-index: root.gallery-selected;
                     count-text: root.gallery-count;
@@ -285,13 +300,6 @@ export component MainWindow inherits Window {
                     key(t) => { root.gallery-key(t) }
                     visible-range(first, last) => { root.gallery-visible-range(first, last); }
                 }
-                GalleryInfo {
-                    x: 0px;
-                    y: parent.height - root.info-h;
-                    width: root.gallery-w;
-                    height: root.info-h;
-                }
-                Rectangle { x: 0px; width: parent.width; y: parent.height - root.info-h; height: 1px; background: Theme.line; }
             }
 
             // Centre: viewer over the node graph
@@ -332,7 +340,7 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Right: Controls, Metadata, Scopes (Scopes docked at the bottom)
+            // Right: Controls, Scopes (Scopes docked at the bottom)
             Rectangle {
                 x: parent.width - root.right-w;
                 y: 0px;
@@ -376,13 +384,6 @@ export component MainWindow inherits Window {
                         group-unpublish(i) => { root.group-unpublish(i); }
                     }
                 }
-                meta := MetadataPanel {
-                    x: 0px;
-                    y: root.controls-h;
-                    width: parent.width;
-                    height: root.meta-h;
-                    clip: true;
-                }
                 Rectangle {
                     x: 0px;
                     y: parent.height - root.scopes-h;
@@ -401,7 +402,7 @@ export component MainWindow inherits Window {
             }
 
             // Splitters, last so they sit above the panels (hit area centred on the edge, 1px line).
-            if root.show-gallery: Splitter {
+            if root.left-visible: Splitter {
                 x: root.gallery-w - Theme.split-hit / 2;
                 width: Theme.split-hit;
                 height: parent.height;
@@ -421,7 +422,7 @@ export component MainWindow inherits Window {
                 height: Theme.split-hit;
                 dragged(d) => { root.drag-split(2, -d / max(1px, root.body-h)); }
             }
-            if root.show-scopes && (root.show-controls || root.show-metadata): Splitter {
+            if root.show-scopes && root.show-controls: Splitter {
                 bar-is-vertical: false;
                 x: root.width - root.right-w;
                 y: root.body-h - root.scopes-h - Theme.split-hit / 2;
@@ -430,13 +431,14 @@ export component MainWindow inherits Window {
                 // The splitter sets the height of Scopes directly (dragging up grows them).
                 dragged(d) => { root.set-panel-max(3, ((root.scopes-h - d) / max(1px, root.body-h))); }
             }
-            if root.show-metadata && root.show-controls: Splitter {
+            if root.show-metadata && root.show-gallery: Splitter {
                 bar-is-vertical: false;
-                x: root.width - root.right-w;
-                y: root.controls-h - Theme.split-hit / 2;
-                width: root.right-w;
+                x: 0px;
+                y: root.meta-h - Theme.split-hit / 2;
+                width: root.gallery-w;
                 height: Theme.split-hit;
-                dragged(d) => { root.set-panel-max(4, ((root.meta-h - d) / max(1px, root.body-h))); }
+                // The splitter sets the max height of Metadata directly (dragging down grows it).
+                dragged(d) => { root.set-panel-max(4, ((root.meta-h + d) / max(1px, root.body-h))); }
             }
         }
 

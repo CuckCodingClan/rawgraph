@@ -14,8 +14,6 @@ pub fn sync(ui: &MainWindow, c: &Ctx) {
     g.set_empty_text(gallery::empty_text(c.app.node.is_some(), loaded.is_some(), loaded.unwrap_or(0), c.rows.len()).into());
     let selected = c.app.selection().len();
     g.set_selected_count(selected as i32);
-    let missing = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)).is_some_and(|e| e.missing);
-    g.set_info_line(gallery::info_line(selected, missing).into());
     let v = &c.app.view;
     g.set_missing_only(v.missing_only);
     g.set_filters_active(v.is_active());

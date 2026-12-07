@@ -474,6 +474,15 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         None => s.set_capture_shown(false),
     }
 
+    match sel.filter(|_| is(NodeKind::Develop)) {
+        Some((_, n, _, image)) => {
+            s.set_wb_shown(true);
+            s.set_wb_slot(controls::wb_slot(n.choice("wb", image)));
+            s.set_wb_tips(strings(&controls::wb_tips().iter().map(String::as_str).collect::<Vec<_>>()));
+        }
+        None => s.set_wb_shown(false),
+    }
+
     match sel.and_then(|(g, _, id, image)| publish_view(g, id, image)) {
         Some((labels, actions)) => {
             let rows: Vec<SharedString> = labels.into_iter().map(SharedString::from).collect();
@@ -489,7 +498,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
 
 pub fn after_row(ui: &MainWindow, app: &App) {
     update_headings(ui, app);
-    if app.node.and_then(|id| app.graph()?.node(id)).is_some_and(|n| matches!(n.kind, NodeKind::CaptureEv)) {
+    if app.node.and_then(|id| app.graph()?.node(id)).is_some_and(|n| matches!(n.kind, NodeKind::CaptureEv | NodeKind::Develop)) {
         refresh(ui, app);
     }
 }
@@ -852,6 +861,15 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
                 after_change(&ui, c);
             }
             Err(e) => crate::graph_glue::say(&ui, c, e.to_string()),
+        }
+    });
+
+    // White Balance: a click on the icon row (slot -> stored mode). One edit, one undo step.
+    on!(on_wb_pick, |c, ui, slot| {
+        let Some(mode) = controls::WB_SLOTS.get(slot.max(0) as usize).copied() else { return };
+        if c.app.pick_wb_mode(mode) {
+            crate::graph_glue::graph_edited(&ui, c);
+            crate::thumbs_stale(c);
         }
     });
 

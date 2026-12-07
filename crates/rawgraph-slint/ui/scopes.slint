@@ -371,13 +371,29 @@ export component ScopesPanel inherits Rectangle {
 
     panel-popup := PopupWindow {
         close-policy: close-on-click-outside;
-        x: max(0px, root.width - 205px); y: 24px; width: 203px; height: 26px;
+        x: max(0px, root.width - 205px); y: 24px; width: 203px; height: 74px;
         Rectangle {
             background: Theme.panel; border-width: 1px; border-color: Theme.line;
-            Pill {
-                label: (ScopesState.show-readout ? "✓ " : "  ") + "Clip + saturation readout";
-                active: ScopesState.show-readout;
-                clicked => { ScopesState.set-readout(!ScopesState.show-readout); panel-popup.close(); }
+            VerticalLayout {
+                padding: 4px;
+                spacing: 4px;
+                Pill {
+                    label: (ScopesState.show-readout ? "✓ " : "  ") + "Clip + saturation readout";
+                    active: ScopesState.show-readout;
+                    clicked => { ScopesState.set-readout(!ScopesState.show-readout); panel-popup.close(); }
+                }
+                Text {
+                    text: "Resolution (Full = every pixel, slower)";
+                    color: Theme.dim;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                }
+                // Working resolution of every scope (Full: every pixel, slower).
+                Segmented {
+                    options: ["Full", "Half", "Quarter"];
+                    current: ScopesState.resolution;
+                    picked(i) => { ScopesState.set-resolution(i); }
+                }
             }
         }
     }
