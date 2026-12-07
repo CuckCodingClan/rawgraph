@@ -281,6 +281,10 @@ fn edit_param_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
         update_param_row(ui, index, row);
     }
     source_controls::after_row(ui, &c.app);
+    // A White Balance edit may have switched the mode: the other slider shows its values too.
+    if c.app.wb_state().is_some() {
+        refresh_param_values(ui, &c.app);
+    }
     crop::push(ui, &c.app);
     request_render(c);
     thumbs_stale(c);

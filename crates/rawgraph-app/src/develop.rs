@@ -2,7 +2,7 @@
 //! for what is applied to the selected image, seeding of the custom white
 //! balance, and the absolute <-> relative mapping of the capture EV.
 
-use rawgraph_core::{BaselineSource, CaptureInfo, Graph, ImageId, Node, NodeId, NodeKind};
+use rawgraph_core::{CaptureInfo, Graph, ImageId, Node, NodeId, NodeKind};
 
 /// Temperature assumed when a file has no as-shot white balance.
 pub const ASSUMED_KELVIN: f32 = 6500.0;
@@ -18,24 +18,6 @@ pub fn as_shot_line(capture: Option<&CaptureInfo>) -> String {
     }
 }
 
-/// What the baseline exposure does for the selected image.
-pub fn baseline_line(source: BaselineSource, gain_ev: f32) -> String {
-    match source {
-        BaselineSource::File => format!("{gain_ev:+.2} EV from the file"),
-        BaselineSource::Default => format!("{gain_ev:+.2} EV default (file has none)"),
-        BaselineSource::Off => "off".to_owned(),
-        BaselineSource::NotRaw => "not applied: rendered file".to_owned(),
-    }
-}
-
-/// "Total applied: +1.05 EV" (baseline plus brightness), or the reason nothing is applied.
-pub fn total_line(source: BaselineSource, total_ev: f32) -> String {
-    match source {
-        BaselineSource::NotRaw => "not applied: rendered file".to_owned(),
-        _ => format!("Total applied: {total_ev:+.2} EV"),
-    }
-}
-
 /// Note shown for JPEG / PNG / TIFF sources.
 pub const RENDERED_NOTE: &str = "Rendered file: the white balance is already baked in. The temperature here is relative to an assumed 6500 K.";
 
@@ -43,18 +25,14 @@ pub const RENDERED_NOTE: &str = "Rendered file: the white balance is already bak
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevelopView {
     pub as_shot: String,
-    pub baseline: String,
-    pub total: String,
     pub rendered_note: Option<&'static str>,
     /// The mode combo is on "Custom": temperature and tint are editable.
     pub custom: bool,
 }
 
-pub fn develop_view(custom: bool, capture: Option<&CaptureInfo>, rendered: bool, source: BaselineSource, baseline_ev: f32, total_ev: f32) -> DevelopView {
+pub fn develop_view(custom: bool, capture: Option<&CaptureInfo>, rendered: bool) -> DevelopView {
     DevelopView {
         as_shot: as_shot_line(capture),
-        baseline: baseline_line(source, baseline_ev),
-        total: total_line(source, total_ev),
         rendered_note: rendered.then_some(RENDERED_NOTE),
         custom,
     }
@@ -122,31 +100,15 @@ mod tests {
     }
 
     #[test]
-    fn baseline_texts_per_source() {
-        assert_eq!(baseline_line(BaselineSource::File, 0.35), "+0.35 EV from the file");
-        assert_eq!(baseline_line(BaselineSource::Default, 1.0), "+1.00 EV default (file has none)");
-        assert_eq!(baseline_line(BaselineSource::Off, 0.0), "off");
-        assert_eq!(baseline_line(BaselineSource::NotRaw, 0.0), "not applied: rendered file");
-        assert_eq!(baseline_line(BaselineSource::File, -0.2), "-0.20 EV from the file");
-    }
-
-    #[test]
     fn develop_view_maps_the_state() {
         let raw = capture(Some(5250.0), Some(8.0));
-        let v = develop_view(false, Some(&raw), false, BaselineSource::File, 0.35, 1.05);
+        let v = develop_view(false, Some(&raw), false);
         assert_eq!(v.as_shot, "As shot: 5250 K, tint +8");
-        assert_eq!(v.baseline, "+0.35 EV from the file");
-        assert_eq!(v.total, "Total applied: +1.05 EV");
         assert!(v.rendered_note.is_none() && !v.custom);
-        let v = develop_view(true, Some(&capture(None, None)), false, BaselineSource::Default, 0.35, 0.35);
-        assert!(v.custom && v.as_shot.contains("unknown") && v.baseline.contains("default"));
-        let v = develop_view(false, None, true, BaselineSource::NotRaw, 0.0, 0.0);
-        assert_eq!(v.baseline, "not applied: rendered file");
-        assert_eq!(v.total, "not applied: rendered file");
+        let v = develop_view(true, Some(&capture(None, None)), false);
+        assert!(v.custom && v.as_shot.contains("unknown"));
+        let v = develop_view(false, None, true);
         assert!(v.rendered_note.is_some_and(|n| n.contains("baked in") && n.contains("6500 K")));
-        let v = develop_view(false, Some(&raw), false, BaselineSource::Off, 0.0, 0.7);
-        assert_eq!(v.baseline, "off");
-        assert_eq!(v.total, "Total applied: +0.70 EV", "brightness still applies with the baseline off");
     }
 
     #[test]

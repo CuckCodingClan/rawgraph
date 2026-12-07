@@ -5,6 +5,7 @@ import { RgDropdown } from "dropdown.slint";
 import { EditorState } from "editor_types.slint";
 import { RgColorPicker } from "color_picker.slint";
 import { RgAngleDial } from "angle_dial.slint";
+import { Icons, RgIcon } from "widgets.slint";
 
 // Node-specific Controls sections (LUT, Layer, Metadata Filter / Split, Draw, capture info, publish).
 // Pure views: every value comes in as a property and every edit leaves as a callback; the wiring
@@ -230,6 +231,57 @@ export component ParamView inherits VerticalLayout {
         span: root.p.value;
         modified: root.p.text == "1";
         reset => { root.reset(); }
+    }
+}
+
+// White Balance node: one toggle per mode (As shot, the presets, Custom). `slot` is the active one; the
+// line below shows the tooltip of the hovered mode, or of the active one. Temperature and Tint stay the
+// generic slider rows below the card.
+export component WbCard inherits VerticalLayout {
+    in property <int> slot;
+    in property <[string]> tips;
+    callback pick(int);
+    property <int> hover: -1;
+    property <[image]> glyphs: [
+        Icons.wb-as-shot, Icons.wb-daylight, Icons.wb-cloudy, Icons.wb-shade,
+        Icons.wb-tungsten, Icons.wb-fluorescent, Icons.wb-flash, Icons.wb-custom,
+    ];
+    spacing: 0.25rem;
+    Text { text: "White balance"; color: Theme.text; font-size: 0.95rem; }
+    HorizontalLayout {
+        spacing: 0.2rem;
+        for g[i] in root.glyphs: Rectangle {
+            height: 1.9rem;
+            horizontal-stretch: 1;
+            border-radius: 0.25rem;
+            background: i == root.slot ? Theme.line : ta.has-hover ? Theme.bg : transparent;
+            border-width: i == root.slot ? 1px : 0px;
+            border-color: Theme.accent;
+            RgIcon {
+                source: g;
+                tint: i == root.slot ? Theme.accent : ta.has-hover ? Theme.text : Theme.dim;
+                width: 1.2rem;
+                height: 1.2rem;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            ta := TouchArea {
+                clicked => { root.pick(i); }
+                changed has-hover => {
+                    if (self.has-hover) {
+                        root.hover = i;
+                    } else if (root.hover == i) {
+                        root.hover = -1;
+                    }
+                }
+            }
+        }
+    }
+    Text {
+        text: root.hover >= 0 ? root.tips[root.hover] : root.slot >= 0 ? root.tips[root.slot] : "";
+        color: Theme.dim;
+        font-size: 0.8rem;
+        overflow: elide;
     }
 }
 

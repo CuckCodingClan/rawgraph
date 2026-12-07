@@ -1996,30 +1996,12 @@ fn curve_ops(node: &rawgraph_core::Node, image: ImageId) -> Vec<TailOp> {
 fn develop_base(node: &rawgraph_core::Node, image: ImageId, src: Arc<ImageBuf>, provider: &dyn ImageProvider) -> Arc<ImageBuf> {
     let capture = provider.capture(image);
     let settings = develop_settings(node, image, capture.as_ref());
-    if develop_base_is_neutral(&settings) {
-        return src;
-    }
-    let g = develop_gain(&settings);
-    modified_arc(&src, |img| {
-        if let Some(m) = settings.matrix {
-            ops::apply_matrix(img, m);
-        }
-        if g != 1.0 {
-            ops::apply_gain(img, g);
-        }
-    })
-}
-
-fn develop_gain(settings: &DevelopSettings) -> f32 {
-    if settings.gain_ev != 0.0 {
-        2f32.powf(settings.gain_ev)
-    } else {
-        1.0
-    }
+    let Some(m) = settings.matrix else { return src };
+    modified_arc(&src, |img| ops::apply_matrix(img, m))
 }
 
 fn develop_base_is_neutral(settings: &DevelopSettings) -> bool {
-    settings.matrix.is_none() && develop_gain(settings) == 1.0
+    settings.matrix.is_none()
 }
 
 /// Classifies `node` for the tail walk. The neutral cases are exactly the evaluator's
@@ -2050,13 +2032,9 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
         NodeKind::Develop => {
             let capture = provider.capture(image);
             let settings = develop_settings(node, image, capture.as_ref());
-            let g = develop_gain(&settings);
             let mut ops = Vec::new();
             if let Some(m) = settings.matrix {
                 ops.push(TailOp::Matrix(m));
-            }
-            if g != 1.0 {
-                ops.push(TailOp::Gain(g));
             }
             TailStep::Through(ops)
         }
@@ -4285,13 +4263,7 @@ mod tests {
         for baseline in [Some(0.5), None] {
             p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), baseline));
             assert_eq!(*run(&g, n, A, &p, &mut ev), *base);
-            let s = develop_settings(g.node(n).unwrap(), A, p.capture(A).as_ref());
-            assert_eq!((s.baseline_ev, s.brightness_ev, s.gain_ev), (0.0, 0.0, 0.0));
         }
-        let mut g2 = g.clone();
-        set(&mut g2, n, "baseline", A, 0.0);
-        set(&mut g2, n, "brightness", A, -1.0);
-        assert_eq!(*run(&g2, n, A, &p, &mut ev), *base);
 
         // Rendered and unknown sources are never brightened.
         p.caps.lock().unwrap().insert(A.0, CaptureInfo { raw: Some(false), baseline_exposure: Some(0.5), ..Default::default() });
@@ -4305,7 +4277,6 @@ mod tests {
         let p = TestProvider::default();
         let mut ev = Evaluator::new();
         let (mut g, src, n) = one(NodeKind::Develop);
-        set(&mut g, n, "brightness", A, 0.0);
         p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.0)));
         let base = run(&g, src, A, &p, &mut ev);
         assert!(Arc::ptr_eq(&base, &run(&g, n, A, &p, &mut ev)), "as shot with baseline 0 is neutral");
@@ -4324,7 +4295,6 @@ mod tests {
         let p = TestProvider::default();
         let mut ev = Evaluator::new();
         let (mut g, src, n) = one(NodeKind::Develop);
-        set(&mut g, n, "brightness", A, 0.0);
         let base = run(&g, src, A, &p, &mut ev);
         p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.5)));
         let first = run(&g, n, A, &p, &mut ev);
@@ -5058,10 +5028,6 @@ mod tests {
         set(&mut g, dev, "wb", A, 1.0);
         set(&mut g, dev, "temperature", A, 3200.0);
         p.caps.lock().unwrap().insert(A.0, raw_capture(Some(5200.0), Some(0.5)));
-        let tp = check_invariant(&g, dev, A, &p);
-        assert!(matches!(tp.ops.as_slice(), [TailOp::Matrix(_)]), "{:?}", tp.ops);
-        set(&mut g, dev, "brightness", A, 0.0);
-        set(&mut g, dev, "baseline", A, 0.0);
         let tp = check_invariant(&g, dev, A, &p);
         assert!(matches!(tp.ops.as_slice(), [TailOp::Matrix(_)]), "{:?}", tp.ops);
     }
