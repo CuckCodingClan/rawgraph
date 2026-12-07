@@ -27,7 +27,7 @@ pub fn occupied(
 ) -> Vec<(String, String, Option<&'static str>)> {
     monitors.iter().map(|m| {
         let id = Some(m.id.as_str());
-        let reason = if main_window_display == id {
+        let reason = if for_role != WindowRole::Scopes && main_window_display == id {
             Some("main window")
         } else if for_role != WindowRole::Viewer && viewer_display == id {
             Some("detached viewer")
@@ -38,6 +38,17 @@ pub fn occupied(
         };
         (m.id.clone(), m.name.clone(), reason)
     }).collect()
+}
+
+/// Select the requested display, or the next free non-main display in spatial order.
+pub fn choose_free(monitors: &[MonitorInfo], main: Option<usize>, wanted: Option<usize>, blocked: &[usize]) -> Option<usize> {
+    let free = |i: usize| Some(i) != main && !blocked.contains(&i);
+    if let Some(i) = wanted.filter(|i| *i < monitors.len() && free(*i)) {
+        return Some(i);
+    }
+    let others = other_monitors(monitors, main);
+    let start = wanted.and_then(|i| others.iter().position(|m| *m == i)).unwrap_or(0);
+    others.iter().cycle().skip(start).take(others.len()).copied().find(|i| free(*i))
 }
 
 /// What a secondary window shows.
@@ -606,6 +617,22 @@ pub fn plan(windows: &[WindowSpec], monitors: &[MonitorInfo], main: Option<usize
             taken.push(m);
         }
     }
+    // Fullscreen outputs must not overlap. Scopes are normal windows and do not
+    // reserve a display; resolve them after the fullscreen outputs.
+    let mut blocked = Vec::new();
+    for role in [WindowRole::Viewer, WindowRole::CleanFeed] {
+        if let Some((_, placement)) = out.iter_mut().find(|(r, _)| *r == role) {
+            let chosen = choose_free(monitors, main, placement.monitor(), &blocked);
+            *placement = chosen.map_or(Placement::Fallback, |monitor| Placement::On { monitor, how: MatchKind::Slot });
+            if let Some(i) = chosen { blocked.push(i); }
+        }
+    }
+    if let Some((_, placement)) = out.iter_mut().find(|(r, _)| *r == WindowRole::Scopes) {
+        if placement.monitor().is_some_and(|i| blocked.contains(&i)) {
+            *placement = choose_free(monitors, None, main, &blocked)
+                .map_or(Placement::Fallback, |monitor| Placement::On { monitor, how: MatchKind::Slot });
+        }
+    }
     out
 }
 
@@ -918,6 +945,13 @@ mod tests {
 
     fn setup() -> Vec<MonitorInfo> {
         vec![mon("d1", "Left", [0, 0, 1920, 1080], true), mon("d2", "Right", [1920, 0, 2560, 1440], false), mon("d3", "Far", [4480, 0, 1920, 1080], false)]
+    }
+
+    #[test]
+    fn free_display_choice_skips_occupied_and_reports_exhaustion() {
+        let monitors = setup();
+        assert_eq!(choose_free(&monitors, Some(0), Some(1), &[1]), Some(2));
+        assert_eq!(choose_free(&monitors, Some(0), Some(1), &[1, 2]), None);
     }
 
     #[test]
