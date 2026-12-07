@@ -92,6 +92,49 @@ impl ImageProvider for PreviewProvider<'_> {
     }
 }
 
+/// A request-scoped detail source, distinct from the ordinary proxy cache.
+pub struct SizedProvider<'a> {
+    base: &'a Provider,
+    size: u32,
+    source: Mutex<Option<(ImageId, u64, Arc<ImageBuf>)>>,
+}
+
+impl<'a> SizedProvider<'a> {
+    pub fn new(base: &'a Provider, size: u32) -> Self {
+        Self { base, size, source: Mutex::new(None) }
+    }
+}
+
+impl ImageProvider for SizedProvider<'_> {
+    fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        if let Some(frame) = self.base.live_frame(id) { return Ok(frame); }
+        let revision = self.base.revision(id);
+        let mut source = self.source.lock().map_err(|_| "detail cache unavailable".to_owned())?;
+        if let Some((_, _, image)) = source.as_ref().filter(|(i, r, _)| *i == id && *r == revision) {
+            return Ok(image.clone());
+        }
+        *source = None;
+        let (path, generation) = self.base.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        let loaded = rawgraph_io::load(&path, Some(self.size)).map_err(|e| e.to_string())?;
+        self.base.note_full_size(id, generation, loaded.full_size);
+        self.base.note_decoded_size(id, generation, self.size, (loaded.image.width(), loaded.image.height()));
+        let image = Arc::new(loaded.image);
+        *source = Some((id, revision, image.clone()));
+        Ok(image)
+    }
+    fn revision(&self, id: ImageId) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (self.base.revision(id), self.size).hash(&mut hash);
+        hash.finish()
+    }
+    fn capture(&self, id: ImageId) -> Option<CaptureInfo> { self.base.capture(id) }
+    fn images(&self) -> Vec<ImageId> { self.base.images() }
+    fn full_size(&self, id: ImageId) -> Option<(u32, u32)> { self.base.full_size(id) }
+    fn lens_profile(&self, id: ImageId) -> Option<LensProfile> { self.base.lens_profile(id) }
+    fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> { self.base.decoded_size(id, self.size) }
+}
+
 /// Long edge of the small first render's decode.
 const PREVIEW_EDGE: u32 = 1600;
 
