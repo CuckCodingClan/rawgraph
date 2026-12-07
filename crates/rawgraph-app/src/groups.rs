@@ -364,8 +364,8 @@ mod tests {
         let (groups, rest) = param_groups(NodeKind::Develop);
         assert_eq!(groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), vec!["White balance"]);
         assert_eq!(groups[0].names, vec!["wb", "temperature", "tint"]);
-        assert!(rest.is_empty(), "the baseline settings are hidden: {rest:?}");
-        assert_eq!(groups[0].names.len() + 3, NodeKind::Develop.params().len());
+        assert!(rest.is_empty(), "no other settings: {rest:?}");
+        assert_eq!(groups[0].names.len(), NodeKind::Develop.params().len(), "white balance is all the node has (#72)");
         let (g, r) = param_groups(NodeKind::Exposure);
         assert!(g.is_empty());
         assert_eq!(r, vec!["ev"]);

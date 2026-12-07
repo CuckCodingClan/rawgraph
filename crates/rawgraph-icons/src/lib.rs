@@ -30,7 +30,7 @@ macro_rules! icons {
 
 icons! {
     Reset => "reset", Add => "add", Delete => "delete", Pin => "pin", Unpin => "unpin", Gallery => "gallery",
-    Scopes => "scopes", Metadata => "metadata", Controls => "controls",
+    Scopes => "scopes", Metadata => "metadata", Controls => "controls", Timeline => "timeline",
     SortAscending => "sort-ascending", SortDescending => "sort-descending", Home => "home",
     Settings => "settings", Edit => "edit", Power => "power", Info => "info", Drag => "drag", Input => "input",
     Hide => "hide", Fit => "fit", Reload => "reload", CleanFeed => "clean-feed",
