@@ -622,8 +622,12 @@ pub fn plan(windows: &[WindowSpec], monitors: &[MonitorInfo], main: Option<usize
     let mut blocked = Vec::new();
     for role in [WindowRole::Viewer, WindowRole::CleanFeed] {
         if let Some((_, placement)) = out.iter_mut().find(|(r, _)| *r == role) {
-            let chosen = choose_free(monitors, main, placement.monitor(), &blocked);
-            *placement = chosen.map_or(Placement::Fallback, |monitor| Placement::On { monitor, how: MatchKind::Slot });
+            let wanted = placement.monitor();
+            let chosen = choose_free(monitors, main, wanted, &blocked);
+            // A window that may stay keeps its placement (and how it was matched): only a collision moves it.
+            if chosen != wanted {
+                *placement = chosen.map_or(Placement::Fallback, |monitor| Placement::On { monitor, how: MatchKind::Slot });
+            }
             if let Some(i) = chosen { blocked.push(i); }
         }
     }

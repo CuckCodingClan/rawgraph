@@ -1464,8 +1464,10 @@ fn startup(state: &State, requested: Option<&str>) {
     };
     if let Some(mut spec) = spec {
         if let Ok(s) = state.try_borrow() {
+            // Only a preset's automatic slot follows the remembered display; a workspace the user saved with
+            // a concrete display keeps it.
             if let Some(target) = s.store.preferred_target(WindowRole::Viewer) {
-                if let Some(window) = spec.windows.iter_mut().find(|w| w.role == WindowRole::Viewer) {
+                if let Some(window) = spec.windows.iter_mut().find(|w| w.role == WindowRole::Viewer && matches!(w.target, DisplayTarget::Slot(_))) {
                     window.target = target.clone();
                 }
             }
