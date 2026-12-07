@@ -230,7 +230,7 @@ pub fn note(kind: NodeKind) -> Option<&'static str> {
         NodeKind::Output => "Nothing to adjust: this node shows the final result.",
         NodeKind::DepthMap => "Depth comes from the configured local worker. This node has no settings.",
         NodeKind::Transform => "Drag the crop rectangle in the viewer. Aspect, orientation and reset are in the bar over the picture.",
-        NodeKind::Draw => "The brush tool is not yet in Slint. Width and height set the mask size.",
+        NodeKind::Draw => "Paint the mask in the viewer. Width and height set the mask size.",
         _ => return None,
     })
 }
