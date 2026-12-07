@@ -21,6 +21,7 @@ import { RenameWindow, RenameUi, RenameRow } from "rename.slint";
 import { Gallery } from "gallery.slint";
 import { ExposureGraphPanel, TimelapseState, TlLegend, TlTick, TlBand, TlKey } from "timelapse.slint";
 import { GalleryState, KwItem } from "gallery_state.slint";
+import { TimelinePanel, TimelineState, TmCell, TmKey, TmTick } from "timeline.slint";
 import { MetadataPanel } from "metadata.slint";
 import { GraphPanel, GraphState } from "graph.slint";
 import { CaptureState } from "capture.slint";
@@ -30,7 +31,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { WorkspaceState, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey }
+export { WorkspaceState, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey, TimelineState, TmCell, TmKey, TmTick }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -118,6 +119,8 @@ export component MainWindow inherits Window {
     in property <bool> show-scopes: true;
     in property <bool> show-metadata: true;
     in property <bool> show-controls: true;
+    in property <bool> show-timeline: false;
+    in property <float> timeline-frac: 0.25;
     in property <float> gallery-frac: 0.17;
     in property <float> right-frac: 0.22;
     in property <float> graph-frac: 0.30;
@@ -196,7 +199,9 @@ export component MainWindow inherits Window {
 
     // Top bar, body and status bar are placed explicitly from the window height (no stretch layout:
     // a layout let leftover space leak in as blank bands above the columns).
-    property <length> body-h: max(0px, root.height - Theme.bar-h - Theme.status-h);
+    property <length> body-h: max(0px, root.height - Theme.bar-h - Theme.status-h - root.tl-h);
+    // Timeline strip (full width, under the columns): shown from the top bar, height = fraction of the whole body.
+    property <length> tl-h: root.show-timeline ? round((max(0px, root.height - Theme.bar-h - Theme.status-h) * root.timeline-frac) / 1px) * 1px : 0px;
 
     Rectangle {
         // Top bar
@@ -217,6 +222,7 @@ export component MainWindow inherits Window {
                     show-scopes: root.show-scopes;
                     show-metadata: root.show-metadata;
                     show-controls: root.show-controls;
+                    show-timeline: root.show-timeline;
                     feed-open: root.feed-open;
                     mask-on: root.mask-on;
                     scopes-window: WorkspaceState.scopes-window;
@@ -259,6 +265,7 @@ export component MainWindow inherits Window {
                 PanelToggle { text: "Controls"; icon: Icons.controls; on: root.show-controls; clicked => { root.toggle-panel(3); } }
                 PanelToggle { text: "Metadata"; icon: Icons.metadata; on: root.show-metadata; clicked => { root.toggle-panel(2); } }
                 PanelToggle { text: "Scopes"; icon: Icons.scopes; on: root.show-scopes; clicked => { root.toggle-panel(1); } }
+                PanelToggle { text: "Timeline"; icon: Icons.timeline; on: root.show-timeline; clicked => { root.toggle-panel(4); } }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         }
@@ -446,9 +453,25 @@ export component MainWindow inherits Window {
             }
         }
 
+        // Timeline strip (ui/timeline.slint, src/timeline_glue.rs) with its splitter on top.
+        if root.show-timeline: TimelinePanel {
+            x: 0px;
+            y: Theme.bar-h + root.body-h;
+            width: root.width;
+            height: root.tl-h;
+        }
+        if root.show-timeline: Splitter {
+            bar-is-vertical: false;
+            x: 0px;
+            y: Theme.bar-h + root.body-h - Theme.split-hit / 2;
+            width: root.width;
+            height: Theme.split-hit;
+            dragged(d) => { root.drag-split(5, -d / max(1px, root.body-h + root.tl-h)); }
+        }
+
         // Status bar (ui/statusbar.slint, src/statusbar.rs)
         StatusBar {
-            y: Theme.bar-h + root.body-h;
+            y: Theme.bar-h + root.body-h + root.tl-h;
             width: root.width;
             height: Theme.status-h;
             status: root.status;

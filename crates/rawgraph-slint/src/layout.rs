@@ -30,6 +30,8 @@ pub enum Panel {
     Scopes,
     Metadata,
     Controls,
+    /// The Timeline strip under the viewer and graph.
+    Timeline,
 }
 
 impl Panel {
@@ -40,6 +42,7 @@ impl Panel {
             1 => Some(Panel::Scopes),
             2 => Some(Panel::Metadata),
             3 => Some(Panel::Controls),
+            4 => Some(Panel::Timeline),
             _ => None,
         }
     }
@@ -58,6 +61,8 @@ pub enum Split {
     Scopes,
     /// Bottom edge of Metadata (Metadata|Gallery splitter in the left column): sets the max height of Metadata.
     Metadata,
+    /// Top edge of the Timeline strip (fraction of body height).
+    Timeline,
 }
 
 impl Split {
@@ -68,6 +73,7 @@ impl Split {
             2 => Some(Split::Graph),
             3 => Some(Split::Scopes),
             4 => Some(Split::Metadata),
+            5 => Some(Split::Timeline),
             _ => None,
         }
     }
@@ -88,6 +94,9 @@ pub struct PanelLayout {
     pub graph_frac: f32,
     pub meta_max_frac: f32,
     pub scopes_frac: f32,
+    /// The Timeline strip (default off) and its height as a fraction of the body.
+    pub timeline: bool,
+    pub timeline_frac: f32,
 }
 
 impl Default for PanelLayout {
@@ -111,6 +120,8 @@ pub const GALLERY_RANGE: (f32, f32) = (0.12, 0.30);
 pub const RIGHT_RANGE: (f32, f32) = (0.15, 0.35);
 /// Node graph height as a fraction of the centre column.
 pub const GRAPH_RANGE: (f32, f32) = (0.15, 0.60);
+/// Timeline strip height as a fraction of the body height.
+pub const TIMELINE_RANGE: (f32, f32) = (0.12, 0.50);
 /// Range of a user-set max height of Metadata (fraction of the left column height).
 pub const PANEL_MAX_RANGE: (f32, f32) = (0.10, 0.75);
 /// Range of the user-set Scopes height (fraction of the right column height; the px minimum applies on top).
@@ -199,6 +210,8 @@ pub struct LayoutState {
     pub meta_max_frac: f32,
     /// User height of Scopes as a fraction of the right column; 0 = automatic (`SCOPES_DEFAULT`).
     pub scopes_frac: f32,
+    pub timeline: bool,
+    pub timeline_frac: f32,
 }
 
 impl Default for LayoutState {
@@ -218,6 +231,8 @@ impl Default for LayoutState {
             // Right column: Scopes ~38 %, Controls the rest. Left column: Metadata hugs content, Gallery the rest.
             meta_max_frac: 0.0,
             scopes_frac: 0.0,
+            timeline: false,
+            timeline_frac: 0.25,
         }
     }
 }
@@ -238,6 +253,7 @@ impl LayoutState {
             Panel::Scopes => self.scopes,
             Panel::Metadata => self.metadata,
             Panel::Controls => self.controls,
+            Panel::Timeline => self.timeline,
         }
     }
 
@@ -253,6 +269,8 @@ impl LayoutState {
             graph_frac: self.graph_frac,
             meta_max_frac: self.meta_max_frac,
             scopes_frac: self.scopes_frac,
+            timeline: self.timeline,
+            timeline_frac: self.timeline_frac,
         }
     }
 
@@ -267,6 +285,8 @@ impl LayoutState {
         self.graph_frac = p.graph_frac;
         self.meta_max_frac = p.meta_max_frac;
         self.scopes_frac = p.scopes_frac;
+        self.timeline = p.timeline;
+        self.timeline_frac = p.timeline_frac;
         self.clamp_all();
     }
 
@@ -277,6 +297,7 @@ impl LayoutState {
             Panel::Scopes => &mut self.scopes,
             Panel::Metadata => &mut self.metadata,
             Panel::Controls => &mut self.controls,
+            Panel::Timeline => &mut self.timeline,
         };
         *flag = !*flag;
         let shown = *flag;
@@ -304,6 +325,7 @@ impl LayoutState {
         self.gallery_frac = clamp(self.gallery_frac, GALLERY_RANGE);
         self.right_frac = clamp(self.right_frac, RIGHT_RANGE);
         self.graph_frac = clamp(self.graph_frac, GRAPH_RANGE);
+        self.timeline_frac = clamp(self.timeline_frac, TIMELINE_RANGE);
         let m = self.meta_max_frac;
         self.meta_max_frac = if m.is_finite() && m > 0.0 { m.clamp(PANEL_MAX_RANGE.0, PANEL_MAX_RANGE.1) } else { 0.0 };
         self.scopes_frac = if self.scopes_frac.is_finite() && self.scopes_frac > 0.0 {
@@ -331,8 +353,8 @@ impl LayoutState {
     /// Flat JSON object (no serde in this crate): booleans and fractions by field name.
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"cm_enabled\":{},\"zoom_percent\":{},\"click_zoom\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{},\"clean_feed_monitor\":{}}}\n",
-            self.gallery, self.scopes, self.metadata, self.controls, self.cm_enabled, self.zoom_percent, self.click_zoom, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac,
+            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"cm_enabled\":{},\"zoom_percent\":{},\"click_zoom\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{},\"timeline\":{},\"timeline_frac\":{},\"clean_feed_monitor\":{}}}\n",
+            self.gallery, self.scopes, self.metadata, self.controls, self.cm_enabled, self.zoom_percent, self.click_zoom, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac, self.timeline, self.timeline_frac,
             serde_json::to_string(&self.clean_feed_monitor).expect("serializing a monitor id")
         )
     }
@@ -362,6 +384,8 @@ impl LayoutState {
                 "graph_frac" => s.graph_frac = f.unwrap_or(s.graph_frac),
                 "meta_max_frac" => s.meta_max_frac = f.unwrap_or(s.meta_max_frac),
                 "scopes_frac" => s.scopes_frac = f.unwrap_or(s.scopes_frac),
+                "timeline" => s.timeline = b.unwrap_or(s.timeline),
+                "timeline_frac" => s.timeline_frac = f.unwrap_or(s.timeline_frac),
                 _ => {}
             }
         }
@@ -389,6 +413,7 @@ impl LayoutState {
             Split::Gallery => self.gallery_frac = clamp(self.gallery_frac + delta, GALLERY_RANGE),
             Split::Right => self.right_frac = clamp(self.right_frac + delta, RIGHT_RANGE),
             Split::Graph => self.graph_frac = clamp(self.graph_frac + delta, GRAPH_RANGE),
+            Split::Timeline => self.timeline_frac = clamp(self.timeline_frac + delta, TIMELINE_RANGE),
             // The stacked splitters set absolute maxes through `set_panel_max`.
             Split::Scopes | Split::Metadata => {}
         }
@@ -627,8 +652,11 @@ mod tests {
     fn index_mapping() {
         assert_eq!(Panel::from_index(0), Some(Panel::Gallery));
         assert_eq!(Panel::from_index(3), Some(Panel::Controls));
-        assert_eq!(Panel::from_index(4), None);
+        assert_eq!(Panel::from_index(4), Some(Panel::Timeline));
+        assert_eq!(Panel::from_index(5), None);
         assert_eq!(Split::from_index(4), Some(Split::Metadata));
+        assert_eq!(Split::from_index(5), Some(Split::Timeline));
+        assert_eq!(Split::from_index(6), None);
         assert_eq!(Split::from_index(-1), None);
     }
 }

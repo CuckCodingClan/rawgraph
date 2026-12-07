@@ -53,6 +53,8 @@ mod shot;
 mod source_controls;
 mod statusbar;
 mod thumbs;
+mod timeline;
+mod timeline_glue;
 mod timelapse;
 mod timelapse_graph;
 mod viewer;
@@ -121,6 +123,8 @@ fn push_layout(ui: &MainWindow, l: &LayoutState) {
     ui.set_show_scopes(l.scopes);
     ui.set_show_metadata(l.metadata);
     ui.set_show_controls(l.controls);
+    ui.set_show_timeline(l.timeline);
+    ui.set_timeline_frac(l.timeline_frac);
     ui.set_gallery_frac(l.gallery_frac);
     ui.set_right_frac(l.right_frac);
     ui.set_graph_frac(l.graph_frac);
@@ -380,6 +384,11 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
         refresh_overlays(ui, c);
         return;
     }
+    refresh_gallery_rows(ui, c);
+    timeline_glue::recompute(ui, c);
+}
+
+fn refresh_gallery_rows(ui: &MainWindow, c: &mut Ctx) {
     let rows = c.app.visible();
     let diff = gallery_diff(&c.rows, &rows);
     c.rows = rows;
@@ -1066,6 +1075,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     gallery_glue::install(&ui, &ctx);
+    timeline_glue::install(&ui, &ctx);
     {
         let gs = ui.global::<GraphState>();
         gs.on_pointer({

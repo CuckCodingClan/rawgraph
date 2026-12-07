@@ -52,6 +52,8 @@ pub struct View {
     pub no_keywords: bool,
     /// View > Show missing files only.
     pub missing_only: bool,
+    /// Timeline range filter: only these images (set by dragging a range on the Timeline panel).
+    pub ids: Option<HashSet<ImageId>>,
 }
 
 impl View {
@@ -98,12 +100,15 @@ impl View {
         if self.missing_only {
             ids.retain(|id| p.image(*id).is_some_and(|e| e.missing));
         }
+        if let Some(keep) = &self.ids {
+            ids.retain(|id| keep.contains(id));
+        }
         p.sorted(&ids, self.sort_key(), self.descending)
     }
 
     /// A filter other than the sort is set (enables "Clear filters").
     pub fn is_active(&self) -> bool {
-        self.min_rating > 0 || self.flag != 0 || self.label != 0 || self.flash != 0 || self.missing_only || self.keyword_filter_active()
+        self.min_rating > 0 || self.flag != 0 || self.label != 0 || self.flash != 0 || self.missing_only || self.ids.is_some() || self.keyword_filter_active()
     }
 
     /// True when an edit of rating/flag/label/keywords can change which images are listed or their order.

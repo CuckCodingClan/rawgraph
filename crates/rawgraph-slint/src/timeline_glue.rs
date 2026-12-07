@@ -1,0 +1,208 @@
+//! Glue between `timeline.rs` (pure) and the Slint global `TimelineState` (ui/timeline.slint): recomputes the
+//! histogram when the gallery list changes, handles the axis pickers, hover, range filter and bin click.
+//! UI thread only. Cheap (a pass over the capture data, no I/O); skipped while the panel is hidden.
+
+use std::cell::RefCell;
+
+use rawgraph_core::{CaptureInfo, ImageId};
+use slint::{ComponentHandle, ModelRc, VecModel};
+
+use crate::timeline::{self, Style, Timeline, XAxis, ZAxis};
+use crate::{Ctx, MainWindow, Shared, TimelineState, TmCell, TmKey, TmTick};
+
+/// Bins across the plot (the Slint side reads the same number from `TimelineState.bins`).
+const BINS: usize = 80;
+
+struct Local {
+    x: XAxis,
+    z: ZAxis,
+    style: Style,
+    tl: Option<Timeline>,
+}
+
+thread_local! {
+    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, tl: None }) };
+}
+
+/// The images the gallery shows, without the Timeline's own range filter (the chart keeps the whole collection).
+fn collection_ids(c: &Ctx) -> Vec<ImageId> {
+    let Some(p) = c.app.project.as_ref() else { return Vec::new() };
+    let Some(members) = c.app.collection.as_ref().filter(|(node, _)| Some(*node) == c.app.node).map(|(_, m)| m) else { return Vec::new() };
+    let mut view = c.app.view.clone();
+    view.ids = None;
+    view.select(p, members)
+}
+
+fn items<'a>(c: &'a Ctx, ids: &[ImageId]) -> Vec<(ImageId, &'a CaptureInfo)> {
+    let Some(p) = c.app.project.as_ref() else { return Vec::new() };
+    ids.iter().filter_map(|id| Some((*id, &p.image(*id)?.capture))).collect()
+}
+
+/// Recomputes the chart and shows it. Call after every gallery list refresh; does nothing while the panel is hidden.
+pub fn recompute(ui: &MainWindow, c: &Ctx) {
+    let g = ui.global::<TimelineState>();
+    if !ui.get_show_timeline() {
+        return;
+    }
+    // The filter was cleared elsewhere (Clear filters, Esc): drop the drag marker too.
+    if c.app.view.ids.is_none() && (g.get_sel_a() >= 0 || !g.get_filter_text().is_empty()) {
+        g.set_sel_a(-1);
+        g.set_sel_b(-1);
+        g.set_filter_text("".into());
+    }
+    let ids = collection_ids(c);
+    let list = items(c, &ids);
+    let (x, z, style) = LOCAL.with(|l| {
+        let l = l.borrow();
+        (l.x, l.z, l.style)
+    });
+    let tl = timeline::bins(&list, x, z, BINS);
+    g.set_bins(BINS as i32);
+    let cells: Vec<TmCell> = timeline::cells(&tl, style)
+        .into_iter()
+        .map(|cell| TmCell { x: cell.x, y: cell.y, w: cell.w, h: cell.h, z: cell.z as i32, intensity: cell.intensity })
+        .collect();
+    g.set_cells(ModelRc::new(VecModel::from(cells)));
+    let keys: Vec<TmKey> = tl.z_keys.iter().enumerate().map(|(i, k)| TmKey { label: k.as_str().into(), z: i as i32, count: tl.z_totals[i] as i32 }).collect();
+    g.set_keys(ModelRc::new(VecModel::from(keys)));
+    let ticks: Vec<TmTick> = tl.ticks.iter().map(|t| TmTick { frac: t.frac, text: t.text.as_str().into() }).collect();
+    g.set_ticks(ModelRc::new(VecModel::from(ticks)));
+    let scale = match style {
+        Style::Stacked => format!("max {} / bin{}", tl.max_total, if x.is_log() { " · log axis" } else { "" }),
+        Style::Lanes => format!("one lane per key, own scale{}", if x.is_log() { " · log axis" } else { "" }),
+        Style::Heatmap => format!("brightness = images per cell{}", if x.is_log() { " · log axis" } else { "" }),
+    };
+    g.set_scale_text(if tl.used == 0 { "".into() } else { scale.into() });
+    let note = if tl.used == 0 && tl.missing == 0 {
+        "No images".to_owned()
+    } else if tl.used == 0 {
+        format!("None of the {} images has {}", tl.missing, x.label().to_lowercase())
+    } else if tl.missing > 0 {
+        format!("{} images · {} without {} (not shown)", tl.used, tl.missing, x.label().to_lowercase())
+    } else {
+        format!("{} images", tl.used)
+    };
+    g.set_note(note.into());
+    LOCAL.with(|l| l.borrow_mut().tl = Some(tl));
+}
+
+fn hover_text(bin: i32) -> String {
+    LOCAL.with(|l| {
+        let l = l.borrow();
+        let Some(tl) = l.tl.as_ref() else { return String::new() };
+        let Some(b) = usize::try_from(bin).ok().and_then(|i| tl.bins.get(i)) else { return String::new() };
+        if b.total == 0 {
+            return format!("0 images · {}", timeline::range_label(tl, bin as usize, bin as usize));
+        }
+        let mut text = format!("{} image{} · {}", b.total, if b.total == 1 { "" } else { "s" }, timeline::range_label(tl, bin as usize, bin as usize));
+        if tl.z != ZAxis::None {
+            let parts: Vec<String> = tl.z_keys.iter().zip(&b.counts).filter(|(_, n)| **n > 0).map(|(k, n)| format!("{k} {n}")).collect();
+            text.push_str(" · ");
+            text.push_str(&parts.join(", "));
+        }
+        text
+    })
+}
+
+/// Clears the range filter and the drag marker.
+fn clear_filter(ui: &MainWindow, c: &mut Ctx) {
+    let g = ui.global::<TimelineState>();
+    g.set_sel_a(-1);
+    g.set_sel_b(-1);
+    g.set_filter_text("".into());
+    if c.app.view.ids.take().is_some() {
+        crate::refresh_gallery(ui, c);
+    }
+}
+
+pub fn install(ui: &MainWindow, ctx: &Shared) {
+    let g = ui.global::<TimelineState>();
+    g.set_x_names(ModelRc::new(VecModel::from(timeline::X_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
+    g.set_z_names(ModelRc::new(VecModel::from(timeline::Z_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
+    g.set_bins(BINS as i32);
+    g.on_opened({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) else { return };
+            recompute(&ui, &c);
+        }
+    });
+    g.on_set_x({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            LOCAL.with(|l| l.borrow_mut().x = XAxis::from_index(i.max(0) as usize));
+            // A bin range of the old axis means nothing on the new one.
+            clear_filter(&ui, &mut c);
+            recompute(&ui, &c);
+        }
+    });
+    g.on_set_z({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            LOCAL.with(|l| l.borrow_mut().z = ZAxis::from_index(i.max(0) as usize));
+            recompute(&ui, &ctx.borrow());
+        }
+    });
+    g.on_set_style({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            LOCAL.with(|l| l.borrow_mut().style = Style::from_index(i.max(0) as usize));
+            recompute(&ui, &ctx.borrow());
+        }
+    });
+    g.on_hover({
+        let weak = ui.as_weak();
+        move |bin| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.global::<TimelineState>().set_hover_text(hover_text(bin).into());
+        }
+    });
+    g.on_range({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |a, b| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let (a, b) = (a.max(0) as usize, b.max(0) as usize);
+            let picked = LOCAL.with(|l| {
+                let l = l.borrow();
+                let tl = l.tl.as_ref()?;
+                let ids = collection_ids(&c);
+                let list = items(&c, &ids);
+                Some((timeline::ids_in_bins(&list, tl, a, b), timeline::range_label(tl, a, b)))
+            });
+            let Some((ids, label)) = picked else { return };
+            if ids.is_empty() {
+                clear_filter(&ui, &mut c);
+                return;
+            }
+            let text = format!("{} images, {label}", ids.len());
+            c.app.view.ids = Some(ids.into_iter().collect());
+            ui.global::<TimelineState>().set_filter_text(text.into());
+            crate::refresh_gallery(&ui, &mut c);
+        }
+    });
+    g.on_bin_click({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |bin| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let first = LOCAL.with(|l| l.borrow().tl.as_ref().and_then(|tl| tl.bins.get(usize::try_from(bin).ok()?)?.first));
+            let Some(id) = first else { return };
+            if let Some(index) = c.rows.iter().position(|r| *r == id) {
+                crate::select_row(&ui, &mut c, index);
+            }
+        }
+    });
+    g.on_clear({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            clear_filter(&ui, &mut c);
+        }
+    });
+}
