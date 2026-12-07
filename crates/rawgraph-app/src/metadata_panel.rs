@@ -79,10 +79,10 @@ impl MetadataPanel {
             }
         });
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for group in ["Image", "Capture", "Camera", "Lens", "File", "GPS", "Description", "EXIF: Image", "EXIF: Photo", "EXIF: GPS", "EXIF: Interop", "EXIF: Thumbnail", "Embedded XMP", "Sidecar XMP", "IPTC"] {
+            for group in ["Image", "Sensor", "Capture", "Camera", "Lens", "File", "GPS", "Description", "EXIF (RAW decoder)", "EXIF: Image", "EXIF: Photo", "EXIF: GPS", "EXIF: Interop", "EXIF: Thumbnail", "Embedded XMP", "Sidecar XMP", "IPTC"] {
                 let fields: Vec<_> = visible.iter().filter(|f| f.group == group).collect();
                 if !fields.is_empty() {
-                    let raw = group.starts_with("EXIF:") || group.contains("XMP") || group == "IPTC";
+                    let raw = group.starts_with("EXIF:") || group == "EXIF (RAW decoder)" || group.contains("XMP") || group == "IPTC";
                     egui::CollapsingHeader::new(group).default_open(!raw).open(if query.is_empty() { None } else { Some(true) }).show(ui, |ui| {
                         for field in fields {
                             ui.horizontal_top(|ui| {

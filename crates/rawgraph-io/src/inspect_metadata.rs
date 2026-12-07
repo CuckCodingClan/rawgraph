@@ -61,7 +61,7 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
                 add(&mut out, group, &name, &value);
                 let summary = match field.tag {
                     exif::Tag::Make | exif::Tag::Model | exif::Tag::BodySerialNumber => Some("Camera"),
-                    exif::Tag::LensModel | exif::Tag::LensMake | exif::Tag::LensSerialNumber => Some("Lens"),
+                    exif::Tag::LensModel | exif::Tag::LensMake | exif::Tag::LensSerialNumber | exif::Tag::LensSpecification => Some("Lens"),
                     exif::Tag::ExposureTime | exif::Tag::FNumber | exif::Tag::PhotographicSensitivity |
                     exif::Tag::FocalLength | exif::Tag::FocalLengthIn35mmFilm | exif::Tag::DateTimeOriginal |
                     exif::Tag::ExposureBiasValue | exif::Tag::MeteringMode | exif::Tag::WhiteBalance |
@@ -69,8 +69,8 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
                     exif::Tag::LightSource | exif::Tag::BrightnessValue | exif::Tag::SubjectDistance |
                     exif::Tag::SubjectArea | exif::Tag::DigitalZoomRatio => Some("Capture"),
                     exif::Tag::Orientation | exif::Tag::PixelXDimension | exif::Tag::PixelYDimension |
-                    exif::Tag::ImageWidth | exif::Tag::ImageLength => Some("Image"),
-                    exif::Tag::ImageDescription | exif::Tag::Artist | exif::Tag::Copyright => Some("Description"),
+                    exif::Tag::ImageWidth | exif::Tag::ImageLength | exif::Tag::ColorSpace | exif::Tag::BitsPerSample => Some("Image"),
+                    exif::Tag::ImageDescription | exif::Tag::Artist | exif::Tag::Copyright | exif::Tag::Software => Some("Description"),
                     _ if field.tag.context() == exif::Context::Gps => Some("GPS"),
                     _ => None,
                 };
