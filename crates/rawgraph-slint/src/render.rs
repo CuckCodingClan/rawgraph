@@ -589,6 +589,7 @@ impl Renderer {
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    pub fn detail(&self) -> Option<u32> { self.detail.get() }
     pub fn set_detail(&self, detail: Option<u32>) { self.detail.set(detail); }
     pub fn max_texture(&self) -> u32 { self.max_texture }
 
@@ -609,6 +610,9 @@ impl Renderer {
     /// Latest request wins: older queued or running ones are discarded. `overlay`: the input port of
     /// `node` whose mask is tinted red over the picture, if any.
     pub fn request(&self, graph: Graph, node: NodeId, image: ImageId, overlay: Option<usize>) {
+        if self.wanted.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|(n, i, _)| *n != node || *i != image) {
+            self.detail.set(None);
+        }
         let key = RequestKey {
             revision: self.provider.revision(image),
             profile: viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone(),
