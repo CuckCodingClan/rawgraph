@@ -3,10 +3,12 @@ import { ScrollView, LineEdit } from "std-widgets.slint";
 import { Theme } from "types.slint";
 import { ModalCard } from "modal.slint";
 
-export struct RecipeRow { stem: string, detail: string, usable: bool }
+export struct RecipeRow { stem: string, detail: string, usable: bool, custom: bool }
 
 export global RecipesUi {
     in-out property <bool> save-open;
+    // The name prompt saves a group as a custom node instead of a recipe.
+    in-out property <bool> save-node;
     in-out property <bool> manage-open;
     in-out property <string> save-name;
     in property <[RecipeRow]> rows;
@@ -14,6 +16,8 @@ export global RecipesUi {
     callback save(string);
     callback insert(string);
     callback remove(string);
+    callback insert-node(string);
+    callback remove-node(string);
     callback import-file;
     callback close;
 }
@@ -51,19 +55,19 @@ export component SaveRecipeDialog inherits Rectangle {
         y: 0px;
         width: parent.width;
         height: parent.height;
-        title: "Save selection as recipe";
+        title: RecipesUi.save-node ? "Save group as custom node" : "Save selection as recipe";
         card-w: 480px;
         card-h: 230px;
         close => { RecipesUi.close(); }
         Text {
-            text: "Saves the selected nodes and the wires between them. Inserting a recipe makes an independent copy.";
+            text: RecipesUi.save-node ? "Saves the group with everything inside it, its ports and published parameters. Inserting a custom node makes an independent copy." : "Saves the selected nodes and the wires between them. Inserting a recipe makes an independent copy.";
             color: Theme.dim;
             font-size: Theme.font-s;
             wrap: word-wrap;
         }
         LineEdit {
             text <=> RecipesUi.save-name;
-            placeholder-text: "Name of the recipe";
+            placeholder-text: RecipesUi.save-node ? "Name of the custom node" : "Name of the recipe";
             accepted(t) => { RecipesUi.save(t); }
             init => { self.focus(); }
         }
@@ -93,7 +97,7 @@ export component ManageRecipesDialog inherits Rectangle {
         card-h: 480px;
         close => { RecipesUi.close(); }
         Text {
-            text: "Insert puts the recipe at the centre of the graph (one undo step). Inserting makes an independent copy.";
+            text: "Insert puts the recipe or custom node at the centre of the graph (one undo step). Inserting makes an independent copy.";
             color: Theme.dim;
             font-size: Theme.font-s;
             wrap: word-wrap;
@@ -106,7 +110,7 @@ export component ManageRecipesDialog inherits Rectangle {
             visible: RecipesUi.error != "";
         }
         Text {
-            text: "No recipes yet";
+            text: "No recipes or custom nodes yet";
             color: Theme.dim;
             font-size: Theme.font-m;
             visible: RecipesUi.rows.length == 0;
@@ -138,8 +142,8 @@ export component ManageRecipesDialog inherits Rectangle {
                                 Text { text: r.stem; color: Theme.text; font-size: Theme.font-m; overflow: elide; }
                                 Text { text: r.detail; color: Theme.dim; font-size: Theme.font-xs; overflow: elide; }
                             }
-                            RcButton { text: "Insert"; primary: true; enabled: r.usable; clicked => { RecipesUi.insert(r.stem); } }
-                            RcButton { text: "Delete"; danger: true; clicked => { RecipesUi.remove(r.stem); } }
+                            RcButton { text: "Insert"; primary: true; enabled: r.usable; clicked => { if r.custom { RecipesUi.insert-node(r.stem); } else { RecipesUi.insert(r.stem); } } }
+                            RcButton { text: "Delete"; danger: true; clicked => { if r.custom { RecipesUi.remove-node(r.stem); } else { RecipesUi.remove(r.stem); } } }
                         }
                     }
                 }

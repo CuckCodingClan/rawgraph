@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use rawgraph_core::Subgraph;
+use rawgraph_core::{MacroFile, NodeKind, Subgraph};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::graph_edit::{self, Anchor};
@@ -152,6 +152,98 @@ fn import(dir: &Path, source: &Path) -> Result<String, String> {
     save(dir, &name, &sub)
 }
 
+// ---- Custom nodes (egui "macros"): same folder, copy of `rawgraph-app/src/macros.rs` ----
+// The file extension, the JSON and the format number are unchanged, so files of both frontends interchange.
+
+pub const NODE_EXT: &str = ".rawgraph-macro.json";
+const MAX_NODE_BYTES: u64 = 8 << 20;
+
+fn node_path(dir: &Path, stem: &str) -> PathBuf {
+    dir.join(format!("{stem}{NODE_EXT}"))
+}
+
+fn parse_node(path: &Path) -> Result<(MacroFile, Vec<String>), String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a regular file".to_owned());
+    }
+    if meta.len() > MAX_NODE_BYTES {
+        return Err("file is too large".to_owned());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    MacroFile::from_json_with_notes(&text).map_err(|e| e.to_string())
+}
+
+/// All custom node files in `dir`, sorted by name; unreadable ones are listed as unusable.
+pub fn list_nodes(dir: &Path) -> Vec<RecipeInfo> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<RecipeInfo> = rd
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let stem = name.strip_suffix(NODE_EXT)?.to_owned();
+            if stem.is_empty() || !e.file_type().ok()?.is_file() {
+                return None;
+            }
+            Some(match parse_node(&path) {
+                Ok((m, _)) => RecipeInfo { stem, usable: true, nodes: m.node_count(), note: m.description.clone() },
+                Err(note) => RecipeInfo { stem, usable: false, nodes: 0, note },
+            })
+        })
+        .collect();
+    out.sort_by_key(|r| r.stem.to_lowercase());
+    out
+}
+
+fn node_name_taken(dir: &Path, stem: &str) -> bool {
+    let wanted = stem.to_lowercase();
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    rd.flatten().any(|e| e.file_name().to_string_lossy().strip_suffix(NODE_EXT).is_some_and(|o| o.to_lowercase() == wanted))
+}
+
+/// Stores a new custom node; never overwrites. Returns the stem written.
+pub fn save_node(dir: &Path, m: &MacroFile) -> Result<String, String> {
+    let stem = safe_name(&m.name).ok_or_else(|| "Give the custom node a name".to_owned())?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+    let path = node_path(dir, &stem);
+    if path.exists() || node_name_taken(dir, &stem) {
+        return Err(format!("A custom node named \"{stem}\" already exists"));
+    }
+    let text = m.to_json();
+    if text.len() as u64 > MAX_NODE_BYTES {
+        return Err(format!("The custom node would be {} MB; custom nodes are limited to {} MB", text.len() >> 20, MAX_NODE_BYTES >> 20));
+    }
+    write_new(&path, &text)?;
+    Ok(stem)
+}
+
+fn load_node(dir: &Path, stem: &str) -> Result<(MacroFile, Vec<String>), String> {
+    let stem = match safe_name(stem) {
+        Some(s) if s == stem => s,
+        _ => return Err(format!("\"{stem}\" is not a valid custom node name")),
+    };
+    parse_node(&node_path(dir, &stem)).map_err(|e| format!("Custom node \"{stem}\" cannot be used: {e}"))
+}
+
+fn delete_node(dir: &Path, stem: &str) -> Result<(), String> {
+    let stem = match safe_name(stem) {
+        Some(s) if s == stem => s,
+        _ => return Err(format!("\"{stem}\" is not a valid custom node name")),
+    };
+    let path = node_path(dir, &stem);
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| format!("Custom node \"{stem}\" does not exist"))?;
+    if !meta.is_file() {
+        return Err(format!("\"{stem}\" is not a custom node file"));
+    }
+    std::fs::remove_file(&path).map_err(|e| format!("Cannot delete: {e}"))
+}
+
+fn import_node(dir: &Path, source: &Path) -> Result<String, String> {
+    let (m, _) = parse_node(source).map_err(|e| format!("{} is not a usable custom node: {e}", source.display()))?;
+    save_node(dir, &m)
+}
+
 // ---- Slint glue ----
 
 thread_local! {
@@ -168,17 +260,112 @@ fn dir() -> Option<PathBuf> {
 }
 
 fn refresh(ui: &MainWindow) {
-    let rows: Vec<RecipeRow> = dir()
-        .map(|d| list(&d))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| RecipeRow {
-            detail: if r.usable { format!("{} node(s)", r.nodes).into() } else { format!("unusable: {}", r.note).into() },
-            stem: r.stem.into(),
-            usable: r.usable,
-        })
-        .collect();
+    let recipes = dir().map(|d| list(&d)).unwrap_or_default().into_iter().map(|r| RecipeRow {
+        detail: if r.usable { format!("{} node(s)", r.nodes).into() } else { format!("unusable: {}", r.note).into() },
+        stem: r.stem.into(),
+        usable: r.usable,
+        custom: false,
+    });
+    let nodes = dir().map(|d| list_nodes(&d)).unwrap_or_default().into_iter().map(|r| RecipeRow {
+        detail: if !r.usable {
+            format!("unusable: {}", r.note).into()
+        } else if r.note.is_empty() {
+            format!("Custom node, {} node(s)", r.nodes).into()
+        } else {
+            format!("Custom node, {} node(s): {}", r.nodes, r.note).into()
+        },
+        stem: r.stem.into(),
+        usable: r.usable,
+        custom: true,
+    });
+    let rows: Vec<RecipeRow> = recipes.chain(nodes).collect();
     ui.global::<RecipesUi>().set_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+/// The one selected group box, if the selection is exactly that.
+fn selected_group(c: &Ctx) -> Option<rawgraph_core::NodeId> {
+    let g = c.app.graph()?;
+    match c.graph.sel.ids() {
+        [id] if g.node(*id).is_some_and(|n| n.kind == NodeKind::Group) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Graph > Save group as custom node…: asks for a name when exactly one group is selected.
+pub fn open_save_node(ui: &MainWindow, c: &mut Ctx) {
+    if dir().is_none() {
+        return graph_glue::say(ui, c, "Custom nodes are not available".into());
+    }
+    let Some(id) = selected_group(c) else {
+        return graph_glue::say(ui, c, "Select a group to save as a custom node".into());
+    };
+    let label = c.app.graph().and_then(|g| g.node(id)).and_then(|n| n.group()).map(|d| d.label.clone()).unwrap_or_default();
+    let s = ui.global::<RecipesUi>();
+    s.set_save_node(true);
+    s.set_save_name(label.into());
+    s.set_error("".into());
+    s.set_save_open(true);
+}
+
+fn save_node_named(ui: &MainWindow, c: &mut Ctx, name: &str) {
+    let s = ui.global::<RecipesUi>();
+    let Some(dir) = dir() else { return s.set_error("Custom nodes are not available".into()) };
+    let Some(id) = selected_group(c) else {
+        return s.set_error("Select a group to save as a custom node".into());
+    };
+    let Some(g) = c.app.graph() else { return };
+    let result = g.extract_macro(id, name, "").map_err(|e| e.to_string()).and_then(|m| save_node(&dir, &m));
+    match result {
+        Ok(stem) => {
+            s.set_save_open(false);
+            graph_glue::say(ui, c, format!("Saved custom node \"{stem}\""));
+        }
+        Err(e) => s.set_error(e.into()),
+    }
+}
+
+/// Inserts the custom node as a group copy at the centre of the graph view: one undo step.
+fn insert_node(ui: &MainWindow, c: &mut Ctx, stem: &str) {
+    let s = ui.global::<RecipesUi>();
+    let Some(dir) = dir() else { return s.set_error("Custom nodes are not available".into()) };
+    let (m, notes) = match load_node(&dir, stem) {
+        Ok(v) => v,
+        Err(e) => return s.set_error(e.into()),
+    };
+    let size = c.graph.canvas;
+    let at = c.graph.inter.view.to_graph([size[0] / 2.0, size[1] / 2.0]);
+    let level = c.graph.nav.level();
+    let result = c.app.edit_graph(|g| {
+        let backup = g.clone();
+        let id = g.insert_macro(&m, at).map_err(|e| e.to_string())?;
+        if let Some(open) = level {
+            if let Err(e) = g.adopt(open, &[id]) {
+                *g = backup;
+                return Err(format!("Custom node \"{stem}\" was not inserted: {e}"));
+            }
+        }
+        Ok(id)
+    });
+    match result {
+        Ok(id) => {
+            c.graph.sel.set(vec![id]);
+            s.set_manage_open(false);
+            graph_glue::graph_edited(ui, c);
+            let extra = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
+            graph_glue::say(ui, c, format!("Inserted custom node \"{stem}\" as a copy{extra}"));
+        }
+        Err(e) => s.set_error(e.into()),
+    }
+}
+
+fn remove_node(ui: &MainWindow, stem: &str) {
+    let s = ui.global::<RecipesUi>();
+    let Some(dir) = dir() else { return };
+    match delete_node(&dir, stem) {
+        Ok(()) => s.set_error("".into()),
+        Err(e) => s.set_error(e.into()),
+    }
+    refresh(ui);
 }
 
 /// Graph > Save selection as recipe…: asks for a name when nodes are selected.
@@ -190,6 +377,7 @@ pub fn open_save(ui: &MainWindow, c: &mut Ctx) {
         return graph_glue::say(ui, c, "Select the nodes for the recipe first".into());
     }
     let s = ui.global::<RecipesUi>();
+    s.set_save_node(false);
     s.set_save_name("".into());
     s.set_error("".into());
     s.set_save_open(true);
@@ -204,6 +392,14 @@ pub fn open_manage(ui: &MainWindow, c: &mut Ctx) {
     let s = ui.global::<RecipesUi>();
     s.set_error("".into());
     s.set_manage_open(true);
+}
+
+fn save_dispatch(ui: &MainWindow, c: &mut Ctx, name: &str) {
+    if ui.global::<RecipesUi>().get_save_node() {
+        save_node_named(ui, c, name);
+    } else {
+        save_named(ui, c, name);
+    }
 }
 
 fn save_named(ui: &MainWindow, c: &mut Ctx, name: &str) {
@@ -257,8 +453,9 @@ fn remove(ui: &MainWindow, stem: &str) {
 fn import_file(ui: &MainWindow) {
     let s = ui.global::<RecipesUi>();
     let Some(dir) = dir() else { return };
-    let Some(file) = rfd::FileDialog::new().set_title("Import a recipe").add_filter("Recipe", &["json"]).pick_file() else { return };
-    match import(&dir, &file) {
+    let Some(file) = rfd::FileDialog::new().set_title("Import a recipe or custom node").add_filter("Recipe or custom node", &["json"]).pick_file() else { return };
+    let is_node = file.file_name().is_some_and(|n| n.to_string_lossy().ends_with(NODE_EXT));
+    match if is_node { import_node(&dir, &file) } else { import(&dir, &file) } {
         Ok(stem) => s.set_error(format!("Imported \"{stem}\"").into()),
         Err(e) => s.set_error(e.into()),
     }
@@ -273,7 +470,23 @@ pub fn install(ui: &MainWindow, ctx: Shared) {
         move |name| {
             let Some(ui) = weak.upgrade() else { return };
             let Ok(mut c) = ctx.try_borrow_mut() else { return };
-            save_named(&ui, &mut c, name.as_str());
+            save_dispatch(&ui, &mut c, name.as_str());
+        }
+    });
+    s.on_insert_node({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |stem| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Ok(mut c) = ctx.try_borrow_mut() else { return };
+            insert_node(&ui, &mut c, stem.as_str());
+        }
+    });
+    s.on_remove_node({
+        let weak = ui.as_weak();
+        move |stem| {
+            if let Some(ui) = weak.upgrade() {
+                remove_node(&ui, stem.as_str());
+            }
         }
     });
     s.on_insert({
