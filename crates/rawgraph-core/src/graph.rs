@@ -29,7 +29,9 @@ use crate::layer::{layer_of_param, layer_param_spec, LayerId, DEFAULT_LAYERS, LA
 use crate::lens::LENS_MODES;
 use crate::stack::{group_images, group_kind, GroupSettings, ImageGroup, GROUP_MAX_GAP_S, GROUP_MIN_SIZE};
 
-/// Bumped whenever the serialized graph layout changes incompatibly.
+/// Bumped whenever the serialized graph layout changes incompatibly. New node kinds and data variants that
+/// only add to the format (Grain, Timelapse) do not bump it; an older build refuses such a file with an
+/// "unknown variant" error.
 /// Version 2 added the Layer and Export kinds, Source folders, curve sets and
 /// the Develop tone parameters; version 1 files still load. Version 5 added the Export "Keywords"
 /// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are.
@@ -1591,6 +1593,8 @@ fn split_value(n: &Node, image: ImageId, cap: Option<&CaptureInfo>) -> Option<us
 /// most once, and collections already listed are remembered.
 /// A shared list of images.
 type Listing = Rc<Vec<ImageId>>;
+/// A shared curve of one value per frame.
+type Listing32 = Rc<Vec<f32>>;
 /// The images of a Merge with the input port each comes from.
 type MergeEntries = Vec<(ImageId, usize)>;
 
@@ -1605,6 +1609,8 @@ pub struct QueryMemo {
     merges: RefCell<HashMap<NodeId, Rc<MergeEntries>>>,
     groups: RefCell<HashMap<NodeId, Rc<Vec<ImageGroup>>>>,
     timelapse: RefCell<HashMap<NodeId, Rc<timelapse::TimelapsePlan>>>,
+    /// Smoothed keyframe curves of the parameters behind a Timelapse node, by (node, parameter).
+    curves: RefCell<HashMap<(NodeId, &'static str), Listing32>>,
 }
 
 struct Ctx<'c> {
@@ -2676,7 +2682,12 @@ impl Graph {
             return Err(GraphError::UnsupportedVersion(u32::try_from(v).unwrap_or(u32::MAX)));
         }
         let mut notes = crate::migrate::migrate_graph(&mut value)?;
-        let mut graph: Graph = serde_json::from_value(value).map_err(|e| GraphError::Parse(e.to_string()))?;
+        // Kinds and data variants added later (Grain, Timelapse, ...) do not bump the format version, so a
+        // file from a newer build shows up here as an unknown variant: say what that means.
+        let mut graph: Graph = serde_json::from_value(value).map_err(|e| {
+            let text = e.to_string();
+            GraphError::Parse(if text.contains("unknown variant") { format!("{text} (the project may come from a newer version of RawGraph)") } else { text })
+        })?;
         if graph.format_version > GRAPH_FORMAT_VERSION {
             return Err(GraphError::UnsupportedVersion(graph.format_version));
         }
@@ -2700,6 +2711,9 @@ impl Graph {
             }
             if node.id.0 >= self.next_id {
                 return bad(format!("next_id {} is not greater than node id {}", self.next_id, node.id.0));
+            }
+            if node.kind == NodeKind::Timelapse && node.mode != Mode::All {
+                return bad(format!("node {}: a Timelapse node keeps its settings for all images (mode All)", node.id.0));
             }
             if (node.kind == NodeKind::Group) != node.group.is_some() {
                 return bad(format!("node {}: a group definition belongs to Group nodes and only to them", node.id.0));

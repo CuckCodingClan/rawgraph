@@ -20,13 +20,15 @@
 //!   parameter spec (EV stays EV, kelvin goes through mired, logarithmic sliders through log, else
 //!   linear); Choice and Toggle parameters hold the value of the previous keyframe.
 //! * Structured data (curves, masks, ...) is not interpolated.
+//! * A bypassed Timelapse node does not interpolate (its nodes keep their plain values); a bypassed node
+//!   between the Timelapse node and the node in question does not stop it.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use rawgraph_timelapse::{sample, Interp, Scale};
+use rawgraph_timelapse::{sample, series, Interp, Scale};
 use serde::{Deserialize, Serialize};
 
 use super::{Catalog, Ctx, Graph, ImageId, Issue, Mode, Node, NodeData, NodeId, NodeKind, ParamKind};
@@ -165,7 +167,7 @@ pub(super) struct TimelapsePlan {
 
 /// Capture-time order used everywhere a Timelapse lists images: time, untimed last, then id.
 pub(super) fn time_sorted(ctx: &Ctx, mut list: Vec<ImageId>) -> Vec<ImageId> {
-    list.sort_by_key(|i| {
+    list.sort_by_cached_key(|i| {
         let t = ctx.cap(*i).and_then(|c| c.captured_unix_ms);
         (t.is_none(), t.unwrap_or(0), i.0)
     });
@@ -222,10 +224,18 @@ impl Graph {
         self.node(node)?.timelapse()
     }
 
-    /// Replaces the settings of a Timelapse node. Rejected (`false`) for another kind or invalid data.
-    pub fn set_timelapse_data(&mut self, node: NodeId, data: TimelapseData) -> bool {
+    /// Replaces the settings of a Timelapse node (always its All data; the node has no per-image
+    /// settings). Rejected (`false`) for another kind or invalid data; values are clamped first.
+    pub fn set_timelapse_data(&mut self, node: NodeId, mut data: TimelapseData) -> bool {
+        data.clamp();
+        if data.validate().is_err() {
+            return false;
+        }
         match self.node_mut(node) {
-            Some(n) if n.kind == NodeKind::Timelapse => n.set_data(ImageId(0), Some(NodeData::Timelapse(data))),
+            Some(n) if n.kind == NodeKind::Timelapse => {
+                n.data = Some(NodeData::Timelapse(data));
+                true
+            }
             _ => false,
         }
     }
@@ -260,7 +270,8 @@ impl Graph {
                 if !seen.insert(up) {
                     continue;
                 }
-                if self.node(up).is_some_and(|n| n.kind == NodeKind::Timelapse) {
+                // A bypassed Timelapse node passes its images through and interpolates nothing.
+                if self.node(up).is_some_and(|n| n.kind == NodeKind::Timelapse && !n.is_bypassed()) {
                     return Some(up);
                 }
                 queue.push_back(up);
@@ -296,7 +307,7 @@ impl Graph {
     pub fn resolved_node<'g>(&'g self, id: NodeId, image: ImageId, catalog: &Catalog) -> Option<Cow<'g, Node>> {
         let n = self.node(id)?;
         // Cheap exits first: nothing to interpolate without per-image values (a keyframe needs one).
-        if n.mode != Mode::Individual || n.individual.is_empty() || n.kind == NodeKind::Group {
+        if n.mode != Mode::Individual || n.individual.is_empty() || n.kind == NodeKind::Group || (n.kind.params().is_empty() && n.layers.is_empty()) {
             return Some(Cow::Borrowed(n));
         }
         if !self.nodes.values().any(|x| x.kind == NodeKind::Timelapse) {
@@ -312,18 +323,30 @@ impl Graph {
         }
         let own = n.individual.get(&image);
         let mut extra = BTreeMap::new();
+        let key_images: Vec<ImageId> = plan.keys.iter().map(|k| plan.order[*k]).collect();
+        // Smoothed curves are built once per parameter for the whole sequence (kept in the query memo).
         for spec in n.param_specs() {
             if own.is_some_and(|m| m.contains_key(spec.name)) {
                 continue;
             }
-            let key_images: Vec<ImageId> = plan.keys.iter().map(|k| plan.order[*k]).collect();
             if !key_images.iter().any(|k| n.individual.get(k).is_some_and(|m| m.contains_key(spec.name))) {
                 continue;
             }
             let keys: Vec<(usize, f32)> = plan.keys.iter().zip(&key_images).map(|(p, k)| (*p, n.param(spec.name, *k))).collect();
             let value = match spec.kind {
                 ParamKind::Continuous => {
-                    let v = sample(&keys, plan.order.len(), at, data.interp, Scale::for_param(spec.unit, spec.logarithmic), data.smoothing);
+                    let scale = Scale::for_param(spec.unit, spec.logarithmic);
+                    let v = if data.smoothing > 0.0 {
+                        let cached = ctx.m().curves.borrow().get(&(id, spec.name)).cloned();
+                        let curve = cached.unwrap_or_else(|| {
+                            let c = Rc::new(series(&keys, plan.order.len(), data.interp, scale, data.smoothing));
+                            ctx.m().curves.borrow_mut().insert((id, spec.name), Rc::clone(&c));
+                            c
+                        });
+                        curve[at]
+                    } else {
+                        sample(&keys, plan.order.len(), at, data.interp, scale, 0.0)
+                    };
                     if v.is_finite() { v.clamp(spec.min, spec.max) } else { spec.default }
                 }
                 ParamKind::Choice(_) | ParamKind::Toggle => sample(&keys, plan.order.len(), at, Interp::Hold, Scale::Linear, 0.0).round().clamp(spec.min, spec.max),
@@ -353,6 +376,7 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::QueryMemo;
 
     const A: ImageId = ImageId(1);
 
@@ -491,4 +515,120 @@ mod tests {
     fn nr_choice_param() -> &'static crate::graph::ParamSpec {
         NodeKind::NoiseReduction.params().iter().find(|s| matches!(s.kind, ParamKind::Choice(_) | ParamKind::Toggle)).expect("noise reduction has a switch")
     }
+
+    #[test]
+    fn settings_are_stored_for_all_images_whatever_the_mode() {
+        let mut g = Graph::new();
+        let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
+        g.node_mut(tl).unwrap().mode = Mode::Individual;
+        let d = TimelapseData { keyframes: vec![A], smoothing: 0.4, ..Default::default() };
+        assert!(g.set_timelapse_data(tl, d.clone()));
+        assert_eq!(g.timelapse_data(tl), Some(&d));
+        // The mode of a Timelapse node must be All in a saved file.
+        let err = Graph::from_json(&g.to_json()).unwrap_err().to_string();
+        assert!(err.contains("mode All"), "{err}");
+        g.node_mut(tl).unwrap().mode = Mode::All;
+        assert_eq!(Graph::from_json(&g.to_json()).unwrap().timelapse_data(tl), Some(&d));
+    }
+
+    #[test]
+    fn a_bypassed_timelapse_node_interpolates_nothing() {
+        let caps = |_: ImageId| None;
+        let images = [ImageId(1), ImageId(2), ImageId(3)];
+        let catalog = Catalog { images: &images, capture: &caps, memo: None };
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
+        let mid = g.add_node(NodeKind::Contrast, [0.0; 2]);
+        let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
+        g.connect(src, tl, 0).unwrap();
+        g.connect(tl, mid, 0).unwrap();
+        g.connect(mid, exp, 0).unwrap();
+        g.node_mut(exp).unwrap().mode = Mode::Individual;
+        g.node_mut(exp).unwrap().set_param("ev", ImageId(1), 0.0);
+        g.node_mut(exp).unwrap().set_param("ev", ImageId(3), 2.0);
+        let mut d = g.timelapse_data(tl).unwrap().clone();
+        d.keyframes = vec![ImageId(1), ImageId(3)];
+        d.interp = Interp::Linear;
+        g.set_timelapse_data(tl, d);
+        // A node in between (even bypassed) does not stop the interpolation ...
+        g.node_mut(mid).unwrap().bypassed = true;
+        assert_eq!(g.resolved_node(exp, ImageId(2), &catalog).unwrap().param("ev", ImageId(2)), 1.0);
+        // ... a bypassed Timelapse node does.
+        g.node_mut(tl).unwrap().bypassed = true;
+        assert_eq!(g.resolved_node(exp, ImageId(2), &catalog).unwrap().param("ev", ImageId(2)), 0.0);
+    }
+
+    #[test]
+    fn smoothed_curves_come_from_one_series_and_stay_in_range() {
+        let caps = |_: ImageId| None;
+        let images: Vec<ImageId> = (1..=30).map(ImageId).collect();
+        let memo = QueryMemo::default();
+        let catalog = Catalog { images: &images, capture: &caps, memo: Some(&memo) };
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
+        let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
+        g.connect(src, tl, 0).unwrap();
+        g.connect(tl, exp, 0).unwrap();
+        g.node_mut(exp).unwrap().mode = Mode::Individual;
+        for (k, v) in [(1u64, 0.0f32), (10, 2.0), (20, 2.0), (30, 2.0)] {
+            g.node_mut(exp).unwrap().set_param("ev", ImageId(k), v);
+        }
+        let mut d = g.timelapse_data(tl).unwrap().clone();
+        d.keyframes = vec![ImageId(1), ImageId(10), ImageId(20), ImageId(30)];
+        d.smoothing = 0.9;
+        g.set_timelapse_data(tl, d);
+        let want = series(&[(0, 0.0), (9, 2.0), (19, 2.0), (29, 2.0)], 30, Interp::Pchip, Scale::Ev, 0.9);
+        for (i, w) in want.iter().enumerate() {
+            let got = g.resolved_node(exp, ImageId(i as u64 + 1), &catalog).unwrap().param("ev", ImageId(i as u64 + 1));
+            assert!((got - w).abs() < 1e-6 && got <= 2.0 + 1e-6, "{i}: {got} {w}");
+        }
+        assert_eq!(memo.curves.borrow().len(), 1, "one curve for the whole sequence");
+    }
+
+    #[test]
+    fn unknown_node_kinds_say_the_project_may_be_newer() {
+        let mut g = Graph::new();
+        let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
+        let mut v: serde_json::Value = serde_json::from_str(&g.to_json()).unwrap();
+        v["nodes"][tl.0.to_string()]["kind"] = serde_json::json!("FromTheFuture");
+        let err = Graph::from_json(&v.to_string()).unwrap_err().to_string();
+        assert!(err.contains("unknown variant") && err.contains("newer version of RawGraph"), "{err}");
+    }
+
+    #[test]
+    fn five_thousand_frames_resolve_quickly_with_a_shared_memo() {
+        let n = 5000u64;
+        let caps = |i: ImageId| Some(crate::CaptureInfo { captured_unix_ms: Some(((i.0 * 7919) % n) as i64 * 1000), ..Default::default() });
+        let images: Vec<ImageId> = (1..=n).map(ImageId).collect();
+        let memo = QueryMemo::default();
+        let catalog = Catalog { images: &images, capture: &caps, memo: Some(&memo) };
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
+        let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
+        g.connect(src, tl, 0).unwrap();
+        g.connect(tl, exp, 0).unwrap();
+        g.node_mut(exp).unwrap().mode = Mode::Individual;
+        let seq = g.timelapse_sequence(tl, &catalog);
+        let keys: Vec<ImageId> = seq.iter().copied().step_by(250).collect();
+        for (i, k) in keys.iter().enumerate() {
+            g.node_mut(exp).unwrap().set_param("ev", *k, (i as f32 * 0.7).sin());
+        }
+        let mut d = g.timelapse_data(tl).unwrap().clone();
+        d.keyframes = keys;
+        d.smoothing = 0.5;
+        g.set_timelapse_data(tl, d);
+        let start = std::time::Instant::now();
+        for image in &images {
+            let v = g.resolved_node(exp, *image, &catalog).unwrap().param("ev", *image);
+            assert!(v.is_finite());
+        }
+        let elapsed = start.elapsed();
+        eprintln!("5000 frames resolved in {elapsed:?}");
+        // Quadratic work (a sequence plan per frame) would take minutes here.
+        assert!(elapsed.as_secs() < 20, "{elapsed:?}");
+    }
 }
+

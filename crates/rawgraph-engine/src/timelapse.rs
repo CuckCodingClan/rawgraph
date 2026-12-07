@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use rawgraph_core::{Catalog, Graph, ImageId, NodeId, NodeKind, TimelapseData};
 use rawgraph_timelapse as tl;
 
-use crate::{CancelToken, EvalError, Evaluator, ImageProvider};
+use crate::{CancelToken, EvalError, Evaluator, ImageProvider, SharedQuery};
 
 /// What to analyse.
 #[derive(Clone, Debug)]
@@ -146,8 +146,10 @@ fn frames_of(graph: &Graph, provider: &dyn ImageProvider, request: &AnalysisRequ
 
 /// log2 luma of `image` at `node`; `Ok(None)` when it cannot be rendered (not in the collection,
 /// provider error); only cancelling is an error.
+#[allow(clippy::too_many_arguments)]
 fn measure_at(
     ev: &mut Evaluator,
+    query: &SharedQuery,
     graph: &Graph,
     node: NodeId,
     image: ImageId,
@@ -155,7 +157,7 @@ fn measure_at(
     cancel: &CancelToken,
     rect: Option<[f32; 4]>,
 ) -> Result<Option<f32>, EvalError> {
-    let result = ev.eval_image(graph, node, image, provider, cancel);
+    let result = ev.eval_image_shared(graph, node, image, provider, cancel, query);
     ev.retain_image(image);
     match result {
         Ok(img) => Ok(Some(tl::measure_luma(img.width(), img.height(), img.data(), rect))),
@@ -190,10 +192,11 @@ pub fn analyze_timelapse(
     let comp = tl::holy_grail(&evs, tl::HolyGrail { reference, rotate: data.hg_rotate, stretch: data.hg_stretch });
 
     let mut ev = Evaluator::new();
+    let query = ev.shared_query(provider);
     let (mut before, mut after) = (Vec::with_capacity(n), Vec::with_capacity(n));
     for (k, image) in images.iter().enumerate() {
-        before.push(measure_at(&mut ev, graph, before_node, *image, provider, cancel, data.reference_rect)?);
-        after.push(measure_at(&mut ev, graph, after_node, *image, provider, cancel, data.reference_rect)?);
+        before.push(measure_at(&mut ev, &query, graph, before_node, *image, provider, cancel, data.reference_rect)?);
+        after.push(measure_at(&mut ev, &query, graph, after_node, *image, provider, cancel, data.reference_rect)?);
         progress(k + 1, n);
     }
 
@@ -297,8 +300,11 @@ pub fn run_deflicker(
     let max_passes = options.max_passes.max(1);
     let mut work = graph.clone();
     let mut offsets = vec![0.0f32; images.len()];
+    let mut target: Vec<f32> = Vec::new();
     data.deflicker = true;
     let mut ev = Evaluator::new();
+    // Only the offsets change between passes, never the membership or the keyframe curves.
+    let query = ev.shared_query(provider);
     let (mut residual, mut passes) = (f32::INFINITY, 0usize);
     for pass in 0..max_passes {
         for (i, o) in images.iter().zip(&offsets) {
@@ -309,15 +315,19 @@ pub fn run_deflicker(
         }
         let mut measured = Vec::with_capacity(images.len());
         for (k, image) in images.iter().enumerate() {
-            measured.push(measure_at(&mut ev, &work, after_node, *image, provider, cancel, data.reference_rect)?.unwrap_or(f32::NAN));
+            measured.push(measure_at(&mut ev, &query, &work, after_node, *image, provider, cancel, data.reference_rect)?.unwrap_or(f32::NAN));
             progress(pass * images.len() + k + 1, max_passes * images.len());
         }
         passes += 1;
-        residual = tl::deflicker_residual(&measured, width);
+        // The target is fixed from the first measurement (no offsets yet) and kept for every pass.
+        if pass == 0 {
+            target = tl::deflicker_target(&measured, width);
+        }
+        residual = tl::deflicker_residual_to(&measured, &target);
         if tl::is_converged(residual, options.threshold_ev) || pass + 1 == max_passes {
             break;
         }
-        offsets = tl::deflicker_pass(&measured, &offsets, width);
+        offsets = tl::deflicker_step(&measured, &offsets, &target);
     }
     Ok(DeflickerRun {
         offsets: images.iter().copied().zip(offsets).collect(),
@@ -581,4 +591,46 @@ mod tests {
         assert_eq!(g.timelapse_source_of(tl2), Some(ts));
         assert!(g.validate().iter().all(|i| i.node != tl2));
     }
+
+    #[test]
+    fn deflicker_on_a_ramp_converges_with_a_fixed_target_and_keeps_the_ends() {
+        let n = 40;
+        // A steady brightening (+2 EV over the sequence) with flicker on top.
+        let gain: Vec<f32> = (0..n).map(|k| 0.05 * 2f32.powf(k as f32 * 2.0 / n as f32 + if k % 2 == 0 { 0.3 } else { -0.3 })).collect();
+        let p = Synth::new(gain.clone());
+        let (mut g, _, tl) = graph();
+        let mut data = g.timelapse_data(tl).unwrap().clone();
+        data.deflicker_width = 3.0;
+        g.set_timelapse_data(tl, data);
+        let run = run_deflicker(&g, &DeflickerOptions::new(tl), &p, &CancelToken::new(), &mut |_, _| {}).unwrap();
+        assert!(run.converged, "{}", run.residual);
+        // The ends are only corrected by the flicker (about 0.3 EV), never dragged flat.
+        let first = run.offsets[&Synth::id(0)];
+        let last = run.offsets[&Synth::id(n - 1)];
+        assert!(first.abs() < 0.6 && last.abs() < 0.6, "{first} {last}");
+        let mut data = g.timelapse_data(tl).unwrap().clone();
+        run.apply(&mut data);
+        g.set_timelapse_data(tl, data);
+        let mut ev = Evaluator::new();
+        let l: Vec<f32> = (0..n).map(|k| luma_of(&ev.eval_image(&g, tl, Synth::id(k), &p, &CancelToken::new()).unwrap()).log2()).collect();
+        let steps: Vec<f32> = l.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(steps.iter().all(|s| *s > 0.0 && *s < 0.15), "{steps:?}");
+        // The ramp survives: about +2 EV from the first to the last frame.
+        assert!((l[n - 1] - l[0] - 2.0 * (n - 1) as f32 / n as f32).abs() < 0.35, "{}", l[n - 1] - l[0]);
+    }
+
+    #[test]
+    fn analysing_five_thousand_frames_is_not_quadratic() {
+        let n = 5000;
+        let gain: Vec<f32> = (0..n).map(|k| 0.1 + (k % 5) as f32 * 0.01).collect();
+        let p = Synth::new(gain);
+        let (g, _, tl) = graph();
+        let start = std::time::Instant::now();
+        let a = analyze_timelapse(&g, &AnalysisRequest::new(tl), &p, &CancelToken::new(), &mut |_, _| {}).unwrap();
+        let elapsed = start.elapsed();
+        eprintln!("analysis of {n} frames took {elapsed:?}");
+        assert_eq!(a.frames.len(), n);
+        assert!(elapsed.as_secs() < 60, "{elapsed:?}");
+    }
 }
+

@@ -10,9 +10,27 @@ fn reflect(i: isize, n: usize) -> usize {
     (if m < n { m } else { 2 * n - 1 - m }) as usize
 }
 
+/// How a smoothing kernel sees past the first and last frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Edge {
+    /// Mirror the series (half-sample symmetric). Flattens a ramp at its ends.
+    Mirror,
+    /// Continue the series past its ends along a least-squares line through the first (last) few
+    /// frames: a straight ramp stays a ramp up to the ends, and a flickering end frame is not
+    /// taken as the truth.
+    #[default]
+    Linear,
+}
+
 /// Gaussian smoothing with standard deviation `sigma` frames; the ends are mirrored. `sigma <= 0` or
 /// non-finite returns the input. A constant series stays constant.
 pub fn gaussian_smooth(values: &[f32], sigma: f32) -> Vec<f32> {
+    gaussian_smooth_edge(values, sigma, Edge::Mirror)
+}
+
+/// [`gaussian_smooth`] with a choice of the edge treatment. With [`Edge::Linear`] a line stays exactly
+/// that line, ends included; beyond one series length the extension stays constant.
+pub fn gaussian_smooth_edge(values: &[f32], sigma: f32, edge: Edge) -> Vec<f32> {
     let n = values.len();
     if n == 0 || !sigma.is_finite() || sigma <= 0.0 {
         return values.to_vec();
@@ -21,13 +39,34 @@ pub fn gaussian_smooth(values: &[f32], sigma: f32) -> Vec<f32> {
     let radius = (sigma * 3.0).ceil() as isize;
     let kernel: Vec<f64> = (-radius..=radius).map(|k| (-(k as f64).powi(2) / (2.0 * sigma * sigma)).exp()).collect();
     let total: f64 = kernel.iter().sum();
+    // Edge lines: value at the end frame and slope per frame, from the nearest ~2 sigma frames.
+    let m = (((2.0 * sigma).ceil() as usize) + 1).clamp(3, n.max(3)).min(n);
+    let fit = |from: usize, to: usize| -> (f64, f64) {
+        let len = (to - from) as f64;
+        let mean_x = (from + to - 1) as f64 / 2.0;
+        let mean_y = values[from..to].iter().map(|v| *v as f64).sum::<f64>() / len;
+        let (mut sxy, mut sxx) = (0.0, 0.0);
+        for (k, v) in values[from..to].iter().enumerate() {
+            let dx = (from + k) as f64 - mean_x;
+            sxy += dx * (*v as f64 - mean_y);
+            sxx += dx * dx;
+        }
+        let slope = if sxx > 0.0 { sxy / sxx } else { 0.0 };
+        (mean_y + slope * ((if from == 0 { 0 } else { n - 1 }) as f64 - mean_x), slope)
+    };
+    let (left, right) = (fit(0, m), fit(n - m, n));
+    let at = |i: isize| -> f64 {
+        let last = (n - 1) as isize;
+        match edge {
+            Edge::Mirror => values[reflect(i, n)] as f64,
+            Edge::Linear if i < 0 => left.0 + left.1 * i as f64,
+            Edge::Linear if i > last => right.0 + right.1 * (i - last) as f64,
+            Edge::Linear => values[i as usize] as f64,
+        }
+    };
     (0..n)
         .map(|i| {
-            let s: f64 = kernel
-                .iter()
-                .enumerate()
-                .map(|(k, w)| w * values[reflect(i as isize + k as isize - radius, n)] as f64)
-                .sum();
+            let s: f64 = kernel.iter().enumerate().map(|(k, w)| w * at(i as isize + k as isize - radius)).sum();
             (s / total) as f32
         })
         .collect()
@@ -47,31 +86,41 @@ fn sanitize(values: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-/// Target luminance curve (log2 luma, EV): the measured curve smoothed over `width` frames (sigma).
+/// Target luminance curve (log2 luma, EV): the measured curve smoothed over `width` frames (sigma),
+/// with straight-line edges so a ramp keeps its slope up to the first and last frame.
 pub fn deflicker_target(measured: &[f32], width: f32) -> Vec<f32> {
-    gaussian_smooth(&sanitize(measured), width)
+    gaussian_smooth_edge(&sanitize(measured), width, Edge::Linear)
 }
 
-/// One deflicker pass. `measured` is the luminance (log2) of renderings that already contain
-/// `current_offsets` (EV); the result is `current + (target - measured)` per frame, so repeating the
-/// loop render, measure, pass converges even when the pixel response is not perfectly linear
-/// (clipping, tone mapping). Missing offsets count as 0; the result has `measured.len()` entries.
-pub fn deflicker_pass(measured: &[f32], current_offsets: &[f32], width: f32) -> Vec<f32> {
-    let target = deflicker_target(measured, width);
+/// One deflicker step towards a fixed `target`: `current + (target - measured)`. `measured` is the
+/// luminance (log2) of renderings that already contain `current_offsets` (EV). Fix the target once
+/// from the first measurement (`deflicker_target(m_0, width)`) and keep it for every pass: smoothing
+/// the already flattened curve again would make the target drift. Missing offsets count as 0.
+pub fn deflicker_step(measured: &[f32], current_offsets: &[f32], target: &[f32]) -> Vec<f32> {
     let measured = sanitize(measured);
     (0..measured.len())
         .map(|i| {
             let cur = current_offsets.get(i).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
-            cur + (target[i] - measured[i])
+            cur + (target.get(i).copied().filter(|v| v.is_finite()).unwrap_or(measured[i]) - measured[i])
         })
         .collect()
 }
 
-/// Largest |target - measured| in EV: what another pass would still change.
-pub fn deflicker_residual(measured: &[f32], width: f32) -> f32 {
-    let target = deflicker_target(measured, width);
+/// Largest |target - measured| in EV for a fixed target.
+pub fn deflicker_residual_to(measured: &[f32], target: &[f32]) -> f32 {
     let measured = sanitize(measured);
-    target.iter().zip(&measured).map(|(t, m)| (t - m).abs()).fold(0.0, f32::max)
+    measured.iter().zip(target).map(|(m, t)| (t - m).abs()).fold(0.0, f32::max)
+}
+
+/// One-shot pass: the target is the smoothed copy of `measured` itself (use [`deflicker_step`] with a
+/// fixed target when repeating).
+pub fn deflicker_pass(measured: &[f32], current_offsets: &[f32], width: f32) -> Vec<f32> {
+    deflicker_step(measured, current_offsets, &deflicker_target(measured, width))
+}
+
+/// Largest |target - measured| in EV when the target is the smoothed copy of `measured`.
+pub fn deflicker_residual(measured: &[f32], width: f32) -> f32 {
+    deflicker_residual_to(measured, &deflicker_target(measured, width))
 }
 
 /// True when `residual` is within `threshold` (a non-finite residual never is).
@@ -114,24 +163,44 @@ mod tests {
     }
 
     #[test]
-    fn pass_converges_on_linear_response() {
-        let truth: Vec<f32> = (0..40).map(|i| (i as f32 * 0.1).sin() + if i % 3 == 0 { 0.4 } else { 0.0 }).collect();
-        let mut offsets = vec![0.0f32; 40];
-        let mut last = f32::MAX;
-        for _ in 0..8 {
-            let measured: Vec<f32> = truth.iter().zip(&offsets).map(|(t, o)| t + o).collect();
-            let r = deflicker_residual(&measured, 3.0);
-            assert!(r <= last + 1e-6);
-            last = r;
-            offsets = deflicker_pass(&measured, &offsets, 3.0);
+    fn fixed_target_converges_and_the_ramp_ends_stay_put() {
+        // A rising ramp with flicker; the pixel response is slightly compressive (not linear).
+        let truth: Vec<f32> = (0..60).map(|i| i as f32 * 0.04 + if i % 2 == 0 { 0.3 } else { -0.3 } + if i % 7 == 0 { 0.2 } else { 0.0 }).collect();
+        let render = |offsets: &[f32]| -> Vec<f32> { truth.iter().zip(offsets).map(|(t, o)| t + 0.9 * o).collect() };
+        let mut offsets = vec![0.0f32; 60];
+        let m0 = render(&offsets);
+        let target = deflicker_target(&m0, 3.0);
+        // Straight-line edges: the target follows the ramp at both ends.
+        assert!((target[0] - 0.0).abs() < 0.2 && (target[59] - 59.0 * 0.04).abs() < 0.2, "{} {}", target[0], target[59]);
+        let mut residuals = Vec::new();
+        for _ in 0..6 {
+            let m = render(&offsets);
+            residuals.push(deflicker_residual_to(&m, &target));
+            offsets = deflicker_step(&m, &offsets, &target);
         }
-        let measured: Vec<f32> = truth.iter().zip(&offsets).map(|(t, o)| t + o).collect();
-        // Linear response: one pass lands on the first target; later passes only smooth that further.
-        let r = deflicker_residual(&measured, 3.0);
-        assert!(is_converged(r, 0.05), "residual {r}");
-        // The flicker is gone: neighbours differ little.
-        let max_step = measured.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
-        assert!(max_step < 0.2, "{max_step}");
+        assert!(residuals.windows(2).all(|w| w[1] <= w[0] + 1e-6), "{residuals:?}");
+        assert!(*residuals.last().unwrap() < DEFLICKER_THRESHOLD_EV / 4.0, "{residuals:?}");
+        // The ends were corrected by flicker only, not pulled flat: the end offsets stay small.
+        assert!(offsets[0].abs() < 0.5 && offsets[59].abs() < 0.5, "{} {}", offsets[0], offsets[59]);
+        let m = render(&offsets);
+        let max_step = m.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(max_step < 0.12, "{max_step}");
+        // The target never moved: a re-run on the corrected curve with the same target is a no-op.
+        let again = deflicker_step(&m, &offsets, &target);
+        assert!(again.iter().zip(&offsets).all(|(a, b)| (a - b).abs() < 0.03));
+    }
+
+    #[test]
+    fn linear_edges_keep_a_line_and_mirror_flattens_it() {
+        let ramp: Vec<f32> = (0..30).map(|i| i as f32 * 0.1).collect();
+        let lin = gaussian_smooth_edge(&ramp, 3.0, Edge::Linear);
+        assert!(lin.iter().zip(&ramp).all(|(a, b)| (a - b).abs() < 1e-4));
+        let mir = gaussian_smooth_edge(&ramp, 3.0, Edge::Mirror);
+        assert!((mir[0] - ramp[0]).abs() > 0.1 && (mir[29] - ramp[29]).abs() > 0.1);
+        assert_eq!(gaussian_smooth(&ramp, 3.0), mir);
+        let c = gaussian_smooth_edge(&[2.0; 5], 40.0, Edge::Linear);
+        assert!(c.iter().all(|v| (v - 2.0).abs() < 1e-4));
+        assert_eq!(gaussian_smooth_edge(&[1.0], 2.0, Edge::Linear).len(), 1);
     }
 
     #[test]
