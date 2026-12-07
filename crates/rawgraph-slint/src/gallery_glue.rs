@@ -193,10 +193,12 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |code| {
             let Some(ui) = weak.upgrade() else { return };
-            // The relink commands open a file dialog: they must not hold the context while it is open.
+            // The relink commands open a file dialog: they must not hold the context while it is open. They act
+            // on the tile that was right-clicked.
+            let index = ui.global::<GalleryState>().get_menu_index();
             match gallery::menu_action(code) {
-                Some(MenuAction::Locate) => return crate::relink::locate_viewed(&ui, &ctx),
-                Some(MenuAction::RelinkFolder) => return crate::relink::open_folder(&ui, &ctx),
+                Some(MenuAction::Locate) => return crate::relink::locate_tile(&ui, &ctx, index),
+                Some(MenuAction::RelinkFolder) => return crate::relink::open_folder(&ui, &ctx, index),
                 _ => {}
             }
             let mut c = ctx.borrow_mut();

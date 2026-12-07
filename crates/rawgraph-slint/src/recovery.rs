@@ -18,9 +18,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rawgraph_project::library::Library;
@@ -144,6 +143,20 @@ impl WriteJob {
         Self { rx }
     }
 
+    /// Waits up to `limit` for the thread (used when the program closes).
+    pub fn wait(&self, limit: Duration) -> Option<WriteResult> {
+        let started = Instant::now();
+        loop {
+            if let Some(r) = self.poll() {
+                return Some(r);
+            }
+            if started.elapsed() >= limit {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// `Some` once the thread is done; a thread that died gives an error result.
     pub fn poll(&self) -> Option<WriteResult> {
         match self.rx.try_recv() {
@@ -183,6 +196,28 @@ impl OwnFiles {
         }
         n
     }
+}
+
+/// The file `Project::save_recovery` will use for `project_path` (the project crate's naming), known before the
+/// write starts so the session lock can name it first. A test compares it with a real write.
+pub fn expected_recovery_file(dir: &Path, project_path: &Path) -> PathBuf {
+    let abs = std::path::absolute(project_path).unwrap_or_else(|_| project_path.to_path_buf());
+    let text = abs.to_string_lossy().into_owned();
+    let key = format!("path:{}", if cfg!(windows) { text.to_lowercase() } else { text });
+    let digest = blake3::hash(key.as_bytes()).to_hex();
+    dir.join(format!("recovery-{}.rgrecovery", &digest.as_str()[..32]))
+}
+
+/// Moves an unhandled crash copy out of the way of the file this session is about to write for the same
+/// project (the name only depends on the project path). The copy stays in the list under its new name.
+pub fn set_aside(info: &RecoveryInfo) -> std::io::Result<PathBuf> {
+    let stem = info.file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let target = info.file.with_file_name(format!("{stem}-kept{}.rgrecovery", info.saved_unix_ms));
+    if target.exists() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the kept copy exists already"));
+    }
+    std::fs::rename(&info.file, &target)?;
+    Ok(target)
 }
 
 // ------------------------------------------------------------------ naming
@@ -280,32 +315,50 @@ pub fn exe_name() -> String {
     std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default()
 }
 
+/// What the lock file says and whether it may still be written. The file is only ever written (or removed)
+/// while this mutex is held: the heartbeat thread and the UI thread share one temporary file name.
+struct LockState {
+    files: Vec<String>,
+    stopped: bool,
+}
+
 /// This session's lock: written at once and refreshed by a heartbeat thread.
 pub struct SessionLock {
     path: PathBuf,
-    files: Arc<Mutex<Vec<String>>>,
-    stop: Arc<AtomicBool>,
+    state: Arc<Mutex<LockState>>,
     pid: u32,
     exe: String,
 }
 
+fn guard(m: &Mutex<LockState>) -> std::sync::MutexGuard<'_, LockState> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl SessionLock {
     pub fn create(dir: &Path, key: &str) -> Result<Self, String> {
+        Self::create_with(dir, key, HEARTBEAT_EVERY)
+    }
+
+    pub fn create_with(dir: &Path, key: &str, every: Duration) -> Result<Self, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join(lock_file_name(key));
         let (pid, exe) = (std::process::id(), exe_name());
         write_lock(&path, &lock_text(pid, now_unix_ms(), &exe, &[])).map_err(|e| format!("{}: {e}", path.display()))?;
-        let lock = Self { path: path.clone(), files: Arc::new(Mutex::new(Vec::new())), stop: Arc::new(AtomicBool::new(false)), pid, exe: exe.clone() };
-        let (files, stop) = (lock.files.clone(), lock.stop.clone());
+        let lock = Self { path: path.clone(), state: Arc::new(Mutex::new(LockState { files: Vec::new(), stopped: false })), pid, exe: exe.clone() };
+        let state = lock.state.clone();
         let spawned = std::thread::Builder::new().name("rawgraph-heartbeat".into()).spawn(move || {
+            let step = Duration::from_millis(100).min(every);
             let mut waited = Duration::ZERO;
-            while !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(100));
-                waited += Duration::from_millis(100);
-                if waited >= HEARTBEAT_EVERY {
+            loop {
+                std::thread::sleep(step);
+                waited += step;
+                let g = guard(&state);
+                if g.stopped {
+                    break;
+                }
+                if waited >= every {
                     waited = Duration::ZERO;
-                    let list = files.lock().map(|f| f.clone()).unwrap_or_default();
-                    let _ = write_lock(&path, &lock_text(pid, now_unix_ms(), &exe, &list));
+                    let _ = write_lock(&path, &lock_text(pid, now_unix_ms(), &exe, &g.files));
                 }
             }
         });
@@ -315,13 +368,15 @@ impl SessionLock {
         Ok(lock)
     }
 
-    /// The recovery files this session owns right now.
-    pub fn set_files(&self, files: &[PathBuf]) {
+    /// The recovery files this session owns right now (file names). Nothing is written once the lock is released.
+    pub fn set_files(&self, files: &[PathBuf]) -> std::io::Result<()> {
         let names: Vec<String> = files.iter().filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-        if let Ok(mut f) = self.files.lock() {
-            f.clone_from(&names);
+        let mut g = guard(&self.state);
+        g.files = names;
+        if g.stopped {
+            return Ok(());
         }
-        let _ = write_lock(&self.path, &lock_text(self.pid, now_unix_ms(), &self.exe, &names));
+        write_lock(&self.path, &lock_text(self.pid, now_unix_ms(), &self.exe, &g.files))
     }
 
     pub fn file_name(&self) -> Option<String> {
@@ -330,14 +385,15 @@ impl SessionLock {
 
     /// Clean shutdown: stops the heartbeat and removes the lock.
     pub fn release(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        let mut g = guard(&self.state);
+        g.stopped = true;
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        guard(&self.state).stopped = true;
     }
 }
 
@@ -501,6 +557,96 @@ pub fn recover_into(lib: &mut Library, file: &Path) -> Result<(String, String), 
     Ok((copy.uuid().to_owned(), name))
 }
 
+/// Asks again, right before a copy is recovered or discarded, whether it is still an orphan of the list: the
+/// list is from the start of the program, and another program may own the same file since (the name only
+/// depends on the project path) or have rewritten it.
+pub fn still_orphan(dir: &Path, own_lock: &str, now_ms: i64, alive: &dyn Fn(u32, &str) -> Option<bool>, info: &RecoveryInfo) -> Result<RecoveryInfo, String> {
+    match scan_orphans(dir, own_lock, now_ms, alive).recoveries.into_iter().find(|r| r.file == info.file) {
+        Some(r) if r.saved_unix_ms == info.saved_unix_ms => Ok(r),
+        Some(_) => Err("This recovery copy was changed by another program after the list was made. Nothing was touched.".to_owned()),
+        None => Err("This recovery copy now belongs to a running session or is gone. Nothing was touched.".to_owned()),
+    }
+}
+
+/// One step of the recovery window, run on a worker thread (it loads and writes whole projects).
+#[derive(Clone, Debug)]
+pub enum Task {
+    Recover(RecoveryInfo),
+    Discard(RecoveryInfo),
+    /// Import a project package (the retry after an unfinished save was rolled back).
+    Import(PathBuf),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Recovered { id: String, name: String, discarded: Result<(), String> },
+    Discarded(Result<(), String>),
+    Imported { id: String, name: String },
+    /// An interrupted save lies beside the file: ask before it is rolled back.
+    Unfinished { file: PathBuf, retry: Retry },
+    /// The copy is not ours to touch any more.
+    Refused(String),
+    Failed(String),
+}
+
+pub struct Done {
+    /// The recovery file the step was about (to remove it from the list).
+    pub file: Option<PathBuf>,
+    pub outcome: Outcome,
+}
+
+pub fn run_task(task: &Task, lib_path: &Path, dir: &Path, own_lock: &str, now_ms: i64, alive: &dyn Fn(u32, &str) -> Option<bool>) -> Done {
+    match task {
+        Task::Discard(info) => {
+            let outcome = match still_orphan(dir, own_lock, now_ms, alive, info) {
+                Ok(_) => Outcome::Discarded(discard_recovery(&info.file).map_err(|e| e.to_string())),
+                Err(m) => Outcome::Refused(m),
+            };
+            Done { file: Some(info.file.clone()), outcome }
+        }
+        Task::Recover(info) => {
+            let outcome = (|| {
+                if let Err(m) = still_orphan(dir, own_lock, now_ms, alive, info) {
+                    return Outcome::Refused(m);
+                }
+                let mut lib = match Library::open(lib_path) {
+                    Ok(l) => l,
+                    Err(e) => return Outcome::Failed(format!("Cannot open the project library: {e}")),
+                };
+                match recover_into(&mut lib, &info.file) {
+                    // The copy is in the library now, so the recovery file goes at once: a second click or a
+                    // failure to open the copy cannot make a duplicate.
+                    Ok((id, name)) => Outcome::Recovered { id, name, discarded: discard_recovery(&info.file).map_err(|e| e.to_string()) },
+                    Err(RecoverError::Unfinished(file)) => Outcome::Unfinished { file, retry: Retry::Recovery(info.clone()) },
+                    Err(RecoverError::Other(m)) => Outcome::Failed(m),
+                }
+            })();
+            Done { file: Some(info.file.clone()), outcome }
+        }
+        Task::Import(package) => {
+            let outcome = (|| {
+                let mut lib = match Library::open(lib_path) {
+                    Ok(l) => l,
+                    Err(e) => return Outcome::Failed(format!("Cannot open the project library: {e}")),
+                };
+                match crate::projects::import_from(&mut lib, package) {
+                    Ok((id, name)) => Outcome::Imported { id, name },
+                    Err(m) => match unfinished_for(package) {
+                        Some(file) => Outcome::Unfinished { file, retry: Retry::Import(package.clone()) },
+                        None => Outcome::Failed(m),
+                    },
+                }
+            })();
+            Done { file: None, outcome }
+        }
+    }
+}
+
+/// The package whose load fails because of an interrupted save, if that is the reason.
+fn unfinished_for(file: &Path) -> Option<PathBuf> {
+    Project::load(file).err().and_then(|e| unfinished_of(&e).map(Path::to_path_buf))
+}
+
 // ------------------------------------------------------------------ unfinished save
 
 /// What to do again once an interrupted save has been rolled back.
@@ -508,8 +654,8 @@ pub fn recover_into(lib: &mut Library, file: &Path) -> Result<(String, String), 
 pub enum Retry {
     /// Importing this project package into the library.
     Import(PathBuf),
-    /// Recovering this recovery file.
-    Recovery(PathBuf),
+    /// Recovering this recovery copy.
+    Recovery(RecoveryInfo),
 }
 
 /// The project package whose import found an unfinished save (set by the import thread, taken by the UI).
@@ -518,10 +664,8 @@ static IMPORT_UNFINISHED: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Called by the import job after a failed import of `file`: remembers the file when the failure is an
 /// unfinished save, so the window can offer the rollback.
 pub fn note_import_failure(file: &Path) {
-    if let Err(e) = Project::load(file) {
-        if let (Some(f), Ok(mut slot)) = (unfinished_of(&e), IMPORT_UNFINISHED.lock()) {
-            *slot = Some(f.to_path_buf());
-        }
+    if let (Some(f), Ok(mut slot)) = (unfinished_for(file), IMPORT_UNFINISHED.lock()) {
+        *slot = Some(f);
     }
 }
 
@@ -535,6 +679,7 @@ pub fn take_import_unfinished() -> Option<PathBuf> {
 /// Everything one running program needs for its recovery copies.
 struct Session {
     dir: PathBuf,
+    lib_path: PathBuf,
     key: String,
     lock: Option<SessionLock>,
     own: OwnFiles,
@@ -545,8 +690,14 @@ struct Session {
 impl Session {
     fn publish_files(&self) {
         if let Some(l) = &self.lock {
-            l.set_files(&self.own.list());
+            if let Err(e) = l.set_files(&self.own.list()) {
+                eprintln!("recovery lock: {e}");
+            }
         }
+    }
+
+    fn own_lock(&self) -> String {
+        self.lock.as_ref().and_then(SessionLock::file_name).unwrap_or_default()
     }
 }
 
@@ -557,6 +708,10 @@ struct State {
     scan: Option<Receiver<Orphans>>,
     items: Vec<RecoveryInfo>,
     unfinished: Option<(PathBuf, Retry)>,
+    /// The one running step of the window (recover, discard, import retry) and its answer, kept until the
+    /// context is free to show it.
+    work: Option<Receiver<Done>>,
+    done: Option<Done>,
 }
 
 thread_local! {
@@ -578,6 +733,16 @@ fn recovery_dir() -> Option<PathBuf> {
     STATE.with(|s| s.borrow().session.as_ref().map(|x| x.dir.clone()))
 }
 
+/// Menu: Recover unsaved projects... shows the window again (after "Later").
+pub fn reopen(ui: &MainWindow) {
+    let Some(dir) = recovery_dir() else { return ui.set_status("Recovery copies are not available".into()) };
+    if STATE.with(|s| s.borrow().items.is_empty()) {
+        return ui.set_status("No recovery copies are waiting".into());
+    }
+    push_items(ui, &dir);
+    ui.global::<RecoveryUi>().set_open(true);
+}
+
 /// Opens the "Unfinished save" window for `file`.
 pub fn ask_unfinished(ui: &MainWindow, file: PathBuf, retry: Retry) {
     let g = ui.global::<UnfinishedUi>();
@@ -587,84 +752,198 @@ pub fn ask_unfinished(ui: &MainWindow, file: PathBuf, retry: Retry) {
     STATE.with(|s| s.borrow_mut().unfinished = Some((file, retry)));
 }
 
-fn recover_item(ui: &MainWindow, ctx: &Shared, index: usize) {
-    let (Some(info), Some(dir)) = (STATE.with(|s| s.borrow().items.get(index).cloned()), recovery_dir()) else { return };
-    recover_file(ui, ctx, &info.file, &dir);
+fn step_running() -> bool {
+    STATE.with(|s| {
+        let s = s.borrow();
+        s.work.is_some() || s.done.is_some()
+    })
 }
 
-fn recover_file(ui: &MainWindow, ctx: &Shared, file: &Path, dir: &Path) {
-    let Ok(mut c) = ctx.try_borrow_mut() else { return };
-    // The open project's own edits are written first; the recovered copy becomes a project of its own.
-    if let Err(e) = c.app.flush() {
-        return ui.set_status(e.into());
+/// Starts one step on a worker thread. False (with a message) when another step is still running.
+fn spawn_task(ui: &MainWindow, task: Task, text: &str) -> bool {
+    if step_running() {
+        ui.set_status("Another recovery step is still running".into());
+        return false;
     }
-    match recover_into(&mut c.app.library, file) {
-        Ok((id, name)) => {
-            if let Err(e) = c.app.open(&id, &name) {
-                return crate::graph_glue::say(ui, &mut c, format!("Recovered, but cannot open the copy: {e}"));
-            }
-            crate::show_project(ui, &mut c);
-            crate::projects::refresh(ui, &c);
-            let discarded = discard_recovery(file);
-            STATE.with(|s| s.borrow_mut().items.retain(|i| i.file != file));
-            push_items(ui, dir);
-            let text = match discarded {
-                Ok(()) => format!("Recovered \"{name}\" as a project of the library"),
-                Err(e) => format!("Recovered \"{name}\"; the recovery copy could not be removed: {e}"),
-            };
-            crate::graph_glue::say(ui, &mut c, text);
-        }
-        Err(RecoverError::Unfinished(f)) => {
-            drop(c);
-            ask_unfinished(ui, f, Retry::Recovery(file.to_path_buf()));
-        }
-        Err(RecoverError::Other(m)) => crate::graph_glue::say(ui, &mut c, m),
+    let Some((lib_path, dir, own_lock)) = STATE.with(|s| s.borrow().session.as_ref().map(|x| (x.lib_path.clone(), x.dir.clone(), x.own_lock()))) else { return false };
+    let (tx, rx) = channel();
+    let spawned = std::thread::Builder::new().name("rawgraph-recovery-step".into()).spawn(move || {
+        let _ = tx.send(run_task(&task, &lib_path, &dir, &own_lock, now_unix_ms(), &process_alive));
+    });
+    if spawned.is_err() {
+        ui.set_status("Cannot start the background step".into());
+        return false;
     }
+    STATE.with(|s| s.borrow_mut().work = Some(rx));
+    ui.set_status(text.into());
+    true
 }
 
-fn discard_item(ui: &MainWindow, ctx: &Shared, index: usize) {
-    let (Some(info), Some(dir)) = (STATE.with(|s| s.borrow().items.get(index).cloned()), recovery_dir()) else { return };
-    let text = match discard_recovery(&info.file) {
-        Ok(()) => "Discarded the recovery copy".to_owned(),
-        Err(e) => format!("Cannot discard it: {e}"),
+/// Recover: the open project's own edits are written first, then the copy is loaded and added to the library
+/// on a worker; `tick` opens the result.
+fn start_recover(ui: &MainWindow, ctx: &Shared, info: RecoveryInfo) -> bool {
+    if step_running() {
+        ui.set_status("Another recovery step is still running".into());
+        return false;
+    }
+    let Ok(mut c) = ctx.try_borrow_mut() else {
+        ui.set_status("Busy - try again in a moment".into());
+        return false;
     };
-    STATE.with(|s| s.borrow_mut().items.retain(|i| i.file != info.file));
-    push_items(ui, &dir);
-    if let Ok(mut c) = ctx.try_borrow_mut() {
-        crate::graph_glue::say(ui, &mut c, text);
+    if let Err(e) = c.app.flush() {
+        ui.set_status(e.into());
+        return false;
+    }
+    drop(c);
+    spawn_task(ui, Task::Recover(info), "Recovering...")
+}
+
+fn recover_item(ui: &MainWindow, ctx: &Shared, index: usize) {
+    if let Some(info) = STATE.with(|s| s.borrow().items.get(index).cloned()) {
+        start_recover(ui, ctx, info);
+    }
+}
+
+fn discard_item(ui: &MainWindow, index: usize) {
+    if let Some(info) = STATE.with(|s| s.borrow().items.get(index).cloned()) {
+        spawn_task(ui, Task::Discard(info), "Discarding...");
+    }
+}
+
+/// Shows the answer of a finished step (UI thread, context free).
+fn finish(ui: &MainWindow, c: &mut crate::Ctx, dir: &Path, done: Done) {
+    let forget = |file: &Option<PathBuf>| {
+        if let Some(f) = file {
+            STATE.with(|s| s.borrow_mut().items.retain(|i| &i.file != f));
+            push_items(ui, dir);
+        }
+    };
+    match done.outcome {
+        Outcome::Recovered { id, name, discarded } => {
+            forget(&done.file);
+            let tail = match discarded {
+                Ok(()) => String::new(),
+                Err(e) => format!("; the recovery copy could not be removed: {e}"),
+            };
+            if let Err(e) = c.app.open(&id, &name) {
+                return crate::graph_glue::say(ui, c, format!("Recovered \"{name}\" into the library, but cannot open it: {e}{tail}"));
+            }
+            crate::show_project(ui, c);
+            crate::projects::refresh(ui, c);
+            crate::graph_glue::say(ui, c, format!("Recovered \"{name}\" as a project of the library{tail}"));
+        }
+        Outcome::Discarded(r) => {
+            forget(&done.file);
+            let text = match r {
+                Ok(()) => "Discarded the recovery copy".to_owned(),
+                Err(e) => format!("Cannot discard it: {e}"),
+            };
+            crate::graph_glue::say(ui, c, text);
+        }
+        Outcome::Imported { id: _, name } => {
+            crate::projects::refresh(ui, c);
+            crate::graph_glue::say(ui, c, format!("Imported {name} into the library"));
+        }
+        Outcome::Unfinished { file, retry } => ask_unfinished(ui, file, retry),
+        Outcome::Refused(m) => {
+            forget(&done.file);
+            crate::graph_glue::say(ui, c, m);
+        }
+        Outcome::Failed(m) => crate::graph_glue::say(ui, c, m),
     }
 }
 
 fn unfinished_recover(ui: &MainWindow, ctx: &Shared) {
     let Some((file, retry)) = STATE.with(|s| s.borrow().unfinished.clone()) else { return };
     let g = ui.global::<UnfinishedUi>();
+    // The retry needs the one worker: if it is busy the window stays open and nothing is rolled back yet.
+    if step_running() {
+        g.set_error("Another step is still running. Try again in a moment.".into());
+        return;
+    }
     if let Err(e) = Project::recover_unfinished_save(&file) {
         g.set_error(e.to_string().into());
         return;
     }
     STATE.with(|s| s.borrow_mut().unfinished = None);
     g.set_open(false);
-    let Ok(mut c) = ctx.try_borrow_mut() else { return };
-    crate::graph_glue::say(ui, &mut c, format!("Recovered an interrupted save of {}", file.display()));
+    if let Ok(mut c) = ctx.try_borrow_mut() {
+        crate::graph_glue::say(ui, &mut c, format!("Recovered an interrupted save of {}", file.display()));
+    }
     match retry {
-        Retry::Import(package) => match crate::projects::import_from(&mut c.app.library, &package) {
-            Ok((_, name)) => {
-                crate::projects::refresh(ui, &c);
-                crate::graph_glue::say(ui, &mut c, format!("Imported {name} into the library"));
-            }
-            Err(e) => crate::graph_glue::say(ui, &mut c, e),
-        },
-        Retry::Recovery(file) => {
-            drop(c);
-            if let Some(dir) = recovery_dir() {
-                recover_file(ui, ctx, &file, &dir);
-            }
+        Retry::Import(package) => {
+            spawn_task(ui, Task::Import(package), "Importing...");
+        }
+        Retry::Recovery(info) => {
+            start_recover(ui, ctx, info);
         }
     }
 }
 
-/// Reads the answer of the start-up scan, writes the copies that are due, and removes the session's own copies
-/// once the project is saved (500 ms timer).
+/// Whether this program's window has the keyboard focus (falls back to "not minimised").
+fn window_focused(ui: &MainWindow) -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    ui.window().with_winit_window(|w| w.has_focus()).unwrap_or_else(|| !ui.window().is_minimized())
+}
+
+/// What `tick` needs to start one write.
+struct WriteStart {
+    dir: PathBuf,
+    key: String,
+    reference: PathBuf,
+    token: u64,
+}
+
+/// Starts the write: first the session lock learns the file's name (so a crash during the write still
+/// protects the file from a second program), then the thread runs.
+fn begin_write(ui: &MainWindow, c: &crate::Ctx, w: &WriteStart) {
+    let Some(project) = c.app.project.as_ref() else { return };
+    let expected = expected_recovery_file(&w.dir, &w.reference);
+    let fail = |text: &str| {
+        STATE.with(|s| {
+            if let Some(session) = s.borrow_mut().session.as_mut() {
+                session.sched.started(w.token);
+                session.sched.finished(Instant::now(), false);
+            }
+        });
+        eprintln!("recovery copy: {text}");
+    };
+    if STATE.with(|s| s.borrow().session.as_ref().is_none_or(|x| x.lock.is_none())) {
+        // Without a lock a second program would take the copies for a crash's: write none.
+        return fail("no session lock");
+    }
+    // A crash copy of this very project that was not handled yet is never overwritten (nor discarded later).
+    let clash = STATE.with(|s| s.borrow().items.iter().find(|i| i.file == expected).cloned());
+    if let Some(info) = clash {
+        match set_aside(&info) {
+            Ok(moved) => {
+                STATE.with(|s| {
+                    for i in &mut s.borrow_mut().items {
+                        if i.file == info.file {
+                            i.file.clone_from(&moved);
+                        }
+                    }
+                });
+                push_items(ui, &w.dir);
+            }
+            Err(e) => {
+                ui.set_status(format!("A recovery copy of an earlier crash is waiting (File > Recover unsaved projects). No new copy is written: {e}").into());
+                return fail("the earlier copy could not be moved");
+            }
+        }
+    }
+    STATE.with(|s| {
+        if let Some(session) = s.borrow_mut().session.as_mut() {
+            session.own.add(expected);
+            session.publish_files();
+            session.job = Some(WriteJob::start(project.clone(), w.dir.clone(), Some(w.reference.clone()), w.key.clone()));
+            session.sched.started(w.token);
+        }
+    });
+}
+
+/// Reads the answers of the start-up scan and of the window's step, writes the copies that are due, and
+/// removes the session's own copies once the project is saved (500 ms timer).
 fn tick(ui: &MainWindow, ctx: &Shared) {
     // The start-up scan.
     let scanned = STATE.with(|s| {
@@ -692,13 +971,33 @@ fn tick(ui: &MainWindow, ctx: &Shared) {
             }
         }
     }
+    // The answer of the running step: kept until the context is free.
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let answer = match s.work.as_ref().map(Receiver::try_recv) {
+            Some(Ok(d)) => Some(d),
+            Some(Err(TryRecvError::Disconnected)) => Some(Done { file: None, outcome: Outcome::Failed("The recovery step stopped unexpectedly".to_owned()) }),
+            _ => None,
+        };
+        if let Some(d) = answer {
+            s.work = None;
+            s.done = Some(d);
+        }
+    });
+    if STATE.with(|s| s.borrow().done.is_some()) {
+        if let (Ok(mut c), Some(dir)) = (ctx.try_borrow_mut(), recovery_dir()) {
+            if let Some(done) = STATE.with(|s| s.borrow_mut().done.take()) {
+                finish(ui, &mut c, &dir, done);
+            }
+        }
+    }
     // Copies of unsaved work.
     let Ok(c) = ctx.try_borrow() else { return };
     let (dirty, token) = (c.app.dirty, c.app.token);
-    let focused = !ui.window().is_minimized();
-    STATE.with(|s| {
+    let focused = window_focused(ui);
+    let start = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let Some(session) = s.session.as_mut() else { return };
+        let session = s.session.as_mut()?;
         if let Some(job) = &session.job {
             if let Some(result) = job.poll() {
                 session.job = None;
@@ -716,19 +1015,20 @@ fn tick(ui: &MainWindow, ctx: &Shared) {
             }
         }
         let due = session.sched.due(Tick { now: Instant::now(), dirty, token, focused });
-        if due && session.job.is_none() {
-            if let Some(p) = c.app.project.as_ref() {
-                let reference = recovery_ref(&session.dir, p.uuid(), &c.app.name);
-                session.job = Some(WriteJob::start(p.clone(), session.dir.clone(), Some(reference), session.key.clone()));
-                session.sched.started(token);
-            }
-        }
         // Saved: the copies of this session are not needed any more.
         if !dirty && session.job.is_none() && !session.own.is_empty() {
             session.own.discard_all();
             session.publish_files();
         }
+        if !(due && session.job.is_none()) {
+            return None;
+        }
+        let p = c.app.project.as_ref()?;
+        Some(WriteStart { dir: session.dir.clone(), key: session.key.clone(), reference: recovery_ref(&session.dir, p.uuid(), &c.app.name), token })
     });
+    if let Some(w) = start {
+        begin_write(ui, &c, &w);
+    }
 }
 
 /// Starts the recovery guard: the session lock, the start-up scan for crashed sessions, and the timer that
@@ -746,7 +1046,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared, library_path: &Path) -> slint::Tim
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.scan = spawned.is_ok().then_some(rx);
-        s.session = Some(Session { dir, key, lock, own: OwnFiles::default(), sched: Scheduler::default(), job: None });
+        s.session = Some(Session { dir, lib_path: library_path.to_path_buf(), key, lock, own: OwnFiles::default(), sched: Scheduler::default(), job: None });
     });
 
     let g = ui.global::<RecoveryUi>();
@@ -759,10 +1059,10 @@ pub fn install(ui: &MainWindow, ctx: &Shared, library_path: &Path) -> slint::Tim
         }
     });
     g.on_discard({
-        let (w, c) = (ui.as_weak(), ctx.clone());
+        let w = ui.as_weak();
         move |i| {
             if let Some(ui) = w.upgrade() {
-                discard_item(&ui, &c, usize::try_from(i).unwrap_or(usize::MAX));
+                discard_item(&ui, usize::try_from(i).unwrap_or(usize::MAX));
             }
         }
     });
@@ -804,11 +1104,16 @@ pub fn install(ui: &MainWindow, ctx: &Shared, library_path: &Path) -> slint::Tim
     timer
 }
 
-/// Called when the window closed. A clean close (nothing unsaved) removes this session's recovery copies; the
-/// lock goes either way.
+/// Called when the window closed. A running write is waited for (about 5 s) and counted as this session's
+/// file; a clean close (nothing unsaved) removes this session's recovery copies; the lock goes either way.
 pub fn shutdown(clean: bool) {
     STATE.with(|s| {
         if let Some(session) = s.borrow_mut().session.as_mut() {
+            if let Some(job) = session.job.take() {
+                if let Some(Ok(file)) = job.wait(Duration::from_secs(5)).map(|r| r.file) {
+                    session.own.add(file);
+                }
+            }
             if clean {
                 session.own.discard_all();
             }
@@ -1083,7 +1388,7 @@ mod tests {
         let info = read_lock(&path).unwrap();
         assert_eq!(info.pid, std::process::id());
         let rec = Project::new().save_recovery(&tmp, None, "k-1").unwrap();
-        lock.set_files(std::slice::from_ref(&rec));
+        lock.set_files(std::slice::from_ref(&rec)).unwrap();
         assert_eq!(read_lock(&path).unwrap().files, vec![rec.file_name().unwrap().to_string_lossy().into_owned()]);
         // This very process protects its own recovery file from the start-up scan.
         let found = scan_orphans(&tmp, &lock.file_name().unwrap(), now_unix_ms(), &process_alive);
@@ -1125,6 +1430,147 @@ mod tests {
         assert_eq!(take_import_unfinished(), None);
         // Nothing to roll back on a healthy file.
         assert!(!Project::recover_unfinished_save(&ok).unwrap());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // ---- review fixes: names, rechecks, steps, lock writes
+
+    #[test]
+    fn the_file_name_is_known_before_the_write_and_matches_it() {
+        let tmp = scratch("expected");
+        let dir = tmp.join("recovery");
+        let reference = recovery_ref(&dir, "uuid-1", "Wedding");
+        let expected = expected_recovery_file(&dir, &reference);
+        let written = Project::new().save_recovery(&dir, Some(&reference), "k").unwrap();
+        assert_eq!(expected, written);
+        let other = expected_recovery_file(&dir, &recovery_ref(&dir, "uuid-2", "Wedding"));
+        assert_ne!(expected, other);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_write_can_be_waited_for() {
+        let tmp = scratch("waitjob");
+        let dir = tmp.join("recovery");
+        let job = WriteJob::start(Project::new(), dir.clone(), Some(recovery_ref(&dir, "u", "P")), "k".into());
+        let file = job.wait(Duration::from_secs(30)).expect("finished").file.unwrap();
+        assert!(file.exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn orphan(dir: &Path, name: &str) -> RecoveryInfo {
+        Project::new().save_recovery(dir, Some(&dir.join("projects").join("u").join(format!("{name}.rawgraph"))), "k").unwrap();
+        list_recoveries(dir).into_iter().find(|i| recovery_title(i) == name).unwrap()
+    }
+
+    #[test]
+    fn recover_and_discard_ask_again_and_leave_foreign_or_changed_copies_alone() {
+        let tmp = scratch("recheck");
+        let dir = tmp.join("recovery");
+        let lib_path = tmp.join("projects.sqlite3");
+        let info = orphan(&dir, "Job");
+        // Another running session now owns the file: nothing is touched.
+        lock_for(&dir, "other", 77, NOW, &[&info.file]);
+        for task in [Task::Discard(info.clone()), Task::Recover(info.clone())] {
+            let done = run_task(&task, &lib_path, &dir, "mine.lock", NOW, &alive);
+            assert!(matches!(done.outcome, Outcome::Refused(_)), "{:?}", done.outcome);
+            assert!(info.file.exists(), "the live copy of the other session stays");
+        }
+        assert!(Library::open(&lib_path).unwrap().list().unwrap().is_empty(), "nothing was recovered");
+        // The owner is gone: the copy is an orphan again.
+        // The file was rewritten after the list was made: refused as well.
+        let mut stale = info.clone();
+        stale.saved_unix_ms -= 5;
+        let done = run_task(&Task::Discard(stale), &lib_path, &dir, "mine.lock", NOW, &dead);
+        assert!(matches!(done.outcome, Outcome::Refused(ref m) if m.contains("changed")), "{:?}", done.outcome);
+        assert!(info.file.exists());
+        // Discard of a real orphan works once; the second click finds it gone.
+        let done = run_task(&Task::Discard(info.clone()), &lib_path, &dir, "mine.lock", NOW, &dead);
+        assert_eq!(done.outcome, Outcome::Discarded(Ok(())));
+        assert!(!info.file.exists());
+        let again = run_task(&Task::Discard(info.clone()), &lib_path, &dir, "mine.lock", NOW, &dead);
+        assert!(matches!(again.outcome, Outcome::Refused(_)));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_recovered_copy_is_in_the_library_and_the_recovery_file_is_gone_at_once() {
+        let tmp = scratch("recover-step");
+        let dir = tmp.join("recovery");
+        let lib_path = tmp.join("projects.sqlite3");
+        let info = orphan(&dir, "Job");
+        let done = run_task(&Task::Recover(info.clone()), &lib_path, &dir, "mine.lock", NOW, &dead);
+        match done.outcome {
+            Outcome::Recovered { name, discarded, .. } => {
+                assert_eq!(name, "Job (recovered)");
+                assert_eq!(discarded, Ok(()));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!info.file.exists(), "a second click cannot make a duplicate");
+        assert_eq!(Library::open(&lib_path).unwrap().list().unwrap().len(), 1);
+        let again = run_task(&Task::Recover(info), &lib_path, &dir, "mine.lock", NOW, &dead);
+        assert!(matches!(again.outcome, Outcome::Refused(_)));
+        assert_eq!(Library::open(&lib_path).unwrap().list().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_import_retry_imports_or_reports() {
+        let tmp = scratch("import-step");
+        let lib_path = tmp.join("projects.sqlite3");
+        let pkg = tmp.join("pack.rawgraph");
+        Project::new().save(&pkg).unwrap();
+        let done = run_task(&Task::Import(pkg), &lib_path, &tmp.join("recovery"), "x", NOW, &dead);
+        assert!(matches!(done.outcome, Outcome::Imported { ref name, .. } if name == "pack"), "{:?}", done.outcome);
+        let missing = run_task(&Task::Import(tmp.join("nope.rawgraph")), &lib_path, &tmp.join("recovery"), "x", NOW, &dead);
+        assert!(matches!(missing.outcome, Outcome::Failed(_)));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn an_unhandled_crash_copy_is_set_aside_and_stays_listed() {
+        let tmp = scratch("aside");
+        let dir = tmp.join("recovery");
+        let info = orphan(&dir, "Job");
+        let moved = set_aside(&info).unwrap();
+        assert!(!info.file.exists() && moved.exists());
+        let listed = list_recoveries(&dir);
+        assert_eq!(listed.len(), 1, "the kept copy is still offered");
+        assert_eq!((listed[0].file.clone(), listed[0].saved_unix_ms), (moved.clone(), info.saved_unix_ms));
+        // The name this session writes is free again, and a second set-aside of the same time does not clobber.
+        assert!(!expected_recovery_file(&dir, &dir.join("projects").join("u").join("Job.rawgraph")).exists());
+        std::fs::write(&info.file, "x").unwrap();
+        assert!(set_aside(&info).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn nothing_is_written_to_the_lock_after_release_and_writers_never_collide() {
+        let tmp = scratch("lockrace");
+        let lock = Arc::new(SessionLock::create_with(&tmp, "race", Duration::from_millis(5)).unwrap());
+        let path = tmp.join(lock.file_name().unwrap());
+        let workers: Vec<_> = (0..3)
+            .map(|n| {
+                let lock = lock.clone();
+                let f = tmp.join(format!("recovery-{n}.rgrecovery"));
+                std::thread::spawn(move || {
+                    for _ in 0..150 {
+                        lock.set_files(std::slice::from_ref(&f)).expect("no collision on the temporary file");
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        assert!(read_lock(&path).is_some(), "always a complete file");
+        lock.release();
+        assert!(!path.exists());
+        std::thread::sleep(Duration::from_millis(60));
+        lock.set_files(&[]).unwrap();
+        assert!(!path.exists(), "the heartbeat and later calls do not bring the lock back");
+        assert!(std::fs::read_dir(&tmp).unwrap().flatten().all(|e| !e.path().to_string_lossy().ends_with(".tmp")));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

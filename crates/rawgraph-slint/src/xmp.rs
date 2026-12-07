@@ -368,6 +368,11 @@ pub fn probe_due(probed: Option<&(String, usize)>, uuid: &str, images: usize, di
     !busy && images > 0 && !dismissed.contains(uuid) && probed.is_none_or(|(u, n)| u != uuid || *n != images)
 }
 
+/// A finished read may only be applied to the project it was started for (image ids repeat between projects).
+pub fn same_project(started_for: &str, current: Option<&str>) -> bool {
+    current == Some(started_for)
+}
+
 // ------------------------------------------------------------------ glue (UI thread)
 
 struct Probe {
@@ -377,8 +382,9 @@ struct Probe {
 
 #[derive(Default)]
 struct State {
-    /// The import the dialog started.
+    /// The import the dialog started, and the project (uuid) it reads for.
     job: Option<XmpJob>,
+    job_uuid: String,
     /// The quiet look for the banner.
     probe: Option<Probe>,
     offer: Option<(String, XmpFound)>,
@@ -424,7 +430,12 @@ fn start(ui: &MainWindow, ctx: &Shared) {
     g.set_frac(frac);
     g.set_progress_text(text.into());
     g.set_running(true);
-    STATE.with(|s| s.borrow_mut().job = Some(job));
+    let uuid = p.uuid().to_owned();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.job = Some(job);
+        s.job_uuid = uuid;
+    });
 }
 
 /// Applies what a finished read found; returns the summary.
@@ -499,10 +510,13 @@ fn tick(ui: &MainWindow, ctx: &Shared) {
     });
     if let Some((result, elapsed)) = finished {
         g.set_running(false);
+        let started_for = STATE.with(|s| s.borrow().job_uuid.clone());
         match result {
             Ok(JobResult::Done(found)) => {
                 if let Ok(mut c) = ctx.try_borrow_mut() {
-                    if let Some(summary) = apply_found(ui, &mut c, &found) {
+                    if !same_project(&started_for, c.app.project.as_ref().map(|p| p.uuid())) {
+                        show_message(ui, "The project was switched while the files were read. Nothing was changed.");
+                    } else if let Some(summary) = apply_found(ui, &mut c, &found) {
                         show_summary(ui, &summary, Some(elapsed));
                     }
                 }
@@ -1022,6 +1036,7 @@ mod tests {
         assert!(!probe_due(None, "p", 0, &none, false));
         assert!(!probe_due(None, "p", 3, &dismissed, false));
         assert!(!probe_due(None, "p", 3, &none, true));
+        assert!(same_project("p", Some("p")) && !same_project("p", Some("q")) && !same_project("p", None));
         let seen = ("p".to_owned(), 3);
         assert!(!probe_due(Some(&seen), "p", 3, &none, false));
         assert!(probe_due(Some(&seen), "p", 4, &none, false), "the image list changed");

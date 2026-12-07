@@ -59,6 +59,7 @@ pub static MENUS: &[Menu] = &[
             off("file.open-folder", "Open folder…", ""),
             off("file.import", "Import…", ""),
             act("file.import-xmp", "Import ratings and keywords from XMP…", ""),
+            act("file.recovery", "Recover unsaved projects…", ""),
             act("file.export", "Export…", "Ctrl+E"),
             act("file.run-export", "Run Export nodes…", ""),
             off("file.rename-files", "Rename files…", ""),
@@ -169,6 +170,7 @@ pub enum Action {
     RunExport,
     ImportXmp,
     History,
+    Recovery,
 }
 
 /// The pure dispatch table: menu id -> command (`None` for disabled or unknown ids).
@@ -206,6 +208,7 @@ pub fn parse(id: &str) -> Option<Action> {
         "file.run-export" => Action::RunExport,
         "file.import-xmp" => Action::ImportXmp,
         "edit.history" => Action::History,
+        "file.recovery" => Action::Recovery,
         _ => return None,
     })
 }
@@ -285,6 +288,10 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::xmp::open(ui);
         return;
     }
+    if action == Action::Recovery {
+        crate::recovery::reopen(ui);
+        return;
+    }
     // The window reads the project itself.
     if action == Action::History {
         crate::revisions::open(ui, ctx);
@@ -293,7 +300,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
-        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ImportXmp | Action::History => {}
+        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ImportXmp | Action::History | Action::Recovery => {}
         Action::Export => crate::export::open(ui, c),
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::MaskOverlay => crate::overlay::toggle(ui, c),

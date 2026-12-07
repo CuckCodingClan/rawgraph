@@ -7,6 +7,7 @@
 //! Save writes it.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rawgraph_core::ImageId;
@@ -46,11 +47,14 @@ pub fn locate(project: &mut Project, id: ImageId, path: &Path, force: bool) -> R
 pub struct FolderPreview {
     /// Missing entries under the old folder.
     pub missing_total: usize,
-    /// Of those, how many exist under the new folder.
+    /// Of those, how many exist under the new folder (and are the same file).
     pub missing_found: usize,
-    /// Entries under the old folder that are not missing but would be re-pointed too (`Project::relink_folder`
-    /// moves every entry below the old folder whose file exists at the new place).
+    /// Entries under the old folder that are not missing but would be re-pointed too (every entry below the old
+    /// folder whose file exists at the new place is moved).
     pub also_moved: usize,
+    /// Files with the right name at the new place whose size or content is not the project's: another shooting
+    /// with the same file names. They are left out.
+    pub different: usize,
 }
 
 impl FolderPreview {
@@ -63,57 +67,145 @@ impl FolderPreview {
         self.missing_found > 0
     }
 
-    /// The warning under it (empty when there is none).
+    /// The warnings under it (empty when there are none).
     pub fn note(&self) -> String {
+        let mut parts = Vec::new();
         if self.also_moved > 0 {
-            format!("{} more image(s) below the old folder whose file is not missing would be re-pointed too.", self.also_moved)
-        } else {
-            String::new()
+            parts.push(format!("{} more image(s) below the old folder whose file is not missing would be re-pointed too.", self.also_moved));
         }
+        if self.different > 0 {
+            parts.push(format!("{} file(s) there have the same name but another size or content than the project's and are left out.", self.different));
+        }
+        parts.join(" ")
     }
 
     /// Relink is offered when the check found something to move.
     pub fn can_apply(&self) -> bool {
         self.missing_found > 0 || self.also_moved > 0
     }
-}
 
-/// Computes the preview on a copy of the project.
-pub fn folder_preview(project: &Project, old: &Path, new: &Path) -> FolderPreview {
-    let missing_ids: Vec<ImageId> = project.images().iter().filter(|e| e.missing && under(&e.path, old)).map(|e| e.id).collect();
-    let before: Vec<(ImageId, PathBuf)> = project.images().iter().map(|e| (e.id, e.path.clone())).collect();
-    let mut copy = project.clone();
-    copy.relink_folder(old, new);
-    let mut found = 0;
-    let mut also = 0;
-    for (id, old_path) in before {
-        let Some(after) = copy.image(id) else { continue };
-        if after.path != old_path {
-            if missing_ids.contains(&id) {
-                found += 1;
-            } else {
-                also += 1;
-            }
+    /// Why nothing can be relinked.
+    pub fn nothing_text(&self) -> &'static str {
+        if self.different > 0 {
+            "The files in that folder are not the project's files (other size or content). Nothing was changed."
+        } else {
+            "No file of the project was found in that folder"
         }
     }
-    FolderPreview { missing_total: missing_ids.len(), missing_found: found, also_moved: also }
 }
 
-/// Whether `path` lies below `prefix` (case-insensitive, like the project compares paths).
-fn under(path: &Path, prefix: &Path) -> bool {
-    let key = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
-    let (p, f) = (key(path), key(prefix));
-    let f = f.trim_end_matches('\\');
-    p.len() > f.len() && p.starts_with(f) && p.as_bytes()[f.len()] == b'\\'
+/// One image to re-point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Move {
+    pub id: ImageId,
+    pub from: PathBuf,
+    pub to: PathBuf,
 }
 
-/// Re-points everything below `old` to `new`. Returns the ids that changed.
-pub fn relink_folder(project: &mut Project, old: &Path, new: &Path) -> Result<Vec<ImageId>, RelinkError> {
-    let before: Vec<(ImageId, PathBuf)> = project.images().iter().map(|e| (e.id, e.path.clone())).collect();
-    if project.relink_folder(old, new) == 0 {
-        return Err(RelinkError::Other("No file of the project was found in that folder".to_owned()));
+/// What a folder relink would do, worked out from a copy of the project (on a worker thread: it looks at every
+/// file at the new place).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FolderPlan {
+    pub preview: FolderPreview,
+    pub moves: Vec<Move>,
+}
+
+fn abs(p: &Path) -> PathBuf {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Paths compare case-insensitively on Windows, like the project does.
+fn key(p: &Path) -> String {
+    let s = p.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s
     }
-    Ok(before.into_iter().filter(|(id, p)| project.image(*id).is_some_and(|e| e.path != *p)).map(|(id, _)| id).collect())
+}
+
+/// The part of `path` below `prefix` (components compared case-insensitively), if there is one.
+fn below(path: &Path, prefix: &Path) -> Option<PathBuf> {
+    let comp = |c: &std::path::Component<'_>| c.as_os_str().to_string_lossy().to_lowercase();
+    let mut pc = path.components();
+    for p in prefix.components() {
+        if comp(&pc.next()?) != comp(&p) {
+            return None;
+        }
+    }
+    let rest = pc.as_path().to_path_buf();
+    (!rest.as_os_str().is_empty()).then_some(rest)
+}
+
+/// Whether `path` lies below `prefix`.
+#[cfg(test)]
+fn under(path: &Path, prefix: &Path) -> bool {
+    below(path, prefix).is_some()
+}
+
+/// The file at `to` is the project's file for `e`: same size and, when the project knows it, the same (partial)
+/// content hash. Nothing but the name is not enough: another shooting has the same file names.
+fn same_file(e: &rawgraph_project::ImageEntry, to: &Path) -> bool {
+    if std::fs::metadata(to).map(|m| m.len()).ok() != Some(e.file_size) {
+        return false;
+    }
+    e.content_hash.is_empty() || rawgraph_project::content_hash(to).is_ok_and(|(hash, _)| hash == e.content_hash)
+}
+
+/// Works out the relink of everything below `old` to `new` without changing anything.
+pub fn plan_folder(project: &Project, old: &Path, new: &Path) -> FolderPlan {
+    let (old, new) = (abs(old), abs(new));
+    let mut used: HashSet<String> = project.images().iter().map(|e| key(&e.path)).collect();
+    let mut plan = FolderPlan::default();
+    for e in project.images() {
+        let Some(rel) = below(&e.path, &old) else { continue };
+        if e.missing {
+            plan.preview.missing_total += 1;
+        }
+        let to = new.join(rel);
+        let k = key(&to);
+        if !to.is_file() || k == key(&e.path) || used.contains(&k) {
+            continue;
+        }
+        if !same_file(e, &to) {
+            plan.preview.different += 1;
+            continue;
+        }
+        used.remove(&key(&e.path));
+        used.insert(k);
+        if e.missing {
+            plan.preview.missing_found += 1;
+        } else {
+            plan.preview.also_moved += 1;
+        }
+        plan.moves.push(Move { id: e.id, from: e.path.clone(), to });
+    }
+    plan
+}
+
+/// Re-points the images of a plan (only the project's paths; the files are not touched). An entry that changed
+/// since the plan was made is left alone. Returns the ids that changed.
+pub fn apply_plan(project: &mut Project, plan: &FolderPlan) -> Result<Vec<ImageId>, RelinkError> {
+    let mut used: HashSet<String> = project.images().iter().map(|e| key(&e.path)).collect();
+    let mut changed = Vec::new();
+    for m in &plan.moves {
+        let Some(e) = project.image(m.id) else { continue };
+        let k = key(&m.to);
+        if e.path != m.from || used.contains(&k) || !m.to.is_file() {
+            continue;
+        }
+        used.remove(&key(&m.from));
+        used.insert(k);
+        if let Some(e) = project.image_mut(m.id) {
+            e.path.clone_from(&m.to);
+            e.missing = false;
+            changed.push(m.id);
+        }
+    }
+    if changed.is_empty() {
+        return Err(RelinkError::Other(plan.preview.nothing_text().to_owned()));
+    }
+    Ok(changed)
 }
 
 /// The folder the Relink dialog starts with: the folder of the missing image.
@@ -137,9 +229,14 @@ pub fn refusal(has_project: bool, scanning: bool) -> Option<&'static str> {
 
 #[derive(Default)]
 struct State {
-    /// The file of the "not the same file" question.
-    pending: Option<(ImageId, PathBuf)>,
+    /// The "not the same file" question: image, project it belongs to, chosen file.
+    pending: Option<(ImageId, String, PathBuf)>,
     preview: Option<FolderPreview>,
+    /// The context, for the answers of the worker threads (they arrive on the UI thread).
+    ctx: Option<Shared>,
+    /// Number of the newest folder request; an older answer is dropped (the folders were edited or the window
+    /// closed meanwhile).
+    job: u64,
 }
 
 thread_local! {
@@ -188,40 +285,62 @@ fn after_change(ui: &MainWindow, c: &mut Ctx, changed: &[ImageId]) {
 }
 
 fn refused(c: &Ctx) -> Option<&'static str> {
-    refusal(c.app.project.is_some(), c.folder_sync.busy)
+    // Only a folder scan that is really running blocks it (it works on a copy of the project and hands it
+    // back); the quiet fingerprint check every few seconds does not.
+    refusal(c.app.project.is_some(), c.folder_sync.progress.snapshot().is_some())
 }
 
-/// The viewed image when its file is missing.
-fn missing_viewed(c: &Ctx) -> Option<ImageId> {
-    let id = c.app.image?;
-    c.app.project.as_ref()?.image(id).filter(|e| e.missing).map(|_| id)
+fn project_uuid(c: &Ctx) -> Option<String> {
+    c.app.project.as_ref().map(|p| p.uuid().to_owned())
 }
 
-/// Gallery context menu: "Locate file…". The file dialog runs without the context borrowed (timers keep
-/// running while it is open).
-pub fn locate_viewed(ui: &MainWindow, ctx: &Shared) {
-    let start = {
+/// The missing image of tile `index`: its id and the project it is in.
+fn missing_tile(c: &Ctx, index: i32) -> Option<(ImageId, String)> {
+    let id = *c.rows.get(usize::try_from(index).ok()?)?;
+    let p = c.app.project.as_ref()?;
+    p.image(id).filter(|e| e.missing)?;
+    Some((id, p.uuid().to_owned()))
+}
+
+/// Gallery context menu: "Locate file..." for the clicked tile. The file dialog runs without the context
+/// borrowed (timers keep running while it is open).
+pub fn locate_tile(ui: &MainWindow, ctx: &Shared, index: i32) {
+    let (id, uuid, name, folder) = {
         let Ok(mut c) = ctx.try_borrow_mut() else { return };
         if let Some(why) = refused(&c) {
             return crate::graph_glue::say(ui, &mut c, why.to_owned());
         }
-        let Some(id) = missing_viewed(&c) else {
-            return crate::graph_glue::say(ui, &mut c, "Select an image whose file is missing".to_owned());
+        let Some((id, uuid)) = missing_tile(&c, index) else {
+            return crate::graph_glue::say(ui, &mut c, "That image is not missing".to_owned());
         };
-        let folder = c.app.project.as_ref().and_then(|p| p.image(id)).and_then(|e| e.path.parent().map(Path::to_path_buf));
-        (id, folder)
+        let e = c.app.project.as_ref().and_then(|p| p.image(id));
+        (id, uuid, e.map(|e| e.file_name()).unwrap_or_default(), e.and_then(|e| e.path.parent().map(Path::to_path_buf)))
     };
-    let mut dialog = rfd::FileDialog::new().set_title("Locate the file");
-    if let Some(dir) = start.1.filter(|d| d.is_dir()) {
+    let mut dialog = rfd::FileDialog::new().set_title(format!("Locate {name}"));
+    if let Some(dir) = folder.filter(|d| d.is_dir()) {
         dialog = dialog.set_directory(dir);
     }
     let Some(path) = dialog.pick_file() else { return };
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
-    try_locate(ui, &mut c, start.0, &path, false);
+    try_locate(ui, &mut c, id, &uuid, &path, false);
 }
 
-fn try_locate(ui: &MainWindow, c: &mut Ctx, id: ImageId, path: &Path, force: bool) {
+/// Whether image `id` of project `uuid` can still be relinked: the same project is open and the file is still
+/// missing (the dialog may have been open for a long time).
+pub fn still_missing(project: Option<&Project>, uuid: &str, id: ImageId) -> Result<(), &'static str> {
+    let Some(p) = project.filter(|p| p.uuid() == uuid) else { return Err("The project was switched while the dialog was open. Nothing was changed.") };
+    if p.image(id).is_some_and(|e| e.missing) {
+        Ok(())
+    } else {
+        Err("That image is not missing any more. Nothing was changed.")
+    }
+}
+
+fn try_locate(ui: &MainWindow, c: &mut Ctx, id: ImageId, uuid: &str, path: &Path, force: bool) {
     if let Some(why) = refused(c) {
+        return crate::graph_glue::say(ui, c, why.to_owned());
+    }
+    if let Err(why) = still_missing(c.app.project.as_ref(), uuid, id) {
         return crate::graph_glue::say(ui, c, why.to_owned());
     }
     let Some(p) = c.app.project.as_mut() else { return };
@@ -232,7 +351,7 @@ fn try_locate(ui: &MainWindow, c: &mut Ctx, id: ImageId, path: &Path, force: boo
             crate::graph_glue::say(ui, c, text);
         }
         Err(RelinkError::Mismatch(message)) => {
-            STATE.with(|s| s.borrow_mut().pending = Some((id, path.to_path_buf())));
+            STATE.with(|s| s.borrow_mut().pending = Some((id, uuid.to_owned(), path.to_path_buf())));
             let g = ui.global::<RelinkUi>();
             g.set_mismatch_message(message.into());
             g.set_mismatch_path(path.display().to_string().into());
@@ -243,17 +362,16 @@ fn try_locate(ui: &MainWindow, c: &mut Ctx, id: ImageId, path: &Path, force: boo
     }
 }
 
-/// Gallery context menu: "Relink folder…".
-pub fn open_folder(ui: &MainWindow, ctx: &Shared) {
+/// Gallery context menu: "Relink folder..." for the clicked tile.
+pub fn open_folder(ui: &MainWindow, ctx: &Shared, index: i32) {
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     if let Some(why) = refused(&c) {
         return crate::graph_glue::say(ui, &mut c, why.to_owned());
     }
-    let Some(id) = missing_viewed(&c) else {
-        return crate::graph_glue::say(ui, &mut c, "Select an image whose file is missing".to_owned());
+    let Some((id, _)) = missing_tile(&c, index) else {
+        return crate::graph_glue::say(ui, &mut c, "That image is not missing".to_owned());
     };
     let old = c.app.project.as_ref().map(|p| old_folder_of(p, id)).unwrap_or_default();
-    STATE.with(|s| s.borrow_mut().preview = None);
     let g = ui.global::<RelinkUi>();
     g.set_old_folder(old.into());
     g.set_new_folder("".into());
@@ -261,8 +379,13 @@ pub fn open_folder(ui: &MainWindow, ctx: &Shared) {
     g.set_folder_open(true);
 }
 
+/// The folder fields changed (or the window closed): any answer still on its way is dropped.
 fn clear_preview(ui: &MainWindow) {
-    STATE.with(|s| s.borrow_mut().preview = None);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.preview = None;
+        s.job += 1;
+    });
     let g = ui.global::<RelinkUi>();
     g.set_preview_text("".into());
     g.set_preview_good(false);
@@ -278,39 +401,94 @@ fn folders(ui: &MainWindow) -> (PathBuf, PathBuf) {
     (PathBuf::from(g.get_old_folder().trim()), PathBuf::from(g.get_new_folder().trim()))
 }
 
-fn check(ui: &MainWindow, ctx: &Shared) {
-    let (old, new) = folders(ui);
-    let Ok(c) = ctx.try_borrow() else { return };
-    let Some(p) = c.app.project.as_ref() else { return };
-    let preview = folder_preview(p, &old, &new);
-    let g = ui.global::<RelinkUi>();
-    g.set_preview_text(preview.text().into());
-    g.set_preview_good(preview.good());
-    g.set_preview_note(preview.note().into());
-    g.set_folder_error("".into());
-    g.set_can_apply(preview.can_apply());
-    STATE.with(|s| s.borrow_mut().preview = Some(preview));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request {
+    Check,
+    Apply,
 }
 
-fn apply(ui: &MainWindow, ctx: &Shared) {
+/// Check and Relink: the plan looks at every file at the new place (size, hash), so it runs on a worker thread
+/// from a copy of the project; the answer arrives in `plan_done`.
+fn start_plan(ui: &MainWindow, ctx: &Shared, kind: Request) {
     let (old, new) = folders(ui);
-    let Ok(mut c) = ctx.try_borrow_mut() else { return };
+    let g = ui.global::<RelinkUi>();
+    if !new.is_dir() {
+        g.set_folder_error("The new folder does not exist.".into());
+        return;
+    }
+    let Ok(c) = ctx.try_borrow() else { return };
     if let Some(why) = refused(&c) {
-        ui.global::<RelinkUi>().set_folder_error(why.into());
+        g.set_folder_error(why.into());
+        return;
+    }
+    let Some(p) = c.app.project.as_ref() else { return };
+    let (project, uuid) = (p.clone(), p.uuid().to_owned());
+    drop(c);
+    let job = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.job += 1;
+        s.job
+    });
+    g.set_folder_error("".into());
+    g.set_preview_text(if kind == Request::Check { "Checking..." } else { "Relinking..." }.into());
+    g.set_preview_good(false);
+    g.set_preview_note("".into());
+    g.set_can_apply(false);
+    g.set_can_check(false);
+    let weak = ui.as_weak();
+    let spawned = std::thread::Builder::new().name("rawgraph-relink-plan".into()).spawn(move || {
+        let plan = plan_folder(&project, &old, &new);
+        let _ = weak.upgrade_in_event_loop(move |ui| plan_done(&ui, job, kind, &uuid, plan));
+    });
+    if spawned.is_err() {
+        g.set_folder_error("Cannot start the background check".into());
+        g.set_can_check(true);
+    }
+}
+
+fn plan_done(ui: &MainWindow, job: u64, kind: Request, uuid: &str, plan: FolderPlan) {
+    let Some(ctx) = STATE.with(|s| {
+        let s = s.borrow();
+        (s.job == job).then(|| s.ctx.clone()).flatten()
+    }) else {
+        return;
+    };
+    let g = ui.global::<RelinkUi>();
+    g.set_can_check(true);
+    g.set_preview_text(plan.preview.text().into());
+    g.set_preview_good(plan.preview.good());
+    g.set_preview_note(plan.preview.note().into());
+    g.set_can_apply(plan.preview.can_apply());
+    if kind == Request::Check {
+        STATE.with(|s| s.borrow_mut().preview = Some(plan.preview));
+        return;
+    }
+    let Ok(mut c) = ctx.try_borrow_mut() else {
+        g.set_folder_error("The program was busy. Press Relink again.".into());
+        return;
+    };
+    if let Some(why) = refused(&c) {
+        g.set_folder_error(why.into());
+        return;
+    }
+    if project_uuid(&c).as_deref() != Some(uuid) {
+        g.set_folder_error("The project was switched meanwhile. Nothing was changed.".into());
         return;
     }
     let Some(p) = c.app.project.as_mut() else { return };
-    match relink_folder(p, &old, &new) {
+    match apply_plan(p, &plan) {
         Ok(changed) => {
             after_change(ui, &mut c, &changed);
-            ui.global::<RelinkUi>().set_folder_open(false);
+            g.set_folder_open(false);
+            let new = folders(ui).1;
             crate::graph_glue::say(ui, &mut c, format!("Relinked {} file(s) to {}", changed.len(), new.display()));
         }
-        Err(e) => ui.global::<RelinkUi>().set_folder_error(e.message().into()),
+        Err(e) => g.set_folder_error(e.message().into()),
     }
 }
 
 pub fn install(ui: &MainWindow, ctx: &Shared) {
+    STATE.with(|s| s.borrow_mut().ctx = Some(ctx.clone()));
     let g = ui.global::<RelinkUi>();
     g.on_mismatch_use_anyway({
         let (w, c) = (ui.as_weak(), ctx.clone());
@@ -318,8 +496,8 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             let Some(ui) = w.upgrade() else { return };
             let pending = STATE.with(|s| s.borrow_mut().pending.take());
             ui.global::<RelinkUi>().set_mismatch_open(false);
-            if let (Some((id, path)), Ok(mut c)) = (pending, c.try_borrow_mut()) {
-                try_locate(&ui, &mut c, id, &path, true);
+            if let (Some((id, uuid, path)), Ok(mut c)) = (pending, c.try_borrow_mut()) {
+                try_locate(&ui, &mut c, id, &uuid, &path, true);
             }
         }
     });
@@ -353,7 +531,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         let (w, c) = (ui.as_weak(), ctx.clone());
         move || {
             if let Some(ui) = w.upgrade() {
-                check(&ui, &c);
+                start_plan(&ui, &c, Request::Check);
             }
         }
     });
@@ -361,13 +539,14 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         let (w, c) = (ui.as_weak(), ctx.clone());
         move || {
             if let Some(ui) = w.upgrade() {
-                apply(&ui, &c);
+                start_plan(&ui, &c, Request::Apply);
             }
         }
     });
     g.on_folder_close({
         let w = ui.as_weak();
         move || {
+            STATE.with(|s| s.borrow_mut().job += 1);
             if let Some(ui) = w.upgrade() {
                 ui.global::<RelinkUi>().set_folder_open(false);
             }
@@ -401,6 +580,84 @@ mod tests {
         p.scan_folder(&job, false, &rawgraph_io::is_supported, &|_| None);
         let ids = p.images().iter().map(|e| e.id).collect();
         (p, job, ids)
+    }
+
+    fn folder_preview(p: &Project, old: &Path, new: &Path) -> FolderPreview {
+        plan_folder(p, old, new).preview
+    }
+
+    fn relink_folder(p: &mut Project, old: &Path, new: &Path) -> Result<Vec<ImageId>, RelinkError> {
+        let plan = plan_folder(p, old, new);
+        apply_plan(p, &plan)
+    }
+
+    #[test]
+    fn another_shooting_with_the_same_file_names_is_not_taken_for_the_moved_one() {
+        let tmp = scratch("shooting");
+        let (mut p, job, ids) = setup(&tmp);
+        let other = tmp.join("other-shooting");
+        std::fs::create_dir_all(&other).unwrap();
+        // a: the real file moved. b: another size. c: same size, other content (a byte flipped at the start).
+        std::fs::rename(job.join("a.png"), other.join("a.png")).unwrap();
+        rawgraph_io::save_srgb8(&other.join("b.png"), 40, 30, &vec![200; 40 * 30 * 3], 90, true).unwrap();
+        let mut bytes = std::fs::read(job.join("c.png")).unwrap();
+        std::fs::remove_file(job.join("c.png")).unwrap();
+        std::fs::remove_file(job.join("b.png")).unwrap();
+        bytes[40] ^= 0xff;
+        std::fs::write(other.join("c.png"), &bytes).unwrap();
+        p.refresh_missing();
+        let b_size = p.image(ids[1]).unwrap().file_size;
+        assert_ne!(std::fs::metadata(other.join("b.png")).unwrap().len(), b_size, "test setup: b differs in size");
+        assert_eq!(std::fs::metadata(other.join("c.png")).unwrap().len(), p.image(ids[2]).unwrap().file_size, "test setup: c has the same size");
+        let plan = plan_folder(&p, &job, &other);
+        assert_eq!(plan.preview, FolderPreview { missing_total: 3, missing_found: 1, also_moved: 0, different: 2 });
+        assert!(plan.preview.note().contains("2 file(s) there have the same name"));
+        assert_eq!(plan.moves.len(), 1);
+        let changed = apply_plan(&mut p, &plan).unwrap();
+        assert_eq!(changed, vec![ids[0]]);
+        assert!(p.image(ids[1]).unwrap().missing && p.image(ids[2]).unwrap().missing, "the wrong files are not linked");
+        // Only wrong files there: nothing to do, and the message says why.
+        let only_wrong = plan_folder(&p, &job, &other);
+        assert!(!only_wrong.preview.can_apply());
+        let e = apply_plan(&mut p, &only_wrong).unwrap_err();
+        assert!(e.message().contains("not the project's files"), "{}", e.message());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn an_entry_that_changed_after_the_plan_is_left_alone() {
+        let tmp = scratch("stale-plan");
+        let (mut p, job, ids) = setup(&tmp);
+        let new = tmp.join("archive");
+        std::fs::create_dir_all(&new).unwrap();
+        for n in ["a.png", "b.png"] {
+            std::fs::rename(job.join(n), new.join(n)).unwrap();
+        }
+        p.refresh_missing();
+        let plan = plan_folder(&p, &job, &new);
+        assert_eq!(plan.moves.len(), 2);
+        // Meanwhile a was relinked elsewhere.
+        let elsewhere = tmp.join("elsewhere.png");
+        std::fs::copy(new.join("a.png"), &elsewhere).unwrap();
+        locate(&mut p, ids[0], &elsewhere, false).unwrap();
+        let changed = apply_plan(&mut p, &plan).unwrap();
+        assert_eq!(changed, vec![ids[1]]);
+        assert!(p.image(ids[0]).unwrap().path.ends_with("elsewhere.png"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_dialog_that_stayed_open_cannot_relink_into_another_project_or_a_found_image() {
+        let tmp = scratch("stillmissing");
+        let (mut p, job, ids) = setup(&tmp);
+        std::fs::remove_file(job.join("a.png")).unwrap();
+        p.refresh_missing();
+        let uuid = p.uuid().to_owned();
+        assert_eq!(still_missing(Some(&p), &uuid, ids[0]), Ok(()));
+        assert!(still_missing(Some(&p), &uuid, ids[1]).unwrap_err().contains("not missing any more"));
+        assert!(still_missing(Some(&p), "another-project", ids[0]).unwrap_err().contains("switched"));
+        assert!(still_missing(None, &uuid, ids[0]).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -459,7 +716,7 @@ mod tests {
         std::fs::remove_file(job.join("c.png")).unwrap();
         p.refresh_missing();
         let pre = folder_preview(&p, &job, &new);
-        assert_eq!(pre, FolderPreview { missing_total: 3, missing_found: 2, also_moved: 0 });
+        assert_eq!(pre, FolderPreview { missing_total: 3, missing_found: 2, also_moved: 0, different: 0 });
         assert_eq!(pre.text(), "2 of 3 missing files found there");
         assert!(pre.good() && pre.can_apply() && pre.note().is_empty());
         // The preview did not change the project.

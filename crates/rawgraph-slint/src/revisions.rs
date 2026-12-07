@@ -270,7 +270,7 @@ fn push(ui: &MainWindow, project: Option<&Project>) {
     let selected_row = selected.and_then(|r| rows.iter().find(|row| row.revision == r));
     let items: Vec<HistoryRow> = rows
         .iter()
-        .map(|r| HistoryRow { revision: r.revision as i32, when: r.when.clone().into(), who: r.who().into(), summary: r.summary_text().into(), selected: selected == Some(r.revision) })
+        .map(|r| HistoryRow { revision: row_number(r.revision), when: r.when.clone().into(), who: r.who().into(), summary: r.summary_text().into(), selected: selected == Some(r.revision) })
         .collect();
     g.set_empty_text(EMPTY.into());
     g.set_rows(ModelRc::new(VecModel::from(items)));
@@ -287,6 +287,20 @@ fn push(ui: &MainWindow, project: Option<&Project>) {
             g.set_compare_lines(ModelRc::new(VecModel::from(Vec::<slint::SharedString>::new())));
         }
     }
+}
+
+/// The revision number as the window's int. A number that does not fit stays unselectable (never wraps).
+pub fn row_number(revision: u64) -> i32 {
+    i32::try_from(revision).unwrap_or(i32::MAX)
+}
+
+/// Ends a running node drag or slider gesture, so that the restore is an undo step of its own and the edit
+/// before it keeps its own step.
+fn end_gesture(c: &mut crate::Ctx) {
+    c.app.gesture = false;
+    c.graph.inter.drag = crate::graph_input::Drag::Idle;
+    c.graph.inter.pan_key = false;
+    c.graph.drop_target = None;
 }
 
 /// Edit > History…
@@ -306,7 +320,9 @@ fn restore(ui: &MainWindow, ctx: &Shared) {
         Err(e) => crate::graph_glue::say(ui, &mut c, e),
         Ok(None) => crate::graph_glue::say(ui, &mut c, "That graph is the same as the current one".to_owned()),
         Ok(Some((graph, notes))) => {
-            // Edits that are still waiting for their own undo step must not end up inside the restore step.
+            // A running gesture ends first, then the edits that wait for their undo step are recorded: neither
+            // may end up inside the restore step.
+            end_gesture(&mut c);
             crate::graph_glue::commit(&mut c);
             c.app.replace_graph(graph);
             crate::graph_glue::graph_edited(ui, &mut c);
@@ -473,6 +489,13 @@ mod tests {
         p.remove_images(&[ids[1]]);
         assert!(base.summarize(&p).contains("1 image removed"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revision_numbers_never_wrap_into_the_windows_int() {
+        assert_eq!(row_number(7), 7);
+        assert_eq!(row_number(u64::from(u32::MAX)), i32::MAX);
+        assert_eq!(row_number(u64::MAX), i32::MAX);
     }
 
     #[test]
