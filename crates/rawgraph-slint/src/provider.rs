@@ -76,6 +76,9 @@ impl ImageProvider for PreviewProvider<'_> {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
         if let Some(frame) = self.0.live_frame(id) { return Ok(frame); }
         let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        if !path.is_file() {
+            return Err(format!("File not found: {}", path.display()));
+        }
         let loaded = rawgraph_io::load(&path, Some(PREVIEW_EDGE)).map_err(|e| e.to_string())?;
         self.0.note_full_size(id, generation, loaded.full_size);
         self.0.note_decoded_size(id, generation, PREVIEW_EDGE, (loaded.image.width(), loaded.image.height()));
