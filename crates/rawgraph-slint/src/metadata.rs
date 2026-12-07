@@ -196,8 +196,27 @@ pub fn summary_rows(entry: &ImageEntry, data: Option<&InspectedMetadata>) -> Vec
     if let Some(ms) = c.captured_unix_ms {
         rows.push(row("date", "Date", format_date(ms), false));
     }
+    if let Some(k) = c.as_shot_kelvin.filter(|v| v.is_finite() && *v > 0.0) {
+        let tint = c.as_shot_tint.filter(|v| v.is_finite()).map(|v| format!(" · tint {v:+.1}")).unwrap_or_default();
+        rows.push(row("", "As-shot white balance", format!("{k:.0} K{tint}"), true));
+    }
     if let Some(data) = data {
-        let dims = field(data, "Image", "Displayed source dimensions").or_else(|| field(data, "Image", "Stored dimensions")).and_then(parse_dims);
+        for (group, name, label) in [
+            ("Capture", "ExposureBiasValue", "Exposure compensation"), ("Capture", "ExposureProgram", "Exposure program"),
+            ("Capture", "ExposureMode", "Exposure mode"), ("Capture", "MeteringMode", "Metering"),
+            ("Capture", "WhiteBalance", "White balance"), ("Lens", "LensSpecification", "Lens spec"),
+            ("Camera", "BodySerialNumber", "Camera serial"), ("Lens", "LensSerialNumber", "Lens serial"),
+            ("Description", "Software", "Software"), ("Description", "Rating", "Rating"),
+            ("Description", "Label", "Label"), ("Description", "Keywords", "Keywords"),
+            ("Description", "Copyright", "Copyright"), ("Description", "Artist", "Artist"),
+            ("Sensor", "Sensor size", "Sensor size"), ("Image", "ColorSpace", "Color space"),
+            ("Sensor", "Bit depth", "Bit depth"), ("Image", "BitsPerSample", "Bit depth"),
+        ] {
+            if !rows.iter().any(|r| r.label == label) {
+                if let Some(v) = field(data, group, name).filter(|v| !v.trim().is_empty()) { rows.push(row("", label, v, false)); }
+            }
+        }
+        let dims = field(data, "Image", "Displayed source dimensions").or_else(|| field(data, "Image", "Stored dimensions")).or_else(|| field(data, "Sensor", "Active area")).and_then(parse_dims);
         if let Some((w, h)) = dims {
             rows.push(row("size", "Size", format!("{w} × {h} px"), false));
             if let Some(a) = aspect_text(w, h) {
@@ -222,13 +241,13 @@ pub fn summary_rows(entry: &ImageEntry, data: Option<&InspectedMetadata>) -> Vec
     rows
 }
 
-pub const GROUPS: [&str; 15] = [
-    "Image", "Capture", "Camera", "Lens", "File", "GPS", "Description", "EXIF: Image", "EXIF: Photo", "EXIF: GPS", "EXIF: Interop",
+pub const GROUPS: [&str; 17] = [
+    "Image", "Sensor", "Capture", "Camera", "Lens", "File", "GPS", "Description", "EXIF (RAW decoder)", "EXIF: Image", "EXIF: Photo", "EXIF: GPS", "EXIF: Interop",
     "EXIF: Thumbnail", "Embedded XMP", "Sidecar XMP", "IPTC",
 ];
 
 fn is_raw_group(group: &str) -> bool {
-    group.starts_with("EXIF:") || group.contains("XMP") || group == "IPTC"
+    group.starts_with("EXIF:") || group == "EXIF (RAW decoder)" || group.contains("XMP") || group == "IPTC"
 }
 
 pub fn matches_query(name: &str, value: &str, query: &str) -> bool {
