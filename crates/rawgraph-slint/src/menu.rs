@@ -58,7 +58,8 @@ pub static MENUS: &[Menu] = &[
             SEP,
             off("file.open-folder", "Open folder…", ""),
             off("file.import", "Import…", ""),
-            off("file.import-xmp", "Import ratings and keywords from XMP…", ""),
+            act("file.import-xmp", "Import ratings and keywords from XMP…", ""),
+            act("file.recovery", "Recover unsaved projects…", ""),
             act("file.export", "Export…", "Ctrl+E"),
             act("file.run-export", "Run Export nodes…", ""),
             act("file.rename-files", "Rename files…", ""),
@@ -82,7 +83,7 @@ pub static MENUS: &[Menu] = &[
             act("edit.select-all", "Select all nodes", "Ctrl+A"),
             act("edit.delete", "Delete selected nodes", "Del"),
             SEP,
-            off("edit.history", "History…", ""),
+            act("edit.history", "History…", ""),
         ],
     },
     Menu {
@@ -167,6 +168,9 @@ pub enum Action {
     Shortcuts,
     About,
     RunExport,
+    ImportXmp,
+    History,
+    Recovery,
     RenameFiles,
     UndoRename,
 }
@@ -204,6 +208,9 @@ pub fn parse(id: &str) -> Option<Action> {
         "help.shortcuts" => Action::Shortcuts,
         "help.about" => Action::About,
         "file.run-export" => Action::RunExport,
+        "file.import-xmp" => Action::ImportXmp,
+        "edit.history" => Action::History,
+        "file.recovery" => Action::Recovery,
         "file.rename-files" => Action::RenameFiles,
         "file.undo-rename" => Action::UndoRename,
         _ => return None,
@@ -281,6 +288,19 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::export_nodes::open(ui, ctx, None);
         return;
     }
+    if action == Action::ImportXmp {
+        crate::xmp::open(ui);
+        return;
+    }
+    if action == Action::Recovery {
+        crate::recovery::reopen(ui);
+        return;
+    }
+    // The window reads the project itself.
+    if action == Action::History {
+        crate::revisions::open(ui, ctx);
+        return;
+    }
     // Quitting while a rename runs: it is stopped first, the application is quit by the next request.
     if action == Action::Quit {
         if let Some(text) = crate::rename::close_blocked() {
@@ -290,7 +310,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
-        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts | Action::RunExport => {}
+        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ImportXmp | Action::History | Action::Recovery => {}
         Action::Export => crate::export::open(ui, c),
         Action::RenameFiles => crate::rename::open(ui, c),
         Action::UndoRename => crate::rename::undo_command(ui, c),
