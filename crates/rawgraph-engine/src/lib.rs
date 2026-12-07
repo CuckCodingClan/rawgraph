@@ -9,6 +9,7 @@
 pub mod depth;
 pub mod normals;
 pub mod onnx;
+pub mod timelapse;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -386,13 +387,13 @@ impl Evaluator {
         let (mut cur, mut cur_port) = (node, 0usize);
         let base_before_tone = false;
         loop {
-            let n = graph.node(cur).ok_or(EvalError::UnknownNode(cur))?;
-            if output_channel(n, cur_port).is_some() { break; }
+            let n = env.cat(|c| graph.resolved_node(cur, image, c)).ok_or(EvalError::UnknownNode(cur))?;
+            if output_channel(&n, cur_port).is_some() { break; }
             if visited.contains(&cur) {
                 return Err(EvalError::MissingInput { node: cur, port: 0 });
             }
             visited.push(cur);
-            match tail_step(graph, n, image, provider, gpu) {
+            match tail_step(graph, &n, image, provider, gpu) {
                 TailStep::Base => break,
                 TailStep::Through(ops) => groups.push(ops),
             }
@@ -408,8 +409,8 @@ impl Evaluator {
         }
         let mut ops: Vec<TailOp> = groups.into_iter().rev().flatten().collect();
         let base_fingerprint = if base_before_tone {
-            let develop = graph.node(cur).ok_or(EvalError::UnknownNode(cur))?;
-            pre_tone_fingerprint(graph, develop, image, &env, &mut memo)?
+            let develop = env.cat(|c| graph.resolved_node(cur, image, c)).ok_or(EvalError::UnknownNode(cur))?;
+            pre_tone_fingerprint(graph, &develop, image, &env, &mut memo)?
         } else {
             match memo.get(&(cur, false)) {
                 Some(&fp) => fp,
@@ -698,7 +699,7 @@ impl Evaluator {
         if cancel.is_cancelled() {
             return Err(EvalError::Cancelled);
         }
-        let node = graph.node(id).ok_or(EvalError::UnknownNode(id))?;
+        let node = env.cat(|c| graph.resolved_node(id, image, c)).ok_or(EvalError::UnknownNode(id))?;
         if visiting.contains(&id) {
             // Graphs built through `connect` are acyclic; a hand-edited file may not be.
             return Err(EvalError::MissingInput { node: id, port: 0 });
@@ -709,7 +710,7 @@ impl Evaluator {
             self.timing_hit.push(false);
         }
         visiting.push(id);
-        let result = self.eval_node_inner(graph, node, image, env, cancel, visiting, memo);
+        let result = self.eval_node_inner(graph, &node, image, env, cancel, visiting, memo);
         visiting.pop();
         if let Some(start) = start {
             let elapsed = start.elapsed();
@@ -867,13 +868,13 @@ impl Evaluator {
         env: &Env,
         cancel: &CancelToken,
     ) -> Result<Arc<ImageBuf>, EvalError> {
-        let node = graph.node(id).ok_or(EvalError::UnknownNode(id))?;
+        let node = env.cat(|c| graph.resolved_node(id, image, c)).ok_or(EvalError::UnknownNode(id))?;
         if node.kind != NodeKind::Develop {
             return Err(EvalError::WrongType { node: id, port: 0 });
         }
         let mut memo = FingerprintMemo::new();
         node_fingerprint(graph, id, image, env, &mut memo, &mut Vec::new())?;
-        let fp_pre = pre_tone_fingerprint(graph, node, image, env, &mut memo)?;
+        let fp_pre = pre_tone_fingerprint(graph, &node, image, env, &mut memo)?;
         if let Some(entry) = self.pre_tone.get(&(id, image, env.control)) {
             if entry.fingerprint == fp_pre {
                 let Value::Images(img) = &entry.value;
@@ -888,7 +889,7 @@ impl Evaluator {
         let mut visiting = vec![id];
         let (_, value) = self.eval_node(graph, up, image, env, cancel, &mut visiting, &mut memo)?;
         let Value::Images(src) = output_value(graph, up, up_port, value);
-        let out = self.develop_pre_from(node, image, src, fp_pre, env.provider, env.control);
+        let out = self.develop_pre_from(&node, image, src, fp_pre, env.provider, env.control);
         self.release(&[up], image);
         Ok(out)
     }
@@ -1406,6 +1407,8 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
     }
     match data {
         None => hasher.write_u8(0),
+        // The offset that applies to the image is hashed by the node itself; the rest does not touch pixels.
+        Some(NodeData::Timelapse(_)) => hasher.write_u8(12),
         Some(NodeData::GradientRamp(r)) => {
             hasher.write_u8(7);
             hasher.write_usize(r.colors.len());
@@ -1533,13 +1536,13 @@ fn node_fingerprint(
     if let Some(&fp) = memo.get(&(id, env.control)) {
         return Ok(fp);
     }
-    let node = graph.node(id).ok_or(EvalError::UnknownNode(id))?;
+    let node = env.cat(|c| graph.resolved_node(id, image, c)).ok_or(EvalError::UnknownNode(id))?;
     if visiting.contains(&id) {
         // Graphs built through `connect` are acyclic; a hand-edited file may not be.
         return Err(EvalError::MissingInput { node: id, port: 0 });
     }
     visiting.push(id);
-    let result = node_fingerprint_inner(graph, node, image, env, memo, visiting, false);
+    let result = node_fingerprint_inner(graph, &node, image, env, memo, visiting, false);
     visiting.pop();
     if let Ok(fp) = result {
         memo.insert((id, env.control), fp);
@@ -1625,7 +1628,7 @@ fn node_fingerprint_inner(
     } else {
         None
     };
-    if matches!(node.kind, NodeKind::MetadataFilter | NodeKind::Source) {
+    if matches!(node.kind, NodeKind::MetadataFilter | NodeKind::Source | NodeKind::TimelapseSource) {
         // Filter: the metadata decision. Source: the folder membership (the folder itself is
         // node data, but the answer also depends on the image's path).
         env.cat(|c| graph.contains_in(id, image, c)).hash(&mut hasher);
@@ -1651,6 +1654,10 @@ fn node_fingerprint_inner(
         let usable = graph.lens_auto_usable(id);
         usable.hash(&mut hasher);
         hash_lens_profile(lens_profile_for(graph, node, image, provider).as_ref(), &mut hasher);
+    }
+    if let Some(t) = node.timelapse() {
+        // Only the exposure offset of this image changes what the node outputs.
+        t.exposure_offset(image).to_bits().hash(&mut hasher);
     }
     // The effective data (curves, folder, strokes, ranges, export text) for this image, hashed by content.
     hash_node_data(node.data(image), &mut hasher);
@@ -1943,6 +1950,7 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
             TailStep::Through(Vec::new())
         }
         NodeKind::CaptureEv => TailStep::Through(gain_op(param("delta"))),
+        NodeKind::Timelapse => TailStep::Through(gain_op(node.timelapse().map_or(0.0, |t| t.exposure_offset(image)))),
         NodeKind::Exposure if !masked => TailStep::Through(gain_op(param("ev"))),
         NodeKind::DevelopTone => {
             if masked { return TailStep::Base; }
@@ -2399,7 +2407,12 @@ fn compute(
             let values = src.data().as_chunks::<4>().0.iter().map(luma).collect();
             Ok(Value::Images(Arc::new(normals_map(src.width(), src.height(), values, param("strength"), param("smoothing"), node.toggle("flip_y", image)))))
         }
-        NodeKind::Source => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
+        NodeKind::Source | NodeKind::TimelapseSource => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
+        NodeKind::Timelapse => {
+            let src = input_image(inputs, 0, id)?;
+            let ev = node.timelapse().map_or(0.0, |t| t.exposure_offset(image));
+            Ok(if ev == 0.0 { Value::Images(src) } else { modified(&src, |img| ops::apply_gain(img, ev.exp2())) })
+        }
         NodeKind::LiveCapture => {
             let frame = provider.image(image).map_err(EvalError::Provider)?;
             if env.control { return Ok(Value::Images(frame)); }

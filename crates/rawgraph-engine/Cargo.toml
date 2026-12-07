@@ -15,6 +15,7 @@ depth-model = ["dep:ort", "dep:ureq", "dep:sha2"]
 rawgraph-core.workspace = true
 rawgraph-scopes = { path = "../rawgraph-scopes" }
 rawgraph-fx = { path = "../rawgraph-fx" }
+rawgraph-timelapse = { path = "../rawgraph-timelapse" }
 # In-process ONNX Runtime (MIT OR Apache-2.0). `download-binaries` makes the build script fetch a
 # statically linked ONNX Runtime from pyke's CDN (hash-checked against the crate's dist.tsv), so a
 # plain `cargo run` needs no DLL install. rustls (not native-tls) keeps Linux free of OpenSSL headers.
