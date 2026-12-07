@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "types.slint";
 import { PanelHeader } from "widgets.slint";
+import { KeywordsState, KeywordsSection } from "keywords.slint";
 
 // icon: camera lens focal exposure ev flash date size aspect orientation gps file.
 // label: short caption column (Camera, Lens, Focal, ...); note: small tag after the value ("derived").
@@ -67,7 +68,9 @@ export component MetadataPanel inherits Rectangle {
     out property <length> content-h: Theme.header-h + 16px + rows.preferred-height + 6px
         + (MetadataState.show-all ? 30px : 0px)
         + (!MetadataState.has-image ? 24px : 0px)
-        + (MetadataState.status != "" ? 20px : 0px);
+        + (MetadataState.status != "" ? 20px : 0px)
+        // Keywords: divider 1 + sub-heading 14 + section + 3 layout gaps of 6.
+        + 1px + 14px + kw.content-h + 18px;
     PanelHeader {
         x: 0px;
         width: parent.width;
@@ -171,5 +174,14 @@ export component MetadataPanel inherits Rectangle {
                 }
             }
         }
+        // Keywords section: thin divider, small sub-heading (+ what the keywords apply to), then the editor.
+        Rectangle { height: 1px; background: Theme.line; }
+        HorizontalLayout {
+            height: 14px;
+            spacing: 6px;
+            Text { text: "Keywords"; color: Theme.accent; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+            Text { text: KeywordsState.header; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        }
+        kw := KeywordsSection { height: self.content-h; }
     }
 }

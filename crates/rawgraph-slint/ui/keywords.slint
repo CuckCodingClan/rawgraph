@@ -1,11 +1,10 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "types.slint";
-import { PanelHeader, Icons } from "widgets.slint";
 
 // depth: indent level; count: "3 of 5" (empty for one image); dim: only exists as a parent path.
 export struct KeywordRow { path: string, name: string, depth: int, count: string, dim: bool }
 
-// State of the keywords panel. Filled by src/panels.rs (logic in src/keywords.rs).
+// State of the keywords section. Filled by src/panels.rs (logic in src/keywords.rs).
 export global KeywordsState {
     in property <string> header: "no image selected";
     in property <bool> enabled;
@@ -18,7 +17,7 @@ export global KeywordsState {
     // Path being renamed ("" = none) and the new name typed so far.
     in-out property <string> rename-from;
     in-out property <string> rename-to;
-    // Set to true by the K shortcut; the panel takes the focus and resets it.
+    // Set to true by the K shortcut; the section takes the focus and resets it.
     in-out property <bool> focus-request;
     callback edited(string);
     callback add(string);
@@ -40,25 +39,36 @@ component SmallButton inherits Rectangle {
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
-// Keywords of the selected image(s): add field with suggestions (Tab completes the first, Enter adds),
-// hierarchical list (Parent|Child) with remove (x) and rename in the whole project (pencil).
-export component KeywordsPanel inherits Rectangle {
-    background: Theme.panel;
-    min-height: 140px;
+// Keywords of the selected image(s), embedded at the bottom of the Metadata panel (no header or background of
+// its own): add field with suggestions (Tab completes the first, Enter adds), hierarchical list (Parent|Child)
+// with remove (x) and rename in the whole project (pencil).
+// `content-h` is the exact height the section needs; every row has a fixed height and the list is capped, so it
+// depends only on the state, never on the section height (no binding loop).
+export component KeywordsSection inherits Rectangle {
     property <bool> focus-req: KeywordsState.focus-request;
+    property <length> list-h: min(KeywordsState.rows.length * 21px, 105px);
+    property <int> parts: 1
+        + (KeywordsState.offers.length > 0 ? 1 : 0)
+        + 1
+        + (KeywordsState.rename-from != "" ? 1 : 0)
+        + (KeywordsState.note != "" ? 1 : 0);
+    out property <length> content-h: 24px
+        + (KeywordsState.offers.length > 0 ? 20px : 0px)
+        + (KeywordsState.rows.length == 0 ? 16px : root.list-h)
+        + (KeywordsState.rename-from != "" ? 22px : 0px)
+        + (KeywordsState.note != "" ? 16px : 0px)
+        + (root.parts - 1) * 5px;
     changed focus-req => {
         if self.focus-req {
             field.focus();
             KeywordsState.focus-request = false;
         }
     }
-    PanelHeader { x: 0px; width: parent.width; y: 0px; title: "Keywords"; icon: Icons.info; Text { text: KeywordsState.header; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; } }
     VerticalLayout {
         x: 0px;
+        y: 0px;
         width: parent.width;
-        y: Theme.header-h;
-        height: max(0px, parent.height - Theme.header-h);
-        padding: 8px;
+        height: parent.height;
         spacing: 5px;
         Rectangle {
             height: 24px;
@@ -91,6 +101,7 @@ export component KeywordsPanel inherits Rectangle {
             Text { x: 8px; text: "Add keyword (K), Parent|Child"; color: Theme.dim; font-size: 12px; vertical-alignment: center; visible: field.text == ""; }
         }
         if KeywordsState.offers.length > 0: HorizontalLayout {
+            height: 20px;
             spacing: 4px;
             alignment: start;
             for s in KeywordsState.offers: Rectangle {
@@ -108,9 +119,16 @@ export component KeywordsPanel inherits Rectangle {
                 ta := TouchArea { clicked => { KeywordsState.add(s); } }
             }
         }
-        if KeywordsState.rows.length == 0: Text { text: KeywordsState.enabled ? "No keywords yet." : KeywordsState.empty-text; color: Theme.dim; font-size: 11px; wrap: word-wrap; }
-        ScrollView {
-            vertical-stretch: 1;
+        if KeywordsState.rows.length == 0: Text {
+            height: 16px;
+            text: KeywordsState.enabled ? "No keywords yet." : KeywordsState.empty-text;
+            color: Theme.dim;
+            font-size: 11px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if KeywordsState.rows.length > 0: ScrollView {
+            height: root.list-h;
             VerticalLayout {
                 spacing: 1px;
                 for r in KeywordsState.rows: HorizontalLayout {
@@ -155,6 +173,6 @@ export component KeywordsPanel inherits Rectangle {
             SmallButton { text: "✓"; clicked => { KeywordsState.rename(KeywordsState.rename-from, KeywordsState.rename-to); KeywordsState.rename-from = ""; } }
             SmallButton { text: "×"; clicked => { KeywordsState.rename-from = ""; } }
         }
-        if KeywordsState.note != "": Text { text: KeywordsState.note; color: Theme.dim; font-size: 11px; }
+        if KeywordsState.note != "": Text { height: 16px; text: KeywordsState.note; color: Theme.dim; font-size: 11px; overflow: elide; vertical-alignment: center; }
     }
 }
