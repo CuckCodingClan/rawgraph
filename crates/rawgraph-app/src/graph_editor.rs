@@ -1037,7 +1037,7 @@ impl GraphEditor {
                             if ui.button(name).clicked() { actions.push(Action::GroupColor(id, color)); ui.close(); }
                         }
                     });
-                    if ui.button("Save group as macro...").on_hover_text(crate::macros::COPY_NOTE).clicked() { actions.push(Action::Edit(EditOp::SaveMacro)); ui.close(); }
+                    if ui.button("Save group as custom node...").on_hover_text(crate::macros::COPY_NOTE).clicked() { actions.push(Action::Edit(EditOp::SaveMacro)); ui.close(); }
                 } else {
                     exposed_port_menus(ui, &node, id, &mut actions);
                     ui.menu_button("Remove exposed port", |ui| {
@@ -1139,14 +1139,14 @@ impl GraphEditor {
                 });
             }
             ui.separator();
-            ui.menu_button("Macros", |ui| {
+            ui.menu_button("Custom nodes", |ui| {
                 let has_dir = recipes_dir.is_some();
                 let list = cached_macros(&mut macro_slot, recipes_dir.as_deref());
                 ui.label(egui::RichText::new("Inserting makes a copy; later edits of the file do not update it.").weak().small());
                 if !has_dir {
-                    ui.label(egui::RichText::new("Macros are not available").weak());
+                    ui.label(egui::RichText::new("Custom nodes are not available").weak());
                 } else if list.is_empty() {
-                    ui.label(egui::RichText::new("No macros yet: right-click a group and choose \"Save group as macro...\"").weak());
+                    ui.label(egui::RichText::new("No custom nodes yet: right-click a group and choose \"Save group as custom node...\"").weak());
                 }
                 for m in &list {
                     let label = if m.usable { m.stem.clone() } else { format!("{} (unusable)", m.stem) };
@@ -1157,7 +1157,7 @@ impl GraphEditor {
                     }
                 }
                 ui.separator();
-                if ui.add_enabled(has_dir, egui::Button::new("Import macro file...")).clicked() {
+                if ui.add_enabled(has_dir, egui::Button::new("Import custom node file...")).clicked() {
                     actions.push(Action::Edit(EditOp::ImportMacroFile));
                     ui.close();
                 }
@@ -1583,7 +1583,7 @@ impl GraphEditor {
         let macro_matches: Vec<crate::macros::MacroInfo> = match (&self.recipes_dir, search.connection) {
             (Some(dir), None) if search.splice.is_none() => groups_ui::cached_macro_list(&mut self.groups.macro_list, dir)
                 .into_iter()
-                .filter(|m| m.usable && (m.stem.to_lowercase().contains(&q) || "macros".contains(&q) && !q.is_empty() || q.is_empty()))
+                .filter(|m| m.usable && (m.stem.to_lowercase().contains(&q) || "custom nodes".contains(&q) && !q.is_empty() || q.is_empty()))
                 .collect(),
             _ => Vec::new(),
         };
@@ -1636,7 +1636,7 @@ impl GraphEditor {
                         }
                     }
                     for (j, m) in macro_matches.iter().enumerate() {
-                        let resp = ui.selectable_label(matches.len() + j == search.selected, format!("{}    (Macros)", m.stem)).on_hover_text(format!("{}\n{}", m.description, crate::macros::COPY_NOTE));
+                        let resp = ui.selectable_label(matches.len() + j == search.selected, format!("{}    (Custom nodes)", m.stem)).on_hover_text(format!("{}\n{}", m.description, crate::macros::COPY_NOTE));
                         if resp.clicked() {
                             add_macro = Some(m.stem.clone());
                             close = true;

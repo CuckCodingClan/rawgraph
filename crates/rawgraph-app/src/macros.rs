@@ -13,7 +13,7 @@ use crate::recipes::safe_name;
 pub const MACRO_EXT: &str = ".rawgraph-macro.json";
 const MAX_MACRO_BYTES: u64 = 8 << 20;
 /// Said wherever a macro is inserted or offered.
-pub const COPY_NOTE: &str = "Inserting a macro makes an independent copy: later edits of the macro file do not update groups that were already inserted.";
+pub const COPY_NOTE: &str = "Inserting a custom node makes an independent copy: later edits of the custom node file do not update groups that were already inserted.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MacroInfo {
@@ -49,7 +49,7 @@ pub fn macro_path(dir: &Path, stem: &str) -> PathBuf {
 fn checked_stem(stem: &str) -> Result<&str, String> {
     match safe_name(stem) {
         Some(s) if s == stem => Ok(stem),
-        _ => Err(format!("\"{stem}\" is not a valid macro name")),
+        _ => Err(format!("\"{stem}\" is not a valid custom node name")),
     }
 }
 
@@ -149,20 +149,20 @@ fn write_atomic(path: &Path, text: &str, replace: bool) -> Result<(), String> {
 
 /// Stores a new macro; never overwrites. The file name comes from the macro's name.
 pub fn save(dir: &Path, m: &MacroFile) -> Result<PathBuf, String> {
-    let stem = safe_name(&m.name).ok_or_else(|| "Give the macro a name".to_owned())?;
+    let stem = safe_name(&m.name).ok_or_else(|| "Give the custom node a name".to_owned())?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
     let path = macro_path(dir, &stem);
     if path.exists() || name_taken(dir, &stem) {
         let damaged = path.exists() && parse_file(&path).is_err();
         return Err(if damaged {
-            format!("A damaged macro file named \"{stem}\" is in the way: delete it in Manage recipes first")
+            format!("A damaged custom node file named \"{stem}\" is in the way: delete it in Manage recipes first")
         } else {
-            format!("A macro named \"{stem}\" already exists")
+            format!("A custom node named \"{stem}\" already exists")
         });
     }
     let text = m.to_json();
     if text.len() as u64 > MAX_MACRO_BYTES {
-        return Err(format!("The macro would be {} MB; macros are limited to {} MB", text.len() >> 20, MAX_MACRO_BYTES >> 20));
+        return Err(format!("The custom node would be {} MB; custom nodes are limited to {} MB", text.len() >> 20, MAX_MACRO_BYTES >> 20));
     }
     write_atomic(&path, &text, false)?;
     Ok(path)
@@ -170,7 +170,7 @@ pub fn save(dir: &Path, m: &MacroFile) -> Result<PathBuf, String> {
 
 pub fn load_with_notes(dir: &Path, stem: &str) -> Result<(MacroFile, Vec<String>), String> {
     let stem = checked_stem(stem)?;
-    parse_file(&macro_path(dir, stem)).map_err(|e| format!("Macro \"{stem}\" cannot be used: {e}"))
+    parse_file(&macro_path(dir, stem)).map_err(|e| format!("Custom node \"{stem}\" cannot be used: {e}"))
 }
 
 #[cfg(test)]
@@ -182,16 +182,16 @@ pub fn load(dir: &Path, stem: &str) -> Result<MacroFile, String> {
 pub fn delete(dir: &Path, stem: &str) -> Result<(), String> {
     let stem = checked_stem(stem)?;
     let path = macro_path(dir, stem);
-    let meta = std::fs::symlink_metadata(&path).map_err(|_| format!("Macro \"{stem}\" does not exist"))?;
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| format!("Custom node \"{stem}\" does not exist"))?;
     if !meta.is_file() {
-        return Err(format!("\"{stem}\" is not a macro file"));
+        return Err(format!("\"{stem}\" is not a custom node file"));
     }
     std::fs::remove_file(&path).map_err(|e| format!("Cannot delete: {e}"))
 }
 
 /// Copies a macro file from anywhere into the folder (validated first). Never overwrites.
 pub fn import(dir: &Path, source: &Path) -> Result<PathBuf, String> {
-    let (m, _) = parse_file(source).map_err(|e| format!("{} is not a usable macro: {e}", source.display()))?;
+    let (m, _) = parse_file(source).map_err(|e| format!("{} is not a usable custom node: {e}", source.display()))?;
     save(dir, &m)
 }
 
@@ -201,7 +201,7 @@ pub fn export(dir: &Path, stem: &str, dest: &Path) -> Result<(), String> {
     if let Ok(meta) = std::fs::symlink_metadata(dest) {
         let is_macro = meta.is_file() && dest.file_name().is_some_and(|n| n.to_string_lossy().ends_with(MACRO_EXT));
         if !is_macro {
-            return Err(format!("{} exists and is not a macro file", dest.display()));
+            return Err(format!("{} exists and is not a custom node file", dest.display()));
         }
     }
     write_atomic(dest, &m.to_json(), true)

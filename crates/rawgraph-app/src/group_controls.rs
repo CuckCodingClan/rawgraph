@@ -87,7 +87,7 @@ fn header(ui: &mut egui::Ui, session: &mut Session, id: NodeId, def: &rawgraph_c
             let inside = session.project.graph.leaves_of(id).len();
             let mut info = format!("Group {} · {inside} node{} inside\nDouble-click or Enter opens it.", id.0, if inside == 1 { "" } else { "s" });
             if let Some(origin) = &def.origin {
-                info.push_str(&format!("\nInserted from the macro \"{origin}\"; this copy is independent of the macro file."));
+                info.push_str(&format!("\nInserted from the custom node \"{origin}\"; this copy is independent of the custom node file."));
             }
             icons::button(ui, Icon::Info, &info, true);
         });

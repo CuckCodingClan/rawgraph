@@ -761,11 +761,11 @@ impl App {
         if let Some(name) = &cli.save_macro {
             let result = self.session.selected_node.ok_or_else(|| "no group is selected".to_owned()).and_then(|id| {
                 let m = self.session.project.graph.extract_macro(id, name, "").map_err(|e| e.to_string())?;
-                let dir = self.editor.recipes_dir().ok_or_else(|| "macros are not available".to_owned())?;
+                let dir = self.editor.recipes_dir().ok_or_else(|| "custom nodes are not available".to_owned())?;
                 crate::macros::save(&dir, &m)
             });
             match result {
-                Ok(p) => eprintln!("macro saved: {}", p.display()),
+                Ok(p) => eprintln!("custom node saved: {}", p.display()),
                 Err(e) => eprintln!("--save-macro {name}: {e}"),
             }
         }

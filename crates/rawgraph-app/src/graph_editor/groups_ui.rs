@@ -345,10 +345,10 @@ impl GraphEditor {
         let Some(prompt) = &mut self.groups.macro_prompt else { return };
         let mut save = false;
         let mut cancel = false;
-        egui::Window::new("Save group as macro").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new("Save group as custom node").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.label("The group is saved with everything inside it, its ports and its published parameters.");
             ui.label(egui::RichText::new(macros::COPY_NOTE).weak());
-            let edit = ui.add(egui::TextEdit::singleline(&mut prompt.name).hint_text("Macro name").desired_width(320.0));
+            let edit = ui.add(egui::TextEdit::singleline(&mut prompt.name).hint_text("Custom node name").desired_width(320.0));
             if prompt.focus {
                 edit.request_focus();
                 prompt.focus = false;
@@ -367,13 +367,13 @@ impl GraphEditor {
             });
         });
         if save {
-            let result = self.recipes_dir.clone().ok_or_else(|| "Macros are not available".to_owned()).and_then(|dir| {
+            let result = self.recipes_dir.clone().ok_or_else(|| "Custom nodes are not available".to_owned()).and_then(|dir| {
                 let m = session.project.graph.extract_macro(prompt.group, &prompt.name, &prompt.description).map_err(|e| e.to_string())?;
                 macros::save(&dir, &m)
             });
             match result {
                 Ok(path) => {
-                    status.info(format!("Saved macro {}", path.display()));
+                    status.info(format!("Saved custom node {}", path.display()));
                     self.groups.macro_prompt = None;
                     self.groups.macro_list = None;
                 }
@@ -387,11 +387,11 @@ impl GraphEditor {
     /// Opens the "Save group as macro" prompt for the selected group.
     pub fn start_save_macro(&mut self, session: &Session, status: &mut Status) {
         let Some(id) = session.selected_node.filter(|id| session.project.graph.node(*id).is_some_and(|n| n.kind == NodeKind::Group)) else {
-            status.info("Select a group to save as a macro");
+            status.info("Select a group to save as a custom node");
             return;
         };
         if self.recipes_dir.is_none() {
-            status.error("Macros are not available");
+            status.error("Custom nodes are not available");
             return;
         }
         let name = session.project.graph.node(id).and_then(|n| n.group()).map(|g| g.label.clone()).unwrap_or_default();
@@ -419,13 +419,13 @@ impl GraphEditor {
                 if let Some(level) = self.groups.level() {
                     if let Err(e) = session.project.graph.adopt(level, &[id]) {
                         session.project.graph = backup;
-                        status.error(format!("Macro \"{stem}\" was not inserted: {e}"));
+                        status.error(format!("Custom node \"{stem}\" was not inserted: {e}"));
                         return false;
                     }
                 }
                 session.set_node_selection(NodeSelection::single(id));
-                status.info(format!("Inserted macro \"{stem}\" as a copy; changes to the macro file do not update it"));
-                status.migration("Macro", notes);
+                status.info(format!("Inserted custom node \"{stem}\" as a copy; changes to the custom node file do not update it"));
+                status.migration("Custom node", notes);
                 true
             }
             Err(e) => {

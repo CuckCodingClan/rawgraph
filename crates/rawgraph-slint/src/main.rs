@@ -58,6 +58,7 @@ mod timeline_glue;
 mod timelapse;
 mod timelapse_graph;
 mod viewer;
+mod recipes;
 mod workspace_model;
 mod workspaces;
 mod xmp;
@@ -943,6 +944,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let _clean_feed_timer = clean_feed::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
     let _workspaces_timer = workspaces::install(&ui, ctx.clone(), layout.clone(), layout_path.clone(), workspace, screenshot.is_some());
+    recipes::set_root(path.parent().map(PathBuf::from));
+    recipes::install(&ui, ctx.clone());
     menu::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
     ui.on_toggle_panel({
         let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());

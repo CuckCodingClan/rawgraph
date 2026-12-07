@@ -96,9 +96,9 @@ pub static MENUS: &[Menu] = &[
             act("graph.up", "Up one level", "Esc"),
             act("graph.bypass", "Bypass / enable selection", "Ctrl+D"),
             SEP,
-            off("graph.save-macro", "Save group as macro…", ""),
-            off("graph.save-recipe", "Save selection as recipe…", ""),
-            off("graph.recipes", "Manage recipes…", ""),
+            act("graph.save-macro", "Save group as custom node…", ""),
+            act("graph.save-recipe", "Save selection as recipe…", ""),
+            act("graph.recipes", "Recipes (insert, manage)…", ""),
             SEP,
             act("graph.frame-all", "Frame all nodes", ""),
             off("graph.view-selected", "View selected node", ""),
@@ -194,6 +194,9 @@ pub enum Action {
     CompareSplit,
     CompareSide,
     SetReference,
+    SaveRecipe,
+    SaveCustomNode,
+    Recipes,
 }
 
 /// The pure dispatch table: menu id -> command (`None` for disabled or unknown ids).
@@ -240,6 +243,9 @@ pub fn parse(id: &str) -> Option<Action> {
         "view.compare-split" => Action::CompareSplit,
         "view.compare-side" => Action::CompareSide,
         "view.set-reference" => Action::SetReference,
+        "graph.save-recipe" => Action::SaveRecipe,
+        "graph.save-macro" => Action::SaveCustomNode,
+        "graph.recipes" => Action::Recipes,
         _ => return workspaces::parse_menu(id).map(Action::Workspace),
     })
 }
@@ -391,6 +397,9 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
     let c = &mut *c;
     match action {
         Action::ProjectLibrary | Action::CleanFeed | Action::Workspace(_) | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ImportXmp | Action::History | Action::Recovery | Action::ExposureGraph => {}
+        Action::SaveRecipe => crate::recipes::open_save(ui, c),
+        Action::SaveCustomNode => crate::recipes::open_save_node(ui, c),
+        Action::Recipes => crate::recipes::open_manage(ui, c),
         Action::Export => crate::export::open(ui, c),
         Action::RenameFiles => crate::rename::open(ui, c),
         Action::UndoRename => crate::rename::undo_command(ui, c),

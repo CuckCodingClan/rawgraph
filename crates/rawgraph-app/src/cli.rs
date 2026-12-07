@@ -205,7 +205,7 @@ Usage: rawgraph-app [options]
   --group-nodes <name>         group the selected nodes into one Group node
   --publish <n>:<param>[:label]  publish a parameter of node n on its group (repeatable)
   --open-group <a,b>           open these groups in the editor (node indices, outermost first)
-  --save-macro <name>          save the selected group as a macro
+  --save-macro <name>          save the selected group as a custom node
   --copy-selection             copy the selected nodes (internal clipboard only)
   --paste-selection            paste them once, offset from the originals
   --save-recipe <name>         save the selected nodes as a recipe (repeatable)

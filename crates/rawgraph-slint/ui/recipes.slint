@@ -1,0 +1,159 @@
+// Graph > Save selection as recipe… (name prompt) and Graph > Recipes… (insert, delete, import). src/recipes.rs owns the state.
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { ModalCard } from "modal.slint";
+
+export struct RecipeRow { stem: string, detail: string, usable: bool, custom: bool }
+
+export global RecipesUi {
+    in-out property <bool> save-open;
+    // The name prompt saves a group as a custom node instead of a recipe.
+    in-out property <bool> save-node;
+    in-out property <bool> manage-open;
+    in-out property <string> save-name;
+    in property <[RecipeRow]> rows;
+    in-out property <string> error;
+    callback save(string);
+    callback insert(string);
+    callback remove(string);
+    callback insert-node(string);
+    callback remove-node(string);
+    callback import-file;
+    callback close;
+}
+
+component RcButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 26px;
+    min-width: label.preferred-width + 20px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.primary ? Theme.accent.with-alpha(0.55) : Theme.line;
+    opacity: root.enabled ? 1.0 : 0.4;
+    background: ta.pressed ? Theme.selected : ta.has-hover ? Theme.hover : (root.primary ? Theme.accent.with-alpha(0.16) : transparent);
+    label := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.danger ? #e07878 : root.primary ? Theme.accent : Theme.text;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+export component SaveRecipeDialog inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: RecipesUi.save-node ? "Save group as custom node" : "Save selection as recipe";
+        card-w: 480px;
+        card-h: 230px;
+        close => { RecipesUi.close(); }
+        Text {
+            text: RecipesUi.save-node ? "Saves the group with everything inside it, its ports and published parameters. Inserting a custom node makes an independent copy." : "Saves the selected nodes and the wires between them. Inserting a recipe makes an independent copy.";
+            color: Theme.dim;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+        }
+        LineEdit {
+            text <=> RecipesUi.save-name;
+            placeholder-text: RecipesUi.save-node ? "Name of the custom node" : "Name of the recipe";
+            accepted(t) => { RecipesUi.save(t); }
+            init => { self.focus(); }
+        }
+        Text {
+            text: RecipesUi.error;
+            color: #e07878;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            alignment: end;
+            RcButton { text: "Cancel"; clicked => { RecipesUi.close(); } }
+            RcButton { text: "Save"; primary: true; clicked => { RecipesUi.save(RecipesUi.save-name); } }
+        }
+    }
+}
+
+export component ManageRecipesDialog inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Recipes";
+        card-w: 600px;
+        card-h: 480px;
+        close => { RecipesUi.close(); }
+        Text {
+            text: "Insert puts the recipe or custom node at the centre of the graph (one undo step). Inserting makes an independent copy.";
+            color: Theme.dim;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+        }
+        Text {
+            text: RecipesUi.error;
+            color: #e07878;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+            visible: RecipesUi.error != "";
+        }
+        Text {
+            text: "No recipes or custom nodes yet";
+            color: Theme.dim;
+            font-size: Theme.font-m;
+            visible: RecipesUi.rows.length == 0;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for r in RecipesUi.rows: Rectangle {
+                        height: 40px;
+                        background: ra.has-hover ? Theme.hover : transparent;
+                        border-radius: Theme.radius-s;
+                        ra := TouchArea { }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            spacing: 6px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: r.stem; color: Theme.text; font-size: Theme.font-m; overflow: elide; }
+                                Text { text: r.detail; color: Theme.dim; font-size: Theme.font-xs; overflow: elide; }
+                            }
+                            RcButton { text: "Insert"; primary: true; enabled: r.usable; clicked => { if r.custom { RecipesUi.insert-node(r.stem); } else { RecipesUi.insert(r.stem); } } }
+                            RcButton { text: "Delete"; danger: true; clicked => { if r.custom { RecipesUi.remove-node(r.stem); } else { RecipesUi.remove(r.stem); } } }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            alignment: end;
+            RcButton { text: "Import file…"; clicked => { RecipesUi.import-file(); } }
+            RcButton { text: "Close"; clicked => { RecipesUi.close(); } }
+        }
+    }
+}
