@@ -1,6 +1,9 @@
 //! Bounded, read-only metadata inspection; never decodes image pixels.
 use std::{fs::File, io::{BufReader, Read}, path::Path};
 
+#[path = "inspect_raw_format.rs"]
+mod raw_format;
+
 const MAX_FIELDS: usize = 4096;
 const MAX_VALUE: usize = 2048;
 const MAX_SIDECAR: u64 = 4 * 1024 * 1024;
@@ -182,19 +185,54 @@ fn inspect_raw(path: &Path, out: &mut InspectedMetadata) {
             add(out, "EXIF (RAW decoder)", name, &value);
             if !out.fields.iter().any(|f| f.group == group && f.name == name) { add(out, group, name, &value); }
         };
-        macro_rules! debug_fields { ($group:literal; $($field:ident => $name:literal),* $(,)?) => { $(if let Some(v) = &ex.$field { put($group, $name, format!("{v:?}")); })* }; }
+        use raw_format as fmt;
         macro_rules! strings { ($group:literal; $($field:ident => $name:literal),* $(,)?) => { $(if let Some(v) = &ex.$field { put($group, $name, v.clone()); })* }; }
         put("Camera", "Make", md.make.clone()); put("Camera", "Model", md.model.clone());
         strings!("Description"; copyright => "Copyright", artist => "Artist", user_comment => "UserComment");
         strings!("Camera"; owner_name => "OwnerName", serial_number => "BodySerialNumber");
         strings!("Lens"; lens_make => "LensMake", lens_model => "LensModel", lens_serial_number => "LensSerialNumber");
         strings!("Capture"; date_time_original => "DateTimeOriginal", create_date => "DateTimeDigitized", modify_date => "DateTime", offset_time => "OffsetTime", offset_time_original => "OffsetTimeOriginal", offset_time_digitized => "OffsetTimeDigitized", sub_sec_time => "SubSecTime", sub_sec_time_original => "SubSecTimeOriginal", sub_sec_time_digitized => "SubSecTimeDigitized");
-        debug_fields!("Capture"; exposure_time => "ExposureTime", fnumber => "FNumber", aperture_value => "ApertureValue", brightness_value => "BrightnessValue", iso_speed_ratings => "PhotographicSensitivity", iso_speed => "ISOSpeed", recommended_exposure_index => "RecommendedExposureIndex", sensitivity_type => "SensitivityType", exposure_bias => "ExposureBiasValue", exposure_program => "ExposureProgram", timezone_offset => "TimeZoneOffset", shutter_speed_value => "ShutterSpeedValue", max_aperture_value => "MaxApertureValue", subject_distance => "SubjectDistance", metering_mode => "MeteringMode", light_source => "LightSource", flash => "Flash", focal_length => "FocalLength", image_number => "ImageNumber", flash_energy => "FlashEnergy", exposure_mode => "ExposureMode", white_balance => "WhiteBalance", scene_capture_type => "SceneCaptureType", subject_distance_range => "SubjectDistanceRange");
-        debug_fields!("Lens"; lens_spec => "LensSpecification");
-        debug_fields!("Image"; orientation => "Orientation", color_space => "ColorSpace");
+        macro_rules! plain { ($group:literal; $($field:ident => $name:literal),* $(,)?) => { $(if let Some(v) = ex.$field { put($group, $name, v.to_string()); })* }; }
+        macro_rules! formatted { ($group:literal; $($field:ident => $name:literal : $func:expr),* $(,)?) => { $(if let Some(v) = ex.$field.and_then($func) { put($group, $name, v); })* }; }
+        macro_rules! enums { ($group:literal; $($field:ident => $name:literal : $values:expr),* $(,)?) => { $(if let Some(v) = ex.$field { put($group, $name, fmt::enumeration(v, $values)); })* }; }
+        plain!("Capture"; iso_speed_ratings => "PhotographicSensitivity", iso_speed => "ISOSpeed", recommended_exposure_index => "RecommendedExposureIndex", image_number => "ImageNumber");
+        formatted!("Capture";
+            exposure_time => "ExposureTime": fmt::exposure,
+            fnumber => "FNumber": |v| fmt::ratio(v).map(fmt::aperture),
+            aperture_value => "ApertureValue": fmt::apex_aperture,
+            max_aperture_value => "MaxApertureValue": fmt::apex_aperture,
+            shutter_speed_value => "ShutterSpeedValue": fmt::apex_shutter,
+            brightness_value => "BrightnessValue": |v| fmt::signed(v).map(|x| format!("{x:.2} EV")),
+            exposure_bias => "ExposureBiasValue": fmt::ev,
+            focal_length => "FocalLength": |v| fmt::ratio(v).map(|x| format!("{} mm", fmt::num(x))),
+            subject_distance => "SubjectDistance": |v| fmt::ratio(v).map(|x| format!("{x:.2} m")),
+            flash_energy => "FlashEnergy": |v| fmt::ratio(v).map(|x| format!("{} BCPS", fmt::num(x))));
+        enums!("Capture";
+            exposure_program => "ExposureProgram": &[(0,"Not defined"),(1,"Manual"),(2,"Normal program"),(3,"Aperture priority"),(4,"Shutter priority"),(5,"Creative"),(6,"Action"),(7,"Portrait"),(8,"Landscape")],
+            metering_mode => "MeteringMode": &[(0,"Unknown"),(1,"Average"),(2,"Center-weighted average"),(3,"Spot"),(4,"Multi-spot"),(5,"Pattern"),(6,"Partial"),(255,"Other")],
+            light_source => "LightSource": &[(0,"Unknown"),(1,"Daylight"),(2,"Fluorescent"),(3,"Tungsten"),(4,"Flash"),(9,"Fine weather"),(10,"Cloudy"),(11,"Shade"),(12,"Daylight fluorescent"),(13,"Day white fluorescent"),(14,"Cool white fluorescent"),(15,"White fluorescent"),(17,"Standard light A"),(18,"Standard light B"),(19,"Standard light C"),(20,"D55"),(21,"D65"),(22,"D75"),(23,"D50"),(24,"ISO studio tungsten"),(255,"Other")],
+            exposure_mode => "ExposureMode": &[(0,"Auto"),(1,"Manual"),(2,"Auto bracket")],
+            white_balance => "WhiteBalance": &[(0,"Auto"),(1,"Manual")],
+            scene_capture_type => "SceneCaptureType": &[(0,"Standard"),(1,"Landscape"),(2,"Portrait"),(3,"Night")],
+            subject_distance_range => "SubjectDistanceRange": &[(0,"Unknown"),(1,"Macro"),(2,"Close"),(3,"Distant")],
+            sensitivity_type => "SensitivityType": &[(0,"Unknown"),(1,"Standard output sensitivity"),(2,"Recommended exposure index"),(3,"ISO speed"),(4,"Standard output sensitivity and recommended exposure index"),(5,"Standard output sensitivity and ISO speed"),(6,"Recommended exposure index and ISO speed"),(7,"Standard output sensitivity, recommended exposure index and ISO speed")]);
+        enums!("Image"; orientation => "Orientation": &[(1,"Normal"),(2,"Mirror horizontal"),(3,"Rotate 180"),(4,"Mirror vertical"),(5,"Mirror horizontal and rotate 270 CW"),(6,"Rotate 90 CW"),(7,"Mirror horizontal and rotate 90 CW"),(8,"Rotate 270 CW")], color_space => "ColorSpace": &[(1,"sRGB"),(2,"Adobe RGB"),(65535,"Uncalibrated")]);
+        if let Some(v) = ex.flash { put("Capture", "Flash", fmt::flash(v)); }
+        if let Some(v) = &ex.timezone_offset { put("Capture", "TimeZoneOffset", v.iter().map(|x| format!("{x:+} h")).collect::<Vec<_>>().join(", ")); }
+        if let Some(v) = &ex.lens_spec { put("Lens", "LensSpecification", fmt::lens(v)); }
         if let Some(gps) = &ex.gps {
-            macro_rules! gps_fields { ($($field:ident),* $(,)?) => { $(if let Some(v) = &gps.$field { put("GPS", stringify!($field), format!("{v:?}")); })* }; }
-            gps_fields!(gps_version_id, gps_latitude_ref, gps_latitude, gps_longitude_ref, gps_longitude, gps_altitude_ref, gps_altitude, gps_timestamp, gps_satellites, gps_status, gps_measure_mode, gps_dop, gps_speed_ref, gps_speed, gps_track_ref, gps_track, gps_img_direction_ref, gps_img_direction, gps_map_datum, gps_dest_latitude_ref, gps_dest_latitude, gps_dest_longitude_ref, gps_dest_longitude, gps_dest_bearing_ref, gps_dest_bearing, gps_dest_distance_ref, gps_dest_distance, gps_processing_method, gps_area_information, gps_date_stamp, gps_differential, gps_h_positioning_error);
+            macro_rules! gps_text { ($($field:ident),* $(,)?) => { $(if let Some(v) = &gps.$field { put("GPS", stringify!($field), v.clone()); })* }; }
+            macro_rules! gps_num { ($($field:ident),* $(,)?) => { $(if let Some(v) = gps.$field.and_then(fmt::ratio) { put("GPS", stringify!($field), fmt::num(v)); })* }; }
+            gps_text!(gps_latitude_ref, gps_longitude_ref, gps_satellites, gps_status, gps_measure_mode, gps_speed_ref, gps_track_ref, gps_img_direction_ref, gps_map_datum, gps_dest_latitude_ref, gps_dest_longitude_ref, gps_dest_bearing_ref, gps_dest_distance_ref, gps_date_stamp);
+            gps_num!(gps_dop, gps_speed, gps_track, gps_img_direction, gps_dest_bearing, gps_dest_distance, gps_h_positioning_error);
+            for (name, value, reference, pos, neg) in [("Latitude", &gps.gps_latitude, &gps.gps_latitude_ref, 'N', 'S'), ("Longitude", &gps.gps_longitude, &gps.gps_longitude_ref, 'E', 'W'), ("Destination latitude", &gps.gps_dest_latitude, &gps.gps_dest_latitude_ref, 'N', 'S'), ("Destination longitude", &gps.gps_dest_longitude, &gps.gps_dest_longitude_ref, 'E', 'W')] {
+                if let (Some(v), Some(r)) = (value, reference) { if let Some(x) = fmt::coordinate(v, r) { put("GPS", name, fmt::coordinate_text(x, pos, neg)); } }
+            }
+            if let Some(v) = gps.gps_altitude.and_then(fmt::ratio) { let sign = if gps.gps_altitude_ref == Some(1) { -1.0 } else { 1.0 }; put("GPS", "Altitude", format!("{:.1} m", v * sign)); }
+            if let Some(v) = gps.gps_altitude_ref { put("GPS", "gps_altitude_ref", if v == 0 { "Above sea level".into() } else if v == 1 { "Below sea level".into() } else { format!("Unknown ({v})") }); }
+            if let Some(v) = gps.gps_differential { put("GPS", "gps_differential", v.to_string()); }
+            if let Some(v) = &gps.gps_timestamp { if let (Some(h), Some(m), Some(s)) = (fmt::ratio(v[0]), fmt::ratio(v[1]), fmt::ratio(v[2])) { let date = gps.gps_date_stamp.as_deref().map(|d| format!("{d} ")).unwrap_or_default(); put("GPS", "Timestamp", format!("{date}{:02}:{:02}:{:02} UTC", h as u32, m as u32, s as u32)); } }
+            for (name, value) in [("gps_processing_method", &gps.gps_processing_method), ("gps_area_information", &gps.gps_area_information)] { if let Some(v) = value { let text = decode_user_comment(v, true).unwrap_or_else(|| String::from_utf8_lossy(v).trim_matches('\0').to_owned()); put("GPS", name, text); } }
         }
         if let Some(v) = md.rating { put("Description", "Rating", v.to_string()); }
         if let Some(v) = md.unique_image_id { put("Image", "UniqueImageID", format!("{v:032x}")); }
@@ -207,10 +245,14 @@ fn inspect_raw(path: &Path, out: &mut InspectedMetadata) {
             add(out, "Sensor", "Active area origin", &format!("{}, {}", area.p.x, area.p.y));
         }
         if let Some(area) = raw.crop_area { add(out, "Sensor", "Crop area", &format!("{} × {} px at {}, {}", area.d.w, area.d.h, area.p.x, area.p.y)); }
-        add(out, "Sensor", "CFA / photometric", &format!("{:?}", raw.photometric));
-        add(out, "Sensor", "Black level", &format!("{:?}", raw.blacklevel));
-        add(out, "Sensor", "White level", &format!("{:?}", raw.whitelevel));
-        if raw.wb_coeffs[..3].iter().all(|v| v.is_finite() && *v > 0.0) { add(out, "Sensor", "As-shot WB coefficients", &format!("{:?}", raw.wb_coeffs)); }
+        use rawler::rawimage::RawPhotometricInterpretation;
+        let photometric = match &raw.photometric { RawPhotometricInterpretation::BlackIsZero => "Black is zero".to_owned(), RawPhotometricInterpretation::LinearRaw => "Linear RAW".to_owned(), RawPhotometricInterpretation::Cfa(cfa) => if cfa.cfa.name.is_empty() { "CFA".to_owned() } else { cfa.cfa.name.clone() } };
+        add(out, "Sensor", "CFA / photometric", &photometric);
+        let black = raw.blacklevel.levels.iter().map(|v| raw_format::ratio(*v).map(raw_format::num).unwrap_or_else(|| "Unknown".into())).collect::<Vec<_>>().join(" ");
+        if !black.is_empty() { add(out, "Sensor", "Black level", &black); }
+        let white = raw.whitelevel.0.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+        if !white.is_empty() { add(out, "Sensor", "White level", &white); }
+        if raw.wb_coeffs[..3].iter().all(|v| v.is_finite() && *v > 0.0) { add(out, "Sensor", "As-shot WB coefficients", &format!("R {} · G {} · B {}", raw_format::num(raw.wb_coeffs[0] as f64), raw_format::num(raw.wb_coeffs[1] as f64), raw_format::num(raw.wb_coeffs[2] as f64))); }
         if !raw.color_matrix.is_empty() { add(out, "Sensor", "Color matrices", &format!("{} available", raw.color_matrix.len())); }
     }
 }
