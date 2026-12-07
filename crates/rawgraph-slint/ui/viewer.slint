@@ -34,7 +34,8 @@ export component Viewer inherits Rectangle {
     in property <image> overlay;
     callback toggle-mask();
     in property <string> status;
-    // Changes when another photo is selected: back to Fit.
+    // Changes when another photo is selected. Zoom (relative to Fit) and pan are kept, like the egui viewer and
+    // Lightroom: stepping through photos at 100 % compares the same detail; Ctrl+0 / a click goes back to Fit.
     in property <int> image-id: -1;
     in-out property <float> click-zoom: 2;
     in-out property <bool> zoom-percent: false;
@@ -120,7 +121,6 @@ export component Viewer inherits Rectangle {
             root.zoom = nz;
         }
     }
-    changed image-id => { root.fit-view(); }
     changed pw => { HandlesState.frame(root.pw, root.ph); }
     changed ph => { HandlesState.frame(root.pw, root.ph); }
 
