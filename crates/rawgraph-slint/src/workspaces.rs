@@ -399,12 +399,16 @@ fn reconcile(state: &State) {
         let Ok(mut s) = state.try_borrow_mut() else { return };
         let main = main_index(&s.watch, &ui, &monitors);
         let actions = s.intent.reconcile(&monitors, main);
-        (actions, monitors.iter().position(|m| m.primary).or(main).unwrap_or(0))
+        (actions, main.or_else(|| monitors.iter().position(|m| m.primary)).unwrap_or(0))
     };
     let mut notes = Vec::new();
     for a in &actions {
         place(state, &monitors, a, primary);
-        notes.extend(model::describe(a));
+        if a.role == WindowRole::CleanFeed && a.placement.monitor().is_none() {
+            notes.push("Clean feed: no free display".to_owned());
+        } else {
+            notes.extend(model::describe(a));
+        }
     }
     if !notes.is_empty() {
         say(&ui, notes.join("; "));
@@ -413,6 +417,11 @@ fn reconcile(state: &State) {
 }
 
 fn place(state: &State, monitors: &[MonitorInfo], a: &model::Action, primary: usize) {
+    if a.role == WindowRole::CleanFeed && a.placement.monitor().is_none() {
+        crate::clean_feed::close_feed();
+        if let Some(ui) = ui_of(state) { say(&ui, "Clean feed: no free display"); }
+        return;
+    }
     let (fullscreen, own, spare) = match a.role {
         WindowRole::Viewer => (true, 0.9, 0.8),
         WindowRole::CleanFeed => (true, 0.6, 0.6),
@@ -951,7 +960,9 @@ fn apply_key(state: &State, key: &str) {
         Some(spec) => {
             apply_spec(state, &spec, true);
             let name = Preset::from_key(key).map_or_else(|| key.trim().to_owned(), |p| p.name().to_owned());
-            say(&ui, format!("Workspace: {name}"));
+            if !state.try_borrow().is_ok_and(|s| s.intent.in_fallback(WindowRole::CleanFeed)) {
+                say(&ui, format!("Workspace: {name}"));
+            }
         }
         None => say(&ui, format!("There is no workspace \"{key}\"")),
     }
@@ -1451,7 +1462,14 @@ fn startup(state: &State, requested: Option<&str>) {
             },
         }
     };
-    if let Some(spec) = spec {
+    if let Some(mut spec) = spec {
+        if let Ok(s) = state.try_borrow() {
+            if let Some(target) = s.store.preferred_target(WindowRole::Viewer) {
+                if let Some(window) = spec.windows.iter_mut().find(|w| w.role == WindowRole::Viewer) {
+                    window.target = target.clone();
+                }
+            }
+        }
         apply_spec(state, &spec, panels);
     }
     // Look at the displays right away, whatever came back (the clean feed may have reopened on its own).

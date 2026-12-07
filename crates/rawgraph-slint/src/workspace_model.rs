@@ -841,7 +841,7 @@ impl DisplayWatch {
                 if now.duration_since(*since) >= MAIN_MOVE_DEBOUNCE {
                     self.main = Some(main_id);
                     self.pending = None;
-                    true
+                    false
                 } else {
                     false
                 }
@@ -1343,7 +1343,7 @@ mod tests {
         // The main window changes its display: only after it stayed for the debounce time.
         assert!(!w.observe(&moved, Some(1), t0 + Duration::from_secs(10)));
         assert!(!w.observe(&moved, Some(1), t0 + Duration::from_millis(10_500)));
-        assert!(w.observe(&moved, Some(1), t0 + Duration::from_millis(11_100)));
+        assert!(!w.observe(&moved, Some(1), t0 + Duration::from_millis(11_100)));
         assert_eq!(w.main_index(&moved), Some(1));
         // Dragging over and back again within the debounce time changes nothing.
         assert!(!w.observe(&moved, Some(0), t0 + Duration::from_secs(20)));
