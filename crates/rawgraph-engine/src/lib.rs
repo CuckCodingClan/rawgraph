@@ -9,6 +9,9 @@
 pub mod depth;
 pub mod normals;
 pub mod onnx;
+mod stabilize;
+
+pub use stabilize::{analyze_stabilize, stabilize_data_image, stabilize_status, StabilizeState, StabilizeStatus};
 pub mod timelapse;
 
 use std::collections::hash_map::DefaultHasher;
@@ -55,6 +58,13 @@ pub trait ImageProvider: Send + Sync {
     /// anything (for example from a cache). `None` makes callers fall back to `image(id)`.
     fn proxy_size(&self, _id: ImageId) -> Option<(u32, u32)> {
         None
+    }
+    /// The picture of `id` with its long edge at most `max_edge` pixels, for analysis jobs (the Stabilize analysis
+    /// looks at every image of a sequence once). The default takes `image(id)` and reduces it; a provider that can
+    /// decode small pictures directly (and without filling its viewer cache with them) should do that instead.
+    fn image_at_most(&self, id: ImageId, max_edge: u32) -> Result<Arc<ImageBuf>, String> {
+        let img = self.image(id)?;
+        Ok(if img.width().max(img.height()) > max_edge { Arc::new(img.downscale_box(max_edge)) } else { img })
     }
 }
 
@@ -161,6 +171,11 @@ pub struct Evaluator {
     /// The findings of the result each group node holds in the cache (kept with its fingerprint), so
     /// a cache hit still has them to show; see [`Evaluator::current_notes`].
     group_notes: HashMap<Key, (u64, Vec<String>)>,
+    /// Stabilize: the analysis of each node's whole sequence (see `stabilize.rs`).
+    stab: HashMap<NodeId, stabilize::StabCache>,
+    /// Stabilize: the analysis inputs of each node, kept between items of one export run
+    /// ([`Evaluator::clear_between_items`]); `None` = computed per evaluation.
+    stab_inputs: Option<HashMap<NodeId, u64>>,
 }
 
 /// What a run of evaluations shares, see [`Evaluator::shared_query`].
@@ -174,7 +189,7 @@ const MAX_GRIDS: usize = 16;
 
 impl Default for Evaluator {
     fn default() -> Self {
-        Self { cache: HashMap::new(), view_tone: ToneMap::Aces2, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new() }
+        Self { cache: HashMap::new(), view_tone: ToneMap::Aces2, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new(), stab: HashMap::new(), stab_inputs: None }
     }
 }
 
@@ -604,8 +619,20 @@ impl Evaluator {
         // otherwise re-evaluate A on the CPU just to rebuild one (they age out in `tail_grid`).
     }
 
+    /// Between two items of one run over a fixed graph and image list (an export): drops every
+    /// picture like [`Evaluator::clear`] but keeps the Stabilize plans and their analysis inputs, which
+    /// depend on the whole sequence (recomputing them per item would cost O(N) each, O(N^2) in all).
+    pub fn clear_between_items(&mut self) {
+        let (stab, inputs) = (std::mem::take(&mut self.stab), self.stab_inputs.take().unwrap_or_default());
+        self.clear();
+        self.stab = stab;
+        self.stab_inputs = Some(inputs);
+    }
+
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.stab.clear();
+        self.stab_inputs = None;
         self.group_notes.clear();
         self.pre_tone.clear();
         self.grids.clear();
@@ -672,7 +699,8 @@ impl Evaluator {
     /// `image` whose results are still cached: unlike [`Evaluator::notes`] they are also there after a
     /// cache hit, and they go with the result (a changed graph recomputes them).
     pub fn current_notes(&self, graph: &Graph, node: NodeId, image: ImageId) -> Vec<String> {
-        let mut out = Vec::new();
+        // Stabilize nodes above `node`: what their analysis found, for every image of the sequence.
+        let mut out = self.stabilize_notes(graph, node, image);
         let mut cur = graph.upstream_group_node(node);
         for _ in 0..8 {
             let Some(g) = cur else { break };
@@ -783,6 +811,9 @@ impl Evaluator {
         }
         if node.kind == NodeKind::Layer {
             return self.eval_layer(graph, node, image, fingerprint, env, cancel, visiting);
+        }
+        if node.kind == NodeKind::Stabilize {
+            return self.eval_stabilize(graph, node, image, fingerprint, env, cancel, visiting, memo);
         }
         if group_kind(node.kind).is_some() {
             return self.eval_group(graph, node, image, fingerprint, env, cancel, visiting);
@@ -1497,6 +1528,24 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
             hasher.write_u8(9);
             text.hash(hasher);
         }
+        Some(NodeData::Tracking(t)) => {
+            hasher.write_u8(10);
+            // The analysis counts through its digest (the poses are not hashed again for every image).
+            t.analysis.as_ref().map(|a| (a.digest, a.complete)).hash(hasher);
+            t.reference.hash(hasher);
+            hasher.write_usize(t.points.len());
+            for p in &t.points {
+                hasher.write_u32(p.id);
+                point(&p.pos, hasher);
+            }
+            hasher.write_usize(t.lines.len());
+            for l in &t.lines {
+                hasher.write_u32(l.id);
+                point(&l.a, hasher);
+                point(&l.b, hasher);
+                l.kind.hash(hasher);
+            }
+        }
         Some(NodeData::Export(text)) => {
             hasher.write_u8(6);
             text.out_dir.hash(hasher);
@@ -1718,6 +1767,15 @@ fn node_fingerprint_inner(
         return Ok(hasher.finish());
     }
 
+    if node.kind == NodeKind::Stabilize {
+        // Whether the stored analysis is current (and which) decides the result; the images of the sequence are
+        // hashed once per evaluation call, not per image.
+        let frames = env.cat(|c| graph.stabilize_frames(id, c));
+        if !frames.contains(&image) {
+            return Err(EvalError::NotInCollection { node: id });
+        }
+        stabilize::hash_state(graph, node, &frames, env, visiting, &mut hasher)?;
+    }
     if group_kind(node.kind).is_some() {
         // The group members are evaluated through the input, each as its own image.
         let group = env.cat(|c| graph.image_group(id, image, c)).ok_or(EvalError::NotInCollection { node: id })?;
@@ -2462,7 +2520,7 @@ fn compute(
             Ok(if ev == 0.0 { Value::Images(src) } else { modified(&src, |img| ops::apply_gain(img, ev.exp2())) })
         }
         // Develop is computed by `Evaluator::compute_develop` (pre-tone cache), Layer by `Evaluator::eval_layer`.
-        NodeKind::Develop | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => Err(EvalError::MissingInput { node: id, port: 0 }),
+        NodeKind::Develop | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Stabilize => Err(EvalError::MissingInput { node: id, port: 0 }),
         NodeKind::DevelopTone => {
             let src = input_image(inputs, 0, id)?;
             let h = parameter_values(node, image, inputs, "highlights", &src);
@@ -7050,6 +7108,8 @@ mod lut_tests {
 
 #[cfg(test)]
 mod pano_tests;
+#[cfg(test)]
+mod stabilize_tests;
 
 #[cfg(test)]
 mod colour_range_tests {

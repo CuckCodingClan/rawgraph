@@ -15,7 +15,7 @@ const THREADS: usize = 4;
 
 /// What a failed read reports: "looked, found nothing". Applying it only sets `focal_read`.
 pub fn failure_marker() -> CaptureInfo {
-    CaptureInfo { focal_read: true, ..Default::default() }
+    CaptureInfo { focal_read: true, angles_read: true, ..Default::default() }
 }
 
 /// True for [`failure_marker`].

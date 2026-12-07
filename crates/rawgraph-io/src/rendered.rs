@@ -173,6 +173,10 @@ fn rational(field: &exif::Field) -> Option<f32> {
 }
 
 pub fn read_capture_info(path: &Path) -> Result<CaptureInfo, IoError> {
+    read_capture_info_inner(path)
+}
+
+fn read_capture_info_inner(path: &Path) -> Result<CaptureInfo, IoError> {
     // Keep the same handle for validation and EXIF; an additional open can
     // be a network round trip on SMB. Borrow the reader only for validation.
     let reader = open_reader(path)?;
@@ -184,7 +188,11 @@ pub fn read_capture_info(path: &Path) -> Result<CaptureInfo, IoError> {
         reader.into_decoder().map(|_| ()).map_err(|e| IoError::Decode(e.to_string()))
     })?;
 
-    let mut info = CaptureInfo { raw: Some(false), focal_read: true, ..Default::default() };
+    let mut info = CaptureInfo { raw: Some(false), focal_read: true, angles_read: true, ..Default::default() };
+    // The camera angles come from the head of the same handle (no second open).
+    if file.rewind().is_err() { return Ok(info); }
+    let angles = crate::angles::from_reader(&mut file);
+    (info.roll_deg, info.pitch_deg) = (angles.roll, angles.pitch);
     if file.rewind().is_err() { return Ok(info); }
     let Ok(ex) = exif::Reader::new().read_from_container(&mut file) else { return Ok(info) };
     let get = |tag| ex.get_field(tag, exif::In::PRIMARY);

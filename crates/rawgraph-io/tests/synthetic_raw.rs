@@ -337,7 +337,7 @@ fn raw_flag_and_reference_white_gives_reference_temperature() {
     // with core's convention: positive tint = white point on the green side of the locus).
     assert!((tint - 9.6).abs() < 2.0, "tint {tint}");
     assert_eq!(info.baseline_exposure, None);
-    assert_eq!(load(&p, None).unwrap().capture, info);
+    assert_eq!(loaded_capture(&p), info);
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn warmer_neutral_gives_lower_kelvin_and_green_neutral_moves_tint() {
     let kelvin_of = |n: [f64; 3], name: &str| {
         let p = write_extras(&t, name, &Extras { neutral: Some(n), ..Default::default() });
         let info = read_capture_info(&p).unwrap();
-        assert_eq!(load(&p, None).unwrap().capture, info);
+        assert_eq!(loaded_capture(&p), info);
         (info.as_shot_kelvin.expect("kelvin"), info.as_shot_tint.expect("tint"))
     };
     let (k_ref, t_ref) = kelvin_of([1.0, 1.0, 1.0], "a.dng");
@@ -382,7 +382,7 @@ fn two_matrices_interpolate_between_their_illuminants() {
     // Neutral (1,1,1) is the A white under the A matrix and ~D65 under the D65 matrix, so the
     // consistent estimate lies between the two reference temperatures.
     assert!(k > 2800.0 && k < 6600.0, "kelvin {k}");
-    assert_eq!(load(&p, None).unwrap().capture, info);
+    assert_eq!(loaded_capture(&p), info);
 }
 
 #[test]
@@ -392,7 +392,7 @@ fn baseline_exposure_is_read_and_absent_gives_none() {
         let p = write_extras(&t, name, &Extras { baseline: Some(b), ..Default::default() });
         let info = read_capture_info(&p).unwrap();
         assert!((info.baseline_exposure.expect("baseline") as f64 - b).abs() < 1e-6, "{name}");
-        assert_eq!(load(&p, None).unwrap().capture, info);
+        assert_eq!(loaded_capture(&p), info);
     }
     let p = write_extras(&t, "none.dng", &Extras::default());
     assert_eq!(read_capture_info(&p).unwrap().baseline_exposure, None);
@@ -469,4 +469,12 @@ fn embedded_preview_with_an_adobe_rgb_profile_is_converted_to_srgb() {
     std::fs::write(&path, make_dng_with(32, 24, &[350; 32 * 24], 6, &Extras { preview: true, ..Default::default() })).unwrap();
     let (_, _, plain) = raw::load_embedded_preview(&path, 1280).unwrap().expect("embedded JPEG");
     assert!(plain[0].abs_diff(170) <= 3 && plain[1].abs_diff(80) <= 3, "{:?}", &plain[..4]);
+}
+
+/// What a full decode reports: the same record as the scan, except that only the scan reads the roll / pitch angles.
+fn loaded_capture(p: &std::path::Path) -> rawgraph_core::CaptureInfo {
+    let mut c = load(p, None).unwrap().capture;
+    assert!(!c.angles_read, "a decode does not look for the angles");
+    c.angles_read = true;
+    c
 }

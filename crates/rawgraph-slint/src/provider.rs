@@ -300,6 +300,22 @@ impl ImageProvider for Provider {
         Ok(image)
     }
 
+    /// Analysis jobs: decoded small, straight from the file, without touching the viewer cache (so the same file
+    /// gives the same picture whatever the cache holds, and a long sequence does not evict what the viewer needs).
+    fn image_at_most(&self, id: ImageId, max_edge: u32) -> Result<Arc<ImageBuf>, String> {
+        let reduce = |img: Arc<ImageBuf>| if img.width().max(img.height()) > max_edge { Arc::new(img.downscale_box(max_edge)) } else { img };
+        if let Some(f) = self.live_frame(id) {
+            return Ok(reduce(f));
+        }
+        let (path, generation) = self.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        if !path.is_file() {
+            return Err(format!("File not found: {}", path.display()));
+        }
+        let loaded = rawgraph_io::load(&path, Some(max_edge)).map_err(|e| e.to_string())?;
+        self.note_full_size(id, generation, loaded.full_size);
+        Ok(reduce(Arc::new(loaded.image)))
+    }
+
     fn revision(&self, id: ImageId) -> u64 {
         if self.live_frame(id).is_some() { (1 << 63) | self.live_rev.load(Ordering::Relaxed) } else { self.file_rev.load(Ordering::Relaxed) }
     }

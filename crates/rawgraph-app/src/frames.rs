@@ -37,7 +37,7 @@ fn ancestors(graph: &Graph, id: NodeId) -> Vec<NodeId> {
 
 /// Nodes that change the picture geometry.
 pub fn is_geometry(kind: NodeKind) -> bool {
-    matches!(kind, NodeKind::Transform | NodeKind::LensManual)
+    matches!(kind, NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize)
 }
 
 /// Geometry-changing nodes upstream of `id`, source first.

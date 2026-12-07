@@ -7,6 +7,7 @@
 
 mod ranges_logic;
 mod sections;
+mod stabilize;
 
 pub use sections::after_row;
 
@@ -119,6 +120,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     s.set_note(note.unwrap_or("").into());
     crate::export_nodes::refresh(ui, app);
     sections::refresh(ui, app);
+    stabilize::refresh(ui, app);
 }
 
 fn after_change(ui: &MainWindow, c: &mut Ctx) {
@@ -130,6 +132,7 @@ fn after_change(ui: &MainWindow, c: &mut Ctx) {
 
 pub fn wire(ui: &MainWindow, ctx: &Shared) {
     sections::wire(ui, ctx);
+    stabilize::wire(ui, ctx);
     let s = ui.global::<ControlsState>();
     s.on_source_pick({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());

@@ -24,6 +24,7 @@ mod masks;
 mod pixel_sort;
 pub mod pano;
 mod sharpen;
+pub mod stabilize;
 mod tone;
 mod util;
 

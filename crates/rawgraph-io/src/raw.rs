@@ -522,7 +522,7 @@ fn arw_wb_source(buf: &[u8]) -> Option<WbSource> {
 
 // `..Default::default()` keeps this building when `CaptureInfo` gains fields.
 #[allow(clippy::needless_update)]
-fn capture_from(md: &RawMetadata, header: impl FnOnce() -> Option<WbSource>, path: &Path) -> CaptureInfo {
+fn capture_from(md: &RawMetadata, header: impl FnOnce() -> Option<WbSource>, path: &Path, angles: Option<crate::angles::Angles>) -> CaptureInfo {
     let e = &md.exif;
     let nonempty = |s: &str| {
         let s = s.trim().trim_matches('\0').trim();
@@ -541,7 +541,12 @@ fn capture_from(md: &RawMetadata, header: impl FnOnce() -> Option<WbSource>, pat
         .as_ref()
         .and_then(|d| white_from_neutral(d.neutral?, d.matrices.clone()))
         .or_else(|| header().as_ref().and_then(as_shot_white));
+    // The camera angles are read by the scan only (`read_capture_info`, from the bytes it has in memory already),
+    // not on every decode.
     CaptureInfo {
+        roll_deg: angles.and_then(|a| a.roll),
+        pitch_deg: angles.and_then(|a| a.pitch),
+        angles_read: angles.is_some(),
         make: nonempty(&md.make),
         model: nonempty(&md.model),
         lens: e.lens_model.as_deref().and_then(nonempty),
@@ -575,7 +580,8 @@ pub fn read_capture_info(path: &Path) -> Result<CaptureInfo, IoError> {
         // camera database matrices); a dummy decode reads it without touching the sensor data.
         // Sony ARW: read the encrypted SR2 block directly (a dummy decode copies the whole file).
         let header = || arw_wb_source(src.buf()).or_else(|| decoder.raw_image(&src, &params, true).ok().map(|r| WbSource::of(&r)));
-        Ok(capture_from(&md, header, path))
+        let angles = crate::angles::from_head(&src.buf()[..src.buf().len().min(crate::angles::HEAD as usize)]);
+        Ok(capture_from(&md, header, path, Some(angles)))
     })
 }
 
@@ -1057,7 +1063,7 @@ fn load_inner(path: &Path, options: &LoadOptions, mode: Mode) -> Result<(Loaded,
     let params = RawDecodeParams::default();
     let md = decoder.raw_metadata(&src, &params).map_err(rawler_err)?;
     let raw = st.time("decompress", || decoder.raw_image(&src, &params, false).map_err(rawler_err))?;
-    let capture = capture_from(&md, || Some(WbSource::of(&raw)), path);
+    let capture = capture_from(&md, || Some(WbSource::of(&raw)), path, None);
     let orientation = orientation_of(&md);
     // Multiply after the matrix exactly as in the former separate baseline pass.
     let gain = 2.0f32.powf(capture.baseline_exposure.filter(|v| v.is_finite()).unwrap_or(0.35) + 1.6);

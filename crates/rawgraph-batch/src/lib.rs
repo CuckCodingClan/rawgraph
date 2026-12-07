@@ -767,7 +767,7 @@ fn run_item(ctx: &Ctx, ev: &mut Evaluator, provider: &CatalogProvider, job: &Job
     // Findings of nodes computed for this item (a Panorama's stitching warnings) go into the report; the
     // list is emptied per item so it cannot grow over a run.
     warnings.extend(ev.take_notes().into_iter().map(|(_, _, note)| note));
-    ev.clear();
+    ev.clear_between_items();
     provider.release_pixels();
     let image = match evaluated {
         Ok(img) => img,
@@ -1130,7 +1130,7 @@ fn run_batch(
             status
         };
         // Whatever the outcome, nothing stays decoded between two items.
-        ev.clear();
+        ev.clear_between_items();
         provider.release_pixels();
         report.items.push((job.item.id, status.clone()));
         progress(&ExportProgress { done: i + 1, total, current: job.item.source.clone(), last: Some((job.item.id, status)) });

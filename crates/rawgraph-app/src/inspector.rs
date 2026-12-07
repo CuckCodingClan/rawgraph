@@ -190,6 +190,9 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
                 }
             }
         } else {
+            if kind == NodeKind::Stabilize {
+                ui.label(RichText::new("The analysis of the sequence runs in the Slint app (Controls > Analysis). Until then the images pass through unchanged.").weak());
+            }
             let keyword_measure = matches!(kind, NodeKind::MetadataFilter | NodeKind::MetadataSplit)
                 && session.project.graph.node(id).is_some_and(|n| n.choice("measure", image) == rawgraph_core::Measure::Keyword as usize);
             for name in rest {
