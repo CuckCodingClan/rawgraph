@@ -5179,6 +5179,7 @@ dependencies = [
  "rawgraph-project",
  "rawgraph-scope-prep",
  "rawgraph-scopes",
+ "rawgraph-timelapse",
  "rawgraph-vcam",
  "rfd",
  "serde_json",
