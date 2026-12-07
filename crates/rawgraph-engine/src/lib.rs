@@ -11,6 +11,8 @@ pub mod normals;
 pub mod onnx;
 mod stabilize;
 
+pub use stabilize::{analyze_stabilize, stabilize_data_image, stabilize_status, StabilizeState, StabilizeStatus};
+
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -55,6 +57,13 @@ pub trait ImageProvider: Send + Sync {
     /// anything (for example from a cache). `None` makes callers fall back to `image(id)`.
     fn proxy_size(&self, _id: ImageId) -> Option<(u32, u32)> {
         None
+    }
+    /// The picture of `id` with its long edge at most `max_edge` pixels, for analysis jobs (the Stabilize analysis
+    /// looks at every image of a sequence once). The default takes `image(id)` and reduces it; a provider that can
+    /// decode small pictures directly (and without filling its viewer cache with them) should do that instead.
+    fn image_at_most(&self, id: ImageId, max_edge: u32) -> Result<Arc<ImageBuf>, String> {
+        let img = self.image(id)?;
+        Ok(if img.width().max(img.height()) > max_edge { Arc::new(img.downscale_box(max_edge)) } else { img })
     }
 }
 
@@ -580,6 +589,7 @@ impl Evaluator {
 
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.stab.clear();
         self.group_notes.clear();
         self.pre_tone.clear();
         self.grids.clear();
@@ -646,7 +656,8 @@ impl Evaluator {
     /// `image` whose results are still cached: unlike [`Evaluator::notes`] they are also there after a
     /// cache hit, and they go with the result (a changed graph recomputes them).
     pub fn current_notes(&self, graph: &Graph, node: NodeId, image: ImageId) -> Vec<String> {
-        let mut out = Vec::new();
+        // Stabilize nodes above `node`: what their analysis found, for every image of the sequence.
+        let mut out = self.stabilize_notes(graph, node, image);
         let mut cur = graph.upstream_group_node(node);
         for _ in 0..8 {
             let Some(g) = cur else { break };
@@ -1474,6 +1485,8 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
         }
         Some(NodeData::Tracking(t)) => {
             hasher.write_u8(10);
+            // The analysis counts through its digest (the poses are not hashed again for every image).
+            t.analysis.as_ref().map(|a| (a.digest, a.complete)).hash(hasher);
             t.reference.hash(hasher);
             hasher.write_usize(t.points.len());
             for p in &t.points {
@@ -1706,13 +1719,13 @@ fn node_fingerprint_inner(
     }
 
     if node.kind == NodeKind::Stabilize {
-        // The pose of an image depends on every image of the sequence.
+        // Whether the stored analysis is current (and which) decides the result; the images of the sequence are
+        // hashed once per evaluation call, not per image.
         let frames = env.cat(|c| graph.stabilize_frames(id, c));
         if !frames.contains(&image) {
             return Err(EvalError::NotInCollection { node: id });
         }
-        let k = stabilize::keys(graph, node, &frames, env, visiting)?;
-        k.hash_all(&mut hasher);
+        stabilize::hash_state(graph, node, &frames, env, visiting, &mut hasher)?;
     }
     if group_kind(node.kind).is_some() {
         // The group members are evaluated through the input, each as its own image.

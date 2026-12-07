@@ -190,10 +190,30 @@ fn timing_per_frame() {
     let (w, h) = (1024, 683);
     let imgs: Vec<ImageBuf> = (0..12).map(|i| render(w, h, &drift(i))).collect();
     let t0 = std::time::Instant::now();
-    let mut tr = Tracker::new(RegOptions::default());
+    let mut tr = Tracker::new(RegOptions::default(), false);
     for i in &imgs {
         tr.push(i, None).unwrap();
     }
     let dt = t0.elapsed().as_secs_f64() / 12.0;
     println!("analysis: {:.1} ms per frame (1024 px analysis)", dt * 1000.0);
+}
+
+#[test]
+fn a_single_point_fixes_the_position_only_and_says_so() {
+    let (w, h) = (640, 427);
+    let truth: Vec<Sim> = (0..6).map(|i| Sim { tx: 0.006 * i as f64, ty: -0.004 * i as f64, rot: (0.4 * i as f64).to_radians(), scale: 1.0 }).collect();
+    let imgs: Vec<ImageBuf> = truth.iter().map(|t| render(w, h, t)).collect();
+    let refs: Vec<&ImageBuf> = imgs.iter().collect();
+    let plain = analyze(&refs, &[], RegOptions::default(), 0, None, None, 0).unwrap();
+    // A point on the scene at the centre of the first picture.
+    let mut set = rawgraph_core::TrackSet::new(None);
+    set.add_point([0.5, 0.5]).unwrap();
+    let a = analyze(&refs, &[], RegOptions::default(), 0, Some(&set), None, 0).unwrap();
+    for (i, f) in a.frames.iter().enumerate() {
+        let want = truth[0].inverse().compose(&truth[i]);
+        assert!(px_err(&f.sim, &want, 640.0) < 1.5, "frame {i}: {:?} vs {:?}", f.sim, want);
+        // Rotation and scale stay those of the registration: one point cannot tell them.
+        assert!((f.sim.rot - plain.frames[i].sim.rot).abs() < 1e-9 && (f.sim.scale - plain.frames[i].sim.scale).abs() < 1e-9, "frame {i}");
+    }
+    assert!(a.notes.iter().any(|n| n.contains("only one point")), "{:?}", a.notes);
 }

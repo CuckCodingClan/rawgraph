@@ -569,14 +569,14 @@ impl Session {
     }
 
     /// Entries whose capture metadata predates the as-shot fields or the focal length (both are
-    /// `focal_read == false`; a file that failed to read is marked read too, so it is not retried at
+    /// `focal_read == false` or `angles_read == false`; a file that failed to read is marked read too, so it is not retried at
     /// every start). Opening an old project may mark it changed once. The worker skips the ones
     /// whose file does not exist.
     pub fn capture_refresh_targets(&self) -> Vec<(ImageId, PathBuf)> {
         if self.demo {
             return Vec::new();
         }
-        self.project.images().iter().filter(|e| !e.capture.scan_pending && !e.capture.focal_read).map(|e| (e.id, e.path.clone())).collect()
+        self.project.images().iter().filter(|e| !e.capture.scan_pending && !(e.capture.focal_read && e.capture.angles_read)).map(|e| (e.id, e.path.clone())).collect()
     }
 
     /// Applies re-read capture metadata. Marks the project unsaved when
@@ -592,8 +592,9 @@ impl Session {
             for entry in self.project.image_mut(id).into_iter().chain(self.scan_map.get_mut(&id)) {
                 if rawgraph_capture::is_failure_marker(&info) {
                     // The file could not be read: remember that (no retry at every start), keep the rest.
-                    if !entry.capture.focal_read {
+                    if !(entry.capture.focal_read && entry.capture.angles_read) {
                         entry.capture.focal_read = true;
+                        entry.capture.angles_read = true;
                         hit = true;
                     }
                 } else if entry.capture != info {
@@ -1754,6 +1755,21 @@ pub mod tests {
         }
         assert!(s.capture_refresh_targets().is_empty(), "read once, also when the file has no focal length");
         assert!(s.entry(ids[0]).unwrap().capture.focal_read);
+    }
+
+    #[test]
+    fn records_saved_before_the_angles_were_read_are_read_again_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = png_project(dir.path(), 2);
+        let ids: Vec<ImageId> = project.images().iter().map(|e| e.id).collect();
+        assert!(project.images().iter().all(|e| e.capture.angles_read));
+        assert!(Session::new(project.clone(), provider()).capture_refresh_targets().is_empty());
+        // An old record: the focal length was read, the roll angle never.
+        project.image_mut(ids[1]).unwrap().capture.angles_read = false;
+        let mut s = Session::new(project, provider());
+        assert_eq!(s.capture_refresh_targets().len(), 1);
+        assert_eq!(s.apply_capture_updates(vec![(ids[1], rawgraph_capture::failure_marker())]), 1);
+        assert!(s.capture_refresh_targets().is_empty(), "read once");
     }
 
     #[test]

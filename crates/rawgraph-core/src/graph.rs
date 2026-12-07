@@ -1611,6 +1611,20 @@ pub struct QueryMemo {
     members: RefCell<HashMap<(NodeId, usize), Listing>>,
     merges: RefCell<HashMap<NodeId, Rc<MergeEntries>>>,
     groups: RefCell<HashMap<NodeId, Rc<Vec<ImageGroup>>>>,
+    /// One number per (node, tag) a caller computed once for this evaluation (the Stabilize node keeps what the
+    /// images of its whole sequence look like there, so a batch does not hash them again for every image).
+    scratch: RefCell<HashMap<(NodeId, u8), u64>>,
+}
+
+impl QueryMemo {
+    /// A number stored with [`QueryMemo::set_scratch`] under `(node, tag)`.
+    pub fn scratch(&self, node: NodeId, tag: u8) -> Option<u64> {
+        self.scratch.borrow().get(&(node, tag)).copied()
+    }
+
+    pub fn set_scratch(&self, node: NodeId, tag: u8, value: u64) {
+        self.scratch.borrow_mut().insert((node, tag), value);
+    }
 }
 
 struct Ctx<'c> {
@@ -2088,7 +2102,7 @@ impl Graph {
 
     /// True if the Lens Correction `node` can use the lens profile of its
     /// images: walking upstream from its image input reaches a Source through
-    /// nodes that keep the frame. A Crop / Rotate, another Lens Correction or a
+    /// nodes that keep the frame. A Crop / Rotate, a Stabilize, another Lens Correction or a
     /// Layer in between (the profile describes the full upright frame), a
     /// missing input or a node that is not a Lens Correction give `false`.
     /// At a Merge the first connected input counts.
@@ -2101,7 +2115,7 @@ impl Graph {
             let Some(n) = self.node(cur) else { return false };
             match n.kind {
                 NodeKind::Source => return true,
-                NodeKind::Transform | NodeKind::LensManual | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => return false,
+                NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => return false,
                 _ => {}
             }
             let next = n

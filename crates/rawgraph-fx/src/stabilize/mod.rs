@@ -19,10 +19,10 @@ mod track;
 mod warp;
 
 pub use features::{detect_corners, fit_similarity, ransac_similarity};
-pub use gray::{Gray, Pyramid, Roi, SmallGray};
-pub use path::{corrections, smooth, smooth_poses, unified_crop, Crop, PathMode, SmoothFilter};
+pub use gray::{Gray, Pyramid, Roi, SmallGray, ANALYSIS_SIZE};
+pub use path::{corrections, plan_crop, smooth, smooth_poses, Crop, CropPlan, PathMode, SmoothFilter, MIN_CROP};
 pub use register::{register, Frame, Reg, RegOptions};
-pub use track::{analyze, Analysis, FrameResult, LineResult, PointResult, Tracker, MIN_NCC, MIN_TRACK_CONF};
+pub use track::{analyze, frame_of, small_of, Analysis, FrameResult, LineResult, PointResult, Tracker, MIN_NCC, MIN_TRACK_CONF};
 pub use warp::{crop_size, warp, Edge, Interp};
 
 /// `p -> scale * R(rot) * p + t` in normalised units (see the module note).

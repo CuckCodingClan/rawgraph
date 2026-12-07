@@ -266,6 +266,45 @@ export component LutCard inherits Rectangle {
     }
 }
 
+// Stabilize node: the analysis of the sequence (a job), its progress and what it found.
+export component StabilizeCard inherits Rectangle {
+    in property <string> status;
+    in property <bool> warn;
+    in property <string> note;
+    in property <string> label;
+    in property <bool> running;
+    in property <bool> busy;
+    in property <bool> can-restart;
+    in property <float> frac;
+    in property <string> progress;
+    callback analyze;
+    callback restart;
+    callback cancel;
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.3rem;
+        Text { text: "Analysis"; color: Theme.text; font-size: 1rem; font-weight: 700; }
+        Text { text: root.status; color: root.warn ? Theme.warn : #82beaf; font-size: 0.85rem; wrap: word-wrap; }
+        if root.running: Rectangle {
+            height: 0.35rem;
+            background: Theme.dim;
+            border-radius: 0.175rem;
+            Rectangle { x: 0; width: parent.width * root.frac; background: #82beaf; border-radius: 0.175rem; }
+        }
+        if root.running: Text { text: root.progress; color: Theme.dim; font-size: 0.8rem; }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            alignment: start;
+            if !root.running: TextButton { text: root.label; enabled: !root.busy; clicked => { root.analyze(); } }
+            if !root.running && root.can-restart: TextButton { text: "Restart"; enabled: !root.busy; clicked => { root.restart(); } }
+            if root.running: TextButton { text: "Cancel"; clicked => { root.cancel(); } }
+        }
+        if root.note != "": Text { text: root.note; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+    }
+}
+
 // Metadata Filter: the keyword text (Keyword measure only) and what the node keeps.
 export component FilterCard inherits Rectangle {
     in property <bool> keyword;

@@ -10,7 +10,7 @@ import { RgAngleDial } from "angle_dial.slint";
 import { CapturePanel, CaptureState } from "capture.slint";
 import { VcamPanel, VcamState } from "vcam.slint";
 import { IconButton, RgIcon, Icons } from "widgets.slint";
-import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, FilterCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, LayerItem, RangeItem, InfoRow } from "node_sections.slint";
+import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, FilterCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, LayerItem, RangeItem, InfoRow } from "node_sections.slint";
 import { ExportCard, ExportNodesState } from "export_nodes.slint";
 
 // Controls state that is not a parameter row: the Source folder card and the note of kinds whose
@@ -39,6 +39,20 @@ export global ControlsState {
     callback lut-pick();
     callback lut-reload();
     callback lut-clear();
+    // Stabilize node: the analysis job.
+    in property <bool> stab-shown;
+    in property <string> stab-status;
+    in property <bool> stab-warn;
+    in property <string> stab-note;
+    in property <string> stab-label;
+    in property <bool> stab-running;
+    in property <bool> stab-busy;
+    in property <bool> stab-can-restart;
+    in property <float> stab-frac;
+    in property <string> stab-progress;
+    callback stab-analyze();
+    callback stab-restart();
+    callback stab-cancel();
     // Metadata Filter node.
     in property <bool> filter-shown;
     in property <bool> filter-keyword;
@@ -274,6 +288,20 @@ export component Controls inherits Rectangle {
                     pick => { ControlsState.lut-pick(); }
                     reload => { ControlsState.lut-reload(); }
                     clear => { ControlsState.lut-clear(); }
+                }
+                if ControlsState.stab-shown: StabilizeCard {
+                    status: ControlsState.stab-status;
+                    warn: ControlsState.stab-warn;
+                    note: ControlsState.stab-note;
+                    label: ControlsState.stab-label;
+                    running: ControlsState.stab-running;
+                    busy: ControlsState.stab-busy;
+                    can-restart: ControlsState.stab-can-restart;
+                    frac: ControlsState.stab-frac;
+                    progress: ControlsState.stab-progress;
+                    analyze => { ControlsState.stab-analyze(); }
+                    restart => { ControlsState.stab-restart(); }
+                    cancel => { ControlsState.stab-cancel(); }
                 }
                 for g[i] in root.group-items: VerticalLayout {
                     spacing: 0.15rem;

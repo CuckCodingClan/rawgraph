@@ -361,7 +361,7 @@ fn jpeg_without_exif_has_empty_capture_info() {
     let p = t.file("plain.jpg");
     save_srgb8(&p, 16, 16, &rgb_gradient(16, 16), 90, false).unwrap();
     // Only the source-type flag is known (and that the focal length was looked for); every other field is missing.
-    let expect = rawgraph_core::CaptureInfo { raw: Some(false), focal_read: true, ..Default::default() };
+    let expect = rawgraph_core::CaptureInfo { raw: Some(false), focal_read: true, angles_read: true, ..Default::default() };
     assert_eq!(read_capture_info(&p).unwrap(), expect);
 }
 
