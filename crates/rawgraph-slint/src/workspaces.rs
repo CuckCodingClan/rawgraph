@@ -304,12 +304,20 @@ fn dynamic_of(s: &Ws, monitors: &[MonitorInfo]) -> Dynamic {
         let target = s.intent.target(role);
         let main = s.ui.upgrade().and_then(|ui| display_profile::monitor_of_window(ui.window()));
         let feed = crate::clean_feed::fullscreen_monitor();
-        let occupied = model::occupied(monitors, main.as_deref(), None, None, feed.as_deref(), role);
-        let actual = s.viewer.as_ref().and_then(|v| display_profile::monitor_of_window(v.window.window()));
+        let viewer = s.viewer.as_ref().and_then(|v| {
+            let w = v.window.window();
+            if w.is_fullscreen() { display_profile::monitor_of_window(w) } else { None }
+        });
+        let occupied = model::occupied(monitors, main.as_deref(), viewer.as_deref(), None, feed.as_deref(), role);
+        let actual = match role {
+            WindowRole::Viewer => s.viewer.as_ref().and_then(|v| display_profile::monitor_of_window(v.window.window())),
+            WindowRole::Scopes => s.scopes.as_ref().and_then(|v| display_profile::monitor_of_window(v.window.window())),
+            WindowRole::CleanFeed => None,
+        };
         let mut choices = vec![("Automatic".to_owned(), matches!(target, Some(DisplayTarget::Slot(_))), role == WindowRole::Scopes)];
         for (n, m) in monitors.iter().enumerate() {
-            let on = if role == WindowRole::Viewer { actual.as_deref() == Some(m.id.as_str()) } else { matches!(target, Some(DisplayTarget::Display(d)) if d.is_exactly(m)) };
-            let reason = if role == WindowRole::Viewer { occupied[n].2 } else { None };
+            let on = actual.as_deref() == Some(m.id.as_str());
+            let reason = occupied[n].2;
             let note = reason.map_or_else(String::new, |r| format!(" · {r}"));
             choices.push((format!("{}: {} ({} x {} at {}, {}){}", n + 1, m.name, m.rect[2], m.rect[3], m.rect[0], m.rect[1], note), on, reason.is_none()));
         }
@@ -1322,11 +1330,12 @@ pub fn run_dynamic(ui: &MainWindow, d: Dyn) {
                 say(ui, "That display is not connected any more");
                 return;
             }
-            if role == WindowRole::Viewer {
+            if let Some(i) = index {
                 let main = display_profile::monitor_of_window(ui.window());
                 let feed = crate::clean_feed::fullscreen_monitor();
-                let rows = model::occupied(&monitors, main.as_deref(), None, None, feed.as_deref(), role);
-                if index.and_then(|i| rows.get(i)).is_none_or(|r| r.2.is_some()) {
+                let viewer = fullscreen_viewer_monitor();
+                let rows = model::occupied(&monitors, main.as_deref(), viewer.as_deref(), None, feed.as_deref(), role);
+                if rows.get(i).is_none_or(|r| r.2.is_some()) {
                     say(ui, "That display is occupied or unavailable");
                     return;
                 }
