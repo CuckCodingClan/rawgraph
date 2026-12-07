@@ -333,6 +333,16 @@ enum GpuOutcome {
     Fallback(String),
 }
 
+/// `RAWGRAPH_DEBUG_TIMING=1`: one stderr line per render stage, then the per-node CPU work (slowest first).
+fn print_timings(stage: &str, total: std::time::Duration, nodes: Option<&[rawgraph_engine::NodeTiming]>) {
+    eprintln!("[timing] {stage}: {:.1} ms", total.as_secs_f32() * 1000.0);
+    let mut sorted: Vec<&rawgraph_engine::NodeTiming> = nodes.unwrap_or_default().iter().collect();
+    sorted.sort_by_key(|t| std::cmp::Reverse(t.cpu));
+    for t in sorted {
+        eprintln!("[timing]   node {}: {:.2} ms cpu, {} computed, {} cache hits", t.node.0, t.cpu.as_secs_f32() * 1000.0, t.computed, t.cache_hits);
+    }
+}
+
 struct Worker {
     eval: Evaluator,
     viewer: Option<GpuViewer>,
@@ -474,6 +484,7 @@ impl Renderer {
             .spawn(move || {
                 let mut worker = Worker { eval: Evaluator::new(), viewer: gpu.map(GpuViewer::new), gate: GpuGate::default(), secondary_profile: None };
                 let mut preview_eval = Evaluator::new();
+                let debug = std::env::var_os("RAWGRAPH_DEBUG_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
                 while let Ok(mut req) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
                         req = newer;
@@ -488,7 +499,14 @@ impl Renderer {
                     let live = provider.revision(req.image) & (1 << 63) != 0;
                     // A viewed Export node is only shown through its codec: no plain preview stage.
                     let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
-                    if let Some(img) = (!live && !export_view).then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten().filter(|_| !req.cancel.is_cancelled()) {
+                    let run_preview = !live && !export_view;
+                    preview_eval.set_timing_enabled(debug);
+                    let preview_start = Instant::now();
+                    let preview = run_preview.then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten();
+                    if debug && run_preview {
+                        print_timings("preview", preview_start.elapsed(), preview_eval.timings().as_deref());
+                    }
+                    if let Some(img) = preview.filter(|_| !req.cancel.is_cancelled()) {
                             let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: tone() }.apply_with_rgba8(&img);
                             profile.convert_srgb8(&mut rgba);
                             let (w, h) = (img.width(), img.height());
@@ -504,7 +522,12 @@ impl Renderer {
                             });
                     }
                     if req.cancel.is_cancelled() { continue; }
+                    worker.eval.set_timing_enabled(debug);
+                    let full_start = Instant::now();
                     let result = worker.render(&req, provider.as_ref(), &profile, secondary.as_ref());
+                    if debug {
+                        print_timings("full", full_start.elapsed(), worker.eval.timings().as_deref());
+                    }
                     if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
                     // The mask overlay is best effort: a mask that cannot be computed shows nothing.
                     let overlay = match (&result, req.overlay) {

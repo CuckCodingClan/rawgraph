@@ -77,7 +77,7 @@ export component MetadataPanel inherits Rectangle {
         y: 0px;
         title: "Metadata";
         icon: @image-url("../../../assets/icons/metadata.svg");
-        if MetadataState.show-all: Rectangle {
+        if MetadataState.has-image: Rectangle {
             width: copy-label.preferred-width + 12px;
             border-radius: 3px;
             background: copy-ta.has-hover ? Theme.hover : transparent;

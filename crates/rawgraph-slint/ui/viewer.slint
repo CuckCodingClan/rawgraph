@@ -579,6 +579,24 @@ export component Viewer inherits Rectangle {
         iw: root.img-w;
         ih: root.img-h;
     }
+    // egui `paint_tag`: small tag in the top-left corner while the mask overlay is shown.
+    if root.overlay.width > 0: Rectangle {
+        x: 10px;
+        y: 10px;
+        width: mask-tag.preferred-width + 14px;
+        height: mask-tag.preferred-height + 8px;
+        border-radius: 4px;
+        background: #0c0e12d7;
+        border-width: 1px;
+        border-color: #ff786e;
+        mask-tag := Text {
+            x: 7px;
+            y: 4px;
+            text: "MASK OVERLAY";
+            color: #ff786e;
+            font-size: 12px;
+        }
+    }
     Text {
         x: 10px;
         y: root.height - 22px;
