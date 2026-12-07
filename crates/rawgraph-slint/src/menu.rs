@@ -111,11 +111,11 @@ pub static MENUS: &[Menu] = &[
             check("view.metadata", "Metadata"),
             check("view.scopes", "Scopes"),
             SEP,
-            act("view.ws.single", "Workspace: Single", ""),
-            act("view.ws.dual", "Workspace: Dual", ""),
-            act("view.ws.dual-scopes", "Workspace: Dual + Scopes", ""),
-            act("view.ws.dual-scopes-clean", "Workspace: Dual + Scopes + Clean Feed", ""),
-            act("view.ws.clean-feed", "Workspace: Clean Feed only", ""),
+            act("view.ws.single", "Workspace: Single", "Ctrl+Alt+1"),
+            act("view.ws.dual", "Workspace: Dual", "Ctrl+Alt+2"),
+            act("view.ws.dual-scopes", "Workspace: Dual + Scopes", "Ctrl+Alt+3"),
+            act("view.ws.dual-scopes-clean", "Workspace: Dual + Scopes + Clean Feed", "Ctrl+Alt+4"),
+            act("view.ws.clean-feed", "Workspace: Clean Feed only", "Ctrl+Alt+5"),
             act("view.ws.save", "Save workspace…", ""),
             act("view.ws.manage", "Manage workspaces…", ""),
             SEP,
@@ -220,38 +220,83 @@ pub fn parse(id: &str) -> Option<Action> {
 const ROW_H: f32 = 26.0;
 const SEP_H: f32 = 9.0;
 
+/// Label, id prefix and the (label, selected) choices of one window's display submenu.
+pub type DisplayChoices = (String, String, Vec<(String, bool)>);
+
+/// What changes while the program runs: the saved workspaces, the active one and the display choices of the windows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dynamic {
+    pub saved: Vec<String>,
+    /// Slug of the preset or name of the saved workspace the current layout equals.
+    pub active: Option<String>,
+    /// Per open window: its name, the id prefix and the choices (label, checked); the first is "Automatic".
+    pub displays: Vec<DisplayChoices>,
+}
+
+fn row(id: String, label: String, shortcut: &str, check: bool) -> TopMenuItem {
+    TopMenuItem { id: id.into(), label: label.into(), shortcut: shortcut.into(), enabled: true, separator: false, check }
+}
+
 /// The menus as the window shows them.
-fn build() -> Vec<TopMenu> {
+fn build(dynamic: &Dynamic) -> Vec<TopMenu> {
     MENUS
         .iter()
         .map(|m| {
-            let mut height = 10.0; // 2 * 4 padding + 2 border
-            let entries: Vec<TopMenuItem> = m
-                .items
-                .iter()
-                .map(|i| {
-                    height += if i.kind == Kind::Separator { SEP_H } else { ROW_H };
-                    TopMenuItem {
-                        id: i.id.into(),
-                        label: i.label.into(),
-                        shortcut: i.shortcut.into(),
-                        enabled: matches!(i.kind, Kind::Action | Kind::Check),
-                        separator: i.kind == Kind::Separator,
-                        check: i.kind == Kind::Check,
+            let mut entries: Vec<TopMenuItem> = Vec::new();
+            for i in m.items {
+                let mut e = TopMenuItem {
+                    id: i.id.into(),
+                    label: i.label.into(),
+                    shortcut: i.shortcut.into(),
+                    enabled: matches!(i.kind, Kind::Action | Kind::Check),
+                    separator: i.kind == Kind::Separator,
+                    check: i.kind == Kind::Check,
+                };
+                if let Some(slug) = i.id.strip_prefix("view.ws.") {
+                    if dynamic.active.as_deref() == Some(slug) {
+                        e.label = format!("✓ {}", i.label).into();
                     }
-                })
-                .collect();
+                }
+                entries.push(e);
+                if m.title == "View" {
+                    if i.id == "view.ws.clean-feed" {
+                        for name in &dynamic.saved {
+                            let mark = if dynamic.active.as_deref() == Some(name.as_str()) { "✓ " } else { "" };
+                            entries.push(row(format!("view.wsuser.{name}"), format!("{mark}Workspace: {name}"), "", false));
+                        }
+                    }
+                    if i.id == "view.viewer-window" {
+                        for (window, prefix, choices) in &dynamic.displays {
+                            for (n, (label, on)) in choices.iter().enumerate() {
+                                let key = if n == 0 { "auto".to_owned() } else { (n - 1).to_string() };
+                                entries.push(row(format!("view.disp.{prefix}.{key}"), format!("{}{window} display: {label}", if *on { "✓ " } else { "" }), "", false));
+                            }
+                        }
+                    }
+                }
+            }
+            let height = 10.0 + entries.iter().map(|e| if e.separator { SEP_H } else { ROW_H }).sum::<f32>();
             TopMenu { title: m.title.into(), entries: ModelRc::new(VecModel::from(entries)), height }
         })
         .collect()
 }
 
+/// Shows the menus with the current saved workspaces and display choices.
+pub fn rebuild(ui: &MainWindow, dynamic: &Dynamic) {
+    ui.set_menus(ModelRc::new(VecModel::from(build(dynamic))));
+}
+
 /// Shows the menus and routes `menu-action` to `run`.
 pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, path: PathBuf) {
-    ui.set_menus(ModelRc::new(VecModel::from(build())));
+    rebuild(ui, &Dynamic::default());
     let weak = ui.as_weak();
     ui.on_menu_action(move |id: SharedString| {
-        let (Some(ui), Some(action)) = (weak.upgrade(), parse(id.as_str())) else { return };
+        let Some(ui) = weak.upgrade() else { return };
+        if let Some(dynamic) = workspaces::parse_dynamic(id.as_str()) {
+            workspaces::run_dynamic(&ui, dynamic);
+            return;
+        }
+        let Some(action) = parse(id.as_str()) else { return };
         run(&ui, &ctx, &layout, &path, action);
     });
 }
@@ -369,6 +414,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::Model;
     use std::collections::HashSet;
 
     #[test]
@@ -396,6 +442,31 @@ mod tests {
         }
         // The old placeholders for these two are gone.
         assert!(!ids.contains(&"view.scopes-position"));
+    }
+
+    #[test]
+    fn dynamic_entries_are_listed_and_marked() {
+        let dynamic = Dynamic {
+            saved: vec!["Grading".into()],
+            active: Some("Grading".into()),
+            displays: vec![("Viewer".into(), "viewer".into(), vec![("Automatic".into(), true), ("DELL".into(), false)])],
+        };
+        let menus = build(&dynamic);
+        let view = menus.iter().find(|m| m.title == "View").unwrap();
+        let rows: Vec<TopMenuItem> = view.entries.iter().collect();
+        let find = |id: &str| rows.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no entry {id}"));
+        assert_eq!(find("view.wsuser.Grading").label, "✓ Workspace: Grading");
+        assert_eq!(find("view.disp.viewer.auto").label, "✓ Viewer display: Automatic");
+        assert_eq!(find("view.disp.viewer.0").label, "Viewer display: DELL");
+        assert_eq!(find("view.ws.dual").shortcut, "Ctrl+Alt+2");
+        // Without dynamic entries nothing extra is listed; the height always matches the rows.
+        let plain = build(&Dynamic::default());
+        assert!(plain.iter().flat_map(|m| m.entries.iter()).all(|e| !e.id.starts_with("view.wsuser.")));
+        let h = |m: &TopMenu| 10.0 + m.entries.iter().map(|e| if e.separator { SEP_H } else { ROW_H }).sum::<f32>();
+        assert!(menus.iter().all(|m| (m.height - h(m)).abs() < 0.01));
+        let active = Dynamic { active: Some("dual".into()), ..Dynamic::default() };
+        let view = build(&active).into_iter().find(|m| m.title == "View").unwrap();
+        assert!(view.entries.iter().any(|e| e.label == "✓ Workspace: Dual"));
     }
 
     #[test]

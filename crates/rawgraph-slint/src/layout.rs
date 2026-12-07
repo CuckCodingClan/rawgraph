@@ -4,6 +4,25 @@
 //! layout scales with the window. Slint only displays the values (`MainWindow` properties) and reports toggles and
 //! splitter drags; every rule lives here. The state is saved as `layout.json` in the data dir.
 
+/// Writes `text` to a temporary file next to `path` and puts it in place in one step: a crash never leaves a
+/// half-written file behind.
+pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// The panels that can be hidden from the top bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
@@ -350,7 +369,7 @@ impl LayoutState {
     }
 
     pub fn save(&self, path: &std::path::Path) {
-        if let Err(e) = std::fs::write(path, self.to_json()) {
+        if let Err(e) = write_atomic(path, &self.to_json()) {
             eprintln!("layout not saved ({}): {e}", path.display());
         }
     }

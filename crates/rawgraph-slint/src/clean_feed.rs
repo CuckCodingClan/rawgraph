@@ -9,7 +9,7 @@ use slint::{CloseRequestResponse, ComponentHandle, ModelRc, PhysicalPosition, Ve
 use crate::display_profile::{self, MonitorInfo, ProfileWatch};
 use crate::layout::LayoutState;
 use crate::workspace_model::WindowRole;
-use crate::workspaces::{hub_close, hub_open, hub_set_profile, hub_sync};
+use crate::workspaces::{hub_close, hub_force, hub_open, hub_set_profile, hub_sync};
 use crate::{CleanFeedWindow, FeedMonitor, MainWindow, Shared};
 
 fn default_monitor(monitors: &[MonitorInfo]) -> Option<&MonitorInfo> {
@@ -51,15 +51,16 @@ pub fn is_open() -> bool {
     with_state(|s| s.feed.is_some()).unwrap_or(false)
 }
 
-/// The display the clean feed was opened on ("" = the default display), while it is open.
+/// The display the clean feed window really sits on, while it is open.
 pub fn current_monitor() -> Option<String> {
-    with_state(|s| if s.feed.is_some() { s.layout.borrow().clean_feed_monitor.clone() } else { None }).flatten()
+    with_state(|s| s.feed.as_ref().and_then(|f| display_profile::monitor_of_window(f.window.window()))).flatten()
 }
 
-/// Opens the clean feed on display `id` (fullscreen, or a window centred on it).
-pub fn open_on(id: &str, fullscreen: bool) {
+/// Opens the clean feed on display `id`: fullscreen, or (`fit` = size fraction of the display and cascade step; the
+/// display is a stand-in, so nothing is remembered for the next start) a window on it.
+pub fn open_on(id: &str, fullscreen: bool, fit: Option<(f32, u32)>) {
     if let Some(state) = ACTIVE.with(|active| active.borrow().as_ref().and_then(std::rc::Weak::upgrade)) {
-        open_with(&state, id, Some(fullscreen));
+        open_with(&state, id, Some(fullscreen), fit);
     }
 }
 
@@ -70,25 +71,17 @@ pub fn close_feed() {
     }
 }
 
-/// Brings a windowed clean feed that lies outside every display back. True when it moved.
-pub fn rescue(monitors: &[MonitorInfo]) -> bool {
+/// Where a windowed clean feed has to go when it lies outside every display.
+pub fn rescue_plan(monitors: &[MonitorInfo]) -> Option<crate::workspace_model::Rescue> {
+    with_state(|s| s.feed.as_ref().and_then(|f| crate::workspaces::window_rescue(f.window.window(), monitors))).flatten()
+}
+
+pub fn apply_rescue(r: crate::workspace_model::Rescue) {
     with_state(|s| {
-        let Some(feed) = &s.feed else { return false };
-        let w = feed.window.window();
-        let (pos, size) = (w.position(), w.size());
-        if w.is_fullscreen() || w.is_minimized() || size.width == 0 || size.height == 0 {
-            return false;
+        if let Some(f) = &s.feed {
+            crate::workspaces::apply_rescue(f.window.window(), r);
         }
-        match crate::workspace_model::rescue([pos.x, pos.y], [size.width, size.height], monitors) {
-            Some(r) => {
-                w.set_size(slint::PhysicalSize::new(r.size[0], r.size[1]));
-                w.set_position(PhysicalPosition::new(r.pos[0], r.pos[1]));
-                true
-            }
-            None => false,
-        }
-    })
-    .unwrap_or(false)
+    });
 }
 
 fn close(state: &State, persist: bool) {
@@ -109,11 +102,11 @@ fn close(state: &State, persist: bool) {
 }
 
 fn open(state: &State, id: &str) {
-    open_with(state, id, None);
+    open_with(state, id, None, None);
 }
 
 /// `fullscreen`: `None` = the rule of the menu (a chosen or non-primary display is fullscreen).
-fn open_with(state: &State, id: &str, fullscreen: Option<bool>) {
+fn open_with(state: &State, id: &str, fullscreen: Option<bool>, fit: Option<(f32, u32)>) {
     let monitors = display_profile::monitors();
     let chosen = if id.is_empty() { default_monitor(&monitors) } else { monitors.iter().find(|m| m.id == id) };
     if !id.is_empty() && chosen.is_none() {
@@ -138,8 +131,20 @@ fn open_with(state: &State, id: &str, fullscreen: Option<bool>) {
     });
     if window.show().is_err() { return; }
     if let Some(m) = chosen {
-        let size = window.window().size();
-        window.window().set_position(PhysicalPosition::new(m.rect[0] + (m.rect[2] - size.width as i32) / 2, m.rect[1] + (m.rect[3] - size.height as i32) / 2));
+        let w = window.window();
+        let centre = |w: &slint::Window| {
+            let size = w.size();
+            w.set_position(PhysicalPosition::new(m.rect[0] + (m.rect[2] - size.width as i32) / 2, m.rect[1] + (m.rect[3] - size.height as i32) / 2));
+        };
+        if let Some((fraction, cascade)) = fit {
+            let r = crate::workspace_model::centred_on(m, fraction, cascade);
+            w.set_position(PhysicalPosition::new(r.pos[0], r.pos[1]));
+            w.set_size(slint::PhysicalSize::new(r.size[0], r.size[1]));
+        } else {
+            // Moving to a display of another scale changes the window's size: centre again with the new size.
+            centre(w);
+            centre(w);
+        }
         if fullscreen.unwrap_or(!id.is_empty() || !m.primary) { window.window().set_fullscreen(true); }
     }
     let (profile, note) = display_profile::profile_for_monitor(chosen.map_or("", |m| m.id.as_str()));
@@ -147,16 +152,22 @@ fn open_with(state: &State, id: &str, fullscreen: Option<bool>) {
     let weak = window.as_weak();
     hub_open(WindowRole::CleanFeed, profile, move |image| { if let Some(window) = weak.upgrade() { window.set_photo(image); } });
     let mut s = state.borrow_mut();
-    hub_sync(&s.ctx);
-    s.layout.borrow_mut().clean_feed_monitor = Some(if id.is_empty() { String::new() } else { id.to_owned() });
-    s.layout.borrow().save(&s.path);
+    // A new listener wants a picture even though nothing else changed.
+    hub_force(&s.ctx);
+    // A stand-in window (the wanted display is not connected) is not remembered for the next start.
+    if fit.is_none() {
+        s.layout.borrow_mut().clean_feed_monitor = Some(if id.is_empty() { String::new() } else { id.to_owned() });
+        s.layout.borrow().save(&s.path);
+    }
     if let Some(ui) = s.ui.upgrade() { ui.set_feed_open(true); }
     s.feed = Some(Feed { window, watch: ProfileWatch::new(), last_move });
 }
 
 /// Installs the UI callbacks and holds the window alive until the main window closes.
 pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, path: PathBuf) -> slint::Timer {
-    let reopen = layout.borrow().clean_feed_monitor.clone();
+    // A stored workspace (start workspace or session) brings the clean feed back itself.
+    let store = crate::workspace_model::WorkspaceStore::load(&path.with_file_name("workspaces.json"));
+    let reopen = if store.session.is_some() || store.default.is_some() { None } else { layout.borrow().clean_feed_monitor.clone() };
     let state: State = Rc::new(RefCell::new(Controller { feed: None, ctx, ui: ui.as_weak(), layout, path }));
     ACTIVE.with(|active| *active.borrow_mut() = Some(Rc::downgrade(&state)));
     ui.on_feed_menu({
@@ -193,7 +204,7 @@ mod tests {
     use super::*;
 
     fn monitor(id: &str, primary: bool) -> MonitorInfo {
-        MonitorInfo { id: id.into(), name: id.into(), rect: [0, 0, 1920, 1080], primary }
+        MonitorInfo { id: id.into(), name: id.into(), rect: [0, 0, 1920, 1080], primary, device: None }
     }
 
     #[test]

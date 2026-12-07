@@ -51,16 +51,33 @@ pub struct DisplayRef {
     pub name: String,
     pub size: [u32; 2],
     pub pos: [i32; 2],
+    /// Device identity (on Windows the monitor's device interface path, which survives the renumbering of the
+    /// display names) where the platform has one.
+    #[serde(default)]
+    pub device: Option<String>,
+}
+
+/// Two device identities that are both known must be equal; an unknown one does not decide.
+fn device_compatible(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => x == y,
+        _ => true,
+    }
 }
 
 impl DisplayRef {
     pub fn of(m: &MonitorInfo) -> Self {
-        Self { name: m.name.clone(), size: size_of(m), pos: pos_of(m) }
+        Self { name: m.name.clone(), size: size_of(m), pos: pos_of(m), device: m.device.clone() }
     }
 
-    /// Name, resolution and position all equal.
+    /// Name, resolution and position equal, and no known device identity contradicts it.
     pub fn is_exactly(&self, m: &MonitorInfo) -> bool {
-        self.name == m.name && self.size == size_of(m) && self.pos == pos_of(m)
+        self.name == m.name && self.size == size_of(m) && self.pos == pos_of(m) && device_compatible(&self.device, &m.device)
+    }
+
+    /// Both identities are known and equal: the same physical monitor, wherever it sits now.
+    pub fn is_same_device(&self, m: &MonitorInfo) -> bool {
+        self.device.is_some() && self.device == m.device
     }
 }
 
@@ -196,6 +213,15 @@ pub struct WorkspaceStore {
     pub session: Option<WorkspaceSpec>,
     /// The display the user chose for a window (used the next time that window opens by hand).
     pub preferred: Vec<WindowSpec>,
+    /// Entries this build cannot read (a newer build wrote them): kept as they are and written back.
+    #[serde(skip)]
+    pub foreign: Vec<serde_json::Value>,
+    /// Top-level keys this build does not know.
+    #[serde(skip)]
+    pub foreign_keys: serde_json::Map<String, serde_json::Value>,
+    /// The file exists but could not be read nor backed up: saving would destroy it, so nothing is written.
+    #[serde(skip)]
+    pub read_only: bool,
 }
 
 impl WorkspaceStore {
@@ -317,7 +343,16 @@ impl WorkspaceStore {
     }
 
     pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).unwrap_or_default()
+        let mut value = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
+        if let Some(obj) = value.as_object_mut() {
+            for (k, v) in &self.foreign_keys {
+                obj.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            if let Some(list) = obj.get_mut("custom").and_then(|c| c.as_array_mut()) {
+                list.extend(self.foreign.iter().cloned());
+            }
+        }
+        serde_json::to_string_pretty(&value).unwrap_or_default()
     }
 
     /// Reads leniently: an entry that cannot be read (a window role or target from a newer build, a damaged value) is
@@ -326,10 +361,15 @@ impl WorkspaceStore {
         let value: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
         let mut store = WorkspaceStore::default();
         if let Some(list) = value.get("custom").and_then(|v| v.as_array()) {
-            store.custom = list
-                .iter()
-                .filter_map(|e| Some(NamedWorkspace { name: e.get("name")?.as_str()?.to_owned(), spec: spec_from_value(e.get("spec")?) }))
-                .collect();
+            for e in list {
+                match (e.get("name").and_then(|n| n.as_str()), e.get("spec")) {
+                    (Some(name), Some(spec)) => store.custom.push(NamedWorkspace { name: name.to_owned(), spec: spec_from_value(spec) }),
+                    _ => store.foreign.push(e.clone()),
+                }
+            }
+        }
+        if let Some(obj) = value.as_object() {
+            store.foreign_keys = obj.iter().filter(|(k, _)| !matches!(k.as_str(), "custom" | "default" | "session" | "preferred")).map(|(k, v)| (k.clone(), v.clone())).collect();
         }
         store.default = value.get("default").and_then(|v| v.as_str()).map(str::to_owned);
         store.session = value.get("session").filter(|v| v.is_object()).map(spec_from_value);
@@ -341,11 +381,41 @@ impl WorkspaceStore {
     }
 
     pub fn load(path: &std::path::Path) -> Self {
-        std::fs::read_to_string(path).map(|t| Self::from_json(&t)).unwrap_or_default()
+        Self::load_checked(path).0
+    }
+
+    /// Like `load`, with a note when an existing file could not be read: it is copied to `<name>.bad` first, so the
+    /// next save does not destroy what the user had (and when even that fails nothing is saved at all).
+    pub fn load_checked(path: &std::path::Path) -> (Self, Option<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => return Self::unreadable(path, &e.to_string()),
+        };
+        if serde_json::from_str::<serde_json::Value>(&text).ok().is_some_and(|v| v.is_object()) {
+            return (Self::from_json(&text), None);
+        }
+        Self::unreadable(path, "it is not a workspace file")
+    }
+
+    fn unreadable(path: &std::path::Path, why: &str) -> (Self, Option<String>) {
+        let bad = path.with_file_name(format!("{}.bad", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        let mut store = Self::default();
+        let note = match std::fs::copy(path, &bad) {
+            Ok(_) => format!("Workspaces could not be read ({why}); the file was kept as {}", bad.display()),
+            Err(e) => {
+                store.read_only = true;
+                format!("Workspaces could not be read ({why}) nor backed up ({e}); they are not saved this time")
+            }
+        };
+        (store, Some(note))
     }
 
     pub fn save(&self, path: &std::path::Path) {
-        if let Err(e) = std::fs::write(path, self.to_json()) {
+        if self.read_only {
+            return;
+        }
+        if let Err(e) = crate::layout::write_atomic(path, &self.to_json()) {
             eprintln!("workspaces not saved ({}): {e}", path.display());
         }
     }
@@ -395,6 +465,8 @@ pub enum MatchKind {
     Slot,
     /// Name, resolution and position all equal.
     Exact,
+    /// The same physical monitor (device identity), at another position or resolution.
+    SameDevice,
     /// Same name (the position or resolution changed).
     SameName,
     /// Same resolution only.
@@ -437,6 +509,9 @@ pub fn match_display(monitors: &[MonitorInfo], want: &DisplayRef, taken: &[usize
     if let Some(i) = monitors.iter().position(|m| want.is_exactly(m)) {
         return Some((i, MatchKind::Exact));
     }
+    if let Some(i) = monitors.iter().position(|m| want.is_same_device(m)) {
+        return Some((i, MatchKind::SameDevice));
+    }
     let free = |i: &usize| !taken.contains(i);
     let by_name = (0..monitors.len())
         .filter(free)
@@ -454,18 +529,25 @@ pub fn match_display(monitors: &[MonitorInfo], want: &DisplayRef, taken: &[usize
 
 /// Decides the display of every window. `main` is the monitor of the main window.
 ///
-/// Remembered displays resolve first, in three passes (exact, same name, same resolution), so a window with a better
+/// Remembered displays resolve first, in four passes (exact, same device, same name, same resolution), so a window with a better
 /// match is never robbed by a looser match of another window. Slots follow: slot n starts at the n-th display other
 /// than the main one and moves on to the next free display when that one is used by another window. A looser match
 /// or a slot never takes the main display.
 pub fn plan(windows: &[WindowSpec], monitors: &[MonitorInfo], main: Option<usize>) -> Vec<(WindowRole, Placement)> {
     let mut out: Vec<(WindowRole, Placement)> = windows.iter().map(|w| (w.role, Placement::Fallback)).collect();
     let mut taken: Vec<usize> = main.into_iter().collect();
-    for (i, w) in windows.iter().enumerate() {
-        let DisplayTarget::Display(want) = &w.target else { continue };
-        if let Some(m) = monitors.iter().position(|m| want.is_exactly(m)) {
-            out[i].1 = Placement::On { monitor: m, how: MatchKind::Exact };
-            taken.push(m);
+    // Exact and same-device matches are deliberate (they may sit on the main display).
+    for pass in [MatchKind::Exact, MatchKind::SameDevice] {
+        for (i, w) in windows.iter().enumerate() {
+            let DisplayTarget::Display(want) = &w.target else { continue };
+            if out[i].1 != Placement::Fallback {
+                continue;
+            }
+            let found = if pass == MatchKind::Exact { monitors.iter().position(|m| want.is_exactly(m)) } else { monitors.iter().position(|m| want.is_same_device(m)) };
+            if let Some(m) = found {
+                out[i].1 = Placement::On { monitor: m, how: pass };
+                taken.push(m);
+            }
         }
     }
     for pass in [MatchKind::SameName, MatchKind::SameResolution] {
@@ -568,6 +650,11 @@ impl Intent {
         self.placed.retain(|(r, _)| *r != role);
     }
 
+    /// Forgets where a window sits (it is not there any more), so the next `reconcile` places it again.
+    pub fn forget(&mut self, role: WindowRole) {
+        self.placed.retain(|(r, _)| *r != role);
+    }
+
     pub fn remove(&mut self, role: WindowRole) {
         self.windows.retain(|w| w.role != role);
         self.placed.retain(|(r, _)| *r != role);
@@ -605,7 +692,7 @@ impl Intent {
                 (Some(Some(_)), None) => Change::Lost,
                 (Some(None), Some(_)) => Change::Restored,
                 (Some(Some(old)), Some(new)) => {
-                    if old.name == new.name && monitors.iter().filter(|m| m.name == new.name).count() == 1 {
+                    if same_display(&old, new, monitors) {
                         Change::Refreshed
                     } else {
                         Change::Moved
@@ -619,6 +706,25 @@ impl Intent {
         }
         actions
     }
+}
+
+/// True when `new` is the monitor `old` described, whose position or resolution has changed: the same device
+/// identity, or - without identities - the same name when only one connected monitor carries it.
+fn same_display(old: &DisplayRef, new: &DisplayRef, monitors: &[MonitorInfo]) -> bool {
+    if old.device.is_some() && new.device.is_some() {
+        return old.device == new.device;
+    }
+    old.name == new.name && monitors.iter().filter(|m| m.name == new.name).count() == 1
+}
+
+/// The preset or saved workspace the current layout equals (panels and windows), if any: its slug or name.
+pub fn active_key(store: &WorkspaceStore, current: &WorkspaceSpec) -> Option<String> {
+    let same = |spec: &WorkspaceSpec| spec.windows == current.windows && spec.layout.clone().sanitized() == current.layout.clone().sanitized();
+    Preset::ALL
+        .into_iter()
+        .find(|p| same(&p.spec()))
+        .map(|p| p.slug().to_owned())
+        .or_else(|| store.custom.iter().find(|w| same(&w.spec)).map(|w| w.name.clone()))
 }
 
 /// Text for the status bar.
@@ -704,7 +810,23 @@ impl DisplayWatch {
 /// The strip at the top of a window (its title bar) that must stay reachable.
 const GRAB_STRIP: u32 = 40;
 /// Least width / height of that strip that has to lie on a display for the window to count as reachable.
-const GRAB_MIN: (i64, i64) = (120, 24);
+const GRAB_MIN: (i64, i64) = (48, 24);
+
+/// Remembers which windows lay outside every display at the last look: a window is only brought back when it is
+/// still there at the next look (a drag across a gap between displays, or a display that is still switching, passes).
+#[derive(Debug, Default)]
+pub struct RescueDebounce {
+    last: Vec<String>,
+}
+
+impl RescueDebounce {
+    /// `now`: the windows that are unreachable now. Returns those that were unreachable at the previous look too.
+    pub fn confirm(&mut self, now: Vec<String>) -> Vec<String> {
+        let both = now.iter().filter(|n| self.last.contains(n)).cloned().collect();
+        self.last = now;
+        both
+    }
+}
 
 /// Where a window has to go (and how big it may stay) after its display vanished.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -763,7 +885,7 @@ mod tests {
     use super::*;
 
     fn mon(id: &str, name: &str, rect: [i32; 4], primary: bool) -> MonitorInfo {
-        MonitorInfo { id: id.into(), name: name.into(), rect, primary }
+        MonitorInfo { id: id.into(), name: name.into(), rect, primary, device: None }
     }
 
     fn setup() -> Vec<MonitorInfo> {
@@ -839,7 +961,7 @@ mod tests {
         let mut s = WorkspaceStore::default();
         let mut spec = Preset::DualScopesClean.spec();
         spec.layout.graph_frac = 0.45;
-        spec.windows[1].target = DisplayTarget::Display(DisplayRef { name: "Right".into(), size: [2560, 1440], pos: [1920, 0] });
+        spec.windows[1].target = DisplayTarget::Display(DisplayRef { name: "Right".into(), size: [2560, 1440], pos: [1920, 0], device: None });
         s.save_as("Studio", spec.clone()).unwrap();
         s.set_default(Some("Studio")).unwrap();
         s.session = Some(Preset::Dual.spec());
@@ -910,6 +1032,101 @@ mod tests {
         assert_eq!(s.resolve("nope"), None);
     }
 
+    #[test]
+    fn foreign_entries_survive_a_round_trip() {
+        let text = r#"{"custom":[{"name":"Mine","spec":{}},{"name":"Future","spec":{},"gadget":{"x":1}},{"weird":true}],
+            "tomorrow":{"a":[1,2]},"default":null}"#;
+        let s = WorkspaceStore::from_json(text);
+        assert_eq!(s.custom.len(), 2);
+        let again: serde_json::Value = serde_json::from_str(&s.to_json()).unwrap();
+        assert_eq!(again["tomorrow"]["a"][1], 2);
+        let custom = again["custom"].as_array().unwrap();
+        assert!(custom.iter().any(|e| e.get("weird").is_some()), "an entry that cannot be read is written back as it was");
+        assert_eq!(WorkspaceStore::from_json(&s.to_json()), s);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_backed_up_and_never_silently_replaced() {
+        let dir = std::env::temp_dir().join(format!("rawgraph-ws-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspaces.json");
+        std::fs::write(&path, "{ this is not json").unwrap();
+        let (store, note) = WorkspaceStore::load_checked(&path);
+        assert_eq!(store.custom.len(), 0);
+        assert!(note.unwrap().contains("workspaces.json.bad"));
+        assert_eq!(std::fs::read_to_string(dir.join("workspaces.json.bad")).unwrap(), "{ this is not json");
+        // A missing file is no problem and no note; saving leaves no temporary file.
+        let (_, none) = WorkspaceStore::load_checked(&dir.join("nothing.json"));
+        assert!(none.is_none());
+        let mut s = WorkspaceStore::default();
+        s.save_as("A", Preset::Dual.spec()).unwrap();
+        s.save(&path);
+        assert_eq!(WorkspaceStore::load(&path), s);
+        assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+        // When the file could not be backed up, nothing is written.
+        let guarded = WorkspaceStore { read_only: true, ..WorkspaceStore::default() };
+        guarded.save(&dir.join("never.json"));
+        assert!(!dir.join("never.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn device_identity_tells_identical_monitors_apart_and_follows_a_monitor() {
+        let mut a = mon("a", "Same", [0, 0, 1920, 1080], true);
+        let mut b = mon("b", "Same", [1920, 0, 1920, 1080], false);
+        a.device = Some("dev-a".into());
+        b.device = Some("dev-b".into());
+        let want = DisplayRef::of(&b);
+        assert!(want.is_exactly(&b) && !want.is_exactly(&a));
+        // The monitors swapped places: the device still finds its monitor.
+        let mut swapped = vec![b.clone(), a.clone()];
+        swapped[0].rect = [0, 0, 1920, 1080];
+        swapped[1].rect = [1920, 0, 1920, 1080];
+        assert_eq!(match_display(&swapped, &want, &[]), Some((0, MatchKind::SameDevice)));
+        // A resolution change of a monitor with a known device is a refresh, not a move.
+        let mut intent = Intent::from_spec(&WorkspaceSpec { layout: PanelLayout::default(), windows: vec![WindowSpec { role: WindowRole::Viewer, target: DisplayTarget::Display(want) }] });
+        let ms = vec![a.clone(), b.clone()];
+        intent.reconcile(&ms, Some(0));
+        b.rect = [1920, 0, 1280, 720];
+        let act = intent.reconcile(&[a, b], Some(0));
+        assert_eq!(act[0].change, Change::Refreshed);
+        // An old file without device identities still reads.
+        let r: DisplayRef = serde_json::from_str(r#"{"name":"X","size":[1,2],"pos":[3,4]}"#).unwrap();
+        assert_eq!(r.device, None);
+    }
+
+    #[test]
+    fn rescue_waits_for_a_second_look() {
+        let mut d = RescueDebounce::default();
+        assert!(d.confirm(vec!["Scopes".into()]).is_empty());
+        assert_eq!(d.confirm(vec!["Scopes".into(), "Viewer".into()]), vec!["Scopes".to_owned()]);
+        assert_eq!(d.confirm(vec!["Viewer".into()]), vec!["Viewer".to_owned()]);
+        assert!(d.confirm(vec![]).is_empty());
+        assert!(d.confirm(vec!["Viewer".into()]).is_empty(), "it came back in between");
+    }
+
+    #[test]
+    fn the_active_workspace_is_found_by_its_content() {
+        let mut store = WorkspaceStore::default();
+        assert_eq!(active_key(&store, &Preset::DualScopes.spec()), Some("dual-scopes".to_owned()));
+        let mut mine = Preset::Dual.spec();
+        mine.layout.graph_frac = 0.5;
+        store.save_as("Mine", mine.clone()).unwrap();
+        assert_eq!(active_key(&store, &mine), Some("Mine".to_owned()));
+        mine.layout.graph_frac = 0.55;
+        assert_eq!(active_key(&store, &mine), None);
+    }
+
+    #[test]
+    fn a_forgotten_window_is_placed_again() {
+        let m = setup();
+        let mut i = Intent::from_spec(&Preset::CleanOnly.spec());
+        i.reconcile(&m, Some(0));
+        assert!(i.reconcile(&m, Some(0)).is_empty());
+        i.forget(WindowRole::CleanFeed);
+        assert_eq!(i.reconcile(&m, Some(0))[0].change, Change::Placed);
+    }
+
     // ------------------------------------------------------------- display matching
 
     fn win(role: WindowRole, target: DisplayTarget) -> WindowSpec {
@@ -944,12 +1161,12 @@ mod tests {
         let m = setup();
         let exact = DisplayRef::of(&m[2]);
         assert_eq!(match_display(&m, &exact, &[]), Some((2, MatchKind::Exact)));
-        let moved = DisplayRef { name: "Far".into(), size: [1920, 1080], pos: [9000, 0] };
+        let moved = DisplayRef { name: "Far".into(), size: [1920, 1080], pos: [9000, 0], device: None };
         assert_eq!(match_display(&m, &moved, &[]), Some((2, MatchKind::SameName)));
-        let renamed = DisplayRef { name: "Other".into(), size: [2560, 1440], pos: [0, 0] };
+        let renamed = DisplayRef { name: "Other".into(), size: [2560, 1440], pos: [0, 0], device: None };
         assert_eq!(match_display(&m, &renamed, &[]), Some((1, MatchKind::SameResolution)));
         assert_eq!(match_display(&m, &renamed, &[1]), None);
-        let nothing = DisplayRef { name: "Other".into(), size: [800, 600], pos: [0, 0] };
+        let nothing = DisplayRef { name: "Other".into(), size: [800, 600], pos: [0, 0], device: None };
         assert_eq!(match_display(&m, &nothing, &[]), None);
     }
 
@@ -1079,7 +1296,8 @@ mod tests {
         // The third display was at x 4480.
         assert!(!is_reachable([4600, 100], [800, 600], &m));
         assert!(!is_reachable([-900, 100], [800, 600], &m), "only 0 px left");
-        assert!(!is_reachable([-700, 100], [800, 600], &m), "100 px is too little to grab");
+        assert!(is_reachable([-700, 100], [800, 600], &m), "100 px is enough to grab");
+        assert!(!is_reachable([-760, 100], [800, 600], &m), "40 px is too little to grab");
         assert!(!is_reachable([100, -2000], [800, 600], &m));
         assert!(!is_reachable([100, 1500], [800, 600], &[mon("d1", "Left", [0, 0, 1920, 1080], true)]), "below the display");
         // A title bar that is cut off from above cannot be grabbed.

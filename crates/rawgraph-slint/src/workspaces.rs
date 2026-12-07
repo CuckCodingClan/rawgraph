@@ -4,8 +4,10 @@
 //!
 //! The extra windows are separate Slint components, so they do not share globals with the main window:
 //! * the Scopes window shows the very models of the main window's `ScopesState` and forwards every user action to it;
-//! * the detached viewer gets its picture from the secondary render output (`hub_*` below), which the clean feed uses
-//!   too, and forwards its keys to the main window.
+//! * the detached viewer shows the main window's picture, which is rendered with the profile of the viewer window's
+//!   display while it is open (`render::set_viewer_override`); its crop tool, mask overlay and keys are mirrored and
+//!   forwarded to the main window;
+//! * the clean feed gets the secondary render output (`hub_*` below).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -17,8 +19,9 @@ use slint::{ComponentHandle, Image, ModelRc, PhysicalPosition, PhysicalSize, Sha
 
 use crate::display_profile::{self, MonitorInfo, ProfileWatch};
 use crate::layout::LayoutState;
-use crate::workspace_model::{self as model, DisplayRef, DisplayTarget, Intent, Preset, WindowRole, WindowSpec, WorkspaceSpec, WorkspaceStore};
-use crate::{request_render, MainWindow, ScopesState, ScopesWindow, Shared, ViewerWindow, WorkspaceRow, WorkspaceState};
+use crate::menu::Dynamic;
+use crate::workspace_model::{self as model, DisplayRef, DisplayTarget, Intent, Preset, Rescue, WindowRole, WindowSpec, WorkspaceSpec, WorkspaceStore};
+use crate::{request_render, CropState, MainWindow, ScopesState, ScopesWindow, Shared, ViewerWindow, WorkspaceRow, WorkspaceState};
 
 // ------------------------------------------------------------------ secondary render output
 
@@ -28,6 +31,8 @@ type Sink = Rc<dyn Fn(Image)>;
 struct Hub {
     sinks: Vec<(WindowRole, Sink)>,
     profiles: Vec<(WindowRole, DisplayProfile)>,
+    /// The newest secondary picture: a window that joins gets it at once (a render of an unchanged request is dropped).
+    last: Option<Image>,
     installed: bool,
 }
 
@@ -36,30 +41,35 @@ thread_local! {
     static ACTIVE: RefCell<Option<RcWeak<RefCell<Ws>>>> = const { RefCell::new(None) };
 }
 
-/// The renderer makes ONE secondary picture (one display profile). Every window that shows it (clean feed, detached
-/// viewer) registers here; the clean feed's profile wins when both are open.
-const HUB_PRIORITY: [WindowRole; 2] = [WindowRole::CleanFeed, WindowRole::Viewer];
-
 fn dispatch(image: Image) {
-    let sinks: Vec<Sink> = HUB.with(|h| h.borrow().sinks.iter().map(|(_, s)| s.clone()).collect());
+    let sinks: Vec<Sink> = HUB.with(|h| {
+        let mut h = h.borrow_mut();
+        h.last = Some(image.clone());
+        h.sinks.iter().map(|(_, s)| s.clone()).collect()
+    });
     for sink in sinks {
         sink(image.clone());
     }
 }
 
-/// Starts feeding `sink` with the secondary picture; `profile` is the profile of the window's display.
+/// Starts feeding `sink` with the secondary picture; `profile` is the raw profile of the window's display.
 pub fn hub_open(role: WindowRole, profile: DisplayProfile, sink: impl Fn(Image) + 'static) {
-    HUB.with(|h| {
+    let sink: Sink = Rc::new(sink);
+    let last = HUB.with(|h| {
         let mut h = h.borrow_mut();
         h.sinks.retain(|(r, _)| *r != role);
-        h.sinks.push((role, Rc::new(sink)));
+        h.sinks.push((role, sink.clone()));
         h.profiles.retain(|(r, _)| *r != role);
         h.profiles.push((role, profile));
         if !h.installed {
             h.installed = true;
             crate::render::set_secondary_sink(dispatch);
         }
+        h.last.clone()
     });
+    if let Some(image) = last {
+        sink(image);
+    }
 }
 
 pub fn hub_close(role: WindowRole) {
@@ -67,6 +77,9 @@ pub fn hub_close(role: WindowRole) {
         let mut h = h.borrow_mut();
         h.sinks.retain(|(r, _)| *r != role);
         h.profiles.retain(|(r, _)| *r != role);
+        if h.sinks.is_empty() {
+            h.last = None;
+        }
     });
 }
 
@@ -79,12 +92,10 @@ pub fn hub_set_profile(role: WindowRole, profile: DisplayProfile) {
     });
 }
 
-/// The profile the secondary picture is made with (`None`: nobody listens, no secondary picture).
+/// The profile the secondary picture is made with (`None`: nobody listens, no secondary picture). The colour
+/// management switch is applied here, so the stored profiles stay raw.
 pub fn hub_profile() -> Option<DisplayProfile> {
-    HUB.with(|h| {
-        let h = h.borrow();
-        HUB_PRIORITY.iter().find_map(|role| h.profiles.iter().find(|(r, _)| r == role).map(|(_, p)| p.clone()))
-    })
+    HUB.with(|h| h.borrow().profiles.first().map(|(_, p)| display_profile::effective(p)))
 }
 
 /// Tells the renderer what the listeners need and asks for a new picture.
@@ -93,6 +104,14 @@ pub fn hub_sync(ctx: &Shared) {
         c.renderer.set_secondary(hub_profile());
         request_render(&c);
     }
+}
+
+/// Like `hub_sync`, and the picture is made again even when the request is the same as the last one.
+pub fn hub_force(ctx: &Shared) {
+    if let Ok(c) = ctx.try_borrow() {
+        c.renderer.invalidate();
+    }
+    hub_sync(ctx);
 }
 
 // ------------------------------------------------------------------ menu commands
@@ -118,6 +137,53 @@ pub fn parse_menu(id: &str) -> Option<Cmd> {
     }
 }
 
+/// Menu entries that depend on the stored workspaces and the connected displays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dyn {
+    ApplySaved(String),
+    /// The display of a window: `None` = automatic, else the index in the monitor list.
+    Display(WindowRole, Option<usize>),
+}
+
+fn role_prefix(role: WindowRole) -> &'static str {
+    match role {
+        WindowRole::Viewer => "viewer",
+        WindowRole::Scopes => "scopes",
+        WindowRole::CleanFeed => "clean",
+    }
+}
+
+pub fn parse_dynamic(id: &str) -> Option<Dyn> {
+    if let Some(name) = id.strip_prefix("view.wsuser.") {
+        return Some(Dyn::ApplySaved(name.to_owned()));
+    }
+    let rest = id.strip_prefix("view.disp.")?;
+    let (prefix, choice) = rest.split_once('.')?;
+    let role = [WindowRole::Viewer, WindowRole::Scopes].into_iter().find(|r| role_prefix(*r) == prefix)?;
+    match choice {
+        "auto" => Some(Dyn::Display(role, None)),
+        n => n.parse().ok().map(|i| Dyn::Display(role, Some(i))),
+    }
+}
+
+/// Ctrl+Alt+1..5 (the viewers report them as the key text `ws1`..`ws5`).
+pub fn preset_key(text: &str) -> Option<Preset> {
+    let n: usize = text.strip_prefix("ws")?.parse().ok()?;
+    Preset::ALL.get(n.checked_sub(1)?).copied()
+}
+
+/// Applies the preset of a `wsN` key. True when the key was one (the window may close from it: done on the next turn).
+pub fn key_command(ui: &MainWindow, text: &str) -> bool {
+    let Some(preset) = preset_key(text) else { return false };
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(0), move || {
+        if let Some(ui) = weak.upgrade() {
+            run_command(&ui, Cmd::Apply(preset));
+        }
+    });
+    true
+}
+
 // ------------------------------------------------------------------ state
 
 struct ScopesWin {
@@ -126,12 +192,14 @@ struct ScopesWin {
     /// hidden docked panel reports its own, empty area when it hides).
     area: Rc<Cell<Option<(f32, f32)>>>,
     plots: Rc<RefCell<Vec<(i32, f32, f32)>>>,
-    readout: String,
 }
 
 struct ViewerWin {
     window: ViewerWindow,
     watch: ProfileWatch,
+    /// The window's display profile is known (the first look happened).
+    profiled: bool,
+    crop_active: bool,
     /// Keeps the zoom maths of the window's `ViewerLogic` current (display scale).
     _scale_timer: slint::Timer,
 }
@@ -146,6 +214,15 @@ struct Ws {
     /// The display id the clean feed was last placed on by a workspace (to see that the user chose another one).
     placed_clean: Option<String>,
     last_session: Option<Vec<WindowSpec>>,
+    /// Windows just placed: their size is checked again (a display with another scale changes it).
+    pending: Vec<(WindowRole, [u32; 2], u8)>,
+    debounce: model::RescueDebounce,
+    last_secondary: Option<DisplayProfile>,
+    last_dynamic: Option<Dynamic>,
+    /// Something to tell once the window is up (an unreadable workspace file).
+    note: Option<String>,
+    /// A screenshot run: nothing is restored, moved or remembered.
+    quiet: bool,
     tick: u32,
     ui: slint::Weak<MainWindow>,
     ctx: Shared,
@@ -219,32 +296,64 @@ fn refresh_rows(ui: &MainWindow, store: &WorkspaceStore) {
     ui.global::<WorkspaceState>().set_rows(ModelRc::new(VecModel::from(rows_of(store))));
 }
 
-// ------------------------------------------------------------------ placing windows
+/// What the View menu lists beyond its fixed entries.
+fn dynamic_of(s: &Ws, monitors: &[MonitorInfo]) -> Dynamic {
+    let mut displays = Vec::new();
+    for role in [WindowRole::Viewer, WindowRole::Scopes] {
+        if !is_open(s, role) {
+            continue;
+        }
+        let target = s.intent.target(role);
+        let mut choices = vec![("Automatic".to_owned(), matches!(target, Some(DisplayTarget::Slot(_))))];
+        for m in monitors {
+            let on = matches!(target, Some(DisplayTarget::Display(d)) if d.is_exactly(m));
+            choices.push((format!("{} ({} x {})", m.name, m.rect[2], m.rect[3]), on));
+        }
+        displays.push((role.label().to_owned(), role_prefix(role).to_owned(), choices));
+    }
+    Dynamic { saved: s.store.custom.iter().map(|w| w.name.clone()).collect(), active: model::active_key(&s.store, &current_spec(s)), displays }
+}
 
-/// Puts a window on a display: centred at `fraction` of its size, or fullscreen.
-fn place_window(w: &slint::Window, m: &MonitorInfo, fullscreen: bool, fraction: f32, cascade: u32) {
-    w.set_fullscreen(false);
-    let r = model::centred_on(m, fraction, cascade);
-    w.set_size(PhysicalSize::new(r.size[0], r.size[1]));
-    w.set_position(PhysicalPosition::new(r.pos[0], r.pos[1]));
-    if fullscreen {
-        w.set_fullscreen(true);
+/// Shows the saved workspaces and the display choices in the View menu when they changed.
+fn refresh_menu(state: &State, ui: &MainWindow) {
+    let monitors = display_profile::monitors();
+    let Ok(mut s) = state.try_borrow_mut() else { return };
+    let dynamic = dynamic_of(&s, &monitors);
+    if s.last_dynamic.as_ref() != Some(&dynamic) {
+        crate::menu::rebuild(ui, &dynamic);
+        s.last_dynamic = Some(dynamic);
     }
 }
 
-/// Brings a window that lies outside every display back (see `model::rescue`). True when it moved.
-fn rescue_window(w: &slint::Window, monitors: &[MonitorInfo]) -> bool {
+// ------------------------------------------------------------------ placing windows
+
+/// Puts a window on a display: centred at `fraction` of its size, or fullscreen. The position comes first: moving to
+/// a display of another scale resizes the window, so the size is set after it (and checked once more in the next tick).
+fn place_window(w: &slint::Window, m: &MonitorInfo, fullscreen: bool, fraction: f32, cascade: u32) -> Rescue {
+    w.set_fullscreen(false);
+    let r = model::centred_on(m, fraction, cascade);
+    w.set_position(PhysicalPosition::new(r.pos[0], r.pos[1]));
+    w.set_size(PhysicalSize::new(r.size[0], r.size[1]));
+    if fullscreen {
+        w.set_fullscreen(true);
+    }
+    r
+}
+
+/// Where a window that lies outside every display has to go (`None`: it is reachable, or fullscreen, minimized or
+/// maximized, where its position means nothing).
+pub fn window_rescue(w: &slint::Window, monitors: &[MonitorInfo]) -> Option<Rescue> {
     let size = w.size();
     if w.is_fullscreen() || w.is_minimized() || w.is_maximized() || size.width == 0 || size.height == 0 {
-        return false;
+        return None;
     }
     let pos = w.position();
-    let Some(r) = model::rescue([pos.x, pos.y], [size.width, size.height], monitors) else { return false };
-    if r.size != [size.width, size.height] {
-        w.set_size(PhysicalSize::new(r.size[0], r.size[1]));
-    }
+    model::rescue([pos.x, pos.y], [size.width, size.height], monitors)
+}
+
+pub fn apply_rescue(w: &slint::Window, r: Rescue) {
     w.set_position(PhysicalPosition::new(r.pos[0], r.pos[1]));
-    true
+    w.set_size(PhysicalSize::new(r.size[0], r.size[1]));
 }
 
 fn main_index(watch: &model::DisplayWatch, ui: &MainWindow, monitors: &[MonitorInfo]) -> Option<usize> {
@@ -258,6 +367,14 @@ fn main_index(watch: &model::DisplayWatch, ui: &MainWindow, monitors: &[MonitorI
 fn reconcile(state: &State) {
     let Some(ui) = ui_of(state) else { return };
     let monitors = display_profile::monitors();
+    if monitors.is_empty() {
+        // No display list (not Windows): the clean feed still opens, on its default display.
+        let wanted = state.try_borrow().is_ok_and(|s| s.intent.has(WindowRole::CleanFeed));
+        if wanted && !crate::clean_feed::is_open() {
+            crate::clean_feed::open_on("", false, None);
+        }
+        return;
+    }
     let (actions, primary) = {
         let Ok(mut s) = state.try_borrow_mut() else { return };
         let main = main_index(&s.watch, &ui, &monitors);
@@ -272,6 +389,7 @@ fn reconcile(state: &State) {
     if !notes.is_empty() {
         say(&ui, notes.join("; "));
     }
+    refresh_menu(state, &ui);
 }
 
 fn place(state: &State, monitors: &[MonitorInfo], a: &model::Action, primary: usize) {
@@ -280,39 +398,50 @@ fn place(state: &State, monitors: &[MonitorInfo], a: &model::Action, primary: us
         WindowRole::CleanFeed => (true, 0.6, 0.6),
         WindowRole::Scopes => (false, 0.9, 0.5),
     };
+    let stand_in = a.placement.monitor().is_none();
     let (index, fullscreen, fraction, cascade) = match a.placement.monitor() {
         Some(i) => (i, fullscreen, own, 0),
         None => {
             // Windows on the primary display step diagonally, in the order Viewer, Scopes, Clean feed.
-            let before = state.try_borrow().map_or(0, |s| WindowRole::ALL.iter().take_while(|r| **r != a.role).filter(|r| s.intent.in_fallback(**r) && is_open(&s, **r)).count());
+            let before = state
+                .try_borrow()
+                .map_or(0, |s| WindowRole::ALL.iter().take_while(|r| **r != a.role).filter(|r| s.intent.in_fallback(**r) && is_open(&s, **r)).count());
             (primary, false, spare, before as u32 + 1)
         }
     };
     let Some(m) = monitors.get(index) else { return };
     match a.role {
         WindowRole::CleanFeed => {
-            let own = a.placement.monitor().is_some();
-            if own && crate::clean_feed::is_open() && crate::clean_feed::current_monitor().as_deref() == Some(m.id.as_str()) {
+            if !stand_in && crate::clean_feed::current_monitor().as_deref() == Some(m.id.as_str()) {
                 return;
             }
-            crate::clean_feed::open_on(&m.id, fullscreen);
+            crate::clean_feed::open_on(&m.id, fullscreen, stand_in.then_some((fraction, cascade)));
             if let Ok(mut s) = state.try_borrow_mut() {
                 s.placed_clean = Some(m.id.clone());
             }
         }
         WindowRole::Scopes | WindowRole::Viewer => {
-            let Ok(s) = state.try_borrow() else { return };
-            let window = match a.role {
-                WindowRole::Scopes => s.scopes.as_ref().map(|w| w.window.window()),
-                _ => s.viewer.as_ref().map(|w| w.window.window()),
+            let placed = {
+                let Ok(s) = state.try_borrow() else { return };
+                let window = match a.role {
+                    WindowRole::Scopes => s.scopes.as_ref().map(|w| w.window.window()),
+                    _ => s.viewer.as_ref().map(|w| w.window.window()),
+                };
+                let Some(window) = window else { return };
+                // Its own display changed size or place: a fullscreen window follows it, a normal window stays put.
+                if a.change == model::Change::Refreshed && !window.is_fullscreen() {
+                    return;
+                }
+                // A window the user put into fullscreen (F11) stays so.
+                let fullscreen = fullscreen || (a.role == WindowRole::Scopes && window.is_fullscreen());
+                (place_window(window, m, fullscreen, fraction, cascade), fullscreen)
             };
-            let Some(window) = window else { return };
-            // Its own display changed size or place: a fullscreen window follows it, a normal window stays put.
-            if a.change == model::Change::Refreshed && !window.is_fullscreen() {
-                return;
+            if let Ok(mut s) = state.try_borrow_mut() {
+                s.pending.retain(|p| p.0 != a.role);
+                if !placed.1 {
+                    s.pending.push((a.role, placed.0.size, 3));
+                }
             }
-            // A window the user put into fullscreen (F11) stays so.
-            place_window(window, m, fullscreen || (a.role == WindowRole::Scopes && window.is_fullscreen()), fraction, cascade);
         }
     }
 }
@@ -331,7 +460,7 @@ fn set_docked_scopes(state: &State, on: bool) {
 }
 
 /// Shows the same models and values as the main window's `ScopesState`. `full`: also the ones that never change.
-fn mirror_scopes(main: &MainWindow, win: &mut ScopesWin, full: bool) {
+fn mirror_scopes(main: &MainWindow, win: &ScopesWin, full: bool) {
     let (a, b) = (main.global::<ScopesState>(), win.window.global::<ScopesState>());
     if full {
         b.set_histogram_modes(a.get_histogram_modes());
@@ -348,12 +477,8 @@ fn mirror_scopes(main: &MainWindow, win: &mut ScopesWin, full: bool) {
     b.set_rows(a.get_rows());
     b.set_focus(a.get_focus());
     b.set_show_readout(a.get_show_readout());
-    let readout = a.get_readout().to_string();
-    if full || readout != win.readout {
-        b.set_readout(readout.as_str().into());
-        b.set_spans(a.get_spans());
-        win.readout = readout;
-    }
+    b.set_readout(a.get_readout());
+    b.set_spans(a.get_spans());
     // Repeat what the window measured (the docked panel is hidden and reports an empty area).
     if let Some((w, h)) = win.area.get() {
         a.invoke_set_area(w, h);
@@ -363,18 +488,32 @@ fn mirror_scopes(main: &MainWindow, win: &mut ScopesWin, full: bool) {
     }
 }
 
+/// Mirrors the window right after one of its actions reached the main window.
+fn mirror_now(state: &RcWeak<RefCell<Ws>>) {
+    let Some(state) = state.upgrade() else { return };
+    let Some(ui) = ui_of(&state) else { return };
+    let s = state.try_borrow();
+    if let Ok(s) = s {
+        if let Some(w) = &s.scopes {
+            mirror_scopes(&ui, w, false);
+        }
+    }
+}
+
 fn new_scopes_window(state: &State, ui: &MainWindow) -> Option<ScopesWin> {
     let window = ScopesWindow::new().ok()?;
     let area = Rc::new(Cell::new(None));
     let plots: Rc<RefCell<Vec<(i32, f32, f32)>>> = Rc::new(RefCell::new(Vec::new()));
     let main = ui.as_weak();
+    let weak_state = Rc::downgrade(state);
     let st = window.global::<ScopesState>();
     macro_rules! forward {
         ($on:ident, $invoke:ident, |$($arg:ident),*|) => {
             st.$on({
-                let main = main.clone();
+                let (main, weak_state) = (main.clone(), weak_state.clone());
                 move |$($arg),*| {
                     if let Some(ui) = main.upgrade() { ui.global::<ScopesState>().$invoke($($arg),*); }
+                    mirror_now(&weak_state);
                 }
             });
         };
@@ -391,12 +530,13 @@ fn new_scopes_window(state: &State, ui: &MainWindow) -> Option<ScopesWin> {
         move |slot, x| main.upgrade().map(|ui| ui.global::<ScopesState>().invoke_freq_hover(slot, x)).unwrap_or_default()
     });
     st.on_set_area({
-        let (main, area) = (main.clone(), area.clone());
+        let (main, area, weak_state) = (main.clone(), area.clone(), weak_state.clone());
         move |w, h| {
             area.set(Some((w, h)));
             if let Some(ui) = main.upgrade() {
                 ui.global::<ScopesState>().invoke_set_area(w, h);
             }
+            mirror_now(&weak_state);
         }
     });
     st.on_plot_size({
@@ -433,8 +573,8 @@ fn new_scopes_window(state: &State, ui: &MainWindow) -> Option<ScopesWin> {
             slint::CloseRequestResponse::HideWindow
         }
     });
-    let mut win = ScopesWin { window, area, plots, readout: String::new() };
-    mirror_scopes(ui, &mut win, true);
+    let win = ScopesWin { window, area, plots };
+    mirror_scopes(ui, &win, true);
     win.window.show().ok()?;
     Some(win)
 }
@@ -451,17 +591,44 @@ fn defer_close(state: &RcWeak<RefCell<Ws>>, role: WindowRole) {
 
 // ------------------------------------------------------------------ the detached viewer
 
+/// What the main window shows: picture, mask overlay, crop tool.
+fn mirror_viewer(ui: &MainWindow, v: &mut ViewerWin) {
+    let w = &v.window;
+    w.set_photo(ui.get_photo());
+    w.set_overlay(ui.get_mask_overlay());
+    w.set_image_id(ui.get_gallery_selected());
+    let (a, b) = (ui.global::<CropState>(), w.global::<CropState>());
+    let active = a.get_active();
+    b.set_active(active);
+    if active {
+        if !v.crop_active {
+            b.set_aspects(a.get_aspects());
+        }
+        b.set_crop_l(a.get_crop_l());
+        b.set_crop_t(a.get_crop_t());
+        b.set_crop_r(a.get_crop_r());
+        b.set_crop_b(a.get_crop_b());
+        b.set_hot(a.get_hot());
+        b.set_aspect(a.get_aspect());
+        b.set_can_swap(a.get_can_swap());
+        b.set_swapped(a.get_swapped());
+        b.set_can_reset(a.get_can_reset());
+    }
+    v.crop_active = active;
+}
+
 fn new_viewer_window(state: &State, ui: &MainWindow) -> Option<ViewerWin> {
     let window = ViewerWindow::new().ok()?;
     let scale_timer = crate::viewer::wire_logic(&window);
-    window.set_photo(ui.get_photo());
-    window.set_image_id(ui.get_gallery_selected());
     window.set_zoom_percent(ui.get_zoom_percent());
     window.set_click_zoom(ui.get_click_zoom());
     let main = ui.as_weak();
     window.on_key({
         let main = main.clone();
-        move |text| main.upgrade().is_some_and(|ui| ui.invoke_gallery_key(text))
+        move |text| match main.upgrade() {
+            Some(ui) => key_command(&ui, text.as_str()) || ui.invoke_gallery_key(text),
+            None => false,
+        }
     });
     window.on_navigate({
         let main = main.clone();
@@ -471,9 +638,55 @@ fn new_viewer_window(state: &State, ui: &MainWindow) -> Option<ViewerWin> {
             }
         }
     });
-    window.on_toggle_mask(move || {
+    window.on_toggle_mask({
+        let main = main.clone();
+        move || {
+            if let Some(ui) = main.upgrade() {
+                ui.invoke_toggle_mask();
+            }
+        }
+    });
+    window.on_zoom_settings_changed({
+        let main = main.clone();
+        move |percent, zoom| {
+            if let Some(ui) = main.upgrade() {
+                ui.invoke_zoom_settings_changed(percent, zoom);
+            }
+        }
+    });
+    // The crop tool works here: the pointer goes to the main window's tool, which draws into the mirrored state.
+    let crop = window.global::<CropState>();
+    crop.on_grab({
+        let main = main.clone();
+        move |x, y, ix, iy, iw, ih| main.upgrade().is_some_and(|ui| ui.global::<CropState>().invoke_grab(x, y, ix, iy, iw, ih))
+    });
+    crop.on_drag({
+        let main = main.clone();
+        move |kind, x, y, ix, iy, iw, ih, pw, ph| {
+            if let Some(ui) = main.upgrade() {
+                ui.global::<CropState>().invoke_drag(kind, x, y, ix, iy, iw, ih, pw, ph);
+            }
+        }
+    });
+    crop.on_pick_aspect({
+        let main = main.clone();
+        move |i, pw, ph| {
+            if let Some(ui) = main.upgrade() {
+                ui.global::<CropState>().invoke_pick_aspect(i, pw, ph);
+            }
+        }
+    });
+    crop.on_swap({
+        let main = main.clone();
+        move |pw, ph| {
+            if let Some(ui) = main.upgrade() {
+                ui.global::<CropState>().invoke_swap(pw, ph);
+            }
+        }
+    });
+    crop.on_reset(move || {
         if let Some(ui) = main.upgrade() {
-            ui.invoke_toggle_mask();
+            ui.global::<CropState>().invoke_reset();
         }
     });
     window.on_toggle_fullscreen({
@@ -495,15 +708,11 @@ fn new_viewer_window(state: &State, ui: &MainWindow) -> Option<ViewerWin> {
             slint::CloseRequestResponse::HideWindow
         }
     });
-    window.show().ok()?;
-    let weak = window.as_weak();
-    // The sRGB picture until the window's display (and its profile) is known: the next tick finds it.
-    hub_open(WindowRole::Viewer, DisplayProfile::srgb(), move |image| {
-        if let Some(w) = weak.upgrade() {
-            w.set_photo(image);
-        }
-    });
-    Some(ViewerWin { window, watch: ProfileWatch::new(), _scale_timer: scale_timer })
+    let mut win = ViewerWin { window, watch: ProfileWatch::new(), profiled: false, crop_active: false, _scale_timer: scale_timer };
+    win.window.global::<CropState>().set_aspects(ui.global::<CropState>().get_aspects());
+    mirror_viewer(ui, &mut win);
+    win.window.show().ok()?;
+    Some(win)
 }
 
 // ------------------------------------------------------------------ opening and closing roles
@@ -527,16 +736,15 @@ fn open_role(state: &State, role: WindowRole) {
 fn ensure_window(state: &State, ui: &MainWindow, role: WindowRole) {
     match role {
         WindowRole::Scopes => {
-            if state.try_borrow().is_ok_and(|s| s.scopes.is_some()) {
-                return;
+            if state.try_borrow().is_ok_and(|s| s.scopes.is_none()) {
+                let Some(win) = new_scopes_window(state, ui) else { return };
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    s.scopes = Some(win);
+                }
+                ui.global::<WorkspaceState>().set_scopes_window(true);
             }
-            let Some(win) = new_scopes_window(state, ui) else { return };
-            if let Ok(mut s) = state.try_borrow_mut() {
-                s.scopes = Some(win);
-            }
-            // The panel is in the window now, not docked as well.
+            // The panel is in the window now, not docked as well (also when a layout just brought it back).
             set_docked_scopes(state, false);
-            ui.global::<WorkspaceState>().set_scopes_window(true);
         }
         WindowRole::Viewer => {
             if state.try_borrow().is_ok_and(|s| s.viewer.is_some()) {
@@ -548,9 +756,6 @@ fn ensure_window(state: &State, ui: &MainWindow, role: WindowRole) {
             }
             ui.set_viewer_detached(true);
             ui.global::<WorkspaceState>().set_viewer_window(true);
-            if let Ok(s) = state.try_borrow() {
-                hub_sync(&s.ctx);
-            }
         }
         WindowRole::CleanFeed => {}
     }
@@ -562,6 +767,7 @@ fn close_role(state: &State, role: WindowRole, dock: bool) {
     let (scopes, viewer) = {
         let Ok(mut s) = state.try_borrow_mut() else { return };
         s.intent.remove(role);
+        s.pending.retain(|p| p.0 != role);
         match role {
             WindowRole::Scopes => (s.scopes.take(), None),
             WindowRole::Viewer => (None, s.viewer.take()),
@@ -583,17 +789,18 @@ fn close_role(state: &State, role: WindowRole, dock: bool) {
         WindowRole::Viewer => {
             if let Some(w) = viewer {
                 let _ = w.window.hide();
-                hub_close(WindowRole::Viewer);
+                // The picture is made for the main window's display again.
+                crate::render::set_viewer_override(None);
                 if let Some(ui) = &ui {
                     ui.set_viewer_detached(false);
                     ui.global::<WorkspaceState>().set_viewer_window(false);
                 }
-                if let Ok(s) = state.try_borrow() {
-                    hub_sync(&s.ctx);
-                }
             }
         }
         WindowRole::CleanFeed => crate::clean_feed::close_feed(),
+    }
+    if let Some(ui) = &ui {
+        refresh_menu(state, ui);
     }
 }
 
@@ -620,9 +827,14 @@ fn apply_spec(state: &State, spec: &WorkspaceSpec, panels: bool) {
             crate::push_layout(&ui, &l);
             l.save(&s.layout_path);
         }
-        // Windows that stay open on the same target are not placed again.
+        // Windows that stay open on the same target are not placed again. A clean feed that is not open is not
+        // "where it was": it is opened.
+        let mut old = s.intent.clone();
+        if !crate::clean_feed::is_open() {
+            old.forget(WindowRole::CleanFeed);
+        }
         let mut intent = Intent::from_spec(spec);
-        intent.adopt_placement(&s.intent);
+        intent.adopt_placement(&old);
         s.intent = intent;
     }
     for role in WindowRole::ALL {
@@ -635,7 +847,8 @@ fn apply_spec(state: &State, spec: &WorkspaceSpec, panels: bool) {
         }
     }
     reconcile(state);
-    let _ = persist_session(state);
+    persist_session(state);
+    refresh_menu(state, &ui);
 }
 
 fn apply_key(state: &State, key: &str) {
@@ -654,6 +867,9 @@ fn apply_key(state: &State, key: &str) {
 /// Writes the windows of this session to the store when they changed (so the next start brings them back).
 fn persist_session(state: &State) -> bool {
     let Ok(mut s) = state.try_borrow_mut() else { return false };
+    if s.quiet {
+        return false;
+    }
     let spec = current_spec(&s);
     if s.last_session.as_ref() == Some(&spec.windows) {
         return false;
@@ -675,24 +891,25 @@ fn save_store(state: &State) {
 /// The clean feed has a life of its own (its monitor popup, its close button): the workspace follows it.
 fn sync_clean_feed(state: &State, monitors: &[MonitorInfo]) {
     let open = crate::clean_feed::is_open();
-    let id = crate::clean_feed::current_monitor();
+    let actual = crate::clean_feed::current_monitor();
     let Ok(mut s) = state.try_borrow_mut() else { return };
     if !open {
         if s.intent.has(WindowRole::CleanFeed) {
             s.intent.remove(WindowRole::CleanFeed);
-            s.placed_clean = None;
         }
+        s.placed_clean = None;
         return;
     }
-    let chosen = id.filter(|i| !i.is_empty()).and_then(|i| monitors.iter().find(|m| m.id == i));
-    let changed = chosen.is_some_and(|m| s.placed_clean.as_deref() != Some(m.id.as_str()));
-    if !s.intent.has(WindowRole::CleanFeed) || changed {
-        let target = match chosen {
+    // The display it really sits on (also when it was opened on the "default display").
+    let found = actual.and_then(|id| monitors.iter().find(|m| m.id == id));
+    let user_choice = found.is_some_and(|m| s.placed_clean.as_deref() != Some(m.id.as_str()));
+    if !s.intent.has(WindowRole::CleanFeed) || user_choice {
+        let target = match found {
             Some(m) => DisplayTarget::Display(DisplayRef::of(m)),
             None => s.intent.default_target(WindowRole::CleanFeed),
         };
         s.intent.set(WindowRole::CleanFeed, target.clone());
-        s.placed_clean = chosen.map(|m| m.id.clone());
+        s.placed_clean = found.map(|m| m.id.clone());
         s.store.prefer(WindowRole::CleanFeed, Some(target));
     }
 }
@@ -702,6 +919,7 @@ fn sync_clean_feed(state: &State, monitors: &[MonitorInfo]) {
 fn watch_displays(state: &State, ui: &MainWindow) {
     let monitors = display_profile::monitors();
     if monitors.is_empty() {
+        reconcile(state);
         return;
     }
     let changed = {
@@ -713,24 +931,61 @@ fn watch_displays(state: &State, ui: &MainWindow) {
     if changed {
         reconcile(state);
     }
-    let mut notes = Vec::new();
-    if rescue_window(ui.window(), &monitors) {
-        notes.push("Main window".to_owned());
+    rescue_lost_windows(state, ui, &monitors);
+    persist_session(state);
+    refresh_menu(state, ui);
+}
+
+/// Windows outside every display come back onto the primary display once they stay there for two looks (a window in
+/// the middle of being dragged, or a display that is still switching, does not count).
+fn rescue_lost_windows(state: &State, ui: &MainWindow, monitors: &[MonitorInfo]) {
+    if state.try_borrow().map_or(true, |s| s.quiet) || display_profile::mouse_down() {
+        return;
+    }
+    let mut lost: Vec<(&'static str, Rescue)> = Vec::new();
+    if let Some(r) = window_rescue(ui.window(), monitors) {
+        lost.push(("Main window", r));
     }
     if let Ok(s) = state.try_borrow() {
-        for (name, window) in [("Scopes", s.scopes.as_ref().map(|w| w.window.window())), ("Viewer", s.viewer.as_ref().map(|w| w.window.window()))] {
-            if window.is_some_and(|w| rescue_window(w, &monitors)) {
-                notes.push(name.to_owned());
-            }
+        if let Some(r) = s.scopes.as_ref().and_then(|w| window_rescue(w.window.window(), monitors)) {
+            lost.push(("Scopes", r));
+        }
+        if let Some(r) = s.viewer.as_ref().and_then(|w| window_rescue(w.window.window(), monitors)) {
+            lost.push(("Viewer", r));
         }
     }
-    if crate::clean_feed::rescue(&monitors) {
-        notes.push("Clean feed".to_owned());
+    if let Some(r) = crate::clean_feed::rescue_plan(monitors) {
+        lost.push(("Clean feed", r));
     }
-    if !notes.is_empty() {
-        say(ui, format!("{}: was outside every display, moved back onto the primary display", notes.join(", ")));
+    let confirmed = {
+        let Ok(mut s) = state.try_borrow_mut() else { return };
+        s.debounce.confirm(lost.iter().map(|(n, _)| (*n).to_owned()).collect())
+    };
+    let mut moved = Vec::new();
+    for (name, r) in lost.into_iter().filter(|(n, _)| confirmed.iter().any(|c| c == n)) {
+        match name {
+            "Main window" => apply_rescue(ui.window(), r),
+            "Scopes" => {
+                if let Ok(s) = state.try_borrow() {
+                    if let Some(w) = &s.scopes {
+                        apply_rescue(w.window.window(), r);
+                    }
+                }
+            }
+            "Viewer" => {
+                if let Ok(s) = state.try_borrow() {
+                    if let Some(w) = &s.viewer {
+                        apply_rescue(w.window.window(), r);
+                    }
+                }
+            }
+            _ => crate::clean_feed::apply_rescue(r),
+        }
+        moved.push(name);
     }
-    persist_session(state);
+    if !moved.is_empty() {
+        say(ui, format!("{}: was outside every display, moved back onto the primary display", moved.join(", ")));
+    }
 }
 
 fn tick(state: &State) {
@@ -739,13 +994,44 @@ fn tick(state: &State) {
         let Ok(mut s) = state.try_borrow_mut() else { return };
         s.tick = s.tick.wrapping_add(1);
         let s = &mut *s;
-        if let Some(w) = &mut s.scopes {
+        if let Some(w) = &s.scopes {
             mirror_scopes(&ui, w, false);
         }
+        let look = s.tick % 3 == 0;
         if let Some(v) = &mut s.viewer {
-            v.window.set_image_id(ui.get_gallery_selected());
-            if let Some(profile) = v.watch.poll(v.window.window()) {
-                hub_set_profile(WindowRole::Viewer, display_profile::effective(&profile));
+            mirror_viewer(&ui, v);
+            if look {
+                // The picture is made for the display the viewer window is on.
+                if v.watch.poll(v.window.window()).is_some() {
+                    v.profiled = true;
+                }
+                if v.profiled {
+                    crate::render::set_viewer_override(Some(display_profile::effective(v.watch.current())));
+                }
+            }
+        }
+        // A window just placed: a display with another scale may have changed its size.
+        let mut next = Vec::new();
+        for (role, size, left) in &s.pending {
+            let window = match role {
+                WindowRole::Scopes => s.scopes.as_ref().map(|w| w.window.window()),
+                _ => s.viewer.as_ref().map(|w| w.window.window()),
+            };
+            let Some(w) = window else { continue };
+            if w.is_fullscreen() || w.size() == PhysicalSize::new(size[0], size[1]) {
+                continue;
+            }
+            w.set_size(PhysicalSize::new(size[0], size[1]));
+            if *left > 1 {
+                next.push((*role, *size, left - 1));
+            }
+        }
+        s.pending = next;
+        if look {
+            // Colour management was switched, or the clean feed's display changed its profile.
+            let secondary = hub_profile();
+            if secondary != s.last_secondary {
+                s.last_secondary = secondary;
                 hub_sync(&s.ctx);
             }
         }
@@ -808,6 +1094,7 @@ fn wire_dialogs(state: &State, ui: &MainWindow) {
                     ws.set_save_open(false);
                     ws.set_error("".into());
                     say(&ui, format!("Saved workspace \"{name}\""));
+                    refresh_menu(&state, &ui);
                 }
                 Err(e) => ws.set_error(e.into()),
             }
@@ -831,6 +1118,7 @@ fn wire_dialogs(state: &State, ui: &MainWindow) {
                 if let Ok(s) = state.try_borrow() {
                     refresh_rows(&ui, &s.store);
                 }
+                refresh_menu(&state, &ui);
                 say(&ui, format!("Deleted workspace \"{key}\""));
             }
         }
@@ -890,6 +1178,7 @@ fn wire_dialogs(state: &State, ui: &MainWindow) {
                     if let Ok(s) = state.try_borrow() {
                         refresh_rows(&ui, &s.store);
                     }
+                    refresh_menu(&state, &ui);
                 }
                 Err(e) => ws.set_error(e.into()),
             }
@@ -899,9 +1188,13 @@ fn wire_dialogs(state: &State, ui: &MainWindow) {
 
 // ------------------------------------------------------------------ entry points
 
+fn active_state() -> Option<State> {
+    ACTIVE.with(|a| a.borrow().as_ref().and_then(RcWeak::upgrade))
+}
+
 /// Runs a View-menu command. Called by `menu::run`.
 pub fn run_command(ui: &MainWindow, cmd: Cmd) {
-    let Some(state) = ACTIVE.with(|a| a.borrow().as_ref().and_then(RcWeak::upgrade)) else { return };
+    let Some(state) = active_state() else { return };
     match cmd {
         Cmd::Apply(preset) => apply_key(&state, preset.slug()),
         Cmd::Save => open_save(ui),
@@ -911,10 +1204,37 @@ pub fn run_command(ui: &MainWindow, cmd: Cmd) {
     }
 }
 
+/// Runs an entry of the dynamic part of the View menu (a saved workspace, the display of a window).
+pub fn run_dynamic(ui: &MainWindow, d: Dyn) {
+    let Some(state) = active_state() else { return };
+    match d {
+        Dyn::ApplySaved(name) => apply_key(&state, &name),
+        Dyn::Display(role, index) => {
+            let monitors = display_profile::monitors();
+            let target = index.and_then(|i| monitors.get(i)).map(|m| DisplayTarget::Display(DisplayRef::of(m)));
+            if index.is_some() && target.is_none() {
+                say(ui, "That display is not connected any more");
+                return;
+            }
+            {
+                let Ok(mut s) = state.try_borrow_mut() else { return };
+                s.store.prefer(role, target.clone());
+                if s.intent.has(role) {
+                    let t = target.unwrap_or_else(|| s.intent.default_target(role));
+                    s.intent.set(role, t);
+                }
+            }
+            save_store(&state);
+            reconcile(&state);
+            refresh_menu(&state, ui);
+        }
+    }
+}
+
 /// The Scopes panel toggle while the Scopes live in a window: the window closes and the docked panel returns.
 /// True when this handled the click.
 pub fn intercept_scopes_toggle() -> bool {
-    let Some(state) = ACTIVE.with(|a| a.borrow().as_ref().and_then(RcWeak::upgrade)) else { return false };
+    let Some(state) = active_state() else { return false };
     let open = state.try_borrow().is_ok_and(|s| s.scopes.is_some());
     if open {
         close_role(&state, WindowRole::Scopes, true);
@@ -924,27 +1244,28 @@ pub fn intercept_scopes_toggle() -> bool {
 
 /// Remembers the windows of this session and closes the extra windows. Call before `clean_feed::shutdown`.
 pub fn shutdown() {
-    let Some(state) = ACTIVE.with(|a| a.borrow().as_ref().and_then(RcWeak::upgrade)) else { return };
+    let Some(state) = active_state() else { return };
     persist_session(&state);
-    for role in [WindowRole::Scopes, WindowRole::Viewer] {
-        let (scopes, viewer) = {
-            let Ok(mut s) = state.try_borrow_mut() else { continue };
-            if role == WindowRole::Scopes { (s.scopes.take(), None) } else { (None, s.viewer.take()) }
-        };
-        if let Some(w) = scopes {
-            let _ = w.window.hide();
-        }
-        if let Some(w) = viewer {
-            let _ = w.window.hide();
-        }
+    ACTIVE.with(|a| *a.borrow_mut() = None);
+    let (scopes, viewer) = match state.try_borrow_mut() {
+        Ok(mut s) => (s.scopes.take(), s.viewer.take()),
+        Err(_) => (None, None),
+    };
+    if let Some(w) = scopes {
+        let _ = w.window.hide();
+    }
+    if let Some(w) = viewer {
+        let _ = w.window.hide();
+        crate::render::set_viewer_override(None);
     }
 }
 
 /// Wires the View > Workspace commands and the dialogs, applies the start workspace and keeps the windows on the
-/// displays. `requested`: the workspace named on the command line. The timer must be kept alive.
-pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, layout_path: PathBuf, requested: Option<String>) -> slint::Timer {
+/// displays. `requested`: the workspace named on the command line. `quiet`: a screenshot run, nothing is restored,
+/// moved or remembered. The timer must be kept alive.
+pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, layout_path: PathBuf, requested: Option<String>, quiet: bool) -> slint::Timer {
     let store_path = layout_path.with_file_name("workspaces.json");
-    let store = WorkspaceStore::load(&store_path);
+    let (store, note) = WorkspaceStore::load_checked(&store_path);
     let state: State = Rc::new(RefCell::new(Ws {
         store,
         store_path,
@@ -954,6 +1275,12 @@ pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, l
         viewer: None,
         placed_clean: None,
         last_session: None,
+        pending: Vec::new(),
+        debounce: model::RescueDebounce::default(),
+        last_secondary: None,
+        last_dynamic: None,
+        note,
+        quiet,
         tick: 0,
         ui: ui.as_weak(),
         ctx,
@@ -962,13 +1289,16 @@ pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, l
     }));
     ACTIVE.with(|a| *a.borrow_mut() = Some(Rc::downgrade(&state)));
     wire_dialogs(&state, ui);
-    // The window exists but is not shown yet: the start workspace waits until the main window has its display.
-    let start = Rc::downgrade(&state);
-    slint::Timer::single_shot(Duration::from_millis(500), move || {
-        if let Some(state) = start.upgrade() {
-            startup(&state, requested.as_deref());
-        }
-    });
+    refresh_menu(&state, ui);
+    if !quiet {
+        // The window exists but is not shown yet: the start workspace waits until the main window has its display.
+        let start = Rc::downgrade(&state);
+        slint::Timer::single_shot(Duration::from_millis(500), move || {
+            if let Some(state) = start.upgrade() {
+                startup(&state, requested.as_deref());
+            }
+        });
+    }
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || tick(&state));
     timer
@@ -977,16 +1307,21 @@ pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, l
 /// `--workspace`, else the workspace marked Start, else the windows of the last session.
 fn startup(state: &State, requested: Option<&str>) {
     let Some(ui) = ui_of(state) else { return };
+    let mut notes: Vec<String> = Vec::new();
     let (spec, panels) = {
-        let Ok(s) = state.try_borrow() else { return };
-        let asked = requested.map(|name| (name, s.store.resolve(name)));
-        match asked {
-            Some((_, Some(spec))) => (Some(spec), true),
-            Some((name, None)) => {
+        let Ok(mut s) = state.try_borrow_mut() else { return };
+        notes.extend(s.note.take());
+        let asked = requested.and_then(|name| {
+            let found = s.store.resolve(name);
+            if found.is_none() {
                 let known: Vec<String> = Preset::ALL.iter().map(|p| p.slug().to_owned()).chain(s.store.custom.iter().map(|w| w.name.clone())).collect();
-                say(&ui, format!("Unknown workspace \"{name}\" (known: {})", known.join(", ")));
-                (None, false)
+                notes.push(format!("Unknown workspace \"{name}\" (known: {})", known.join(", ")));
             }
+            found
+        });
+        match asked {
+            Some(spec) => (Some(spec), true),
+            // Not given, or unknown: the start workspace, then the last session.
             None => match s.store.default.as_deref().and_then(|d| s.store.resolve(d)) {
                 Some(spec) => (Some(spec), true),
                 None => (s.store.session.clone(), false),
@@ -998,6 +1333,9 @@ fn startup(state: &State, requested: Option<&str>) {
     }
     // Look at the displays right away, whatever came back (the clean feed may have reopened on its own).
     watch_displays(state, &ui);
+    if !notes.is_empty() {
+        say(&ui, notes.join("; "));
+    }
 }
 
 #[cfg(test)]
@@ -1016,6 +1354,23 @@ mod tests {
         assert_eq!(parse_menu("view.ws."), None);
         assert_eq!(parse_menu("view.ws.nothing"), None);
         assert_eq!(parse_menu("view.gallery"), None);
+        // The dynamic ids are not static commands.
+        assert_eq!(parse_menu("view.wsuser.Grading"), None);
+    }
+
+    #[test]
+    fn dynamic_ids_and_preset_keys() {
+        assert_eq!(parse_dynamic("view.wsuser.My grade"), Some(Dyn::ApplySaved("My grade".into())));
+        assert_eq!(parse_dynamic("view.disp.viewer.auto"), Some(Dyn::Display(WindowRole::Viewer, None)));
+        assert_eq!(parse_dynamic("view.disp.scopes.2"), Some(Dyn::Display(WindowRole::Scopes, Some(2))));
+        assert_eq!(parse_dynamic("view.disp.scopes.x"), None);
+        assert_eq!(parse_dynamic("view.disp.clean.0"), None);
+        assert_eq!(parse_dynamic("view.ws.dual"), None);
+        assert_eq!(preset_key("ws1"), Some(Preset::ALL[0]));
+        assert_eq!(preset_key("ws5"), Some(Preset::ALL[4]));
+        assert_eq!(preset_key("ws6"), None);
+        assert_eq!(preset_key("ws0"), None);
+        assert_eq!(preset_key("1"), None);
     }
 
     #[test]
@@ -1023,7 +1378,7 @@ mod tests {
         assert_eq!(spec_summary(&Preset::Single.spec()), "One window");
         assert_eq!(spec_summary(&Preset::DualScopes.spec()), "Viewer on display 2, Scopes on display 3");
         let mut spec = Preset::CleanOnly.spec();
-        spec.windows[0].target = DisplayTarget::Display(DisplayRef { name: "DELL".into(), size: [1, 1], pos: [0, 0] });
+        spec.windows[0].target = DisplayTarget::Display(DisplayRef { name: "DELL".into(), size: [1, 1], pos: [0, 0], device: None });
         assert_eq!(spec_summary(&spec), "Clean feed on DELL");
     }
 

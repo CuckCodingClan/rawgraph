@@ -34,7 +34,32 @@ fn viewer_profile() -> &'static Mutex<DisplayProfile> {
     PROFILE.get_or_init(|| Mutex::new(DisplayProfile::srgb()))
 }
 
+static PROFILE_OVERRIDE: AtomicBool = AtomicBool::new(false);
+
+/// While the viewer lives in a window of its own the picture is made for THAT window's display: its profile replaces
+/// the main window's. `None` gives the main window's profile back.
+pub fn set_viewer_override(p: Option<DisplayProfile>) {
+    match p {
+        Some(p) => {
+            PROFILE_OVERRIDE.store(true, Ordering::SeqCst);
+            apply_viewer_profile(p);
+        }
+        None => {
+            if PROFILE_OVERRIDE.swap(false, Ordering::SeqCst) {
+                crate::display_profile::renotify();
+            }
+        }
+    }
+}
+
+/// The main window's profile (ignored while another window's profile is in use).
 pub fn set_viewer_profile(p: DisplayProfile) {
+    if !PROFILE_OVERRIDE.load(Ordering::SeqCst) {
+        apply_viewer_profile(p);
+    }
+}
+
+fn apply_viewer_profile(p: DisplayProfile) {
     {
         let mut current = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner);
         // The watcher reports the profile once at start (and on every poll that sees a change):
@@ -489,6 +514,11 @@ impl Renderer {
     #[allow(dead_code)] // Called by the clean-feed window when integrated.
     pub fn set_secondary(&self, profile: Option<DisplayProfile>) {
         *self.secondary.lock().unwrap_or_else(PoisonError::into_inner) = profile;
+    }
+
+    /// Forget the last request: the next one renders even when nothing changed (a new window wants the picture).
+    pub fn invalidate(&self) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     pub fn clear_target(&self) {

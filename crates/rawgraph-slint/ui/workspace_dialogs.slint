@@ -208,8 +208,9 @@ export component ScopesWindow inherits Window {
     }
 }
 
-// The viewer detached from the main window (View > Detached viewer): same picture, its own zoom and pan.
-// Keys that are not the viewer's go to the main window's gallery keys; Esc closes, F11 toggles fullscreen.
+// The viewer detached from the main window (View > Detached viewer): same picture, its own zoom and pan. The crop
+// tool and the mask overlay of the main window work here too (src/workspaces.rs mirrors them and forwards the
+// pointer). Keys that are not the viewer's go to the main window's gallery keys; Esc closes, F11 toggles fullscreen.
 export component ViewerWindow inherits Window {
     title: "RawGraph - Viewer";
     preferred-width: 1280px;
@@ -218,31 +219,35 @@ export component ViewerWindow inherits Window {
     min-height: 160px;
     background: Theme.viewer;
     in property <image> photo;
+    in property <image> overlay;
     in property <int> image-id: -1;
     in-out property <float> click-zoom: 2;
     in-out property <bool> zoom-percent: false;
     callback key(string) -> bool;
     callback navigate(int);
     callback toggle-mask;
+    callback zoom-settings-changed(bool, float);
     callback toggle-fullscreen;
     callback close-window;
-    forward-focus: keys;
+    init => { view.focus-view(); }
     keys := FocusScope {
         capture-key-pressed(event) => {
             if event.text == Key.F11 { root.toggle-fullscreen(); return accept; }
             if event.text == Key.Escape { root.close-window(); return accept; }
             return reject;
         }
-        Viewer {
+        view := Viewer {
             x: 0px;
             y: 0px;
             width: root.width;
             height: root.height;
             photo: root.photo;
+            overlay: root.overlay;
             image-id: root.image-id;
             zoom-percent <=> root.zoom-percent;
             click-zoom <=> root.click-zoom;
             toggle-mask() => { root.toggle-mask(); }
+            zoom-settings-changed(percent, zoom) => { root.zoom-settings-changed(percent, zoom); }
             key(t) => { root.key(t) }
             navigate(step) => { root.navigate(step); }
         }

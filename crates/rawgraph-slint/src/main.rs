@@ -828,7 +828,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let _clean_feed_timer = clean_feed::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
-    let _workspaces_timer = workspaces::install(&ui, ctx.clone(), layout.clone(), layout_path.clone(), workspace);
+    let _workspaces_timer = workspaces::install(&ui, ctx.clone(), layout.clone(), layout_path.clone(), workspace, screenshot.is_some());
     menu::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
     ui.on_toggle_panel({
         let (layout, weak, layout_path) = (layout.clone(), ui.as_weak(), layout_path.clone());
@@ -922,6 +922,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |text| {
             let Some(ui) = weak.upgrade() else { return false };
+            if workspaces::key_command(&ui, text.as_str()) {
+                return true;
+            }
             let mut c = ctx.borrow_mut();
             if let Some(cmd) = gallery::key_command(&text) {
                 // Always handled (the key is ours), even when nothing changes.
