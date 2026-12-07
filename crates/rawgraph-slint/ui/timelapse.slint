@@ -1,0 +1,595 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, ParamItem } from "types.slint";
+import { RgDropdown } from "dropdown.slint";
+import { ParamView, RgSwitch, TextButton } from "node_sections.slint";
+
+// Timelapse UI: the exposure graph panel (View > Exposure graph), the Timelapse editor card of the
+// Controls column and the reference-area overlay of the viewer. Pure views: Rust (src/timelapse.rs,
+// rules in src/timelapse_graph.rs) pushes every value and receives every edit as a callback.
+
+// One legend entry per curve, in the order camera EV, before, after, target, Holy Grail.
+export struct TlLegend { label: string, color: color, on: bool, available: bool }
+export struct TlTick { pos: length, text: string }
+export struct TlBand { x: length, w: length }
+export struct TlKey { label: string, here: bool }
+
+export global TimelapseState {
+    // ---- Controls card of the selected Timelapse node
+    in property <bool> card-shown;
+    in property <string> card-summary;
+    in property <bool> busy;
+    in property <string> busy-text;
+    in property <float> progress;
+    in property <string> status;
+    in property <bool> here-key;
+    in property <bool> can-key;
+    in property <[TlKey]> keys;
+    in property <int> interp;
+    in property <[string]> interps;
+    // 0 smoothing, 1 keyframe tolerance, 2 keyframe count, 3 rotate, 4 stretch, 5 deflicker width.
+    in property <[ParamItem]> sliders;
+    // 0 by tolerance, 1 by count.
+    in property <int> kf-mode;
+    in property <bool> hg-on;
+    in property <string> hg-ref;
+    in property <bool> df-on;
+    in property <string> df-status;
+    in property <bool> df-ok;
+    in property <string> rect-text;
+    in property <bool> rect-set;
+    in property <bool> rect-edit;
+    callback key-set();
+    callback key-remove();
+    callback key-clear();
+    callback key-prev();
+    callback key-next();
+    callback key-jump(int);
+    callback key-remove-at(int);
+    callback interp-picked(int);
+    callback slider-set(int, float);
+    callback slider-text(int, string);
+    callback gesture(bool);
+    callback kf-mode-set(int);
+    callback kf-suggest();
+    callback hg-toggle(bool);
+    callback hg-reference();
+    callback hg-run();
+    callback df-toggle(bool);
+    callback df-run();
+    callback df-refine();
+    callback rect-edit-toggle();
+    callback rect-clear();
+    callback cancel();
+    // Keys "1" / "0" and Ctrl+Up / Down while a Timelapse node is selected; true = handled.
+    callback key(string, bool) -> bool;
+
+    // ---- Reference area tool (viewer). Pointer events as the crop tool: x, y, then the photo rectangle.
+    in property <bool> rect-visible;
+    in property <float> rect-l;
+    in property <float> rect-t;
+    in property <float> rect-r;
+    in property <float> rect-b;
+    in property <int> rect-hot: -1;
+    callback rect-grab(float, float, float, float, float, float) -> bool;
+    // kind 1 move, 2 release, 3 hover
+    callback rect-drag(int, float, float, float, float, float, float);
+    callback rect-clear-tool();
+
+    // ---- Exposure graph panel
+    in property <bool> graph-open;
+    callback graph-toggle();
+    in property <string> graph-title;
+    in property <string> graph-summary;
+    in property <string> graph-empty;
+    in property <bool> graph-has-data;
+    in property <bool> graph-busy;
+    in property <float> graph-progress;
+    in property <string> graph-busy-text;
+    in property <bool> by-time;
+    in property <bool> can-time;
+    in property <[TlLegend]> legend;
+    in property <[string]> curve-paths;
+    in property <string> key-path;
+    in property <string> suggested-path;
+    in property <string> jump-path;
+    in property <[TlBand]> bands;
+    in property <[TlTick]> y-ticks;
+    in property <[TlTick]> x-ticks;
+    in property <bool> hover-on;
+    in property <length> hover-x;
+    in property <string> hover-text;
+    callback graph-resized(float, float);
+    callback graph-hover(float);
+    callback graph-leave();
+    callback graph-click(float);
+    callback toggle-curve(int);
+    callback set-by-time(bool);
+    callback graph-refresh();
+    callback graph-cancel();
+    callback graph-close();
+}
+
+component SectionTitle inherits Text {
+    color: Theme.text;
+    font-size: 1rem;
+    font-weight: 700;
+}
+
+component Segment inherits Rectangle {
+    in property <[string]> names;
+    in property <int> current;
+    callback picked(int);
+    height: 1.5rem;
+    border-radius: 0.25rem;
+    background: Theme.bg;
+    HorizontalLayout {
+        padding: 0.1rem;
+        for name[i] in root.names: Rectangle {
+            border-radius: 0.2rem;
+            background: i == root.current ? Theme.line : transparent;
+            Text {
+                text: name;
+                color: i == root.current ? Theme.text : Theme.dim;
+                font-size: 0.9rem;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea { clicked => { root.picked(i); } }
+        }
+    }
+}
+
+// The Timelapse editor in the Controls column.
+export component TimelapseCard inherits Rectangle {
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.45rem;
+        Text { text: TimelapseState.card-summary; color: Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            alignment: start;
+            TextButton { text: "Exposure graph\u{2026}"; clicked => { TimelapseState.graph-toggle(); } }
+        }
+        if TimelapseState.busy: VerticalLayout {
+            spacing: 0.2rem;
+            Rectangle {
+                height: 0.35rem;
+                border-radius: 0.17rem;
+                background: Theme.line;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(TimelapseState.progress, 0, 1);
+                    border-radius: parent.border-radius;
+                    background: Theme.accent;
+                }
+            }
+            HorizontalLayout {
+                spacing: 0.4rem;
+                Text { text: TimelapseState.busy-text; color: Theme.dim; font-size: 0.85rem; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                TextButton { text: "Cancel"; clicked => { TimelapseState.cancel(); } }
+            }
+        }
+        if TimelapseState.status != "": Text { text: TimelapseState.status; color: Theme.warn; font-size: 0.85rem; wrap: word-wrap; }
+
+        // ---- Keyframes
+        SectionTitle { text: "Keyframes"; }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            TextButton { text: TimelapseState.here-key ? "Keyframe set" : "Set (1)"; enabled: TimelapseState.can-key && !TimelapseState.here-key; clicked => { TimelapseState.key-set(); } }
+            TextButton { text: "Remove (0)"; enabled: TimelapseState.can-key && TimelapseState.here-key; clicked => { TimelapseState.key-remove(); } }
+            TextButton { text: "\u{25c0}"; clicked => { TimelapseState.key-prev(); } }
+            TextButton { text: "\u{25b6}"; clicked => { TimelapseState.key-next(); } }
+        }
+        Text { text: "Keys 1 and 0 set and remove; Ctrl+Up / Down jump to the previous / next keyframe."; color: Theme.dim; font-size: 0.75rem; wrap: word-wrap; }
+        if TimelapseState.keys.length > 0: Rectangle {
+            height: min(7rem, TimelapseState.keys.length * 1.5rem + 0.2rem);
+            background: Theme.panel;
+            border-radius: 0.25rem;
+            clip: true;
+            ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    for k[i] in TimelapseState.keys: Rectangle {
+                        height: 1.5rem;
+                        background: k.here ? Theme.selected : kt.has-hover ? Theme.hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 0.4rem;
+                            Text { text: k.label; color: Theme.text; font-size: 0.85rem; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            Rectangle {
+                                width: 1.6rem;
+                                Text { text: "\u{d7}"; color: kx.has-hover ? Theme.text : Theme.dim; font-size: 1rem; horizontal-alignment: center; vertical-alignment: center; }
+                                kx := TouchArea { clicked => { TimelapseState.key-remove-at(i); } }
+                            }
+                        }
+                        kt := TouchArea { width: parent.width - 1.6rem; clicked => { TimelapseState.key-jump(i); } }
+                    }
+                }
+            }
+        }
+        if TimelapseState.keys.length > 0: HorizontalLayout {
+            alignment: start;
+            TextButton { text: "Remove all"; clicked => { TimelapseState.key-clear(); } }
+        }
+
+        // ---- Interpolation
+        SectionTitle { text: "Interpolation"; }
+        RgDropdown {
+            choices: TimelapseState.interps;
+            current: TimelapseState.interp;
+            picked(c) => { TimelapseState.interp-picked(c); }
+        }
+        ParamView {
+            p: TimelapseState.sliders[0];
+            edited(v) => { TimelapseState.slider-set(0, v); }
+            text-edited(t) => { TimelapseState.slider-text(0, t); }
+            gesture(g) => { TimelapseState.gesture(g); }
+        }
+
+        // ---- Auto keyframes
+        SectionTitle { text: "Auto keyframes"; }
+        Segment { names: ["Tolerance", "Count"]; current: TimelapseState.kf-mode; picked(i) => { TimelapseState.kf-mode-set(i); } }
+        ParamView {
+            p: TimelapseState.sliders[TimelapseState.kf-mode == 0 ? 1 : 2];
+            edited(v) => { TimelapseState.slider-set(TimelapseState.kf-mode == 0 ? 1 : 2, v); }
+            text-edited(t) => { TimelapseState.slider-text(TimelapseState.kf-mode == 0 ? 1 : 2, t); }
+            gesture(g) => { TimelapseState.gesture(g); }
+        }
+        HorizontalLayout {
+            alignment: start;
+            TextButton { text: "Suggest keyframes"; enabled: !TimelapseState.busy; clicked => { TimelapseState.kf-suggest(); } }
+        }
+
+        // ---- Holy Grail
+        HorizontalLayout {
+            spacing: 0.7rem;
+            SectionTitle { text: "Holy Grail"; vertical-alignment: center; }
+            RgSwitch { checked: TimelapseState.hg-on; toggled(on) => { TimelapseState.hg-toggle(on); } }
+        }
+        ParamView {
+            p: TimelapseState.sliders[3];
+            edited(v) => { TimelapseState.slider-set(3, v); }
+            text-edited(t) => { TimelapseState.slider-text(3, t); }
+            gesture(g) => { TimelapseState.gesture(g); }
+        }
+        ParamView {
+            p: TimelapseState.sliders[4];
+            edited(v) => { TimelapseState.slider-set(4, v); }
+            text-edited(t) => { TimelapseState.slider-text(4, t); }
+            gesture(g) => { TimelapseState.gesture(g); }
+        }
+        Text { text: TimelapseState.hg-ref; color: Theme.dim; font-size: 0.85rem; overflow: elide; }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            alignment: start;
+            TextButton { text: "Use this image as reference"; enabled: TimelapseState.can-key; clicked => { TimelapseState.hg-reference(); } }
+            TextButton { text: "Compensate"; enabled: !TimelapseState.busy; clicked => { TimelapseState.hg-run(); } }
+        }
+
+        // ---- Deflicker
+        HorizontalLayout {
+            spacing: 0.7rem;
+            SectionTitle { text: "Deflicker"; vertical-alignment: center; }
+            RgSwitch { checked: TimelapseState.df-on; toggled(on) => { TimelapseState.df-toggle(on); } }
+        }
+        ParamView {
+            p: TimelapseState.sliders[5];
+            edited(v) => { TimelapseState.slider-set(5, v); }
+            text-edited(t) => { TimelapseState.slider-text(5, t); }
+            gesture(g) => { TimelapseState.gesture(g); }
+        }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            alignment: start;
+            TextButton { text: "Deflicker"; enabled: !TimelapseState.busy; clicked => { TimelapseState.df-run(); } }
+            TextButton { text: "Refine"; enabled: !TimelapseState.busy; clicked => { TimelapseState.df-refine(); } }
+        }
+        if TimelapseState.df-status != "": Text {
+            text: TimelapseState.df-status;
+            color: TimelapseState.df-ok ? #82beaf : Theme.warn;
+            font-size: 0.85rem;
+            wrap: word-wrap;
+        }
+
+        // ---- Reference area
+        SectionTitle { text: "Reference area"; }
+        Text { text: TimelapseState.rect-text; color: Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            alignment: start;
+            TextButton { text: TimelapseState.rect-edit ? "Done" : "Draw in viewer"; clicked => { TimelapseState.rect-edit-toggle(); } }
+            TextButton { text: "Whole image"; enabled: TimelapseState.rect-set; clicked => { TimelapseState.rect-clear(); } }
+        }
+    }
+}
+
+// Reference rectangle drawn over the photo; `ix, iy, iw, ih` is where the viewer draws the photo.
+export component RefRectOverlay inherits Rectangle {
+    in property <length> ix;
+    in property <length> iy;
+    in property <length> iw;
+    in property <length> ih;
+    visible: TimelapseState.rect-visible && root.iw > 0px && root.ih > 0px;
+    property <length> x0: root.ix + TimelapseState.rect-l * root.iw;
+    property <length> y0: root.iy + TimelapseState.rect-t * root.ih;
+    property <length> x1: root.ix + TimelapseState.rect-r * root.iw;
+    property <length> y1: root.iy + TimelapseState.rect-b * root.ih;
+    Rectangle {
+        x: root.x0;
+        y: root.y0;
+        width: max(0px, root.x1 - root.x0);
+        height: max(0px, root.y1 - root.y0);
+        background: #5fd38a1a;
+        border-width: 1px;
+        border-color: #5fd38af0;
+    }
+    for i in 8: Rectangle {
+        visible: TimelapseState.rect-edit;
+        width: 8px;
+        height: 8px;
+        x: root.x0 + (root.x1 - root.x0) * ((i == 0 || i == 6 || i == 7) ? 0 : (i == 1 || i == 5) ? 0.5 : 1) - 4px;
+        y: root.y0 + (root.y1 - root.y0) * ((i == 0 || i == 1 || i == 2) ? 0 : (i == 3 || i == 7) ? 0.5 : 1) - 4px;
+        background: TimelapseState.rect-hot == i ? Theme.accent : #ffffff;
+        border-width: 1px;
+        border-color: #000000a0;
+    }
+    Text {
+        x: root.x0 + 4px;
+        y: root.y0 + 3px;
+        text: "Reference area";
+        color: #5fd38a;
+        font-size: 11px;
+    }
+}
+
+// The exposure graph: curves in EV against capture time or frame number, legend with a switch per
+// curve, hover readout, click jumps to the frame. Placed over the lower part of the centre column.
+export component ExposureGraphPanel inherits Rectangle {
+    background: Theme.panel;
+    property <length> gutter: 46px;
+    property <length> footer: 20px;
+    property <length> plot-w: max(root.width - root.gutter - 214px, 1px);
+    property <length> plot-h: max(root.height - 34px - 8px - root.footer - 22px, 1px);
+    function report-size() { TimelapseState.graph-resized(root.plot-w / 1px, root.plot-h / 1px); }
+    changed plot-w => { root.report-size(); }
+    changed plot-h => { root.report-size(); }
+    init => { root.report-size(); }
+
+    Rectangle { y: 0px; height: 1px; background: Theme.line; }
+    // Header
+    HorizontalLayout {
+        x: 0px;
+        y: 1px;
+        width: parent.width;
+        height: 34px;
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 10px;
+        Text { text: TimelapseState.graph-title; color: Theme.text; font-size: Theme.font-l; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        if TimelapseState.graph-busy: Rectangle {
+            width: 120px;
+            Rectangle {
+                y: (parent.height - 6px) / 2;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.line;
+                Rectangle { width: parent.width * clamp(TimelapseState.graph-progress, 0, 1); border-radius: 3px; background: Theme.accent; }
+            }
+        }
+        if TimelapseState.graph-busy: Text { text: TimelapseState.graph-busy-text; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+        if TimelapseState.graph-busy: TextButton { text: "Cancel"; clicked => { TimelapseState.graph-cancel(); } }
+        Segment {
+            width: 130px;
+            names: ["Time", "Frame"];
+            current: TimelapseState.by-time ? 0 : 1;
+            picked(i) => { TimelapseState.set-by-time(i == 0); }
+        }
+        TextButton { text: "Refresh"; enabled: !TimelapseState.graph-busy; clicked => { TimelapseState.graph-refresh(); } }
+        Rectangle {
+            width: 26px;
+            border-radius: Theme.radius-s;
+            background: closer.has-hover ? Theme.hover : transparent;
+            Text { text: "\u{d7}"; color: Theme.dim; font-size: Theme.font-xl; horizontal-alignment: center; vertical-alignment: center; }
+            closer := TouchArea { clicked => { TimelapseState.graph-close(); } }
+        }
+    }
+
+    if !TimelapseState.graph-has-data: Text {
+        x: 0px;
+        y: 35px;
+        width: parent.width;
+        height: parent.height - 35px;
+        text: TimelapseState.graph-empty;
+        color: Theme.dim;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    if TimelapseState.graph-has-data: Rectangle {
+        x: 0px;
+        y: 35px;
+        width: parent.width;
+        height: parent.height - 35px;
+        // Y labels
+        for t in TimelapseState.y-ticks: Text {
+            x: 0px;
+            width: root.gutter - 6px;
+            y: 8px + t.pos - 7px;
+            height: 14px;
+            text: t.text;
+            color: Theme.dim;
+            font-size: 11px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        Text { x: 4px; y: parent.height - 18px; text: "EV"; color: Theme.dim; font-size: 11px; }
+        // X labels
+        for t in TimelapseState.x-ticks: Text {
+            x: root.gutter + t.pos - 30px;
+            width: 60px;
+            y: 8px + root.plot-h + 3px;
+            text: t.text;
+            color: Theme.dim;
+            font-size: 11px;
+            horizontal-alignment: center;
+        }
+        // Plot
+        Rectangle {
+            x: root.gutter;
+            y: 8px;
+            width: root.plot-w;
+            height: root.plot-h;
+            background: #00000030;
+            border-width: 1px;
+            border-color: Theme.line;
+            clip: true;
+            for t in TimelapseState.y-ticks: Rectangle {
+                y: t.pos;
+                width: parent.width;
+                height: 1px;
+                background: t.text == "0" ? #ffffff50 : #ffffff1c;
+            }
+            for t in TimelapseState.x-ticks: Rectangle {
+                x: t.pos;
+                width: 1px;
+                height: parent.height;
+                background: #ffffff14;
+            }
+            for b in TimelapseState.bands: Rectangle {
+                x: b.x;
+                width: b.w;
+                height: parent.height;
+                background: #e0b04030;
+            }
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: root.plot-w / 1px;
+                viewbox-height: root.plot-h / 1px;
+                commands: TimelapseState.jump-path;
+                stroke: #e05050c0;
+                stroke-width: 1px;
+            }
+            for i in 5: Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: root.plot-w / 1px;
+                viewbox-height: root.plot-h / 1px;
+                commands: TimelapseState.curve-paths[i];
+                stroke: TimelapseState.legend[i].color;
+                stroke-width: i == 3 ? 1px : 1.5px;
+            }
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: root.plot-w / 1px;
+                viewbox-height: root.plot-h / 1px;
+                commands: TimelapseState.suggested-path;
+                stroke: #f0d050;
+                stroke-width: 1.5px;
+                fill: transparent;
+            }
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: root.plot-w / 1px;
+                viewbox-height: root.plot-h / 1px;
+                commands: TimelapseState.key-path;
+                stroke: #000000;
+                stroke-width: 1px;
+                fill: #ffffff;
+            }
+            if TimelapseState.hover-on: Rectangle {
+                x: TimelapseState.hover-x;
+                width: 1px;
+                height: parent.height;
+                background: #ffffff90;
+            }
+            plot-area := TouchArea {
+                moved => { TimelapseState.graph-hover(self.mouse-x / 1px); }
+                clicked => { TimelapseState.graph-click(self.mouse-x / 1px); }
+                changed has-hover => {
+                    if !self.has-hover {
+                        TimelapseState.graph-leave();
+                    }
+                }
+            }
+            if TimelapseState.hover-on: Rectangle {
+                property <bool> flip: TimelapseState.hover-x > parent.width - 280px;
+                x: self.flip ? TimelapseState.hover-x - self.width - 12px : TimelapseState.hover-x + 12px;
+                y: 4px;
+                width: 270px;
+                height: tip.preferred-height + 10px;
+                background: #000000d0;
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: #ffffff1a;
+                tip := Text {
+                    x: 6px;
+                    y: 5px;
+                    width: parent.width - 12px;
+                    text: TimelapseState.hover-text;
+                    color: Theme.text;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        // Legend and marker key
+        VerticalLayout {
+            x: root.gutter + root.plot-w + 12px;
+            y: 8px;
+            width: 190px;
+            spacing: 2px;
+            alignment: start;
+            for l[i] in TimelapseState.legend: Rectangle {
+                height: 22px;
+                border-radius: Theme.radius-s;
+                background: lt.has-hover && l.available ? Theme.hover : transparent;
+                HorizontalLayout {
+                    padding-left: 4px;
+                    spacing: 6px;
+                    Rectangle {
+                        width: 14px;
+                        Rectangle {
+                            y: (parent.height - 3px) / 2;
+                            height: 3px;
+                            border-radius: 1px;
+                            background: l.available && l.on ? l.color : #55565c;
+                        }
+                    }
+                    Text {
+                        text: l.label;
+                        color: l.available && l.on ? Theme.text : Theme.dim.with-alpha(0.6);
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+                lt := TouchArea { enabled: l.available; clicked => { TimelapseState.toggle-curve(i); } }
+            }
+            Rectangle { height: 6px; }
+            Text { text: "\u{25c6} keyframe   \u{25c7} suggested"; color: Theme.dim; font-size: 11px; }
+            Text { text: "| exposure jump   \u{2588} gap"; color: Theme.dim; font-size: 11px; }
+        }
+        Text {
+            x: root.gutter;
+            y: parent.height - 18px;
+            width: root.plot-w;
+            text: TimelapseState.graph-summary;
+            color: Theme.dim;
+            font-size: 11px;
+            overflow: elide;
+            horizontal-alignment: right;
+        }
+    }
+}

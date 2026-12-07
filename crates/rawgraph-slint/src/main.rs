@@ -43,6 +43,8 @@ mod shot;
 mod source_controls;
 mod statusbar;
 mod thumbs;
+mod timelapse;
+mod timelapse_graph;
 mod viewer;
 
 use std::cell::RefCell;
@@ -180,12 +182,14 @@ fn refresh_params(ui: &MainWindow, app: &App) {
             text: p.text.into(),
             choices: ModelRc::new(VecModel::from(p.choices.into_iter().map(SharedString::from).collect::<Vec<_>>())),
             logarithmic: p.logarithmic,
+            interpolated: p.interpolated,
         })
         .collect();
     ui.set_params(ModelRc::new(VecModel::from(items)));
     editors::refresh(ui, app);
     crop::refresh(ui, app);
     source_controls::refresh(ui, app);
+    timelapse::refresh(ui, app);
     let mode = app.mode_info();
     ui.set_mode_shown(mode.shown);
     ui.set_individual(mode.individual);
@@ -220,12 +224,13 @@ fn param_item(p: &app::ParamRow) -> ParamItem {
         text: p.text.clone().into(),
         choices: ModelRc::new(VecModel::from(p.choices.iter().map(|c| SharedString::from(c.as_str())).collect::<Vec<_>>())),
         logarithmic: p.logarithmic,
+        interpolated: p.interpolated,
     }
 }
 
 fn group_item(r: &group_controls::GroupRow) -> GroupItem {
     let param = r.param.as_ref().map_or_else(
-        || ParamItem { label: "".into(), unit: "".into(), kind: 0, value: 0.0, minimum: 0.0, maximum: 1.0, default_value: 0.0, choice: "".into(), text: "".into(), choices: ModelRc::new(VecModel::from(Vec::<SharedString>::new())), logarithmic: false },
+        || ParamItem { label: "".into(), unit: "".into(), kind: 0, value: 0.0, minimum: 0.0, maximum: 1.0, default_value: 0.0, choice: "".into(), text: "".into(), choices: ModelRc::new(VecModel::from(Vec::<SharedString>::new())), logarithmic: false, interpolated: false },
         param_item,
     );
     GroupItem { kind: r.kind as i32, label: r.label.clone().into(), open: r.open, bypassed: r.bypassed, published: r.published as i32, param, input: r.input }
@@ -250,6 +255,7 @@ fn update_param_row(ui: &MainWindow, index: usize, row: &app::ParamRow) {
         item.value = row.value;
         item.text = row.text.clone().into();
         item.choice = row.choice.clone().into();
+        item.interpolated = row.interpolated;
         params.set_row_data(index, item);
     }
 }
@@ -1163,6 +1169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     viewer::wire(&ui);
     source_controls::wire(&ui, &ctx);
     export_nodes::wire(&ui, &ctx);
+    timelapse::wire(&ui, &ctx);
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {

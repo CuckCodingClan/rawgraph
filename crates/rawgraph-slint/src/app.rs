@@ -45,6 +45,8 @@ pub struct ParamRow {
     /// Shown value = stored value * `scale` (the Filter radius is stored in per-mille, shown in %).
     /// `value`, `min`, `max` and `default` are already shown values.
     pub scale: f32,
+    /// Behind a Timelapse node: the value is interpolated between keyframes (not stored for this image).
+    pub interpolated: bool,
 }
 
 /// One Controls row of `n`'s parameter `s` for `image`; `label` replaces the usual line-1 label
@@ -73,6 +75,7 @@ pub fn param_row(n: &rawgraph_core::Node, s: &'static rawgraph_core::ParamSpec, 
         choices,
         logarithmic: s.logarithmic && s.min >= 0.0,
         scale,
+        interpolated: false,
     }
 }
 
@@ -95,6 +98,7 @@ fn wheel_heading(n: &rawgraph_core::Node, image: ImageId, title: &str, prefix: &
         choices: Vec::new(),
         logarithmic: false,
         scale: 1.0,
+        interpolated: false,
     }
 }
 
@@ -374,6 +378,9 @@ impl App {
         let Some(n) = g.node(node) else { return Vec::new() };
         let kind = n.kind;
         let choice = |name: &str| n.choice(name, image);
+        // Behind a Timelapse node an image without its own value shows the interpolated one.
+        let resolved = self.resolved(g, node, image);
+        let shown = resolved.as_ref().unwrap_or(n);
         let mut rows = Vec::new();
         let mut wheel = None;
         for s in n.param_specs().into_iter().filter(|s| !controls::hidden(kind, s.name, &choice) && !controls::section_param(kind, s.name)) {
@@ -384,9 +391,24 @@ impl App {
                     rows.push(wheel_heading(n, image, title, prefix));
                 }
             }
-            rows.push(param_row(n, s, image, None));
+            let mut row = param_row(shown, s, image, None);
+            row.interpolated = resolved.is_some() && (shown.param(s.name, image) - n.param(s.name, image)).abs() > 1e-6;
+            rows.push(row);
         }
         rows
+    }
+
+    /// The node with the values interpolated for `image` (Individual mode behind a Timelapse node
+    /// with keyframes); `None` when nothing is interpolated.
+    fn resolved(&self, g: &Graph, node: NodeId, image: ImageId) -> Option<rawgraph_core::Node> {
+        let p = self.project.as_ref()?;
+        let ids: Vec<ImageId> = p.images().iter().map(|e| e.id).collect();
+        let capture = |id: ImageId| p.image(id).map(|e| e.capture.clone());
+        let catalog = rawgraph_core::Catalog { images: &ids, capture: &capture, memo: None };
+        match g.resolved_node(node, image, &catalog)? {
+            std::borrow::Cow::Owned(n) => Some(n),
+            std::borrow::Cow::Borrowed(_) => None,
+        }
     }
 
     /// All | Individual switch state of the selected node.

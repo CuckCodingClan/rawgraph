@@ -146,6 +146,7 @@ fn item(label: &str, kind: i32, value: f32, min: f32, max: f32, default: f32, lo
         text: controls::format_value(value).into(),
         choices: ModelRc::new(VecModel::from(Vec::<SharedString>::new())),
         logarithmic: log,
+        interpolated: false,
     }
 }
 

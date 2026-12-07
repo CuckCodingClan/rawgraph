@@ -109,6 +109,7 @@ pub static MENUS: &[Menu] = &[
             check("view.controls", "Controls"),
             check("view.metadata", "Metadata"),
             check("view.scopes", "Scopes"),
+            act("view.exposure-graph", "Exposure graph", ""),
             SEP,
             check("view.clean-feed", "Clean feed (default display)"),
             off("view.compare", "Compare", ""),
@@ -167,6 +168,7 @@ pub enum Action {
     Shortcuts,
     About,
     RunExport,
+    ExposureGraph,
 }
 
 /// The pure dispatch table: menu id -> command (`None` for disabled or unknown ids).
@@ -202,6 +204,7 @@ pub fn parse(id: &str) -> Option<Action> {
         "help.shortcuts" => Action::Shortcuts,
         "help.about" => Action::About,
         "file.run-export" => Action::RunExport,
+        "view.exposure-graph" => Action::ExposureGraph,
         _ => return None,
     })
 }
@@ -277,10 +280,14 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::export_nodes::open(ui, ctx, None);
         return;
     }
+    if action == Action::ExposureGraph {
+        crate::timelapse::toggle_graph(ui, ctx);
+        return;
+    }
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
-        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts | Action::RunExport => {}
+        Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ExposureGraph => {}
         Action::Export => crate::export::open(ui, c),
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::MaskOverlay => crate::overlay::toggle(ui, c),

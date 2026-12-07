@@ -16,6 +16,7 @@ import { RunExportWindow, ExportNodesState, ExportRow } from "export_nodes.slint
 import { ShortcutsWindow, ShortcutsState, ShortcutRow } from "shortcuts.slint";
 import { ExportWindow, ExportReportWindow, ExportUi, ReportLine } from "export.slint";
 import { Gallery } from "gallery.slint";
+import { ExposureGraphPanel, TimelapseState, TlLegend, TlTick, TlBand, TlKey } from "timelapse.slint";
 import { GalleryState, KwItem } from "gallery_state.slint";
 import { GalleryInfo } from "gallery_info.slint";
 import { MetadataPanel } from "metadata.slint";
@@ -27,7 +28,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow }
+export { TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -306,6 +307,13 @@ export component MainWindow inherits Window {
                     y: root.viewer-h;
                     width: parent.width;
                     height: root.graph-h;
+                }
+                // Exposure graph (View > Exposure graph): over the lower part of the centre column.
+                if TimelapseState.graph-open: ExposureGraphPanel {
+                    x: 0px;
+                    y: parent.height - self.height;
+                    width: parent.width;
+                    height: min(parent.height * 0.6, max(240px, root.graph-h));
                 }
             }
 

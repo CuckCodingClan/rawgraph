@@ -219,7 +219,7 @@ impl Gestures {
 pub fn has_own_section(kind: NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::CaptureEv | NodeKind::Export
+        NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::CaptureEv | NodeKind::Export | NodeKind::Timelapse
     )
 }
 
@@ -231,7 +231,6 @@ pub fn note(kind: NodeKind) -> Option<&'static str> {
         NodeKind::DepthMap => "Depth comes from the configured local worker. This node has no settings.",
         NodeKind::Transform => "Drag the crop rectangle in the viewer. Aspect, orientation and reset are in the bar over the picture.",
         NodeKind::Draw => "The brush tool is not yet in Slint. Width and height set the mask size.",
-        NodeKind::Timelapse => "Exposure compensation and keyframe interpolation for the nodes behind it. The Timelapse panel (analysis, keyframes, deflicker) follows; the settings are stored with the node.",
         _ => return None,
     })
 }
