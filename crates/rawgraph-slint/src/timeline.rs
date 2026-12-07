@@ -395,7 +395,7 @@ pub fn cells(tl: &Timeline, style: Style) -> Vec<Cell> {
                     if c == 0 {
                         continue;
                     }
-                    out.push(Cell { x: i as f32 / nf, y: k as f32 * lane, w, h: lane, z: k, bin: i, intensity: 0.15 + 0.85 * c as f32 / max });
+                    out.push(Cell { x: i as f32 / nf, y: k as f32 * lane, w, h: lane, z: k, bin: i, intensity: (0.15 + 0.85 * c as f32 / max).min(1.0) });
                 }
             }
         }

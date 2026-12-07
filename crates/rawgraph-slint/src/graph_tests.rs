@@ -125,7 +125,8 @@ fn fit_uses_the_panel_and_includes_every_node() {
     let (min, max) = geo.bounds().unwrap();
     let (a, b) = (v.to_screen(min), v.to_screen(max));
     assert!(a[0] >= 0.0 && a[1] >= 0.0 && b[0] <= canvas[0] && b[1] <= canvas[1], "everything visible");
-    assert!(b[0] - a[0] > canvas[0] * 0.6, "uses most of the panel width");
+    // A small graph stops at the (smaller since #69) maximum fit zoom instead of filling the panel.
+    assert!(b[0] - a[0] > canvas[0] * 0.6 || (v.zoom - FIT_MAX_ZOOM).abs() < 1e-6, "uses most of the panel width or the maximum zoom");
     assert!(near((a[0] + b[0]) / 2.0, canvas[0] / 2.0), "centred");
 }
 
