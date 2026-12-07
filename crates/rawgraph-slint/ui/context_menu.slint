@@ -1,0 +1,315 @@
+// Right-click menus of the node graph (data built in src/context_menu.rs, shown by GraphPanel inside the canvas).
+// The model is ONE flat list: every row names the submenu row that owns it (`owner`, -1 = top panel), its panel
+// (`depth` 0..2), its place in the panel (`y`, `h`) and, for the keyboard, the next/previous selectable row of its
+// panel and (for a submenu row) the first selectable row and the height of the panel it opens.
+// kind: 0 item, 1 separator, 2 submenu, 3 disabled.
+import { Theme } from "types.slint";
+
+export struct MenuRow { label: string, shortcut: string, kind: int, id: string, owner: int, depth: int, y: length, h: length, next: int, prev: int, first-child: int, child-h: length }
+
+export component ContextMenu inherits Rectangle {
+    in property <[MenuRow]> rows;
+    in property <length> top-h;
+    in property <int> top-first;
+    // Where the menu was asked for (canvas px); it flips left / up at the edges.
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    // A row was chosen (its id); the menu was dismissed; a key no row handles (a letter starts the node search).
+    callback picked(string);
+    callback closed();
+    callback typed(string);
+
+    property <length> pw: 240px;
+    // Highlighted row of each panel (-1 none), the submenu row each deeper panel belongs to, and the panel the
+    // keyboard acts on.
+    property <int> sel0: -1;
+    property <int> sel1: -1;
+    property <int> sel2: -1;
+    property <int> open0: -1;
+    property <int> open1: -1;
+    property <int> cur: 0;
+    property <int> pending-d: 0;
+    property <int> pending-i: -1;
+
+    property <length> x0: root.anchor-x + root.pw > root.width ? max(0px, root.anchor-x - root.pw) : root.anchor-x;
+    property <length> y0: root.anchor-y + root.top-h > root.height ? max(0px, root.anchor-y - root.top-h) : root.anchor-y;
+    property <length> h1: root.rows[max(0, root.open0)].child-h;
+    property <length> h2: root.rows[max(0, root.open1)].child-h;
+    property <length> x1: root.x0 + root.pw * 2 - 4px <= root.width ? root.x0 + root.pw - 4px : max(0px, root.x0 - root.pw + 4px);
+    property <length> y1: clamp(root.y0 + root.rows[max(0, root.open0)].y - 4px, 0px, max(0px, root.height - root.h1));
+    property <length> x2: root.x1 > root.x0 ? (root.x1 + root.pw * 2 - 4px <= root.width ? root.x1 + root.pw - 4px : max(0px, root.x1 - root.pw + 4px)) : (root.x1 - root.pw + 4px >= 0px ? root.x1 - root.pw + 4px : root.x1 + root.pw - 4px);
+    property <length> y2: clamp(root.y1 + root.rows[max(0, root.open1)].y - 4px, 0px, max(0px, root.height - root.h2));
+
+    pure function pan-x(d: int) -> length {
+        return d == 0 ? root.x0 : d == 1 ? root.x1 : root.x2;
+    }
+    pure function pan-y(d: int) -> length {
+        return d == 0 ? root.y0 : d == 1 ? root.y1 : root.y2;
+    }
+    pure function sel-of(d: int) -> int {
+        return d == 0 ? root.sel0 : d == 1 ? root.sel1 : root.sel2;
+    }
+    pure function open-of(d: int) -> int {
+        return d == 0 ? root.open0 : d == 1 ? root.open1 : -1;
+    }
+    // A row is drawn when its panel is open.
+    pure function shown(d: int, owner: int) -> bool {
+        return d == 0 || (d == 1 && root.open0 >= 0 && owner == root.open0) || (d == 2 && root.open0 >= 0 && root.open1 >= 0 && owner == root.open1);
+    }
+    pure function lit(d: int, i: int) -> bool {
+        return root.sel-of(d) == i || root.open-of(d) == i;
+    }
+    pure function first-of(d: int) -> int {
+        return d == 0 ? root.top-first : root.rows[max(0, d == 1 ? root.open0 : root.open1)].first-child;
+    }
+
+    function set-sel(d: int, v: int) {
+        if d == 0 {
+            root.sel0 = v;
+        } else if d == 1 {
+            root.sel1 = v;
+        } else {
+            root.sel2 = v;
+        }
+    }
+    // Closes every panel deeper than `d`.
+    function close-below(d: int) {
+        if d < 2 {
+            root.open1 = -1;
+            root.sel2 = -1;
+        }
+        if d < 1 {
+            root.open0 = -1;
+            root.sel1 = -1;
+        }
+    }
+    // Opens the panel of submenu row `i` of panel `d`; `focus` moves the keyboard into it.
+    function open-sub(d: int, i: int, focus: bool) {
+        if d == 0 {
+            root.open0 = i;
+            root.open1 = -1;
+            root.sel2 = -1;
+            root.sel1 = focus ? root.rows[i].first-child : -1;
+        } else if d == 1 {
+            root.open1 = i;
+            root.sel2 = focus ? root.rows[i].first-child : -1;
+        }
+        if focus {
+            root.cur = d + 1;
+        }
+    }
+    function hover(d: int, i: int) {
+        root.cur = d;
+        root.set-sel(d, (root.rows[i].kind == 0 || root.rows[i].kind == 2) ? i : -1);
+        if root.rows[i].kind == 2 {
+            if root.open-of(d) == i {
+                open-timer.running = false;
+            } else if !open-timer.running || root.pending-i != i {
+                root.pending-d = d;
+                root.pending-i = i;
+                open-timer.restart();
+            }
+        } else {
+            open-timer.running = false;
+            root.close-below(d);
+        }
+    }
+    function activate(d: int, i: int) {
+        if root.rows[i].kind == 0 {
+            root.picked(root.rows[i].id);
+        } else if root.rows[i].kind == 2 {
+            open-timer.running = false;
+            root.open-sub(d, i, true);
+        }
+    }
+    // Keyboard: Up/Down move in the panel, Right/Enter open a submenu, Left/Esc close one level, Enter picks.
+    function handle-key(text: string) -> bool {
+        if text == Key.Escape {
+            open-timer.running = false;
+            if root.open1 >= 0 {
+                root.close-below(1);
+                root.cur = min(root.cur, 1);
+            } else if root.open0 >= 0 {
+                root.close-below(0);
+                root.cur = 0;
+            } else {
+                root.closed();
+            }
+            return true;
+        }
+        if text == Key.DownArrow || text == Key.UpArrow {
+            open-timer.running = false;
+            root.close-below(root.cur);
+            if root.first-of(root.cur) < 0 {
+                return true;
+            }
+            if root.sel-of(root.cur) < 0 {
+                root.set-sel(root.cur, text == Key.DownArrow ? root.first-of(root.cur) : root.rows[root.first-of(root.cur)].prev);
+            } else {
+                root.set-sel(root.cur, text == Key.DownArrow ? root.rows[root.sel-of(root.cur)].next : root.rows[root.sel-of(root.cur)].prev);
+            }
+            return true;
+        }
+        if text == Key.RightArrow {
+            if root.sel-of(root.cur) >= 0 && root.rows[root.sel-of(root.cur)].kind == 2 {
+                open-timer.running = false;
+                root.open-sub(root.cur, root.sel-of(root.cur), true);
+            }
+            return true;
+        }
+        if text == Key.LeftArrow {
+            if root.cur > 0 {
+                open-timer.running = false;
+                root.close-below(root.cur - 1);
+                root.cur = root.cur - 1;
+            }
+            return true;
+        }
+        if text == Key.Return {
+            if root.sel-of(root.cur) >= 0 {
+                root.activate(root.cur, root.sel-of(root.cur));
+            }
+            return true;
+        }
+        root.typed(text);
+        return true;
+    }
+
+    open-timer := Timer {
+        interval: 180ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.open-sub(root.pending-d, root.pending-i, false);
+        }
+    }
+
+    // Keyboard focus (no size: key events go to the focused item wherever it is).
+    FocusScope {
+        width: 0px;
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.modifiers.control || e.modifiers.meta || e.modifiers.alt {
+                return reject;
+            }
+            if root.handle-key(e.text) {
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // A click or press anywhere outside the panels dismisses the menu.
+    TouchArea {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.closed();
+            }
+        }
+    }
+
+    Rectangle {
+        x: root.x0;
+        y: root.y0;
+        width: root.pw;
+        height: root.top-h;
+        background: Theme.panel;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.line;
+        TouchArea { }
+    }
+    Rectangle {
+        visible: root.open0 >= 0;
+        x: root.x1;
+        y: root.y1;
+        width: root.pw;
+        height: root.h1;
+        background: Theme.panel;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.line;
+        TouchArea { }
+    }
+    Rectangle {
+        visible: root.open0 >= 0 && root.open1 >= 0;
+        x: root.x2;
+        y: root.y2;
+        width: root.pw;
+        height: root.h2;
+        background: Theme.panel;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.line;
+        TouchArea { }
+    }
+
+    for r[i] in root.rows: Rectangle {
+        visible: root.shown(r.depth, r.owner);
+        x: root.pan-x(r.depth) + 4px;
+        y: root.pan-y(r.depth) + r.y;
+        width: root.pw - 8px;
+        height: r.h;
+        if r.kind == 1: Rectangle {
+            x: 0px;
+            y: 4px;
+            width: parent.width;
+            height: 1px;
+            background: Theme.line;
+        }
+        if r.kind != 1: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            border-radius: 4px;
+            background: root.lit(r.depth, i) ? Theme.line : transparent;
+            Text {
+                x: 8px;
+                y: 0px;
+                width: parent.width - 16px - (r.shortcut != "" ? 88px : r.kind == 2 ? 14px : 0px);
+                height: parent.height;
+                text: r.label;
+                color: r.kind == 3 ? Theme.dim : Theme.text;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if r.shortcut != "": Text {
+                x: parent.width - 8px - 84px;
+                y: 0px;
+                width: 84px;
+                height: parent.height;
+                text: r.shortcut;
+                color: Theme.dim;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            if r.kind == 2: Text {
+                x: parent.width - 8px - 12px;
+                y: 0px;
+                width: 12px;
+                height: parent.height;
+                text: "›";
+                color: root.lit(r.depth, i) ? Theme.text : Theme.dim;
+                font-size: 16px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            row-ta := TouchArea {
+                changed has-hover => {
+                    if self.has-hover {
+                        root.hover(r.depth, i);
+                    }
+                }
+                clicked => { root.activate(r.depth, i); }
+            }
+        }
+    }
+}

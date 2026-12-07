@@ -6,6 +6,7 @@ mod vcam;
 mod clean_feed;
 mod collection;
 mod compare;
+mod context_menu;
 mod controls;
 mod crop;
 mod brush;
@@ -1175,11 +1176,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 graph_glue::choose(&ui, &mut ctx.borrow_mut(), index.max(0) as usize);
             }
         });
-        gs.on_act({
+        gs.on_menu_pick({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
-            move |index| {
+            move |id| {
                 let Some(ui) = weak.upgrade() else { return };
-                graph_glue::menu_action(&ui, &mut ctx.borrow_mut(), index.max(0) as usize);
+                graph_glue::menu_pick(&ui, &mut ctx.borrow_mut(), id.as_str());
+            }
+        });
+        gs.on_menu_typed({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |text| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::menu_typed(&ui, &mut ctx.borrow_mut(), text.as_str());
+            }
+        });
+        gs.on_rename_accept({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |name| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::rename_accept(&ui, &mut ctx.borrow_mut(), name.as_str());
             }
         });
         gs.on_crumb({

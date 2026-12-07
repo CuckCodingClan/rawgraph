@@ -784,12 +784,10 @@ pub struct GraphUi {
     pub search_conn: Option<Conn>,
     /// The wire the open add-node list will splice the new node into.
     pub search_splice: Option<Edge>,
-    /// Entries of the open node menu (parallel to the labels shown).
     /// Last pointer position over the canvas (screen), for paste.
     pub mouse: Option<P>,
-    pub node_menu: Vec<NodeAct>,
-    /// The box the node menu was opened on.
-    pub menu_node: Option<NodeId>,
+    /// What the open right-click menu (or the group rename prompt) belongs to.
+    pub menu_target: MenuTarget,
     /// Marching-dash phase in screen px.
     pub phase: f32,
     /// The node the viewer shows (set from the app before `rebuild`).
@@ -798,89 +796,19 @@ pub struct GraphUi {
     pub active: Vec<Edge>,
 }
 
-/// Commands of the node context menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NodeAct {
-    Open,
-    Bypass,
-    Group,
-    Ungroup,
-    Copy,
-    Delete,
-    Cut,
-    Reset,
-    View,
-    // Canvas (background) menu.
-    AddNode,
-    PasteHere,
-    SelectAll,
-    // Group colour: next preset / back to the default.
-    ColorNext,
-    ColorClear,
-}
-
-/// Preset group colours cycled by the group menu.
-pub const GROUP_COLORS: [[u8; 3]; 6] = [[200, 80, 80], [210, 150, 60], [90, 170, 90], [70, 150, 200], [140, 100, 200], [190, 90, 160]];
-
-/// The colour after `current` in [`GROUP_COLORS`] (the first one when it is not a preset).
-pub fn next_group_color(current: Option<[u8; 3]>) -> [u8; 3] {
-    let i = current.and_then(|c| GROUP_COLORS.iter().position(|p| *p == c));
-    GROUP_COLORS[i.map_or(0, |i| (i + 1) % GROUP_COLORS.len())]
-}
-
-impl NodeAct {
-    pub fn label(self) -> &'static str {
-        match self {
-            NodeAct::Open => "Open group",
-            NodeAct::Bypass => "Bypass  Ctrl+D",
-            NodeAct::Group => "Group selection  Ctrl+G",
-            NodeAct::Ungroup => "Ungroup",
-            NodeAct::Copy => "Copy  Ctrl+C",
-            NodeAct::Delete => "Delete  Del",
-            NodeAct::Cut => "Cut  Ctrl+X",
-            NodeAct::Reset => "Reset settings",
-            NodeAct::View => "View this node",
-            NodeAct::AddNode => "Add node…  Tab",
-            NodeAct::PasteHere => "Paste here  Ctrl+V",
-            NodeAct::SelectAll => "Select all  Ctrl+A",
-            NodeAct::ColorNext => "Group colour: next",
-            NodeAct::ColorClear => "Group colour: default",
-        }
-    }
-
-    /// The entries for a right click on empty canvas.
-    pub fn for_canvas(can_paste: bool) -> Vec<NodeAct> {
-        let mut out = vec![NodeAct::AddNode];
-        if can_paste {
-            out.push(NodeAct::PasteHere);
-        }
-        out.push(NodeAct::SelectAll);
-        out
-    }
-
-    /// The entries for a right click on `id` with the current selection.
-    pub fn for_node(graph: &Graph, id: NodeId) -> Vec<NodeAct> {
-        let is_group = graph.node(id).is_some_and(|n| n.group().is_some());
-        let mut out = Vec::new();
-        if is_group {
-            out.push(NodeAct::Open);
-        }
-        out.push(NodeAct::Bypass);
-        out.push(NodeAct::Group);
-        if is_group {
-            out.push(NodeAct::Ungroup);
-            out.push(NodeAct::ColorNext);
-            out.push(NodeAct::ColorClear);
-        }
-        out.push(NodeAct::Copy);
-        out.push(NodeAct::Cut);
-        if !is_group {
-            out.push(NodeAct::Reset);
-        }
-        out.push(NodeAct::View);
-        out.push(NodeAct::Delete);
-        out
-    }
+/// What the open right-click menu belongs to (the add-node prompt does not use it).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MenuTarget {
+    #[default]
+    None,
+    /// Empty canvas, opened at this graph point.
+    Canvas(P),
+    /// A node or group box.
+    Node(NodeId),
+    /// A port of a box (`Geometry::hit` finds it: `Hit::Port`).
+    Port { node: NodeId, port: usize, output: bool },
+    /// The rename prompt of this group.
+    Rename(NodeId),
 }
 
 /// Title font at zoom 1 (readable) and the smallest font drawn.

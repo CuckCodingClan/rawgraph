@@ -251,6 +251,8 @@ thread_local! {
     /// (stem, name) of the saved custom nodes for the add-node search; refreshed when one is saved,
     /// imported or deleted, so the search never touches the disk.
     static CUSTOM: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    /// Recipe stems for the canvas right-click menu (same refresh as `CUSTOM`).
+    static RECIPES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// File stems of the custom node files in `dir`, sorted; only a directory listing (no parsing).
@@ -278,8 +280,29 @@ pub fn custom_choices() -> Vec<(String, String)> {
     CUSTOM.with(|c| c.borrow().clone())
 }
 
+/// File stems of the recipe files in `dir`, sorted; only a directory listing (no parsing).
+pub fn recipe_stems_in(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(RECIPE_EXT)?.to_owned();
+            (!stem.is_empty() && e.file_type().ok()?.is_file()).then_some(stem)
+        })
+        .collect();
+    out.sort_by_key(|s| s.to_lowercase());
+    out
+}
+
+/// The cached recipe stems for the canvas menu.
+pub fn recipe_stems() -> Vec<String> {
+    RECIPES.with(|c| c.borrow().clone())
+}
+
 fn refresh_custom_cache() {
     set_custom_cache(dir().map(|d| custom_stems(&d)).unwrap_or_default());
+    RECIPES.with(|c| *c.borrow_mut() = dir().map(|d| recipe_stems_in(&d)).unwrap_or_default());
 }
 
 /// The data directory (the folder of the project library); recipes live in its `recipes` subfolder like in egui.
@@ -462,6 +485,7 @@ fn save_named(ui: &MainWindow, c: &mut Ctx, name: &str) {
     };
     match save(&dir, name, &sub) {
         Ok(stem) => {
+            refresh_custom_cache();
             s.set_save_open(false);
             graph_glue::say(ui, c, format!("Saved recipe \"{stem}\" ({} node(s))", sub.node_count()));
         }
@@ -489,6 +513,25 @@ fn insert(ui: &MainWindow, c: &mut Ctx, stem: &str) {
             graph_glue::say(ui, c, format!("Inserted recipe \"{stem}\": {} node(s){extra}", sub.node_count()));
         }
         Err(e) => s.set_error(e.into()),
+    }
+}
+
+/// Canvas menu > Recipes: inserts the recipe with its anchor at graph point `at` (one undo step, selected).
+pub fn insert_recipe_at(ui: &MainWindow, c: &mut Ctx, stem: &str, at: [f32; 2]) {
+    let Some(dir) = dir() else { return graph_glue::say(ui, c, "Recipes are not available".into()) };
+    let (sub, notes) = match load_with_notes(&dir, stem) {
+        Ok(v) => v,
+        Err(e) => return graph_glue::say(ui, c, e),
+    };
+    let level = c.graph.nav.level();
+    match c.app.edit_graph(|g| graph_edit::paste(g, &sub, Anchor::At(at), level)) {
+        Ok(ids) => {
+            c.graph.sel.set(ids);
+            graph_glue::graph_edited(ui, c);
+            let extra = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
+            graph_glue::say(ui, c, format!("Inserted recipe \"{stem}\": {} node(s){extra}", sub.node_count()));
+        }
+        Err(e) => graph_glue::say(ui, c, e),
     }
 }
 

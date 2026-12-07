@@ -151,6 +151,8 @@ pub enum Action {
     Menu(P),
     /// Right click on a box.
     NodeMenu(NodeId, P),
+    /// Right click on a port at this screen point.
+    PortMenu { node: NodeId, port: usize, output: bool, at: P },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -233,6 +235,7 @@ impl Interaction {
                 }
             }
             (Button::Right, Hit::Node(id)) => Action::NodeMenu(id, p),
+            (Button::Right, Hit::Port { node, port, output }) => Action::PortMenu { node, port, output, at: p },
             (Button::Right, Hit::Empty) => Action::Menu(p),
             (Button::Right, _) | (Button::Middle, _) => Action::None,
         }

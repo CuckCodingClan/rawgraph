@@ -1,5 +1,6 @@
 import { Theme, GNode, GPort, GWire, GStub } from "types.slint";
 import { RgIcon, Icons } from "widgets.slint";
+import { ContextMenu, MenuRow } from "context_menu.slint";
 
 // Everything the node graph canvas exchanges with Rust (src/graph_glue.rs, src/graph_view.rs).
 // Pointer coordinates are canvas-local; pan, zoom and hit testing live in Rust.
@@ -23,16 +24,23 @@ export global GraphState {
     in property <length> band-h;
     // Breadcrumb of the open groups; shown when there is more than the root.
     in property <[string]> crumbs;
+    // One overlay at a time: menu-mode 0 add-node prompt, 1 right-click context menu, 2 group rename prompt.
     in property <bool> menu-open;
     in property <length> menu-x;
     in property <length> menu-y;
+    in property <int> menu-mode;
+    // Add-node prompt: results, their category (parallel), the highlighted row (Up/Down, Enter adds it) and
+    // the text the field starts with (a letter typed in the canvas menu).
     in property <[string]> choices;
-    // Category of each choice (parallel to `choices`) and the highlighted row (Up/Down, Enter adds it).
     in property <[string]> choice-cats;
     in-out property <int> menu-sel;
-    // Node context menu entries, used when menu-mode is 1 (0 is the add-node list).
-    in property <[string]> node-actions;
-    in property <int> menu-mode;
+    in property <string> search-seed;
+    // Context menu: the flat rows of src/context_menu.rs, the top panel's height and first selectable row.
+    in property <[MenuRow]> menu-rows;
+    in property <length> menu-top-h;
+    in property <int> menu-top-first;
+    // Group rename prompt: the current name.
+    in property <string> rename-text;
     in property <string> hint;
     // kind: 0 down, 1 move, 2 up; button: 0 left, 1 middle, 2 right, 3 other; mods: 1 shift + 2 ctrl
     callback pointer(int, int, length, length, int);
@@ -45,7 +53,10 @@ export global GraphState {
     callback resized(length, length);
     callback query(string);
     callback choose(int);
-    callback act(int);
+    // A context menu row was chosen (its id); a letter was typed in the menu; the rename prompt was accepted.
+    callback menu-pick(string);
+    callback menu-typed(string);
+    callback rename-accept(string);
     callback crumb(int);
     callback close-menu;
 }
@@ -81,7 +92,7 @@ export component GraphPanel inherits Rectangle {
         return (m.shift ? 1 : 0) + (m.control ? 2 : 0);
     }
 
-    // Give the canvas the keyboard back when the add-node list or menu closes.
+    // Give the canvas the keyboard back when the add-node prompt or a menu closes.
     property <bool> menu-shown: GraphState.menu-open;
     changed menu-shown => {
         if !root.menu-shown {
@@ -323,94 +334,179 @@ export component GraphPanel inherits Rectangle {
             TouchArea { clicked => { root.help-open = false; } }
         }
 
-        // Add-node list (type to filter, Enter adds the top result) or the node context menu.
-        if GraphState.menu-open: Rectangle {
+        // Right-click menu (canvas, node, group, port): see ui/context_menu.slint.
+        if GraphState.menu-open && GraphState.menu-mode == 1: ContextMenu {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            rows: GraphState.menu-rows;
+            top-h: GraphState.menu-top-h;
+            top-first: GraphState.menu-top-first;
+            anchor-x: GraphState.menu-x;
+            anchor-y: GraphState.menu-y;
+            picked(id) => { GraphState.menu-pick(id); }
+            closed => { GraphState.close-menu(); }
+            typed(t) => { GraphState.menu-typed(t); }
+        }
+
+        // The ONE add-node prompt (mode 0: type to filter, Up/Down, Enter adds) and the group rename prompt (mode 2).
+        if GraphState.menu-open && GraphState.menu-mode != 1: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
             TouchArea { clicked => { GraphState.close-menu(); } }
-            menu := Rectangle {
+            prompt := Rectangle {
                 x: clamp(GraphState.menu-x, 0px, max(0px, root.width - self.width));
                 y: clamp(GraphState.menu-y, 0px, max(0px, root.height - self.height));
-                width: GraphState.menu-mode == 1 ? 210px : 270px;
-                height: GraphState.menu-mode == 1 ? 8px + GraphState.node-actions.length * 26px : 38px + min(12, max(1, GraphState.choices.length)) * 24px;
+                width: GraphState.menu-mode == 2 ? 240px : 280px;
+                height: GraphState.menu-mode == 2 ? 62px : 37px + (GraphState.choices.length == 0 ? 36px : min(12, GraphState.choices.length) * 24px + 4px);
                 background: Theme.panel;
                 border-radius: 6px;
                 border-width: 1px;
                 border-color: Theme.line;
+                // Swallows clicks on the panel itself.
+                TouchArea { }
                 FocusScope {
-                    key-pressed(e) => {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    capture-key-pressed(e) => {
                         if e.text == Key.Escape {
                             GraphState.close-menu();
                             return accept;
                         }
                         return reject;
                     }
-                    if GraphState.menu-mode == 1: Rectangle {
-                        for a[i] in GraphState.node-actions: Rectangle {
-                            y: 4px + i * 26px;
-                            height: 26px;
-                            background: act-ta.has-hover ? Theme.line : transparent;
-                            Text { x: 10px; text: a; color: Theme.text; font-size: 13px; vertical-alignment: center; }
-                            act-ta := TouchArea { clicked => { GraphState.act(i); } }
+
+                    // ---- add-node prompt
+                    if GraphState.menu-mode == 0: FocusScope {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        capture-key-pressed(e) => {
+                            // Up/Down move the highlighted row (before the text field sees them).
+                            if e.text == Key.DownArrow || e.text == Key.UpArrow {
+                                if GraphState.choices.length > 0 {
+                                    GraphState.menu-sel = e.text == Key.DownArrow ? Math.mod(GraphState.menu-sel + 1, GraphState.choices.length) : Math.mod(GraphState.menu-sel + GraphState.choices.length - 1, GraphState.choices.length);
+                                    if GraphState.menu-sel * 24px < -list.content-y {
+                                        list.content-y = -GraphState.menu-sel * 24px;
+                                    } else if (GraphState.menu-sel + 1) * 24px > -list.content-y + list.height {
+                                        list.content-y = list.height - (GraphState.menu-sel + 1) * 24px;
+                                    }
+                                }
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        // Magnifier.
+                        Rectangle {
+                            x: 12px;
+                            y: 11px;
+                            width: 11px;
+                            height: 11px;
+                            border-radius: 5.5px;
+                            border-width: 1.4px;
+                            border-color: Theme.dim;
+                        }
+                        Path {
+                            x: 20px;
+                            y: 19px;
+                            width: 6px;
+                            height: 6px;
+                            viewbox-width: 6;
+                            viewbox-height: 6;
+                            commands: "M 0 0 L 5 5";
+                            stroke: Theme.dim;
+                            stroke-width: 1.4px;
+                        }
+                        Text {
+                            x: 34px;
+                            y: 0px;
+                            width: parent.width - 46px;
+                            height: 36px;
+                            text: "Add node…";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            visible: field.text == "";
+                        }
+                        field := TextInput {
+                            x: 34px;
+                            y: 9px;
+                            width: parent.width - 46px;
+                            height: 18px;
+                            color: Theme.text;
+                            font-size: 13px;
+                            init => {
+                                self.text = GraphState.search-seed;
+                                self.set-selection-offsets(GraphState.search-seed == "" ? 0 : 1, GraphState.search-seed == "" ? 0 : 1);
+                                self.focus();
+                            }
+                            edited => {
+                                GraphState.menu-sel = 0;
+                                list.content-y = 0px;
+                                GraphState.query(self.text);
+                            }
+                            accepted => { GraphState.choose(GraphState.menu-sel); }
+                        }
+                        Rectangle { x: 0px; y: 36px; width: parent.width; height: 1px; background: Theme.line; }
+                        if GraphState.choices.length == 0: Text {
+                            x: 0px;
+                            y: 37px;
+                            width: parent.width;
+                            height: 36px;
+                            text: "No matching node";
+                            color: Theme.dim;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        list := Flickable {
+                            x: 0px;
+                            y: 39px;
+                            width: parent.width;
+                            height: parent.height - 39px - 2px;
+                            content-width: self.width;
+                            content-height: GraphState.choices.length * 24px;
+                            for c[i] in GraphState.choices: Rectangle {
+                                x: 4px;
+                                y: i * 24px;
+                                width: list.width - 8px;
+                                height: 24px;
+                                border-radius: 4px;
+                                background: i == GraphState.menu-sel ? Theme.selected : row-ta.has-hover ? Theme.line : transparent;
+                                Text { x: 8px; width: parent.width - 108px; text: c; color: Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                                Text { x: parent.width - 100px; width: 92px; text: GraphState.choice-cats[i]; color: Theme.dim; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                row-ta := TouchArea { clicked => { GraphState.choose(i); } }
+                            }
                         }
                     }
-                    if GraphState.menu-mode == 0: Rectangle {
-                        FocusScope {
-                            // Up/Down move the highlighted row (before the text field sees them).
-                            capture-key-pressed(e) => {
-                                if e.text == Key.DownArrow || e.text == Key.UpArrow {
-                                    if GraphState.choices.length > 0 {
-                                        GraphState.menu-sel = e.text == Key.DownArrow ? Math.mod(GraphState.menu-sel + 1, GraphState.choices.length) : Math.mod(GraphState.menu-sel + GraphState.choices.length - 1, GraphState.choices.length);
-                                        if GraphState.menu-sel * 24px < -list.content-y {
-                                            list.content-y = -GraphState.menu-sel * 24px;
-                                        } else if (GraphState.menu-sel + 1) * 24px > -list.content-y + list.height {
-                                            list.content-y = list.height - (GraphState.menu-sel + 1) * 24px;
-                                        }
-                                    }
-                                    return accept;
-                                }
-                                return reject;
+
+                    // ---- group rename prompt
+                    if GraphState.menu-mode == 2: Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        Text { x: 12px; y: 8px; width: parent.width - 24px; height: 16px; text: "Rename group"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                        Rectangle { x: 8px; y: 28px; width: parent.width - 16px; height: 26px; border-radius: 4px; background: Theme.bg; border-width: 1px; border-color: Theme.line; }
+                        TextInput {
+                            x: 14px;
+                            y: 32px;
+                            width: parent.width - 28px;
+                            height: 18px;
+                            color: Theme.text;
+                            font-size: 13px;
+                            init => {
+                                self.text = GraphState.rename-text;
+                                self.focus();
+                                self.select-all();
                             }
-                            TextInput {
-                                x: 10px;
-                                y: 9px;
-                                width: parent.width - 20px;
-                                height: 18px;
-                                color: Theme.text;
-                                font-size: 13px;
-                                init => { self.focus(); }
-                                edited => {
-                                    GraphState.menu-sel = 0;
-                                    list.content-y = 0px;
-                                    GraphState.query(self.text);
-                                }
-                                accepted => { GraphState.choose(GraphState.menu-sel); }
-                            }
-                            if GraphState.choices.length == 0: Text {
-                                x: 10px;
-                                y: 38px;
-                                height: 24px;
-                                text: "No matching node";
-                                color: Theme.dim;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                            }
-                            list := Flickable {
-                                x: 0px;
-                                y: 38px;
-                                width: parent.width;
-                                height: parent.height - 38px;
-                                content-width: self.width;
-                                content-height: GraphState.choices.length * 24px;
-                                for c[i] in GraphState.choices: Rectangle {
-                                    x: 0px;
-                                    y: i * 24px;
-                                    width: list.width;
-                                    height: 24px;
-                                    background: i == GraphState.menu-sel ? #2c3142 : row-ta.has-hover ? Theme.line : transparent;
-                                    Text { x: 10px; width: parent.width - 100px; text: c; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                                    Text { x: parent.width - 94px; width: 84px; text: GraphState.choice-cats[i]; color: Theme.dim; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
-                                    row-ta := TouchArea { clicked => { GraphState.choose(i); } }
-                                }
-                            }
+                            accepted => { GraphState.rename-accept(self.text); }
                         }
                     }
                 }
