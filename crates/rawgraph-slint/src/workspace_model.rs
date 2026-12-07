@@ -14,6 +14,32 @@ use serde::{Deserialize, Serialize};
 use crate::display_profile::MonitorInfo;
 use crate::layout::PanelLayout;
 
+/// Classifies display choices. Output display arguments must be supplied only when the
+/// corresponding window is fullscreen; the Scopes window never blocks a display.
+/// The current role's own display is exempt, but another occupant still blocks it.
+pub fn occupied(
+    monitors: &[MonitorInfo],
+    main_window_display: Option<&str>,
+    viewer_display: Option<&str>,
+    _scopes_display: Option<&str>,
+    feed_display: Option<&str>,
+    for_role: WindowRole,
+) -> Vec<(String, String, Option<&'static str>)> {
+    monitors.iter().map(|m| {
+        let id = Some(m.id.as_str());
+        let reason = if main_window_display == id {
+            Some("main window")
+        } else if for_role != WindowRole::Viewer && viewer_display == id {
+            Some("detached viewer")
+        } else if for_role != WindowRole::CleanFeed && feed_display == id {
+            Some("clean feed")
+        } else {
+            None
+        };
+        (m.id.clone(), m.name.clone(), reason)
+    }).collect()
+}
+
 /// What a secondary window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum WindowRole {
@@ -892,6 +918,17 @@ mod tests {
 
     fn setup() -> Vec<MonitorInfo> {
         vec![mon("d1", "Left", [0, 0, 1920, 1080], true), mon("d2", "Right", [1920, 0, 2560, 1440], false), mon("d3", "Far", [4480, 0, 1920, 1080], false)]
+    }
+
+    #[test]
+    fn occupancy_excludes_own_output_and_ignores_scopes() {
+        let monitors = setup();
+        let reasons = |role| occupied(&monitors, Some("d1"), Some("d2"), Some("d3"), Some("d3"), role)
+            .into_iter().map(|(_, _, reason)| reason).collect::<Vec<_>>();
+        assert_eq!(reasons(WindowRole::CleanFeed), vec![Some("main window"), Some("detached viewer"), None]);
+        assert_eq!(reasons(WindowRole::Viewer), vec![Some("main window"), None, Some("clean feed")]);
+        assert!(occupied(&monitors, None, None, Some("d2"), None, WindowRole::Viewer).iter().all(|r| r.2.is_none()));
+        assert!(occupied(&[], None, None, None, None, WindowRole::Viewer).is_empty());
     }
 
     // ------------------------------------------------------------- presets and the store
