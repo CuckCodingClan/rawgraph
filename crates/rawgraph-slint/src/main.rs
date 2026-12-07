@@ -35,6 +35,7 @@ mod overlay;
 mod panels;
 mod provider;
 mod projects;
+mod rename;
 mod render;
 mod scopes;
 mod settings;
@@ -608,6 +609,10 @@ fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanRes
 /// every few seconds (or at once when the folder list changed: a folder was dropped or chosen)
 /// and scans only folders that changed.
 fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
+    // A running rename must not meet a scan that looks at half-renamed files.
+    if rename::running() {
+        return;
+    }
     // Safety net: the renderer must know every project image. A list that lags behind (images
     // added by any path that forgot set_images) made new images look "filtered out" at a Source.
     if let Some(p) = c.app.project.as_ref() {
@@ -666,6 +671,7 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     ui.set_picking(false);
     panels::refresh(ui, &c.app, &mut c.panels);
     request_render(c);
+    rename::project_shown(ui, c);
 }
 
 /// Picks the Slint backend. Returns the `rawgraph-gpu` context when Slint renders through the wgpu
@@ -767,6 +773,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     panels::wire(&ui, &ctx);
 
+    // The rename logs' home is known before the last project is reopened (its interrupted-run check needs it).
+    rename::set_root(path.parent().map(PathBuf::from));
     // Reopen the last project (same "last opened" the egui app keeps).
     {
         let mut c = ctx.borrow_mut();
@@ -1164,8 +1172,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     source_controls::wire(&ui, &ctx);
     export_nodes::wire(&ui, &ctx);
     ui.window().on_close_requested({
-        let ctx = ctx.clone();
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {
+            // A running rename is stopped (every file is put back); the window stays until it has finished.
+            if let Some(text) = rename::close_blocked() {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_status(text.into());
+                }
+                return CloseRequestResponse::KeepWindowShown;
+            }
             clean_feed::shutdown();
             if let Ok(mut c) = ctx.try_borrow_mut() { c.vcam.vcam.shutdown(); }
             if let Err(e) = ctx.borrow_mut().app.flush() {
@@ -1177,6 +1192,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _capture_timer = capture::install(&ui, &ctx);
     let _vcam_timer = vcam::install(&ui, &ctx);
     let _export_timer = export::install(&ui, &ctx);
+    let _rename_timer = rename::install(&ui, &ctx, path.parent().map(PathBuf::from));
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());

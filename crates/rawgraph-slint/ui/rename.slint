@@ -1,0 +1,447 @@
+// File > Rename files… dialog. Values and callbacks live in `RenameUi`; src/rename.rs owns them.
+// The rename itself runs on a worker thread: this file only shows `frac` / `progress-text` and calls run / cancel.
+import { ScrollView, LineEdit, ListView } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { ModalCard } from "modal.slint";
+
+// One line of the preview table. `tag` is "", "sidecar" or "pair"; `problem` is empty when the row is fine.
+export struct RenameRow { tag: string, old: string, new: string, problem: string, bad: bool, changed: bool }
+
+export global RenameUi {
+    in-out property <bool> open;
+    // Scope: 0 every image the gallery lists, 1 the selection (the viewed image when nothing else is selected).
+    in-out property <int> scope;
+    in property <int> n-listed;
+    in property <int> n-selected;
+    in property <string> project-name;
+    // Naming rules, typed by the user.
+    in-out property <string> template: "{stem}";
+    in-out property <string> counter-start: "1";
+    in-out property <string> counter-step: "1";
+    in-out property <string> counter-pad: "3";
+    in-out property <string> find;
+    in-out property <string> replace;
+    in-out property <bool> regex;
+    in-out property <bool> case-sensitive: true;
+    in-out property <bool> pairs;
+    // 0 keep, 1 lower, 2 upper, 3 title
+    in-out property <int> case-mode;
+    // 0 keep, 1 lower, 2 upper
+    in-out property <int> ext-mode;
+    in-out property <string> pattern: "last";
+    // Caption sheet.
+    in-out property <bool> sheet-open;
+    in-out property <string> sheet-path;
+    in-out property <string> col-number: "A";
+    in-out property <string> col-name: "B";
+    in-out property <string> col-caption: "C";
+    in-out property <string> sheet-tab;
+    in property <bool> sheet-loaded;
+    in property <string> sheet-status;
+    in property <bool> sheet-error;
+    in-out property <bool> show-blocks;
+    in property <string> block-text;
+    in property <bool> needs-ack;
+    in-out property <bool> blocks-ack;
+    // Preview.
+    in-out property <bool> only-problems;
+    in property <[RenameRow]> rows;
+    in property <string> summary;
+    in property <bool> summary-bad;
+    in property <string> plan-error;
+    in property <string> warnings;
+    in property <string> log-note;
+    in property <string> message;
+    in property <bool> message-error;
+    // Buttons.
+    in property <bool> can-run;
+    in property <string> run-text;
+    in property <bool> confirm;
+    in property <string> confirm-text;
+    in property <string> busy-text;
+    in property <bool> can-undo;
+    in property <int> interrupted;
+    in property <bool> running;
+    // A rename or undo (can be stopped); a recovery runs to its end.
+    in property <bool> cancellable;
+    in property <float> frac;
+    in property <string> progress-text;
+
+    // Any rule, scope or sheet-column field changed: the preview is made again.
+    callback edited();
+    callback browse-sheet();
+    callback load-sheet();
+    callback clear-sheet();
+    callback use-sheet-name();
+    callback ack-changed(bool);
+    callback toggle-problems(bool);
+    callback ask-run();
+    callback cancel-ask();
+    callback run();
+    callback undo();
+    callback recover();
+    callback cancel();
+    callback close();
+}
+
+component Label inherits Text {
+    color: Theme.dim;
+    font-size: Theme.font-m;
+    width: 112px;
+    vertical-alignment: center;
+}
+
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    callback clicked;
+    height: 28px;
+    min-width: bl.preferred-width + 24px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.primary && root.enabled ? Theme.accent : Theme.line;
+    background: ba.has-hover && root.enabled ? Theme.hover : transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
+    bl := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.primary ? Theme.accent : Theme.text;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ba := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component Chips inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    callback picked(int);
+    height: 26px;
+    min-width: row.preferred-width;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    row := HorizontalLayout {
+        for o[i] in root.options: Rectangle {
+            width: t.preferred-width + 20px;
+            background: i == root.current ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+            t := Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                text: o;
+                color: i == root.current ? Theme.accent : Theme.text;
+                font-size: Theme.font-m;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            ta := TouchArea { clicked => { root.picked(i); } }
+        }
+    }
+}
+
+component Check inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    height: 22px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    HorizontalLayout {
+        spacing: Theme.s3;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: Theme.radius-s;
+            border-width: 1px;
+            border-color: root.on ? Theme.accent : Theme.line;
+            background: root.on ? Theme.accent.with-alpha(0.35) : transparent;
+        }
+        Text { text: root.text; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.toggled(!root.on); } }
+}
+
+component Bar inherits Rectangle {
+    in property <float> frac;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.line;
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width * max(0, min(1, root.frac));
+        height: parent.height;
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+}
+
+component Field inherits LineEdit {
+    in property <length> w: 60px;
+    width: root.w;
+}
+
+export component RenameWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Rename files";
+        card-w: 980px;
+        card-h: 760px;
+        // While a rename runs the window only closes through Cancel: a stray click must not hide the progress.
+        close => { if !RenameUi.running { RenameUi.close(); } }
+        Text {
+            text: "Renames the files on disk, including RAW originals and their .xmp sidecars. Nothing happens before you confirm; the full list below is checked for conflicts first. A file is never overwritten.";
+            color: Theme.dim;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            vertical-stretch: 2;
+            min-height: 150px;
+            ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: Theme.s3;
+                    padding-right: Theme.s4;
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Files"; }
+                        Chips {
+                            options: ["All \{RenameUi.n-listed} listed in the gallery", "Selection (\{RenameUi.n-selected})"];
+                            current: RenameUi.scope;
+                            picked(i) => { RenameUi.scope = i; RenameUi.edited(); }
+                        }
+                        Text { text: "Project: \{RenameUi.project-name}"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Name template"; }
+                        LineEdit {
+                            text <=> RenameUi.template;
+                            placeholder-text: "{stem}";
+                            edited(t) => { RenameUi.edited(); }
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: ""; }
+                        Text {
+                            text: "{stem} original name · {counter} / {counter:4} · {date} {time} {datetime} (capture time) · {camera} · {no} / {no:03} photo number · {sheet_name} {caption} (caption sheet)";
+                            color: Theme.dim;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Label { text: "Counter"; }
+                        Text { text: "start"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                        Field { text <=> RenameUi.counter-start; edited(t) => { RenameUi.edited(); } }
+                        Text { text: "step"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                        Field { text <=> RenameUi.counter-step; edited(t) => { RenameUi.edited(); } }
+                        Text { text: "digits"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                        Field { text <=> RenameUi.counter-pad; edited(t) => { RenameUi.edited(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Label { text: "Find / replace"; }
+                        LineEdit { text <=> RenameUi.find; placeholder-text: "find"; edited(t) => { RenameUi.edited(); } horizontal-stretch: 1; }
+                        Text { text: "→"; color: Theme.dim; font-size: Theme.font-m; vertical-alignment: center; }
+                        LineEdit { text <=> RenameUi.replace; placeholder-text: "replace with"; edited(t) => { RenameUi.edited(); } horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: ""; }
+                        Check { text: "Regular expression (${1} = first group)"; on: RenameUi.regex; toggled(v) => { RenameUi.regex = v; RenameUi.edited(); } }
+                        Check { text: "Match case"; on: RenameUi.case-sensitive; toggled(v) => { RenameUi.case-sensitive = v; RenameUi.edited(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Case"; }
+                        Chips { options: ["Keep case", "lower case", "UPPER CASE", "Title Case"]; current: RenameUi.case-mode; picked(i) => { RenameUi.case-mode = i; RenameUi.edited(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Extension"; }
+                        Chips { options: ["Keep case", ".jpg", ".JPG"]; current: RenameUi.ext-mode; picked(i) => { RenameUi.ext-mode = i; RenameUi.edited(); } }
+                        Check { text: "Rename same-name files (RAW + JPEG) together"; on: RenameUi.pairs; toggled(v) => { RenameUi.pairs = v; RenameUi.edited(); } }
+                    }
+                    Rectangle { height: 1px; background: Theme.line; }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Label { text: "Caption sheet"; }
+                        Check { text: RenameUi.sheet-loaded ? "Caption sheet (loaded)" : "Use a caption sheet (.xlsx / .csv)"; on: RenameUi.sheet-open; toggled(v) => { RenameUi.sheet-open = v; } }
+                    }
+                    if RenameUi.sheet-open: VerticalLayout {
+                        spacing: Theme.s3;
+                        Text {
+                            text: "Column A = photo number, B = target name (076_Anna Berger), C = caption. The photo number is read from each file name.";
+                            color: Theme.dim;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s4;
+                            Label { text: "File"; }
+                            LineEdit { text <=> RenameUi.sheet-path; placeholder-text: "sheet file"; horizontal-stretch: 1; }
+                            Button { text: "Browse…"; clicked => { RenameUi.browse-sheet(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s3;
+                            Label { text: "Columns"; }
+                            Text { text: "number"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                            Field { w: 40px; text <=> RenameUi.col-number; }
+                            Text { text: "name"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                            Field { w: 40px; text <=> RenameUi.col-name; }
+                            Text { text: "caption"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                            Field { w: 40px; text <=> RenameUi.col-caption; }
+                            Text { text: "sheet tab"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                            Field { w: 110px; text <=> RenameUi.sheet-tab; placeholder-text: "first"; }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s3;
+                            Label { text: "Number in name"; }
+                            Field { w: 160px; text <=> RenameUi.pattern; placeholder-text: "last"; edited(t) => { RenameUi.edited(); } }
+                            Button { text: "Load sheet"; enabled: RenameUi.sheet-path != ""; clicked => { RenameUi.load-sheet(); } }
+                            if RenameUi.sheet-loaded: Button { text: "Remove sheet"; clicked => { RenameUi.clear-sheet(); } }
+                            if RenameUi.sheet-loaded: Button { text: "Use {sheet_name}"; clicked => { RenameUi.use-sheet-name(); } }
+                            if RenameUi.sheet-loaded: Button { text: RenameUi.show-blocks ? "Hide block check" : "Block check…"; clicked => { RenameUi.show-blocks = !RenameUi.show-blocks; } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text {
+                            text: "last = the last group of digits (Job-0076 = 76), first = the first group, or a regular expression whose first group is the number, e.g. -(\\d{4})_";
+                            color: Theme.dim;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                        if RenameUi.sheet-status != "": Text {
+                            text: RenameUi.sheet-status;
+                            color: RenameUi.sheet-error ? #ff9678 : #82dc96;
+                            font-size: Theme.font-s;
+                            wrap: word-wrap;
+                        }
+                        if RenameUi.sheet-loaded && RenameUi.show-blocks: Text {
+                            text: RenameUi.block-text;
+                            color: Theme.text;
+                            font-size: Theme.font-s;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        // Result of the plan, warnings, messages.
+        VerticalLayout {
+            spacing: Theme.s2;
+            Text {
+                text: RenameUi.summary;
+                color: RenameUi.summary-bad ? #ff9678 : Theme.text;
+                font-size: Theme.font-m;
+                wrap: word-wrap;
+            }
+            if RenameUi.plan-error != "": Text { text: RenameUi.plan-error; color: #ff9678; font-size: Theme.font-s; wrap: word-wrap; }
+            if RenameUi.warnings != "": Text { text: RenameUi.warnings; color: Theme.warn; font-size: Theme.font-s; wrap: word-wrap; }
+            if RenameUi.log-note != "": Text { text: RenameUi.log-note; color: #ff9678; font-size: Theme.font-s; wrap: word-wrap; }
+            if RenameUi.needs-ack: Check {
+                text: "I checked the first and last photo of every block (Block check…) and the warnings above";
+                on: RenameUi.blocks-ack;
+                toggled(v) => { RenameUi.ack-changed(v); }
+            }
+            if RenameUi.message != "": Text { text: RenameUi.message; color: RenameUi.message-error ? #ff9678 : #82dc96; font-size: Theme.font-s; wrap: word-wrap; }
+        }
+        HorizontalLayout {
+            spacing: Theme.s4;
+            Check { text: "Only files with conflicts"; on: RenameUi.only-problems; toggled(v) => { RenameUi.toggle-problems(v); } }
+            Text { text: "Red rows block the rename. Grey rows keep their name."; color: Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+        }
+        Rectangle {
+            vertical-stretch: 3;
+            min-height: 120px;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-s;
+            if RenameUi.rows.length == 0: Text {
+                text: "The preview appears here.";
+                color: Theme.dim;
+                font-size: Theme.font-s;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            ListView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                for row in RenameUi.rows: Rectangle {
+                    height: 22px;
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        padding-left: Theme.s3;
+                        padding-right: Theme.s3;
+                        Text { text: row.tag; width: 50px; color: Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+                        Text {
+                            text: row.old;
+                            color: row.bad ? #ff9678 : row.changed ? Theme.text : Theme.dim;
+                            font-size: Theme.font-s;
+                            font-family: "Consolas";
+                            overflow: elide;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Text { text: "→"; color: row.bad ? #ff9678 : Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                        Text {
+                            text: row.new;
+                            color: row.bad ? #ff9678 : row.changed ? Theme.text : Theme.dim;
+                            font-size: Theme.font-s;
+                            font-family: "Consolas";
+                            overflow: elide;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        if row.problem != "": Text { text: row.problem; color: #ff9678; font-size: Theme.font-xs; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
+                }
+            }
+        }
+        // Progress (while running) and the buttons.
+        if RenameUi.running: VerticalLayout {
+            spacing: Theme.s2;
+            Bar { frac: RenameUi.frac; }
+            Text { text: RenameUi.progress-text; color: Theme.dim; font-size: Theme.font-s; overflow: elide; }
+        }
+        if RenameUi.confirm && !RenameUi.running: Text { text: RenameUi.confirm-text; color: Theme.warn; font-size: Theme.font-m; wrap: word-wrap; }
+        if RenameUi.busy-text != "" && !RenameUi.running: Text { text: RenameUi.busy-text; color: Theme.warn; font-size: Theme.font-s; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            if !RenameUi.running && !RenameUi.confirm: Button { text: RenameUi.run-text; primary: true; enabled: RenameUi.can-run; clicked => { RenameUi.ask-run(); } }
+            if !RenameUi.running && RenameUi.confirm: Button { text: "Yes, rename"; primary: true; enabled: RenameUi.can-run; clicked => { RenameUi.run(); } }
+            if !RenameUi.running && RenameUi.confirm: Button { text: "Cancel"; clicked => { RenameUi.cancel-ask(); } }
+            if !RenameUi.running: Button { text: "Undo last rename"; enabled: RenameUi.can-undo; clicked => { RenameUi.undo(); } }
+            if !RenameUi.running && RenameUi.interrupted > 0: Button { text: "Recover \{RenameUi.interrupted} interrupted rename(s)"; clicked => { RenameUi.recover(); } }
+            Rectangle { horizontal-stretch: 1; }
+            if RenameUi.running && RenameUi.cancellable: Button { text: "Cancel rename"; clicked => { RenameUi.cancel(); } }
+            if !RenameUi.running: Button { text: "Close"; clicked => { RenameUi.close(); } }
+        }
+    }
+}

@@ -61,8 +61,8 @@ pub static MENUS: &[Menu] = &[
             off("file.import-xmp", "Import ratings and keywords from XMP…", ""),
             act("file.export", "Export…", "Ctrl+E"),
             act("file.run-export", "Run Export nodes…", ""),
-            off("file.rename-files", "Rename files…", ""),
-            off("file.undo-rename", "Undo last rename", ""),
+            act("file.rename-files", "Rename files…", ""),
+            act("file.undo-rename", "Undo last rename", ""),
             off("file.demo", "Open demo images", ""),
             off("file.clear-thumbs", "Clear thumbnail cache…", ""),
             SEP,
@@ -167,6 +167,8 @@ pub enum Action {
     Shortcuts,
     About,
     RunExport,
+    RenameFiles,
+    UndoRename,
 }
 
 /// The pure dispatch table: menu id -> command (`None` for disabled or unknown ids).
@@ -202,6 +204,8 @@ pub fn parse(id: &str) -> Option<Action> {
         "help.shortcuts" => Action::Shortcuts,
         "help.about" => Action::About,
         "file.run-export" => Action::RunExport,
+        "file.rename-files" => Action::RenameFiles,
+        "file.undo-rename" => Action::UndoRename,
         _ => return None,
     })
 }
@@ -277,14 +281,25 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::export_nodes::open(ui, ctx, None);
         return;
     }
+    // Quitting while a rename runs: it is stopped first, the application is quit by the next request.
+    if action == Action::Quit {
+        if let Some(text) = crate::rename::close_blocked() {
+            return ui.set_status(text.into());
+        }
+    }
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
         Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts | Action::RunExport => {}
         Action::Export => crate::export::open(ui, c),
+        Action::RenameFiles => crate::rename::open(ui, c),
+        Action::UndoRename => crate::rename::undo_command(ui, c),
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::MaskOverlay => crate::overlay::toggle(ui, c),
         Action::NewProject => {
+            if let Some(why) = crate::rename::running_reason() {
+                return ui.set_status(why.into());
+            }
             if let Err(e) = c.app.flush() {
                 return ui.set_status(e.into());
             }

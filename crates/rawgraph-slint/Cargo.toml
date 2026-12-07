@@ -23,6 +23,8 @@ rawgraph-engine = { path = "../rawgraph-engine", default-features = false }
 rawgraph-gpu = { path = "../rawgraph-gpu" }
 rawgraph-io = { path = "../rawgraph-io" }
 rawgraph-project = { path = "../rawgraph-project" }
+# File > Rename files: plan, safe two-phase rename, undo log (same crate the egui app uses).
+rawgraph-rename = { path = "../rawgraph-rename" }
 rawgraph-scope-prep = { path = "../rawgraph-scope-prep" }
 rawgraph-scopes = { path = "../rawgraph-scopes" }
 rawgraph-vcam = { path = "../rawgraph-vcam" }
@@ -42,6 +44,9 @@ rfd = "0.18.0"
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6.2"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [build-dependencies]
 slint-build = "=1.19.1"
