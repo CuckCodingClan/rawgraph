@@ -112,6 +112,7 @@ export component TimelinePanel inherits Rectangle {
     property <bool> dragging: false;
     property <int> hover-bin: -1;
     property <int> lo-bin: min(TimelineState.sel-a, TimelineState.sel-b);
+    init => { TimelineState.opened(); }
     property <int> hi-bin: max(TimelineState.sel-a, TimelineState.sel-b);
 
     Rectangle { y: 0px; height: 1px; background: Theme.line; }
