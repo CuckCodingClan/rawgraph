@@ -368,12 +368,14 @@ pub fn render_graph_thumbs(
     use rawgraph_scopes::{DisplayTransform, ToneMap};
     let small = SmallProvider(provider);
     let mut eval = rawgraph_engine::Evaluator::new();
+    // One query memo for the whole run: sequence plans and captures are worked out once, not per image.
+    let query = eval.shared_query(&small);
     for &id in images {
         if cancelled() {
             return;
         }
         let result = eval
-            .eval_image(graph, node, id, &small, &rawgraph_engine::CancelToken::new())
+            .eval_image_shared(graph, node, id, &small, &rawgraph_engine::CancelToken::new(), &query)
             .map(|img| {
                 let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 }.apply_with_rgba8(&img);
                 rawgraph_io::srgb8_to_space(&mut rgba, THUMB_SPACE);

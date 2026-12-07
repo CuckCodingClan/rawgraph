@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::Duration;
 
-use rawgraph_core::{Catalog, ImageId, NodeId, NodeKind, TimelapseData};
+use rawgraph_core::{ImageId, NodeId, NodeKind, TimelapseData};
 use rawgraph_engine::timelapse::{analyze_timelapse, run_deflicker, AnalysisRequest, DeflickerOptions, DeflickerRun, TimelapseAnalysis};
 use rawgraph_engine::{CancelToken, EvalError, Evaluator, ImageProvider};
 use rawgraph_timelapse as tl;
@@ -37,19 +37,37 @@ const SLIDER_LABELS: [&str; 6] = ["Smoothing", "Tolerance (EV)", "Keyframes", "R
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)]
 pub enum KeyAction {
-    SetKeyframe,
+    /// K: sets the keyframe, or removes it when the image already is one.
+    ToggleKeyframe,
+    /// Shift+K: removes the keyframe (never sets one).
     RemoveKeyframe,
     NextKeyframe,
     PreviousKeyframe,
 }
 
-/// "1" sets and "0" removes a keyframe; Ctrl+Up / Ctrl+Down jump to the previous / next one.
-pub fn key_action(text: &str, ctrl: bool) -> Option<KeyAction> {
+/// The modifier keys of a key press.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub meta: bool,
+    pub shift: bool,
+}
+
+/// "K" toggles and Shift+K removes a keyframe; Ctrl+Up / Ctrl+Down jump to the previous / next one.
+/// The digits are never taken: 0-5 stay the ratings and 6-9 the labels of the gallery. K needs no
+/// Ctrl, Alt or Meta, so shortcuts of the system and the menus stay theirs.
+pub fn key_action(text: &str, m: Mods) -> Option<KeyAction> {
     const UP: &str = "\u{F700}";
     const DOWN: &str = "\u{F701}";
-    match (text, ctrl) {
-        ("1", false) => Some(KeyAction::SetKeyframe),
-        ("0", false) => Some(KeyAction::RemoveKeyframe),
+    if text.eq_ignore_ascii_case("k") {
+        return match (m.ctrl || m.alt || m.meta, m.shift) {
+            (true, _) => None,
+            (false, true) => Some(KeyAction::RemoveKeyframe),
+            (false, false) => Some(KeyAction::ToggleKeyframe),
+        };
+    }
+    match (text, m.ctrl && !m.alt && !m.meta) {
         (UP, true) => Some(KeyAction::PreviousKeyframe),
         (DOWN, true) => Some(KeyAction::NextKeyframe),
         _ => None,
@@ -81,15 +99,18 @@ pub fn card_summary(frames: usize, keys: usize, has_input: bool) -> String {
     format!("{frames} frame{} \u{b7} {keys} keyframe{}", if frames == 1 { "" } else { "s" }, if keys == 1 { "" } else { "s" })
 }
 
-/// The deflicker line: the residual and whether it is small enough.
+/// The deflicker line: the residual of the run and whether it is small enough.
 pub fn deflicker_text(residual: f32, converged: bool, passes: Option<usize>) -> String {
     let passes = passes.map(|p| format!(" after {p} pass{}", if p == 1 { "" } else { "es" })).unwrap_or_default();
     if converged {
         format!("Converged{passes}: residual {residual:.3} EV")
     } else {
-        format!("Residual {residual:.3} EV{passes} (target below {:.2}): Refine to continue", tl::DEFLICKER_THRESHOLD_EV)
+        format!("Residual {residual:.3} EV{passes} (target below {:.2}); run Deflicker again to continue", tl::DEFLICKER_THRESHOLD_EV)
     }
 }
+
+/// Passes of one Deflicker run (each renders the whole sequence once).
+const DEFLICKER_PASSES: usize = 6;
 
 /// A lean measurement: camera data and the luminance at `node` for each image (no Timelapse node needed).
 pub fn measure_lean(
@@ -101,10 +122,12 @@ pub fn measure_lean(
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Vec<Measured>, EvalError> {
     let mut ev = Evaluator::new();
+    // One query memo for the whole run (captures, membership), not one per image.
+    let query = ev.shared_query(provider);
     let mut out = Vec::with_capacity(images.len());
     for (k, image) in images.iter().enumerate() {
         let cap = provider.capture(*image);
-        let luma = match ev.eval_image(graph, node, *image, provider, cancel) {
+        let luma = match ev.eval_image_shared(graph, node, *image, provider, cancel, &query) {
             Ok(img) => Some(tl::measure_luma(img.width(), img.height(), img.data(), None)),
             Err(EvalError::Cancelled) => return Err(EvalError::Cancelled),
             Err(_) => None,
@@ -129,7 +152,6 @@ enum JobKind {
     Suggest,
     HolyGrail,
     Deflicker,
-    Refine,
 }
 
 enum Work {
@@ -151,6 +173,8 @@ struct Job {
     kind: JobKind,
     node: Option<NodeId>,
     project: u64,
+    /// `App::token` of the graph the job works on.
+    token: u64,
     title: String,
     progress: (usize, usize),
 }
@@ -165,6 +189,8 @@ struct RectDrag {
 
 struct State {
     series: Option<Series>,
+    /// `App::token` of the graph the series was measured on; a series is current while it matches.
+    series_token: Option<u64>,
     title: String,
     message: String,
     view: View,
@@ -175,6 +201,10 @@ struct State {
     timer: Option<slint::Timer>,
     status: String,
     df_status: (String, bool),
+    /// Residual of the last Deflicker run (the one metric shown on the card and in the graph summary).
+    df_residual: Option<f32>,
+    /// The reference-area drag holds `App::gesture` (reset by `reconcile_gesture` when it is dropped).
+    rect_gesture: bool,
     kf_mode: i32,
     tolerance: f32,
     count: f32,
@@ -185,6 +215,7 @@ struct State {
 thread_local! {
     static ST: RefCell<State> = RefCell::new(State {
         series: None,
+        series_token: None,
         title: String::new(),
         message: String::new(),
         view: View::default(),
@@ -195,6 +226,8 @@ thread_local! {
         timer: None,
         status: String::new(),
         df_status: (String::new(), false),
+        df_residual: None,
+        rect_gesture: false,
         kf_mode: 0,
         tolerance: 0.15,
         count: 12.0,
@@ -215,13 +248,9 @@ fn data_of(app: &App, node: NodeId) -> Option<TimelapseData> {
     app.graph()?.timelapse_data(node).cloned()
 }
 
-/// The sequence of a Timelapse node in capture order.
+/// The sequence of a Timelapse node in capture order (the app keeps the query memo between edits).
 fn sequence(app: &App, node: NodeId) -> Vec<ImageId> {
-    let (Some(g), Some(p)) = (app.graph(), app.project.as_ref()) else { return Vec::new() };
-    let ids: Vec<ImageId> = p.images().iter().map(|e| e.id).collect();
-    let capture = |id: ImageId| p.image(id).map(|e| e.capture.clone());
-    let catalog = Catalog { images: &ids, capture: &capture, memo: None };
-    g.timelapse_sequence(node, &catalog)
+    app.timelapse_sequence(node)
 }
 
 fn file_name(app: &App, id: ImageId) -> String {
@@ -352,7 +381,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     s.set_rect_set(d.reference_rect.is_some());
     let (busy, status, df, mode, tol, count, edit) = ST.with(|st| {
         let st = st.borrow();
-        (st.job.is_some(), st.status.clone(), st.df_status.clone(), st.kf_mode, st.tolerance, st.count, st.rect_edit)
+        (busy_flags(&st).1, st.status.clone(), st.df_status.clone(), st.kf_mode, st.tolerance, st.count, st.rect_edit)
     });
     s.set_busy(busy);
     s.set_status(status.into());
@@ -385,15 +414,19 @@ pub fn refresh(ui: &MainWindow, app: &App) {
 
 // ------------------------------------------------------------------ the graph panel
 
-/// Pushes the series, the legend and the axes to the panel.
-fn push_graph(ui: &MainWindow) {
+/// (graph panel busy, card busy): any job runs / a job of a Timelapse node runs (the card's buttons).
+fn busy_flags(st: &State) -> (bool, bool) {
+    (st.job.is_some(), st.job.as_ref().is_some_and(|j| j.node.is_some()))
+}
+
+/// Progress of the running job only (the timer's tick: no layout, no models).
+fn push_progress(ui: &MainWindow) {
     let s = ui.global::<TimelapseState>();
     ST.with(|st| {
-        let mut st = st.borrow_mut();
-        let st = &mut *st;
-        let busy = st.job.is_some();
-        s.set_graph_busy(busy);
-        s.set_busy(busy && st.job.as_ref().is_some_and(|j| j.node.is_some()));
+        let st = st.borrow();
+        let (graph_busy, busy) = busy_flags(&st);
+        s.set_graph_busy(graph_busy);
+        s.set_busy(busy);
         if let Some(j) = &st.job {
             let (d, t) = j.progress;
             let p = if t == 0 { 0.0 } else { d as f32 / t as f32 };
@@ -403,6 +436,38 @@ fn push_graph(ui: &MainWindow) {
             s.set_graph_busy_text(text.clone().into());
             s.set_busy_text(text.into());
         }
+    });
+}
+
+/// The hover marker and tooltip only (a mouse move over the plot: the layout is kept).
+fn push_hover(ui: &MainWindow) {
+    let s = ui.global::<TimelapseState>();
+    ST.with(|st| {
+        let st = st.borrow();
+        let Some(series) = st.series.as_ref().filter(|x| !x.frames.is_empty()) else {
+            s.set_hover_on(false);
+            return;
+        };
+        let view = View { by_time: st.view.by_time && tg::has_time_axis(&series.frames), ..st.view };
+        match st.hover.filter(|i| *i < series.frames.len() && *i < st.geo.xs.len()) {
+            Some(i) => {
+                s.set_hover_on(true);
+                s.set_hover_x(st.geo.xs[i]);
+                s.set_hover_text(tg::hover_text(series, &view, i).into());
+            }
+            None => s.set_hover_on(false),
+        }
+    });
+}
+
+/// Lays the series out again and pushes everything: after new data, a resized plot or a switched
+/// curve or axis. Hover and progress have their own cheaper pushes.
+fn push_graph(ui: &MainWindow) {
+    push_progress(ui);
+    let s = ui.global::<TimelapseState>();
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        let st = &mut *st;
         let Some(series) = st.series.as_ref().filter(|x| !x.frames.is_empty()) else {
             s.set_graph_has_data(false);
             s.set_graph_empty(if st.message.is_empty() { "Select at least two images in the gallery, or a Timelapse node, then press Refresh.".into() } else { SharedString::from(st.message.as_str()) });
@@ -433,15 +498,48 @@ fn push_graph(ui: &MainWindow) {
         let ticks = |v: &[(f32, String)]| ModelRc::new(VecModel::from(v.iter().map(|(p, t)| TlTick { pos: *p, text: t.as_str().into() }).collect::<Vec<_>>()));
         s.set_y_ticks(ticks(&st.geo.y_ticks));
         s.set_x_ticks(ticks(&st.geo.x_ticks));
-        match st.hover.filter(|i| *i < series.frames.len()) {
-            Some(i) => {
-                s.set_hover_on(true);
-                s.set_hover_x(st.geo.xs[i]);
-                s.set_hover_text(tg::hover_text(series, &view, i).into());
-            }
-            None => s.set_hover_on(false),
-        }
     });
+    push_hover(ui);
+}
+
+/// The project was switched: a running measurement belongs to the old graph (ImageIds repeat between
+/// projects), so it is cancelled and dropped together with everything measured or shown from it.
+pub fn project_changed(ui: &MainWindow) {
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        if let Some(job) = st.job.take() {
+            job.cancel.cancel();
+        }
+        st.timer = None;
+        st.series = None;
+        st.series_token = None;
+        st.geo = tg::Geometry::default();
+        st.hover = None;
+        st.title.clear();
+        st.message.clear();
+        st.status.clear();
+        st.df_status = (String::new(), false);
+        st.df_residual = None;
+        st.rect_edit = false;
+        st.rect_drag = None;
+    });
+    push_graph(ui);
+}
+
+/// Called from the app's timer: drops the `gesture` flag a reference-area drag left behind when its
+/// release never came (the node was deselected mid-drag).
+pub fn reconcile_gesture(c: &mut Ctx) {
+    let stale = ST.with(|st| {
+        let mut st = st.borrow_mut();
+        let stale = st.rect_gesture && st.rect_drag.is_none();
+        if stale {
+            st.rect_gesture = false;
+        }
+        stale
+    });
+    if stale {
+        c.app.gesture = false;
+    }
 }
 
 fn fill_names(app: &App, series: &mut Series) {
@@ -456,9 +554,14 @@ fn start(ui: &MainWindow, c: &mut Ctx, ctx: &Shared, kind: JobKind) {
     }
     let (Some(graph), Some(_)) = (c.app.graph().cloned(), c.app.project.as_ref()) else { return };
     let tl_node = timelapse_node(&c.app).filter(|n| graph.input_of(*n, 0).is_some());
-    let (tolerance, count) = ST.with(|st| (st.borrow().tolerance, st.borrow().count));
+    let tolerance = ST.with(|st| st.borrow().tolerance);
+    let token = c.app.token;
     let (work, node, title) = match (kind, tl_node) {
-        (JobKind::Deflicker, Some(n)) => (Work::Deflicker(Box::new(DeflickerOptions::new(n))), Some(n), "Deflicker"),
+        (JobKind::Deflicker, Some(n)) => {
+            let mut options = DeflickerOptions::new(n);
+            options.max_passes = DEFLICKER_PASSES;
+            (Work::Deflicker(Box::new(options)), Some(n), "Deflicker")
+        }
         (JobKind::Graph, None) => {
             let images = c.app.selection();
             let Some(node) = c.app.node.filter(|_| images.len() >= 2) else {
@@ -472,10 +575,8 @@ fn start(ui: &MainWindow, c: &mut Ctx, ctx: &Shared, kind: JobKind) {
         (_, Some(n)) => {
             let mut request = AnalysisRequest::new(n);
             request.keyframe_tolerance_ev = tolerance;
-            let _ = count;
-            if kind == JobKind::Graph {
-                ST.with(|st| st.borrow_mut().title = format!("Timelapse sequence ({})", c.app.node_title()));
-            }
+            // Every analysis becomes the shown series, so the title follows it whatever started it.
+            ST.with(|st| st.borrow_mut().title = format!("Timelapse sequence ({})", c.app.node_title()));
             (Work::Analyze(Box::new(request)), Some(n), "Measuring")
         }
         _ => return,
@@ -508,12 +609,12 @@ fn start(ui: &MainWindow, c: &mut Ctx, ctx: &Shared, kind: JobKind) {
     let (weak, shared) = (ui.as_weak(), ctx.clone());
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
         if let (Some(ui), Ok(mut c)) = (weak.upgrade(), shared.try_borrow_mut()) {
-            tick(&ui, &mut c);
+            tick(&ui, &mut c, &shared);
         }
     });
     ST.with(|st| {
         let mut st = st.borrow_mut();
-        st.job = Some(Job { rx, cancel, kind, node, project: c.project_gen.load(Ordering::SeqCst), title: title.to_owned(), progress: (0, 0) });
+        st.job = Some(Job { rx, cancel, kind, node, project: c.project_gen.load(Ordering::SeqCst), token, title: title.to_owned(), progress: (0, 0) });
         st.timer = Some(timer);
         st.status.clear();
         st.message.clear();
@@ -523,7 +624,7 @@ fn start(ui: &MainWindow, c: &mut Ctx, ctx: &Shared, kind: JobKind) {
 }
 
 /// Drains the worker's messages; applies the result when it arrives.
-fn tick(ui: &MainWindow, c: &mut Ctx) {
+fn tick(ui: &MainWindow, c: &mut Ctx, ctx: &Shared) {
     let mut done: Option<Msg> = None;
     ST.with(|st| {
         let mut st = st.borrow_mut();
@@ -544,7 +645,8 @@ fn tick(ui: &MainWindow, c: &mut Ctx) {
         }
     });
     let Some(msg) = done else {
-        push_graph(ui);
+        // Only the progress moves while a job runs: no layout, no models.
+        push_progress(ui);
         return;
     };
     let job = ST.with(|st| {
@@ -557,10 +659,10 @@ fn tick(ui: &MainWindow, c: &mut Ctx) {
         push_graph(ui);
         return;
     }
-    finish(ui, c, &job, msg);
+    finish(ui, c, ctx, &job, msg);
 }
 
-fn finish(ui: &MainWindow, c: &mut Ctx, job: &Job, msg: Msg) {
+fn finish(ui: &MainWindow, c: &mut Ctx, ctx: &Shared, job: &Job, msg: Msg) {
     let fail = |e: String| {
         ST.with(|st| {
             let mut st = st.borrow_mut();
@@ -576,7 +678,11 @@ fn finish(ui: &MainWindow, c: &mut Ctx, job: &Job, msg: Msg) {
         Msg::Lean(Ok(items)) => {
             let mut s = Series::from_measurements(items);
             fill_names(&c.app, &mut s);
-            ST.with(|st| st.borrow_mut().series = Some(s));
+            ST.with(|st| {
+                let mut st = st.borrow_mut();
+                st.series = Some(s);
+                st.series_token = None;
+            });
         }
         Msg::Analysis(Ok(a)) => {
             let node = job.node.unwrap_or(a.node);
@@ -587,62 +693,55 @@ fn finish(ui: &MainWindow, c: &mut Ctx, job: &Job, msg: Msg) {
                 (st.tolerance, st.count, st.kf_mode)
             });
             let mut status = String::new();
-            let mut df = None;
+            let mut changed = false;
             match job.kind {
                 JobKind::Suggest => {
                     let keys = if mode == 0 { s.suggest_by_tolerance(tolerance) } else { s.suggest_by_count(count.round() as usize) };
                     let n = keys.len();
-                    edit_node(&mut c.app, node, |d| d.keyframes = keys);
+                    changed = edit_node(&mut c.app, node, |d| d.keyframes = keys);
                     status = format!("{n} keyframe{} suggested (replaces the old ones; Undo restores them)", if n == 1 { "" } else { "s" });
                 }
                 JobKind::HolyGrail => {
-                    edit_node(&mut c.app, node, |d| a.apply_holy_grail(d));
+                    changed = edit_node(&mut c.app, node, |d| a.apply_holy_grail(d));
                     status = "Holy Grail compensation stored and switched on".to_owned();
                 }
-                JobKind::Refine => match a.deflicker_residual {
-                    Some(r) if tl::is_converged(r, tl::DEFLICKER_THRESHOLD_EV) => {
-                        df = Some(deflicker_text(r, true, None));
-                    }
-                    Some(r) => {
-                        edit_node(&mut c.app, node, |d| {
-                            d.deflicker_offsets.extend(a.deflicker_offsets());
-                            d.deflicker = true;
-                        });
-                        df = Some(deflicker_text(r, false, None));
-                        status = "One more deflicker pass stored (the residual shown is from before it)".to_owned();
-                    }
-                    None => status = "Nothing could be measured".to_owned(),
-                },
-                _ => {
-                    if let Some(r) = a.deflicker_residual {
-                        df = Some(deflicker_text(r, tl::is_converged(r, tl::DEFLICKER_THRESHOLD_EV), None));
-                    }
-                }
+                // A pure measurement (the graph, the re-measure after a Deflicker run) stores nothing.
+                JobKind::Graph | JobKind::Deflicker => {}
             }
             s.set_keyframes(&data_of(&c.app, node).map(|d| d.keyframes).unwrap_or_default());
             ST.with(|st| {
                 let mut st = st.borrow_mut();
+                // One residual everywhere: the Deflicker run's (the analysis measures another metric).
+                s.residual = st.df_residual;
                 st.series = Some(s);
-                st.status = status;
-                if let Some((text, ok)) = df.map(|t| {
-                    let ok = t.starts_with("Converged");
-                    (t, ok)
-                }) {
-                    st.df_status = (text, ok);
+                // The series is current for the graph as it is now; an edit made by this job moved it on.
+                st.series_token = (!changed && job.token == c.app.token).then_some(job.token);
+                if !status.is_empty() {
+                    st.status = status;
                 }
             });
-            edited(ui, c, node, true);
+            edited(ui, c, node, changed);
         }
         Msg::Run(Ok(run)) => {
             if let Some(node) = job.node {
-                edit_node(&mut c.app, node, |d| run.apply(d));
+                let changed = edit_node(&mut c.app, node, |d| run.apply(d));
                 let text = deflicker_text(run.residual, run.converged, Some(run.passes));
-                ST.with(|st| {
+                // The graph shows the curves before and after the run only when it was already measured.
+                let remeasure = ST.with(|st| {
                     let mut st = st.borrow_mut();
                     st.df_status = (text, run.converged);
+                    st.df_residual = Some(run.residual);
                     st.status = "Deflicker offsets stored and switched on".to_owned();
+                    if let Some(s) = st.series.as_mut().filter(|s| s.node == Some(node)) {
+                        s.residual = Some(run.residual);
+                    }
+                    st.series.as_ref().is_some_and(|s| s.node == Some(node))
                 });
-                edited(ui, c, node, true);
+                edited(ui, c, node, changed);
+                if remeasure {
+                    // The After and Target curves belong to the old offsets: measure them again.
+                    start(ui, c, ctx, JobKind::Graph);
+                }
             }
         }
     }
@@ -652,12 +751,17 @@ fn finish(ui: &MainWindow, c: &mut Ctx, job: &Job, msg: Msg) {
 
 // ------------------------------------------------------------------ keys and commands
 
-fn set_keyframe(ui: &MainWindow, c: &mut Ctx, on: bool) -> bool {
+/// Sets (`Some(true)`), removes (`Some(false)`) or toggles (`None`) the keyframe of the viewed image.
+/// False when nothing was done because there is no such image / node, or the image is not in the
+/// sequence (then the status line says so and the key is not swallowed).
+fn set_keyframe(ui: &MainWindow, c: &mut Ctx, on: Option<bool>) -> bool {
     let (Some(node), Some(image)) = (timelapse_node(&c.app), c.app.image) else { return false };
     let Some(keys) = data_of(&c.app, node).map(|d| d.keyframes) else { return false };
     if !sequence(&c.app, node).contains(&image) {
-        return true;
+        crate::graph_glue::say(ui, c, "This image is not in the Timelapse sequence, so it cannot be a keyframe".to_owned());
+        return false;
     }
+    let on = on.unwrap_or(!keys.contains(&image));
     if let Some(new) = tg::with_keyframe(&keys, image, on) {
         edit_node(&mut c.app, node, |d| d.keyframes = new);
         edited(ui, c, node, true);
@@ -674,18 +778,24 @@ fn step_key(ui: &MainWindow, c: &mut Ctx, dir: i32) -> bool {
     true
 }
 
-/// A key press of the viewer or the gallery: handled only while a Timelapse node is selected.
-fn on_key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool) -> bool {
-    let Some(action) = key_action(text, ctrl) else { return false };
+/// A key press of the viewer or the gallery: handled only while a Timelapse node is selected and the
+/// key means something there.
+fn on_key(ui: &MainWindow, c: &mut Ctx, text: &str, m: Mods) -> bool {
+    let Some(action) = key_action(text, m) else { return false };
     if timelapse_node(&c.app).is_none() {
         return false;
     }
     match action {
-        KeyAction::SetKeyframe => set_keyframe(ui, c, true),
-        KeyAction::RemoveKeyframe => set_keyframe(ui, c, false),
+        KeyAction::ToggleKeyframe => set_keyframe(ui, c, None),
+        KeyAction::RemoveKeyframe => set_keyframe(ui, c, Some(false)),
         KeyAction::NextKeyframe => step_key(ui, c, 1),
         KeyAction::PreviousKeyframe => step_key(ui, c, -1),
     }
+}
+
+/// Whether the series in `st` is the measurement of `node` on the graph state `token`.
+fn series_is_current(st: &State, node: NodeId, token: u64) -> bool {
+    st.job.is_none() && st.series_token == Some(token) && st.series.as_ref().is_some_and(|s| s.node == Some(node) && !s.frames.is_empty())
 }
 
 /// View > Exposure graph and the card's button.
@@ -697,8 +807,12 @@ pub fn toggle_graph(ui: &MainWindow, ctx: &Shared) {
     }
     s.set_graph_open(true);
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
-    // Opening measures the current selection once; later changes ask for Refresh.
-    start(ui, &mut c, ctx, JobKind::Graph);
+    // Opening measures the current selection once; later changes ask for Refresh. A series of the
+    // selected Timelapse node that was measured on the graph as it is now is shown as it is.
+    let current = timelapse_node(&c.app).is_some_and(|n| ST.with(|st| series_is_current(&st.borrow(), n, c.app.token)));
+    if !current {
+        start(ui, &mut c, ctx, JobKind::Graph);
+    }
     push_graph(ui);
 }
 
@@ -725,7 +839,11 @@ fn rect_grab(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], img: ImageRect) -> bool 
         }
         None => RectDrag { handle: None, start: CropRect::FULL, grab: [0.0, 0.0], origin: f, node },
     };
-    ST.with(|st| st.borrow_mut().rect_drag = Some(drag));
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.rect_drag = Some(drag);
+        st.rect_gesture = true;
+    });
     c.app.gesture = true;
     ui.global::<TimelapseState>().set_rect_hot(cl::handle_index(hit.map(|h| h.0)));
     true
@@ -754,7 +872,11 @@ fn rect_drag(ui: &MainWindow, c: &mut Ctx, kind: i32, p: [f32; 2], img: ImageRec
             }
         }
         (2, Some(_)) => {
-            ST.with(|st| st.borrow_mut().rect_drag = None);
+            ST.with(|st| {
+                let mut st = st.borrow_mut();
+                st.rect_drag = None;
+                st.rect_gesture = false;
+            });
             c.app.gesture = false;
             crate::graph_glue::commit(c);
             s.set_rect_hot(-1);
@@ -816,8 +938,8 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
             });
         };
     }
-    on!(on_key_set, |ui, c| { set_keyframe(ui, c, true); });
-    on!(on_key_remove, |ui, c| { set_keyframe(ui, c, false); });
+    on!(on_key_set, |ui, c| { set_keyframe(ui, c, Some(true)); });
+    on!(on_key_remove, |ui, c| { set_keyframe(ui, c, Some(false)); });
     on!(on_key_prev, |ui, c| { step_key(ui, c, -1); });
     on!(on_key_next, |ui, c| { step_key(ui, c, 1); });
     on!(on_key_clear, |ui, c| {
@@ -885,6 +1007,10 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     });
     on!(on_hg_reference, |ui, c| {
         if let (Some(node), Some(image)) = (timelapse_node(&c.app), c.app.image) {
+            if !sequence(&c.app, node).contains(&image) {
+                crate::graph_glue::say(ui, c, "This image is not in the Timelapse sequence, so it cannot be the reference".to_owned());
+                return;
+            }
             if edit_node(&mut c.app, node, |d| d.hg_reference = Some(image)) {
                 edited(ui, c, node, true);
             }
@@ -905,10 +1031,6 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
         let (ctx, weak) = (ctx.clone(), w.clone());
         move || with_ctx(&ctx, &weak, |ui, c| start(ui, c, &ctx, JobKind::Deflicker))
     });
-    s.on_df_refine({
-        let (ctx, weak) = (ctx.clone(), w.clone());
-        move || with_ctx(&ctx, &weak, |ui, c| start(ui, c, &ctx, JobKind::Refine))
-    });
     on!(on_rect_edit_toggle, |ui, c| {
         ST.with(|st| {
             let mut st = st.borrow_mut();
@@ -923,19 +1045,12 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
             }
         }
     });
-    on!(on_rect_clear_tool, |ui, c| {
-        if let Some(node) = timelapse_node(&c.app) {
-            if edit_node(&mut c.app, node, |d| d.reference_rect = None) {
-                edited(ui, c, node, true);
-            }
-        }
-    });
     s.on_cancel(|| ST.with(|st| st.borrow().job.as_ref().map(|j| j.cancel.cancel()).unwrap_or_default()));
     s.on_graph_cancel(|| ST.with(|st| st.borrow().job.as_ref().map(|j| j.cancel.cancel()).unwrap_or_default()));
     s.on_key({
         let (ctx, weak) = (ctx.clone(), w.clone());
-        move |text, ctrl| match (weak.upgrade(), ctx.try_borrow_mut()) {
-            (Some(ui), Ok(mut c)) => on_key(&ui, &mut c, &text, ctrl),
+        move |text, ctrl, alt, meta, shift| match (weak.upgrade(), ctx.try_borrow_mut()) {
+            (Some(ui), Ok(mut c)) => on_key(&ui, &mut c, &text, Mods { ctrl, alt, meta, shift }),
             _ => false,
         }
     });
@@ -989,7 +1104,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
                 std::mem::replace(&mut st.hover, now) != now
             });
             if let (true, Some(ui)) = (changed, weak.upgrade()) {
-                push_graph(&ui);
+                push_hover(&ui);
             }
         }
     });
@@ -998,7 +1113,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
         move || {
             ST.with(|st| st.borrow_mut().hover = None);
             if let Some(ui) = weak.upgrade() {
-                push_graph(&ui);
+                push_hover(&ui);
             }
         }
     });
@@ -1033,15 +1148,32 @@ mod tests {
     use rawgraph_core::{CaptureInfo, Graph, ImageBuf};
     use std::sync::Arc;
 
+    fn m(ctrl: bool, alt: bool, meta: bool, shift: bool) -> Mods {
+        Mods { ctrl, alt, meta, shift }
+    }
+
     #[test]
-    fn keys_one_and_zero_and_ctrl_arrows() {
-        assert_eq!(key_action("1", false), Some(KeyAction::SetKeyframe));
-        assert_eq!(key_action("0", false), Some(KeyAction::RemoveKeyframe));
-        assert_eq!(key_action("1", true), None, "Ctrl+1 stays the viewer's zoom");
-        assert_eq!(key_action("\u{F700}", true), Some(KeyAction::PreviousKeyframe));
-        assert_eq!(key_action("\u{F701}", true), Some(KeyAction::NextKeyframe));
-        assert_eq!(key_action("\u{F700}", false), None, "plain arrows stay with the gallery");
-        assert_eq!(key_action("2", false), None);
+    fn k_toggles_shift_k_removes_and_the_digits_stay_ratings() {
+        let none = Mods::default();
+        assert_eq!(key_action("k", none), Some(KeyAction::ToggleKeyframe));
+        assert_eq!(key_action("K", m(false, false, false, true)), Some(KeyAction::RemoveKeyframe));
+        assert_eq!(key_action("k", m(false, false, false, true)), Some(KeyAction::RemoveKeyframe), "Shift decides, not the case of the text");
+        assert_eq!(key_action("K", none), Some(KeyAction::ToggleKeyframe), "Caps Lock alone is still K");
+        for d in ["0", "1", "2", "3", "4", "5", "6", "9"] {
+            assert_eq!(key_action(d, none), None, "{d} belongs to the gallery (rating / label)");
+        }
+        assert_eq!(key_action("k", m(true, false, false, false)), None, "Ctrl+K is not ours");
+        assert_eq!(key_action("k", m(false, true, false, false)), None);
+        assert_eq!(key_action("k", m(false, false, true, true)), None);
+        assert_eq!(key_action("kk", none), None);
+    }
+
+    #[test]
+    fn ctrl_arrows_step_between_keyframes_only_with_ctrl_alone() {
+        assert_eq!(key_action("\u{F700}", m(true, false, false, false)), Some(KeyAction::PreviousKeyframe));
+        assert_eq!(key_action("\u{F701}", m(true, false, false, false)), Some(KeyAction::NextKeyframe));
+        assert_eq!(key_action("\u{F700}", Mods::default()), None, "plain arrows stay with the gallery");
+        assert_eq!(key_action("\u{F701}", m(true, true, false, false)), None);
     }
 
     #[test]
@@ -1062,7 +1194,8 @@ mod tests {
         assert_eq!(card_summary(10, 1, true), "10 frames \u{b7} 1 keyframe");
         assert!(card_summary(0, 0, false).contains("Timelapse Source"));
         assert!(deflicker_text(0.01, true, Some(2)).starts_with("Converged after 2 passes"));
-        assert!(deflicker_text(0.2, false, None).contains("Refine"));
+        let open = deflicker_text(0.2, false, Some(6));
+        assert!(open.contains("after 6 passes") && open.contains("Deflicker again") && !open.contains("Refine"), "{open}");
     }
 
     struct Synth;

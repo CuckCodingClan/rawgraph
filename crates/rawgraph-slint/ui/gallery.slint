@@ -264,7 +264,7 @@ export component Gallery inherits Rectangle {
         width: root.width;
         height: root.height;
         key-pressed(event) => {
-            if (TimelapseState.key(event.text, event.modifiers.control)) {
+            if (TimelapseState.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, event.modifiers.shift)) {
                 return accept;
             }
             // Ctrl+A selects every listed image (Linux delivers "a", Windows the control character).

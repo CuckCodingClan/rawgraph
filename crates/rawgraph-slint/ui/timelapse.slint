@@ -56,12 +56,12 @@ export global TimelapseState {
     callback hg-run();
     callback df-toggle(bool);
     callback df-run();
-    callback df-refine();
     callback rect-edit-toggle();
     callback rect-clear();
     callback cancel();
-    // Keys "1" / "0" and Ctrl+Up / Down while a Timelapse node is selected; true = handled.
-    callback key(string, bool) -> bool;
+    // Keys K (set / toggle a keyframe), Shift+K (remove it) and Ctrl+Up / Down while a Timelapse node is
+    // selected; true = handled. Arguments: text, ctrl, alt, meta, shift. 0-5 stay the ratings.
+    callback key(string, bool, bool, bool, bool) -> bool;
 
     // ---- Reference area tool (viewer). Pointer events as the crop tool: x, y, then the photo rectangle.
     in property <bool> rect-visible;
@@ -73,7 +73,6 @@ export global TimelapseState {
     callback rect-grab(float, float, float, float, float, float) -> bool;
     // kind 1 move, 2 release, 3 hover
     callback rect-drag(int, float, float, float, float, float, float);
-    callback rect-clear-tool();
 
     // ---- Exposure graph panel
     in property <bool> graph-open;
@@ -287,7 +286,6 @@ export component TimelapseCard inherits Rectangle {
             spacing: 0.3rem;
             alignment: start;
             TextButton { text: "Deflicker"; enabled: !TimelapseState.busy; clicked => { TimelapseState.df-run(); } }
-            TextButton { text: "Refine"; enabled: !TimelapseState.busy; clicked => { TimelapseState.df-refine(); } }
         }
         if TimelapseState.df-status != "": Text {
             text: TimelapseState.df-status;

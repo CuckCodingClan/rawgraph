@@ -649,6 +649,8 @@ fn show_project(ui: &MainWindow, c: &mut Ctx) {
     c.thumb_epoch.fetch_add(1, Ordering::SeqCst);
     c.project_gen.fetch_add(1, Ordering::SeqCst);
     c.thumb_edit = None;
+    // A running timelapse measurement belongs to the old graph.
+    timelapse::project_changed(ui);
     // Widgets of the old project are gone: no drag of theirs will report its end.
     guard_update(|g| *g = controls::Gestures::default());
     c.app.gesture = false;
@@ -1190,6 +1192,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move || {
             let mut c = ctx.borrow_mut();
             release_orphaned_gesture(&mut c);
+            timelapse::reconcile_gesture(&mut c);
             c.app.live_step();
             graph_glue::commit(&mut c);
             if let Some(ui) = weak.upgrade() {

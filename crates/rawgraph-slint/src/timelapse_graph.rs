@@ -166,16 +166,23 @@ impl Series {
         self.frames.iter().filter_map(f).find(|v| v.is_finite())
     }
 
-    /// Baselines (luminance, camera EV) the curves are shown relative to.
-    fn bases(&self) -> (f32, f32) {
+    /// Baselines (luminance, camera EV) the curves are shown relative to. One scan of the frames:
+    /// callers that read many values take it once and use [`Series::value_with`].
+    pub fn bases(&self) -> (f32, f32) {
         let luma = self.first(|f| f.before).or_else(|| self.first(|f| f.after)).unwrap_or(0.0);
         (luma, self.first(|f| f.camera_ev).unwrap_or(0.0))
     }
 
     /// The value of `curve` at frame `i` in EV relative to the first frame; `None` when not measured.
+    #[cfg(test)]
     pub fn value(&self, curve: Curve, i: usize) -> Option<f32> {
+        self.value_with(self.bases(), curve, i)
+    }
+
+    /// [`Series::value`] with the baselines of [`Series::bases`] already at hand (O(1) per call).
+    pub fn value_with(&self, bases: (f32, f32), curve: Curve, i: usize) -> Option<f32> {
         let f = self.frames.get(i)?;
-        let (luma, ev) = self.bases();
+        let (luma, ev) = bases;
         let v = match curve {
             Curve::CameraEv => f.camera_ev? - ev,
             Curve::Before => f.before? - luma,
@@ -188,12 +195,13 @@ impl Series {
 
     /// Whether the curve has any value at all (a hidden legend entry otherwise).
     pub fn available(&self, curve: Curve) -> bool {
-        (0..self.frames.len()).any(|i| self.value(curve, i).is_some())
+        let bases = self.bases();
+        (0..self.frames.len()).any(|i| self.value_with(bases, curve, i).is_some())
     }
 
     /// Where a keyframe marker sits vertically: the brightness of the frame, else its camera EV.
-    fn marker_value(&self, i: usize) -> Option<f32> {
-        self.value(Curve::Before, i).or_else(|| self.value(Curve::After, i)).or_else(|| self.value(Curve::CameraEv, i))
+    fn marker_value(&self, bases: (f32, f32), i: usize) -> Option<f32> {
+        self.value_with(bases, Curve::Before, i).or_else(|| self.value_with(bases, Curve::After, i)).or_else(|| self.value_with(bases, Curve::CameraEv, i))
     }
 
     /// Updates the keyframe flags after an edit of the node (no new measurement needed).
@@ -204,7 +212,10 @@ impl Series {
     }
 
     /// The curve the automatic keyframes follow: the brightness before the edits plus the Holy Grail
-    /// compensation, unknown frames holding the last value (as the engine's suggestion does).
+    /// compensation, unknown frames holding the last value. The engine builds the same curve inside
+    /// `analyze_timelapse` for its own suggestion but does not expose it, so the rule is repeated here
+    /// (the graph recomputes suggestions for another tolerance or count without a new measurement);
+    /// keep both in step.
     pub fn keyframe_curve(&self) -> Vec<f32> {
         let mut last = 0.0;
         self.frames
@@ -406,8 +417,10 @@ pub fn layout(series: &Series, view: &View, w: f32, h: f32) -> Geometry {
     let (w, h) = (w.max(1.0), h.max(1.0));
     let fr = x_fractions(frames, view.by_time);
     let xs: Vec<f32> = fr.iter().map(|f| f * w).collect();
-    let shown: Vec<Curve> = Curve::ALL.into_iter().filter(|c| view.on(*c) && series.available(*c)).collect();
-    let values: Vec<f32> = shown.iter().flat_map(|c| (0..n).filter_map(move |i| series.value(*c, i))).collect();
+    // The baselines are scanned once for the whole layout (value() per point would be O(n^2)).
+    let bases = series.bases();
+    let shown: Vec<Curve> = Curve::ALL.into_iter().filter(|c| view.on(*c) && (0..n).any(|i| series.value_with(bases, *c, i).is_some())).collect();
+    let values: Vec<f32> = shown.iter().flat_map(|c| (0..n).filter_map(move |i| series.value_with(bases, *c, i))).collect();
     let (lo, hi) = y_range(&values);
     let y_of = |v: f32| ((hi - v) / (hi - lo) * h).clamp(0.0, h);
     let mut g = Geometry { lo, hi, ..Geometry::default() };
@@ -415,7 +428,7 @@ pub fn layout(series: &Series, view: &View, w: f32, h: f32) -> Geometry {
         let mut s = String::new();
         let mut pen_down = false;
         for (i, x) in xs.iter().enumerate() {
-            match series.value(*c, i) {
+            match series.value_with(bases, *c, i) {
                 Some(v) => {
                     s.push_str(&format!("{} {:.1} {:.1} ", if pen_down { "L" } else { "M" }, x, y_of(v)));
                     pen_down = true;
@@ -426,7 +439,7 @@ pub fn layout(series: &Series, view: &View, w: f32, h: f32) -> Geometry {
         g.curves[c.index()] = s.trim_end().to_owned();
     }
     for i in 0..n {
-        let Some(v) = series.marker_value(i) else { continue };
+        let Some(v) = series.marker_value(bases, i) else { continue };
         let y = y_of(v);
         if frames[i].keyframe {
             g.keys.push_str(&diamond(xs[i], y, 6.0));
@@ -477,9 +490,10 @@ pub fn hover_text(series: &Series, view: &View, i: usize) -> String {
         let all_dates = series.frames.first().and_then(|a| a.time_ms).zip(series.frames.last().and_then(|b| b.time_ms)).is_some_and(|(a, b)| b - a >= 86_400_000);
         lines.push(clock(t, true, all_dates));
     }
+    let bases = series.bases();
     for c in Curve::ALL {
         if view.on(c) {
-            if let Some(v) = series.value(c, i) {
+            if let Some(v) = series.value_with(bases, c, i) {
                 lines.push(format!("{}: {}", c.label(series.lean()), ev_text(v)));
             }
         }
@@ -596,6 +610,26 @@ mod tests {
         assert_eq!(s.value(Curve::After, 3), Some(0.75));
         assert_eq!(s.value(Curve::HolyGrail, 2), Some(-1.0), "the compensation is already relative");
         assert_eq!(s.value(Curve::Before, 9), None);
+    }
+
+    #[test]
+    fn baselines_are_taken_once_and_give_the_same_values() {
+        let mut s = series(6);
+        s.frames[0].before = None; // the baseline moves to the first measured frame
+        let bases = s.bases();
+        assert_eq!(bases, (-2.5, 10.0));
+        for c in Curve::ALL {
+            for i in 0..6 {
+                assert_eq!(s.value_with(bases, c, i), s.value(c, i), "{c:?} {i}");
+            }
+        }
+        // A big sequence lays out with one baseline scan per curve set, not one per point.
+        let big = series(5000);
+        let g = layout(&big, &View::default(), 800.0, 200.0);
+        assert_eq!(g.xs.len(), 5000);
+        assert!(g.curves[Curve::Before.index()].matches('L').count() == 4999);
+        // The hover text reads the same numbers as the curves.
+        assert!(hover_text(&big, &View::default(), 4000).contains("Camera EV (EXIF): +2000.00 EV"));
     }
 
     #[test]

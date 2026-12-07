@@ -138,8 +138,8 @@ export component Viewer inherits Rectangle {
 
     fs := FocusScope {
         key-pressed(event) => {
-            // Timelapse node selected: 1 / 0 set / remove a keyframe, Ctrl+Up / Down step through them.
-            if (TimelapseState.key(event.text, event.modifiers.control)) {
+            // Timelapse node selected: K sets / toggles a keyframe, Shift+K removes it, Ctrl+Up / Down step through them.
+            if (TimelapseState.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, event.modifiers.shift)) {
                 return accept;
             }
             if (event.modifiers.control || event.modifiers.meta) {
@@ -235,9 +235,9 @@ export component Viewer inherits Rectangle {
             }
         }
         double-clicked => {
-            if TimelapseState.rect-edit {
-                TimelapseState.rect-clear-tool();
-            } else if !CropState.active || CropState.hot < 0 {
+            // The reference area tool never reacts to a double-click (Clear is on the card): a fast
+            // second drag must not delete the rectangle just drawn.
+            if !TimelapseState.rect-edit && (!CropState.active || CropState.hot < 0) {
                 root.fit-view();
             }
         }

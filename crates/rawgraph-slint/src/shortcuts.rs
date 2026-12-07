@@ -33,6 +33,14 @@ pub static GROUPS: &[Group] = &[
         ],
     },
     Group {
+        title: "Timelapse node selected (picture or gallery has focus)",
+        rows: &[
+            ("K", "Set the keyframe of this image (again: remove it)"),
+            ("Shift+K", "Remove the keyframe of this image"),
+            ("Ctrl+Up / Ctrl+Down", "Previous / next keyframe"),
+        ],
+    },
+    Group {
         title: "Node graph (the graph has focus)",
         rows: &[
             ("Ctrl+Space, Tab", "Search and add a node (on a selected wire: splice it in)"),
@@ -119,6 +127,20 @@ mod tests {
         assert_eq!(flat.iter().filter(|r| r.header).count(), GROUPS.len());
         assert_eq!(flat.len(), GROUPS.len() + GROUPS.iter().map(|g| g.rows.len()).sum::<usize>());
         assert!(flat[0].header);
+    }
+
+    #[test]
+    fn listed_timelapse_keys_are_the_real_ones() {
+        use crate::timelapse::{key_action, KeyAction, Mods};
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        assert_eq!(key_action("k", Mods::default()), Some(KeyAction::ToggleKeyframe));
+        assert_eq!(key_action("K", Mods { shift: true, ..Mods::default() }), Some(KeyAction::RemoveKeyframe));
+        assert_eq!(key_action("\u{F700}", ctrl), Some(KeyAction::PreviousKeyframe));
+        assert_eq!(key_action("\u{F701}", ctrl), Some(KeyAction::NextKeyframe));
+        // Every key the gallery lists stays the gallery's: none of them is a Timelapse key.
+        for k in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "p", "x", "u", "m"] {
+            assert_eq!(key_action(k, Mods::default()), None, "{k}");
+        }
     }
 
     #[test]
