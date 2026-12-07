@@ -188,7 +188,7 @@ impl App {
         let inside = g.leaves_of(id).len();
         let mut info = format!("{inside} node{} inside", if inside == 1 { "" } else { "s" });
         if let Some(origin) = &def.origin {
-            info.push_str(&format!("\nInserted from the macro \"{origin}\"; this copy is independent of the macro file."));
+            info.push_str(&format!("\nInserted from the custom node \"{origin}\"; this copy is independent of the custom node file."));
         }
         let rows = self
             .image

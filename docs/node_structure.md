@@ -20,10 +20,10 @@ The read-only [Metadata panel](user-guide.md#metadata-panel) follows the Primary
 ## Structure
 
 ### Group (`Group`)
-A structural node, not part of the add-node menu: Ctrl+G turns selected nodes into one, a macro inserts one. It is never evaluated and has no stored settings of its own; the evaluator sees the nodes inside it exactly as before (they keep their ids, wires and values).
+A structural node, not part of the add-node menu: Ctrl+G turns selected nodes into one, a custom node inserts one. It is never evaluated and has no stored settings of its own; the evaluator sees the nodes inside it exactly as before (they keep their ids, wires and values).
 
 - **Inputs / Outputs:** defined by the group, all `Images`. An input stands for an inner input port (a wire into the box is stored as a wire into that inner port), an output for an inner output port (a wire out of the box starts at that inner port). Labels are editable; they start as "<inner node>: <inner port>". Viewing a group shows the node behind its first output.
-- **Stored in the node:** `label`, optional `color` (RGB), optional `origin` (the macro it was inserted from; a note only, the group is a copy), `members` (direct children, nodes and nested groups), `inputs`, `outputs` (`label`, inner `node`, `port`), `published` (`label`, inner `node`, parameter key).
+- **Stored in the node:** `label`, optional `color` (RGB), optional `origin` (the custom node it was inserted from; a note only, the group is a copy), `members` (direct children, nodes and nested groups), `inputs`, `outputs` (`label`, inner `node`, `port`), `published` (`label`, inner `node`, parameter key).
 - **Group Controls:** a group publishes whole nodes (shown as a collapsible section with exactly the node's own Controls and a bypass switch) and single parameters (a slider with its own label), in the group's order. Sections are open by default; open/closed and edit mode are remembered. The pencil switches to edit mode: rename, drag to reorder, remove, add node sections, port names, and the input icon per slider that can take an image.
 - **Published parameters:** read and write the inner node's own parameter. A published parameter with an implemented image input can be turned into a group input ("Expose intensity input"): the wire goes to the inner node's control port, black = neutral, white = the slider value.
 - **All / Individual:** set on the outermost group only and applied to every node inside it; nodes inside a group show no A/I badge and cannot be switched on their own.

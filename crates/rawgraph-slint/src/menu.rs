@@ -96,7 +96,7 @@ pub static MENUS: &[Menu] = &[
             act("graph.up", "Up one level", "Esc"),
             act("graph.bypass", "Bypass / enable selection", "Ctrl+D"),
             SEP,
-            off("graph.save-macro", "Save group as macro…", ""),
+            off("graph.save-macro", "Save group as custom node…", ""),
             act("graph.save-recipe", "Save selection as recipe…", ""),
             act("graph.recipes", "Recipes (insert, manage)…", ""),
             SEP,

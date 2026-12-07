@@ -426,11 +426,11 @@ impl GraphEditor {
             DialogPurpose::Import | DialogPurpose::ImportMacro => None,
         };
         let spawned = std::thread::Builder::new().name("rawgraph-recipe-dialog".into()).spawn(move || {
-            let d = rfd::FileDialog::new().add_filter(if is_macro { "RawGraph macro" } else { "RawGraph recipe" }, &["json"]);
+            let d = rfd::FileDialog::new().add_filter(if is_macro { "RawGraph custom node" } else { "RawGraph recipe" }, &["json"]);
             let picked = match export_name {
-                Some(name) if is_macro => d.set_title("Export macro").set_file_name(name).save_file(),
+                Some(name) if is_macro => d.set_title("Export custom node").set_file_name(name).save_file(),
                 Some(name) => d.set_title("Export recipe").set_file_name(name).save_file(),
-                None if is_macro => d.set_title("Import macro").pick_file(),
+                None if is_macro => d.set_title("Import custom node").pick_file(),
                 None => d.set_title("Import recipe").pick_file(),
             };
             let _ = tx.send(picked);
@@ -462,12 +462,12 @@ impl GraphEditor {
                     dest.set_file_name(format!("{stem_only}{}", crate::macros::MACRO_EXT));
                 }
                 match crate::macros::export(&dir, &stem, &dest) {
-                    Ok(()) => status.info(format!("Exported macro to {}", dest.display())),
+                    Ok(()) => status.info(format!("Exported custom node to {}", dest.display())),
                     Err(why) => status.error(why),
                 }
             }
             DialogPurpose::ImportMacro => match crate::macros::import(&dir, &path) {
-                Ok(p) => status.info(format!("Imported macro {}", p.display())),
+                Ok(p) => status.info(format!("Imported custom node {}", p.display())),
                 Err(why) => status.error(why),
             },
             DialogPurpose::Export(stem) => {
@@ -573,10 +573,10 @@ impl GraphEditor {
                 import = true;
             }
             ui.separator();
-            ui.label(egui::RichText::new("Macros").strong());
+            ui.label(egui::RichText::new("Custom nodes").strong());
             ui.label(egui::RichText::new(crate::macros::COPY_NOTE).weak().small());
             if macro_list.is_empty() {
-                ui.label(egui::RichText::new("No macros yet. Right-click a group and choose \"Save group as macro...\".").weak());
+                ui.label(egui::RichText::new("No custom nodes yet. Right-click a group and choose \"Save group as custom node...\".").weak());
             }
             for m in &macro_list {
                 ui.horizontal(|ui| {
@@ -603,13 +603,13 @@ impl GraphEditor {
                         if ui.add_enabled(m.usable, egui::Button::new("Export...")).clicked() {
                             macro_export = Some(m.stem.clone());
                         }
-                        if ui.add_enabled(m.usable, egui::Button::new("Insert")).on_hover_text("Adds a copy of the macro in the middle of the editor, not connected").clicked() {
+                        if ui.add_enabled(m.usable, egui::Button::new("Insert")).on_hover_text("Adds a copy of the custom node in the middle of the editor, not connected").clicked() {
                             macro_insert = Some(m.stem.clone());
                         }
                     });
                 });
             }
-            if ui.button("Import macro file...").clicked() {
+            if ui.button("Import custom node file...").clicked() {
                 macro_import = true;
             }
         });
@@ -640,7 +640,7 @@ impl GraphEditor {
         }
         if let Some(stem) = macro_delete {
             self.edit.manage.message = Some(match crate::macros::delete(&dir, &stem) {
-                Ok(()) => (format!("Deleted macro \"{stem}\""), false),
+                Ok(()) => (format!("Deleted custom node \"{stem}\""), false),
                 Err(why) => (why, true),
             });
             self.groups.macro_list = None;

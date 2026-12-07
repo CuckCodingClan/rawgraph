@@ -1293,7 +1293,7 @@ pub struct MacroFile {
 fn clean_macro_name(name: &str) -> Result<String, GraphError> {
     let t = name.trim();
     if t.is_empty() || t.chars().count() > MAX_MACRO_NAME_CHARS || t.chars().any(char::is_control) {
-        return Err(bad_group("A macro needs a name of 1 to 80 characters"));
+        return Err(bad_group("A custom node needs a name of 1 to 80 characters"));
     }
     Ok(t.to_owned())
 }
@@ -1318,7 +1318,7 @@ impl MacroFile {
         // Refuse a huge file before anything walks its nodes.
         let too_many = |v: &serde_json::Value| v.get("nodes").and_then(serde_json::Value::as_array).is_some_and(|n| n.len() > MAX_MACRO_NODES);
         if value.get("group").is_some_and(too_many) {
-            return Err(GraphError::Parse(format!("the macro has more than {MAX_MACRO_NODES} nodes")));
+            return Err(GraphError::Parse(format!("the custom node has more than {MAX_MACRO_NODES} nodes")));
         }
         let mut notes = Vec::new();
         if let Some(inner) = value.get_mut("group") {
@@ -1333,17 +1333,17 @@ impl MacroFile {
         if m.format_version > MACRO_FORMAT_VERSION {
             return Err(GraphError::UnsupportedVersion(m.format_version));
         }
-        clean_macro_name(&m.name).map_err(|_| GraphError::Parse("the macro has no valid name".into()))?;
+        clean_macro_name(&m.name).map_err(|_| GraphError::Parse("the custom node has no valid name".into()))?;
         if m.description.chars().count() > MAX_DESCRIPTION_CHARS || m.description.contains('\0') {
-            return Err(GraphError::Parse("the macro description is too long".into()));
+            return Err(GraphError::Parse("the custom node description is too long".into()));
         }
         if m.group.node_count() > MAX_MACRO_NODES {
-            return Err(GraphError::Parse(format!("the macro has more than {MAX_MACRO_NODES} nodes")));
+            return Err(GraphError::Parse(format!("the custom node has more than {MAX_MACRO_NODES} nodes")));
         }
         m.group.validate()?;
         match m.group.root_group() {
             Some(_) => {}
-            None => return Err(GraphError::Parse("the macro does not start with a group".into())),
+            None => return Err(GraphError::Parse("the custom node does not start with a group".into())),
         }
         Ok((m, notes))
     }
@@ -1405,7 +1405,7 @@ impl Graph {
     /// Saves the group `id` with everything inside it as a macro.
     pub fn extract_macro(&self, id: NodeId, name: &str, description: &str) -> Result<MacroFile, GraphError> {
         if self.node(id).and_then(Node::group).is_none() {
-            return Err(bad_group("Only a group can be saved as a macro"));
+            return Err(bad_group("Only a group can be saved as a custom node"));
         }
         let name = clean_macro_name(name)?;
         let description = description.trim().to_owned();
@@ -1415,7 +1415,7 @@ impl Graph {
         let mut group = self.extract_subgraph(&[id]);
         // The same limit as when a macro is read: a macro that could not be loaded is not written.
         if group.node_count() > MAX_MACRO_NODES {
-            return Err(bad_group(format!("A group with more than {MAX_MACRO_NODES} nodes cannot be saved as a macro")));
+            return Err(bad_group(format!("A group with more than {MAX_MACRO_NODES} nodes cannot be saved as a custom node")));
         }
         group.normalize_origin();
         Ok(MacroFile { format_version: MACRO_FORMAT_VERSION, name, description, group })
@@ -1425,11 +1425,11 @@ impl Graph {
     /// The copy is independent: later changes of the macro file do not reach it.
     pub fn insert_macro(&mut self, m: &MacroFile, pos: [f32; 2]) -> Result<NodeId, GraphError> {
         if m.group.node_count() > MAX_MACRO_NODES {
-            return Err(GraphError::Parse(format!("the macro has more than {MAX_MACRO_NODES} nodes")));
+            return Err(GraphError::Parse(format!("the custom node has more than {MAX_MACRO_NODES} nodes")));
         }
         m.group.validate()?;
         let ids = self.insert_subgraph(&m.group, pos);
-        let top = *ids.first().ok_or_else(|| bad_group("The macro is empty"))?;
+        let top = *ids.first().ok_or_else(|| bad_group("The custom node is empty"))?;
         let name = m.name.clone();
         let g = self.group_mut(top)?;
         g.origin = Some(name);

@@ -2894,7 +2894,7 @@ impl App {
                 item(ui, cmds, "Ungroup  (Ctrl+Shift+G)", Command::Ungroup, has_nodes);
                 item(ui, cmds, "Open group  (Enter)", Command::OpenGroup, has_nodes);
                 item(ui, cmds, "Up one level  (Esc)", Command::UpOneLevel, true);
-                item_tip(ui, cmds, "Save group as macro...", Command::SaveMacro, has_nodes, crate::macros::COPY_NOTE);
+                item_tip(ui, cmds, "Save group as custom node...", Command::SaveMacro, has_nodes, crate::macros::COPY_NOTE);
                 ui.separator();
                 item(ui, cmds, "Delete selected nodes", Command::DeleteNode, has_sel);
                 item(ui, cmds, "View selected node", Command::ViewNode, has_sel);

@@ -66,7 +66,7 @@ See the [RawGraph design rules](../README.md#design-rule-dimensions-and-position
 - [ ] Compare RAW output against selected reference converters; document camera-specific limitations rather than claiming unverified parity.
 
 ### 5. Professional release
-- [ ] Expand local adjustments, batch presets and reusable templates. (Graph groups and macros: done, see "Groups and macros".)
+- [ ] Expand local adjustments, batch presets and reusable templates. (Graph groups and custom nodes: done, see "Groups and custom nodes".)
 - [ ] Profile Rust hot paths and enforce performance/regression budgets for import, preview, scopes, graph evaluation, batches, memory, and export.
 - [ ] Add project recovery, crash handling, accessibility, keyboard workflows, packaging, privacy/licensing review, and documentation.
 - [ ] Test representative photo batches and Resolve-like single-/dual-monitor layouts, optional third-/fourth-screen clean feed/scopes, and display reconnect behavior on supported systems before release.
