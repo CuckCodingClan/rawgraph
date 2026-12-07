@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
+rawgraph-timelapse = { path = "../rawgraph-timelapse" }
 serde_json.workspace = true
 rayon.workspace = true
 

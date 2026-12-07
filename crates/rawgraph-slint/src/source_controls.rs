@@ -11,7 +11,7 @@ mod sections;
 pub use sections::after_row;
 
 use rawgraph_core::graph::path_in_folder;
-use rawgraph_core::{ImageId, Mode, Node, NodeData, NodeKind};
+use rawgraph_core::{ImageId, Mode, Node, NodeData};
 use slint::ComponentHandle;
 
 use crate::app::App;
@@ -40,7 +40,7 @@ pub fn folder_of(node: &Node) -> (Option<String>, bool) {
 
 /// Sets (or clears) the folder of a Source in its All values.
 pub fn write_folder(node: &mut Node, folder: Option<String>) -> bool {
-    if node.kind != NodeKind::Source {
+    if !node.kind.is_source() {
         return false;
     }
     let mode = node.mode;
@@ -58,7 +58,7 @@ pub fn folder_name(folder: &str) -> String {
 
 impl App {
     pub fn source_view(&self) -> Option<SourceView> {
-        let node = self.graph()?.node(self.node?).filter(|n| n.kind == NodeKind::Source)?;
+        let node = self.graph()?.node(self.node?).filter(|n| n.kind.is_source())?;
         let (folder, legacy) = folder_of(node);
         let recursive = {
             let mut all = node.clone();
@@ -155,7 +155,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rawgraph_core::Graph;
+    use rawgraph_core::{Graph, NodeKind};
 
     #[test]
     fn folder_round_trips_through_the_all_values_and_names_the_last_part() {

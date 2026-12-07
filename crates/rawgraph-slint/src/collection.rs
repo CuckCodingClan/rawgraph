@@ -27,7 +27,7 @@ fn membership_graph(graph: &Graph) -> serde_json::Value {
         for n in graph.nodes() {
             if let Some(object) = nodes.get_mut(&n.id.0.to_string()).and_then(serde_json::Value::as_object_mut) {
                 object.remove("pos");
-                if !matches!(n.kind, NodeKind::Source | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Group | NodeKind::Layer) {
+                if !matches!(n.kind, NodeKind::Source | NodeKind::TimelapseSource | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Group | NodeKind::Layer) {
                     for field in ["all", "individual", "data", "individual_data", "mode"] { object.remove(field); }
                 }
             }

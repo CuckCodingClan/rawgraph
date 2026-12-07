@@ -545,7 +545,7 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
 /// Folders the project draws from: scanned folders plus the folder of every Source node.
 fn source_folders(p: &rawgraph_project::Project) -> Vec<folder_sync::Folder> {
     let mut folders: Vec<folder_sync::Folder> = p.folders().iter().map(|f| (f.path.clone(), f.recursive)).collect();
-    for node in p.graph.nodes().filter(|n| n.kind == rawgraph_core::NodeKind::Source) {
+    for node in p.graph.nodes().filter(|n| n.kind.is_source()) {
         if let Some(folder) = source_controls::folder_of(node).0 {
             let item = (PathBuf::from(folder), source_controls::folder_of_recursive(node));
             if !folders.contains(&item) {

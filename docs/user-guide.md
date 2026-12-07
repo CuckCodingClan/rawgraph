@@ -555,3 +555,35 @@ when the folder does not exist or holds no supported file.
 ## View transform (ACES 2.0)
 
 The viewer's "ACES 2.0" tone is the ACES 2.0 SDR Output Transform (100 nit, Rec.709 limited), ported from OpenColorIO (`crates/rawgraph-scopes/src/aces2.rs`; the exact port matches OCIO 2.6 within 1e-5). Viewer (CPU and GPU), scopes and display-referred export evaluate one baked 97x97x97 table (`aces2_lut.rs`): input axis ACEScg through ACEScct from 0 to 1024 (8 x r_hit, the clamp of the OCIO built-in), output sRGB-encoded Rec.709, tetrahedral interpolation, clamped to 0..1 after interpolation. Against OCIO the table is within 0.15 % of the code range on the reference set (worst about 1 % at extreme saturated highlights). Generator Display, LUT Display, Chart and Live Capture use a 129^3 inverse table that inverts this forward table (so they read their own code values on screen: neutral ramps within 0.2 of 1023 codes, 75 % bars within half an 8-bit code); its nodes are packed towards black and white, where the transform bends most. Both tables are built once on first use (about 0.4 s on 8 cores). For output spaces wider than Rec.709 the result stays Rec.709-limited and is converted. HDR/PQ output is not implemented.
+
+## Timelapse
+
+Two nodes turn a folder of interval shots into a timelapse sequence. They only prepare the sequence and
+the edits; there is no video export yet.
+
+**Timelapse Source** works like Source (same folder choice, same "Include subfolders" option) but lists
+its images in capture-time order. **Timelapse** takes one input, which must come from a Timelapse Source
+(directly or through other nodes); anything else is reported as a problem on the node. Put the edit
+nodes (Exposure, White Balance, ...) behind it.
+
+What the Timelapse node does:
+
+- **Exposure compensation.** Each image is multiplied by a linear gain taken from two stored offset
+  lists in EV: *Holy Grail* (the camera exposure change from the EXIF shutter, aperture and ISO, relative to
+  a reference frame, with optional rotate and stretch) and *Deflicker* (smooths the measured luminance curve
+  with a Gaussian of a chosen width in frames and moves every frame onto the smoothed curve; several
+  render-measure passes). The offsets are computed by the analysis and stored with the node; each list can
+  be switched on and off. Luminance is measured in the reference area (a rectangle, default the whole image)
+  as the log2 of the mean linear Rec. 709 luma.
+- **Keyframe interpolation.** Switch a node behind the Timelapse node to Individual mode and set values
+  on the keyframe images. Every image that is not a keyframe and has no own value for that parameter gets its
+  value interpolated between the keyframes in sequence order. Before the first and after the last
+  keyframe the value is held. Interpolation is Linear, Hold, Ease, Catmull-Rom or Smooth (monotone cubic, no
+  overshoot); *Smoothing* (0..1) rounds off the curve between keyframes and keeps every keyframe exact up to
+  0.95. Exposure runs in EV, Temperature in mired (1e6 / K), logarithmic parameters in log, the rest
+  linearly; choices and switches hold the previous keyframe's value. Curves and masks are not interpolated.
+  Without a Timelapse node nothing is interpolated.
+
+The analysis (camera EV, luminance before and after the edits, deflicker target, Holy Grail proposal,
+exposure jumps, gaps in the interval and suggested keyframes) is available to the app through
+`rawgraph_engine::timelapse`; the panels for it follow in a later step.
