@@ -248,11 +248,44 @@ fn import_node(dir: &Path, source: &Path) -> Result<String, String> {
 
 thread_local! {
     static DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// (stem, name) of the saved custom nodes for the add-node search; refreshed when one is saved,
+    /// imported or deleted, so the search never touches the disk.
+    static CUSTOM: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// File stems of the custom node files in `dir`, sorted; only a directory listing (no parsing).
+pub fn custom_stems(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(NODE_EXT)?.to_owned();
+            (!stem.is_empty() && e.file_type().ok()?.is_file()).then_some(stem)
+        })
+        .collect();
+    out.sort_by_key(|s| s.to_lowercase());
+    out
+}
+
+/// Replaces the cached custom node list used by the add-node search.
+pub fn set_custom_cache(stems: Vec<String>) {
+    CUSTOM.with(|c| *c.borrow_mut() = stems.into_iter().map(|s| (s.clone(), s)).collect());
+}
+
+/// The cached custom nodes as (stem, name) for the add-node search.
+pub fn custom_choices() -> Vec<(String, String)> {
+    CUSTOM.with(|c| c.borrow().clone())
+}
+
+fn refresh_custom_cache() {
+    set_custom_cache(dir().map(|d| custom_stems(&d)).unwrap_or_default());
 }
 
 /// The data directory (the folder of the project library); recipes live in its `recipes` subfolder like in egui.
 pub fn set_root(root: Option<PathBuf>) {
     DIR.with(|d| *d.borrow_mut() = root.map(|r| r.join("recipes")));
+    refresh_custom_cache();
 }
 
 fn dir() -> Option<PathBuf> {
@@ -260,6 +293,7 @@ fn dir() -> Option<PathBuf> {
 }
 
 fn refresh(ui: &MainWindow) {
+    refresh_custom_cache();
     let recipes = dir().map(|d| list(&d)).unwrap_or_default().into_iter().map(|r| RecipeRow {
         detail: if r.usable { format!("{} node(s)", r.nodes).into() } else { format!("unusable: {}", r.note).into() },
         stem: r.stem.into(),
@@ -317,6 +351,7 @@ fn save_node_named(ui: &MainWindow, c: &mut Ctx, name: &str) {
     let result = g.extract_macro(id, name, "").map_err(|e| e.to_string()).and_then(|m| save_node(&dir, &m));
     match result {
         Ok(stem) => {
+            refresh_custom_cache();
             s.set_save_open(false);
             graph_glue::say(ui, c, format!("Saved custom node \"{stem}\""));
         }
@@ -324,18 +359,13 @@ fn save_node_named(ui: &MainWindow, c: &mut Ctx, name: &str) {
     }
 }
 
-/// Inserts the custom node as a group copy at the centre of the graph view: one undo step.
-fn insert_node(ui: &MainWindow, c: &mut Ctx, stem: &str) {
-    let s = ui.global::<RecipesUi>();
-    let Some(dir) = dir() else { return s.set_error("Custom nodes are not available".into()) };
-    let (m, notes) = match load_node(&dir, stem) {
-        Ok(v) => v,
-        Err(e) => return s.set_error(e.into()),
-    };
-    let size = c.graph.canvas;
-    let at = c.graph.inter.view.to_graph([size[0] / 2.0, size[1] / 2.0]);
+/// Loads the custom node `stem` and inserts it as a group copy at graph point `at` (adopted into
+/// the open group level) in one graph edit. Returns the new group and the loader's notes.
+fn place_node(c: &mut Ctx, stem: &str, at: [f32; 2]) -> Result<(rawgraph_core::NodeId, Vec<String>), String> {
+    let dir = dir().ok_or_else(|| "Custom nodes are not available".to_owned())?;
+    let (m, notes) = load_node(&dir, stem)?;
     let level = c.graph.nav.level();
-    let result = c.app.edit_graph(|g| {
+    let id = c.app.edit_graph(|g| {
         let backup = g.clone();
         let id = g.insert_macro(&m, at).map_err(|e| e.to_string())?;
         if let Some(open) = level {
@@ -345,9 +375,17 @@ fn insert_node(ui: &MainWindow, c: &mut Ctx, stem: &str) {
             }
         }
         Ok(id)
-    });
-    match result {
-        Ok(id) => {
+    })?;
+    Ok((id, notes))
+}
+
+/// Inserts the custom node as a group copy at the centre of the graph view: one undo step.
+fn insert_node(ui: &MainWindow, c: &mut Ctx, stem: &str) {
+    let s = ui.global::<RecipesUi>();
+    let size = c.graph.canvas;
+    let at = c.graph.inter.view.to_graph([size[0] / 2.0, size[1] / 2.0]);
+    match place_node(c, stem, at) {
+        Ok((id, notes)) => {
             c.graph.sel.set(vec![id]);
             s.set_manage_open(false);
             graph_glue::graph_edited(ui, c);
@@ -355,6 +393,20 @@ fn insert_node(ui: &MainWindow, c: &mut Ctx, stem: &str) {
             graph_glue::say(ui, c, format!("Inserted custom node \"{stem}\" as a copy{extra}"));
         }
         Err(e) => s.set_error(e.into()),
+    }
+}
+
+/// Add-node search: inserts the custom node `stem` at graph point `at` (one undo step, selected).
+pub fn insert_node_at(ui: &MainWindow, c: &mut Ctx, stem: &str, at: [f32; 2]) {
+    match place_node(c, stem, at) {
+        Ok((id, notes)) => {
+            c.graph.wire = None;
+            c.graph.sel.replace(id);
+            graph_glue::graph_edited(ui, c);
+            let extra = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
+            graph_glue::say(ui, c, format!("Inserted custom node \"{stem}\" as a copy{extra}"));
+        }
+        Err(e) => graph_glue::say(ui, c, e),
     }
 }
 

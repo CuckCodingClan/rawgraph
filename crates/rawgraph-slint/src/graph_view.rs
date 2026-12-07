@@ -650,6 +650,88 @@ pub fn search_kinds(graph: &Graph, query: &str, conn: Option<Conn>, splice: Opti
         .collect()
 }
 
+/// One entry of the add-node list: a node kind, the built-in Develop group, or a saved custom node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Kind(NodeKind),
+    DevelopGroup,
+    /// A saved custom node (`stem` is the file stem, `name` what the list shows).
+    Custom { stem: String, name: String },
+}
+
+/// Label of the Develop group entry.
+pub const DEVELOP_GROUP_LABEL: &str = "Develop (group)";
+/// Category shown for the Develop group (the egui add menu files it under Develop).
+pub const DEVELOP_GROUP_CATEGORY: &str = "Develop";
+/// Category shown for saved custom nodes.
+pub const CUSTOM_CATEGORY: &str = "Custom nodes";
+/// Extra words that find the Develop group.
+const DEVELOP_GROUP_KEYWORDS: [&str; 3] = ["develop", "raw", "basic"];
+
+impl Choice {
+    pub fn label(&self) -> String {
+        match self {
+            Choice::Kind(k) => k.label().to_owned(),
+            Choice::DevelopGroup => DEVELOP_GROUP_LABEL.to_owned(),
+            Choice::Custom { name, .. } => name.clone(),
+        }
+    }
+
+    pub fn category(&self) -> &str {
+        match self {
+            Choice::Kind(k) => k.category(),
+            Choice::DevelopGroup => DEVELOP_GROUP_CATEGORY,
+            Choice::Custom { .. } => CUSTOM_CATEGORY,
+        }
+    }
+}
+
+/// Rank of a group entry for the query (0 label prefix / empty, 1 label contains, 2 category or keyword).
+fn group_rank(q: &str, label: &str, category: &str, keywords: &[&str]) -> Option<u8> {
+    let label = label.to_lowercase();
+    if q.is_empty() || label.starts_with(q) {
+        Some(0)
+    } else if label.contains(q) {
+        Some(1)
+    } else if category.to_lowercase().contains(q) || keywords.iter().any(|w| w.contains(q) || q.contains(w)) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// The add-node list: the kinds of `search_kinds`, then (only without a dragged connection or a wire
+/// to splice into, because a group's ports are not known before it exists) the Develop group and the
+/// saved custom nodes `custom` = (stem, name), each ranked like kinds by name, then category.
+pub fn search_choices(graph: &Graph, query: &str, conn: Option<Conn>, splice: Option<Edge>, level: Option<NodeId>, custom: &[(String, String)]) -> Vec<Choice> {
+    let q = query.trim().to_lowercase();
+    let mut ranked: Vec<(u8, Choice)> = search_kinds(graph, query, conn, splice, level).into_iter().map(|k| (kind_rank(&q, k), Choice::Kind(k))).collect();
+    if conn.is_none() && splice.is_none() {
+        if let Some(r) = group_rank(&q, DEVELOP_GROUP_LABEL, DEVELOP_GROUP_CATEGORY, &DEVELOP_GROUP_KEYWORDS) {
+            ranked.push((r, Choice::DevelopGroup));
+        }
+        for (stem, name) in custom {
+            if let Some(r) = group_rank(&q, name, CUSTOM_CATEGORY, &[]) {
+                ranked.push((r, Choice::Custom { stem: stem.clone(), name: name.clone() }));
+            }
+        }
+    }
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().map(|(_, c)| c).collect()
+}
+
+/// The rank `filter_kinds` gave `kind` for the lower-cased trimmed query `q`.
+fn kind_rank(q: &str, kind: NodeKind) -> u8 {
+    let label = kind.label().to_lowercase();
+    if q.is_empty() || label.starts_with(q) {
+        0
+    } else if label.contains(q) {
+        1
+    } else {
+        2
+    }
+}
+
 /// Vertical offset from a node's top to the centre of its first port row.
 fn first_port_dy() -> f32 {
     TITLE_H + BODY_GAP + ROW_H / 2.0
@@ -697,7 +779,7 @@ pub struct GraphUi {
     /// Where the add-node list was opened, in graph units.
     pub menu_at: Option<P>,
     /// Current add-node search result.
-    pub choices: Vec<NodeKind>,
+    pub choices: Vec<Choice>,
     /// The connection the open add-node list will wire the new node to.
     pub search_conn: Option<Conn>,
     /// The wire the open add-node list will splice the new node into.

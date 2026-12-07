@@ -455,6 +455,53 @@ fn search_filters_by_label_and_category_and_never_offers_output() {
 }
 
 #[test]
+fn search_offers_the_develop_group_and_saved_custom_nodes() {
+    let (g, a, _) = chain();
+    let custom = vec![("My Look".to_owned(), "My Look".to_owned()), ("Sky".to_owned(), "Sky".to_owned())];
+    let develop = search_choices(&g, "develop", None, None, None, &custom);
+    assert!(develop.contains(&Choice::DevelopGroup));
+    assert!(develop.contains(&Choice::Kind(NodeKind::Develop)), "the Develop kind is still listed");
+    assert_eq!(Choice::DevelopGroup.category(), "Develop");
+    for word in ["raw", "basic", "group"] {
+        assert!(search_choices(&g, word, None, None, None, &custom).contains(&Choice::DevelopGroup), "{word}");
+    }
+    let found: Vec<Choice> = search_choices(&g, "look", None, None, None, &custom).into_iter().filter(|c| matches!(c, Choice::Custom { .. })).collect();
+    assert_eq!(found, vec![Choice::Custom { stem: "My Look".to_owned(), name: "My Look".to_owned() }]);
+    assert_eq!(found[0].category(), "Custom nodes");
+    assert!(search_choices(&g, "custom", None, None, None, &custom).iter().filter(|c| matches!(c, Choice::Custom { .. })).count() == 2, "category match");
+    let all = search_choices(&g, "", None, None, None, &custom);
+    assert!(all.contains(&Choice::DevelopGroup) && all.contains(&Choice::Kind(NodeKind::Exposure)));
+    // With a dragged connection or a wire to splice into, groups are not offered.
+    let conn = Conn::FromOutput { node: a, port: 0 };
+    let wired = search_choices(&g, "", Some(conn), None, None, &custom);
+    assert!(wired.iter().all(|c| matches!(c, Choice::Kind(_))));
+    let spliced = search_choices(&g, "develop", None, Some(g.edges()[0]), None, &custom);
+    assert!(!spliced.contains(&Choice::DevelopGroup));
+}
+
+#[test]
+fn inserting_the_develop_group_is_one_group_node_with_eleven_nodes_and_one_undo_step() {
+    use crate::graph_edit::add_develop_group;
+    let (mut g, _, _) = chain();
+    let mut history = crate::history::History::new(&g);
+    let before = g.nodes().count();
+    let id = add_develop_group(&mut g, [40.0, 60.0], None).unwrap();
+    assert!(history.commit(&g));
+    assert_eq!(g.node(id).unwrap().kind, NodeKind::Group);
+    assert_eq!(g.node(id).unwrap().group().unwrap().members.len(), 11);
+    assert_eq!(g.nodes().count(), before + 12, "the group box plus its 11 nodes");
+    assert_eq!(history.undo_len(), 1);
+    let undone = history.undo().unwrap();
+    assert_eq!(undone.nodes().count(), before);
+    assert!(history.undo().is_none(), "exactly one step");
+    // Inside an open group the new box is adopted by it.
+    let (mut g, a, _) = chain();
+    let outer = g.group_nodes(&[a], "outer").unwrap();
+    let inner = add_develop_group(&mut g, [0.0, 0.0], Some(outer)).unwrap();
+    assert!(g.node(outer).unwrap().group().unwrap().members.contains(&inner));
+}
+
+#[test]
 fn a_dragged_connection_only_lists_kinds_with_a_matching_port() {
     let (g, a, b) = chain();
     let from_out = Conn::FromOutput { node: a, port: 0 };

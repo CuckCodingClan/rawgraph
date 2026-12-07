@@ -120,6 +120,23 @@ fn add_linked_inner(graph: &mut Graph, kind: NodeKind, pos: P, level: Option<Nod
     Ok(id)
 }
 
+/// Inserts the built-in Develop group at `pos` (adopted into group `level`); rolls the graph back
+/// on any error.
+pub fn add_develop_group(graph: &mut Graph, pos: P, level: Option<NodeId>) -> Result<NodeId, String> {
+    let backup = graph.clone();
+    let result = rawgraph_core::graph::develop_preset().map_err(|e| e.to_string()).and_then(|preset| {
+        let id = graph.insert_macro(&preset, pos).map_err(|e| e.to_string())?;
+        if let Some(open) = level {
+            graph.adopt(open, &[id]).map_err(|e| e.to_string())?;
+        }
+        Ok(id)
+    });
+    if result.is_err() {
+        *graph = backup;
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

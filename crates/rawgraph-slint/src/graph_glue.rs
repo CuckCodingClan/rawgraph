@@ -129,8 +129,8 @@ pub fn close_menu(ui: &MainWindow, c: &mut Ctx) {
 pub fn set_choices(ui: &MainWindow, c: &mut Ctx, query: &str) {
     let level = c.graph.nav.level();
     let (conn, splice) = (c.graph.search_conn, c.graph.search_splice);
-    c.graph.choices = c.app.graph().map_or_else(Vec::new, |g| graph_view::search_kinds(g, query, conn, splice, level));
-    let labels: Vec<String> = c.graph.choices.iter().map(|k| k.label().to_owned()).collect();
+    c.graph.choices = c.app.graph().map_or_else(Vec::new, |g| graph_view::search_choices(g, query, conn, splice, level, &crate::recipes::custom_choices()));
+    let labels: Vec<String> = c.graph.choices.iter().map(|k| k.label()).collect();
     let cats: Vec<String> = c.graph.choices.iter().map(|k| k.category().to_owned()).collect();
     let gs = ui.global::<GraphState>();
     gs.set_choices(strings(labels));
@@ -713,10 +713,32 @@ pub fn view_node(ui: &MainWindow, c: &mut Ctx, id: NodeId) {
 /// Adds the kind chosen in the add-node list at the position the list was opened (inside the open
 /// group); a dragged connection or a selected wire wires the new node in (one undo step).
 pub fn choose(ui: &MainWindow, c: &mut Ctx, index: usize) {
-    let (kind, at) = (c.graph.choices.get(index).copied(), c.graph.menu_at);
+    let (choice, at) = (c.graph.choices.get(index).cloned(), c.graph.menu_at);
     let (conn, splice, level) = (c.graph.search_conn, c.graph.search_splice, c.graph.nav.level());
     close_menu(ui, c);
-    let (Some(kind), Some(at)) = (kind, at) else { return };
+    let (Some(choice), Some(at)) = (choice, at) else { return };
+    let kind = match choice {
+        graph_view::Choice::Kind(k) => k,
+        graph_view::Choice::DevelopGroup => {
+            // Groups are only offered without a dragged connection or a wire (see `search_choices`).
+            let pos = [at[0].round(), at[1].round()];
+            match c.app.edit_graph(|g| graph_edit::add_develop_group(g, pos, level)) {
+                Ok(id) => {
+                    c.graph.wire = None;
+                    c.graph.sel.replace(id);
+                    graph_edited(ui, c);
+                    sync_primary(ui, c);
+                }
+                Err(e) => say(ui, c, e),
+            }
+            return;
+        }
+        graph_view::Choice::Custom { stem, .. } => {
+            crate::recipes::insert_node_at(ui, c, &stem, [at[0].round(), at[1].round()]);
+            sync_primary(ui, c);
+            return;
+        }
+    };
     let pos = match (splice, conn) {
         (Some(_), _) => graph_view::splice_drop_pos(at),
         (None, Some(cn)) => graph_view::blank_drop_pos(at, matches!(cn, Conn::FromOutput { .. })),
