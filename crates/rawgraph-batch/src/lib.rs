@@ -28,8 +28,11 @@ use rawgraph_io::IoError;
 use rawgraph_scopes::DisplayTransform;
 use rayon::prelude::*;
 
+pub mod codec_preview;
 pub mod resize;
 mod template;
+
+pub use codec_preview::{codec_preview, preview_description, CodecPreview};
 
 pub use rawgraph_rename::SheetBinding;
 
