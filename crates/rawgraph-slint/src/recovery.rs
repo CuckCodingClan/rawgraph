@@ -201,11 +201,7 @@ impl OwnFiles {
 /// The file `Project::save_recovery` will use for `project_path` (the project crate's naming), known before the
 /// write starts so the session lock can name it first. A test compares it with a real write.
 pub fn expected_recovery_file(dir: &Path, project_path: &Path) -> PathBuf {
-    let abs = std::path::absolute(project_path).unwrap_or_else(|_| project_path.to_path_buf());
-    let text = abs.to_string_lossy().into_owned();
-    let key = format!("path:{}", if cfg!(windows) { text.to_lowercase() } else { text });
-    let digest = blake3::hash(key.as_bytes()).to_hex();
-    dir.join(format!("recovery-{}.rgrecovery", &digest.as_str()[..32]))
+    rawgraph_project::recovery_file_for(dir, project_path)
 }
 
 /// Moves an unhandled crash copy out of the way of the file this session is about to write for the same
@@ -222,12 +218,14 @@ pub fn set_aside(info: &RecoveryInfo) -> std::io::Result<PathBuf> {
 
 // ------------------------------------------------------------------ naming
 
-/// Where recovery copies of library projects are keyed: a path that never exists on disk, unique per project,
-/// whose file stem is the project name (the recovery list shows it as the title).
-pub fn recovery_ref(dir: &Path, uuid: &str, name: &str) -> PathBuf {
+/// Where recovery copies of library projects are keyed: a path that never exists on disk, unique per project and
+/// per running session (two programs with the same project never share a file), whose file stem is the project
+/// name (the recovery list shows it as the title). Files from before the session folder are still listed.
+pub fn recovery_ref(dir: &Path, uuid: &str, session: &str, name: &str) -> PathBuf {
+    let session: String = session.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     let safe: String = name.chars().map(|c| if matches!(c, '/' | '\\') { '_' } else { c }).collect();
     let safe = if safe.trim().is_empty() { "Project".to_owned() } else { safe };
-    dir.join("projects").join(uuid).join(format!("{safe}.rawgraph"))
+    dir.join("projects").join(uuid).join(session).join(format!("{safe}.rawgraph"))
 }
 
 /// "job" for `D:\x\job.rawgraph`, "Unsaved project" without a path.
@@ -997,6 +995,8 @@ fn tick(ui: &MainWindow, ctx: &Shared) {
     let focused = window_focused(ui);
     let start = STATE.with(|s| {
         let mut s = s.borrow_mut();
+        // No write while the start-up scan still looks at the folder or a window step (recover/discard) runs.
+        let hold = s.scan.is_some() || s.work.is_some() || s.done.is_some();
         let session = s.session.as_mut()?;
         if let Some(job) = &session.job {
             if let Some(result) = job.poll() {
@@ -1020,11 +1020,11 @@ fn tick(ui: &MainWindow, ctx: &Shared) {
             session.own.discard_all();
             session.publish_files();
         }
-        if !(due && session.job.is_none()) {
+        if !(due && session.job.is_none()) || hold {
             return None;
         }
         let p = c.app.project.as_ref()?;
-        Some(WriteStart { dir: session.dir.clone(), key: session.key.clone(), reference: recovery_ref(&session.dir, p.uuid(), &c.app.name), token })
+        Some(WriteStart { dir: session.dir.clone(), key: session.key.clone(), reference: recovery_ref(&session.dir, p.uuid(), &session.key, &c.app.name), token })
     });
     if let Some(w) = start {
         begin_write(ui, &c, &w);
@@ -1244,7 +1244,7 @@ mod tests {
         let mut lib = Library::open(&tmp.join("projects.sqlite3")).unwrap();
         let mut p = lib.create("Wedding").unwrap();
         p.graph.add_node(rawgraph_core::NodeKind::Exposure, [10.0, 10.0]);
-        let reference = recovery_ref(&dir, p.uuid(), "Wedding");
+        let reference = recovery_ref(&dir, p.uuid(), "s1", "Wedding");
         let job = WriteJob::start(p.clone(), dir.clone(), Some(reference.clone()), "key-1".into());
         let file = wait(&job).file.unwrap();
         assert!(file.starts_with(&dir));
@@ -1292,9 +1292,9 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(lib.list().unwrap().is_empty(), "nothing was added");
-        let r = recovery_ref(&tmp, "u-1", "a/b\\c");
+        let r = recovery_ref(&tmp, "u-1", "s1", "a/b\\c");
         assert_eq!(r.file_stem().unwrap().to_string_lossy(), "a_b_c");
-        assert_eq!(recovery_ref(&tmp, "u-1", "  ").file_stem().unwrap().to_string_lossy(), "Project");
+        assert_eq!(recovery_ref(&tmp, "u-1", "s1", "  ").file_stem().unwrap().to_string_lossy(), "Project");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1439,12 +1439,18 @@ mod tests {
     fn the_file_name_is_known_before_the_write_and_matches_it() {
         let tmp = scratch("expected");
         let dir = tmp.join("recovery");
-        let reference = recovery_ref(&dir, "uuid-1", "Wedding");
+        let reference = recovery_ref(&dir, "uuid-1", "s1", "Wedding");
         let expected = expected_recovery_file(&dir, &reference);
         let written = Project::new().save_recovery(&dir, Some(&reference), "k").unwrap();
         assert_eq!(expected, written);
-        let other = expected_recovery_file(&dir, &recovery_ref(&dir, "uuid-2", "Wedding"));
+        let other = expected_recovery_file(&dir, &recovery_ref(&dir, "uuid-2", "s1", "Wedding"));
         assert_ne!(expected, other);
+        // Two running sessions with the same library project never share a file.
+        let other_session = expected_recovery_file(&dir, &recovery_ref(&dir, "uuid-1", "s2", "Wedding"));
+        assert_ne!(expected, other_session);
+        let info = RecoveryInfo { file: other_session, project_path: Some(recovery_ref(&dir, "uuid-1", "s2", "Wedding")), saved_unix_ms: 0, image_count: 0 };
+        assert_eq!(recovery_title(&info), "Wedding");
+        assert_eq!(recovery_place(&info, &dir), "project library");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1452,7 +1458,7 @@ mod tests {
     fn a_write_can_be_waited_for() {
         let tmp = scratch("waitjob");
         let dir = tmp.join("recovery");
-        let job = WriteJob::start(Project::new(), dir.clone(), Some(recovery_ref(&dir, "u", "P")), "k".into());
+        let job = WriteJob::start(Project::new(), dir.clone(), Some(recovery_ref(&dir, "u", "s1", "P")), "k".into());
         let file = job.wait(Duration::from_secs(30)).expect("finished").file.unwrap();
         assert!(file.exists());
         let _ = std::fs::remove_dir_all(&tmp);

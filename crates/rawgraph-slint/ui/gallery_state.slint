@@ -38,8 +38,8 @@ export global GalleryState {
     // Context menu entry (codes as in gallery.rs `menu_action`); it acts on the selection, a right click
     // on a tile outside the selection selects that tile first (tile-click).
     callback menu-action(int);
-    // Row of the tile whose context menu is open (Locate / Relink act on that tile, not on the viewed image).
-    in-out property <int> menu-index: -1;
+    // Image id of the tile whose context menu is open (Locate / Relink act on that image, not on the viewed one).
+    in-out property <int> menu-image: -1;
     callback select-all();
     // The keyword filter popup opens: fill `keyword-rows`.
     callback keyword-open();

@@ -195,10 +195,10 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             let Some(ui) = weak.upgrade() else { return };
             // The relink commands open a file dialog: they must not hold the context while it is open. They act
             // on the tile that was right-clicked.
-            let index = ui.global::<GalleryState>().get_menu_index();
+            let image = rawgraph_core::ImageId(u64::try_from(ui.global::<GalleryState>().get_menu_image()).unwrap_or(0));
             match gallery::menu_action(code) {
-                Some(MenuAction::Locate) => return crate::relink::locate_tile(&ui, &ctx, index),
-                Some(MenuAction::RelinkFolder) => return crate::relink::open_folder(&ui, &ctx, index),
+                Some(MenuAction::Locate) => return crate::relink::locate_tile(&ui, &ctx, image),
+                Some(MenuAction::RelinkFolder) => return crate::relink::open_folder(&ui, &ctx, image),
                 _ => {}
             }
             let mut c = ctx.borrow_mut();

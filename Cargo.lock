@@ -5164,7 +5164,6 @@ name = "rawgraph-slint"
 version = "26.11.3"
 dependencies = [
  "arboard",
- "blake3",
  "image",
  "pollster",
  "raw-window-handle",

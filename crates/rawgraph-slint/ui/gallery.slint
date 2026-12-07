@@ -424,7 +424,7 @@ export component Gallery inherits Rectangle {
                         }
                         root.menu-x = min(px - root.absolute-position.x, root.width - 196px);
                         root.menu-y = py - root.absolute-position.y;
-                        GalleryState.menu-index = i;
+                        GalleryState.menu-image = entry.id;
                         root.menu-name = entry.name;
                         root.menu-missing = entry.missing;
                         ctx-popup.show();

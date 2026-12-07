@@ -191,7 +191,7 @@ pub fn apply_plan(project: &mut Project, plan: &FolderPlan) -> Result<Vec<ImageI
     for m in &plan.moves {
         let Some(e) = project.image(m.id) else { continue };
         let k = key(&m.to);
-        if e.path != m.from || used.contains(&k) || !m.to.is_file() {
+        if e.path != m.from || used.contains(&k) {
             continue;
         }
         used.remove(&key(&m.from));
@@ -227,13 +227,28 @@ pub fn refusal(has_project: bool, scanning: bool) -> Option<&'static str> {
 
 // ------------------------------------------------------------------ glue (UI thread)
 
+/// The last checked plan with what it was made for.
+struct Checked {
+    uuid: String,
+    old: PathBuf,
+    new: PathBuf,
+    plan: FolderPlan,
+}
+
+/// The checked plan may be applied without looking at the files again: same project and same folders. (Entries
+/// that changed since are skipped by `apply_plan`.)
+pub fn reusable(checked_for: (&str, &Path, &Path), uuid: &str, old: &Path, new: &Path) -> bool {
+    checked_for.0 == uuid && checked_for.1 == old && checked_for.2 == new
+}
+
 #[derive(Default)]
 struct State {
     /// The "not the same file" question: image, project it belongs to, chosen file.
     pending: Option<(ImageId, String, PathBuf)>,
-    preview: Option<FolderPreview>,
+    /// The plan of the last Check (what the preview showed), for the Relink button.
+    checked: Option<Checked>,
     /// The context, for the answers of the worker threads (they arrive on the UI thread).
-    ctx: Option<Shared>,
+    ctx: Option<std::rc::Weak<RefCell<Ctx>>>,
     /// Number of the newest folder request; an older answer is dropped (the folders were edited or the window
     /// closed meanwhile).
     job: u64,
@@ -294,9 +309,8 @@ fn project_uuid(c: &Ctx) -> Option<String> {
     c.app.project.as_ref().map(|p| p.uuid().to_owned())
 }
 
-/// The missing image of tile `index`: its id and the project it is in.
-fn missing_tile(c: &Ctx, index: i32) -> Option<(ImageId, String)> {
-    let id = *c.rows.get(usize::try_from(index).ok()?)?;
+/// The project of `id` when that image is missing.
+fn missing_tile(c: &Ctx, id: ImageId) -> Option<(ImageId, String)> {
     let p = c.app.project.as_ref()?;
     p.image(id).filter(|e| e.missing)?;
     Some((id, p.uuid().to_owned()))
@@ -304,13 +318,13 @@ fn missing_tile(c: &Ctx, index: i32) -> Option<(ImageId, String)> {
 
 /// Gallery context menu: "Locate file..." for the clicked tile. The file dialog runs without the context
 /// borrowed (timers keep running while it is open).
-pub fn locate_tile(ui: &MainWindow, ctx: &Shared, index: i32) {
+pub fn locate_tile(ui: &MainWindow, ctx: &Shared, image: ImageId) {
     let (id, uuid, name, folder) = {
         let Ok(mut c) = ctx.try_borrow_mut() else { return };
         if let Some(why) = refused(&c) {
             return crate::graph_glue::say(ui, &mut c, why.to_owned());
         }
-        let Some((id, uuid)) = missing_tile(&c, index) else {
+        let Some((id, uuid)) = missing_tile(&c, image) else {
             return crate::graph_glue::say(ui, &mut c, "That image is not missing".to_owned());
         };
         let e = c.app.project.as_ref().and_then(|p| p.image(id));
@@ -363,12 +377,12 @@ fn try_locate(ui: &MainWindow, c: &mut Ctx, id: ImageId, uuid: &str, path: &Path
 }
 
 /// Gallery context menu: "Relink folder..." for the clicked tile.
-pub fn open_folder(ui: &MainWindow, ctx: &Shared, index: i32) {
+pub fn open_folder(ui: &MainWindow, ctx: &Shared, image: ImageId) {
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     if let Some(why) = refused(&c) {
         return crate::graph_glue::say(ui, &mut c, why.to_owned());
     }
-    let Some((id, _)) = missing_tile(&c, index) else {
+    let Some((id, _)) = missing_tile(&c, image) else {
         return crate::graph_glue::say(ui, &mut c, "That image is not missing".to_owned());
     };
     let old = c.app.project.as_ref().map(|p| old_folder_of(p, id)).unwrap_or_default();
@@ -383,7 +397,7 @@ pub fn open_folder(ui: &MainWindow, ctx: &Shared, index: i32) {
 fn clear_preview(ui: &MainWindow) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.preview = None;
+        s.checked = None;
         s.job += 1;
     });
     let g = ui.global::<RelinkUi>();
@@ -424,6 +438,13 @@ fn start_plan(ui: &MainWindow, ctx: &Shared, kind: Request) {
     let Some(p) = c.app.project.as_ref() else { return };
     let (project, uuid) = (p.clone(), p.uuid().to_owned());
     drop(c);
+    if kind == Request::Apply {
+        // The Check already looked at every file: apply that plan (cheap, only the project's paths change).
+        let again = STATE.with(|s| s.borrow_mut().checked.take().filter(|k| reusable((&k.uuid, &k.old, &k.new), &uuid, &old, &new)));
+        if let Some(k) = again {
+            return apply_now(ui, ctx, &uuid, &k.plan);
+        }
+    }
     let job = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.job += 1;
@@ -449,7 +470,7 @@ fn start_plan(ui: &MainWindow, ctx: &Shared, kind: Request) {
 fn plan_done(ui: &MainWindow, job: u64, kind: Request, uuid: &str, plan: FolderPlan) {
     let Some(ctx) = STATE.with(|s| {
         let s = s.borrow();
-        (s.job == job).then(|| s.ctx.clone()).flatten()
+        (s.job == job).then(|| s.ctx.as_ref().and_then(std::rc::Weak::upgrade)).flatten()
     }) else {
         return;
     };
@@ -460,9 +481,16 @@ fn plan_done(ui: &MainWindow, job: u64, kind: Request, uuid: &str, plan: FolderP
     g.set_preview_note(plan.preview.note().into());
     g.set_can_apply(plan.preview.can_apply());
     if kind == Request::Check {
-        STATE.with(|s| s.borrow_mut().preview = Some(plan.preview));
+        let (old, new) = folders(ui);
+        STATE.with(|s| s.borrow_mut().checked = Some(Checked { uuid: uuid.to_owned(), old, new, plan }));
         return;
     }
+    apply_now(ui, &ctx, uuid, &plan);
+}
+
+/// Applies a plan to the open project (UI thread; no file access).
+fn apply_now(ui: &MainWindow, ctx: &Shared, uuid: &str, plan: &FolderPlan) {
+    let g = ui.global::<RelinkUi>();
     let Ok(mut c) = ctx.try_borrow_mut() else {
         g.set_folder_error("The program was busy. Press Relink again.".into());
         return;
@@ -476,7 +504,7 @@ fn plan_done(ui: &MainWindow, job: u64, kind: Request, uuid: &str, plan: FolderP
         return;
     }
     let Some(p) = c.app.project.as_mut() else { return };
-    match apply_plan(p, &plan) {
+    match apply_plan(p, plan) {
         Ok(changed) => {
             after_change(ui, &mut c, &changed);
             g.set_folder_open(false);
@@ -488,7 +516,7 @@ fn plan_done(ui: &MainWindow, job: u64, kind: Request, uuid: &str, plan: FolderP
 }
 
 pub fn install(ui: &MainWindow, ctx: &Shared) {
-    STATE.with(|s| s.borrow_mut().ctx = Some(ctx.clone()));
+    STATE.with(|s| s.borrow_mut().ctx = Some(std::rc::Rc::downgrade(ctx)));
     let g = ui.global::<RelinkUi>();
     g.on_mismatch_use_anyway({
         let (w, c) = (ui.as_weak(), ctx.clone());
@@ -622,6 +650,15 @@ mod tests {
         let e = apply_plan(&mut p, &only_wrong).unwrap_err();
         assert!(e.message().contains("not the project's files"), "{}", e.message());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_checked_plan_is_reused_only_for_the_same_project_and_folders() {
+        let (a, b) = (Path::new("/a"), Path::new("/b"));
+        assert!(reusable(("u", a, b), "u", a, b));
+        assert!(!reusable(("u", a, b), "v", a, b));
+        assert!(!reusable(("u", a, b), "u", b, a));
+        assert!(!reusable(("u", a, b), "u", a, Path::new("/c")));
     }
 
     #[test]
