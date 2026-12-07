@@ -137,9 +137,12 @@ mod platform {
         let monitor = unsafe { MonitorFromWindow(handle.hwnd.get() as _, MONITOR_DEFAULTTONEAREST) };
         info(monitor).map(|i| text(&i.szDevice))
     }
-    /// True while the left mouse button is held (a window is being dragged or resized).
+    /// True while a mouse button is held (a window is being dragged or resized). Both physical buttons count:
+    /// with swapped buttons the right one drags.
     pub fn mouse_down() -> bool {
-        (unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) } as u16 & 0x8000) != 0
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        let held = |vk: i32| (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0;
+        held(0x01) || held(0x02)
     }
     pub fn profile_path(id: &str) -> Result<Option<PathBuf>, String> {
         if id.is_empty() { return Ok(None); }

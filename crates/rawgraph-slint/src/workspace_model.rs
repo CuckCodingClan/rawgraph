@@ -399,7 +399,9 @@ impl WorkspaceStore {
     }
 
     fn unreadable(path: &std::path::Path, why: &str) -> (Self, Option<String>) {
-        let bad = path.with_file_name(format!("{}.bad", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        // A time stamp in the name: a second damaged file never overwrites the first backup.
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let bad = path.with_file_name(format!("{}.{stamp}.bad", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         let mut store = Self::default();
         let note = match std::fs::copy(path, &bad) {
             Ok(_) => format!("Workspaces could not be read ({why}); the file was kept as {}", bad.display()),
@@ -1053,8 +1055,10 @@ mod tests {
         std::fs::write(&path, "{ this is not json").unwrap();
         let (store, note) = WorkspaceStore::load_checked(&path);
         assert_eq!(store.custom.len(), 0);
-        assert!(note.unwrap().contains("workspaces.json.bad"));
-        assert_eq!(std::fs::read_to_string(dir.join("workspaces.json.bad")).unwrap(), "{ this is not json");
+        assert!(note.unwrap().contains(".bad"));
+        let backups: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".bad")).collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), "{ this is not json");
         // A missing file is no problem and no note; saving leaves no temporary file.
         let (_, none) = WorkspaceStore::load_checked(&dir.join("nothing.json"));
         assert!(none.is_none());

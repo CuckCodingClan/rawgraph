@@ -305,9 +305,10 @@ fn dynamic_of(s: &Ws, monitors: &[MonitorInfo]) -> Dynamic {
         }
         let target = s.intent.target(role);
         let mut choices = vec![("Automatic".to_owned(), matches!(target, Some(DisplayTarget::Slot(_))))];
-        for m in monitors {
+        for (n, m) in monitors.iter().enumerate() {
             let on = matches!(target, Some(DisplayTarget::Display(d)) if d.is_exactly(m));
-            choices.push((format!("{} ({} x {})", m.name, m.rect[2], m.rect[3]), on));
+            // Numbered and with position: identical monitors ("Generic PnP Monitor") stay distinguishable.
+            choices.push((format!("{}: {} ({} x {} at {}, {})", n + 1, m.name, m.rect[2], m.rect[3], m.rect[0], m.rect[1]), on));
         }
         displays.push((role.label().to_owned(), role_prefix(role).to_owned(), choices));
     }
@@ -369,9 +370,17 @@ fn reconcile(state: &State) {
     let monitors = display_profile::monitors();
     if monitors.is_empty() {
         // No display list (not Windows): the clean feed still opens, on its default display.
-        let wanted = state.try_borrow().is_ok_and(|s| s.intent.has(WindowRole::CleanFeed));
-        if wanted && !crate::clean_feed::is_open() {
-            crate::clean_feed::open_on("", false, None);
+        // It opens once per intent: closed by the user afterwards, the intent is dropped (no reopening every tick).
+        let Ok(mut s) = state.try_borrow_mut() else { return };
+        if s.intent.has(WindowRole::CleanFeed) && !crate::clean_feed::is_open() {
+            if s.placed_clean.is_some() {
+                s.intent.remove(WindowRole::CleanFeed);
+                s.placed_clean = None;
+            } else {
+                s.placed_clean = Some(String::new());
+                drop(s);
+                crate::clean_feed::open_on("", false, None);
+            }
         }
         return;
     }
@@ -415,7 +424,9 @@ fn place(state: &State, monitors: &[MonitorInfo], a: &model::Action, primary: us
             if !stand_in && crate::clean_feed::current_monitor().as_deref() == Some(m.id.as_str()) {
                 return;
             }
-            crate::clean_feed::open_on(&m.id, fullscreen, stand_in.then_some((fraction, cascade)));
+            // Never fullscreen over the main window: on the main window's display the feed opens as a window.
+            let on_main = ui_of(state).and_then(|ui| display_profile::monitor_of_window(ui.window())).is_some_and(|id| id == m.id);
+            crate::clean_feed::open_on(&m.id, fullscreen && !on_main, stand_in.then_some((fraction, cascade)));
             if let Ok(mut s) = state.try_borrow_mut() {
                 s.placed_clean = Some(m.id.clone());
             }
@@ -485,6 +496,17 @@ fn mirror_scopes(main: &MainWindow, win: &ScopesWin, full: bool) {
     }
     for &(slot, w, h) in win.plots.borrow().iter() {
         a.invoke_plot_size(slot, w, h);
+    }
+}
+
+/// Mirrors the main viewer (picture, overlay, crop) into the detached viewer window right away: called after every
+/// render that sets the main picture and after every crop action, so the detached window does not lag by a tick.
+pub fn mirror_viewer_now() {
+    let Some(state) = active_state() else { return };
+    let Some(ui) = ui_of(&state) else { return };
+    let Ok(mut s) = state.try_borrow_mut() else { return };
+    if let Some(v) = &mut s.viewer {
+        mirror_viewer(&ui, v);
     }
 }
 
@@ -658,13 +680,18 @@ fn new_viewer_window(state: &State, ui: &MainWindow) -> Option<ViewerWin> {
     let crop = window.global::<CropState>();
     crop.on_grab({
         let main = main.clone();
-        move |x, y, ix, iy, iw, ih| main.upgrade().is_some_and(|ui| ui.global::<CropState>().invoke_grab(x, y, ix, iy, iw, ih))
+        move |x, y, ix, iy, iw, ih| {
+            let hit = main.upgrade().is_some_and(|ui| ui.global::<CropState>().invoke_grab(x, y, ix, iy, iw, ih));
+            mirror_viewer_now();
+            hit
+        }
     });
     crop.on_drag({
         let main = main.clone();
         move |kind, x, y, ix, iy, iw, ih, pw, ph| {
             if let Some(ui) = main.upgrade() {
                 ui.global::<CropState>().invoke_drag(kind, x, y, ix, iy, iw, ih, pw, ph);
+                mirror_viewer_now();
             }
         }
     });
@@ -673,6 +700,7 @@ fn new_viewer_window(state: &State, ui: &MainWindow) -> Option<ViewerWin> {
         move |i, pw, ph| {
             if let Some(ui) = main.upgrade() {
                 ui.global::<CropState>().invoke_pick_aspect(i, pw, ph);
+                mirror_viewer_now();
             }
         }
     });
@@ -681,6 +709,7 @@ fn new_viewer_window(state: &State, ui: &MainWindow) -> Option<ViewerWin> {
         move |pw, ph| {
             if let Some(ui) = main.upgrade() {
                 ui.global::<CropState>().invoke_swap(pw, ph);
+                mirror_viewer_now();
             }
         }
     });
@@ -688,6 +717,7 @@ fn new_viewer_window(state: &State, ui: &MainWindow) -> Option<ViewerWin> {
         if let Some(ui) = main.upgrade() {
             ui.global::<CropState>().invoke_reset();
         }
+        mirror_viewer_now();
     });
     window.on_toggle_fullscreen({
         let weak = window.as_weak();
@@ -1084,8 +1114,12 @@ fn wire_dialogs(state: &State, ui: &MainWindow) {
             let (Some(state), Some(ui)) = (state.upgrade(), weak.upgrade()) else { return };
             let result = {
                 let Ok(mut s) = state.try_borrow_mut() else { return };
-                let spec = current_spec(&s);
-                s.store.save_as(name.as_str(), spec)
+                if s.store.read_only {
+                    Err("Workspaces are not saved this session: workspaces.json could not be read nor backed up (see the start message)".to_owned())
+                } else {
+                    let spec = current_spec(&s);
+                    s.store.save_as(name.as_str(), spec)
+                }
             };
             let ws = ui.global::<WorkspaceState>();
             match result {
