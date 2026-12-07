@@ -384,6 +384,19 @@ pub fn prepare(set: &ScopeSet, settings: &PrepareSettings) -> PreparedScopes {
 
 /// Analyse and prepare visible panes, sharing equal keys within this frame only.
 pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSettings, presampled: bool) -> PreparedScopes {
+    analyze_with(image, settings, |pane| if presampled { 1 } else { pane.step.max(1) })
+}
+
+/// Like [`analyze_panes`] for a picture that was read back at every `readback_step`-th pixel
+/// (1 = the full picture). Every pane still analyses at its own `step` (the working resolution):
+/// it visits every `pane.step / readback_step`-th pixel of the picture, so a finer readback (made
+/// for a frequency pane) does not change the other panes. Frequency panes get the whole picture.
+pub fn analyze_panes_at(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSettings, readback_step: usize) -> PreparedScopes {
+    let readback = readback_step.max(1);
+    analyze_with(image, settings, |pane| (pane.step.max(1) / readback).max(1))
+}
+
+fn analyze_with(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSettings, sub_step: impl Fn(&PrepareSettings) -> usize) -> PreparedScopes {
     let mut requests = Vec::<((ScopeRequest, rawgraph_scopes::LumaBand), std::sync::Arc<ScopeSet>)>::new();
     let mut prepared = Vec::<(PrepareSettings, std::sync::Arc<PreparedScopes>)>::new();
     let mut panes = Vec::new();
@@ -393,7 +406,7 @@ pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSe
             continue;
         }
         let mut request = pane.request();
-        if presampled { request.step = 1; }
+        request.step = sub_step(pane);
         let key = (request, pane.vectorscope_band);
         let index = match requests.iter().position(|(existing, _)| *existing == key) {
             Some(index) => index,
@@ -413,7 +426,7 @@ pub fn analyze_panes(image: &rawgraph_scopes::DisplayImage, settings: &PrepareSe
     }
     let mut out = if settings.panes.is_empty() {
         let mut request = settings.request();
-        if presampled { request.step = 1; }
+        request.step = sub_step(settings);
         prepare(&rawgraph_scopes::analyze_band(image, &request, settings.vectorscope_band), settings)
     } else {
         prepare(&ScopeSet::default(), settings)
@@ -508,6 +521,62 @@ mod tests {
         assert!(p.frequency.is_none() && p.panes[0].frequency.is_none() && p.panes[1].frequency.is_some());
         // Too small an image: no analysis, no panic.
         assert!(analyze_panes(&patterns::flat(16, 16, [0.5; 3]), &on, false).frequency.is_none());
+    }
+
+    /// Every `step`-th pixel in x and y from (0, 0): what the GPU readback delivers.
+    fn readback(img: &rawgraph_scopes::DisplayImage, step: usize) -> rawgraph_scopes::DisplayImage {
+        let (w, h) = (img.width as usize, img.height as usize);
+        let mut rgb = Vec::new();
+        for y in (0..h).step_by(step) {
+            for x in (0..w).step_by(step) {
+                rgb.extend_from_slice(&img.rgb[(y * w + x) * 3..(y * w + x) * 3 + 3]);
+            }
+        }
+        rawgraph_scopes::DisplayImage { width: w.div_ceil(step) as u32, height: h.div_ceil(step) as u32, rgb }
+    }
+
+    #[test]
+    fn a_frequency_pane_does_not_change_the_other_panes() {
+        let img = patterns::color_bars(512, 64, 0.75);
+        let pane = |waveform, parade, vectorscope, histogram, frequency| PrepareSettings {
+            waveform, parade, vectorscope, histogram, frequency, step: 2, ..Default::default()
+        };
+        let plain = vec![pane(true, false, false, false, false), pane(false, true, false, false, false), pane(false, false, true, false, false), pane(false, false, false, true, false)];
+        let mut with_freq = plain.clone();
+        with_freq[3] = pane(false, false, false, false, true);
+        let a = analyze_panes_at(&readback(&img, 2), &PrepareSettings { panes: plain.clone(), step: 2, ..Default::default() }, 2);
+        let b = analyze_panes_at(&img, &PrepareSettings { panes: with_freq, step: 2, frequency: true, ..Default::default() }, 1);
+        for i in 0..3 {
+            assert_eq!(a.panes[i].waveform, b.panes[i].waveform, "waveform {i}");
+            assert_eq!(a.panes[i].parade, b.panes[i].parade, "parade {i}");
+            assert_eq!(a.panes[i].vectorscope, b.panes[i].vectorscope, "vectorscope {i}");
+            assert_eq!(a.panes[i].clipping, b.panes[i].clipping, "clipping {i}");
+        }
+        // The histogram pane is the one replaced; compare it on its own with the same input.
+        let hist = |readback_img: &rawgraph_scopes::DisplayImage, at| {
+            let s = PrepareSettings { panes: vec![pane(false, false, false, true, false), pane(false, false, false, false, true)], step: 2, frequency: true, ..Default::default() };
+            analyze_panes_at(readback_img, &s, at).panes[0].histogram.clone()
+        };
+        let plain_hist = analyze_panes_at(&readback(&img, 2), &PrepareSettings { panes: vec![pane(false, false, false, true, false)], step: 2, ..Default::default() }, 2).panes[0].histogram.clone();
+        assert_eq!(plain_hist, hist(&img, 1));
+        // The frequency pane sees the whole picture.
+        let f = b.panes[3].frequency.as_ref().expect("frequency");
+        assert_eq!((f.analysis.width, f.analysis.height), (512, 64));
+        assert!(a.panes[3].frequency.is_none());
+    }
+
+    #[test]
+    fn analyze_panes_at_takes_the_pane_step_over_the_readback() {
+        let img = patterns::color_bars(512, 64, 0.75);
+        let s = PrepareSettings { panes: vec![PrepareSettings { step: 4, ..Default::default() }], step: 4, ..Default::default() };
+        // Quarter chosen, readback 2: sub-step 2; readback 4 or finer than chosen is never coarser.
+        let from_two = analyze_panes_at(&readback(&img, 2), &s, 2);
+        let from_one = analyze_panes_at(&img, &s, 1);
+        let from_four = analyze_panes_at(&readback(&img, 4), &s, 4);
+        assert_eq!(from_two.panes[0].histogram, from_one.panes[0].histogram);
+        assert_eq!(from_four.panes[0].histogram, from_one.panes[0].histogram);
+        // The old entry point is unchanged: presampled forces 1, otherwise the pane step.
+        assert_eq!(analyze_panes(&readback(&img, 4), &s, true).panes[0].histogram, from_one.panes[0].histogram);
     }
 
     #[test]
