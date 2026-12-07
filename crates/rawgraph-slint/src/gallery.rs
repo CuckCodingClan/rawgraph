@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn clear_filters_keeps_only_the_sort() {
-        let v = View { min_rating: 2, flag: 1, label: 3, flash: 2, sort: 3, descending: true, keywords: vec!["a".into()], keyword_all: true, no_keywords: false, missing_only: true };
+        let v = View { min_rating: 2, flag: 1, label: 3, flash: 2, sort: 3, descending: true, keywords: vec!["a".into()], keyword_all: true, no_keywords: false, missing_only: true, ids: None };
         assert!(v.is_active());
         let c = v.cleared();
         assert_eq!(c, View { sort: 3, descending: true, ..View::default() });

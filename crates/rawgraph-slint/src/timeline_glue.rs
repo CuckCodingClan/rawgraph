@@ -65,7 +65,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     g.set_cells(ModelRc::new(VecModel::from(cells)));
     let keys: Vec<TmKey> = tl.z_keys.iter().enumerate().map(|(i, k)| TmKey { label: k.as_str().into(), z: i as i32, count: tl.z_totals[i] as i32 }).collect();
     g.set_keys(ModelRc::new(VecModel::from(keys)));
-    let ticks: Vec<TmTick> = tl.ticks.iter().map(|t| TmTick { frac: t.frac, text: t.text.as_str().into() }).collect();
+    let ticks: Vec<TmTick> = tl.ticks.iter().map(|t| TmTick { frac: t.frac, text: t.label.as_str().into() }).collect();
     g.set_ticks(ModelRc::new(VecModel::from(ticks)));
     let scale = match style {
         Style::Stacked => format!("max {} / bin{}", tl.max_total, if x.is_log() { " · log axis" } else { "" }),
