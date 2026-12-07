@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use rawgraph_core::{Graph, ImageBuf, ImageId, NodeId, NodeKind, export_spec};
+use rawgraph_core::{Graph, ImageId, NodeId, NodeKind, export_spec};
 use rawgraph_engine::{CancelToken, EvalError, Evaluator, ImageProvider, Value};
 use rawgraph_scope_views::{PrepareSettings, PreparedScopes};
 use rawgraph_scopes::DisplayImage;
@@ -1159,7 +1159,7 @@ pub fn describe_error(graph: &Graph, e: &EvalError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rawgraph_core::NodeKind;
+    use rawgraph_core::{ImageBuf, NodeKind};
 
     #[test]
     fn exact_scopes_only_fit_the_shown_frame_but_live_ones_survive_newer_frames() {
