@@ -59,17 +59,6 @@ impl HashQueue {
         }
         None
     }
-
-    /// Next job of the wanted list only, without the natural-order fallback (a scan over several
-    /// folders asks every queue for wanted work before any queue hands out its natural order).
-    pub fn take_wanted(&mut self) -> Option<usize> {
-        while let Some(i) = self.priority.pop_front() {
-            if self.remaining.remove(&i) {
-                return Some(i);
-            }
-        }
-        None
-    }
 }
 
 impl Project {

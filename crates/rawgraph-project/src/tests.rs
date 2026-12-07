@@ -800,7 +800,8 @@ fn scanned_batches_merge_in_order_keep_ids_and_edits() {
     assert_eq!((e.rating, e.capture.iso, e.capture.scan_pending), (4, Some(200.0), false));
     // An image removed meanwhile is not brought back by a later batch of the same scan.
     live.remove_images(&[ids[0]]);
-    let late = scan.finish_hash(&mut worker, 0, content_hash(&worker.image(ids[0]).unwrap().path.clone())).unwrap();
+    let late_path = worker.image(ids[0]).unwrap().path.clone();
+    let late = scan.finish_hash(&mut worker, 0, content_hash(&late_path)).unwrap();
     assert!(live.merge_scanned(&[late], &mut listed).is_empty());
     assert!(live.image(ids[0]).is_none());
     // A half-finished entry never replaces a complete one.

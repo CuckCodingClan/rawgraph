@@ -173,7 +173,8 @@ impl Provider {
         if let Ok(mut p) = self.paths.write() {
             self.generation.fetch_add(1, Ordering::SeqCst);
             // Size and lens profile stay valid only for files that are still where they were.
-            let same: HashSet<ImageId> = images.iter().filter(|e| p.iter().any(|o| o.0 == e.id && o.1 == e.path)).map(|e| e.id).collect();
+            let old: HashMap<ImageId, &PathBuf> = p.iter().map(|o| (o.0, &o.1)).collect();
+            let same: HashSet<ImageId> = images.iter().filter(|e| old.get(&e.id).is_some_and(|path| **path == e.path)).map(|e| e.id).collect();
             if let Ok(mut l) = self.lens.write() {
                 l.retain(|id, _| same.contains(id));
             }
@@ -195,6 +196,27 @@ impl Provider {
         }
         if let Ok(mut c) = self.cache.lock() {
             c.clear();
+        }
+    }
+
+    /// Capture metadata of these images arrived (a background scan read it): the graph's Metadata
+    /// and filter nodes see the new values. Leaves decoded pictures, paths and sizes alone, so a
+    /// scan that streams metadata does not throw away what the viewer has decoded.
+    pub fn set_captures<'a>(&self, images: impl IntoIterator<Item = &'a ImageEntry>) {
+        let fresh: HashMap<ImageId, &ImageEntry> = images.into_iter().map(|e| (e.id, e)).collect();
+        if fresh.is_empty() {
+            return;
+        }
+        self.file_rev.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut p) = self.paths.write() {
+            for slot in p.iter_mut() {
+                if let Some(e) = fresh.get(&slot.0) {
+                    let mut c = e.capture.clone();
+                    c.keywords = e.keywords.clone();
+                    c.path = Some(e.path.to_string_lossy().into_owned());
+                    slot.2 = c;
+                }
+            }
         }
     }
 
