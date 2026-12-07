@@ -653,6 +653,14 @@ pub fn menu_action(ui: &MainWindow, c: &mut Ctx, index: usize) {
     let (Some(act), Some(id)) = (act, target) else { return };
     match act {
         NodeAct::AddNode | NodeAct::PasteHere | NodeAct::SelectAll => {}
+        NodeAct::ColorNext | NodeAct::ColorClear => {
+            let cur = c.app.graph().and_then(|g| g.node(id)).and_then(|n| n.group()).and_then(|d| d.color);
+            let color = if act == NodeAct::ColorNext { Some(graph_view::next_group_color(cur)) } else { None };
+            match c.app.edit_graph(|g| g.set_group_color(id, color).map_err(|e| e.to_string())) {
+                Ok(()) => graph_edited(ui, c),
+                Err(e) => say(ui, c, e),
+            }
+        }
         NodeAct::Open => open_group(ui, c, id),
         NodeAct::Bypass => bypass_selection(ui, c),
         NodeAct::Group => group_selection(ui, c),

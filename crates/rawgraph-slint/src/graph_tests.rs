@@ -530,3 +530,11 @@ fn node_menu_has_cut_reset_and_view_for_plain_nodes() {
         assert!(acts.contains(&a), "{a:?}");
     }
 }
+
+#[test]
+fn group_colour_cycles_through_the_presets() {
+    let first = next_group_color(None);
+    assert_eq!(first, GROUP_COLORS[0]);
+    assert_eq!(next_group_color(Some(GROUP_COLORS[5])), GROUP_COLORS[0]);
+    assert_eq!(next_group_color(Some([1, 2, 3])), GROUP_COLORS[0]);
+}
