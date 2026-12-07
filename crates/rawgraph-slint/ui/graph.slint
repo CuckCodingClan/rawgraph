@@ -36,7 +36,8 @@ export global GraphState {
     in property <string> hint;
     // kind: 0 down, 1 move, 2 up; button: 0 left, 1 middle, 2 right, 3 other; mods: 1 shift + 2 ctrl
     callback pointer(int, int, length, length, int);
-    callback scrolled(length, length, length);
+    // x, y, delta-x, delta-y, ctrl held (Ctrl+scroll and touchpad pinch zoom; plain scroll pans).
+    callback scrolled(length, length, length, length, bool);
     // text, ctrl, shift
     callback key(string, bool, bool);
     callback key-released(string);
@@ -116,7 +117,7 @@ export component GraphPanel inherits Rectangle {
             }
             moved => { GraphState.pointer(1, 0, self.mouse-x, self.mouse-y, 0); }
             scroll-event(event) => {
-                GraphState.scrolled(self.mouse-x, self.mouse-y, event.delta-y);
+                GraphState.scrolled(self.mouse-x, self.mouse-y, event.delta-x, event.delta-y, event.modifiers.control);
                 return accept;
             }
         }

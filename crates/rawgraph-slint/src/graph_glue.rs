@@ -13,7 +13,7 @@ use crate::graph_input::{ctrl_letter, Action, Button, Drag, Mods};
 use crate::graph_view::{self, Conn, NodeAct};
 use crate::{capture, refresh_params, request_render, Ctx, GNode, GPort, GStub, GWire, GraphState, MainWindow};
 
-pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nSpace + drag / middle-drag: pan\nWheel: zoom · Fit button: show all\nRight-click: add node / node menu\nCtrl+D bypass · Ctrl+G group\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nDelete: remove · Esc: leave group\nMarching wires feed the viewed node";
+pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: add node / node menu\nCtrl+D bypass · Ctrl+G group\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nDelete: remove · Esc: leave group\nMarching wires feed the viewed node";
 
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -396,8 +396,9 @@ pub fn resized(ui: &MainWindow, c: &mut Ctx, w: f32, h: f32) {
     }
 }
 
-pub fn scrolled(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], dy: f32) {
-    c.graph.inter.scroll(p, dy);
+/// Wheel / touchpad: plain scroll pans, Ctrl+scroll (and pinch, which arrives as Ctrl+wheel) zooms.
+pub fn scrolled(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], delta: [f32; 2], zoom: bool) {
+    c.graph.inter.scroll(p, delta, zoom);
     c.graph.view_touched = true;
     push_visuals(ui, c);
 }

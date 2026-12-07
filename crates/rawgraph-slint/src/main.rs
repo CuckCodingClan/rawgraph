@@ -988,9 +988,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         gs.on_scrolled({
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
-            move |x, y, dy| {
+            move |x, y, dx, dy, zoom| {
                 let Some(ui) = weak.upgrade() else { return };
-                graph_glue::scrolled(&ui, &mut ctx.borrow_mut(), [x, y], dy);
+                graph_glue::scrolled(&ui, &mut ctx.borrow_mut(), [x, y], [dx, dy], zoom);
             }
         });
         gs.on_key({

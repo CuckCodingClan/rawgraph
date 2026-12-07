@@ -41,12 +41,12 @@ fn fit_centres_small_graphs_and_magnifies_up_to_the_cap() {
 #[test]
 fn fit_shrinks_to_the_panel_but_never_below_the_readable_zoom() {
     let canvas = [800.0, 300.0];
-    // Fits at 0.8: shrunk, centred, inside the canvas.
+    // Fits below 1.0: shrunk, centred, inside the canvas.
     let v = View::fit(Some(([0.0, 0.0], [900.0, 100.0])), canvas);
     assert!(v.zoom < 1.0 && v.zoom >= FIT_MIN_ZOOM);
     let (a, b) = (v.to_screen([0.0, 0.0]), v.to_screen([900.0, 100.0]));
     assert!(a[0] >= 0.0 && b[0] <= canvas[0] && a[1] >= 0.0 && b[1] <= canvas[1]);
-    // Far too big: stays at 0.7, starts at the top-left margin so the user pans.
+    // Far too big: stays at FIT_MIN_ZOOM, starts at the top-left margin so the user pans.
     let big = View::fit(Some(([100.0, 50.0], [5000.0, 3000.0])), canvas);
     assert!(near(big.zoom, FIT_MIN_ZOOM));
     assert!(near2(big.to_screen([100.0, 50.0]), [FIT_MARGIN, FIT_MARGIN]));
@@ -513,4 +513,30 @@ fn add_linked_wires_the_new_node_or_splices_it_and_rolls_back_on_failure() {
     // No connection: a plain add.
     let plain = add_linked(&mut g, NodeKind::Vignette, [5.0, 5.0], None, None, None).unwrap();
     assert_eq!(g.node(plain).unwrap().pos, [5.0, 5.0]);
+}
+
+#[test]
+fn plain_scroll_pans_and_ctrl_scroll_zooms_at_the_cursor() {
+    let mut i = flat(ID);
+    // Two-finger / wheel scroll: the view moves by the delta, zoom unchanged.
+    i.scroll([400.0, 200.0], [-30.0, 45.0], false);
+    assert!(near(i.view.zoom, 1.0));
+    assert!(near2(i.view.pan, [-30.0, 45.0]));
+    // Ctrl+scroll (or pinch): zooms in, the graph point under the cursor stays put.
+    let cursor = [400.0, 200.0];
+    let under = i.view.to_graph(cursor);
+    i.scroll(cursor, [0.0, 120.0], true);
+    assert!(i.view.zoom > 1.0);
+    assert!(near2(i.view.to_screen(under), cursor));
+    // Horizontal delta alone never zooms.
+    let z = i.view.zoom;
+    i.scroll(cursor, [80.0, 0.0], true);
+    assert!(near(i.view.zoom, z));
+}
+
+#[test]
+fn default_view_and_fit_are_smaller_than_before() {
+    assert!(View::default().zoom < 1.0);
+    let small = View::fit(Some(([0.0, 0.0], [100.0, 50.0])), [800.0, 300.0]);
+    assert!(small.zoom <= 1.5, "a two-node graph is not blown up to 2x any more");
 }
