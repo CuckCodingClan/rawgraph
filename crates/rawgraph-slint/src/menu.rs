@@ -61,8 +61,8 @@ pub static MENUS: &[Menu] = &[
             off("file.import-xmp", "Import ratings and keywords from XMP…", ""),
             act("file.export", "Export…", "Ctrl+E"),
             act("file.run-export", "Run Export nodes…", ""),
-            off("file.rename-files", "Rename files…", ""),
-            off("file.undo-rename", "Undo last rename", ""),
+            act("file.rename-files", "Rename files…", ""),
+            act("file.undo-rename", "Undo last rename", ""),
             off("file.demo", "Open demo images", ""),
             off("file.clear-thumbs", "Clear thumbnail cache…", ""),
             SEP,
@@ -167,6 +167,8 @@ pub enum Action {
     Shortcuts,
     About,
     RunExport,
+    RenameFiles,
+    UndoRename,
 }
 
 /// The pure dispatch table: menu id -> command (`None` for disabled or unknown ids).
@@ -202,6 +204,8 @@ pub fn parse(id: &str) -> Option<Action> {
         "help.shortcuts" => Action::Shortcuts,
         "help.about" => Action::About,
         "file.run-export" => Action::RunExport,
+        "file.rename-files" => Action::RenameFiles,
+        "file.undo-rename" => Action::UndoRename,
         _ => return None,
     })
 }
@@ -282,6 +286,8 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
     match action {
         Action::ProjectLibrary | Action::CleanFeed | Action::Settings | Action::Shortcuts | Action::RunExport => {}
         Action::Export => crate::export::open(ui, c),
+        Action::RenameFiles => crate::rename::open(ui, c),
+        Action::UndoRename => crate::rename::undo_command(ui, c),
         Action::MissingOnly => crate::gallery_glue::toggle_missing_only(ui, c),
         Action::MaskOverlay => crate::overlay::toggle(ui, c),
         Action::NewProject => {

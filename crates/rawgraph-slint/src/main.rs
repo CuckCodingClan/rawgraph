@@ -35,6 +35,7 @@ mod overlay;
 mod panels;
 mod provider;
 mod projects;
+mod rename;
 mod render;
 mod scopes;
 mod settings;
@@ -608,6 +609,10 @@ fn apply_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanRes
 /// every few seconds (or at once when the folder list changed: a folder was dropped or chosen)
 /// and scans only folders that changed.
 fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
+    // A running rename must not meet a scan that looks at half-renamed files.
+    if rename::running() {
+        return;
+    }
     // Safety net: the renderer must know every project image. A list that lags behind (images
     // added by any path that forgot set_images) made new images look "filtered out" at a Source.
     if let Some(p) = c.app.project.as_ref() {
@@ -1167,7 +1172,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ctx = ctx.clone();
         move || {
             clean_feed::shutdown();
-            if let Ok(mut c) = ctx.try_borrow_mut() { c.vcam.vcam.shutdown(); }
+            if let Ok(mut c) = ctx.try_borrow_mut() { c.vcam.vcam.shutdown(); rename::shutdown(&mut c); }
             if let Err(e) = ctx.borrow_mut().app.flush() {
                 eprintln!("{e}");
             }
@@ -1177,6 +1182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _capture_timer = capture::install(&ui, &ctx);
     let _vcam_timer = vcam::install(&ui, &ctx);
     let _export_timer = export::install(&ui, &ctx);
+    let _rename_timer = rename::install(&ui, &ctx, path.parent().map(PathBuf::from).unwrap_or_default());
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
