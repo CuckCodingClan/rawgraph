@@ -773,6 +773,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     panels::wire(&ui, &ctx);
 
+    // The rename logs' home is known before the last project is reopened (its interrupted-run check needs it).
+    rename::set_root(path.parent().map(PathBuf::from));
     // Reopen the last project (same "last opened" the egui app keeps).
     {
         let mut c = ctx.borrow_mut();

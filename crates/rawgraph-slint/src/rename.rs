@@ -410,7 +410,18 @@ impl RecoverJob {
 
 /// The message that keeps images from being removed while an interrupted rename of the log is not recovered.
 pub fn interrupted_message(log: &Path) -> Option<String> {
-    (log_state(log).1 > 0).then(|| "A rename of this project was interrupted; recover it first (File > Rename files…): the files that look missing are in the middle of it".to_owned())
+    match RenameLog::load(log) {
+        Ok(l) => (l.interrupted() > 0).then(|| "A rename of this project was interrupted; recover it first (File > Rename files…): the files that look missing are in the middle of it".to_owned()),
+        // A journal that exists but cannot be read may hold an interrupted run: removing "missing" images is refused.
+        Err(_) if log.exists() => Some("The rename log of this project cannot be read; images are not removed until it is repaired (File > Rename files… shows why)".to_owned()),
+        Err(_) => None,
+    }
+}
+
+/// Sets the application data folder (the home of the rename logs) early, before the last project is reopened, so
+/// the interrupted-run check of that first project already finds its log.
+pub fn set_root(root: Option<PathBuf>) {
+    ST.with(|s| s.borrow_mut().root = normalize_root(root));
 }
 
 /// The data folder as an absolute path; `None` (renaming unavailable) when it is empty or cannot be made absolute.
@@ -564,12 +575,18 @@ pub fn close_blocked() -> Option<String> {
     if !running() {
         return None;
     }
-    ST.with(|s| {
-        if let Some(job) = s.borrow().job.as_ref() {
+    let cancelled = ST.with(|s| match s.borrow().job.as_ref() {
+        Some(job) => {
             job.cancel();
+            true
         }
+        None => false,
     });
-    Some("A rename is running: it is being stopped and put back. Close RawGraph again when it has finished.".to_owned())
+    Some(if cancelled {
+        "A rename is running: it is being stopped and put back. Close RawGraph again when it has finished.".to_owned()
+    } else {
+        "An interrupted rename is being recovered; it cannot be stopped. Close RawGraph again when it has finished.".to_owned()
+    })
 }
 
 fn log_for(project_uuid: &str) -> Result<PathBuf, String> {
@@ -620,6 +637,7 @@ fn sheet_fields(ui: &MainWindow) -> SheetFields {
 fn refresh_log(c: &Ctx) {
     let (state, problem) = match log_of(c) {
         Some(log) => (log_state(&log), RenameLog::load(&log).err()),
+        None if c.app.project.is_none() => ((false, 0), None),
         None => ((false, 0), Some("the application data folder is not known".to_owned())),
     };
     ST.with(|s| {
@@ -729,6 +747,7 @@ fn push(ui: &MainWindow, c: &Ctx) {
         g.set_can_undo(s.log.0 && s.log.1 == 0 && !job_running && s.log_error.is_none() && refusal(&act).is_none());
         g.set_interrupted(s.log.1 as i32);
         g.set_running(job_running);
+        g.set_cancellable(s.job.is_some());
     });
 }
 
@@ -1075,6 +1094,22 @@ fn load_sheet_now(ui: &MainWindow, c: &Ctx) {
     push(ui, c);
 }
 
+/// Makes the preview after 150 ms of quiet; while the context is borrowed elsewhere it tries again (a skipped flush
+/// would leave "Rename…" disabled until the next keystroke).
+fn start_debounce(w: slint::Weak<MainWindow>, c: Shared) {
+    DEBOUNCE.with(|t| {
+        t.start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || {
+            let Some(ui) = w.upgrade() else { return };
+            match c.try_borrow_mut() {
+                Ok(ctx) => {
+                    flush(&ui, &ctx);
+                }
+                Err(_) => start_debounce(w.clone(), c.clone()),
+            }
+        })
+    });
+}
+
 /// Runs `f` with the window and the context (skipped while the context is borrowed elsewhere).
 fn with(ui: &slint::Weak<MainWindow>, ctx: &Shared, f: impl FnOnce(&MainWindow, &mut Ctx)) {
     let (Some(ui), Ok(mut c)) = (ui.upgrade(), ctx.try_borrow_mut()) else { return };
@@ -1086,7 +1121,7 @@ fn with(ui: &slint::Weak<MainWindow>, ctx: &Shared, f: impl FnOnce(&MainWindow, 
 /// that is not known as an absolute path leaves renaming unavailable instead of writing the log relative to the
 /// current folder.
 pub fn install(ui: &MainWindow, ctx: &Shared, root: Option<PathBuf>) -> slint::Timer {
-    ST.with(|s| s.borrow_mut().root = normalize_root(root));
+    set_root(root);
     let g = ui.global::<RenameUi>();
     g.on_edited({
         let (w, c) = (ui.as_weak(), ctx.clone());
@@ -1101,14 +1136,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared, root: Option<PathBuf>) -> slint::T
                 g.set_can_run(false);
                 g.set_confirm(false);
             }
-            let (w, c) = (w.clone(), c.clone());
-            DEBOUNCE.with(|t| {
-                t.start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || {
-                    with(&w, &c, |ui, c| {
-                        flush(ui, c);
-                    })
-                })
-            });
+            start_debounce(w.clone(), c.clone());
         }
     });
     g.on_toggle_problems({
@@ -1476,6 +1504,15 @@ mod tests {
         finish_job(&mut p, &u, result).unwrap();
         assert_eq!(names(&job), vec!["a.jpg", "b.jpg", "c.jpg"]);
         assert_eq!(p.image(ids[1]).unwrap().file_name(), "b.jpg");
+    }
+
+    #[test]
+    fn an_unreadable_log_blocks_removal_and_a_missing_one_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("p.rename-log.json");
+        assert!(interrupted_message(&log).is_none(), "no log, nothing to block");
+        std::fs::write(&log, b"{ not json").unwrap();
+        assert!(interrupted_message(&log).is_some(), "a broken log may hide an interrupted run");
     }
 
     #[test]

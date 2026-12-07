@@ -62,6 +62,8 @@ export global RenameUi {
     in property <bool> can-undo;
     in property <int> interrupted;
     in property <bool> running;
+    // A rename or undo (can be stopped); a recovery runs to its end.
+    in property <bool> cancellable;
     in property <float> frac;
     in property <string> progress-text;
 
@@ -438,7 +440,7 @@ export component RenameWindow inherits Rectangle {
             if !RenameUi.running: Button { text: "Undo last rename"; enabled: RenameUi.can-undo; clicked => { RenameUi.undo(); } }
             if !RenameUi.running && RenameUi.interrupted > 0: Button { text: "Recover \{RenameUi.interrupted} interrupted rename(s)"; clicked => { RenameUi.recover(); } }
             Rectangle { horizontal-stretch: 1; }
-            if RenameUi.running: Button { text: "Cancel rename"; clicked => { RenameUi.cancel(); } }
+            if RenameUi.running && RenameUi.cancellable: Button { text: "Cancel rename"; clicked => { RenameUi.cancel(); } }
             if !RenameUi.running: Button { text: "Close"; clicked => { RenameUi.close(); } }
         }
     }
