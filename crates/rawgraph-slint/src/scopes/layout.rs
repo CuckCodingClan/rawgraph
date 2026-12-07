@@ -73,6 +73,36 @@ impl Layout {
     }
 }
 
+/// Working resolution of the scopes (Resolve-like): every pixel, every 2nd or every 4th in x and y.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Resolution {
+    Full,
+    #[default]
+    Half,
+    Quarter,
+}
+
+impl Resolution {
+    pub const ALL: [Resolution; 3] = [Resolution::Full, Resolution::Half, Resolution::Quarter];
+
+    pub fn index(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_index(i: i32) -> Option<Resolution> {
+        usize::try_from(i).ok().and_then(|i| Self::ALL.get(i).copied())
+    }
+
+    /// Pixel step the scopes analyse with.
+    pub fn step(self) -> usize {
+        match self {
+            Resolution::Full => 1,
+            Resolution::Half => 2,
+            Resolution::Quarter => 4,
+        }
+    }
+}
+
 /// Egui's Auto thresholds, evaluated against the available grid area in logical pixels.
 pub fn auto_grid(w: f32, h: f32) -> (usize, usize) {
     if w >= 640.0 && h >= 440.0 { (2, 2) }
@@ -145,6 +175,8 @@ pub struct Panel {
     pub layout: Layout,
     pub focus: Kind,
     pub readout: bool,
+    /// Working resolution of every pane (panel-wide).
+    pub resolution: Resolution,
     /// Resolved Auto grid, transient and not persisted.
     pub auto_grid: (usize, usize),
     pub slots: [Slot; MAX_SLOTS],
@@ -152,7 +184,7 @@ pub struct Panel {
 
 impl Default for Panel {
     fn default() -> Self {
-        Panel { layout: Layout::Grid2x2, focus: Kind::Waveform, readout: true, auto_grid: (1, 1), slots: std::array::from_fn(|i| Slot::new(Kind::CLASSIC[i % 4])) }
+        Panel { layout: Layout::Grid2x2, focus: Kind::Waveform, readout: true, resolution: Resolution::Half, auto_grid: (1, 1), slots: std::array::from_fn(|i| Slot::new(Kind::CLASSIC[i % 4])) }
     }
 }
 
@@ -167,7 +199,7 @@ impl Panel {
             "graticule": s.graticule, "hover": s.hover, "frequency_chroma": s.frequency_chroma,
             "clip_markers": s.clip_markers, "glow": s.glow, "lowpass": s.lowpass
         })).collect();
-        serde_json::json!({"layout": self.layout.index(), "focus": self.focus.index(), "readout": self.readout, "slots": slots}).to_string()
+        serde_json::json!({"layout": self.layout.index(), "focus": self.focus.index(), "readout": self.readout, "resolution": self.resolution.index(), "slots": slots}).to_string()
     }
 
     pub fn from_json(text: &str) -> Self {
@@ -176,6 +208,7 @@ impl Panel {
         if let Some(layout) = value["layout"].as_i64().and_then(|i| Layout::from_index(i as i32)) { panel.layout = layout; }
         if let Some(focus) = value["focus"].as_i64().and_then(|i| Kind::from_index(i as i32)) { panel.focus = focus; }
         panel.readout = value["readout"].as_bool().unwrap_or(true);
+        panel.resolution = value["resolution"].as_i64().and_then(|i| Resolution::from_index(i as i32)).unwrap_or_default();
         if let Some(slots) = value["slots"].as_array() {
             for (s, v) in panel.slots.iter_mut().zip(slots) {
                 if let Some(kind) = v["kind"].as_i64().and_then(|i| Kind::from_index(i as i32)) { s.kind = kind; }
@@ -263,9 +296,22 @@ impl Panel {
         }
     }
 
-    /// Pixel step the sampled picture must be made with: 1 while a frequency pane is visible.
-    pub fn sample_step(&self, fast: usize) -> usize {
-        self.prepare_settings(fast).effective_step()
+    /// Working resolution step: what the non-frequency panes analyse with, at rest and while
+    /// dragging.
+    pub fn step(&self) -> usize {
+        self.resolution.step()
+    }
+
+    /// A visible slot shows the frequency scope.
+    pub fn frequency_visible(&self) -> bool {
+        self.visible().iter().any(|s| s.kind == Kind::Frequency)
+    }
+
+    /// Pixel step the picture is read back with: 1 for Full or while a frequency pane is visible
+    /// (it measures the real picture), else the working resolution. Other panes still analyse at
+    /// [`Panel::step`] (see `rawgraph_scope_prep::analyze_panes_at`).
+    pub fn sample_step(&self) -> usize {
+        if self.frequency_visible() { 1 } else { self.step() }
     }
 }
 
@@ -356,15 +402,35 @@ mod tests {
     #[test]
     fn frequency_forces_every_pixel() {
         let mut p = Panel::default();
-        assert_eq!(p.sample_step(2), 2);
+        assert_eq!(p.resolution, Resolution::Half);
+        assert_eq!(p.sample_step(), 2);
         p.slots[1].kind = Kind::Frequency;
-        assert_eq!(p.sample_step(2), 1);
+        assert_eq!(p.sample_step(), 1, "Half + frequency");
+        assert_eq!(p.step(), 2, "the working resolution does not change");
+        p.resolution = Resolution::Quarter;
+        assert_eq!((p.sample_step(), p.step()), (1, 4), "Quarter + frequency");
         // Hidden frequency slot does not.
         p.layout = Layout::Single;
-        assert_eq!(p.sample_step(2), 2);
+        assert_eq!(p.sample_step(), 4);
+        p.resolution = Resolution::Full;
+        assert_eq!(p.sample_step(), 1, "Full");
+        p.resolution = Resolution::Half;
+        assert_eq!(p.sample_step(), 2);
         // Only the 2D flag of a frequency slot counts; mode flags of other kinds are ignored.
         let s = Panel::pane_settings(&Slot { freq_2d: true, ..Slot::new(Kind::Waveform) }, 1, false);
         assert!(!s.frequency_2d && !s.frequency);
+    }
+
+    #[test]
+    fn resolution_round_trips_and_old_json_means_half() {
+        for r in Resolution::ALL {
+            let panel = Panel { resolution: r, ..Panel::default() };
+            assert_eq!(Panel::from_json(&panel.to_json()).resolution, r);
+        }
+        assert_eq!(Panel::from_json(r#"{"layout":2,"readout":true,"slots":[]}"#).resolution, Resolution::Half);
+        assert_eq!(Panel::from_json("{}").resolution, Resolution::Half);
+        assert_eq!(Panel::from_json(r#"{"resolution":9}"#).resolution, Resolution::Half);
+        assert_eq!([Resolution::Full.step(), Resolution::Half.step(), Resolution::Quarter.step()], [1, 2, 4]);
     }
 
     #[test]

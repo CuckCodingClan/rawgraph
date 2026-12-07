@@ -364,8 +364,9 @@ impl Worker {
         match viewer.render(&nodes, 0.0, gpu_tone(tone())) {
             Ok(texture) => {
                 // SCOPES HOOK (GPU frames): the texture has no CPU copy, so the scopes get the
-                // display-encoded picture sampled on the GPU at every 2nd pixel (FAST_STEP), or at
-                // every pixel while a frequency scope is visible (it measures the real picture).
+                // display-encoded picture read back at the working resolution (every 1st / 2nd /
+                // 4th pixel), or at every pixel while a frequency scope is visible (it measures
+                // the real picture; the other panes then sub-sample to the working resolution).
                 let step = crate::scopes::sample_step();
                 match viewer.scope_samples(0.0, gpu_tone(tone()), step as u32) {
                     Ok(display) => crate::scopes::submit(display, step),
