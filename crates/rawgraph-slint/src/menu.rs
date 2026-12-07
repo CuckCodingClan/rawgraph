@@ -254,7 +254,7 @@ const ROW_H: f32 = 26.0;
 const SEP_H: f32 = 9.0;
 
 /// Label, id prefix and the (label, selected) choices of one window's display submenu.
-pub type DisplayChoices = (String, String, Vec<(String, bool)>);
+pub type DisplayChoices = (String, String, Vec<(String, bool, bool)>);
 
 /// What changes while the program runs: the saved workspaces, the active one and the display choices of the windows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -300,9 +300,11 @@ fn build(dynamic: &Dynamic) -> Vec<TopMenu> {
                     }
                     if i.id == "view.viewer-window" {
                         for (window, prefix, choices) in &dynamic.displays {
-                            for (n, (label, on)) in choices.iter().enumerate() {
+                            for (n, (label, on, enabled)) in choices.iter().enumerate() {
                                 let key = if n == 0 { "auto".to_owned() } else { (n - 1).to_string() };
-                                entries.push(row(format!("view.disp.{prefix}.{key}"), format!("{}{window} display: {label}", if *on { "✓ " } else { "" }), "", false));
+                                let mut entry = row(format!("view.disp.{prefix}.{key}"), format!("{}{window} display: {label}", if *on { "✓ " } else { "" }), "", false);
+                                entry.enabled = *enabled;
+                                entries.push(entry);
                             }
                         }
                     }
@@ -517,7 +519,7 @@ mod tests {
         let dynamic = Dynamic {
             saved: vec!["Grading".into()],
             active: Some("Grading".into()),
-            displays: vec![("Viewer".into(), "viewer".into(), vec![("Automatic".into(), true), ("DELL".into(), false)])],
+            displays: vec![("Viewer".into(), "viewer".into(), vec![("Automatic".into(), true, true), ("DELL".into(), false, true)])],
         };
         let menus = build(&dynamic);
         let view = menus.iter().find(|m| m.title == "View").unwrap();

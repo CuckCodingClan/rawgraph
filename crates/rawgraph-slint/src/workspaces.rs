@@ -300,15 +300,18 @@ fn refresh_rows(ui: &MainWindow, store: &WorkspaceStore) {
 fn dynamic_of(s: &Ws, monitors: &[MonitorInfo]) -> Dynamic {
     let mut displays = Vec::new();
     for role in [WindowRole::Viewer, WindowRole::Scopes] {
-        if !is_open(s, role) {
-            continue;
-        }
+        if role == WindowRole::Scopes && !is_open(s, role) { continue; }
         let target = s.intent.target(role);
-        let mut choices = vec![("Automatic".to_owned(), matches!(target, Some(DisplayTarget::Slot(_))))];
+        let main = s.ui.upgrade().and_then(|ui| display_profile::monitor_of_window(ui.window()));
+        let feed = crate::clean_feed::fullscreen_monitor();
+        let occupied = model::occupied(monitors, main.as_deref(), None, None, feed.as_deref(), role);
+        let actual = s.viewer.as_ref().and_then(|v| display_profile::monitor_of_window(v.window.window()));
+        let mut choices = vec![("Automatic".to_owned(), matches!(target, Some(DisplayTarget::Slot(_))), role == WindowRole::Scopes)];
         for (n, m) in monitors.iter().enumerate() {
-            let on = matches!(target, Some(DisplayTarget::Display(d)) if d.is_exactly(m));
-            // Numbered and with position: identical monitors ("Generic PnP Monitor") stay distinguishable.
-            choices.push((format!("{}: {} ({} x {} at {}, {})", n + 1, m.name, m.rect[2], m.rect[3], m.rect[0], m.rect[1]), on));
+            let on = if role == WindowRole::Viewer { actual.as_deref() == Some(m.id.as_str()) } else { matches!(target, Some(DisplayTarget::Display(d)) if d.is_exactly(m)) };
+            let reason = if role == WindowRole::Viewer { occupied[n].2 } else { None };
+            let note = reason.map_or_else(String::new, |r| format!(" · {r}"));
+            choices.push((format!("{}: {} ({} x {} at {}, {}){}", n + 1, m.name, m.rect[2], m.rect[3], m.rect[0], m.rect[1], note), on, reason.is_none()));
         }
         displays.push((role.label().to_owned(), role_prefix(role).to_owned(), choices));
     }
@@ -925,7 +928,17 @@ fn apply_spec(state: &State, spec: &WorkspaceSpec, panels: bool) {
 
 fn apply_key(state: &State, key: &str) {
     let Some(ui) = ui_of(state) else { return };
-    let spec = state.try_borrow().ok().and_then(|s| s.store.resolve(key));
+    let spec = state.try_borrow().ok().and_then(|s| {
+        let mut spec = s.store.resolve(key)?;
+        if Preset::from_key(key).is_some() {
+            if let Some(target) = s.store.preferred_target(WindowRole::Viewer) {
+                if let Some(window) = spec.windows.iter_mut().find(|w| w.role == WindowRole::Viewer) {
+                    window.target = target.clone();
+                }
+            }
+        }
+        Some(spec)
+    });
     match spec {
         Some(spec) => {
             apply_spec(state, &spec, true);
@@ -1309,14 +1322,22 @@ pub fn run_dynamic(ui: &MainWindow, d: Dyn) {
                 say(ui, "That display is not connected any more");
                 return;
             }
+            if role == WindowRole::Viewer {
+                let main = display_profile::monitor_of_window(ui.window());
+                let feed = crate::clean_feed::fullscreen_monitor();
+                let rows = model::occupied(&monitors, main.as_deref(), None, None, feed.as_deref(), role);
+                if index.and_then(|i| rows.get(i)).is_none_or(|r| r.2.is_some()) {
+                    say(ui, "That display is occupied or unavailable");
+                    return;
+                }
+            }
             {
                 let Ok(mut s) = state.try_borrow_mut() else { return };
                 s.store.prefer(role, target.clone());
-                if s.intent.has(role) {
-                    let t = target.unwrap_or_else(|| s.intent.default_target(role));
-                    s.intent.set(role, t);
-                }
+                let t = target.unwrap_or_else(|| s.intent.default_target(role));
+                s.intent.set(role, t);
             }
+            ensure_window(&state, ui, role);
             save_store(&state);
             reconcile(&state);
             refresh_menu(&state, ui);

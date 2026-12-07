@@ -60,6 +60,14 @@ pub fn is_open() -> bool {
     with_state(|s| s.feed.is_some()).unwrap_or(false)
 }
 
+/// The display of the fullscreen clean feed, if open.
+pub fn fullscreen_monitor() -> Option<String> {
+    with_state(|s| s.feed.as_ref().and_then(|f| {
+        let w = f.window.window();
+        if w.is_fullscreen() { display_profile::monitor_of_window(w) } else { None }
+    })).flatten()
+}
+
 /// The display the clean feed window really sits on, while it is open.
 pub fn current_monitor() -> Option<String> {
     with_state(|s| s.feed.as_ref().and_then(|f| display_profile::monitor_of_window(f.window.window()))).flatten()
