@@ -82,7 +82,7 @@ component PanelToggle inherits Rectangle {
 
 // Heights of the right column's panels (filled by `distribute-right`) and of the left column's (`split-left`);
 // both are implemented in src/layout.rs.
-export struct FeedMonitor { id: string, label: string }
+export struct FeedMonitor { id: string, label: string, enabled: bool, note: string, current: bool }
 export struct RightColumn { controls: length, scopes: length }
 export struct LeftColumn { meta: length, gallery: length }
 
@@ -140,6 +140,8 @@ export component MainWindow inherits Window {
     callback set-panel-max(int, float);
     // Panel index as in layout.rs: 0 Gallery, 1 Scopes, 2 Metadata, 3 Controls.
     in property <[FeedMonitor]> feed-monitors;
+    in property <bool> feed-default-enabled;
+    in property <bool> feed-has-free;
     in property <bool> feed-open;
     // The viewer lives in a window of its own (src/workspaces.rs): the graph takes the whole body of this window.
     in property <bool> viewer-detached;
@@ -253,11 +255,13 @@ export component MainWindow inherits Window {
                             border-color: Theme.line;
                             VerticalLayout {
                                 padding: 4px;
-                                Row { text: "Open default display"; clicked => { root.feed-select(""); feed-popup.close(); } }
+                                Row { text: "Open default display"; dimmed: !root.feed-default-enabled; clicked => { if root.feed-default-enabled { root.feed-select(""); feed-popup.close(); } } }
                                 if root.feed-open: Row { text: "Close clean feed"; clicked => { root.feed-close(); feed-popup.close(); } }
+                                if !root.feed-has-free: Row { text: "No free display (connect another one)"; dimmed: true; }
                                 for monitor in root.feed-monitors: Row {
-                                    text: monitor.label;
-                                    clicked => { root.feed-select(monitor.id); feed-popup.close(); }
+                                    text: (monitor.current ? "✓ " : "") + monitor.label + monitor.note;
+                                    dimmed: !monitor.enabled;
+                                    clicked => { if monitor.enabled { root.feed-select(monitor.id); feed-popup.close(); } }
                                 }
                             }
                         }

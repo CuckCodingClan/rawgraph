@@ -12,8 +12,14 @@ use crate::workspace_model::WindowRole;
 use crate::workspaces::{hub_close, hub_force, hub_open, hub_set_profile, hub_sync};
 use crate::{CleanFeedWindow, FeedMonitor, MainWindow, Shared};
 
-fn default_monitor(monitors: &[MonitorInfo]) -> Option<&MonitorInfo> {
-    monitors.iter().find(|m| !m.primary).or_else(|| monitors.iter().find(|m| m.primary)).or_else(|| monitors.first())
+fn default_monitor<'a>(monitors: &'a [MonitorInfo], choices: &[(String, String, Option<&'static str>)]) -> Option<&'a MonitorInfo> {
+    monitors.iter().find(|m| !m.primary && choices.iter().any(|(id, _, reason)| id == &m.id && reason.is_none()))
+}
+
+fn choices(ui: &MainWindow, monitors: &[MonitorInfo]) -> Vec<(String, String, Option<&'static str>)> {
+    let main = display_profile::monitor_of_window(ui.window());
+    let viewer = crate::workspaces::fullscreen_viewer_monitor();
+    crate::workspace_model::occupied(monitors, main.as_deref(), viewer.as_deref(), None, None, WindowRole::CleanFeed)
 }
 
 struct Feed {
@@ -111,7 +117,14 @@ fn open(state: &State, id: &str) {
 /// `fullscreen`: `None` = the rule of the menu (a chosen or non-primary display is fullscreen).
 fn open_with(state: &State, id: &str, fullscreen: Option<bool>, fit: Option<(f32, u32)>) {
     let monitors = display_profile::monitors();
-    let chosen = if id.is_empty() { default_monitor(&monitors) } else { monitors.iter().find(|m| m.id == id) };
+    let ui = state.borrow().ui.upgrade();
+    let rows = ui.as_ref().map(|ui| choices(ui, &monitors)).unwrap_or_default();
+    // Workspace restoration has its own placement rules; only direct menu choices are filtered here.
+    let chosen = if id.is_empty() { default_monitor(&monitors, &rows) } else { monitors.iter().find(|m| m.id == id) };
+    if fullscreen.is_none() && (chosen.is_none() || chosen.is_some_and(|m| rows.iter().any(|(id, _, reason)| id == &m.id && reason.is_some()))) {
+        if let Some(ui) = ui { ui.set_status("No free display (connect another one)".into()); }
+        return;
+    }
     if !id.is_empty() && chosen.is_none() {
         if let Some(ui) = state.borrow().ui.upgrade() { ui.set_status("Clean feed display is unavailable".into()); }
         return;
@@ -178,7 +191,15 @@ pub fn install(ui: &MainWindow, ctx: Shared, layout: Rc<RefCell<LayoutState>>, p
         let weak = ui.as_weak();
         move || {
             if let Some(ui) = weak.upgrade() {
-                let rows = display_profile::monitors().into_iter().map(|m| FeedMonitor {
+                let monitors = display_profile::monitors();
+                let choices = choices(&ui, &monitors);
+                let current = current_monitor();
+                ui.set_feed_default_enabled(default_monitor(&monitors, &choices).is_some());
+                ui.set_feed_has_free(choices.iter().any(|(_, _, reason)| reason.is_none()));
+                let rows = monitors.into_iter().zip(choices).map(|(m, (_, _, reason))| FeedMonitor {
+                    current: current.as_deref() == Some(m.id.as_str()),
+                    enabled: reason.is_none(),
+                    note: reason.map_or_else(String::new, |r| format!(" · {r}")).into(),
                     id: m.id.into(),
                     label: format!("{} · {} × {}{}", m.name, m.rect[2], m.rect[3], if m.primary { " · primary" } else { "" }).into(),
                 }).collect::<Vec<_>>();
@@ -222,10 +243,13 @@ mod tests {
     }
 
     #[test]
-    fn default_prefers_non_primary_then_primary() {
+    fn default_prefers_free_non_primary() {
         let displays = vec![monitor("primary", true), monitor("secondary", false)];
-        assert_eq!(default_monitor(&displays).unwrap().id, "secondary");
-        assert_eq!(default_monitor(&displays[..1]).unwrap().id, "primary");
-        assert!(default_monitor(&[]).is_none());
+        let free = crate::workspace_model::occupied(&displays, Some("primary"), None, None, None, WindowRole::CleanFeed);
+        assert_eq!(default_monitor(&displays, &free).unwrap().id, "secondary");
+        let blocked = crate::workspace_model::occupied(&displays, Some("primary"), Some("secondary"), None, None, WindowRole::CleanFeed);
+        assert!(default_monitor(&displays, &blocked).is_none());
+        assert!(default_monitor(&displays[..1], &free).is_none());
+        assert!(default_monitor(&[], &[]).is_none());
     }
 }

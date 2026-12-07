@@ -1268,6 +1268,14 @@ fn active_state() -> Option<State> {
     ACTIVE.with(|a| a.borrow().as_ref().and_then(RcWeak::upgrade))
 }
 
+/// Display occupied by the fullscreen detached viewer, if any.
+pub fn fullscreen_viewer_monitor() -> Option<String> {
+    let state = active_state()?;
+    let s = state.try_borrow().ok()?;
+    let window = s.viewer.as_ref()?.window.window();
+    if window.is_fullscreen() { display_profile::monitor_of_window(window) } else { None }
+}
+
 /// Whether the Scopes window or the detached viewer has the keyboard focus (both are RawGraph: the clean
 /// feed stays visible while the user works in them).
 pub fn aux_focused() -> bool {
