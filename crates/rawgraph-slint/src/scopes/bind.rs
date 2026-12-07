@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rawgraph_scope_prep::{HistogramMode, ParadeMode, ScaleKind, WaveformMode};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
-use super::layout::{Kind, Layout, Panel};
+use super::layout::{Kind, Layout, Panel, Resolution};
 use super::view::{self, Frame, PaneView};
 use super::{needs_resample, spawn_thread, Shared};
 use crate::{MainWindow, ReadoutSpan, ScopeSlot, ScopesState};
@@ -94,6 +94,7 @@ fn show(ui: &MainWindow, mut frame: Frame) {
     let (cols, rows) = frame.panel.grid();
     st.set_focus(frame.panel.focus.index());
     st.set_show_readout(frame.panel.readout);
+    st.set_resolution(frame.panel.resolution.index());
     st.set_layout(frame.panel.layout.index());
     st.set_cols(cols as i32);
     st.set_rows(rows as i32);
@@ -153,7 +154,7 @@ fn transition(panel: &Panel) -> Frame {
 
 /// A layout change or changed visible analysis settings requires fresh analysis.
 pub(super) fn needs_reanalysis(before: &Panel, after: &Panel) -> bool {
-    before.layout != after.layout || before.grid() != after.grid() || before.visible().iter().zip(after.visible()).any(|(a, b)| super::layout::needs_reanalysis(a, &b))
+    before.layout != after.layout || before.resolution != after.resolution || before.grid() != after.grid() || before.visible().iter().zip(after.visible()).any(|(a, b)| super::layout::needs_reanalysis(a, &b))
 }
 
 /// Applies `change` to the panel, shows the new arrangement and schedules its update.
@@ -271,6 +272,14 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
         let (shared, weak) = (shared.clone(), ui.as_weak());
         move |on| {
             if let Some(ui) = weak.upgrade() { update(&ui, &shared, |p| p.readout = on); }
+        }
+    });
+    st.on_set_resolution({
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        move |i| {
+            if let (Some(ui), Some(r)) = (weak.upgrade(), Resolution::from_index(i)) {
+                update(&ui, &shared, |p| p.resolution = r);
+            }
         }
     });
     st.on_set_layout({

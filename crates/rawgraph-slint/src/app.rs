@@ -405,6 +405,8 @@ impl App {
         let resolved = self.resolved(g, node, image);
         let shown = resolved.as_ref().unwrap_or(n);
         let choice = |name: &str| shown.choice(name, image);
+        // White Balance: the Temperature and Tint rows always show what is in effect for this image.
+        let wb = self.wb_state();
         let mut rows = Vec::new();
         let mut wheel = None;
         for s in n.param_specs().into_iter().filter(|s| !controls::hidden(kind, s.name, &choice) && !controls::section_param(kind, s.name)) {
@@ -416,6 +418,17 @@ impl App {
                 }
             }
             let mut row = param_row(shown, s, image, None);
+            if let Some((_, (kelvin, tint))) = wb {
+                let v = match s.name {
+                    "temperature" => Some(kelvin),
+                    "tint" => Some(tint),
+                    _ => None,
+                };
+                if let Some(v) = v {
+                    row.value = v;
+                    row.text = controls::format_value(v);
+                }
+            }
             row.interpolated = resolved.is_some() && (shown.param(s.name, image) - n.param(s.name, image)).abs() > 1e-6;
             rows.push(row);
         }
@@ -494,8 +507,31 @@ impl App {
         let rows = self.params();
         let row = rows.get(index)?;
         let scale = if row.scale == 0.0 { 1.0 } else { row.scale };
-        self.set_param(row.name, shown / scale)?;
+        match self.wb_state().filter(|_| matches!(row.name, "temperature" | "tint")) {
+            // White Balance outside Custom: the shown values become the node's own, the mode becomes
+            // Custom, then the edit applies (one undo step).
+            Some((mode, target)) => self.set_params(&controls::wb_slider_edit(mode, target, row.name, shown / scale))?,
+            None => vec![self.set_param(row.name, shown / scale)?],
+        };
         Some(self.params().into_iter().nth(index))
+    }
+
+    /// (mode, (kelvin, tint) in effect for the current image) of the selected White Balance node.
+    pub fn wb_state(&self) -> Option<(usize, (f32, f32))> {
+        let (g, node, image) = (self.graph()?, self.node?, self.image?);
+        let stored = g.node(node).filter(|n| n.kind == NodeKind::Develop)?;
+        let resolved = self.resolved(g, node, image);
+        let n = resolved.as_ref().unwrap_or(stored);
+        let capture = self.project.as_ref()?.image(image).map(|e| e.capture.clone());
+        Some((n.choice("wb", image), rawgraph_core::wb_target(n, image, capture.as_ref())))
+    }
+
+    /// A click on a mode of the White Balance icon row (`mode` is the stored `wb` choice). One edit, one
+    /// undo step; Custom starts from the values shown before. `false` when nothing changed.
+    pub fn pick_wb_mode(&mut self, picked: usize) -> bool {
+        let Some((mode, shown)) = self.wb_state() else { return false };
+        let Some(items) = controls::wb_mode_pick(mode, shown, picked) else { return false };
+        self.set_params(&items).is_some()
     }
 
     /// Sets one parameter for the current image (all images in All mode); the node clamps it.

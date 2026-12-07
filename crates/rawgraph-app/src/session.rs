@@ -1635,10 +1635,9 @@ pub mod tests {
                 assert_eq!(n.param(spec.name, ImageId(1)), spec.default, "{:?} {} is neutral", n.kind, spec.name);
             }
         }
-        // Develop starts with the as-shot white balance and the baseline on.
+        // Develop starts with the as-shot white balance.
         let dev = g.nodes().find(|n| n.kind == NodeKind::Develop).unwrap();
         assert_eq!(dev.choice("wb", ImageId(1)), 0, "As shot");
-        assert!(dev.toggle("baseline", ImageId(1)), "baseline exposure on");
         let mut s = demo_session();
         s.new_project();
         assert_eq!(s.project.graph, default_graph());

@@ -30,4 +30,6 @@ in `crates/rawgraph-app/src/icons.rs`) and live colour swatches. They depend on 
 ## Notes
 
 - The pin/unpin pair is two files; `unpin.svg` is `pin.svg` plus a slash.
+- `wb-*.svg` (as-shot, daylight, cloudy, shade, tungsten, fluorescent, flash, custom) are the modes of the
+  White Balance icon row in the Slint Controls.
 - Icons are rasterised once per size and cached as textures (24 px at 1x, 48 px at 2x, ...).

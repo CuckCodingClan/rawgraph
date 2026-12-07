@@ -9,7 +9,7 @@ pub mod render;
 pub mod style;
 
 pub use prepare::{
-    analyze_panes, prepare_frequency, PreparedFrequency, prepare, PrepareSettings, PreparedHistogram, PreparedScopes, PreparedTrace, HISTOGRAM_BINS,
+    analyze_panes, analyze_panes_at, prepare_frequency, PreparedFrequency, prepare, PrepareSettings, PreparedHistogram, PreparedScopes, PreparedTrace, HISTOGRAM_BINS,
     PARADE_COLUMNS, PARADE_LEVELS, VECTORSCOPE_SIZE, WAVEFORM_COLUMNS, WAVEFORM_LEVELS,
 };
 pub use rawgraph_scopes::{ClipStats, ParadeMode};

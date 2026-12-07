@@ -270,7 +270,7 @@ mod tests {
 
     fn frame(panel: &Panel, w: u32) -> Frame {
         let img = patterns::color_bars(w, 64, 0.75);
-        frame_from(panel, &analyze_panes(&img, &panel.prepare_settings(panel.sample_step(2)), false))
+        frame_from(panel, &analyze_panes(&img, &panel.prepare_settings(panel.step()), false))
     }
 
     #[test]
