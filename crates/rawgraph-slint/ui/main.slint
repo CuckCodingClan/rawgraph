@@ -6,7 +6,7 @@ import { ProjectManager, ProjectsState } from "projects.slint";
 import { Controls, ControlsState } from "controls.slint";
 import { DropdownLogic } from "dropdown.slint";
 import { Viewer, ViewerLogic } from "viewer.slint";
-import { CropState, BrushState } from "viewer_overlay.slint";
+import { CropState, BrushState, HandlesState, HandlePoint } from "viewer_overlay.slint";
 import { ScopesPanel, ScopesState } from "scopes.slint";
 import { ScopeSlot, ReadoutSpan } from "scope_parts.slint";
 import { AppMenuBar, TopMenu, TopMenuItem } from "menubar.slint";
@@ -31,7 +31,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { WorkspaceState, BrushState, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey }
+export { WorkspaceState, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey }
 
 component Row inherits Rectangle {
     in property <string> text;

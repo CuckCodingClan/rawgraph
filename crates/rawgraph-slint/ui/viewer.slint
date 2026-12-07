@@ -1,6 +1,6 @@
 import { Theme } from "types.slint";
 import { Icons, IconButton } from "widgets.slint";
-import { CropOverlay, CropState, BrushState, BrushCursor } from "viewer_overlay.slint";
+import { CropOverlay, CropState, BrushState, BrushCursor, HandlesState, HandlesOverlay } from "viewer_overlay.slint";
 import { RefRectOverlay, TimelapseState } from "timelapse.slint";
 
 // Rules that live in Rust (src/viewer.rs). Scales are logical px per photo pixel.
@@ -98,6 +98,8 @@ export component Viewer inherits Rectangle {
         }
     }
     changed image-id => { root.fit-view(); }
+    changed pw => { HandlesState.frame(root.pw, root.ph); }
+    changed ph => { HandlesState.frame(root.pw, root.ph); }
 
     // Alt was held when the brush stroke started (Alt flips paint / erase).
     property <bool> brush-alt;
@@ -105,6 +107,10 @@ export component Viewer inherits Rectangle {
     function tool-event(kind: int) {
         if BrushState.active {
             BrushState.drag(kind, ta.mouse-x / 1px, ta.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px);
+            return;
+        }
+        if HandlesState.points.length > 0 {
+            HandlesState.drag(kind, ta.mouse-x / 1px, ta.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px);
             return;
         }
         if TimelapseState.rect-edit {
@@ -209,7 +215,7 @@ export component Viewer inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: BrushState.active ? MouseCursor.crosshair : TimelapseState.rect-edit ? (TimelapseState.rect-hot >= 0 ? root.tool-cursor(TimelapseState.rect-hot) : MouseCursor.crosshair) : CropState.active && CropState.hot >= 0 ? root.tool-cursor(CropState.hot) : self.pressed && root.dragged ? MouseCursor.grabbing : root.fitted ? MouseCursor.default : MouseCursor.grab;
+        mouse-cursor: BrushState.active ? MouseCursor.crosshair : HandlesState.hot >= 0 ? MouseCursor.pointer : TimelapseState.rect-edit ? (TimelapseState.rect-hot >= 0 ? root.tool-cursor(TimelapseState.rect-hot) : MouseCursor.crosshair) : CropState.active && CropState.hot >= 0 ? root.tool-cursor(CropState.hot) : self.pressed && root.dragged ? MouseCursor.grabbing : root.fitted ? MouseCursor.default : MouseCursor.grab;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
                 root.start-x = root.eff-pan-x;
@@ -224,6 +230,11 @@ export component Viewer inherits Rectangle {
                     root.tool-drag = true;
                     root.dragged = true;
                     root.brush-alt = event.modifiers.alt;
+                }
+                // Handles of a Gradient / Vignette / Motion Blur node take a press on a knob.
+                if event.button == PointerEventButton.left && HandlesState.points.length > 0 && HandlesState.grab(self.mouse-x / 1px, self.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px) {
+                    root.tool-drag = true;
+                    root.dragged = true;
                 }
                 // The crop tool takes a press on one of its handles (or inside a smaller crop): no pan, no click-zoom.
                 if event.button == PointerEventButton.left && CropState.active && CropState.grab(self.mouse-x / 1px, self.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px) {
@@ -258,7 +269,7 @@ export component Viewer inherits Rectangle {
                     root.pan-x = root.start-x + dx;
                     root.pan-y = root.start-y + dy;
                 }
-            } else if CropState.active || TimelapseState.rect-edit {
+            } else if CropState.active || TimelapseState.rect-edit || HandlesState.points.length > 0 {
                 root.tool-event(3);
             }
         }
@@ -403,6 +414,16 @@ export component Viewer inherits Rectangle {
         ih: root.img-h;
         pw: root.pw;
         ph: root.ph;
+    }
+    HandlesOverlay {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        ix: root.img-x;
+        iy: root.img-y;
+        iw: root.img-w;
+        ih: root.img-h;
     }
     BrushCursor {
         x: 0px;

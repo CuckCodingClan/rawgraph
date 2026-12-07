@@ -8,6 +8,8 @@ mod controls;
 mod crop;
 mod brush;
 mod brush_logic;
+mod handles;
+mod handles_logic;
 mod crop_logic;
 mod curve_logic;
 pub mod display_profile;
@@ -198,6 +200,7 @@ fn refresh_params(ui: &MainWindow, app: &App) {
     ui.set_params(ModelRc::new(VecModel::from(items)));
     editors::refresh(ui, app);
     crop::refresh(ui, app);
+    handles::refresh(ui, app);
     source_controls::refresh(ui, app);
     timelapse::refresh(ui, app);
     let mode = app.mode_info();
@@ -1196,6 +1199,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     editors::wire(&ui, &ctx);
     crop::wire(&ui, &ctx);
     brush::wire(&ui, &ctx);
+    handles::wire(&ui, &ctx);
     overlay::wire(&ui, &ctx);
     viewer::wire(&ui);
     source_controls::wire(&ui, &ctx);

@@ -76,6 +76,44 @@ export component BrushCursor inherits Rectangle {
     }
 }
 
+// Knob of the on-image handles, in fractions of the picture.
+export struct HandlePoint {
+    fx: float,
+    fy: float,
+    center: bool,
+}
+
+// State of the on-image handles (src/handles.rs): Gradient / Vignette / Motion Blur nodes.
+export global HandlesState {
+    in property <[HandlePoint]> points;
+    // Knob under the pointer / being dragged; -1 none.
+    in property <int> hot: -1;
+    // x, y, photo rectangle. true: a knob was grabbed (the viewer does not pan).
+    callback grab(float, float, float, float, float, float) -> bool;
+    // kind 1 move, 2 release, 3 hover; x, y, photo rectangle.
+    callback drag(int, float, float, float, float, float, float);
+    // Picture size in pixels (the viewer reports it when the photo changes).
+    callback frame(float, float);
+}
+
+export component HandlesOverlay inherits Rectangle {
+    in property <length> ix;
+    in property <length> iy;
+    in property <length> iw;
+    in property <length> ih;
+    visible: HandlesState.points.length > 0 && root.iw > 0px;
+    for p[i] in HandlesState.points: Rectangle {
+        width: p.center ? 14px : 12px;
+        height: self.width;
+        x: root.ix + p.fx * root.iw - self.width / 2;
+        y: root.iy + p.fy * root.ih - self.height / 2;
+        border-radius: self.width / 2;
+        background: HandlesState.hot == i ? Theme.accent : #ffffffd9;
+        border-width: 2px;
+        border-color: #000000b0;
+    }
+}
+
 // Overlay layer of the viewer: draws tools on the photo. `ix, iy, iw, ih` is where the viewer draws
 // the photo (it follows zoom, pan and fit); everything here is placed from that rectangle. The layer
 // has no pointer handling of its own (the viewer's TouchArea routes events to the tool), except the
