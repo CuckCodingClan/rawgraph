@@ -91,6 +91,7 @@ export component AppMenuBar inherits Rectangle {
     in property <bool> show-scopes;
     in property <bool> show-metadata;
     in property <bool> show-controls;
+    in property <bool> show-timeline;
     in property <bool> feed-open;
     in property <bool> mask-on;
     in property <bool> scopes-window;
@@ -101,6 +102,7 @@ export component AppMenuBar inherits Rectangle {
             : id == "view.controls" ? root.show-controls
             : id == "view.metadata" ? root.show-metadata
             : id == "view.scopes" ? root.show-scopes
+            : id == "view.timeline" ? root.show-timeline
             : id == "view.clean-feed" ? root.feed-open
             : id == "view.missing-only" ? GalleryState.missing-only
             : id == "view.mask-overlay" ? root.mask-on
