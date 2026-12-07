@@ -193,6 +193,12 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |code| {
             let Some(ui) = weak.upgrade() else { return };
+            // The relink commands open a file dialog: they must not hold the context while it is open.
+            match gallery::menu_action(code) {
+                Some(MenuAction::Locate) => return crate::relink::locate_viewed(&ui, &ctx),
+                Some(MenuAction::RelinkFolder) => return crate::relink::open_folder(&ui, &ctx),
+                _ => {}
+            }
             let mut c = ctx.borrow_mut();
             match gallery::menu_action(code) {
                 Some(MenuAction::Command(cmd)) => {
@@ -200,7 +206,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 }
                 Some(MenuAction::Reveal) => reveal(&ui, &mut c),
                 Some(MenuAction::Remove) => remove_selected(&ui, &mut c),
-                None => {}
+                Some(MenuAction::Locate | MenuAction::RelinkFolder) | None => {}
             }
         }
     });

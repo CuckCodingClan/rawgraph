@@ -681,7 +681,8 @@ fn run_job(path: &Path, job: Job) -> Result<Done, String> {
         }
         Job::Import => {
             let Some(file) = rfd::FileDialog::new().set_title("Import project").add_filter("RawGraph project", &[PROJECT_EXTENSION]).pick_file() else { return cancelled() };
-            let (id, name) = import_from(&mut open()?, &file)?;
+            // An unfinished save beside the package is not a plain failure: the window offers the rollback.
+            let (id, name) = import_from(&mut open()?, &file).inspect_err(|_| crate::recovery::note_import_failure(&file))?;
             Ok(Done { select: Some(id), info: format!("Imported {name} into the library") })
         }
         Job::Export { id, name } => {
@@ -708,6 +709,9 @@ fn job_done(ui: &MainWindow, result: Result<Done, String>) {
         }
     });
     refresh_shared(ui);
+    if let Some(file) = crate::recovery::take_import_unfinished() {
+        crate::recovery::ask_unfinished(ui, file.clone(), crate::recovery::Retry::Import(file));
+    }
 }
 
 // ---- showing the state ----

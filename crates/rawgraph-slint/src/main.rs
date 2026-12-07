@@ -1,5 +1,6 @@
 mod app;
 mod capture;
+mod clock;
 mod vcam;
 mod clean_feed;
 mod collection;
@@ -35,7 +36,10 @@ mod overlay;
 mod panels;
 mod provider;
 mod projects;
+mod recovery;
+mod relink;
 mod render;
+mod revisions;
 mod scopes;
 mod settings;
 mod shortcuts;
@@ -44,6 +48,7 @@ mod source_controls;
 mod statusbar;
 mod thumbs;
 mod viewer;
+mod xmp;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -1163,6 +1168,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     viewer::wire(&ui);
     source_controls::wire(&ui, &ctx);
     export_nodes::wire(&ui, &ctx);
+    relink::install(&ui, &ctx);
+    let _xmp_timer = xmp::install(&ui, &ctx);
+    let _history_timer = revisions::install(&ui, &ctx);
+    let _recovery_timer = recovery::install(&ui, &ctx, &path);
     ui.window().on_close_requested({
         let ctx = ctx.clone();
         move || {
@@ -1200,7 +1209,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let _shot_timer = screenshot.map(|p| shot::install(&ui, p));
-    ui.run()?;
+    let ran = ui.run();
+    // A clean close (everything saved) removes this session's recovery copies; the lock goes either way.
+    recovery::shutdown(ctx.try_borrow().is_ok_and(|c| !c.app.dirty));
+    ran?;
     Ok(())
 }
 
