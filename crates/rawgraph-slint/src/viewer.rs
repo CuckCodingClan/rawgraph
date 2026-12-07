@@ -4,6 +4,22 @@
 //! `scale * dpr` is physical px per photo pixel and 100 % is `scale * dpr == 1`.
 //! Pan is the offset of the photo centre from the viewport centre, in logical px.
 
+/// Physical long-edge coverage of the drawn image.
+pub fn detail_coverage(shown: f32, scale: f32, dpr: f32) -> f32 {
+    (shown * scale * dpr).max(0.0)
+}
+
+/// Pick powers of two of the proxy limit, capped by native and GPU limits.
+pub fn detail_step(proxy: u32, shown: u32, wanted: f32, full: u32, limit: u32) -> Option<u32> {
+    let cap = full.min(limit);
+    if shown == 0 || !wanted.is_finite() || wanted <= shown as f32 * 1.1 || cap <= shown { return None; }
+    let mut size = proxy.max(1).min(cap);
+    while (size as f32) < wanted && size < cap {
+        size = size.saturating_mul(2).min(cap);
+    }
+    Some(size)
+}
+
 /// Highest magnification: 8 physical pixels per photo pixel.
 pub const MAX_PHYSICAL: f32 = 8.0;
 
@@ -131,6 +147,15 @@ pub fn readout(fitted: bool, scale: f32, dpr: f32, fit: f32, percent: bool) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detail_demand_steps_and_threshold() {
+        assert_eq!(detail_coverage(2500.0, 0.8, 2.0), 4000.0);
+        assert_eq!(detail_step(2560, 2560, 5000.0, 6000, 8192), Some(5120));
+        assert_eq!(detail_step(2560, 2560, 7000.0, 6000, 8192), Some(6000));
+        assert_eq!(detail_step(2560, 2000, 2200.0, 6000, 8192), None);
+        assert_eq!(detail_step(2560, 6000, 9000.0, 6000, 8192), None);
+    }
 
     #[test]
     fn pan_is_zero_when_photo_fits() {

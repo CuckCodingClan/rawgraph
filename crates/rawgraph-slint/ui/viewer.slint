@@ -6,6 +6,10 @@ import { RefRectOverlay, TimelapseState } from "timelapse.slint";
 // Rules that live in Rust (src/viewer.rs). Scales are logical px per photo pixel.
 export global ViewerLogic {
     in-out property <float> dpr: 1;
+    in-out property <float> detail-demand: 0;
+    in-out property <bool> detail-dragging: false;
+    in-out property <float> detail-zoom: 1;
+    in-out property <float> detail-shown: 0;
     // pan, view size, photo size, fit-shift -> pan
     pure callback clamp-pan(float, float, float, float) -> float;
     // Wheel navigation (egui accumulate_navigation): accumulator, dx, dy -> new accumulator / step (-1, 0, +1)
@@ -46,6 +50,10 @@ export component Viewer inherits Rectangle {
     in-out property <float> divider: 0.5;
     callback toggle-compare();
     callback leave-compare();
+    out property <float> detail-demand: max(root.img-w / 1px, root.img-h / 1px) * ViewerLogic.dpr;
+    out property <float> detail-zoom: root.zoom;
+    out property <float> detail-shown: max(root.pw, root.ph);
+    out property <bool> detail-dragging: root.down;
     background: Theme.viewer;
     clip: true;
 

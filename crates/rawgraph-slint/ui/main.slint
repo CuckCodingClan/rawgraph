@@ -317,7 +317,11 @@ export component MainWindow inherits Window {
                 width: root.centre-w;
                 height: parent.height;
                 clip: true;
-                Viewer {
+                view := Viewer {
+                    changed detail-demand => { ViewerLogic.detail-demand = self.detail-demand; }
+                    changed detail-zoom => { ViewerLogic.detail-zoom = self.detail-zoom; }
+                    changed detail-shown => { ViewerLogic.detail-shown = self.detail-shown; }
+                    changed detail-dragging => { ViewerLogic.detail-dragging = self.detail-dragging; }
                     visible: !root.viewer-detached;
                     x: 0px;
                     y: 0px;

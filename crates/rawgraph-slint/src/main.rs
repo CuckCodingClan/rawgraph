@@ -71,6 +71,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rawgraph_core::ImageId;
+use rawgraph_engine::ImageProvider;
 use rawgraph_project::library::Library;
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
@@ -885,6 +886,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     panels::wire(&ui, &ctx);
+
+    // Poll only cheap viewer geometry; wait for 150 ms of stable input before decoding.
+    let detail_timer = slint::Timer::default();
+    let mut previous = (0.0_f32, 0.0_f32, 0.0_f32, false);
+    let mut changed_at = std::time::Instant::now();
+    detail_timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), {
+        let weak = ui.as_weak();
+        let ctx = Rc::downgrade(&ctx);
+        move || {
+            let (Some(ui), Some(ctx)) = (weak.upgrade(), ctx.upgrade()) else { return };
+            let logic = ui.global::<ViewerLogic>();
+            let state = (logic.get_detail_demand(), logic.get_detail_zoom(), logic.get_detail_shown(), logic.get_detail_dragging());
+            if state != previous { previous = state; changed_at = std::time::Instant::now(); }
+            if state.3 || changed_at.elapsed() < Duration::from_millis(150) { return; }
+            let Ok(c) = ctx.try_borrow() else { return };
+            let (Some(g), Some(node)) = (c.app.graph(), c.app.node) else { return };
+            let Some(image) = capture::view_image(g, node, c.app.image, &c.provider) else { return };
+            let Some((w, h)) = c.provider.full_size(image) else { return };
+            if c.renderer.pending() && state.1 > 1.0005 { return; }
+            let wanted = viewer::detail_coverage(state.0, 1.0, 1.0);
+            let current = c.renderer.detail();
+            let next = if state.1 <= 1.0005 { None } else {
+                let requested = viewer::detail_step(provider::PROXY, state.2 as u32, wanted, w.max(h), c.renderer.max_texture());
+                match (requested, current) {
+                    (Some(size), Some(old)) if size <= old && wanted > state.2 * 1.1 => {
+                        Some(old.saturating_mul(2).min(w.max(h)).min(c.renderer.max_texture()))
+                    }
+                    (Some(size), _) => Some(size),
+                    (None, _) => current,
+                }
+            };
+            if next != current {
+                c.renderer.set_detail(next);
+                request_render(&c);
+            }
+        }
+    });
+    Box::leak(Box::new(detail_timer));
 
     // The rename logs' home is known before the last project is reopened (its interrupted-run check needs it).
     rename::set_root(path.parent().map(PathBuf::from));
