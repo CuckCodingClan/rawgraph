@@ -37,13 +37,14 @@ slint = { version = "=1.19.1", default-features = false, features = ["std", "bac
 # Device/Queue/Texture types are the same on both sides.
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan"] }
 pollster = "1"
+serde.workspace = true
 serde_json.workspace = true
 # Folder picker of the Source Controls (same crate and version as rawgraph-app).
 rfd = "0.18.0"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6.2"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

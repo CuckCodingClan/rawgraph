@@ -34,7 +34,32 @@ fn viewer_profile() -> &'static Mutex<DisplayProfile> {
     PROFILE.get_or_init(|| Mutex::new(DisplayProfile::srgb()))
 }
 
+static PROFILE_OVERRIDE: AtomicBool = AtomicBool::new(false);
+
+/// While the viewer lives in a window of its own the picture is made for THAT window's display: its profile replaces
+/// the main window's. `None` gives the main window's profile back.
+pub fn set_viewer_override(p: Option<DisplayProfile>) {
+    match p {
+        Some(p) => {
+            PROFILE_OVERRIDE.store(true, Ordering::SeqCst);
+            apply_viewer_profile(p);
+        }
+        None => {
+            if PROFILE_OVERRIDE.swap(false, Ordering::SeqCst) {
+                crate::display_profile::renotify();
+            }
+        }
+    }
+}
+
+/// The main window's profile (ignored while another window's profile is in use).
 pub fn set_viewer_profile(p: DisplayProfile) {
+    if !PROFILE_OVERRIDE.load(Ordering::SeqCst) {
+        apply_viewer_profile(p);
+    }
+}
+
+fn apply_viewer_profile(p: DisplayProfile) {
     {
         let mut current = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner);
         // The watcher reports the profile once at start (and on every poll that sees a change):
@@ -405,6 +430,7 @@ impl Renderer {
                                 if accept_stage(*shown, generation, 1, same) {
                                     *shown = (generation, 1);
                                     ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)));
+                                    crate::workspaces::mirror_viewer_now();
                                 }
                             });
                     }
@@ -431,6 +457,7 @@ impl Renderer {
                             if !accept_stage(*shown, generation, 2, same) { return; }
                             *shown = (generation, 2);
                             ui.set_mask_overlay(overlay.map_or_else(Image::default, |(w, h, px)| Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h))));
+                            crate::workspaces::mirror_viewer_now();
                         }
                         // A frame replaces an earlier render error, but never another message ("Saved", scan summaries).
                         let had_error = ui.get_status_warn();
@@ -449,6 +476,7 @@ impl Renderer {
                                         }
                                     }
                                     ui.set_photo(image);
+                                    crate::workspaces::mirror_viewer_now();
                                     crate::capture::note_view();
                                     crate::statusbar::frame_done(&ui, width, height, path, ms, None);
                                 }
@@ -460,6 +488,7 @@ impl Renderer {
                                     SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } });
                                 }
                                 ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height)));
+                                crate::workspaces::mirror_viewer_now();
                                 crate::capture::note_view();
                                 crate::statusbar::frame_done(&ui, width, height, path, ms, note.as_deref());
                             }
@@ -491,6 +520,11 @@ impl Renderer {
         *self.secondary.lock().unwrap_or_else(PoisonError::into_inner) = profile;
     }
 
+    /// Forget the last request: the next one renders even when nothing changed (a new window wants the picture).
+    pub fn invalidate(&self) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     pub fn clear_target(&self) {
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -499,6 +533,7 @@ impl Renderer {
         self.delivered.fetch_max(self.generation.load(Ordering::SeqCst), Ordering::SeqCst);
         if let Some(ui) = self.ui.upgrade() {
             ui.set_photo(Image::default());
+            crate::workspaces::mirror_viewer_now();
             crate::statusbar::frame_cleared(&ui);
         }
     }
@@ -540,10 +575,12 @@ impl Renderer {
                 crate::statusbar::frame_cleared(&ui);
                 // The tint belongs to the picture it was computed for.
                 ui.set_mask_overlay(Image::default());
+                crate::workspaces::mirror_viewer_now();
                 let gallery = ui.get_gallery();
                 let thumb = (0..gallery.row_count()).filter_map(|i| gallery.row_data(i)).find(|r| r.id as u64 == image.0 && r.has_thumb).map(|r| r.thumb);
                 if let Some(thumb) = thumb {
                     ui.set_photo(thumb);
+                    crate::workspaces::mirror_viewer_now();
                     *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 0);
                 } else {
                     let weak = self.ui.clone();
@@ -551,7 +588,7 @@ impl Renderer {
                     let stages = self.stages.clone();
                     slint::Timer::single_shot(std::time::Duration::from_millis(150), move || {
                         if *target.lock().unwrap_or_else(PoisonError::into_inner) == Some((node, image)) && *stages.lock().unwrap_or_else(PoisonError::into_inner) < (generation, 0) {
-                            if let Some(ui) = weak.upgrade() { ui.set_photo(Image::default()); }
+                            if let Some(ui) = weak.upgrade() { ui.set_photo(Image::default()); crate::workspaces::mirror_viewer_now(); }
                         }
                     });
                 }

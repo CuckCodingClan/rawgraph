@@ -15,6 +15,7 @@ import { SettingsWindow, SettingsState } from "settings.slint";
 import { RunExportWindow, ExportNodesState, ExportRow } from "export_nodes.slint";
 import { ShortcutsWindow, ShortcutsState, ShortcutRow } from "shortcuts.slint";
 import { ExportWindow, ExportReportWindow, ExportUi, ReportLine } from "export.slint";
+import { WorkspaceState, WorkspaceRow, SaveWorkspaceDialog, ManageWorkspacesDialog, ScopesWindow, ViewerWindow } from "workspace_dialogs.slint";
 import { XmpWindow, XmpBanner, XmpUi, RelinkMismatchWindow, RelinkFolderWindow, RelinkUi, RecoveryWindow, RecoveryUi, UnfinishedWindow, UnfinishedUi, HistoryWindow, HistoryUi, LibRow, RecoveryRow, HistoryRow } from "library_dialogs.slint";
 import { RenameWindow, RenameUi, RenameRow } from "rename.slint";
 import { Gallery } from "gallery.slint";
@@ -29,7 +30,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow }
+export { WorkspaceState, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow }
 
 component Row inherits Rectangle {
     in property <string> text;
@@ -124,6 +125,8 @@ export component MainWindow inherits Window {
     // Panel index as in layout.rs: 0 Gallery, 1 Scopes, 2 Metadata, 3 Controls.
     in property <[FeedMonitor]> feed-monitors;
     in property <bool> feed-open;
+    // The viewer lives in a window of its own (src/workspaces.rs): the graph takes the whole body of this window.
+    in property <bool> viewer-detached;
     callback feed-menu;
     callback feed-select(string);
     callback feed-close;
@@ -167,7 +170,7 @@ export component MainWindow inherits Window {
     property <length> gallery-w: root.show-gallery ? round((root.width * root.gallery-frac) / 1px) * 1px : 0px;
     property <length> right-w: root.right-visible ? round((root.width * root.right-frac) / 1px) * 1px : 0px;
     property <length> centre-w: max(0px, root.width - root.gallery-w - root.right-w);
-    property <length> graph-h: round((root.body-h * root.graph-frac) / 1px) * 1px;
+    property <length> graph-h: root.viewer-detached ? root.body-h : round((root.body-h * root.graph-frac) / 1px) * 1px;
     property <length> viewer-h: max(0px, root.body-h - root.graph-h);
     // Content heights come from the preferred height of the panels' inner layouts (they do not depend on the
     // panel height, so no binding loop).
@@ -203,6 +206,8 @@ export component MainWindow inherits Window {
                     show-controls: root.show-controls;
                     feed-open: root.feed-open;
                     mask-on: root.mask-on;
+                    scopes-window: WorkspaceState.scopes-window;
+                    viewer-window: WorkspaceState.viewer-window;
                     action(id) => { root.menu-action(id); }
                 }
                 // The status bar's home icon opens the project picker; no duplicate glyph here.
@@ -289,6 +294,7 @@ export component MainWindow inherits Window {
                 height: parent.height;
                 clip: true;
                 Viewer {
+                    visible: !root.viewer-detached;
                     x: 0px;
                     y: 0px;
                     width: parent.width;
@@ -392,7 +398,7 @@ export component MainWindow inherits Window {
                 height: parent.height;
                 dragged(d) => { root.drag-split(1, -d / max(1px, root.width)); }
             }
-            Splitter {
+            if !root.viewer-detached: Splitter {
                 bar-is-vertical: false;
                 x: root.gallery-w;
                 y: root.viewer-h - Theme.split-hit / 2;
@@ -451,6 +457,9 @@ export component MainWindow inherits Window {
     if ExportUi.report-open: ExportReportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     if RenameUi.open: RenameWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     if ExportNodesState.open: RunExportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    // View > Workspace (ui/workspace_dialogs.slint, src/workspaces.rs)
+    if WorkspaceState.save-open: SaveWorkspaceDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if WorkspaceState.manage-open: ManageWorkspacesDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
     // Library dialogs (ui/library_dialogs.slint): XMP import, History, Locate / Relink, crash recovery.
     if XmpUi.banner-count > 0 && !XmpUi.open: XmpBanner { x: (root.width - self.width) / 2; y: root.height - Theme.status-h - self.height - 10px; }
     if XmpUi.open: XmpWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
