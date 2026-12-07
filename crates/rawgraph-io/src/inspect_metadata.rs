@@ -166,7 +166,7 @@ fn decode_user_comment(bytes: &[u8], le: bool) -> Option<String> {
     if prefix == b"UNICODE\0" {
         let (le, text) = if text.starts_with(&[0xff, 0xfe]) { (true, &text[2..]) } else if text.starts_with(&[0xfe, 0xff]) { (false, &text[2..]) } else { (le, text) };
         if text.len() % 2 != 0 { return None; }
-        let units: Vec<u16> = text.chunks_exact(2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) }).take_while(|v| *v != 0).collect();
+        let units: Vec<u16> = text.as_chunks::<2>().0.iter().map(|&b| if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }).take_while(|v| *v != 0).collect();
         return String::from_utf16(&units).ok();
     }
     None
