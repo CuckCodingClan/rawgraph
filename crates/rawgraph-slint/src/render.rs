@@ -178,6 +178,18 @@ fn drop_after_render<T, E>(cancelled: bool, result: &Result<T, E>) -> bool {
     cancelled && result.is_err()
 }
 
+/// Status text of a failed render: engine jargon becomes a plain sentence. The provider's
+/// "File not found: <path>" (wrapped by the engine as "could not load image: ...") is shown as is.
+fn render_error_text(e: String, viewed: &str) -> String {
+    if let Some(at) = e.find("File not found: ") {
+        return e[at..].to_owned();
+    }
+    if e.contains("not part of the collection") {
+        return format!("This image is not in the collection of the {viewed} node (outside a Source folder, or filtered out on the way)");
+    }
+    e
+}
+
 fn accept_stage(shown: (u64, u8), generation: u64, stage: u8, same_target: bool) -> bool {
     same_target && (generation, stage) >= shown
 }
@@ -551,11 +563,7 @@ impl Renderer {
                             }
                             Err(e) => {
                                 // Engine wording ("not part of the collection at node N") is jargon: say what it means.
-                                let text = if e.contains("not part of the collection") {
-                                    format!("This image is not in the collection of the {viewed} node (outside a Source folder, or filtered out on the way)")
-                                } else {
-                                    e
-                                };
+                                let text = render_error_text(e, viewed);
                                 ui.set_status_warn(true);
                                 ui.set_status(text.into());
                             }
@@ -658,6 +666,15 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_file_gets_a_clear_message() {
+        let wrapped = "could not load image: File not found: /pics/a.nef".to_owned();
+        assert_eq!(render_error_text(wrapped, "Exposure"), "File not found: /pics/a.nef");
+        let text = render_error_text("this image is not part of the collection at node 3".to_owned(), "Source");
+        assert!(text.starts_with("This image is not in the collection of the Source node"));
+        assert_eq!(render_error_text("boom".to_owned(), "Source"), "boom");
+    }
 
     #[test]
     fn export_node_shows_the_codec_and_xmp_has_no_picture() {
