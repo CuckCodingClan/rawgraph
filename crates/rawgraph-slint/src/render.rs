@@ -267,7 +267,50 @@ impl GpuGate {
 enum Frame {
     /// A texture rendered on the GPU (`Send`; the `Image` is built on the UI thread).
     Gpu { texture: wgpu::Texture, secondary: Option<wgpu::Texture>, width: u32, height: u32 },
-    Cpu { width: u32, height: u32, rgba: Vec<u8>, secondary: Option<Vec<u8>>, note: Option<String> },
+    Cpu { width: u32, height: u32, rgba: Vec<u8>, secondary: Option<Vec<u8>>, note: Option<String>, codec: Option<String> },
+}
+
+/// What a viewed Export node shows: the picture after the export's codec.
+pub struct ExportFrame {
+    pub display: rawgraph_scopes::DisplayImage,
+    pub rgba: Vec<u8>,
+    /// e.g. "JPEG 92 %, 2048 px", or why the preview is not a real roundtrip.
+    pub note: Option<String>,
+}
+
+pub const XMP_NO_PREVIEW: &str = "XMP sidecar has no image preview";
+
+/// The picture of `node` when it is an Export node (egui `run_cpu`): `Ok(None)` for any other node
+/// (show the plain picture), `Err` for XMP (no picture) or a codec that failed.
+pub fn export_frame(graph: &Graph, node: NodeId, image: ImageId, buf: &rawgraph_core::ImageBuf, transform: DisplayTransform) -> Result<Option<ExportFrame>, String> {
+    let Some(n) = graph.node(node).filter(|n| n.kind == rawgraph_core::NodeKind::Export) else { return Ok(None) };
+    let spec = rawgraph_core::export_spec(n, image);
+    match rawgraph_batch::codec_preview(buf, &spec, transform) {
+        Ok(Some(p)) => {
+            let note = p.note.or_else(|| codec_summary(&spec));
+            Ok(Some(ExportFrame { rgba: p.image.to_rgba8(), display: p.image, note }))
+        }
+        Ok(None) => Err(XMP_NO_PREVIEW.into()),
+        Err(e) => Err(format!("Export preview: {e}")),
+    }
+}
+
+/// "JPEG 92 %, 2048 px" for a lossy format with a real roundtrip.
+fn codec_summary(spec: &rawgraph_core::ExportSpec) -> Option<String> {
+    use rawgraph_core::{ExportFileFormat as F, ExportSize};
+    let lossy = matches!(spec.format, F::Jpeg | F::Webp | F::Heic) && !(spec.format == F::Webp && spec.webp_lossless);
+    let mut parts = Vec::new();
+    if lossy {
+        parts.push(format!("{} {} %", spec.format.label(), spec.quality));
+    } else {
+        parts.push(spec.format.label().to_owned());
+    }
+    match spec.size {
+        ExportSize::LongEdge(n) => parts.push(format!("{n} px")),
+        ExportSize::Percent(p) if p < 100.0 => parts.push(format!("{p:.0} %")),
+        _ => {}
+    }
+    Some(parts.join(", "))
 }
 
 enum GpuOutcome {
@@ -288,7 +331,9 @@ struct Worker {
 impl Worker {
     fn render(&mut self, req: &Request, provider: &Provider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<(Frame, Path), String> {
         let mut note = None;
-        if self.viewer.is_some() && self.gate.usable() && !cpu_only() {
+        // A viewed Export node is shown through its codec: CPU only (egui `Export codec preview`).
+        let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
+        if self.viewer.is_some() && self.gate.usable() && !cpu_only() && !export_view {
             match self.render_gpu(req, provider, profile, secondary) {
                 GpuOutcome::Frame(f) => {
                     self.gate.success();
@@ -311,11 +356,20 @@ impl Worker {
 
     fn render_cpu(&mut self, req: &Request, provider: &Provider, note: Option<String>, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<Frame, String> {
         let img = self.eval.eval_image(&req.graph, req.node, req.image, provider, &req.cancel).map_err(|e| e.to_string())?;
-        let (display, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: tone() }.apply_with_rgba8(&img);
+        let transform = DisplayTransform { exposure_ev: 0.0, tone_map: tone() };
+        // A viewed Export node shows the picture through its export settings (egui parity).
+        let (display, mut rgba, codec) = match export_frame(&req.graph, req.node, req.image, &img, transform)? {
+            Some(f) => (f.display, f.rgba, f.note),
+            None => {
+                let (display, rgba) = transform.apply_with_rgba8(&img);
+                (display, rgba, None)
+            }
+        };
+        let (width, height) = (display.width, display.height);
         crate::scopes::submit(display, 1);
         let secondary = secondary_pixels(secondary, &rgba);
         profile.convert_srgb8(&mut rgba);
-        Ok(Frame::Cpu { width: img.width(), height: img.height(), rgba, secondary, note })
+        Ok(Frame::Cpu { width, height, rgba, secondary, note, codec })
     }
 
     fn render_gpu(&mut self, req: &Request, provider: &Provider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> GpuOutcome {
@@ -364,8 +418,9 @@ impl Worker {
         match viewer.render(&nodes, 0.0, gpu_tone(tone())) {
             Ok(texture) => {
                 // SCOPES HOOK (GPU frames): the texture has no CPU copy, so the scopes get the
-                // display-encoded picture sampled on the GPU at every 2nd pixel (FAST_STEP), or at
-                // every pixel while a frequency scope is visible (it measures the real picture).
+                // display-encoded picture read back at the working resolution (every 1st / 2nd /
+                // 4th pixel), or at every pixel while a frequency scope is visible (it measures
+                // the real picture; the other panes then sub-sample to the working resolution).
                 let step = crate::scopes::sample_step();
                 match viewer.scope_samples(0.0, gpu_tone(tone()), step as u32) {
                     Ok(display) => crate::scopes::submit(display, step),
@@ -419,7 +474,9 @@ impl Renderer {
                     let secondary = secondary_worker.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(crate::display_profile::effective);
                     // A Live Capture frame is small and arrives 30 times a second: no preview stage.
                     let live = provider.revision(req.image) & (1 << 63) != 0;
-                    if let Some(img) = (!live).then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten().filter(|_| !req.cancel.is_cancelled()) {
+                    // A viewed Export node is only shown through its codec: no plain preview stage.
+                    let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
+                    if let Some(img) = (!live && !export_view).then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten().filter(|_| !req.cancel.is_cancelled()) {
                             let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: tone() }.apply_with_rgba8(&img);
                             profile.convert_srgb8(&mut rgba);
                             let (w, h) = (img.width(), img.height());
@@ -478,11 +535,11 @@ impl Renderer {
                                     ui.set_photo(image);
                                     crate::workspaces::mirror_viewer_now();
                                     crate::capture::note_view();
-                                    crate::statusbar::frame_done(&ui, width, height, path, ms, None);
+                                    crate::statusbar::frame_done(&ui, width, height, path, ms, None, None);
                                 }
                                 Err(e) => ui.set_status(format!("GPU texture rejected by Slint: {e}").into()),
                             },
-                            Ok((Frame::Cpu { width, height, rgba, secondary, note }, path)) => {
+                            Ok((Frame::Cpu { width, height, rgba, secondary, note, codec }, path)) => {
                                 if let Some(pixels) = secondary {
                                     let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, width, height));
                                     SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } });
@@ -490,7 +547,7 @@ impl Renderer {
                                 ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height)));
                                 crate::workspaces::mirror_viewer_now();
                                 crate::capture::note_view();
-                                crate::statusbar::frame_done(&ui, width, height, path, ms, note.as_deref());
+                                crate::statusbar::frame_done(&ui, width, height, path, ms, note.as_deref(), codec.as_deref());
                             }
                             Err(e) => {
                                 // Engine wording ("not part of the collection at node N") is jargon: say what it means.
@@ -601,6 +658,32 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_node_shows_the_codec_and_xmp_has_no_picture() {
+        let pixels: Vec<f32> = (0..48 * 48).flat_map(|i| {
+            let (x, y) = ((i % 48) as f32 / 47.0, (i / 48) as f32 / 47.0);
+            [x * 0.9, y * 0.7, 0.5 * (x + y) * if (i % 7) == 0 { 0.2 } else { 1.0 }, 1.0]
+        }).collect();
+        let buf = rawgraph_core::ImageBuf::from_rgba(48, 48, pixels).unwrap();
+        let transform = DisplayTransform { exposure_ev: 0.0, tone_map: ToneMap::Aces2 };
+        let (plain, _) = transform.apply_with_rgba8(&buf);
+        let mut g = Graph::default();
+        let exp = g.add_node(rawgraph_core::NodeKind::Export, [0.0, 0.0]);
+        let blur = g.add_node(rawgraph_core::NodeKind::Exposure, [0.0, 0.0]);
+        assert!(export_frame(&g, blur, ImageId(1), &buf, transform).unwrap().is_none(), "other nodes show the plain picture");
+        g.node_mut(exp).unwrap().set_param("format", ImageId(1), 0.0);
+        g.node_mut(exp).unwrap().set_param("quality", ImageId(1), 10.0);
+        let jpeg = export_frame(&g, exp, ImageId(1), &buf, transform).unwrap().unwrap();
+        assert_ne!(jpeg.display, plain, "JPEG 10 differs from the plain picture");
+        assert_eq!(jpeg.rgba.len(), 48 * 48 * 4);
+        assert_eq!(jpeg.note.as_deref(), Some("JPEG 10 %"));
+        g.node_mut(exp).unwrap().set_param("quality", ImageId(1), 95.0);
+        let better = export_frame(&g, exp, ImageId(1), &buf, transform).unwrap().unwrap();
+        assert_ne!(better.display, jpeg.display, "the quality setting reaches the frame");
+        g.node_mut(exp).unwrap().set_param("format", ImageId(1), 7.0);
+        assert_eq!(export_frame(&g, exp, ImageId(1), &buf, transform).err().as_deref(), Some(XMP_NO_PREVIEW));
+    }
 
     #[test]
     fn a_repeated_request_is_dropped_but_any_change_renders() {

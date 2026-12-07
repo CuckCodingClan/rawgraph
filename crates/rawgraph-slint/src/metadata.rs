@@ -434,20 +434,6 @@ impl Reader {
     }
 }
 
-/// Lines of the compact capture info under the gallery: (name, details…). Only known facts.
-pub fn capture_lines(entry: &ImageEntry) -> Vec<String> {
-    let c = &entry.capture;
-    let mut out = vec![entry.file_name()];
-    if let Some(t) = exposure_text(c) {
-        out.push(t);
-    }
-    out.push(ev100_text(c).map_or_else(|| "EV100 unknown".to_owned(), |v| format!("EV100 {v} (derived)")));
-    if c.flash_fired == Some(true) {
-        out.push("Flash fired".to_owned());
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,16 +633,5 @@ mod tests {
         st.request_at(&file, t0 + RECHECK * 2);
         assert_eq!(wait(&mut st).as_deref(), Some(file.as_path()), "a changed file is noticed");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn capture_lines_only_known_facts() {
-        let lines = capture_lines(&entry(CaptureInfo::default()));
-        assert_eq!(lines, ["IMG_0001.CR3", "EV100 unknown"]);
-        let c = CaptureInfo { iso: Some(100.0), shutter_s: Some(1.0 / 125.0), aperture: Some(16.0), flash_fired: Some(true), ..CaptureInfo::default() };
-        let lines = capture_lines(&entry(c));
-        assert_eq!(lines[1], "1/125 s · f/16 · ISO 100");
-        assert!(lines[2].starts_with("EV100 +14.97") && lines[2].ends_with("(derived)"));
-        assert_eq!(lines[3], "Flash fired");
     }
 }

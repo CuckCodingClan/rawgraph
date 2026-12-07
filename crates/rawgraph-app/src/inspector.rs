@@ -456,37 +456,52 @@ fn source_size(session: &Session, node: NodeId, image: ImageId) -> Option<(u32, 
     Some((src.width(), src.height()))
 }
 
-/// The Develop inspector: white balance and baseline exposure blocks.
+/// The Develop inspector: the white balance block.
 fn develop_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: ImageId, groups_: &[ParamGroup], rest: &[&'static str]) {
-    use rawgraph_core::BaselineSource;
     let capture = session.current_entry().map(|e| e.capture.clone());
     let rendered = is_rendered(session);
-    let settings = session.project.graph.node(id).map(|n| rawgraph_core::develop_settings(n, image, capture.as_ref()));
     let custom = session.project.graph.node(id).is_some_and(|n| n.choice("wb", image) == 1);
-    let (source, baseline, total) = settings.as_ref().map_or((BaselineSource::Off, 0.0, 0.0), |s| (s.baseline_source, s.baseline_ev, s.gain_ev));
-    let view = develop::develop_view(custom, capture.as_ref(), rendered, source, baseline, total);
+    let view = develop::develop_view(custom, capture.as_ref(), rendered);
     let kind = NodeKind::Develop;
 
     for group in groups_ {
         if group.title == "White balance" {
             group_frame(ui, session, id, image, group, |ui, session| {
+                let target_before = session.project.graph.node(id).map(|n| rawgraph_core::wb_target(n, image, capture.as_ref()));
                 if let Some(spec) = kind.param_spec("wb") {
                     ui.label("White balance");
                     param_widget_opts(ui, session, id, spec, image, false);
                 }
                 let now_custom = session.project.graph.node(id).is_some_and(|n| n.choice("wb", image) == 1);
                 if now_custom && !custom {
-                    // Just switched to Custom: start from the as-shot values so nothing jumps.
-                    if let (Some(s), Some(n)) = (settings.as_ref(), session.project.graph.node_mut(id)) {
-                        develop::seed_node(n, image, s.as_shot);
+                    // Just switched to Custom: start from the values that were shown so nothing jumps.
+                    if let (Some(t), Some(n)) = (target_before, session.project.graph.node_mut(id)) {
+                        if !develop::seed_node(n, image, t) {
+                            n.set_param("temperature", image, t.0);
+                            n.set_param("tint", image, t.1);
+                        }
                     }
                 }
                 ui.label(RichText::new(view.as_shot.as_str()).weak());
                 crate::tool_panels::wb_picker_button(ui, session, id);
-                if now_custom {
-                    for name in ["temperature", "tint"] {
-                        if let Some(spec) = kind.param_spec(name) {
-                            param_widget(ui, session, id, spec, image);
+                // Temperature and tint are always shown with the values in effect; an edit outside Custom
+                // makes those values the node's own, switches to Custom, then applies the edit.
+                let shown = session.project.graph.node(id).map(|n| rawgraph_core::wb_target(n, image, capture.as_ref()));
+                for name in ["temperature", "tint"] {
+                    let Some(spec) = kind.param_spec(name) else { continue };
+                    match shown.filter(|_| !now_custom) {
+                        None => param_widget(ui, session, id, spec, image),
+                        Some(t) => {
+                            let mut value = if name == "temperature" { t.0 } else { t.1 };
+                            let before = value;
+                            let label = if spec.unit.is_empty() { spec.label.to_owned() } else { format!("{} ({})", spec.label, spec.unit) };
+                            slider_row(ui, spec, &mut value, &label, false, widget_for(spec) == WidgetKind::LogSlider);
+                            if (value - before).abs() > f32::EPSILON {
+                                session.set_param_selected(id, image, "wb", 1.0);
+                                session.set_param_selected(id, image, "temperature", t.0);
+                                session.set_param_selected(id, image, "tint", t.1);
+                                session.set_param_selected(id, image, name, value);
+                            }
                         }
                     }
                 }
@@ -953,13 +968,12 @@ mod tests {
     }
 
     #[test]
-    fn develop_params_form_the_two_blocks() {
-        let (groups, _) = groups::param_groups(NodeKind::Develop);
+    fn develop_params_form_the_white_balance_block() {
+        let (groups, rest) = groups::param_groups(NodeKind::Develop);
         assert_eq!(groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), vec!["White balance"]);
-        assert_eq!(widget_for(&NodeKind::Develop.param_spec("brightness").copied().unwrap()), WidgetKind::Slider);
+        assert!(rest.is_empty());
         let spec = |n: &str| *NodeKind::Develop.param_spec(n).unwrap();
         assert_eq!(widget_for(&spec("wb")), WidgetKind::Combo);
-        assert_eq!(widget_for(&spec("baseline")), WidgetKind::Check);
         assert_eq!(widget_for(&spec("temperature")), WidgetKind::LogSlider, "temperature is logarithmic");
     }
 

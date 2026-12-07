@@ -59,6 +59,14 @@ pub fn eval_text(ms: u128) -> String {
     format!("eval {ms} ms")
 }
 
+/// Eval time plus the Export codec note of the viewed picture ("eval 12 ms · JPEG 92 %, 2048 px").
+pub fn eval_with_codec(ms: u128, codec: Option<&str>) -> String {
+    match codec {
+        Some(c) => format!("{} \u{b7} {c}", eval_text(ms)),
+        None => eval_text(ms),
+    }
+}
+
 /// "scopes 8 ms"; empty before the first analysis.
 pub fn scope_text(ms: u32) -> String {
     if ms == 0 { String::new() } else { format!("scopes {ms} ms") }
@@ -172,14 +180,14 @@ thread_local! {
 }
 
 /// A picture was delivered to the viewer.
-pub fn frame_done(ui: &MainWindow, width: u32, height: u32, path: Path, ms: u128, note: Option<&str>) {
+pub fn frame_done(ui: &MainWindow, width: u32, height: u32, path: Path, ms: u128, note: Option<&str>, codec: Option<&str>) {
     let s = ui.global::<StatusState>();
     let label = path_label(path, note, crate::render::cpu_only(), crate::render::gpu_present());
     s.set_size_text(size_text(width, height).into());
     s.set_path_text(label.text.into());
     s.set_path_tip(label.tip.into());
     s.set_path_kind(label.kind);
-    s.set_eval_text(eval_text(ms).into());
+    s.set_eval_text(eval_with_codec(ms, codec).into());
 }
 
 /// The viewer shows another picture or none: size, path and time of the old one no longer apply.
@@ -274,6 +282,8 @@ mod tests {
     fn size_and_times() {
         assert_eq!(size_text(3840, 2560), "3840 × 2560");
         assert_eq!(eval_text(12), "eval 12 ms");
+        assert_eq!(eval_with_codec(12, Some("JPEG 92 %")), "eval 12 ms \u{b7} JPEG 92 %");
+        assert_eq!(eval_with_codec(12, None), "eval 12 ms");
         assert_eq!(scope_text(0), "");
         assert_eq!(scope_text(8), "scopes 8 ms");
     }

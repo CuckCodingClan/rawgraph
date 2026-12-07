@@ -242,8 +242,55 @@ pub fn section_param(kind: NodeKind, name: &str) -> bool {
     match kind {
         NodeKind::Source | NodeKind::TimelapseSource => name == "subfolders",
         NodeKind::Layer => name == "mode" || layer_of_param(name).is_some(),
+        // The White Balance mode is the icon row of the node's card; Temperature and Tint stay rows.
+        NodeKind::Develop => name == "wb",
         _ => false,
     }
+}
+
+// ---- White Balance icon row ----
+
+/// The `wb` choice shown in each slot of the icon row, left to right: As shot, the presets in the order
+/// of `WB_PRESETS`, Custom last (stored index 1 stays "Custom" for saved files).
+pub const WB_SLOTS: [usize; 8] = [0, 2, 3, 4, 5, 6, 7, 1];
+
+/// Slot of the icon row that shows `mode` (-1 for an index the row does not know).
+pub fn wb_slot(mode: usize) -> i32 {
+    WB_SLOTS.iter().position(|m| *m == mode).map_or(-1, |p| p as i32)
+}
+
+/// Tooltip of `mode`: "Daylight · 5500 K"; As shot and Custom say where their values come from.
+pub fn wb_tip(mode: usize) -> String {
+    match rawgraph_core::WB_PRESETS.get(mode) {
+        Some(&(_, k, _)) if k > 0.0 => format!("{} \u{b7} {} K", rawgraph_core::WB_PRESETS[mode].0, format_value(k)),
+        _ if mode == 0 => "As shot \u{b7} the camera's values".to_owned(),
+        _ => "Custom \u{b7} your own temperature and tint".to_owned(),
+    }
+}
+
+/// The tooltips in slot order.
+pub fn wb_tips() -> Vec<String> {
+    WB_SLOTS.iter().map(|m| wb_tip(*m)).collect()
+}
+
+/// What a Temperature or Tint edit (slider or typed value, `name` = "temperature" | "tint") writes
+/// while the White Balance mode is `mode` and the sliders show `shown` (kelvin, tint). Outside Custom
+/// the shown values become the node's own, the mode becomes Custom, and then the edit applies: one
+/// list, one undo step. Later entries override earlier ones.
+pub fn wb_slider_edit(mode: usize, shown: (f32, f32), name: &'static str, value: f32) -> Vec<(&'static str, f32)> {
+    if mode == 1 {
+        return vec![(name, value)];
+    }
+    vec![("wb", 1.0), ("temperature", shown.0), ("tint", shown.1), (name, value)]
+}
+
+/// What a click on the icon row of `picked` writes while the mode is `mode` and the sliders show `shown`:
+/// `None` when it is already the mode. Switching to Custom from another mode keeps the shown values.
+pub fn wb_mode_pick(mode: usize, shown: (f32, f32), picked: usize) -> Option<Vec<(&'static str, f32)>> {
+    if picked == mode || !WB_SLOTS.contains(&picked) {
+        return None;
+    }
+    Some(if picked == 1 { vec![("wb", 1.0), ("temperature", shown.0), ("tint", shown.1)] } else { vec![("wb", picked as f32)] })
 }
 
 // ---- Lift / Gamma / Gain groups ----
@@ -622,6 +669,45 @@ mod tests {
         assert!(section_param(NodeKind::Layer, "l3_blend"));
         assert!(!section_param(NodeKind::Exposure, "ev"));
         assert!(!section_param(NodeKind::Merge, "collision"), "the Merge rule stays a dropdown");
+        assert!(section_param(NodeKind::Develop, "wb"));
+        assert!(!section_param(NodeKind::Develop, "temperature") && !section_param(NodeKind::Develop, "tint"));
+    }
+
+    #[test]
+    fn the_white_balance_row_covers_every_mode_once_and_has_tips() {
+        let mut slots = WB_SLOTS.to_vec();
+        slots.sort_unstable();
+        assert_eq!(slots, (0..rawgraph_core::WB_PRESETS.len()).collect::<Vec<_>>());
+        assert_eq!((wb_slot(0), wb_slot(2), wb_slot(1), wb_slot(99)), (0, 1, 7, -1));
+        assert_eq!(wb_tip(2), "Daylight \u{b7} 5500 K");
+        assert_eq!(wb_tip(5), "Tungsten \u{b7} 2850 K");
+        assert_eq!(wb_tips().len(), 8);
+    }
+
+    #[test]
+    fn a_slider_edit_outside_custom_switches_to_custom_starting_from_the_shown_values() {
+        let shown = (5500.0, 10.0);
+        // Custom: only the edit.
+        assert_eq!(wb_slider_edit(1, shown, "tint", 20.0), vec![("tint", 20.0)]);
+        // Any other mode: Custom, the shown values, then the edit on top.
+        for mode in [0, 2, 5, 7] {
+            let items = wb_slider_edit(mode, shown, "temperature", 6000.0);
+            let mut state = [("wb", mode as f32), ("temperature", 0.0), ("tint", 0.0)];
+            for (name, v) in &items {
+                state.iter_mut().find(|(n, _)| n == name).unwrap().1 = *v;
+            }
+            assert_eq!(state, [("wb", 1.0), ("temperature", 6000.0), ("tint", 10.0)], "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn a_mode_click_changes_the_mode_and_seeds_custom_with_the_shown_values() {
+        let shown = (2850.0, 0.0);
+        assert_eq!(wb_mode_pick(5, shown, 5), None, "already the mode");
+        assert_eq!(wb_mode_pick(5, shown, 1), Some(vec![("wb", 1.0), ("temperature", 2850.0), ("tint", 0.0)]));
+        assert_eq!(wb_mode_pick(1, shown, 3), Some(vec![("wb", 3.0)]));
+        assert_eq!(wb_mode_pick(1, shown, 0), Some(vec![("wb", 0.0)]));
+        assert_eq!(wb_mode_pick(0, shown, 42), None);
     }
 
     #[test]

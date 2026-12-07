@@ -14,9 +14,9 @@ The gallery, scopes, and Clean Feed follow the single viewer or the right **Prim
 
 ## Metadata panel
 
-When Controls is open, drag the Metadata panel's upper edge to resize it; the size stays put while moving between photos. Metadata uses the full column width and long values wrap.
+When Gallery is open, drag the Metadata panel's lower edge to resize it; the size stays put while moving between photos. Metadata uses the full column width and long values wrap.
 
-The top-right **Metadata** panel inspects the Primary photo without changing it or decoding its pixels. Search matches section, name, or value; Copy copies matching rows, and right-click a value to copy it. Capture, camera, lens, file, GPS and description summaries precede the collapsible raw lists. The panel reads available EXIF from supported containers, embedded XMP in JPEG, PNG and TIFF, both `.xmp` sidecar naming conventions, and traditional IPTC in JPEG Photoshop APP13 resources. When EXIF cannot be read, supported RAW metadata is used as a fallback. Data differs between files; missing fields are not proof they were absent from an unsupported container.
+The **Metadata** panel (top of the left column, above the Gallery) inspects the Primary photo without changing it or decoding its pixels. Search matches section, name, or value; Copy copies matching rows, and right-click a value to copy it. Capture, camera, lens, file, GPS and description summaries precede the collapsible raw lists. The panel reads available EXIF from supported containers, embedded XMP in JPEG, PNG and TIFF, both `.xmp` sidecar naming conventions, and traditional IPTC in JPEG Photoshop APP13 resources. When EXIF cannot be read, supported RAW metadata is used as a fallback. Data differs between files; missing fields are not proof they were absent from an unsupported container.
 
 MakerNotes and other undefined binary blobs are reported as present but not decoded. Extended JPEG XMP, embedded XMP in CR3/ISO-BMFF and IPTC outside JPEG APP13 are not decoded. Sidecars are limited to 4 MiB, the panel to 4096 fields and each value to 2048 characters. Reload refreshes the current result.
 
@@ -114,7 +114,7 @@ the CPU for that frame; the status bar then says why.
 | Node | On the GPU | Notes |
 | --- | --- | --- |
 | Capture EV, Exposure, White Balance, Saturation, Contrast, Highlights / Shadows, Color Wheels, Tone Curve, Curves (all channels), Hue / Saturation, Vignette, Black & White | pointwise tail, fused into **one pass** | without a connected control map |
-| Develop (exposure, contrast, vibrance, saturation, Legacy tone, white/black, dynamic) | pointwise tail | the base part (white balance, baseline) is the cached CPU base |
+| Develop (exposure, contrast, vibrance, saturation, Legacy tone, white/black, dynamic) | pointwise tail | the base part (white balance) is the cached CPU base |
 | Develop **Lights / Shadows / White / Black** (non-Legacy local tone) | neighbourhood node | the 512 px guided-filter grid is estimated on the CPU from the base with the exposure gain applied, cached by an id (16 grids, kept across images and also estimated for the neighbours that are preloaded) and uploaded once; the per-pixel part runs on the GPU. Dragging Lights, Shadows, White, Black, Contrast or Saturation re-runs the GPU chain but not the CPU estimate; changing Exposure or the base re-estimates the grid |
 | Filter: Gaussian and Box, low and high pass | neighbourhood node | separable passes; radii from 16 px on use the same box-downscaled approximation as the CPU |
 | Sharpen | neighbourhood node | log-luminance guide, true Gaussian below 4 px, box blur above, soft limiter |
@@ -196,7 +196,7 @@ per-node timing clocks. Overlay, histogram, and scope work is not included.
 
 The right end of the menu bar has four toggle buttons: **Gallery**, **Scopes**, **Metadata** and **Controls** (the node's parameters, formerly called the Inspector). A button is bright while its panel is open; a click opens or closes it, and a closed panel gives its space back. The buttons never move.
 
-- Gallery, Metadata and Controls are the same switches as View → Workspace → Panels and are saved with workspaces. Metadata docks in the right column, above Controls.
+- Gallery, Metadata and Controls are the same switches as View → Workspace → Panels and are saved with workspaces. Metadata docks at the top of the left column, above the Gallery (alone, either one fills the column).
 - Scopes follow View → Scopes position: turning them off hides them, turning them on puts them back where they were (bottom right, right column or separate window).
 
 ## Workspaces and display layouts
