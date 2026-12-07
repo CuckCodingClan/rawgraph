@@ -79,9 +79,23 @@ thread_local! {
 }
 
 /// The brush settings the Draw panel shows (for the brush tool).
-#[allow(dead_code)] // Read by the viewer brush tool (another package).
 pub fn brush() -> Brush {
     ST.with(|st| st.borrow().brush.clone())
+}
+
+/// Brush keys of the viewer: `[` / `]` size, `{` / `}` (Shift+`[` / `]`) hardness. `true`: handled.
+pub fn brush_key(text: &str) -> bool {
+    ST.with(|st| {
+        let b = &mut st.borrow_mut().brush;
+        match text {
+            "[" => b.size_pct = (b.size_pct / crate::brush_logic::SIZE_STEP).clamp(SIZE_MIN, SIZE_MAX),
+            "]" => b.size_pct = (b.size_pct * crate::brush_logic::SIZE_STEP).clamp(SIZE_MIN, SIZE_MAX),
+            "{" => b.hardness = ((b.hardness - 0.1) * 100.0).round().clamp(0.0, 100.0) / 100.0,
+            "}" => b.hardness = ((b.hardness + 0.1) * 100.0).round().clamp(0.0, 100.0) / 100.0,
+            _ => return false,
+        }
+        true
+    })
 }
 
 // ------------------------------------------------------------------------------ pure rules
@@ -115,7 +129,7 @@ pub fn draw_image(g: &Graph, draw: NodeId, viewed: ImageId) -> ImageId {
     if g.input_edge(draw, 0).is_none() { ImageId(u64::MAX - draw.0) } else { viewed }
 }
 
-fn strokes_of(n: &Node, image: ImageId) -> Vec<BrushStroke> {
+pub fn strokes_of(n: &Node, image: ImageId) -> Vec<BrushStroke> {
     match n.data(image) {
         Some(NodeData::Strokes(v)) => v.clone(),
         _ => Vec::new(),
@@ -369,7 +383,7 @@ fn push_draw(s: &ControlsState<'_>, g: &Graph, n: &Node, id: NodeId, image: Imag
         .into(),
     );
     s.set_draw_note_warn(!individual);
-    s.set_draw_hint("Painting in the viewer is not yet in Slint; the brush tool will use these settings. Width and height set the mask size.".into());
+    s.set_draw_hint("Paint in the viewer. Alt erases, [ and ] change the size, { and } the hardness. Width and height set the mask size.".into());
 }
 
 /// Pushes everything the node sections show for the selected node.
@@ -458,6 +472,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         }
         None => s.set_draw_shown(false),
     }
+    crate::brush::refresh(ui, app);
 
     match sel.filter(|_| is(NodeKind::CaptureEv)).and_then(|(g, n, id, image)| capture_view(app, g, n, id, image)) {
         Some(v) => {

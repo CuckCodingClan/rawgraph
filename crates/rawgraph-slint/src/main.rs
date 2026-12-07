@@ -6,6 +6,8 @@ mod clean_feed;
 mod collection;
 mod controls;
 mod crop;
+mod brush;
+mod brush_logic;
 mod crop_logic;
 mod curve_logic;
 pub mod display_profile;
@@ -1193,6 +1195,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     editors::wire(&ui, &ctx);
     crop::wire(&ui, &ctx);
+    brush::wire(&ui, &ctx);
     overlay::wire(&ui, &ctx);
     viewer::wire(&ui);
     source_controls::wire(&ui, &ctx);

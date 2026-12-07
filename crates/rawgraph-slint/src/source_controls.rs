@@ -6,7 +6,7 @@
 //! `ControlsState`.
 
 mod ranges_logic;
-mod sections;
+pub(crate) mod sections;
 mod stabilize;
 
 pub use sections::after_row;
