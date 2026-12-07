@@ -801,7 +801,11 @@ fn close_role(state: &State, role: WindowRole, dock: bool) {
         match role {
             WindowRole::Scopes => (s.scopes.take(), None),
             WindowRole::Viewer => (None, s.viewer.take()),
-            WindowRole::CleanFeed => (None, None),
+            WindowRole::CleanFeed => {
+                // Closed on purpose: a later workspace with the feed opens it again (no "closed by the user" memory).
+                s.placed_clean = None;
+                (None, None)
+            }
         }
     };
     match role {
