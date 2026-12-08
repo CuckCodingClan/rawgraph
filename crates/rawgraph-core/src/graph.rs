@@ -733,7 +733,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 39] = [
+    pub const ALL: [NodeKind; 37] = [
         NodeKind::Source,
         NodeKind::Exposure,
 
