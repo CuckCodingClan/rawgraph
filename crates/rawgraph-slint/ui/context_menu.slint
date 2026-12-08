@@ -31,14 +31,27 @@ export component ContextMenu inherits Rectangle {
     property <int> pending-d: 0;
     property <int> pending-i: -1;
 
-    property <length> x0: root.anchor-x + root.pw > root.width ? max(0px, root.anchor-x - root.pw) : root.anchor-x;
+    // Reserve room for all three panels when possible; this avoids reversing
+    // the third panel straight onto its grandparent at the right edge.
+    property <length> x0: clamp(root.anchor-x, 0px, max(0px, root.width - (root.width >= 3 * root.pw - 8px ? 3 * root.pw - 8px : root.pw)));
     property <length> y0: root.anchor-y + root.top-h > root.height ? max(0px, root.anchor-y - root.top-h) : root.anchor-y;
     property <length> h1: root.rows[max(0, root.open0)].child-h;
     property <length> h2: root.rows[max(0, root.open1)].child-h;
-    property <length> x1: root.x0 + root.pw * 2 - 4px <= root.width ? root.x0 + root.pw - 4px : max(0px, root.x0 - root.pw + 4px);
+    property <length> x1: root.child-x(root.x0);
     property <length> y1: clamp(root.y0 + root.rows[max(0, root.open0)].y - 4px, 0px, max(0px, root.height - root.h1));
-    property <length> x2: root.x1 > root.x0 ? (root.x1 + root.pw * 2 - 4px <= root.width ? root.x1 + root.pw - 4px : max(0px, root.x1 - root.pw + 4px)) : (root.x1 - root.pw + 4px >= 0px ? root.x1 - root.pw + 4px : root.x1 + root.pw - 4px);
+    property <length> x2: root.child-x(root.x1);
     property <length> y2: clamp(root.y1 + root.rows[max(0, root.open1)].y - 4px, 0px, max(0px, root.height - root.h2));
+
+    // Keep this in sync with context_menu::submenu_x, including narrow windows.
+    pure function child-x(parent-x: length) -> length {
+        if parent-x + 2 * root.pw - 4px <= root.width {
+            return parent-x + root.pw - 4px;
+        }
+        if parent-x - root.pw + 4px >= 0px {
+            return parent-x - root.pw + 4px;
+        }
+        return clamp(parent-x + root.pw - 4px, 0px, max(0px, root.width - root.pw));
+    }
 
     pure function pan-x(d: int) -> length {
         return d == 0 ? root.x0 : d == 1 ? root.x1 : root.x2;

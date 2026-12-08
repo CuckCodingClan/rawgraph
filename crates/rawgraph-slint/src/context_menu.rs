@@ -17,6 +17,28 @@ pub const MAX_DEPTH: i32 = 3;
 /// Longest custom node / recipe list a submenu shows before it says how many more there are.
 const MAX_LIST: usize = 16;
 
+/// Horizontal placement mirrored by the Slint menu. Reserve three panel widths
+/// for the root where possible, so a later flip cannot cover its grandparent.
+#[cfg(test)]
+fn menu_root_x(anchor: f32, window: f32, panel: f32, overlap: f32) -> f32 {
+    let span = 3.0 * panel - 2.0 * overlap;
+    anchor.clamp(0.0, (window - if window >= span { span } else { panel }).max(0.0))
+}
+
+/// Prefer the right side, then left; clamp into a narrow window if neither fits.
+#[cfg(test)]
+fn submenu_x(parent: f32, window: f32, panel: f32, overlap: f32) -> f32 {
+    let right = parent + panel - overlap;
+    let left = parent - panel + overlap;
+    if right + panel <= window {
+        right
+    } else if left >= 0.0 {
+        left
+    } else {
+        right.clamp(0.0, (window - panel).max(0.0))
+    }
+}
+
 /// Categories of the add-node menu in egui order (`graph_editor.rs` `CATEGORY_ORDER`).
 pub const CATEGORY_ORDER: [&str; 9] = ["Input/Output", "Develop", "Tone", "Colour", "Detail", "Geometry", "Effects", "Collection", "Generators"];
 
@@ -428,6 +450,17 @@ pub fn group_by_category(choices: &mut [Choice]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submenu_placement_fits_flips_and_handles_narrow_windows() {
+        assert_eq!(submenu_x(0.0, 1000.0, 240.0, 4.0), 236.0);
+        assert_eq!(submenu_x(700.0, 1000.0, 240.0, 4.0), 464.0);
+        let root = menu_root_x(950.0, 1000.0, 240.0, 4.0);
+        let child = submenu_x(root, 1000.0, 240.0, 4.0);
+        let grandchild = submenu_x(child, 1000.0, 240.0, 4.0);
+        assert!(grandchild >= root + 2.0 * 236.0);
+        assert_eq!(submenu_x(100.0, 400.0, 240.0, 4.0), 160.0);
+    }
 
     fn labels(entries: &[Entry]) -> Vec<&str> {
         entries.iter().filter(|e| e.kind != Kind::Separator).map(|e| e.label.as_str()).collect()
