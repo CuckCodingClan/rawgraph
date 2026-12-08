@@ -345,11 +345,12 @@ pub fn node_menu(graph: &Graph, id: NodeId, selected: usize) -> Vec<Entry> {
     if is_group {
         out.push(Entry::item("Open group", "Enter", "open"));
         out.push(Entry::item("Ungroup", "Ctrl+Shift+G", "ungroup"));
-        out.push(Entry::item("Rename group…", "", "rename"));
+        out.push(Entry::item("Rename…", "F2", "rename"));
         out.push(Entry::sub("Group colour", GROUP_COLORS.iter().enumerate().map(|(i, (name, _))| Entry::item(*name, "", format!("color:{i}"))).collect()));
         out.push(Entry::when(selected == 1, "Save group as custom node…", "", "save-node"));
         out.push(Entry::sep());
     } else {
+        out.push(Entry::item("Rename…", "F2", "rename"));
         let mut ports = Vec::new();
         for (i, p) in node.exposed_inputs().iter().enumerate() {
             if let Some(p) = p {
@@ -520,17 +521,17 @@ mod tests {
         let b = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
         g.connect(a, b, 0).unwrap();
         let plain = node_menu(&g, b, 1);
-        assert_eq!(labels(&plain), ["Bypass", "Group selection", "Copy", "Cut", "Save selection as recipe…", "Reset settings", "View this node", "Delete node"]);
+        assert_eq!(labels(&plain), ["Rename…", "Bypass", "Group selection", "Copy", "Cut", "Save selection as recipe…", "Reset settings", "View this node", "Delete node"]);
         assert_eq!(find(&plain, "Bypass").shortcut, "Ctrl+D");
         assert_eq!(find(&plain, "Copy").shortcut, "Ctrl+C");
         assert_eq!(find(&plain, "Cut").shortcut, "Ctrl+X");
         assert_eq!(find(&plain, "Delete node").shortcut, "Del");
         g.set_bypassed(b, true);
-        assert_eq!(node_menu(&g, b, 1)[0].label, "Enable");
+        assert_eq!(find(&node_menu(&g, b, 1), "Enable").label, "Enable");
 
         let group = g.group_nodes(&[b], "Group").unwrap();
         let m = node_menu(&g, group, 1);
-        assert_eq!(&labels(&m)[..5], ["Open group", "Ungroup", "Rename group…", "Group colour", "Save group as custom node…"]);
+        assert_eq!(&labels(&m)[..5], ["Open group", "Ungroup", "Rename…", "Group colour", "Save group as custom node…"]);
         assert_eq!(find(&m, "Open group").shortcut, "Enter");
         assert_eq!(find(&m, "Ungroup").shortcut, "Ctrl+Shift+G");
         assert_eq!(find(&m, "Group colour").children.len(), GROUP_COLORS.len());

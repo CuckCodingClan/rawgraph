@@ -141,6 +141,8 @@ pub enum Action {
     Connect { from: NodeId, from_port: usize, to: NodeId, to_port: usize },
     /// Double-click on a box (a group opens).
     Open(NodeId),
+    /// Double-click on the title strip.
+    Rename(NodeId, P),
     /// Double-click on a wire: remove that connection.
     DeleteWire(Edge),
     /// Double-click on empty canvas at this screen point: open the add-node search.
@@ -203,7 +205,8 @@ impl Interaction {
                     return Action::Toggle(id);
                 }
                 if previous_click.is_some_and(|(t, n)| n == id && now_ms.saturating_sub(t) <= DOUBLE_CLICK_MS) {
-                    return Action::Open(id);
+                    let on_title = g.node(id).is_some_and(|node| self.view.to_graph(p)[1] < node.pos[1] + crate::graph_view::TITLE_H);
+                    return if on_title { Action::Rename(id, p) } else { Action::Open(id) };
                 }
                 self.last_click = Some((now_ms, id));
                 // Dragging a selected box moves the whole selection; a plain click on it narrows

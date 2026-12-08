@@ -347,7 +347,7 @@ fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
         pos: n.pos,
         inputs: n.input_len(),
         outputs: n.output_len(),
-        label: n.group().map_or_else(|| n.kind.label().to_owned(), |d| d.label.clone()),
+        label: n.display_name().to_owned(),
         bypassed: graph.is_bypassed(id),
         role,
         accent,

@@ -672,7 +672,7 @@ impl App {
 
     pub fn node_title(&self) -> String {
         let Some(n) = self.node.and_then(|id| self.graph()?.node(id)) else { return String::new() };
-        n.group().map_or_else(|| n.kind.label().to_owned(), |d| d.label.clone())
+        n.display_name().to_owned()
     }
 
     /// One library write (a revision), only when something changed. A changed selection alone is

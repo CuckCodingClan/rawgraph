@@ -103,6 +103,10 @@ export component GraphPanel inherits Rectangle {
     fs := FocusScope {
         key-pressed(e) => {
             // Unmodified keys stay free for tools; commands need Ctrl. Space pans, Delete removes.
+            if e.text == Key.F2 {
+                GraphState.key("rename-node", false, false);
+                return accept;
+            }
             if e.text == Key.Delete || e.text == Key.Backspace || e.text == Key.Escape || e.text == Key.Tab || e.text == " " || e.modifiers.control {
                 GraphState.key(e.text, e.modifiers.control, e.modifiers.shift);
                 return accept;
@@ -492,7 +496,7 @@ export component GraphPanel inherits Rectangle {
                         y: 0px;
                         width: parent.width;
                         height: parent.height;
-                        Text { x: 12px; y: 8px; width: parent.width - 24px; height: 16px; text: "Rename group"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                        Text { x: 12px; y: 8px; width: parent.width - 24px; height: 16px; text: "Rename node"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
                         Rectangle { x: 8px; y: 28px; width: parent.width - 16px; height: 26px; border-radius: 4px; background: Theme.bg; border-width: 1px; border-color: Theme.line; }
                         TextInput {
                             x: 14px;

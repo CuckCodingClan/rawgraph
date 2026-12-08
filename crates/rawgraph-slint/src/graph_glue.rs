@@ -378,6 +378,7 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
             Err(e) => say(ui, c, e),
         },
         Action::Open(id) => open_group(ui, c, id),
+        Action::Rename(id, p) => open_rename(ui, c, id, p),
         Action::DeleteWire(edge) => {
             c.graph.wire = None;
             if c.app.disconnect(edge) {
@@ -472,6 +473,13 @@ pub fn key_released(c: &mut Ctx, text: &str) {
 /// wire or boxes; Escape drops the wire selection, then leaves the open group.
 pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
     if ui.global::<GraphState>().get_menu_open() {
+        return;
+    }
+    if text == "rename-node" {
+        if let Some(id) = c.graph.sel.primary() {
+            let p = key_anchor(c);
+            open_rename(ui, c, id, p);
+        }
         return;
     }
     // Ctrl+Space (some platforms deliver NUL): add-node search; with a selected wire it splices.
@@ -785,7 +793,7 @@ pub fn menu_typed(ui: &MainWindow, c: &mut Ctx, text: &str) {
 
 /// Opens the small rename prompt of group `id` at screen point `p`.
 fn open_rename(ui: &MainWindow, c: &mut Ctx, id: NodeId, p: [f32; 2]) {
-    let label = c.app.graph().and_then(|g| g.node(id)).and_then(|n| n.group()).map(|d| d.label.clone()).unwrap_or_default();
+    let Some(label) = c.app.graph().and_then(|g| g.node(id)).map(|n| n.display_name().to_owned()) else { return };
     c.graph.menu_target = MenuTarget::Rename(id);
     let gs = ui.global::<GraphState>();
     gs.set_rename_text(label.into());
@@ -799,7 +807,7 @@ fn open_rename(ui: &MainWindow, c: &mut Ctx, id: NodeId, p: [f32; 2]) {
 pub fn rename_accept(ui: &MainWindow, c: &mut Ctx, name: &str) {
     let MenuTarget::Rename(id) = c.graph.menu_target else { return };
     close_menu(ui, c);
-    match c.app.edit_graph(|g| g.set_group_label(id, name).map_err(|e| e.to_string())) {
+    match c.app.edit_graph(|g| g.rename_node(id, name).map_err(|e| e.to_string())) {
         Ok(()) => graph_edited(ui, c),
         Err(e) => say(ui, c, e),
     }
