@@ -21,11 +21,12 @@ struct Local {
     hidden: Vec<String>,
     aggregation: usize,
     view: Option<(f64, f64)>,
+    overview: Option<Timeline>,
     tl: Option<Timeline>,
 }
 
 thread_local! {
-    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, hidden: Vec::new(), aggregation: 0, view: None, tl: None }) };
+    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, hidden: Vec::new(), aggregation: 0, view: None, overview: None, tl: None }) };
 }
 
 /// The images the gallery shows, without the Timeline's own range filter (the chart keeps the whole collection).
@@ -71,6 +72,19 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
         if actual > requested * 1.001 { names[aggregation] = format!("{} (limited to {})", names[aggregation], timeline::gap_duration(actual)); }
     }
     g.set_bin_names(ModelRc::new(VecModel::from(names.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())));
+    let overview = timeline::bins(&list, x, ZAxis::None, n_bins);
+    let overview_map = timeline::GapMap::new(&overview, g.get_compress());
+    let overview_cells: Vec<TmCell> = timeline::cells(&overview, Style::Stacked).into_iter().map(|cell| TmCell {
+        x: overview_map.x(cell.bin as f64) as f32, y: cell.y,
+        w: (overview_map.x((cell.bin + 1) as f64) - overview_map.x(cell.bin as f64)) as f32,
+        h: cell.h, z: 0, intensity: 1.0,
+    }).collect();
+    g.set_overview_cells(ModelRc::new(VecModel::from(overview_cells)));
+    let position = |value: f64| overview_map.x((value - overview.t0) / (overview.t1 - overview.t0) * overview.bins.len() as f64) as f32;
+    let range = view.unwrap_or((overview.t0, overview.t1));
+    g.set_overview_a(position(range.0));
+    g.set_overview_b(position(range.1));
+    LOCAL.with(|l| l.borrow_mut().overview = Some(overview));
     let map = timeline::GapMap::new(&tl, g.get_compress());
     g.set_edges(ModelRc::new(VecModel::from((0..=tl.bins.len()).map(|i| map.x(i as f64) as f32).collect::<Vec<_>>())));
     let gaps: Vec<TmTick> = map.gaps.iter().map(|&(a, b)| TmTick {
@@ -201,6 +215,25 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             });
             ui.global::<TimelineState>().set_sel_a(-1);
             ui.global::<TimelineState>().set_sel_b(-1);
+            if let Ok(c) = ctx.try_borrow() { recompute(&ui, &c); }
+        }
+    });
+    g.on_overview_drag({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |mode, from, to| {
+            let Some(ui) = weak.upgrade() else { return };
+            LOCAL.with(|l| {
+                let mut l = l.borrow_mut();
+                let Some(overview) = l.overview.as_ref() else { return };
+                if overview.bins.is_empty() { return; }
+                let map = timeline::GapMap::new(overview, ui.global::<TimelineState>().get_compress());
+                let extent = (overview.t0, overview.t1);
+                let value = |x: f32| extent.0 + map.position(f64::from(x)) / overview.bins.len() as f64 * (extent.1 - extent.0);
+                let range = l.view.unwrap_or(extent);
+                let min_span = l.tl.as_ref().map(|t| (t.t1 - t.t0) / t.bins.len().max(1) as f64).unwrap_or(1.0);
+                let delta = if mode == 3 { value(to) - (range.0 + range.1) / 2.0 } else { value(to) - value(from) };
+                l.view = Some(timeline::navigator_range(extent, range, delta, mode, min_span));
+            });
             if let Ok(c) = ctx.try_borrow() { recompute(&ui, &c); }
         }
     });

@@ -373,6 +373,24 @@ pub fn zoom_range(range: (f64, f64), anchor: f64, factor: f64) -> (f64, f64) {
     (center - anchor * span, center + (1.0 - anchor) * span)
 }
 
+/// Clamp a navigator window to its extent, preserving its span for a pan.
+pub fn navigator_range(extent: (f64, f64), range: (f64, f64), delta: f64, mode: i32, min_span: f64) -> (f64, f64) {
+    let (lo, hi) = extent;
+    let min_span = min_span.max(0.0).min(hi - lo);
+    let span = (range.1 - range.0).clamp(min_span, hi - lo);
+    let start = range.0.clamp(lo, hi - span);
+    let range = (start, start + span);
+    match mode {
+        1 => ((range.0 + delta).clamp(lo, range.1 - min_span), range.1),
+        2 => (range.0, (range.1 + delta).clamp(range.0 + min_span, hi)),
+        _ => {
+            let span = (range.1 - range.0).clamp(min_span, hi - lo);
+            let start = (range.0 + delta).clamp(lo, hi - span);
+            (start, start + span)
+        }
+    }
+}
+
 /// Piecewise-linear mapping of bin coordinates to display coordinates.
 /// Long runs of empty bins occupy the width of two ordinary bins.
 #[derive(Clone, Debug)]
@@ -715,6 +733,13 @@ mod tests {
         assert_eq!(y_ticks(1), vec![0, 1]);
         assert_eq!(y_ticks(11), vec![0, 5, 10, 15]);
         for n in 1..1000 { let t = y_ticks(n); assert!((2..=4).contains(&t.len())); assert!(*t.last().unwrap() >= n); }
+    }
+
+    #[test]
+    fn navigator_clamps_pan_and_handles() {
+        assert_eq!(navigator_range((0.0, 100.0), (20.0, 40.0), 100.0, 0, 5.0), (80.0, 100.0));
+        assert_eq!(navigator_range((0.0, 100.0), (20.0, 40.0), 100.0, 1, 5.0), (35.0, 40.0));
+        assert_eq!(navigator_range((0.0, 100.0), (20.0, 40.0), -100.0, 2, 5.0), (20.0, 25.0));
     }
 
     #[test]

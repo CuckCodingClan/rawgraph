@@ -19,6 +19,10 @@ export global TimelineState {
     in-out property <int> z-index: 0;
     in-out property <int> style: 0;
     in property <[TmCell]> cells;
+    in property <[TmCell]> overview-cells;
+    in property <float> overview-a: 0;
+    in property <float> overview-b: 1;
+    callback overview-drag(int, float, float);
     in property <[TmKey]> keys;
     in property <float> marker: -1;
     in property <[TmTick]> y-ticks;
@@ -123,7 +127,7 @@ export component TimelinePanel inherits Rectangle {
     property <length> axis-h: 16px;
     property <length> foot-h: 22px;
     property <length> plot-w: max(0px, root.width - 2 * root.side);
-    property <length> plot-h: max(0px, root.height - Theme.header-h - 6px - root.axis-h - root.foot-h);
+    property <length> plot-h: max(0px, root.height - Theme.header-h - 6px - root.axis-h - root.foot-h - 30px);
     property <bool> dragging: false;
     property <int> hover-bin: -1;
     property <int> lo-bin: min(TimelineState.sel-a, TimelineState.sel-b);
@@ -348,6 +352,42 @@ export component TimelinePanel inherits Rectangle {
             font-size: Theme.font-xs;
             horizontal-alignment: center;
             vertical-alignment: center;
+        }
+    }
+
+    // Overview navigator, in the same compressed coordinate system as its bars.
+    Rectangle {
+        x: root.side; y: plot.y + plot.height + root.axis-h;
+        width: root.plot-w; height: 28px; background: Theme.viewer; clip: true;
+        for c in TimelineState.overview-cells: Rectangle {
+            x: c.x * parent.width; y: c.y * parent.height;
+            width: max(1px, c.w * parent.width); height: c.h * parent.height;
+            background: Theme.dim.with-alpha(0.5);
+        }
+        Rectangle {
+            x: TimelineState.overview-a * parent.width; y: 0px;
+            width: max(1px, (TimelineState.overview-b - TimelineState.overview-a) * parent.width); height: parent.height;
+            background: Theme.accent.with-alpha(0.18); border-width: 1px; border-color: Theme.accent;
+        }
+        Rectangle { x: TimelineState.overview-a * parent.width; y: 0px; width: 3px; height: parent.height; background: Theme.accent; }
+        Rectangle { x: TimelineState.overview-b * parent.width - 3px; y: 0px; width: 3px; height: parent.height; background: Theme.accent; }
+        TouchArea {
+            property <int> mode: 0;
+            property <float> last: 0;
+            double-clicked => { TimelineState.fit(); }
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                    self.last = clamp(self.mouse-x / max(1px, self.width), 0, 1);
+                    if (abs(self.mouse-x - TimelineState.overview-a * self.width) < 7px) { self.mode = 1; }
+                    else if (abs(self.mouse-x - TimelineState.overview-b * self.width) < 7px) { self.mode = 2; }
+                    else if (self.last >= TimelineState.overview-a && self.last <= TimelineState.overview-b) { self.mode = 0; }
+                    else { self.mode = 3; TimelineState.overview-drag(3, self.last, self.last); }
+                }
+            }
+            moved => {
+                TimelineState.overview-drag(self.mode, self.last, clamp(self.mouse-x / max(1px, self.width), 0, 1));
+                self.last = clamp(self.mouse-x / max(1px, self.width), 0, 1);
+            }
         }
     }
 
