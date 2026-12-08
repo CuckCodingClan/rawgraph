@@ -7,6 +7,8 @@ import { RgIcon, Icons, PanelHeader } from "widgets.slint";
 export struct TmCell { x: float, y: float, w: float, h: float, z: int, intensity: float }
 export struct TmKey { label: string, z: int, count: int, visible: bool }
 export struct TmTick { frac: float, text: string }
+// A collapsed empty stretch (gap compression): its band on the plot (fractions of the width) and the time it hides.
+export struct TmGap { x: float, w: float, text: string }
 
 export global TimelineState {
     in property <[string]> x-names;
@@ -29,7 +31,7 @@ export global TimelineState {
     in property <[TmTick]> y-ticks;
     in property <[TmTick]> ticks;
     in property <[float]> edges;
-    in property <[TmTick]> gaps;
+    in property <[TmGap]> gaps;
     in-out property <bool> compress: true;
     callback toggle-series(int);
     callback toggle-compress();
@@ -155,11 +157,39 @@ export component TimelinePanel inherits Rectangle {
             Text { x: parent.width - 18px; width: 14px; text: "×"; color: Theme.accent; font-size: Theme.font-l; vertical-alignment: center; horizontal-alignment: center; }
             TouchArea { clicked => { TimelineState.clear(); } }
         }
+        // Gap compression on/off: a pill switch (accent when on) with a tooltip saying what it does.
         Rectangle {
-            horizontal-stretch: 0; width: 110px; height: 22px;
+            horizontal-stretch: 0; width: gap-row.preferred-width + 12px; height: 22px;
+            border-radius: Theme.radius-s;
             background: gap-toggle.has-hover ? Theme.hover : transparent;
-            Text { text: TimelineState.compress ? "☑ Compress gaps" : "☐ Compress gaps"; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; }
+            gap-row := HorizontalLayout {
+                x: 6px;
+                spacing: 6px;
+                alignment: start;
+                Rectangle {
+                    y: (22px - 12px) / 2; width: 22px; height: 12px;
+                    border-radius: 6px;
+                    background: TimelineState.compress ? Theme.accent : Theme.line;
+                    Rectangle {
+                        x: TimelineState.compress ? parent.width - 11px : 1px;
+                        y: 1px; width: 10px; height: 10px; border-radius: 5px;
+                        background: Theme.text;
+                        animate x { duration: 120ms; }
+                    }
+                }
+                Text { text: "Compress gaps"; color: TimelineState.compress ? Theme.text : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+            }
             gap-toggle := TouchArea { clicked => { TimelineState.compress = !TimelineState.compress; TimelineState.toggle-compress(); } }
+            if gap-toggle.has-hover: Rectangle {
+                x: 0px; y: parent.height + 4px;
+                width: gap-tip.preferred-width + 14px; height: gap-tip.preferred-height + 10px;
+                background: Theme.panel; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.line;
+                gap-tip := Text {
+                    x: 7px; y: 5px;
+                    text: "Long stretches without photos shrink to a hatched band\nthat shows how much time it hides. Off: true time scale.";
+                    color: Theme.text; font-size: Theme.font-xs;
+                }
+            }
         }
         TmPick {
             caption: "X";
@@ -234,10 +264,46 @@ export component TimelinePanel inherits Rectangle {
             border-width: 1px;
             border-color: Theme.accent;
         }
+        // Collapsed gaps: a hatched band in place of the hidden empty time, a zig-zag "torn axis" at both edges and the
+        // hidden duration in a chip, so a compressed stretch never reads as a normal piece of the axis.
         for gap in TimelineState.gaps: Rectangle {
-            x: gap.frac * parent.width - 1px; y: 0px; width: 2px; height: parent.height;
-            background: Theme.dim;
-            Text { x: 2px; y: parent.height - 16px; text: "// " + gap.text; color: Theme.text; font-size: Theme.font-xs; }
+            x: gap.x * parent.width;
+            y: 0px;
+            width: max(6px, gap.w * parent.width);
+            height: parent.height;
+            clip: true;
+            background: Theme.panel.with-alpha(0.85);
+            for k in 24: Rectangle {
+                x: -parent.height + k * 7px;
+                y: 0px;
+                width: 1px;
+                height: parent.height * 1.5;
+                background: Theme.line.with-alpha(0.55);
+                transform-rotation: 35deg;
+            }
+            Path {
+                x: 0px; y: 0px; width: 4px; height: parent.height;
+                viewbox-width: 4; viewbox-height: 40;
+                stroke: Theme.dim; stroke-width: 1px;
+                commands: "M 2 0 L 0 4 L 4 8 L 0 12 L 4 16 L 0 20 L 4 24 L 0 28 L 4 32 L 0 36 L 2 40";
+            }
+            Path {
+                x: parent.width - 4px; y: 0px; width: 4px; height: parent.height;
+                viewbox-width: 4; viewbox-height: 40;
+                stroke: Theme.dim; stroke-width: 1px;
+                commands: "M 2 0 L 0 4 L 4 8 L 0 12 L 4 16 L 0 20 L 4 24 L 0 28 L 4 32 L 0 36 L 2 40";
+            }
+        }
+        for gap in TimelineState.gaps: Rectangle {
+            x: max(0px, min(parent.width - self.width, gap.x * parent.width + gap.w * parent.width / 2 - self.width / 2));
+            y: 6px;
+            width: gap-label.preferred-width + 10px;
+            height: 16px;
+            border-radius: 3px;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            gap-label := Text { x: 5px; text: "⋯ " + gap.text + " skipped"; color: Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
         }
         for c in TimelineState.cells: Rectangle {
             x: c.x * parent.width;

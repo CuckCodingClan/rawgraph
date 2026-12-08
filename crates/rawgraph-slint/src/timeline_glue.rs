@@ -8,7 +8,7 @@ use rawgraph_core::{CaptureInfo, ImageId};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::timeline::{self, Style, Timeline, XAxis, ZAxis};
-use crate::{Ctx, MainWindow, Shared, TimelineState, TmCell, TmKey, TmTick};
+use crate::{Ctx, MainWindow, Shared, TimelineState, TmCell, TmGap, TmKey, TmTick};
 
 /// Bins across the plot (the Slint side reads the same number from `TimelineState.bins`).
 const BINS: usize = 80;
@@ -87,9 +87,9 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     LOCAL.with(|l| l.borrow_mut().overview = Some(overview));
     let map = timeline::GapMap::new(&tl, g.get_compress());
     g.set_edges(ModelRc::new(VecModel::from((0..=tl.bins.len()).map(|i| map.x(i as f64) as f32).collect::<Vec<_>>())));
-    let gaps: Vec<TmTick> = map.gaps.iter().map(|&(a, b)| TmTick {
-        frac: ((map.x(a as f64) + map.x(b as f64)) / 2.0) as f32,
-        text: timeline::gap_duration(tl.bins[b - 1].hi - tl.bins[a].lo).into(),
+    let gaps: Vec<TmGap> = map.gaps.iter().map(|&(a, b)| {
+        let (x0, x1) = (map.x(a as f64), map.x(b as f64));
+        TmGap { x: x0 as f32, w: (x1 - x0) as f32, text: timeline::gap_duration(tl.bins[b - 1].hi - tl.bins[a].lo).into() }
     }).collect();
     g.set_gaps(ModelRc::new(VecModel::from(gaps)));
     let marker = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)).and_then(|image| x.value(&image.capture)).and_then(|value| {
