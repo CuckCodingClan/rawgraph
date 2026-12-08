@@ -46,7 +46,7 @@ pub static GROUPS: &[Group] = &[
             ("Ctrl+Space, Tab", "The add-node prompt: search and add a node (on a selected wire: splice it in)"),
             ("Double-click empty space", "The add-node prompt at the pointer"),
             ("Right-click empty space", "Canvas menu: Add node by category, Custom nodes, Recipes, Paste here, Select all, Group selection, Up one level, Frame all (type a letter to search)"),
-            ("Right-click a node, group or port", "Node / group menu (Bypass, Copy, Cut, Reset, View, Delete, Rename group…, Group colour…) or port menu (Remove port, Expose as group input / output)"),
+            ("Right-click a node, group or port", "Node / group menu (Bypass, Copy, Cut, Reset, View, Delete, Rename…, Group colour…) or port menu (Remove port, Expose as group input / output)"),
             ("Up / Down / Right / Left / Enter / Esc", "In a menu: move, open a submenu, go back, choose, close one level"),
             ("Drag from a port", "Connect; drop on empty space to search a compatible node"),
             ("Double-click a wire", "Delete the connection"),

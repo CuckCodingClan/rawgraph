@@ -246,6 +246,20 @@ fn selection_toggles_replaces_and_dedupes() {
 }
 
 #[test]
+fn rename_is_one_undo_step_and_empty_resets() {
+    let (mut g, id, _) = chain();
+    let mut history = crate::history::History::new(&g);
+    let original = g.node(id).unwrap().display_name().to_owned();
+    g.rename_node(id, "Portrait").unwrap();
+    assert!(history.commit(&g));
+    assert_eq!(history.undo_len(), 1);
+    assert_eq!(history.undo().unwrap().node(id).unwrap().display_name(), original);
+    assert!(history.undo().is_none());
+    g.rename_node(id, " ").unwrap();
+    assert_eq!(g.node(id).unwrap().display_name(), original);
+}
+
+#[test]
 fn clicking_selects_ctrl_click_toggles_and_double_click_opens() {
     let (g, a, b) = chain();
     let geo = Geometry::from_graph(&g, None, &[]);
@@ -264,10 +278,14 @@ fn clicking_selects_ctrl_click_toggles_and_double_click_opens() {
     // Double click on the same box within the time; a slow second click is just a click.
     i.press(&geo, &none, on_a, Button::Left, Mods::default(), 1000);
     i.release(&geo, on_a);
-    assert_eq!(i.press(&geo, &none, on_a, Button::Left, Mods::default(), 1200), Action::Open(a));
+    assert_eq!(i.press(&geo, &none, on_a, Button::Left, Mods::default(), 1200), Action::Rename(a, on_a));
     i.press(&geo, &none, on_a, Button::Left, Mods::default(), 5000);
     i.release(&geo, on_a);
     assert_eq!(i.press(&geo, &none, on_a, Button::Left, Mods::default(), 6000), Action::Select(a));
+    let body = [60.0, 40.0];
+    i.press(&geo, &none, body, Button::Left, Mods::default(), 8000);
+    i.release(&geo, body);
+    assert_eq!(i.press(&geo, &none, body, Button::Left, Mods::default(), 8200), Action::Open(a));
 }
 
 #[test]
