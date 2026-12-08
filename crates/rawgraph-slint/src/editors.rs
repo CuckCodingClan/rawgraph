@@ -53,19 +53,20 @@ fn target(app: &App) -> Option<NodeId> {
 
 /// Which editor the selected node shows: 1 curves, 2 gradient, 0 none.
 pub fn editor_kind(app: &App) -> i32 {
-    let (Some(id), Some(image)) = (target(app), app.image) else { return 0 };
-    // The shown node: behind a Timelapse node the Generator type may be interpolated.
-    match app.shown_node(id, image) {
-        Some(n) if crate::controls::has_editor(n.kind, n.choice("type", image)) => i32::from(n.kind == NodeKind::PointCurve) + 2 * i32::from(n.kind == NodeKind::Generator),
-        _ => 0,
-    }
+    let Some((n, image)) = target(app).and_then(|id| app.controls_node(id)) else { return 0 };
+    if crate::controls::has_editor(n.kind, n.choice("type", image)) { i32::from(n.kind == NodeKind::PointCurve) + 2 * i32::from(n.kind == NodeKind::Generator) } else { 0 }
 }
 
 /// Runs `f` on the selected node and the current image; marks the project edited when `f` says so.
 fn edit<R>(app: &mut App, f: impl FnOnce(&mut Node, ImageId) -> (R, bool)) -> Option<R> {
-    let (id, image) = (target(app)?, app.image?);
+    let id = target(app)?;
+    let valid = app.controls_image(id);
+    let image = valid.unwrap_or(ImageId(0));
     let n = app.project.as_mut()?.graph.node_mut(id)?;
+    let mode = n.mode;
+    if valid.is_none() { n.mode = rawgraph_core::Mode::All; }
     let (r, changed) = f(n, image);
+    n.mode = mode;
     if changed {
         app.touch();
     }
@@ -101,18 +102,16 @@ pub fn refresh(ui: &MainWindow, app: &App) {
             st.grad = el::GradInteraction::default();
             st.message = None;
         }
-        if let (Some(id), Some(image)) = (tid, app.image) {
-            if let Some(n) = app.shown_node(id, image) {
-                if kind == 1 {
-                    push_curve(&es, &n, image, &st);
-                } else if kind == 2 {
-                    push_gradient(&es, &n, image, &mut st);
-                }
-                if n.kind == NodeKind::Generator && n.choice("type", image) == 3 {
-                    let rgb = solid_rgb(&n, image);
-                    st.pickers[0].sync(rgb);
-                    es.set_solid(picker_state(&st.pickers[0], rgb));
-                }
+        if let Some((n, image)) = tid.and_then(|id| app.controls_node(id)) {
+            if kind == 1 {
+                push_curve(&es, &n, image, &st);
+            } else if kind == 2 {
+                push_gradient(&es, &n, image, &mut st);
+            }
+            if n.kind == NodeKind::Generator && n.choice("type", image) == 3 {
+                let rgb = solid_rgb(&n, image);
+                st.pickers[0].sync(rgb);
+                es.set_solid(picker_state(&st.pickers[0], rgb));
             }
         }
     });
@@ -173,13 +172,10 @@ fn push_gradient(es: &EditorState<'_>, n: &Node, image: ImageId, st: &mut State)
 
 fn curve_event(ui: &MainWindow, c: &mut crate::Ctx, code: i32, x: f32, y: f32, w: f32, h: f32) {
     let Some(ev) = Event::from_code(code) else { return };
-    let (Some(id), Some(image)) = (target(&c.app), c.app.image) else { return };
-    let Some((channel, mut points)) = c.app.graph().and_then(|g| g.node(id)).map(|n| {
-        let ch = cl::visible_channel(n, image);
-        (ch, cl::curve_for(n, image, ch))
-    }) else {
-        return;
-    };
+    let Some((n, image)) = target(&c.app).and_then(|id| c.app.controls_node(id)) else { return };
+    let channel = cl::visible_channel(&n, image);
+    let mut points = cl::curve_for(&n, image, channel);
+    drop(n);
     let out = ST.with(|st| {
         let mut st = st.borrow_mut();
         let now = now_ms(&st);
@@ -206,8 +202,7 @@ fn curve_event(ui: &MainWindow, c: &mut crate::Ctx, code: i32, x: f32, y: f32, w
 
 fn gradient_event(ui: &MainWindow, c: &mut crate::Ctx, code: i32, x: f32, y: f32, w: f32, h: f32) {
     let Some(ev) = Event::from_code(code) else { return };
-    let (Some(id), Some(image)) = (c.app.node, c.app.image) else { return };
-    let Some((mut ramp, smooth)) = c.app.shown_node(id, image).map(|n| (el::ramp_of(&n, image), smoothness(&n, image))) else { return };
+    let Some((mut ramp, smooth)) = c.app.node.and_then(|id| c.app.controls_node(id)).map(|(n, image)| (el::ramp_of(&n, image), smoothness(&n, image))) else { return };
     let changed = ST.with(|st| {
         let mut st = st.borrow_mut();
         let now = now_ms(&st);
@@ -223,8 +218,7 @@ fn gradient_event(ui: &MainWindow, c: &mut crate::Ctx, code: i32, x: f32, y: f32
 
 /// A field of the selected stop: 0 position, 1 opacity, 2 midpoint.
 fn gradient_set(ui: &MainWindow, c: &mut crate::Ctx, field: i32, v: f32) {
-    let (Some(id), Some(image)) = (c.app.node, c.app.image) else { return };
-    let Some(mut ramp) = c.app.shown_node(id, image).map(|n| el::ramp_of(&n, image)) else { return };
+    let Some(mut ramp) = c.app.node.and_then(|id| c.app.controls_node(id)).map(|(n, image)| el::ramp_of(&n, image)) else { return };
     let (lane, sel) = ST.with(|st| (st.borrow().grad.lane, st.borrow().grad.selected));
     let Some(i) = sel.filter(|i| *i < el::positions(&ramp, lane).len()) else { return };
     if !v.is_finite() {
@@ -247,8 +241,7 @@ fn gradient_set(ui: &MainWindow, c: &mut crate::Ctx, field: i32, v: f32) {
 
 /// Current colour of picker `target` (0 solid colour, 1 selected gradient stop).
 fn current_rgb(app: &App, target: i32) -> Option<[f32; 3]> {
-    let (id, image) = (app.node?, app.image?);
-    let n = app.shown_node(id, image)?;
+    let (n, image) = app.controls_node(app.node?)?;
     if target == 0 {
         return Some(solid_rgb(&n, image));
     }
@@ -261,9 +254,7 @@ fn apply_color(app: &mut App, target: i32, rgb: [f32; 3]) -> bool {
         return app.set_params(&[("solid_r", rgb[0]), ("solid_g", rgb[1]), ("solid_b", rgb[2])]).is_some();
     }
     let Some(i) = ST.with(|st| st.borrow().grad.selected) else { return false };
-    let (Some(id), Some(image)) = (self::target(app), app.image) else { return false };
-    // The ramp as shown (a legacy scalar ramp reads interpolated parameters), stored as the image's own.
-    let Some(shown) = app.shown_node(id, image).map(|n| el::ramp_of(&n, image)) else { return false };
+    let Some(shown) = self::target(app).and_then(|id| app.controls_node(id)).map(|(n, image)| el::ramp_of(&n, image)) else { return false };
     edit(app, |n, image| {
         let mut ramp = shown;
         let Some(stop) = ramp.colors.get_mut(i) else { return (false, false) };

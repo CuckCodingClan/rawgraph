@@ -397,16 +397,21 @@ impl App {
     /// The Controls rows of the selected node: parameters hidden by the node's state (see
     /// `controls::hidden`) are left out. Values are shown values (`ParamRow::scale` applied).
     pub fn params(&self) -> Vec<ParamRow> {
-        let (Some(g), Some(node), Some(image)) = (self.graph(), self.node, self.image) else { return Vec::new() };
-        let Some(n) = g.node(node) else { return Vec::new() };
+        let (Some(g), Some(node)) = (self.graph(), self.node) else { return Vec::new() };
+        let Some(stored) = g.node(node) else { return Vec::new() };
+        let valid = self.controls_image(node);
+        let image = valid.unwrap_or(ImageId(0));
+        let mut all = stored.clone();
+        all.mode = Mode::All;
+        let n = if valid.is_some() { stored } else { &all };
         let kind = n.kind;
         // Behind a Timelapse node an image without its own value shows the interpolated one; every
         // read below (hidden rows, wheel headings, the rows themselves) uses what is shown.
-        let resolved = self.resolved(g, node, image);
+        let resolved = valid.and_then(|image| self.resolved(g, node, image));
         let shown = resolved.as_ref().unwrap_or(n);
         let choice = |name: &str| shown.choice(name, image);
         // White Balance: the Temperature and Tint rows always show what is in effect for this image.
-        let wb = self.wb_state();
+        let wb = valid.and_then(|_| self.wb_state());
         let mut rows = Vec::new();
         let mut wheel = None;
         for s in n.param_specs().into_iter().filter(|s| !controls::hidden(kind, s.name, &choice) && !controls::section_param(kind, s.name)) {
@@ -459,6 +464,23 @@ impl App {
         self.with_catalog(|c| g.timelapse_sequence(node, c)).unwrap_or_default()
     }
 
+    /// Selected image only when it belongs to this node's output collection.
+    pub fn controls_image(&self, node: NodeId) -> Option<ImageId> {
+        let image = self.image?;
+        let g = self.graph()?;
+        self.with_catalog(|c| g.contains_in(node, image, c)).filter(|present| *present).map(|_| image)
+    }
+
+    /// Display the selected image's effective values, or the shared values when it is unavailable.
+    pub fn controls_node(&self, id: NodeId) -> Option<(Cow<'_, rawgraph_core::Node>, ImageId)> {
+        if let Some(image) = self.controls_image(id) {
+            return Some((self.shown_node(id, image)?, image));
+        }
+        let mut node = self.graph()?.node(id)?.clone();
+        node.mode = Mode::All;
+        Some((Cow::Owned(node), ImageId(0)))
+    }
+
     /// The node as the evaluator sees it for `image`: borrowed, or (Individual mode behind a Timelapse
     /// node with keyframes) a copy carrying the interpolated values. Every read of a parameter for
     /// display must use this node, not the stored one.
@@ -478,10 +500,13 @@ impl App {
     /// All | Individual switch state of the selected node.
     pub fn mode_info(&self) -> ModeInfo {
         let none = ModeInfo { shown: false, individual: false, note: String::new() };
-        let (Some(g), Some(node), Some(image)) = (self.graph(), self.node, self.image) else { return none };
+        let (Some(g), Some(node)) = (self.graph(), self.node) else { return none };
         let Some(n) = g.node(node) else { return none };
-        let individual = n.mode == Mode::Individual;
         let shown = controls::mode_switch_shown(n.kind, g.parent_of(node).is_some());
+        let Some(image) = self.controls_image(node) else {
+            return ModeInfo { shown, individual: false, note: if shown { "Select an image of this node to edit it individually. Changes apply to All.".to_owned() } else { String::new() } };
+        };
+        let individual = n.mode == Mode::Individual;
         ModeInfo { shown, individual, note: if shown { controls::mode_note(individual, n.has_individual(image), n.individual_count()) } else { String::new() } }
     }
 
@@ -489,6 +514,9 @@ impl App {
     /// Individual. The core keeps all stored values. `false` when nothing changed.
     pub fn set_individual(&mut self, individual: bool) -> bool {
         let Some(node) = self.node else { return false };
+        if individual && self.controls_image(node).is_none() {
+            return false;
+        }
         let mode = if individual { Mode::Individual } else { Mode::All };
         let Some(project) = self.project.as_mut() else { return false };
         if project.graph.node(node).is_none_or(|n| n.mode == mode) {
@@ -507,7 +535,7 @@ impl App {
         let rows = self.params();
         let row = rows.get(index)?;
         let scale = if row.scale == 0.0 { 1.0 } else { row.scale };
-        match self.wb_state().filter(|_| matches!(row.name, "temperature" | "tint")) {
+        match self.node.and_then(|node| self.controls_image(node)).and_then(|_| self.wb_state()).filter(|_| matches!(row.name, "temperature" | "tint")) {
             // White Balance outside Custom: the shown values become the node's own, the mode becomes
             // Custom, then the edit applies (one undo step).
             Some((mode, target)) => self.set_params(&controls::wb_slider_edit(mode, target, row.name, shown / scale))?,
@@ -546,7 +574,23 @@ impl App {
     /// keyframes) first makes the image a keyframe whose values are the ones shown, so the change
     /// bends the curve instead of leaving a one-frame outlier. Returns the stored values.
     pub fn set_params(&mut self, items: &[(&str, f32)]) -> Option<Vec<f32>> {
-        self.set_params_for(self.node?, self.image?, items)
+        let node = self.node?;
+        if let Some(image) = self.controls_image(node) {
+            return self.set_params_for(node, image, items);
+        }
+        let n = self.project.as_mut()?.graph.node_mut(node)?;
+        let mode = n.mode;
+        n.mode = Mode::All;
+        let mut stored = Vec::with_capacity(items.len());
+        let mut any = false;
+        for (name, value) in items {
+            any |= n.set_param(name, ImageId(0), *value);
+            stored.push(n.param(name, ImageId(0)));
+        }
+        n.mode = mode;
+        if !any { return None; }
+        self.touch();
+        Some(stored)
     }
 
     /// [`App::set_params`] for an explicit node and image (a drag that started on them).
@@ -882,6 +926,49 @@ mod tests {
         app.select(None, Some(exposure));
         assert_eq!(app.image, Some(image), "node selection keeps the image");
         assert!(app.params().iter().any(|row| row.name == "ev" && row.kind == 0), "Exposure must provide its slider row");
+    }
+
+    #[test]
+    fn source_without_image_shows_and_edits_shared_controls() {
+        let dir = scratch("source-no-image-controls");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let source = app.graph().unwrap().nodes().find(|n| n.kind == NodeKind::Source).unwrap().id;
+        app.node = Some(source);
+        app.image = None;
+        assert!(app.source_view().is_some());
+        let source = app.graph().unwrap().node(app.node.unwrap()).unwrap();
+        let old = crate::source_controls::folder_of_recursive(source);
+        assert!(app.set_param("subfolders", if old { 0.0 } else { 1.0 }).is_some());
+        let source = app.graph().unwrap().node(app.node.unwrap()).unwrap();
+        assert_ne!(crate::source_controls::folder_of_recursive(source), old);
+    }
+
+    #[test]
+    fn generator_with_foreign_image_uses_shared_controls() {
+        let dir = scratch("generator-foreign-image-controls");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let foreign = app.image.unwrap();
+        let node = app.add_node(NodeKind::Generator, [0.0, 0.0]).unwrap();
+        assert!(app.controls_image(node).is_none());
+        assert!(!app.params().is_empty());
+        let name = app.params()[0].name;
+        let all_value = app.params()[0].value;
+        {
+            let n = app.project.as_mut().unwrap().graph.node_mut(node).unwrap();
+            n.mode = Mode::Individual;
+            n.set_param(name, foreign, all_value + 1.0);
+        }
+        assert_eq!(app.params()[0].value, all_value);
+        assert!(!app.mode_info().individual);
+        assert!(!app.set_individual(true));
+        let value = if all_value == app.params()[0].min { app.params()[0].max } else { app.params()[0].min };
+        assert!(app.set_row(0, value).is_some());
+        assert_eq!(app.params()[0].value, value);
+        assert_eq!(app.graph().unwrap().node(node).unwrap().mode, Mode::Individual);
     }
 
     #[test]

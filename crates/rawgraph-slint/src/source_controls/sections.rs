@@ -390,8 +390,8 @@ fn push_draw(s: &ControlsState<'_>, g: &Graph, n: &Node, id: NodeId, image: Imag
 pub fn refresh(ui: &MainWindow, app: &App) {
     let s = ui.global::<ControlsState>();
     // The node as shown: values interpolated behind a Timelapse node, like the parameter rows.
-    let resolved = app.node.zip(app.image).and_then(|(id, image)| app.shown_node(id, image)).map(std::borrow::Cow::into_owned);
-    let sel = app.graph().zip(app.node).zip(app.image).and_then(|((g, id), image)| Some((g, resolved.as_ref().or(g.node(id))?, id, image))).filter(|(_, n, _, _)| n.group().is_none());
+    let selected = app.node.and_then(|id| app.controls_node(id).map(|(node, image)| (id, node, image)));
+    let sel = app.graph().zip(selected.as_ref()).map(|(g, (id, n, image))| (g, n.as_ref(), *id, *image)).filter(|(_, n, _, _)| n.group().is_none());
     let kind = sel.map(|(_, n, _, _)| n.kind);
     let is = |k: NodeKind| kind == Some(k);
 
