@@ -565,10 +565,9 @@ The viewer's "ACES 2.0" tone is the ACES 2.0 SDR Output Transform (100 nit, Rec.
 Two nodes turn a folder of interval shots into a timelapse sequence. They only prepare the sequence and
 the edits; there is no video export yet.
 
-**Timelapse Source** works like Source (same folder choice, same "Include subfolders" option) but lists
-its images in capture-time order. **Timelapse** takes one input, which must come from a Timelapse Source
-(directly or through other nodes); anything else is reported as a problem on the node. Put the edit
-nodes (Exposure, White Balance, ...) behind it.
+**Source** offers an Order choice: File name (default) or Capture time. **Timelapse** accepts any
+image collection and always sorts it by capture time, with missing times last and image IDs breaking ties.
+Put the edit nodes (Exposure, White Balance, ...) behind it.
 
 What the Timelapse node does:
 

@@ -220,7 +220,7 @@ pub enum Role {
 /// Colour of a node kind's title bar: the egui editor's per-category colours.
 pub fn kind_accent(kind: NodeKind) -> [u8; 3] {
     match kind {
-        NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture => return [52, 104, 70],
+        NodeKind::Source | NodeKind::LiveCapture => return [52, 104, 70],
         NodeKind::Output => return [130, 56, 56],
         NodeKind::Export => return [120, 62, 96],
         NodeKind::Layer => return [36, 112, 126],
@@ -335,7 +335,7 @@ pub struct Geometry {
 fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
     let n = graph.node(id)?;
     let role = match n.kind {
-        NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture => Role::Source,
+        NodeKind::Source | NodeKind::LiveCapture => Role::Source,
         NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => Role::Sink,
         NodeKind::Group => Role::Group,
         _ => Role::Normal,

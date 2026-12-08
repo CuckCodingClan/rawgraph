@@ -75,6 +75,7 @@ fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
     notes.extend(catalog_exposure(obj));
     notes.extend(catalog_colour(obj));
     notes.extend(catalog_white_balance(obj));
+    notes.extend(catalog_source(obj));
     obj.insert("format_version".into(), json!(current));
     notes
 }
@@ -122,6 +123,25 @@ fn catalog_exposure(obj: &mut Obj) -> Vec<String> {
     match obj.get_mut("nodes") {
         Some(Value::Object(nodes)) => nodes.values_mut().for_each(rewrite),
         Some(Value::Array(nodes)) => nodes.iter_mut().for_each(rewrite),
+        _ => {}
+    }
+    notes
+}
+
+fn catalog_source(obj: &mut Obj) -> Vec<String> {
+    fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("TimelapseSource") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback_id.to_owned());
+        set_kind(node, "Source");
+        let all = node.entry("all").or_insert_with(|| json!({}));
+        if let Some(all) = all.as_object_mut() { all.insert("order".into(), json!(1.0)); }
+        notes.push(format!("Node {id} \"Timelapse Source\" became \"Source\" (order: capture time)"));
+    }
+    let mut notes = Vec::new();
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => for (id, node) in nodes { convert(node, id, &mut notes); },
+        Some(Value::Array(nodes)) => for (index, node) in nodes.iter_mut().enumerate() { convert(node, &index.to_string(), &mut notes); },
         _ => {}
     }
     notes

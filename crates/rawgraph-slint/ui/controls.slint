@@ -23,6 +23,7 @@ export global ControlsState {
     in property <string> source-count;
     in property <bool> source-has-folder;
     in property <bool> source-recursive;
+    in property <int> source-order;
     in property <string> note;
     // Line above the parameters (Merge rule, Lens status).
     in property <string> extra-note;
@@ -30,6 +31,7 @@ export global ControlsState {
     callback source-pick();
     callback source-clear();
     callback source-set-recursive(bool);
+    callback source-set-order(int);
     // LUT node.
     in property <bool> lut-shown;
     in property <string> lut-file;
@@ -172,6 +174,16 @@ component SourceCard inherits Rectangle {
             RgSwitch {
                 checked: ControlsState.source-recursive;
                 toggled(on) => { ControlsState.source-set-recursive(on); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.7rem;
+            Text { text: "Order"; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; }
+            RgDropdown {
+                horizontal-stretch: 1;
+                choices: ["File name", "Capture time"];
+                current: ControlsState.source-order;
+                picked(index) => { ControlsState.source-set-order(index); }
             }
         }
     }

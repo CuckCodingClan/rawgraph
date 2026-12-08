@@ -170,6 +170,30 @@ fn catalog_migrates_relative_white_balance_individual_values() {
 }
 
 #[test]
+fn catalog_migrates_timelapse_source_graph_and_subgraph() {
+    let source = with(node(1, "TimelapseSource", json!({"subfolders": 0.0})), "data", json!({"Folder": "C:/photos"}));
+    let text = doc_v(6, vec![source, node(2, "Timelapse", json!({}))], &[(1, 0, 2, 0)]);
+    let (g, notes) = load(&text);
+    assert_eq!(n(&g, 1).kind, NodeKind::Source);
+    assert_eq!(n(&g, 1).choice("order", A), 1);
+    assert!(!n(&g, 1).toggle("subfolders", A));
+    assert_eq!(n(&g, 1).data(A), Some(&NodeData::Folder("C:/photos".into())));
+    assert!(has_edge(&g, 1, 2, 0));
+    assert_eq!(notes, ["Node 1 \"Timelapse Source\" became \"Source\" (order: capture time)"]);
+    let (again, notes) = load(&g.to_json());
+    assert!(notes.is_empty());
+    assert_eq!(n(&again, 1).choice("order", A), 1);
+
+    let mut doc = json!({"format_version": 5, "nodes": [{"kind": "TimelapseSource", "all": {"subfolders": 0}, "data": {"Folder": "C:/photos"}}]});
+    let notes = crate::migrate::migrate_subgraph(&mut doc).unwrap();
+    assert_eq!(doc["nodes"][0]["kind"], "Source");
+    assert_eq!(doc["nodes"][0]["all"]["order"], 1.0);
+    assert_eq!(doc["nodes"][0]["all"]["subfolders"], 0);
+    assert_eq!(doc["nodes"][0]["data"]["Folder"], "C:/photos");
+    assert_eq!(notes, ["Node 0 \"Timelapse Source\" became \"Source\" (order: capture time)"]);
+}
+
+#[test]
 fn catalog_migrates_parametric_curve_with_individual_and_exposure() {
     let mut curve = node(2, "ToneCurve", json!({"shadows": 0.4, "darks": -0.2, "lights": 0.1, "highlights": -0.3}));
     curve["mode"] = json!("Individual");

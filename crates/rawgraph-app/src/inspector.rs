@@ -140,7 +140,7 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
         // A Source and a Merge only have collection-level settings, which cannot differ per image.
         let mut mode = session.project.graph.node(id).map_or(Mode::All, |n| n.mode);
         let before = mode;
-        if session.project.graph.parent_of(id).is_none() && !matches!(kind, NodeKind::Source | NodeKind::TimelapseSource | NodeKind::Timelapse | NodeKind::Merge | NodeKind::VirtualWebcam) {
+        if session.project.graph.parent_of(id).is_none() && !matches!(kind, NodeKind::Source | NodeKind::Timelapse | NodeKind::Merge | NodeKind::VirtualWebcam) {
             ui.horizontal(|ui| {
                 ui.label("Mode");
                 ui.selectable_value(&mut mode, Mode::All, "All").on_hover_text("One set of values for every image");

@@ -549,6 +549,9 @@ Choose a source folder; a new Source is empty until it is bound. Include subfold
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Include subfolders | `subfolders` | On | Off / On |
+| Order | `order` | File name | File name / Capture time |
+
+Capture time sorts timed images first, then untimed images, with image ID breaking ties. Timelapse always applies this ordering to its input, regardless of Source order.
 
 ### Live Capture (`LiveCapture`)
 

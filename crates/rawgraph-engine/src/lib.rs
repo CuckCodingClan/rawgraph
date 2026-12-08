@@ -1705,7 +1705,7 @@ fn node_fingerprint_inner(
     } else {
         None
     };
-    if matches!(node.kind, NodeKind::MetadataFilter | NodeKind::Source | NodeKind::TimelapseSource) {
+    if matches!(node.kind, NodeKind::MetadataFilter | NodeKind::Source) {
         // Filter: the metadata decision. Source: the folder membership (the folder itself is
         // node data, but the answer also depends on the image's path).
         env.cat(|c| graph.contains_in(id, image, c)).hash(&mut hasher);
@@ -2462,7 +2462,7 @@ fn compute(
             let values = src.data().as_chunks::<4>().0.iter().map(luma).collect();
             Ok(Value::Images(Arc::new(normals_map(src.width(), src.height(), values, param("strength"), param("smoothing"), node.toggle("flip_y", image)))))
         }
-        NodeKind::Source | NodeKind::TimelapseSource => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
+        NodeKind::Source => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
         NodeKind::Timelapse => {
             let src = input_image(inputs, 0, id)?;
             let ev = node.timelapse().map_or(0.0, |t| t.exposure_offset(image));
