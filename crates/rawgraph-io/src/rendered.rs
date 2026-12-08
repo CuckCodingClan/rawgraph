@@ -188,7 +188,7 @@ fn read_capture_info_inner(path: &Path) -> Result<CaptureInfo, IoError> {
         reader.into_decoder().map(|_| ()).map_err(|e| IoError::Decode(e.to_string()))
     })?;
 
-    let mut info = CaptureInfo { raw: Some(false), focal_read: true, angles_read: true, ..Default::default() };
+    let mut info = CaptureInfo { raw: Some(false), focal_read: true, angles_read: true, extra_read: true, ..Default::default() };
     // The camera angles come from the head of the same handle (no second open).
     if file.rewind().is_err() { return Ok(info); }
     let angles = crate::angles::from_reader(&mut file);
@@ -215,5 +215,27 @@ fn read_capture_info_inner(path: &Path) -> Result<CaptureInfo, IoError> {
         .and_then(|f| f.value.get_uint(0))
         .filter(|v| (1..=2000).contains(v))
         .map(|v| v as f32);
+    info.body_serial = get(exif::Tag::BodySerialNumber).and_then(ascii);
+    info.lens_serial = get(exif::Tag::LensSerialNumber).and_then(ascii);
+    info.exposure_program = get(exif::Tag::ExposureProgram).and_then(small_uint);
+    info.exposure_mode = get(exif::Tag::ExposureMode).and_then(small_uint);
+    info.metering_mode = get(exif::Tag::MeteringMode).and_then(small_uint);
+    info.wb_mode = get(exif::Tag::WhiteBalance).and_then(small_uint);
+    info.light_source = get(exif::Tag::LightSource).and_then(|f| f.value.get_uint(0)).and_then(|v| u16::try_from(v).ok());
+    info.exposure_bias = get(exif::Tag::ExposureBiasValue).and_then(srational);
+    info.software = get(exif::Tag::Software).and_then(ascii);
     Ok(info)
+}
+
+/// First value of an EXIF enumeration field as `u8`; `None` when absent or out of range.
+fn small_uint(field: &exif::Field) -> Option<u8> {
+    field.value.get_uint(0).and_then(|v| u8::try_from(v).ok())
+}
+
+/// First value of a signed-rational field (ExposureBiasValue) as a float; `None` for a zero denominator.
+fn srational(field: &exif::Field) -> Option<f32> {
+    match &field.value {
+        exif::Value::SRational(v) => v.first().filter(|r| r.denom != 0).map(|r| r.num as f32 / r.denom as f32).filter(|v| v.is_finite()),
+        _ => None,
+    }
 }
