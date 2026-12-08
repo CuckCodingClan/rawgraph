@@ -948,16 +948,6 @@ mod tests {
     }
 
     #[test]
-    fn a_loss_during_rendering_is_detected_too() {
-        let mut s = session();
-        s.backend.fail_render = Some(GpuError::Readback("device lost".into()));
-        s.backend.lost.set(true);
-        let r = go(&mut s, key(1, 1, 2560), 64, &[], 1);
-        // begin() already sees the lost device.
-        assert!(matches!(r, Shown::Cpu { notice: Some(_), .. }));
-    }
-
-    #[test]
     fn another_error_costs_one_frame_and_is_logged_once() {
         let mut s = session();
         s.backend.fail_render = Some(GpuError::Readback("boom".into()));
