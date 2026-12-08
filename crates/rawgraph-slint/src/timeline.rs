@@ -354,6 +354,13 @@ pub fn bins_in_view(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bin
     tl
 }
 
+pub fn y_ticks(maximum: u32) -> Vec<u32> {
+    let max = maximum.max(1);
+    let step = nice_step(f64::from(max) / 3.0).ceil().max(1.0) as u32;
+    let top = max.div_ceil(step) * step;
+    (0..=top / step).map(|i| i * step).collect()
+}
+
 pub fn zoom_range(range: (f64, f64), anchor: f64, factor: f64) -> (f64, f64) {
     let span = (range.1 - range.0) * factor.clamp(0.1, 10.0);
     let span = span.clamp(0.001, 1e14);
@@ -464,7 +471,7 @@ pub fn cells(tl: &Timeline, style: Style) -> Vec<Cell> {
     let mut out = Vec::new();
     match style {
         Style::Stacked => {
-            let max = tl.max_total.max(1) as f32;
+            let max = y_ticks(tl.max_total).last().copied().unwrap_or(1) as f32;
             for (i, b) in tl.bins.iter().enumerate() {
                 let mut cum = 0u32;
                 for (k, &c) in b.counts.iter().enumerate() {
@@ -673,6 +680,13 @@ mod tests {
         assert_eq!(tl.bins[0].first, Some(ImageId(1)));
         assert!(tl.bins.iter().all(|b| b.counts[0] == b.total));
         assert!(!tl.ticks.is_empty());
+    }
+
+    #[test]
+    fn count_ticks_are_nice_and_cover_maximum() {
+        assert_eq!(y_ticks(1), vec![0, 1]);
+        assert_eq!(y_ticks(11), vec![0, 5, 10, 15]);
+        for n in 1..1000 { let t = y_ticks(n); assert!((2..=4).contains(&t.len())); assert!(*t.last().unwrap() >= n); }
     }
 
     #[test]

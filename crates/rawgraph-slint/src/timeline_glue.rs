@@ -77,6 +77,10 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     g.set_keys(ModelRc::new(VecModel::from(keys)));
     let ticks: Vec<TmTick> = tl.ticks.iter().map(|t| TmTick { frac: map.x(f64::from(t.frac) * tl.bins.len() as f64) as f32, text: t.label.as_str().into() }).collect();
     g.set_ticks(ModelRc::new(VecModel::from(ticks)));
+    let yt = timeline::y_ticks(tl.max_total);
+    let top = yt.last().copied().unwrap_or(1) as f32;
+    let yt: Vec<TmTick> = if style == Style::Stacked { yt.into_iter().map(|n| TmTick { frac: n as f32 / top, text: n.to_string().into() }).collect() } else { Vec::new() };
+    g.set_y_ticks(ModelRc::new(VecModel::from(yt)));
     let scale = match style {
         Style::Stacked => format!("max {} / bin{}", tl.max_total, if x.is_log() { " · log axis" } else { "" }),
         Style::Lanes => format!("one lane per key, own scale{}", if x.is_log() { " · log axis" } else { "" }),

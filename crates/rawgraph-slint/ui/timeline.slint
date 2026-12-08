@@ -17,6 +17,7 @@ export global TimelineState {
     in-out property <int> style: 0;
     in property <[TmCell]> cells;
     in property <[TmKey]> keys;
+    in property <[TmTick]> y-ticks;
     in property <[TmTick]> ticks;
     in property <[float]> edges;
     in property <[TmTick]> gaps;
@@ -113,7 +114,7 @@ component TmPick inherits Rectangle {
 export component TimelinePanel inherits Rectangle {
     background: Theme.panel;
     clip: true;
-    property <length> side: 10px;
+    property <length> side: 38px;
     property <length> axis-h: 16px;
     property <length> foot-h: 22px;
     property <length> plot-w: max(0px, root.width - 2 * root.side);
@@ -302,6 +303,12 @@ export component TimelinePanel inherits Rectangle {
                 }
             }
         }
+    }
+
+    for t in TimelineState.y-ticks: Text {
+        x: 0px; y: plot.y + (1 - t.frac) * max(0px, plot.height - 14px);
+        width: root.side - 4px; height: 14px; text: t.text;
+        color: Theme.dim; font-size: Theme.font-xs; horizontal-alignment: right;
     }
 
     // Axis labels
