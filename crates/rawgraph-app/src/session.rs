@@ -1323,7 +1323,7 @@ pub fn demo_graph() -> Graph {
     g.node_mut(cap).unwrap().set_param("ev_mode", ImageId(0), 1.0);
     let wb = g.add_node(NodeKind::WhiteBalance, [3.0 * dx, y]);
     let exp = g.add_node(NodeKind::Exposure, [4.0 * dx, y]);
-    let sat = g.add_node(NodeKind::Saturation, [5.0 * dx, y]);
+    let sat = g.add_node(NodeKind::HueSaturation, [5.0 * dx, y]);
     let blur = g.add_node(NodeKind::Blur, [6.0 * dx, y]);
     let out = g.add_node(NodeKind::Output, [7.0 * dx, y]);
     let mask = g.add_node(NodeKind::Generator, [5.0 * dx, y + 170.0]);
@@ -1418,7 +1418,7 @@ pub mod tests {
                 NodeKind::Exposure,
                 NodeKind::WhiteBalance,
                 NodeKind::Exposure,
-                NodeKind::Saturation,
+                NodeKind::HueSaturation,
                 NodeKind::Blur,
                 NodeKind::Output,
                 NodeKind::Generator

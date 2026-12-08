@@ -1354,7 +1354,7 @@ mod tests {
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
-        let sat = g.add_node(NodeKind::Saturation, [0.0, 0.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
         g.connect(src, exp, 0).unwrap();
         g.connect(exp, layer, 0).unwrap();
         g.connect(layer, sat, 0).unwrap();

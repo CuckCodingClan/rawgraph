@@ -2520,7 +2520,7 @@ impl App {
                 let image = self.session.current_image();
                 let g = &mut self.session.project.graph;
                 let exp = g.nodes().find(|n| n.kind == NodeKind::Exposure).map(|n| n.id);
-                let sat = g.nodes().find(|n| n.kind == NodeKind::Saturation).map(|n| n.id);
+                let sat = g.nodes().find(|n| n.kind == NodeKind::HueSaturation).map(|n| n.id);
                 let out = g.nodes().find(|n| n.kind == NodeKind::Output).map(|n| n.id);
                 if let (Some(exp), Some(sat), Some(out)) = (exp, sat, out) {
                     let brush = g.add_node(NodeKind::Draw, [0.0, 300.0]);

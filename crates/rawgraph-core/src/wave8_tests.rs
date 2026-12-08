@@ -817,9 +817,9 @@ fn develop_is_raw_stage_only() {
     let d = NodeKind::Develop;
     let names: Vec<&str> = d.params().iter().map(|s| s.name).collect();
     assert_eq!(names, ["wb", "temperature", "tint"]);
-    let presence: Vec<&str> = NodeKind::Saturation.params().iter().map(|s| s.name).collect();
-    assert_eq!(presence, ["vibrance", "amount"]);
-    assert_eq!(NodeKind::Saturation.label(), "Presence");
+    let presence: Vec<&str> = NodeKind::HueSaturation.params().iter().map(|s| s.name).collect();
+    assert_eq!(&presence[..2], ["vibrance", "saturation"]);
+    assert_eq!(NodeKind::HueSaturation.label(), "Colour");
 }
 
 // ---------------------------------------------------------------------------
@@ -1011,7 +1011,7 @@ fn lens_auto_usable_needs_an_uncropped_path_to_a_source() {
     for chain in [
         vec![],
         vec![NodeKind::Develop],
-        vec![NodeKind::Exposure, NodeKind::Saturation, NodeKind::Blur],
+        vec![NodeKind::Exposure, NodeKind::HueSaturation, NodeKind::Blur],
         vec![NodeKind::MetadataFilter, NodeKind::MetadataSplit, NodeKind::Merge],
         vec![NodeKind::Vignette, NodeKind::Sharpen, NodeKind::Clarity, NodeKind::PointCurve],
     ] {
@@ -1021,7 +1021,7 @@ fn lens_auto_usable_needs_an_uncropped_path_to_a_source() {
     // A crop or rotation anywhere upstream breaks it, so does another lens correction or a layer.
     for chain in [
         vec![NodeKind::Transform],
-        vec![NodeKind::Exposure, NodeKind::Transform, NodeKind::Saturation],
+        vec![NodeKind::Exposure, NodeKind::Transform, NodeKind::HueSaturation],
         vec![NodeKind::LensManual],
         vec![NodeKind::Develop, NodeKind::LensManual, NodeKind::Exposure],
         vec![NodeKind::Layer],

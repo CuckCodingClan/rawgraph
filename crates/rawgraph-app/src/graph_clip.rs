@@ -85,7 +85,7 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let exp = g.add_node(NodeKind::Exposure, [300.0, 40.0]);
-        let sat = g.add_node(NodeKind::Saturation, [600.0, 40.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [600.0, 40.0]);
         g.connect(src, exp, 0).unwrap();
         g.connect(exp, sat, 0).unwrap();
         (g, src, exp, sat)
@@ -97,7 +97,7 @@ mod tests {
         g.node_mut(exp).unwrap().set_param("ev", ImageId(0), 1.25);
         let text = copy_text(&g, &[exp, sat]).unwrap();
         let sub = parse_clip(&text).unwrap();
-        assert_eq!(sub.kinds(), vec![NodeKind::Exposure, NodeKind::Saturation]);
+        assert_eq!(sub.kinds(), vec![NodeKind::Exposure, NodeKind::HueSaturation]);
         let before = g.nodes().count();
         let ids = insert_at(&mut g, &sub, Anchor::Offset(0));
         assert_eq!(g.nodes().count(), before + 2);

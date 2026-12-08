@@ -73,6 +73,7 @@ fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
         _ => {}
     }
     notes.extend(catalog_exposure(obj));
+    notes.extend(catalog_colour(obj));
     obj.insert("format_version".into(), json!(current));
     notes
 }
@@ -121,6 +122,54 @@ fn catalog_exposure(obj: &mut Obj) -> Vec<String> {
         Some(Value::Object(nodes)) => nodes.values_mut().for_each(rewrite),
         Some(Value::Array(nodes)) => nodes.iter_mut().for_each(rewrite),
         _ => {}
+    }
+    notes
+}
+
+fn catalog_colour(obj: &mut Obj) -> Vec<String> {
+    fn convert(value: &mut Value, fallback: &str, ids: &mut HashSet<String>, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("Saturation") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback.to_owned());
+        ids.insert(id.clone());
+        set_kind(node, "HueSaturation");
+        fn rename(map: &mut Value) {
+            if let Some(map) = map.as_object_mut() {
+                if let Some(value) = map.remove("amount") { map.insert("saturation".into(), value); }
+            }
+        }
+        if let Some(all) = node.get_mut("all") { rename(all); }
+        if let Some(individual) = node.get_mut("individual").and_then(Value::as_object_mut) {
+            for values in individual.values_mut() { rename(values); }
+        }
+        if let Some(inputs) = node.get_mut("exposed_inputs").and_then(Value::as_array_mut) {
+            for input in inputs {
+                if input.get("parameter").and_then(Value::as_str) == Some("amount") { input["parameter"] = json!("saturation"); }
+            }
+        }
+        notes.push(format!("Node {id} \"Presence\" became \"Colour\""));
+    }
+    let mut ids = HashSet::new();
+    let mut notes = Vec::new();
+    if let Some(nodes) = obj.get_mut("nodes") {
+        match &mut *nodes {
+            Value::Object(nodes) => for (id, node) in nodes { convert(node, id, &mut ids, &mut notes); },
+            Value::Array(nodes) => for (i, node) in nodes.iter_mut().enumerate() { convert(node, &i.to_string(), &mut ids, &mut notes); },
+            _ => {}
+        }
+        fn published(node: &mut Value, ids: &HashSet<String>) {
+            let Some(entries) = node.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) else { return };
+            for entry in entries {
+                if entry.get("node").map(Value::to_string).is_some_and(|id| ids.contains(&id)) && entry.get("param").and_then(Value::as_str) == Some("amount") {
+                    entry["param"] = json!("saturation");
+                }
+            }
+        }
+        match nodes {
+            Value::Object(nodes) => for node in nodes.values_mut() { published(node, &ids); },
+            Value::Array(nodes) => for node in nodes { published(node, &ids); },
+            _ => {}
+        }
     }
     notes
 }

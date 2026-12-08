@@ -400,7 +400,7 @@ pub fn parse_kind(name: &str) -> Option<rawgraph_core::NodeKind> {
     match want.as_str() {
         "blur" => return Some(NodeKind::Blur),
         "transform" | "crop" | "rotate" => return Some(NodeKind::Transform),
-        "huesat" | "hsl" => return Some(NodeKind::HueSaturation),
+        "huesat" | "hsl" | "huesaturation" => return Some(NodeKind::HueSaturation),
         "bw" | "blackandwhite" => return Some(NodeKind::BlackWhite),
         "lens" => return Some(NodeKind::LensManual),
         "tone" | "tonecurve" | "parametric" => return Some(NodeKind::PointCurve),
@@ -411,7 +411,7 @@ pub fn parse_kind(name: &str) -> Option<rawgraph_core::NodeKind> {
         "wheels" | "colorwheels" | "lgg" | "liftgammagain" => return Some(NodeKind::ColorWheels),
         "colorrange" | "colourrange" | "mask" => return Some(NodeKind::ColourRange),
         "clarity" | "texture" | "claritytexture" => return Some(NodeKind::Clarity),
-        "saturation" | "vibrance" | "presence" => return Some(NodeKind::Saturation),
+        "saturation" | "vibrance" | "presence" => return Some(NodeKind::HueSaturation),
         "lights" | "shadows" | "highlights" | "developtone" => return Some(NodeKind::DevelopTone),
         _ => {}
     }
@@ -864,7 +864,7 @@ mod tests {
         use rawgraph_core::NodeKind;
         assert_eq!(parse_kind("Contrast"), Some(NodeKind::Contrast));
         assert_eq!(parse_kind("highlights"), Some(NodeKind::DevelopTone));
-        assert_eq!(parse_kind("vibrance"), Some(NodeKind::Saturation));
+        assert_eq!(parse_kind("vibrance"), Some(NodeKind::HueSaturation));
         assert_eq!(parse_kind("Noise"), Some(NodeKind::NoiseReduction));
         assert_eq!(parse_kind("metadatafilter"), Some(NodeKind::MetadataFilter));
         assert_eq!(parse_kind("merge"), Some(NodeKind::Merge));
@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(parse_kind("sharpen"), Some(NodeKind::Sharpen));
         assert_eq!(parse_kind("vignette"), Some(NodeKind::Vignette));
         assert_eq!(parse_kind("blackwhite"), Some(NodeKind::BlackWhite));
-        assert_eq!(parse_kind("saturation"), Some(NodeKind::Saturation));
+        assert_eq!(parse_kind("saturation"), Some(NodeKind::HueSaturation));
         let cli = parse("--add-node Merge@100,200 --add-node blur --connect 0:7:1").unwrap();
         assert_eq!(cli.add_node, vec![(NodeKind::Merge, Some([100.0, 200.0])), (NodeKind::Blur, None)]);
         assert_eq!(cli.connect, vec![(0, 7, 1)]);

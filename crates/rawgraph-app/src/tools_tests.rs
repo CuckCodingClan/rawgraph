@@ -438,7 +438,7 @@ fn brush_behind(v: &mut View, after: &[NodeKind]) -> (NodeId, Vec<NodeId>) {
     let g = &mut v.s.project.graph;
     let find = |g: &rawgraph_core::Graph, k: NodeKind| g.nodes().find(|n| n.kind == k).map(|n| n.id).unwrap();
     let exp = find(g, NodeKind::Exposure);
-    let sat = find(g, NodeKind::Saturation);
+    let sat = find(g, NodeKind::HueSaturation);
     let port = g.expose_parameter(exp, "ev", rawgraph_core::PortType::Images).unwrap();
     g.connect(v.node, exp, port).unwrap();
     let mut prev = exp;

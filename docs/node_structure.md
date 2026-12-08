@@ -151,24 +151,18 @@ Shifts the white balance of an already developed image. RAW white balance is the
 | Temperature shift | `temp` | 0 | -150 to 150 mired |
 | Tint shift | `tint` | 0 | -100 to 100 |
 
-### Presence (`Saturation`)
+### Colour (`HueSaturation`)
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
-- **Add Input:** Vibrance (`vibrance`), Saturation (`amount`)
+- **Add Input:** Vibrance (`vibrance`), Saturation (`saturation`)
+
+Vibrance and saturation are applied before the six colour bands.
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Vibrance | `vibrance` | 0 | -1 to 1 (boosts low-saturation colours more) |
-| Saturation | `amount` | 1 | 0 to 2 x |
-
-### Hue / Saturation (`HueSaturation`)
-
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
+| Saturation | `saturation` | 1 | 0 to 2 x |
 | Red hue | `red_h` | 0 | -1 to 1 |
 | Red saturation | `red_s` | 0 | -1 to 1 |
 | Red luminance | `red_l` | 0 | -1 to 1 |
@@ -311,12 +305,11 @@ Add Node → Develop → Develop preset group; new projects start with it. It is
 | 3 | Contrast | Basic: contrast |
 | 4 | Tone (`DevelopTone`) | Basic: highlights, shadows, whites, blacks |
 | 5 | Clarity / Texture | Basic: presence (clarity, texture) |
-| 6 | Presence (`Saturation`) | Basic: presence (vibrance, saturation) |
-| 7 | Curves (`PointCurve`) | Tone Curve |
-| 8 | Hue / Saturation | Color Mixer |
-| 9 | Sharpen | Detail |
-| 10 | Noise Reduction | Detail |
-| 11 | Lens Correction | Lens Corrections |
+| 6 | Curves (`PointCurve`) | Tone Curve |
+| 7 | Colour (`HueSaturation`) | Basic presence and Color Mixer |
+| 8 | Sharpen | Detail |
+| 9 | Noise Reduction | Detail |
+| 10 | Lens Correction | Lens Corrections |
 
 Each node also exists on its own; the group is a copy, editing it never changes the preset. Crop / Rotate, Vignette and Lift / Gamma / Gain are not part of the group.
 

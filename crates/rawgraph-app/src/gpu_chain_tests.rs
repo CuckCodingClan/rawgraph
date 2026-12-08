@@ -282,7 +282,7 @@ fn develop_local_tone_runs_on_the_gpu_and_sliders_do_not_touch_the_base() {
         (NodeKind::Exposure, &[("ev", 0.4)]),
         (NodeKind::DevelopTone, &[("highlights", -0.6), ("shadows", 0.5), ("whites", 0.3), ("blacks", -0.25)]),
         (NodeKind::Contrast, &[("amount", 0.2)]),
-        (NodeKind::Saturation, &[("amount", 1.2)]),
+        (NodeKind::HueSaturation, &[("saturation", 1.2)]),
     ]);
     let (worst, plan) = rig.frame(&g, out);
     assert!(plan.ops.iter().any(|o| matches!(o, TailOp::LocalTone { .. })), "{:?}", plan.ops);
@@ -325,7 +325,7 @@ fn filter_and_sharpen_after_a_local_tone_match_the_cpu() {
 fn every_filter_variant_matches_the_cpu() {
     let Some((mut rig, _lock)) = rig() else { return };
     for (radius, kernel, pass) in [(10.0, 0.0, 0.0), (10.0, 1.0, 0.0), (10.0, 0.0, 1.0), (60.0, 0.0, 0.0), (60.0, 1.0, 1.0), (0.0, 0.0, 1.0)] {
-        let (g, _, out) = graph(&[(NodeKind::Blur, &[("radius", radius), ("kernel", kernel), ("pass", pass)]), (NodeKind::Saturation, &[("amount", 1.2)])]);
+        let (g, _, out) = graph(&[(NodeKind::Blur, &[("radius", radius), ("kernel", kernel), ("pass", pass)]), (NodeKind::HueSaturation, &[("saturation", 1.2)])]);
         let (worst, plan) = rig.frame(&g, out);
         assert!(plan.ops.iter().any(|o| matches!(o, TailOp::Filter { .. })));
         assert!(worst <= 1, "radius {radius} kernel {kernel} pass {pass}: largest difference {worst} code values");
