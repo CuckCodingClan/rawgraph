@@ -86,8 +86,14 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 state.cursor = Some(logical([position.x, position.y], window.scale_factor() as f64));
+                // Full screen: the top edge reveals the bar (the hook is shared: a window has one).
+                if let Some(c) = state.cursor {
+                    crate::titlebar::cursor_moved(&ui, c[1]);
+                }
                 ui.global::<GraphState>().set_drop_hover(state.hovering && canvas_position(&ui, state.cursor).is_some());
             }
+            // Snap, maximise by the system, full screen: the caption buttons and borders follow the real state.
+            WindowEvent::Resized(_) => crate::titlebar::sync(&ui, window),
             WindowEvent::HoveredFile(_) => {
                 state.hovering = true;
                 ui.global::<GraphState>().set_drop_hover(canvas_position(&ui, current_cursor(window, state.cursor)).is_some());

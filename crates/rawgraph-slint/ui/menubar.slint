@@ -1,20 +1,25 @@
-// Top menu bar (File, Edit, Graph, View, Library, Help). Drawn in the Theme style, not the std-widgets
+// Top menu bar (RawGraph, File, Edit, Graph, View, Library). Drawn in the Theme style, not the std-widgets
 // MenuBar (that one follows the OS/style palette and registers its own shortcuts, which would fire next to the
 // canvas key handler). The entries come from src/menu.rs; every click reports the entry id to `action`.
+// The titles live here (AppMenuBar, placed by ui/titlebar.slint); the open menu is an in-window overlay of the
+// MainWindow (MenuDropdown), not a PopupWindow: a popup grabs the pointer, so hovering another title could not
+// switch the menu.
 import { Theme } from "types.slint";
-import { GalleryState } from "gallery_state.slint";
 
 export struct TopMenuItem { id: string, label: string, shortcut: string, enabled: bool, separator: bool, check: bool }
-// `height`: popup height in px (src/menu.rs sums the rows).
+// `height`: dropdown height in px (src/menu.rs sums the rows).
 export struct TopMenu { title: string, entries: [TopMenuItem], height: length }
 
 component MenuRow inherits Rectangle {
     in property <TopMenuItem> entry;
     in property <bool> checked;
+    // Keyboard / pointer selection (the MainWindow keeps the index).
+    in property <bool> active;
     callback activated;
+    callback hovered;
     height: root.entry.separator ? 9px : 26px;
     border-radius: Theme.radius-s;
-    background: ta.has-hover && root.entry.enabled && !root.entry.separator ? Theme.hover : transparent;
+    background: root.active && root.entry.enabled && !root.entry.separator ? Theme.hover : transparent;
     Rectangle { x: 8px; y: 4px; width: parent.width - 16px; height: 1px; background: Theme.line; visible: root.entry.separator; }
     // Check mark of the panel toggles.
     Rectangle {
@@ -49,74 +54,85 @@ component MenuRow inherits Rectangle {
     ta := TouchArea {
         enabled: root.entry.enabled && !root.entry.separator;
         clicked => { root.activated(); }
+        changed has-hover => { if self.has-hover { root.hovered(); } }
     }
 }
 
-component MenuTitle inherits Rectangle {
+// The open menu: rows of one `TopMenu`. Placed by the MainWindow (x of the title, just under the bar).
+export component MenuDropdown inherits Rectangle {
     in property <TopMenu> group;
+    in property <int> sel;
     pure callback is-checked(string) -> bool;
     callback action(string);
-    border-radius: Theme.radius-s;
-    background: ta.has-hover ? Theme.hover : transparent;
-    min-width: lbl.preferred-width + 2 * Theme.s3;
-    horizontal-stretch: 0;
-    lbl := Text { x: Theme.s3; text: root.group.title; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; height: parent.height; }
-    ta := TouchArea { clicked => { pop.show(); } }
-    pop := PopupWindow {
-        x: 0px;
-        y: root.height + 3px;
-        width: 340px;
-        height: root.group.height;
-        Rectangle {
-            background: Theme.panel;
-            border-width: 1px;
-            border-color: Theme.line;
-            border-radius: Theme.radius-m;
-            VerticalLayout {
-                padding: 4px;
-                for e in root.group.entries: MenuRow {
-                    entry: e;
-                    checked: root.is-checked(e.id);
-                    // Act first: closing the popup destroys this row (and `e` with it).
-                    activated => { root.action(e.id); pop.close(); }
-                }
-            }
+    callback row-hover(int);
+    width: 340px;
+    height: root.group.height;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: Theme.radius-m;
+    // Swallows clicks on the padding / separators (they must not reach the click-outside catcher).
+    TouchArea { }
+    VerticalLayout {
+        padding: 4px;
+        for e[i] in root.group.entries: MenuRow {
+            entry: e;
+            active: i == root.sel;
+            checked: root.is-checked(e.id);
+            // Act first: the handler closes the menu, which destroys this row (and `e` with it).
+            activated => { root.action(e.id); }
+            hovered => { root.row-hover(i); }
         }
     }
 }
 
+component MenuTitle inherits Rectangle {
+    in property <string> title;
+    // The app menu (first title): bold, accent.
+    in property <bool> first;
+    in property <bool> is-open;
+    callback clicked;
+    callback hovered;
+    // The title became the open one: tells the window where to put the dropdown.
+    callback opened(length);
+    border-radius: Theme.radius-s;
+    background: root.is-open || ta.has-hover ? Theme.hover : transparent;
+    min-width: lbl.preferred-width + 2 * Theme.s3;
+    horizontal-stretch: 0;
+    lbl := Text {
+        x: Theme.s3;
+        text: root.title;
+        color: root.first ? Theme.accent : Theme.text;
+        font-size: Theme.font-m;
+        font-weight: root.first ? 700 : 400;
+        vertical-alignment: center;
+        height: parent.height;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        changed has-hover => { if self.has-hover { root.hovered(); } }
+    }
+    changed is-open => { if root.is-open { root.opened(root.absolute-position.x); } }
+}
+
 export component AppMenuBar inherits Rectangle {
     in property <[TopMenu]> menus;
-    in property <bool> show-gallery;
-    in property <bool> show-scopes;
-    in property <bool> show-metadata;
-    in property <bool> show-controls;
-    in property <bool> show-timeline;
-    in property <bool> feed-open;
-    in property <bool> mask-on;
-    in property <bool> scopes-window;
-    in property <bool> viewer-window;
-    callback action(string);
-    pure function is-checked(id: string) -> bool {
-        return id == "view.gallery" ? root.show-gallery
-            : id == "view.controls" ? root.show-controls
-            : id == "view.metadata" ? root.show-metadata
-            : id == "view.scopes" ? root.show-scopes
-            : id == "view.timeline" ? root.show-timeline
-            : id == "view.clean-feed" ? root.feed-open
-            : id == "view.missing-only" ? GalleryState.missing-only
-            : id == "view.mask-overlay" ? root.mask-on
-            : id == "view.scopes-window" ? root.scopes-window
-            : id == "view.viewer-window" ? root.viewer-window
-            : false;
-    }
+    in property <int> open-menu;
+    callback title-click(int);
+    callback title-hover(int);
+    callback title-open(int, length);
     min-width: row.preferred-width;
     row := HorizontalLayout {
+        padding-top: 3px;
+        padding-bottom: 3px;
         spacing: 0px;
-        for g in root.menus: MenuTitle {
-            group: g;
-            is-checked(id) => { root.is-checked(id) }
-            action(id) => { root.action(id); }
+        for g[i] in root.menus: MenuTitle {
+            title: g.title;
+            first: i == 0;
+            is-open: root.open-menu == i;
+            clicked => { root.title-click(i); }
+            hovered => { root.title-hover(i); }
+            opened(x) => { root.title-open(i, x); }
         }
     }
 }
