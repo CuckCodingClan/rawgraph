@@ -5,7 +5,7 @@ import { RgIcon, Icons, PanelHeader } from "widgets.slint";
 // with a breakdown (z). Pure view: src/timeline.rs computes the bins, src/timeline_glue.rs pushes them here.
 // A cell is a rectangle in fractions (0..1) of the plot area; z is the breakdown key (colour).
 export struct TmCell { x: float, y: float, w: float, h: float, z: int, intensity: float }
-export struct TmKey { label: string, z: int, count: int }
+export struct TmKey { label: string, z: int, count: int, visible: bool }
 export struct TmTick { frac: float, text: string }
 
 export global TimelineState {
@@ -23,6 +23,7 @@ export global TimelineState {
     in property <[float]> edges;
     in property <[TmTick]> gaps;
     in-out property <bool> compress: true;
+    callback toggle-series(int);
     callback toggle-compress();
     callback zoom(float, float);
     callback pan(float);
@@ -350,16 +351,17 @@ export component TimelinePanel inherits Rectangle {
         spacing: Theme.s4;
         for k in TimelineState.keys: Rectangle {
             width: min(chip-l.preferred-width, 160px) + 14px;
-            Rectangle { x: 0px; y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 2px; background: TimelineState.palette(k.z); }
+            Rectangle { x: 0px; y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 2px; background: TimelineState.palette(k.z).with-alpha(k.visible ? 1 : 0.2); }
             chip-l := Text {
                 x: 14px;
                 width: min(self.preferred-width, 160px);
                 text: k.label + " (" + k.count + ")";
-                color: Theme.text;
+                color: k.visible ? Theme.text : Theme.dim;
                 font-size: Theme.font-xs;
                 vertical-alignment: center;
                 overflow: elide;
             }
+            TouchArea { clicked => { TimelineState.toggle-series(k.z); } }
         }
         Text {
             horizontal-stretch: 1;

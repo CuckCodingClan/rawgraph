@@ -18,12 +18,13 @@ struct Local {
     z: ZAxis,
     style: Style,
     width: f64,
+    hidden: Vec<String>,
     view: Option<(f64, f64)>,
     tl: Option<Timeline>,
 }
 
 thread_local! {
-    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, view: None, tl: None }) };
+    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, hidden: Vec::new(), view: None, tl: None }) };
 }
 
 /// The images the gallery shows, without the Timeline's own range filter (the chart keeps the whole collection).
@@ -73,21 +74,30 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     }).unwrap_or(-1.0);
     g.set_marker(marker);
     g.set_bins(tl.bins.len().max(1) as i32);
-    let cells: Vec<TmCell> = timeline::cells(&tl, style)
+    let hidden = LOCAL.with(|l| l.borrow().hidden.clone());
+    let mut visible_tl = tl.clone();
+    for bin in &mut visible_tl.bins {
+        for (i, count) in bin.counts.iter_mut().enumerate() {
+            if hidden.contains(&tl.z_keys[i]) { *count = 0; }
+        }
+        bin.total = bin.counts.iter().sum();
+    }
+    visible_tl.max_total = visible_tl.bins.iter().map(|b| b.total).max().unwrap_or(0);
+    let cells: Vec<TmCell> = timeline::cells(&visible_tl, style)
         .into_iter()
         .map(|cell| TmCell { x: map.x(cell.bin as f64) as f32, y: cell.y, w: (map.x((cell.bin + 1) as f64) - map.x(cell.bin as f64)) as f32, h: cell.h, z: cell.z as i32, intensity: cell.intensity })
         .collect();
     g.set_cells(ModelRc::new(VecModel::from(cells)));
-    let keys: Vec<TmKey> = tl.z_keys.iter().enumerate().map(|(i, k)| TmKey { label: k.as_str().into(), z: i as i32, count: tl.z_totals[i] as i32 }).collect();
+    let keys: Vec<TmKey> = tl.z_keys.iter().enumerate().map(|(i, k)| TmKey { label: k.as_str().into(), z: i as i32, count: tl.z_totals[i] as i32, visible: !hidden.contains(k) }).collect();
     g.set_keys(ModelRc::new(VecModel::from(keys)));
     let ticks: Vec<TmTick> = tl.ticks.iter().map(|t| TmTick { frac: map.x(f64::from(t.frac) * tl.bins.len() as f64) as f32, text: t.label.as_str().into() }).collect();
     g.set_ticks(ModelRc::new(VecModel::from(ticks)));
-    let yt = timeline::y_ticks(tl.max_total);
+    let yt = timeline::y_ticks(visible_tl.max_total);
     let top = yt.last().copied().unwrap_or(1) as f32;
     let yt: Vec<TmTick> = if style == Style::Stacked { yt.into_iter().map(|n| TmTick { frac: n as f32 / top, text: n.to_string().into() }).collect() } else { Vec::new() };
     g.set_y_ticks(ModelRc::new(VecModel::from(yt)));
     let scale = match style {
-        Style::Stacked => format!("max {} / bin{}", tl.max_total, if x.is_log() { " · log axis" } else { "" }),
+        Style::Stacked => format!("max {} / bin{}", visible_tl.max_total, if x.is_log() { " · log axis" } else { "" }),
         Style::Lanes => format!("one lane per key, own scale{}", if x.is_log() { " · log axis" } else { "" }),
         Style::Heatmap => format!("brightness = images per cell{}", if x.is_log() { " · log axis" } else { "" }),
     };
@@ -139,6 +149,20 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     g.set_x_names(ModelRc::new(VecModel::from(timeline::X_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
     g.set_z_names(ModelRc::new(VecModel::from(timeline::Z_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
     g.set_bins(BINS as i32);
+    g.on_toggle_series({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |i| {
+            LOCAL.with(|l| {
+                let mut l = l.borrow_mut();
+                let key = l.tl.as_ref().and_then(|tl| usize::try_from(i).ok().and_then(|i| tl.z_keys.get(i))).cloned();
+                if let Some(key) = key {
+                    if let Some(i) = l.hidden.iter().position(|k| *k == key) { l.hidden.remove(i); }
+                    else { l.hidden.push(key); }
+                }
+            });
+            if let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) { recompute(&ui, &c); }
+        }
+    });
     g.on_zoom({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |x, delta| {
@@ -222,7 +246,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |i| {
             let Some(ui) = weak.upgrade() else { return };
-            LOCAL.with(|l| l.borrow_mut().z = ZAxis::from_index(i.max(0) as usize));
+            LOCAL.with(|l| { let mut l = l.borrow_mut(); l.z = ZAxis::from_index(i.max(0) as usize); l.hidden.clear(); });
             recompute(&ui, &ctx.borrow());
         }
     });
