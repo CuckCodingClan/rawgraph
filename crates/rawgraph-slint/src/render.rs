@@ -19,6 +19,8 @@ use rawgraph_scopes::{DisplayTransform, ToneMap};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::gpu::{gpu_nodes, gpu_tone, BaseKey, GpuViewer};
+use crate::idle_preview::{self, IdlePreview};
+use crate::prefetch::{self, Busy, Prefetcher};
 use crate::provider::Provider;
 use crate::MainWindow;
 
@@ -27,6 +29,20 @@ type RenderHook = Rc<dyn Fn()>;
 thread_local! {
     static SECONDARY_SINK: RefCell<Option<ImageSink>> = const { RefCell::new(None) };
     static RENDER_HOOK: RefCell<Option<RenderHook>> = const { RefCell::new(None) };
+    static FRAME_HOOK: RefCell<Option<RenderHook>> = const { RefCell::new(None) };
+}
+
+/// Called on the UI thread after the full picture of the wanted image was shown (not after a zoom-detail
+/// frame): the app then asks the renderer to prefetch neighbours and warm previews (`Renderer::warm`).
+pub fn set_frame_hook(f: impl Fn() + 'static) {
+    FRAME_HOOK.with(|hook| *hook.borrow_mut() = Some(Rc::new(f)));
+}
+
+fn run_frame_hook() {
+    let hook = FRAME_HOOK.with(|hook| hook.borrow().clone());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 fn viewer_profile() -> &'static Mutex<DisplayProfile> {
@@ -83,7 +99,7 @@ pub fn set_secondary_sink(f: impl Fn(Image) + 'static) {
     SECONDARY_SINK.with(|sink| *sink.borrow_mut() = Some(Box::new(f)));
 }
 
-fn secondary_pixels(profile: Option<&DisplayProfile>, rgba: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn secondary_pixels(profile: Option<&DisplayProfile>, rgba: &[u8]) -> Option<Vec<u8>> {
     profile.map(|p| {
         let mut pixels = rgba.to_vec();
         p.convert_srgb8(&mut pixels);
@@ -100,6 +116,9 @@ pub struct Request {
     overlay: Option<usize>,
     detail: Option<u32>,
     cancel: CancelToken,
+    /// The viewer already shows a warmed picture of this image: the small preview stage is skipped
+    /// (it would replace a proxy-size picture with a smaller one).
+    warm: bool,
 }
 
 /// Everything a finished frame depends on. A request equal to the previous one is dropped: timers
@@ -128,6 +147,22 @@ struct RequestKey {
     detail: Option<u32>,
 }
 
+impl RequestKey {
+    /// What a warmed picture of the same view depends on (see `idle_preview::Key`).
+    fn warm_key(&self) -> idle_preview::Key {
+        idle_preview::Key {
+            graph: self.graph.clone(),
+            node: self.node,
+            tone: self.tone,
+            preview: crate::provider::PROXY,
+            revision: self.revision,
+            lut: self.lut,
+            profile: self.profile.clone(),
+            secondary: self.secondary.clone(),
+        }
+    }
+}
+
 /// Node, image and zoom-detail size of the newest request.
 type Wanted = Arc<Mutex<Option<(NodeId, ImageId, Option<u32>)>>>;
 
@@ -146,6 +181,10 @@ pub struct Renderer {
     delivered: Arc<AtomicU64>,
     detail: std::cell::Cell<Option<u32>>,
     max_texture: u32,
+    /// Background decode of the neighbours of the shown image (provider cache).
+    prefetch: Prefetcher,
+    /// Background viewer-size previews of the images likely to be opened next.
+    warm: IdlePreview,
 }
 
 /// Whether a finished frame may replace the picture. The newest request always may. An older frame
@@ -487,6 +526,13 @@ impl Renderer {
         let ui_request = ui.clone();
         let stage_shown = Arc::new(Mutex::new((0u64, 0u8)));
         let stages_ui = stage_shown.clone();
+        // Background work waits while a picture is being made for the user.
+        let busy: Busy = {
+            let (requested, done) = (generation.clone(), shown_gen.clone());
+            Arc::new(move || requested.load(Ordering::SeqCst) > done.load(Ordering::SeqCst))
+        };
+        let prefetcher = Prefetcher::new(provider_key.clone(), busy.clone());
+        let warm = IdlePreview::new(provider_key.clone(), busy);
         std::thread::Builder::new()
             .name("rawgraph-render".into())
             .spawn(move || {
@@ -507,7 +553,7 @@ impl Renderer {
                     let live = provider.revision(req.image) & (1 << 63) != 0;
                     // A viewed Export node is only shown through its codec: no plain preview stage.
                     let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
-                    let run_preview = !live && !export_view && req.detail.is_none();
+                    let run_preview = !live && !export_view && req.detail.is_none() && !req.warm;
                     preview_eval.set_timing_enabled(debug);
                     let preview_start = Instant::now();
                     let preview = run_preview.then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten();
@@ -561,6 +607,7 @@ impl Renderer {
                         if !should_deliver(&shown, gate.load(Ordering::SeqCst), generation, same) {
                             return;
                         }
+                        let full_ok = result.is_ok();
                         if result.is_ok() {
                             let mut shown = stages.lock().unwrap_or_else(PoisonError::into_inner);
                             if !accept_stage(*shown, generation, 2, same) { return; }
@@ -608,11 +655,15 @@ impl Renderer {
                                 ui.set_status(text.into());
                             }
                         }
+                        // The picture rests: prefetch the neighbours and warm previews (not after a zoom-detail frame).
+                        if full_ok && key.2.is_none() {
+                            run_frame_hook();
+                        }
                     });
                 }
             })
             .expect("spawn render thread");
-        Self { tx, last: Mutex::new(None), provider: provider_key, generation, wanted: wanted_ui, secondary, cancel: Mutex::new(None), ui: ui_request, stages: stages_ui, delivered, detail: std::cell::Cell::new(None), max_texture }
+        Self { tx, last: Mutex::new(None), provider: provider_key, generation, wanted: wanted_ui, secondary, cancel: Mutex::new(None), ui: ui_request, stages: stages_ui, delivered, detail: std::cell::Cell::new(None), max_texture, prefetch: prefetcher, warm }
     }
 
     /// A requested picture is still being made (status bar "rendering…").
@@ -676,7 +727,10 @@ impl Renderer {
             *last = Some(key.clone());
         }
         let detail = key.detail;
+        let warm_key = key.warm_key();
         let graph = key.graph;
+        // Another view (edit, LUT, tone, profile, node): the pictures warmed for the old one are stale.
+        self.warm.retarget(&warm_key);
         let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
         let changed = wanted.as_ref().is_none_or(|(n, i, _)| *n != node || *i != image);
         let resolution_changed = wanted.as_ref().is_some_and(|(n, i, d)| *n == node && *i == image && *d != detail);
@@ -684,6 +738,7 @@ impl Renderer {
         drop(wanted);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let cancel = target_token(&self.cancel, changed || resolution_changed);
+        let mut warm = false;
         if changed {
             use slint::Model;
             if let Some(ui) = self.ui.upgrade() {
@@ -692,9 +747,21 @@ impl Renderer {
                 // The tint belongs to the picture it was computed for.
                 ui.set_mask_overlay(Image::default());
                 crate::workspaces::mirror_viewer_now();
+                // A viewer-size picture made while idle: shown at once (the clean feed and a detached viewer get
+                // it too, as with the fast preview stage); the render below refines it.
+                let warmed = if detail.is_none() { self.warm.get(&warm_key, image) } else { None };
                 let gallery = ui.get_gallery();
                 let thumb = (0..gallery.row_count()).filter_map(|i| gallery.row_data(i)).find(|r| r.id as u64 == image.0 && r.has_thumb).map(|r| r.thumb);
-                if let Some(thumb) = thumb {
+                if let Some(px) = warmed {
+                    if let Some(feed) = px.feed.as_ref() {
+                        let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(feed, px.width, px.height));
+                        SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } });
+                    }
+                    ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px.rgba, px.width, px.height)));
+                    crate::workspaces::mirror_viewer_now();
+                    *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 1);
+                    warm = true;
+                } else if let Some(thumb) = thumb {
                     ui.set_photo(thumb);
                     crate::workspaces::mirror_viewer_now();
                     *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 0);
@@ -710,7 +777,44 @@ impl Renderer {
                 }
             }
         }
-        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel });
+        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm });
+    }
+
+    /// The picture of the wanted image is on screen and the renderer is idle: decode the neighbours
+    /// of `image` in `rows` (gallery order) into the provider cache, then make viewer-size previews
+    /// of them, the rows on screen (`visible`) and the rest of the list. `graph` is the graph the viewer
+    /// renders (a crop tool shows the picture uncropped, which differs per image: no warming then).
+    /// Both generators wait while a picture is requested and stop when the view changes. `previews` is
+    /// false when the viewer shows a per-image graph (crop tool): only the decode prefetch runs then.
+    pub fn warm(&self, graph: &Graph, node: NodeId, image: ImageId, rows: &[ImageId], visible: std::ops::Range<usize>, previews: bool) {
+        if self.pending() {
+            return;
+        }
+        let neighbours = prefetch::neighbours(rows, image, prefetch::RADIUS);
+        self.prefetch.request(self.provider.file_revision(), neighbours);
+        if !previews || idle_preview::skipped(graph) || self.provider.revision(image) & (1 << 63) != 0 {
+            return;
+        }
+        let key = idle_preview::Key {
+            graph: graph.clone(),
+            node,
+            tone: tone(),
+            preview: crate::provider::PROXY,
+            revision: self.provider.file_revision(),
+            lut: rawgraph_core::lut::generation(),
+            profile: viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            secondary: self.secondary.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+        };
+        let near = prefetch::neighbours(rows, image, 4);
+        let end = visible.end.min(rows.len());
+        let shown = &rows[visible.start.min(end)..end];
+        let plan = idle_preview::plan_order(image, &near, shown, rows, idle_preview::MAX_IMAGES);
+        self.warm.request(key, plan);
+    }
+
+    /// Drops every warmed picture and stops the background work (project switch, nothing to show).
+    pub fn forget_warm(&self) {
+        self.warm.clear();
     }
 }
 
