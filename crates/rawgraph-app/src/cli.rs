@@ -105,7 +105,7 @@ pub struct Cli {
     pub demo_graph: bool,
     /// Start with View > Show mask overlay switched on.
     pub mask_overlay: bool,
-    /// `(node index, absolute EV100)`: sets a Capture EV node like typing into the inspector field.
+    /// `(node index, absolute EV100)`: sets a Capture-correction Exposure like typing into the inspector field.
     pub set_ev: Vec<(usize, f32)>,
     /// `(image index, flag)`
     pub flag: Vec<(usize, rawgraph_project::Flag)>,
@@ -189,7 +189,7 @@ Usage: rawgraph-app [options]
   --no-recursive               do not scan sub-folders
   --demo-graph                 use the demo graph in the project
   --mask-overlay               start with the mask overlay switched on
-  --set-ev <node>:<ev100>      set a Capture EV node so the image's absolute EV100 matches
+  --set-ev <node>:<ev100>      set a Capture-correction Exposure so the image's absolute EV100 matches
   --flag <image>:pick|reject|none   set a flag (repeatable)
   --label <image>:red|yellow|green|blue|purple|none   set a colour label (repeatable)
   --export <folder>            export after start-up (see --export-format/-long-edge/-scope)

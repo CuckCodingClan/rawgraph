@@ -72,7 +72,56 @@ fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
         Some(Value::Array(nodes)) => for (index, node) in nodes.iter_mut().enumerate() { convert(node, &index.to_string(), &mut notes); },
         _ => {}
     }
+    notes.extend(catalog_exposure(obj));
     obj.insert("format_version".into(), json!(current));
+    notes
+}
+
+fn catalog_exposure(obj: &mut Obj) -> Vec<String> {
+    fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("CaptureEv") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback_id.to_owned());
+        set_kind(node, "Exposure");
+        let all = node.entry("all").or_insert_with(|| json!({}));
+        if let Some(all) = all.as_object_mut() {
+            if let Some(delta) = all.remove("delta") { all.insert("ev".into(), delta); }
+            all.insert("ev_mode".into(), json!(1.0));
+        }
+        if let Some(individual) = node.get_mut("individual").and_then(Value::as_object_mut) {
+            for params in individual.values_mut().filter_map(Value::as_object_mut) {
+                if let Some(delta) = params.remove("delta") { params.insert("ev".into(), delta); }
+            }
+        }
+        notes.push(format!("Node {id} \"Capture EV\" became \"Exposure\" (Capture correction)"));
+    }
+    let mut notes = Vec::new();
+    let mut converted = HashSet::new();
+    let mut visit = |id: String, node: &mut Value| {
+        if node.as_object().and_then(kind_of) == Some("CaptureEv") {
+            converted.insert(node.get("id").map(Value::to_string).unwrap_or_else(|| id.clone()));
+        }
+        convert(node, &id, &mut notes);
+    };
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => for (id, node) in nodes { visit(id.clone(), node); },
+        Some(Value::Array(nodes)) => for (index, node) in nodes.iter_mut().enumerate() { visit(index.to_string(), node); },
+        _ => {}
+    }
+    let rewrite = |node: &mut Value| {
+        if let Some(published) = node.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) {
+            for entry in published {
+                if entry.get("node").is_some_and(|id| converted.contains(&id.to_string())) && entry.get("param").and_then(Value::as_str) == Some("delta") {
+                    entry["param"] = json!("ev");
+                }
+            }
+        }
+    };
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => nodes.values_mut().for_each(rewrite),
+        Some(Value::Array(nodes)) => nodes.iter_mut().for_each(rewrite),
+        _ => {}
+    }
     notes
 }
 

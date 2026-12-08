@@ -343,7 +343,7 @@ impl Evaluator {
     ///
     /// The walk goes upstream along the image input (following the edge's output port,
     /// and for a Merge the input the image comes from). Output, Export, Metadata Filter,
-    /// Metadata Split and Merge are transparent. Capture EV, unmasked Exposure, Develop,
+    /// Metadata Split and Merge are transparent. Unmasked Exposure, Develop,
     /// White Balance, unmasked Saturation and Contrast, Highlights/Shadows, Color Wheels,
     /// Tone Curve, Curves (one operation per curve), Hue/Saturation and Vignette contribute
     /// operations (none when neutral, exactly where the evaluator returns its input). Black
@@ -2017,7 +2017,6 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
         NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge => {
             TailStep::Through(Vec::new())
         }
-        NodeKind::CaptureEv => TailStep::Through(gain_op(param("delta"))),
         NodeKind::Timelapse => TailStep::Through(gain_op(node.timelapse().map_or(0.0, |t| t.exposure_offset(image)))),
         NodeKind::Exposure if !masked => TailStep::Through(gain_op(param("ev"))),
         NodeKind::DevelopTone => {
@@ -2490,12 +2489,12 @@ fn compute(
         NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
         }
-        NodeKind::CaptureEv | NodeKind::Exposure => {
+        NodeKind::Exposure => {
             let src = input_image(inputs, 0, id)?;
             if let Some(values) = parameter_values(node, image, inputs, "ev", &src) {
                 return Ok(modified(&src, |img| ops::exposure_mapped(img, &values)));
             }
-            let ev = if node.kind == NodeKind::CaptureEv { param("delta") } else { param("ev") };
+            let ev = param("ev");
             Ok(if ev == 0.0 { Value::Images(src) } else { modified(&src, |img| ops::apply_gain(img, ev.exp2())) })
         }
         // Develop is computed by `Evaluator::compute_develop` (pre-tone cache), Layer by `Evaluator::eval_layer`.
@@ -3586,6 +3585,25 @@ mod tests {
             assert!((r[c] - b[c] * 2.0).abs() < 1e-6);
         }
         assert_eq!(r[3], 1.0);
+    }
+
+    #[test]
+    fn exposure_modes_produce_identical_pixels_and_gain() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
+        g.connect(src, exp, 0).unwrap();
+        set(&mut g, exp, "ev", A, -0.75);
+        let p = TestProvider::default();
+        let edit = Evaluator::new().eval_image(&g, exp, A, &p, &CancelToken::new()).unwrap();
+        assert_eq!(g.capture_ev_delta(exp, A), 0.0);
+        set(&mut g, exp, "ev_mode", A, 1.0);
+        let capture = Evaluator::new().eval_image(&g, exp, A, &p, &CancelToken::new()).unwrap();
+        assert_eq!(g.capture_ev_delta(exp, A), -0.75);
+        for y in 0..64 { for x in 0..64 {
+            assert_eq!(edit.pixel(x, y), capture.pixel(x, y));
+        }}
+        assert_eq!(check_invariant(&g, exp, A, &p).ops, vec![TailOp::Gain((-0.75f32).exp2())]);
     }
 
     #[test]
@@ -4733,7 +4751,7 @@ mod tests {
 
     #[test]
     fn bypassed_maps_pass_their_input_through_without_running_a_model() {
-        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange, NodeKind::Transform, NodeKind::LensManual, NodeKind::CaptureEv] {
+        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange, NodeKind::Transform, NodeKind::LensManual, NodeKind::Exposure] {
             let mut g = Graph::new();
             let src = g.add_node(NodeKind::Source, [0.0; 2]);
             let map = g.add_node(kind, [0.0; 2]);
@@ -4962,7 +4980,7 @@ mod tests {
             NodeKind::Source,
             NodeKind::Saturation,
             NodeKind::WhiteBalance,
-            NodeKind::CaptureEv,
+            NodeKind::Exposure,
             NodeKind::Saturation,
             NodeKind::Develop,
             NodeKind::Contrast,
@@ -4976,7 +4994,8 @@ mod tests {
         set(g, ids[1], "vibrance", A, -0.6);
         set(g, ids[2], "temp", A, 40.0);
         set(g, ids[2], "tint", A, -10.0);
-        set(g, ids[3], "delta", A, -0.7);
+        set(g, ids[3], "ev", A, -0.7);
+        set(g, ids[3], "ev_mode", A, 1.0);
         set(g, ids[4], "amount", A, 1.4);
         set(g, ids[5], "wb", A, 1.0);
         set(g, ids[5], "temperature", A, 4300.0);

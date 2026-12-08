@@ -2763,7 +2763,7 @@ mod tests {
             assert!(kinds.iter().all(|k| k.category() == *cat));
         }
         let develop = groups.iter().find(|(g, _)| *g == "Develop").unwrap();
-        assert_eq!(develop.1, vec![NodeKind::CaptureEv, NodeKind::Develop]);
+        assert_eq!(develop.1, vec![NodeKind::Develop]);
         let tone: Vec<NodeKind> = groups.iter().find(|(g, _)| *g == "Tone").unwrap().1.clone();
         assert!(tone.contains(&NodeKind::Exposure) && tone.contains(&NodeKind::PointCurve) && tone.contains(&NodeKind::DevelopTone));
         let generators = &groups.iter().find(|(g, _)| *g == "Generators").unwrap().1;
@@ -2817,7 +2817,7 @@ mod tests {
         for i in 0..4 {
             assert!(builtin_input_port([0.0, 0.0], i).y < size.y);
         }
-        assert!(node_size(NodeKind::MetadataFilter).y > node_size(NodeKind::CaptureEv).y);
+        assert!(node_size(NodeKind::MetadataFilter).y > node_size(NodeKind::Exposure).y);
     }
 
     #[test]

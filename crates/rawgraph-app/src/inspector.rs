@@ -311,7 +311,7 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
     if kind == NodeKind::Merge {
         merge_section(ui, session, id);
     }
-    if kind == NodeKind::CaptureEv {
+    if kind == NodeKind::Exposure && session.project.graph.node(id).is_some_and(|n| n.choice("ev_mode", image) == 1) {
         capture_section(ui, session, id);
     }
     if kind == NodeKind::Blur {
@@ -868,7 +868,7 @@ fn capture_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::
         }
     });
     if let (Some(d), Some(n)) = (new_delta, session.project.graph.node_mut(id)) {
-        n.set_param("delta", image, d);
+        n.set_param("ev", image, d);
     }
 }
 

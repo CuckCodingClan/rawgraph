@@ -356,15 +356,6 @@ Scene-linear, coupled local tone: a 512 px guided-filter grid separates base and
 
 GPU preview: the grid is estimated on the CPU (cached) and the per-pixel part runs in the GPU tail. A connected control map keeps the node on the CPU.
 
-### Capture EV (`CaptureEv`)
-
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
-| EV change | `delta` | 0 | -6 to 6 EV |
-
 ## Effects
 
 ### Vignette (`Vignette`)
@@ -645,6 +636,9 @@ Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Exposure | `ev` | 0 | -6 to 6 stops |
+| Mode | `ev_mode` | Edit | Edit / Capture correction |
+
+Both modes apply the same gain. Capture correction also contributes to the displayed absolute EV100 and shows capture metadata. Older Capture EV nodes migrate to this mode.
 
 ### Contrast (`Contrast`)
 

@@ -65,6 +65,35 @@ fn consumer_doc(consumer: &str, params: Value, masks: Vec<Value>, edges: &[(u64,
 }
 
 #[test]
+fn catalog_migrates_capture_ev_values_and_derived_exposure() {
+    let mut capture = node(2, "CaptureEv", json!({"delta": 1.25}));
+    capture["mode"] = json!("Individual");
+    capture["individual"] = json!({"1": {"delta": -0.75}});
+    let text = doc_v(6, vec![node(1, "Source", json!({})), capture, node(3, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (mut g, notes) = load(&text);
+    assert_eq!(n(&g, 2).kind, NodeKind::Exposure);
+    assert_eq!(n(&g, 2).choice("ev_mode", A), 1);
+    assert_eq!(n(&g, 2).choice("ev_mode", ImageId(2)), 1);
+    assert_eq!(n(&g, 2).param("ev", A), -0.75);
+    assert_eq!(g.capture_ev_delta(NodeId(3), A), -0.75);
+    assert_eq!(g.capture_ev_delta(NodeId(3), ImageId(2)), 1.25);
+    assert_eq!(notes, ["Node 2 \"Capture EV\" became \"Exposure\" (Capture correction)"]);
+    assert_eq!(g.expose_parameter(NodeId(2), "ev", PortType::Images).unwrap(), 1);
+}
+
+#[test]
+fn catalog_migrates_capture_ev_subgraph_publication() {
+    let mut doc = json!({"format_version": 5, "nodes": [
+        {"kind": "CaptureEv", "all": {"delta": 2.0}},
+        {"kind": "Group", "group": {"published": [{"node": 0, "param": "delta"}]}}
+    ]});
+    let notes = crate::migrate::migrate_subgraph(&mut doc).unwrap();
+    assert_eq!(doc["nodes"][0]["all"]["ev"], 2.0);
+    assert_eq!(doc["nodes"][1]["group"]["published"][0]["param"], "ev");
+    assert_eq!(notes, ["Node 0 \"Capture EV\" became \"Exposure\" (Capture correction)"]);
+}
+
+#[test]
 fn catalog_migrates_parametric_curve_with_individual_and_exposure() {
     let mut curve = node(2, "ToneCurve", json!({"shadows": 0.4, "darks": -0.2, "lights": 0.1, "highlights": -0.3}));
     curve["mode"] = json!("Individual");
