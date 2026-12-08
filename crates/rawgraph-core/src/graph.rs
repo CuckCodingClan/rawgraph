@@ -1243,6 +1243,9 @@ pub struct ExposedOutput {
 pub struct Node {
     pub id: NodeId,
     pub kind: NodeKind,
+    /// User-defined title; groups use their group label instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub mode: Mode,
     /// Whether this processing node passes its image input through unchanged.
     #[serde(default)]
@@ -1281,6 +1284,11 @@ fn is_zero_layer(v: &LayerId) -> bool {
 }
 
 impl Node {
+    /// User-facing title, including the existing group label.
+    pub fn display_name(&self) -> &str {
+        self.group.as_ref().map(|g| g.label.as_str()).or(self.name.as_deref()).unwrap_or_else(|| self.kind.label())
+    }
+
     /// Every node can be bypassed. A bypassed node passes its first image input to every output
     /// unchanged; a node without an image input (Source, an unconnected generator) is muted and
     /// outputs nothing, and so is a bypassed Export (it writes nothing). A Group is bypassed through
@@ -1767,6 +1775,22 @@ impl Graph {
         Self::default()
     }
 
+    /// Rename a node; an empty name resets it to the kind's default title.
+    pub fn rename_node(&mut self, id: NodeId, name: &str) -> Result<(), GraphError> {
+        let name = name.trim();
+        if name.chars().count() > 80 || name.chars().any(char::is_control) {
+            return Err(GraphError::Group("The node name is too long or has control characters".into()));
+        }
+        let node = self.nodes.get_mut(&id).map(Arc::make_mut).ok_or(GraphError::UnknownNode(id))?;
+        if let Some(group) = node.group.as_mut() {
+            group.label = if name.is_empty() { node.kind.label().to_owned() } else { name.to_owned() };
+            node.name = None;
+        } else {
+            node.name = (!name.is_empty()).then(|| name.to_owned());
+        }
+        Ok(())
+    }
+
     pub fn add_node(&mut self, kind: NodeKind, pos: [f32; 2]) -> NodeId {
         let id = NodeId(self.next_id);
         self.next_id += 1;
@@ -1777,6 +1801,7 @@ impl Graph {
             Arc::new(Node {
                 id,
                 kind,
+                name: None,
                 mode,
                 bypassed: false,
                 all: BTreeMap::new(),
@@ -2919,6 +2944,8 @@ pub const SUBGRAPH_FORMAT_VERSION: u32 = 5;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SubNode {
     kind: NodeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     mode: Mode,
     #[serde(default)]
     bypassed: bool,
@@ -3094,6 +3121,7 @@ impl Subgraph {
             let node = Node {
                 id,
                 kind: n.kind,
+                name: n.name.clone(),
                 mode: if n.kind == NodeKind::Timelapse { Mode::All } else { n.mode },
                 bypassed: n.bypassed,
                 all: n.all.clone(),
@@ -3174,7 +3202,7 @@ impl Graph {
             .iter()
             .map(|id| {
                 let n = &self.nodes[id];
-                SubNode { kind: n.kind, mode: n.mode, bypassed: n.bypassed, all: n.all.clone(), data: n.data.clone(), exposed_inputs: n.exposed_inputs.clone(), exposed_outputs: n.exposed_outputs.clone(), layers: n.layers.clone(), next_layer: n.next_layer, pos: n.pos, group: n.group.as_ref().and_then(|g| SubGroup::from_def(g, &index)) }
+                SubNode { kind: n.kind, name: n.name.clone(), mode: n.mode, bypassed: n.bypassed, all: n.all.clone(), data: n.data.clone(), exposed_inputs: n.exposed_inputs.clone(), exposed_outputs: n.exposed_outputs.clone(), layers: n.layers.clone(), next_layer: n.next_layer, pos: n.pos, group: n.group.as_ref().and_then(|g| SubGroup::from_def(g, &index)) }
             })
             .collect();
         let sub_edges = self
@@ -3201,6 +3229,7 @@ impl Graph {
                 node.exposed_outputs = n.exposed_outputs.clone();
                 node.layers = n.layers.clone();
                 node.next_layer = n.next_layer;
+                node.name = n.name.clone();
                 node.mode = if n.kind == NodeKind::Timelapse { Mode::All } else { n.mode };
                 node.bypassed = n.bypassed;
                 node.all = n.all.iter().filter(|(k, _)| n.kind.param_spec(k).is_some()).map(|(k, v)| (k.clone(), *v)).collect();
@@ -3368,6 +3397,21 @@ mod tests {
         assert_eq!(g.capture_ev_delta(offset, A), 1.0);
         assert_eq!(g.capture_ev_delta(offset, B), -0.5);
         assert_eq!(g.capture_ev_delta(src, A), 0.0);
+    }
+
+    #[test]
+    fn node_name_roundtrip_and_reset() {
+        let mut g = Graph::new();
+        let id = g.add_node(NodeKind::Develop, [0.0, 0.0]);
+        let old = g.to_json();
+        assert_eq!(Graph::from_json(&old).unwrap().node(id).unwrap().name, None);
+        g.rename_node(id, "  Portrait  ").unwrap();
+        let loaded = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(loaded.node(id).unwrap().display_name(), "Portrait");
+        assert!(g.rename_node(id, &"x".repeat(81)).is_err());
+        g.rename_node(id, "   ").unwrap();
+        assert_eq!(g.node(id).unwrap().name, None);
+        assert_eq!(g.node(id).unwrap().display_name(), NodeKind::Develop.label());
     }
 
     #[test]
