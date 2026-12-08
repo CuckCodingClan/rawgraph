@@ -6,6 +6,8 @@ Implemented by the crate `rawgraph-project`. A project is one SQLite database
 (extension `.rawgraph`, rusqlite with bundled SQLite). Source images are never
 part of it.
 
+Graph JSON stores an optional `name` on ordinary nodes; it is omitted when unset, so older graphs without it load with the kind label. Names entered in the editor are trimmed, limited to 80 Unicode characters, and empty resets the title. Groups keep their existing `label` rather than a separate name. Copied subgraphs preserve node names.
+
 ## Tables
 
 | Table | Columns |

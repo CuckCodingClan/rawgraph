@@ -1359,7 +1359,7 @@ impl GraphEditor {
             return;
         }
         let color = Color32::from_gray(240);
-        let title_text = node.group().map_or_else(|| node.kind.label().to_owned(), |g| g.label.clone());
+        let title_text = node.display_name().to_owned();
         let mut job = egui::text::LayoutJob::simple_singleline(title_text, FontId::proportional(13.0 * z), color);
         job.wrap.max_width = title.text.width();
         job.wrap.max_rows = 1;
