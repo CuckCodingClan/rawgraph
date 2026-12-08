@@ -2,10 +2,111 @@
 //! filter bar values, keyword filter popup, multi-selection clicks, the tile context menu and the
 //! info line. UI thread only. `sync` after every list refresh; `install` once.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use rawgraph_core::ImageId;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
+use crate::edited_thumbs::{self, Change, Delivery, EditedJob};
 use crate::gallery::{self, MenuAction};
-use crate::{panels, Ctx, GalleryState, KwItem, MainWindow, Shared};
+use crate::{panels, thumbs, Ctx, GalleryState, KwItem, MainWindow, Shared};
+
+/// Shows a finished edited tile on its gallery row (UI thread). Dropped when the project or the
+/// plan changed while the tile was in flight, or when the row no longer shows that image.
+fn put_edited(ui: &MainWindow, d: &Delivery) {
+    let gallery = ui.get_gallery();
+    let matches = |row: &crate::GalleryItem| row.id as u64 == d.id.0;
+    // The planned row is almost always still right; scan only after a re-sort.
+    let index = match gallery.row_data(d.index) {
+        Some(row) if matches(&row) => Some(d.index),
+        _ => (0..gallery.row_count()).find(|&i| gallery.row_data(i).is_some_and(|r| matches(&r))),
+    };
+    let Some(index) = index else { return };
+    if let Some(mut row) = gallery.row_data(index) {
+        row.thumb = thumbs::edited_tile_image(d.id.0, d.sig, &d.rgba);
+        row.has_thumb = true;
+        gallery.set_row_data(index, row);
+    }
+}
+
+/// The delivery of the background service: hops to the UI thread and checks the project and plan
+/// generation there (`edited_gen` is the counter `Service` bumps on every new plan and cancel).
+pub fn edited_deliver(ui: &MainWindow, project_gen: Arc<AtomicU64>, edited_gen: Arc<AtomicU64>) -> edited_thumbs::Deliver {
+    let weak = ui.as_weak();
+    Arc::new(move |d: Delivery| {
+        let (project_gen, edited_gen) = (project_gen.clone(), edited_gen.clone());
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if thumbs::is_current(d.project, &project_gen) && thumbs::is_current(d.generation, &edited_gen) {
+                put_edited(&ui, &d);
+            }
+        });
+    })
+}
+
+/// Tiles whose graph cannot be rendered in the background (ML, Live Capture, only a Source) go back
+/// to the camera preview: the old edited picture would be wrong.
+fn revert_edited_tiles(ui: &MainWindow, c: &mut Ctx) {
+    let ids: Vec<ImageId> = thumbs::edited_signatures().keys().map(|k| ImageId(*k)).collect();
+    if ids.is_empty() {
+        return;
+    }
+    thumbs::invalidate_tiles(&ids);
+    let gallery = ui.get_gallery();
+    for (index, id) in c.rows.iter().enumerate() {
+        if ids.contains(id) {
+            if let Some(mut row) = gallery.row_data(index) {
+                row.thumb = slint::Image::default();
+                row.has_thumb = false;
+                gallery.set_row_data(index, row);
+            }
+        }
+    }
+    crate::queue_missing_tiles(c);
+}
+
+/// Plans the background rendering of the edited gallery tiles (UI thread, from the 250 ms timer;
+/// it only compares and queues, the rendering runs on the service's own low-priority threads).
+/// Also tells the service whether the viewer is busy (its workers wait then).
+pub fn tick_edited(ui: &MainWindow, c: &mut Ctx) {
+    c.edited.busy.store(c.renderer.pending() || c.app.gesture, Ordering::Relaxed);
+    if c.app.gesture || c.thumb_edit.is_some_and(|when| when.elapsed() < crate::THUMB_QUIET) {
+        return;
+    }
+    c.thumb_edit = None;
+    let (Some(graph), Some(node)) = (c.app.graph(), c.app.node) else { return };
+    // Quiet time also for edits that never went through `thumbs_stale` (undo, graph edits).
+    if !c.edited.settled(graph, crate::THUMB_QUIET) || c.rows.is_empty() {
+        return;
+    }
+    let project = c.project_gen.load(Ordering::SeqCst);
+    let lut = rawgraph_core::lut::generation();
+    let change = c.edited.change(graph, node, &c.rows, project, lut);
+    if change == Change::None {
+        return;
+    }
+    let Some(p) = c.app.project.as_ref() else { return };
+    let jobs: Vec<EditedJob> = c
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, id)| {
+            let e = p.image(*id).filter(|e| !e.missing)?;
+            Some(EditedJob { index, id: *id, hash: e.content_hash.clone() })
+        })
+        .collect();
+    let shown = thumbs::edited_signatures();
+    if change == Change::Rows {
+        c.edited.update_rows(jobs, shown, &c.rows);
+        return;
+    }
+    c.edited.service.set_visible(if c.visible.is_empty() { gallery::initial_visible(c.rows.len()) } else { c.visible.clone() });
+    let request = edited_thumbs::Request { graph: Arc::new(graph.clone()), node, jobs, shown, project, lut };
+    let rows = c.rows.clone();
+    if c.edited.submit(request, &rows).is_err() {
+        revert_edited_tiles(ui, c);
+    }
+}
 
 /// Everything the gallery shows besides the tiles themselves (cheap: no model is replaced).
 pub fn sync(ui: &MainWindow, c: &Ctx) {

@@ -154,6 +154,21 @@ fn only_a_different_display_profile_recolours_the_tiles() {
 }
 
 #[test]
+fn an_edited_tile_blocks_the_camera_preview_until_it_is_invalidated() {
+    clear_tiles();
+    assert!(!is_edited(5));
+    let _ = edited_tile_image(5, 77, &(1, 1, vec![1, 2, 3, 255]));
+    assert!(is_edited(5) && has_tile(5));
+    assert_eq!(edited_signatures().get(&5), Some(&77));
+    retain_tiles(&std::collections::HashSet::from([6]));
+    assert!(!is_edited(5), "a row that left the gallery forgets its edited state");
+    let _ = edited_tile_image(7, 1, &(1, 1, vec![1, 2, 3, 255]));
+    invalidate_tiles(&[rawgraph_core::ImageId(7)]);
+    assert!(!is_edited(7) && !has_tile(7));
+    clear_tiles();
+}
+
+#[test]
 fn a_result_of_an_older_epoch_or_project_is_not_current() {
     let now = AtomicU64::new(3);
     assert!(is_current(3, &now));

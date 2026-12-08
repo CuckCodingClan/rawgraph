@@ -19,6 +19,7 @@ mod curve_logic;
 pub mod display_profile;
 mod editor_logic;
 mod editors;
+mod edited_thumbs;
 mod export_nodes;
 mod file_drop;
 mod folder_sync;
@@ -104,21 +105,18 @@ struct Ctx {
     capture: capture::Capture,
     /// Virtual Webcam runtime (never saved).
     vcam: vcam::VcamRuntime,
-    /// A Controls edit waits to refresh the gallery thumbnails: when it happened and whether it
-    /// touched every image (All mode) or only the current one.
-    thumb_edit: Option<(std::time::Instant, bool)>,
-    /// Gallery rows on screen (refreshed first after an All-mode edit).
+    /// Time of the last Controls edit: the edited gallery tiles are planned again once the edits stop.
+    thumb_edit: Option<std::time::Instant>,
+    /// Gallery rows on screen (rendered first by the background edited-tile service).
     visible: std::ops::Range<usize>,
-    /// Bumped for every refresh batch; an older batch stops and its results are dropped.
-    thumb_epoch: Arc<AtomicU64>,
-    /// Bumped by `show_project`; pool results and edit-thumbnail batches of an older project are dropped.
+    /// Background generation of edited gallery tiles (src/edited_thumbs.rs, driven by `gallery_glue::tick_edited`).
+    edited: edited_thumbs::Edited,
+    /// Bumped by `show_project`; pool results and edited tiles of an older project are dropped.
     project_gen: Arc<AtomicU64>,
 }
 
 /// Quiet time after the last Controls edit before the thumbnails are re-rendered.
 const THUMB_QUIET: Duration = Duration::from_millis(400);
-/// Most tiles re-rendered per batch (the visible ones; the rest follow when scrolled to).
-const THUMB_BATCH: usize = 60;
 
 type Shared = Rc<RefCell<Ctx>>;
 
@@ -434,6 +432,10 @@ fn refresh_gallery_rows(ui: &MainWindow, c: &mut Ctx) {
 
 /// Delivers one finished thumbnail to its gallery row (UI thread). The row must still show the same image.
 fn put_thumb(ui: &MainWindow, job: &thumbs::Job, rgba: &thumbs::Rgba) {
+    // The edited render of this image arrived first: the camera preview is only the placeholder.
+    if thumbs::is_edited(job.id) {
+        return;
+    }
     let gallery = ui.get_gallery();
     if let Some(mut row) = gallery.row_data(job.index) {
         if row.id as u64 != job.id {
@@ -482,70 +484,18 @@ fn update_row(ui: &MainWindow, c: &Ctx, id: ImageId) {
     }
 }
 
-/// Remembers that a Controls edit changed the pictures: the thumbnails are re-rendered once the
-/// edits stop (All mode: every image, Individual: the current one).
+/// Remembers that a Controls edit changed the pictures: running background renders of the edited
+/// gallery tiles stop at once and the service plans again once the edits stop
+/// (`gallery_glue::tick_edited`; All mode: every row, Individual: the signature of the other rows
+/// does not move, so only the current image is rendered again).
 pub(crate) fn thumbs_stale(c: &mut Ctx) {
-    let all = c.app.node.and_then(|n| c.app.graph()?.node(n)).is_none_or(|n| n.mode == rawgraph_core::Mode::All);
-    let all = all || c.thumb_edit.is_some_and(|(_, a)| a);
-    c.thumb_edit = Some((std::time::Instant::now(), all));
+    c.thumb_edit = Some(std::time::Instant::now());
+    c.edited.reset();
 }
 
-/// Starts the re-render of the stale thumbnails when the quiet time is over (UI thread, from the
-/// timer). The work runs on its own thread at thumbnail size; each tile is replaced as it is done.
+/// Plans the edited gallery tiles (UI thread, from the timer; no rendering here).
 fn refresh_thumbs(ui: &MainWindow, c: &mut Ctx) {
-    let Some((when, all)) = c.thumb_edit else { return };
-    if c.app.gesture || when.elapsed() < THUMB_QUIET {
-        return;
-    }
-    c.thumb_edit = None;
-    let (Some(g), Some(node)) = (c.app.graph().cloned(), c.app.node) else { return };
-    let mut ids: Vec<ImageId> = if all {
-        let end = c.visible.end.min(c.rows.len());
-        let start = c.visible.start.min(end);
-        let shown = &c.rows[start..end];
-        let mut v: Vec<ImageId> = c.app.image.into_iter().filter(|i| c.rows.contains(i)).collect();
-        v.extend(shown.iter().copied().filter(|i| Some(*i) != c.app.image));
-        v
-    } else {
-        c.app.image.into_iter().collect()
-    };
-    ids.truncate(THUMB_BATCH);
-    if ids.is_empty() {
-        return;
-    }
-    let epoch = c.thumb_epoch.fetch_add(1, Ordering::SeqCst) + 1;
-    let (latest, provider, weak) = (c.thumb_epoch.clone(), c.provider.clone(), ui.as_weak());
-    let project = c.project_gen.load(Ordering::SeqCst);
-    let project_gen = c.project_gen.clone();
-    let _ = std::thread::Builder::new().name("rawgraph-thumb-edit".into()).spawn(move || {
-        let cancelled = || latest.load(Ordering::SeqCst) != epoch;
-        thumbs::render_graph_thumbs(&g, node, &ids, provider, &cancelled, &mut |id, result| {
-            if let Ok(t) = result {
-                let (latest, project_gen) = (latest.clone(), project_gen.clone());
-                // Checked again on the UI thread: a project switch may have happened while the tile was in flight.
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if thumbs::is_current(epoch, &latest) && thumbs::is_current(project, &project_gen) {
-                        put_thumb_by_id(&ui, id, &t);
-                    }
-                });
-            }
-        });
-    });
-}
-
-/// Replaces the picture of the tile of image `id` (it may have moved since the work started).
-fn put_thumb_by_id(ui: &MainWindow, id: ImageId, rgba: &thumbs::Rgba) {
-    let gallery = ui.get_gallery();
-    for index in 0..gallery.row_count() {
-        if let Some(mut row) = gallery.row_data(index) {
-            if row.id as u64 == id.0 {
-                row.thumb = thumbs::tile_image(id.0, rgba);
-                row.has_thumb = true;
-                gallery.set_row_data(index, row);
-                return;
-            }
-        }
-    }
+    gallery_glue::tick_edited(ui, c);
 }
 
 fn request_render(c: &Ctx) {
@@ -753,7 +703,7 @@ fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
 fn show_project(ui: &MainWindow, c: &mut Ctx) {
     // Pending/running thumbnail re-renders belong to the old project's graph; ImageIds repeat
     // between projects, so a late result would land on the wrong picture.
-    c.thumb_epoch.fetch_add(1, Ordering::SeqCst);
+    c.edited.reset();
     c.project_gen.fetch_add(1, Ordering::SeqCst);
     c.thumb_edit = None;
     crate::compare::forget(ui);
@@ -850,7 +800,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cache = thumbs::open_cache(&app::thumbs_dir(&path));
     let app_thumb_cache = cache.clone();
     let project_gen = Arc::new(AtomicU64::new(0));
-    let pool = thumb_pool(&ui, cache, project_gen.clone());
+    let pool = thumb_pool(&ui, cache.clone(), project_gen.clone());
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let edited_gen = Arc::new(AtomicU64::new(0));
+    let edited = edited_thumbs::Edited::new(
+        edited_thumbs::Service::real(edited_gen.clone(), cache, provider.clone(), busy.clone(), gallery_glue::edited_deliver(&ui, project_gen.clone(), edited_gen)),
+        busy,
+    );
     let ctx: Shared = Rc::new(RefCell::new(Ctx {
         app: App::new(library),
         collection: collection::Worker::new(),
@@ -866,7 +822,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         vcam: vcam::VcamRuntime::default(),
         thumb_edit: None,
         visible: 0..0,
-        thumb_epoch: Arc::new(AtomicU64::new(0)),
+        edited,
         project_gen,
     }));
     file_drop::install(&ui, &ctx);
@@ -1116,6 +1072,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let range = first.max(0) as usize..last.max(0) as usize;
             pool.set_visible(range.clone());
             if let Ok(mut c) = ctx.try_borrow_mut() {
+                c.edited.service.set_visible(range.clone());
                 c.visible = range;
             }
         }
