@@ -238,6 +238,32 @@ impl Timeline {
     }
 }
 
+/// Pick a stable time or numeric bin step for the available plot width.
+pub fn adaptive_bin_count(items: &[(ImageId, &CaptureInfo)], x: XAxis, width_px: f64) -> usize {
+    let target = (width_px / 4.0).floor().clamp(1.0, 120.0);
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for (_, cap) in items {
+        if let Some(value) = x.value(cap) {
+            let value = if x.is_log() { value.ln() } else { value };
+            lo = lo.min(value);
+            hi = hi.max(value);
+        }
+    }
+    let span = hi - lo;
+    if !span.is_finite() || span <= 1e-9 {
+        return target as usize;
+    }
+    let raw = span / target;
+    let step = if x == XAxis::Time {
+        const STEPS: [f64; 13] = [1.0, 10.0, 60.0, 300.0, 900.0, 3600.0, 10800.0, 21600.0, 86400.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
+        STEPS.iter().copied().find(|step| *step >= raw).unwrap_or_else(|| nice_step(raw))
+    } else {
+        nice_step(raw)
+    };
+    (span / step).ceil().clamp(1.0, target) as usize
+}
+
 /// Bins `items` over the axis `x`, split by `z`, into `n_bins` equal bins (equal in log space for log axes).
 pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize) -> Timeline {
     let n = n_bins.max(1);
@@ -561,6 +587,15 @@ mod tests {
         assert_eq!(tl.bins[0].first, Some(ImageId(1)));
         assert_eq!(tl.bins[4].counts[0], tl.bins[4].total);
         assert!(!tl.ticks.is_empty());
+    }
+
+    #[test]
+    fn adaptive_count_respects_plot_width() {
+        let caps = vec![cap(100.0, 1_700_000_000), cap(100.0, 1_700_003_600)];
+        let items = items(&caps);
+        assert!(adaptive_bin_count(&items, XAxis::Time, 80.0) <= 20);
+        assert!(adaptive_bin_count(&items, XAxis::Time, 800.0) <= 120);
+        assert!(adaptive_bin_count(&items, XAxis::Time, 800.0) > adaptive_bin_count(&items, XAxis::Time, 80.0));
     }
 
     #[test]
