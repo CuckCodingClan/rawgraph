@@ -59,15 +59,22 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     });
     let n_bins = timeline::adaptive_bin_count(&list, x, width);
     let tl = timeline::bins(&list, x, z, n_bins);
+    let map = timeline::GapMap::new(&tl, g.get_compress());
+    g.set_edges(ModelRc::new(VecModel::from((0..=tl.bins.len()).map(|i| map.x(i as f64) as f32).collect::<Vec<_>>())));
+    let gaps: Vec<TmTick> = map.gaps.iter().map(|&(a, b)| TmTick {
+        frac: ((map.x(a as f64) + map.x(b as f64)) / 2.0) as f32,
+        text: timeline::gap_duration(tl.bins[b - 1].hi - tl.bins[a].lo).into(),
+    }).collect();
+    g.set_gaps(ModelRc::new(VecModel::from(gaps)));
     g.set_bins(tl.bins.len().max(1) as i32);
     let cells: Vec<TmCell> = timeline::cells(&tl, style)
         .into_iter()
-        .map(|cell| TmCell { x: cell.x, y: cell.y, w: cell.w, h: cell.h, z: cell.z as i32, intensity: cell.intensity })
+        .map(|cell| TmCell { x: map.x(cell.bin as f64) as f32, y: cell.y, w: (map.x((cell.bin + 1) as f64) - map.x(cell.bin as f64)) as f32, h: cell.h, z: cell.z as i32, intensity: cell.intensity })
         .collect();
     g.set_cells(ModelRc::new(VecModel::from(cells)));
     let keys: Vec<TmKey> = tl.z_keys.iter().enumerate().map(|(i, k)| TmKey { label: k.as_str().into(), z: i as i32, count: tl.z_totals[i] as i32 }).collect();
     g.set_keys(ModelRc::new(VecModel::from(keys)));
-    let ticks: Vec<TmTick> = tl.ticks.iter().map(|t| TmTick { frac: t.frac, text: t.label.as_str().into() }).collect();
+    let ticks: Vec<TmTick> = tl.ticks.iter().map(|t| TmTick { frac: map.x(f64::from(t.frac) * tl.bins.len() as f64) as f32, text: t.label.as_str().into() }).collect();
     g.set_ticks(ModelRc::new(VecModel::from(ticks)));
     let scale = match style {
         Style::Stacked => format!("max {} / bin{}", tl.max_total, if x.is_log() { " · log axis" } else { "" }),
@@ -122,6 +129,20 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     g.set_x_names(ModelRc::new(VecModel::from(timeline::X_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
     g.set_z_names(ModelRc::new(VecModel::from(timeline::Z_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
     g.set_bins(BINS as i32);
+    g.on_hit({
+        let weak = ui.as_weak();
+        move |x| {
+            let compress = weak.upgrade().map(|ui| ui.global::<TimelineState>().get_compress()).unwrap_or(false);
+            LOCAL.with(|l| {
+                let l = l.borrow();
+                l.tl.as_ref().map(|tl| (timeline::GapMap::new(tl, compress).position(f64::from(x)).floor() as usize).min(tl.bins.len().saturating_sub(1)) as i32).unwrap_or(0)
+            })
+        }
+    });
+    g.on_toggle_compress({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || { if let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) { recompute(&ui, &c); } }
+    });
     g.on_resized({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |width| {

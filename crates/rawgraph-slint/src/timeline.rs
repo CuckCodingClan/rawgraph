@@ -344,6 +344,60 @@ pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize
     tl
 }
 
+/// Piecewise-linear mapping of bin coordinates to display coordinates.
+/// Long runs of empty bins occupy the width of two ordinary bins.
+#[derive(Clone, Debug)]
+pub struct GapMap {
+    edges: Vec<f64>,
+    pub gaps: Vec<(usize, usize)>,
+}
+
+impl GapMap {
+    pub fn new(tl: &Timeline, enabled: bool) -> Self {
+        let n = tl.bins.len();
+        let mut widths = vec![1.0; n];
+        let mut gaps = Vec::new();
+        let mut i = 0;
+        while i < n {
+            if tl.bins[i].total != 0 { i += 1; continue; }
+            let start = i;
+            while i < n && tl.bins[i].total == 0 { i += 1; }
+            if enabled && tl.x == XAxis::Time && i - start > 10 {
+                for width in &mut widths[start..i] { *width = 2.0 / (i - start) as f64; }
+                gaps.push((start, i));
+            }
+        }
+        let mut edges = vec![0.0];
+        for width in widths { edges.push(edges.last().copied().unwrap_or(0.0) + width); }
+        let total = edges.last().copied().unwrap_or(0.0).max(1.0);
+        for edge in &mut edges { *edge /= total; }
+        Self { edges, gaps }
+    }
+
+    pub fn x(&self, bin_position: f64) -> f64 {
+        let n = self.edges.len() - 1;
+        let p = bin_position.clamp(0.0, n as f64);
+        let i = (p.floor() as usize).min(n.saturating_sub(1));
+        if n == 0 { return 0.0; }
+        self.edges[i] + (self.edges[i + 1] - self.edges[i]) * (p - i as f64)
+    }
+
+    pub fn position(&self, x: f64) -> f64 {
+        let n = self.edges.len() - 1;
+        if n == 0 { return 0.0; }
+        let x = x.clamp(0.0, 1.0);
+        let i = self.edges.partition_point(|edge| *edge <= x).saturating_sub(1).min(n - 1);
+        i as f64 + (x - self.edges[i]) / (self.edges[i + 1] - self.edges[i])
+    }
+}
+
+pub fn gap_duration(seconds: f64) -> String {
+    let seconds = seconds.max(0.0) as u64;
+    if seconds >= 86400 { format!("{} d {} h", seconds / 86400, seconds % 86400 / 3600) }
+    else if seconds >= 3600 { format!("{} h {} min", seconds / 3600, seconds % 3600 / 60) }
+    else { format!("{} min", seconds / 60) }
+}
+
 /// The images whose value falls into bins `a..=b` of `tl` (same order as `items`).
 pub fn ids_in_bins(items: &[(ImageId, &CaptureInfo)], tl: &Timeline, a: usize, b: usize) -> Vec<ImageId> {
     let (a, b) = (a.min(b), a.max(b));
@@ -600,6 +654,19 @@ mod tests {
         assert_eq!(tl.bins[0].first, Some(ImageId(1)));
         assert!(tl.bins.iter().all(|b| b.counts[0] == b.total));
         assert!(!tl.ticks.is_empty());
+    }
+
+    #[test]
+    fn gap_map_round_trip_and_hit() {
+        let caps = vec![cap(100.0, 1000), cap(100.0, 10000)];
+        let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 100);
+        let map = GapMap::new(&tl, true);
+        assert!(!map.gaps.is_empty());
+        for p in [0.0, 1.5, 20.25, tl.bins.len() as f64] {
+            assert!((map.position(map.x(p)) - p).abs() < 1e-8);
+        }
+        let p = tl.bin_of(10000.0) as f64 + 0.5;
+        assert_eq!(map.position(map.x(p)).floor() as usize, tl.bin_of(10000.0));
     }
 
     #[test]

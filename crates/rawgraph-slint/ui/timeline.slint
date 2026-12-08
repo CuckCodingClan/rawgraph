@@ -18,6 +18,11 @@ export global TimelineState {
     in property <[TmCell]> cells;
     in property <[TmKey]> keys;
     in property <[TmTick]> ticks;
+    in property <[float]> edges;
+    in property <[TmTick]> gaps;
+    in-out property <bool> compress: true;
+    callback toggle-compress();
+    callback hit(float) -> int;
     // Number of bins across the plot (the same as src/timeline_glue.rs BINS).
     in property <int> bins: 80;
     // Footer: note ("3 of 40 images have no ISO"), scale hint, hover line, active range filter.
@@ -136,6 +141,12 @@ export component TimelinePanel inherits Rectangle {
             Text { x: parent.width - 18px; width: 14px; text: "×"; color: Theme.accent; font-size: Theme.font-l; vertical-alignment: center; horizontal-alignment: center; }
             TouchArea { clicked => { TimelineState.clear(); } }
         }
+        Rectangle {
+            horizontal-stretch: 0; width: 110px; height: 22px;
+            background: gap-toggle.has-hover ? Theme.hover : transparent;
+            Text { text: TimelineState.compress ? "☑ Compress gaps" : "☐ Compress gaps"; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; }
+            gap-toggle := TouchArea { clicked => { TimelineState.compress = !TimelineState.compress; TimelineState.toggle-compress(); } }
+        }
         TmPick {
             caption: "X";
             choices: TimelineState.x-names;
@@ -188,20 +199,25 @@ export component TimelinePanel inherits Rectangle {
         }
         // Dragged range and hover bin.
         if root.hover-bin >= 0 && TimelineState.sel-a < 0: Rectangle {
-            x: root.hover-bin * parent.width / TimelineState.bins;
+            x: TimelineState.edges[root.hover-bin] * parent.width;
             y: 0px;
-            width: max(1px, parent.width / TimelineState.bins);
+            width: max(1px, (TimelineState.edges[root.hover-bin + 1] - TimelineState.edges[root.hover-bin]) * parent.width);
             height: parent.height;
             background: Theme.text.with-alpha(0.08);
         }
         if TimelineState.sel-a >= 0: Rectangle {
-            x: root.lo-bin * parent.width / TimelineState.bins;
+            x: TimelineState.edges[root.lo-bin] * parent.width;
             y: 0px;
-            width: (root.hi-bin - root.lo-bin + 1) * parent.width / TimelineState.bins;
+            width: (TimelineState.edges[root.hi-bin + 1] - TimelineState.edges[root.lo-bin]) * parent.width;
             height: parent.height;
             background: Theme.accent.with-alpha(0.16);
             border-width: 1px;
             border-color: Theme.accent;
+        }
+        for gap in TimelineState.gaps: Rectangle {
+            x: gap.frac * parent.width - 1px; y: 0px; width: 2px; height: parent.height;
+            background: Theme.dim;
+            Text { x: 2px; y: parent.height - 16px; text: "// " + gap.text; color: Theme.text; font-size: Theme.font-xs; }
         }
         for c in TimelineState.cells: Rectangle {
             x: c.x * parent.width;
@@ -230,7 +246,8 @@ export component TimelinePanel inherits Rectangle {
         }
         plot-ta := TouchArea {
             mouse-cursor: MouseCursor.crosshair;
-            property <int> bin: clamp(floor(self.mouse-x / max(1px, self.width) * TimelineState.bins), 0, TimelineState.bins - 1);
+            property <int> bin: 0;
+            changed mouse-x => { self.bin = TimelineState.hit(clamp(self.mouse-x / max(1px, self.width), 0, 1)); }
             pointer-event(e) => {
                 if (e.button == PointerEventButton.left) {
                     if (e.kind == PointerEventKind.down) {
