@@ -474,7 +474,7 @@ fn run(env: &Env, w: &Work) {
         store(cache, job, *sig, &rgba, &env.last);
         (env.deliver)(Delivery { index: job.index, id, sig: *sig, project: w.project, generation: w.generation, rgba });
     };
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (env.render)(&*w.graph, w.node, &ids, &cancelled, &mut emit)));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (env.render)(&w.graph, w.node, &ids, &cancelled, &mut emit)));
 }
 
 /// What a new look at the gallery must do about the running plan.
