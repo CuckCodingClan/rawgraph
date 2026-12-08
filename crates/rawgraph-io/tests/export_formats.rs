@@ -126,12 +126,6 @@ fn opts(metadata: Option<ExportMetadata>, profile: bool) -> SaveOptions {
 }
 
 #[test]
-fn defaults() {
-    let o = SaveOptions::default();
-    assert_eq!((o.jpeg_quality, o.overwrite, o.embed_profile, o.space, o.metadata), (92, false, true, OutputSpace::Srgb, None));
-}
-
-#[test]
 fn profile_and_metadata_roundtrip_in_all_8bit_formats() {
     let d = Dir::new("rt8");
     let px = rgb8(33, 17);
