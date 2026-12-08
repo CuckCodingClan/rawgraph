@@ -384,7 +384,7 @@ fn save_node_named(ui: &MainWindow, c: &mut Ctx, name: &str) {
 
 /// Loads the custom node `stem` and inserts it as a group copy at graph point `at` (adopted into
 /// the open group level) in one graph edit. Returns the new group and the loader's notes.
-fn place_node(c: &mut Ctx, stem: &str, at: [f32; 2]) -> Result<(rawgraph_core::NodeId, Vec<String>), String> {
+fn place_node(c: &mut Ctx, stem: &str, at: [f32; 2], conn: Option<crate::graph_view::Conn>, splice: Option<rawgraph_core::Edge>) -> Result<(rawgraph_core::NodeId, Vec<String>, bool), String> {
     let dir = dir().ok_or_else(|| "Custom nodes are not available".to_owned())?;
     let (m, notes) = load_node(&dir, stem)?;
     let level = c.graph.nav.level();
@@ -397,9 +397,9 @@ fn place_node(c: &mut Ctx, stem: &str, at: [f32; 2]) -> Result<(rawgraph_core::N
                 return Err(format!("Custom node \"{stem}\" was not inserted: {e}"));
             }
         }
-        Ok(id)
+        Ok((id, crate::graph_edit::link_group(g, id, conn, splice)))
     })?;
-    Ok((id, notes))
+    Ok((id.0, notes, id.1))
 }
 
 /// Inserts the custom node as a group copy at the centre of the graph view: one undo step.
@@ -407,8 +407,8 @@ fn insert_node(ui: &MainWindow, c: &mut Ctx, stem: &str) {
     let s = ui.global::<RecipesUi>();
     let size = c.graph.canvas;
     let at = c.graph.inter.view.to_graph([size[0] / 2.0, size[1] / 2.0]);
-    match place_node(c, stem, at) {
-        Ok((id, notes)) => {
+    match place_node(c, stem, at, None, None) {
+        Ok((id, notes, _)) => {
             c.graph.sel.set(vec![id]);
             s.set_manage_open(false);
             graph_glue::graph_edited(ui, c);
@@ -421,13 +421,18 @@ fn insert_node(ui: &MainWindow, c: &mut Ctx, stem: &str) {
 
 /// Add-node search: inserts the custom node `stem` at graph point `at` (one undo step, selected).
 pub fn insert_node_at(ui: &MainWindow, c: &mut Ctx, stem: &str, at: [f32; 2]) {
-    match place_node(c, stem, at) {
-        Ok((id, notes)) => {
+    insert_node_linked(ui, c, stem, at, None, None);
+}
+
+pub fn insert_node_linked(ui: &MainWindow, c: &mut Ctx, stem: &str, at: [f32; 2], conn: Option<crate::graph_view::Conn>, splice: Option<rawgraph_core::Edge>) {
+    match place_node(c, stem, at, conn, splice) {
+        Ok((id, notes, linked)) => {
             c.graph.wire = None;
             c.graph.sel.replace(id);
             graph_glue::graph_edited(ui, c);
             let extra = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
-            graph_glue::say(ui, c, format!("Inserted custom node \"{stem}\" as a copy{extra}"));
+            let link_note = if linked { "" } else { "; inserted unconnected: no compatible ports" };
+            graph_glue::say(ui, c, format!("Inserted custom node \"{stem}\" as a copy{extra}{link_note}"));
         }
         Err(e) => graph_glue::say(ui, c, e),
     }

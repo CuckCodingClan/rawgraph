@@ -471,12 +471,21 @@ fn search_offers_the_develop_group_and_saved_custom_nodes() {
     assert!(search_choices(&g, "custom", None, None, None, &custom).iter().filter(|c| matches!(c, Choice::Custom { .. })).count() == 2, "category match");
     let all = search_choices(&g, "", None, None, None, &custom);
     assert!(all.contains(&Choice::DevelopGroup) && all.contains(&Choice::Kind(NodeKind::Exposure)));
-    // With a dragged connection or a wire to splice into, groups are not offered.
     let conn = Conn::FromOutput { node: a, port: 0 };
-    let wired = search_choices(&g, "", Some(conn), None, None, &custom);
-    assert!(wired.iter().all(|c| matches!(c, Choice::Kind(_))));
-    let spliced = search_choices(&g, "develop", None, Some(g.edges()[0]), None, &custom);
-    assert!(!spliced.contains(&Choice::DevelopGroup));
+    for list in [search_choices(&g, "", Some(conn), None, None, &custom), search_choices(&g, "", None, Some(g.edges()[0]), None, &custom)] {
+        assert!(list.contains(&Choice::DevelopGroup));
+        assert!(list.contains(&Choice::Custom { stem: "My Look".into(), name: "My Look".into() }));
+    }
+}
+
+#[test]
+fn develop_group_splices_into_selected_wire() {
+    let (mut g, a, b) = chain();
+    let edge = g.edges()[0];
+    let id = crate::graph_edit::add_develop_group(&mut g, [100.0, 0.0], None).unwrap();
+    assert!(crate::graph_edit::link_group(&mut g, id, None, Some(edge)));
+    assert!(g.edges().iter().any(|e| e.from == a && e.to == id));
+    assert!(g.edges().iter().any(|e| e.from == id && e.to == b));
 }
 
 #[test]
