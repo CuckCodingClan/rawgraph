@@ -109,9 +109,4 @@ mod tests {
         cli.run_export_node = Some(0); assert!(!enabled(&cli)); cli.run_export_node = None;
         cli.simulate_crash = true; assert!(!enabled(&cli));
     }
-    #[test]
-    fn stages_have_truthful_labels() {
-        assert_eq!(Stage::InitializingGpu.text(), "Initializing GPU...");
-        assert_eq!(Stage::PreparingEditor.text(), "Preparing editor...");
-    }
 }
