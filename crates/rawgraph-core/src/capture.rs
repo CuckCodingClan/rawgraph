@@ -54,6 +54,37 @@ pub struct CaptureInfo {
     /// lack the flag and are read again in the background once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub angles_read: bool,
+    /// Camera body serial number (EXIF BodySerialNumber).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_serial: Option<String>,
+    /// Lens serial number (EXIF LensSerialNumber).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens_serial: Option<String>,
+    /// EXIF ExposureProgram (0..8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure_program: Option<u8>,
+    /// EXIF ExposureMode (0 auto, 1 manual, 2 auto bracket).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure_mode: Option<u8>,
+    /// EXIF MeteringMode (0..6, 255).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metering_mode: Option<u8>,
+    /// EXIF WhiteBalance mode (0 auto, 1 manual).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wb_mode: Option<u8>,
+    /// EXIF LightSource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_source: Option<u16>,
+    /// EXIF ExposureBiasValue (exposure compensation) in EV.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure_bias: Option<f32>,
+    /// EXIF Software.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub software: Option<String>,
+    /// The reader has looked for the fields above (found or not). Older records lack the flag and are
+    /// read again in the background once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extra_read: bool,
     /// Absolute path of the source file. Filled in by the image provider at
     /// lookup time (it is the project's business, not the capture's), so it is
     /// never written to files.
@@ -200,6 +231,30 @@ mod tests {
         );
         let minimal: CaptureInfo = serde_json::from_str("{}").unwrap();
         assert_eq!(minimal, CaptureInfo::default());
+    }
+
+    #[test]
+    fn extra_fields_default_for_old_json_and_round_trip() {
+        let old: CaptureInfo = serde_json::from_str(r#"{"make":"X","focal_read":true,"angles_read":true}"#).unwrap();
+        assert!(!old.extra_read);
+        assert_eq!((old.body_serial, old.lens_serial, old.exposure_program, old.exposure_bias, old.software), (None, None, None, None, None));
+        let c = CaptureInfo {
+            body_serial: Some("B1".into()),
+            lens_serial: Some("L2".into()),
+            exposure_program: Some(3),
+            exposure_mode: Some(1),
+            metering_mode: Some(5),
+            wb_mode: Some(0),
+            light_source: Some(21),
+            exposure_bias: Some(-0.67),
+            software: Some("v1".into()),
+            extra_read: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!serde_json::to_string(&CaptureInfo::default()).unwrap().contains("extra_read"));
+        let back: CaptureInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, c);
     }
 
     #[test]
