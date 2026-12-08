@@ -369,6 +369,17 @@ export component Controls inherits Rectangle {
                     tips: ControlsState.wb-tips;
                     pick(i) => { ControlsState.wb-pick(i); }
                 }
+                if EditorState.kind == 1 && !root.group-shown: Rectangle {
+                    height: 1.5rem;
+                    background: Theme.bg;
+                    HorizontalLayout {
+                        for name[i] in ["Points", "Parametric"]: Rectangle {
+                            background: EditorState.curve-mode == i ? Theme.line : transparent;
+                            Text { text: name; color: EditorState.curve-mode == i ? Theme.text : Theme.dim; horizontal-alignment: center; vertical-alignment: center; }
+                            TouchArea { clicked => { EditorState.curve-mode-picked(i); } }
+                        }
+                    }
+                }
                 for p[i] in root.params: ParamView {
                     p: p;
                     allow-picker: true;
@@ -438,7 +449,7 @@ export component Controls inherits Rectangle {
                 }
                 if ExportNodesState.card-shown: ExportCard { }
                 if TimelapseState.card-shown && !root.group-shown: TimelapseCard { }
-                if EditorState.kind == 1 && !root.group-shown: CurveEditor { side: min(root.width - 2rem, 22rem); }
+                if EditorState.kind == 1 && EditorState.curve-mode == 0 && !root.group-shown: CurveEditor { side: min(root.width - 2rem, 22rem); }
                 if EditorState.kind == 2: GradientEditor { }
                 if ControlsState.note != "": Text { text: ControlsState.note; color: Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
             }

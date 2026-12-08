@@ -2765,7 +2765,7 @@ mod tests {
         let develop = groups.iter().find(|(g, _)| *g == "Develop").unwrap();
         assert_eq!(develop.1, vec![NodeKind::CaptureEv, NodeKind::Develop, NodeKind::DevelopTone]);
         let tone: Vec<NodeKind> = groups.iter().find(|(g, _)| *g == "Tone").unwrap().1.clone();
-        assert!(tone.contains(&NodeKind::Exposure) && tone.contains(&NodeKind::ToneCurve));
+        assert!(tone.contains(&NodeKind::Exposure) && tone.contains(&NodeKind::PointCurve));
         let generators = &groups.iter().find(|(g, _)| *g == "Generators").unwrap().1;
         assert_eq!(generators.len(), 5);
         for kind in [NodeKind::Generator, NodeKind::Draw, NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange] {

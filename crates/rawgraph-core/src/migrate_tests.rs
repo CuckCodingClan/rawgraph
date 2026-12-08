@@ -65,6 +65,39 @@ fn consumer_doc(consumer: &str, params: Value, masks: Vec<Value>, edges: &[(u64,
 }
 
 #[test]
+fn catalog_migrates_parametric_curve_with_individual_and_exposure() {
+    let mut curve = node(2, "ToneCurve", json!({"shadows": 0.4, "darks": -0.2, "lights": 0.1, "highlights": -0.3}));
+    curve["mode"] = json!("Individual");
+    curve["individual"] = json!({"1": {"darks": 0.7}});
+    curve["exposed_inputs"] = json!([{"parameter": "shadows", "ty": "Images"}]);
+    let text = doc_v(6, vec![node(1, "Source", json!({})), curve, node(3, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (g, notes) = load(&text);
+    let c = n(&g, 2);
+    assert_eq!(c.kind, NodeKind::PointCurve);
+    assert_eq!(c.choice("curve_mode", A), 1);
+    assert_eq!(c.param("shadows", A), 0.4);
+    assert_eq!(c.param("darks", A), 0.7);
+    assert_eq!(c.param("darks", ImageId(2)), -0.2);
+    assert_eq!(exposed(&g, 2), ["shadows"]);
+    assert!(has_edge(&g, 1, 2, 0) && has_edge(&g, 2, 3, 0));
+    assert_eq!(notes, ["Node 2 \"Parametric Curve\" became \"Curves\" (Parametric tab)"]);
+}
+
+#[test]
+fn catalog_migrates_subgraph_array_and_preserves_group_publications() {
+    let mut doc = json!({"format_version": 5, "nodes": [
+        {"kind": "ToneCurve", "all": {"lights": 0.3}, "individual": {"1": {"lights": -0.5}}},
+        {"kind": "Group", "group": {"published": [{"label": "Lights", "node": 0, "param": "lights"}]}}
+    ]});
+    let notes = crate::migrate::migrate_subgraph(&mut doc).unwrap();
+    assert_eq!(doc["nodes"][0]["kind"], "PointCurve");
+    assert_eq!(doc["nodes"][0]["all"]["curve_mode"], 1.0);
+    assert_eq!(doc["nodes"][0]["individual"]["1"]["lights"], -0.5);
+    assert_eq!(doc["nodes"][1]["group"]["published"][0]["param"], "lights");
+    assert_eq!(notes, ["Node 0 \"Parametric Curve\" became \"Curves\" (Parametric tab)"]);
+}
+
+#[test]
 fn gradient_mask_becomes_a_linear_data_generator_on_the_consumers_frame() {
     let mask = node(3, "GradientMask", json!({"angle": 30.0, "center": 0.4, "width": 0.6}));
     let (g, notes) = load(&consumer_doc("Exposure", json!({"ev": 1.0}), vec![mask], &[(3, 0, 2, 1)]));

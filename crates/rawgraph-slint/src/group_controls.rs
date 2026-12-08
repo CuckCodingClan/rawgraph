@@ -121,11 +121,11 @@ pub fn rows_resolved(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi, res
                 }
                 let choice = |name: &str| node.choice(name, image);
                 for s in node.param_specs() {
-                    if !controls::hidden(node.kind, s.name, &choice) {
+                    if (node.kind == NodeKind::PointCurve && s.name == "curve_mode") || !controls::hidden(node.kind, s.name, &choice) {
                         out.push(row(Kind::Param, &p.label, true, Some(param_row(node, s, image, None))));
                     }
                 }
-                if node.kind == NodeKind::PointCurve {
+                if node.kind == NodeKind::PointCurve && node.choice("curve_mode", image) == 0 {
                     // The CurveEditor of `ui/controls.slint` sits here; src/editors.rs points it at this node
                     // (`App::group_curve_node`).
                     out.push(row(Kind::Curve, "Curve editor", true, None));

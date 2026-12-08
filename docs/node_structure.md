@@ -657,28 +657,20 @@ Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`
 | Amount | `amount` | 0 | -1 to 1 |
 | Pivot | `pivot` | 0.18 | 0.02 to 1 scene linear (log scale) |
 
-### Parametric Curve (`ToneCurve`)
-
-Four range sliders bending a fixed curve; for a point curve use Curves.
-
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
-| Shadows | `shadows` | 0 | -1 to 1 |
-| Darks | `darks` | 0 | -1 to 1 |
-| Lights | `lights` | 0 | -1 to 1 |
-| Highlights | `highlights` | 0 | -1 to 1 |
-
 ### Curves (`PointCurve`)
 
-Interactive control points per channel. The current curve set and the legacy single curve are both supported.
+Points offers interactive control points per channel (including legacy single curves); Parametric bends a fixed curve using four tonal ranges.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
+- **Add Input:** Shadows, Darks, Lights, Highlights (Parametric)
 - **Structured settings:** `Curve`, `CurveSet`
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Channel | `channel` | Luminance | Luminance / Red / Green / Blue / Sat vs Sat / Hue vs Hue / Hue vs Sat |
+| Mode | `curve_mode` | Points | Points / Parametric |
+| Shadows | `shadows` | 0 | -1 to 1 |
+| Darks | `darks` | 0 | -1 to 1 |
+| Lights | `lights` | 0 | -1 to 1 |
+| Highlights | `highlights` | 0 | -1 to 1 |

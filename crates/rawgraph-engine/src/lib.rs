@@ -2065,7 +2065,7 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
                 vec![TailOp::Cdl { slope: cdl.slope, offset: cdl.offset, power: cdl.power }]
             })
         }
-        NodeKind::ToneCurve => {
+        NodeKind::PointCurve if node.choice("curve_mode", image) == 1 && !masked => {
             let (s, d, l, h) = (param("shadows"), param("darks"), param("lights"), param("highlights"));
             TailStep::Through(if s == 0.0 && d == 0.0 && l == 0.0 && h == 0.0 {
                 Vec::new()
@@ -2073,6 +2073,7 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
                 vec![TailOp::ToneCurve { shadows: s, darks: d, lights: l, highlights: h }]
             })
         }
+        NodeKind::PointCurve if node.choice("curve_mode", image) == 1 => TailStep::Base,
         NodeKind::PointCurve => TailStep::Through(curve_ops(node, image)),
         NodeKind::HueSaturation => {
             let bands = hue_bands(node, image);
@@ -2596,14 +2597,6 @@ fn compute(
             let radius_px = param("radius") / 1000.0 * long_edge(&src);
             Ok(Value::Images(Arc::new(ops::noise_reduction(&src, luma, chroma, radius_px))))
         }
-        NodeKind::ToneCurve => {
-            let src = input_image(inputs, 0, id)?;
-            let (s, d, l, h) = (param("shadows"), param("darks"), param("lights"), param("highlights"));
-            if s == 0.0 && d == 0.0 && l == 0.0 && h == 0.0 {
-                return Ok(Value::Images(src));
-            }
-            Ok(modified(&src, |img| fx::tone_curve(img, s, d, l, h)))
-        }
         NodeKind::HueSaturation => {
             let src = input_image(inputs, 0, id)?;
             let bands = hue_bands(node, image);
@@ -2680,6 +2673,19 @@ fn compute(
         }
         NodeKind::PointCurve => {
             let src = input_image(inputs, 0, id)?;
+            if node.choice("curve_mode", image) == 1 {
+                let (s, d, l, h) = (param("shadows"), param("darks"), param("lights"), param("highlights"));
+                let names = ["shadows", "darks", "lights", "highlights"];
+                let maps = names.map(|key| parameter_values(node, image, inputs, key, &src));
+                if maps.iter().any(Option::is_some) {
+                    let defaults = [s, d, l, h];
+                    let count = src.data().len() / 4;
+                    let values: [Vec<f32>; 4] = std::array::from_fn(|i| maps[i].clone().unwrap_or_else(|| vec![defaults[i]; count]));
+                    return Ok(modified(&src, |img| fx::tone_curve_mapped(img, values.each_ref().map(Vec::as_slice))));
+                }
+                if s == 0.0 && d == 0.0 && l == 0.0 && h == 0.0 { return Ok(Value::Images(src)); }
+                return Ok(modified(&src, |img| fx::tone_curve(img, s, d, l, h)));
+            }
             let curves = curve_ops(node, image);
             if curves.is_empty() {
                 return Ok(Value::Images(src));
@@ -4082,7 +4088,7 @@ mod tests {
         let mut ev = Evaluator::new();
         for kind in [
             NodeKind::Develop,
-            NodeKind::ToneCurve,
+            NodeKind::PointCurve,
             NodeKind::HueSaturation,
             NodeKind::Sharpen,
             NodeKind::Vignette,
@@ -4151,7 +4157,8 @@ mod tests {
         let mut ev = Evaluator::new();
         let base = p.image(A).unwrap();
 
-        let (mut g, src, n) = one(NodeKind::ToneCurve);
+        let (mut g, src, n) = one(NodeKind::PointCurve);
+        set(&mut g, n, "curve_mode", A, 1.0);
         set(&mut g, n, "shadows", A, 0.4);
         set(&mut g, n, "lights", A, -0.3);
         let mut m = (*base).clone();
@@ -5472,7 +5479,7 @@ mod tests {
         };
         let mut expect = (*base).clone();
         fx::tone_curve(&mut expect, 0.3, -0.2, 0.1, -0.4);
-        assert_eq!(*eval(&[(NodeKind::ToneCurve, &[("shadows", 0.3), ("darks", -0.2), ("lights", 0.1), ("highlights", -0.4)])]), expect);
+        assert_eq!(*eval(&[(NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.3), ("darks", -0.2), ("lights", 0.1), ("highlights", -0.4)])]), expect);
 
         let params: Vec<(String, f32)> = [("red", 0.0f32), ("yellow", 0.0), ("green", 0.0), ("cyan", 0.0), ("blue", 0.0), ("magenta", 0.0)]
             .iter()
@@ -5515,7 +5522,7 @@ mod tests {
     fn new_kinds_identity_short_circuits() {
         let p = TestProvider::default();
         let (mut ev, c) = (Evaluator::new(), CancelToken::new());
-        for kind in [NodeKind::ColorWheels, NodeKind::Clarity, NodeKind::ToneCurve, NodeKind::HueSaturation, NodeKind::Vignette, NodeKind::PointCurve] {
+        for kind in [NodeKind::ColorWheels, NodeKind::Clarity, NodeKind::PointCurve, NodeKind::HueSaturation, NodeKind::Vignette, NodeKind::PointCurve] {
             let (g, src, n) = one(kind);
             let (s, r) = (ev.eval_image(&g, src, A, &p, &c).unwrap(), ev.eval_image(&g, n, A, &p, &c).unwrap());
             assert!(Arc::ptr_eq(&s, &r), "{kind:?}");
@@ -5532,7 +5539,7 @@ mod tests {
     fn plan_shapes_of_the_new_tail_kinds() {
         let p = TestProvider::default();
         // Neutral defaults contribute nothing (BlackWhite has no neutral case).
-        for kind in [NodeKind::ColorWheels, NodeKind::ToneCurve, NodeKind::PointCurve, NodeKind::HueSaturation, NodeKind::Vignette] {
+        for kind in [NodeKind::ColorWheels, NodeKind::PointCurve, NodeKind::PointCurve, NodeKind::HueSaturation, NodeKind::Vignette] {
             let (g, ids, out) = build(&[(kind, &[])]);
             let tp = check_invariant(&g, out, A, &p);
             assert_eq!((tp.base, tp.ops.len()), (ids[0], 0), "{kind:?}");
@@ -5543,7 +5550,7 @@ mod tests {
         let tp = check_invariant(&g, out, A, &p);
         assert_eq!(tp.ops, vec![TailOp::Cdl { slope: cdl.slope, offset: cdl.offset, power: cdl.power }]);
         // ToneCurve.
-        let (g, _, out) = build(&[(NodeKind::ToneCurve, &[("shadows", 0.2), ("highlights", -0.1)])]);
+        let (g, _, out) = build(&[(NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.2), ("highlights", -0.1)])]);
         let tp = check_invariant(&g, out, A, &p);
         assert_eq!(tp.ops, vec![TailOp::ToneCurve { shadows: 0.2, darks: 0.0, lights: 0.0, highlights: -0.1 }]);
         // PointCurve with a channel.
@@ -5573,7 +5580,7 @@ mod tests {
         assert_eq!(plan(&g, out, A, &p).ops.len(), 1);
         // Clarity and an ISO-adaptive NoiseReduction end the tail.
         for kind in [NodeKind::Clarity, NodeKind::NoiseReduction] {
-            let (g, ids, out) = build(&[(kind, &[]), (NodeKind::ToneCurve, &[("lights", 0.3)])]);
+            let (g, ids, out) = build(&[(kind, &[]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("lights", 0.3)])]);
             let tp = check_invariant(&g, out, A, &p);
             assert_eq!((tp.base, tp.ops.len()), (ids[1], 1), "{kind:?}");
         }
@@ -5593,11 +5600,11 @@ mod tests {
             // 1: just CDL
             vec![(NodeKind::ColorWheels, WHEELS)],
             // 2: old and new mixed
-            vec![(NodeKind::Exposure, &[("ev", 1.0)][..]), (NodeKind::ColorWheels, WHEELS), (NodeKind::ToneCurve, &[("shadows", 0.4), ("darks", -0.3), ("lights", 0.2), ("highlights", -0.5)]), (NodeKind::Saturation, &[("amount", 0.6)])],
+            vec![(NodeKind::Exposure, &[("ev", 1.0)][..]), (NodeKind::ColorWheels, WHEELS), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.4), ("darks", -0.3), ("lights", 0.2), ("highlights", -0.5)]), (NodeKind::Saturation, &[("amount", 0.6)])],
             // 3: develop + hue/sat + vignette
             vec![(NodeKind::Develop, &[]), (NodeKind::HueSaturation, &all_bands), (NodeKind::Vignette, &[("amount", -0.7), ("midpoint", 0.35), ("feather", 0.45)])],
             // 4: base in the middle
-            vec![(NodeKind::Blur, &[("radius", 6.0)]), (NodeKind::ToneCurve, &[("shadows", 0.5), ("highlights", -0.2)]), (NodeKind::Vignette, &[("amount", 0.6), ("midpoint", 0.5), ("feather", 0.5)])],
+            vec![(NodeKind::Blur, &[("radius", 6.0)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.5), ("highlights", -0.2)]), (NodeKind::Vignette, &[("amount", 0.6), ("midpoint", 0.5), ("feather", 0.5)])],
             // 5: black and white then vignette and cdl
             vec![(NodeKind::Blur, &[("radius", 3.0)]), (NodeKind::BlackWhite, &[("red", 0.3), ("green", 0.59), ("blue", 0.11)]), (NodeKind::Vignette, &[("amount", -0.4)]), (NodeKind::ColorWheels, &[("gamma", -0.3), ("gain_b", 0.5)])],
             // 6: everything
@@ -5613,9 +5620,9 @@ mod tests {
             // 7: clarity as base, then tail
             vec![(NodeKind::Clarity, &[("clarity", 0.5), ("texture", 0.3)]), (NodeKind::ColorWheels, WHEELS), (NodeKind::Vignette, &[("amount", 0.5)])],
             // 8: iso adaptive noise reduction as base
-            vec![(NodeKind::NoiseReduction, &[("luma", 0.4), ("chroma", 0.3), ("iso_adaptive", 1.0)]), (NodeKind::ToneCurve, &[("darks", 0.4)]), (NodeKind::Vignette, &[("amount", -0.3)])],
+            vec![(NodeKind::NoiseReduction, &[("luma", 0.4), ("chroma", 0.3), ("iso_adaptive", 1.0)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("darks", 0.4)]), (NodeKind::Vignette, &[("amount", -0.3)])],
             // 9: sharpen, transform (crop changes the frame) then vignette
-            vec![(NodeKind::Transform, &[("left", 0.1), ("right", 0.8), ("top", 0.2), ("bottom", 0.9)]), (NodeKind::Vignette, &[("amount", -0.8)]), (NodeKind::ToneCurve, &[("lights", -0.4)])],
+            vec![(NodeKind::Transform, &[("left", 0.1), ("right", 0.8), ("top", 0.2), ("bottom", 0.9)]), (NodeKind::Vignette, &[("amount", -0.8)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("lights", -0.4)])],
         ] {
             let (g, _, out) = build(&specs);
             graphs.push((g, out));
@@ -5637,7 +5644,7 @@ mod tests {
 
         // Individual mode: A and B carry different values, each equals its own evaluation.
         let (mut g, ids, out) = build(&[
-            (NodeKind::ToneCurve, &[("shadows", 0.4)]),
+            (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.4)]),
             (NodeKind::ColorWheels, &[("gain", 0.3)]),
             (NodeKind::HueSaturation, &[]),
             (NodeKind::Vignette, &[("amount", 0.4)]),
@@ -5664,7 +5671,7 @@ mod tests {
         let (mut g, ids, out) = build(&[
             (NodeKind::Blur, &[("radius", 4.0)]),
             (NodeKind::ColorWheels, &[]),
-            (NodeKind::ToneCurve, &[]),
+            (NodeKind::PointCurve, &[]),
             (NodeKind::PointCurve, &[]),
             (NodeKind::HueSaturation, &[]),
             (NodeKind::Vignette, &[]),

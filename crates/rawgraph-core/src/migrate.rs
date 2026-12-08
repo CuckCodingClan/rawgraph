@@ -52,9 +52,28 @@ fn groups_step(obj: &mut Obj, version: u64, first_groups: u64, current: u32) {
 
 /// The catalog step runs on both graph and subgraph nodes before deserialization.
 /// Group members live in the same node table; their references are kept there.
+fn kind_of(node: &Obj) -> Option<&str> { node.get("kind")?.as_str() }
+
+fn set_kind(node: &mut Obj, kind: &str) { node.insert("kind".into(), json!(kind)); }
+
 fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
+    fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("ToneCurve") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback_id.to_owned());
+        set_kind(node, "PointCurve");
+        let all = node.entry("all").or_insert_with(|| json!({}));
+        if let Some(all) = all.as_object_mut() { all.insert("curve_mode".into(), json!(1.0)); }
+        notes.push(format!("Node {id} \"Parametric Curve\" became \"Curves\" (Parametric tab)"));
+    }
+    let mut notes = Vec::new();
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => for (id, node) in nodes { convert(node, id, &mut notes); },
+        Some(Value::Array(nodes)) => for (index, node) in nodes.iter_mut().enumerate() { convert(node, &index.to_string(), &mut notes); },
+        _ => {}
+    }
     obj.insert("format_version".into(), json!(current));
-    Vec::new()
+    notes
 }
 
 type Obj = Map<String, Value>;

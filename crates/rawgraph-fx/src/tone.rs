@@ -83,6 +83,26 @@ pub fn tone_curve(img: &mut ImageBuf, shadows: f32, darks: f32, lights: f32, hig
     });
 }
 
+/// Per-pixel parameter values for an intensity-controlled parametric curve.
+pub fn tone_curve_mapped(img: &mut ImageBuf, values: [&[f32]; 4]) {
+    img.data_mut().par_chunks_exact_mut(4).enumerate().for_each(|(i, px)| {
+        let p = [values[0][i], values[1][i], values[2][i], values[3][i]].map(|v| finite_or(v, 0.0).clamp(-1.0, 1.0));
+        if p == [0.0; 4] { return; }
+        let y = luma(px[0], px[1], px[2]);
+        if y > 0.0 {
+            let k = monotonic_scale(&p);
+            let pos = perceptual(y) * (LUT_SIZE - 1) as f32;
+            let j = (pos as usize).min(LUT_SIZE - 2);
+            let a = (band_gain(&p, j as f32 / (LUT_SIZE - 1) as f32).0 * k).exp2();
+            let b = (band_gain(&p, (j + 1) as f32 / (LUT_SIZE - 1) as f32).0 * k).exp2();
+            let gain = a + (b - a) * (pos - j as f32).min(1.0);
+            px[0] *= gain;
+            px[1] *= gain;
+            px[2] *= gain;
+        }
+    });
+}
+
 /// Monochrome conversion: `Y = weights . RGB` written to all three channels. The
 /// weights are used as given (not normalised).
 pub fn black_white(img: &mut ImageBuf, weights: [f32; 3]) {
