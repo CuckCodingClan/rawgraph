@@ -297,10 +297,6 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
         NodeKind::Generator if session.project.graph.node(id).is_some_and(|n| n.choice("type", image) == 0) => crate::gradient_editor::show(ui, session, id),
         NodeKind::PointCurve if session.project.graph.node(id).is_some_and(|n| n.choice("curve_mode", image) == 0) => crate::curve_editor::show(ui, session, id),
         NodeKind::Draw => crate::tool_panels::brush_section(ui, session, id),
-        NodeKind::WhiteBalance => {
-            ui.add_space(6.0);
-            crate::tool_panels::wb_picker_button(ui, session, id);
-        }
         NodeKind::MetadataSplit => crate::tool_panels::split_section(ui, session, id),
         NodeKind::Lut => node_ui::lut_section(ui, session, id, image),
         _ => {}
@@ -467,6 +463,14 @@ fn develop_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: 
     for group in groups_ {
         if group.title == "White balance" {
             group_frame(ui, session, id, image, group, |ui, session| {
+                if let Some(spec) = kind.param_spec("wb_relative") { param_widget(ui, session, id, spec, image); }
+                if session.project.graph.node(id).is_some_and(|n| n.toggle("wb_relative", image)) {
+                    crate::tool_panels::wb_picker_button(ui, session, id);
+                    for name in ["shift_temp", "shift_tint"] {
+                        if let Some(spec) = kind.param_spec(name) { param_widget(ui, session, id, spec, image); }
+                    }
+                    return;
+                }
                 let target_before = session.project.graph.node(id).map(|n| rawgraph_core::wb_target(n, image, capture.as_ref()));
                 if let Some(spec) = kind.param_spec("wb") {
                     ui.label("White balance");

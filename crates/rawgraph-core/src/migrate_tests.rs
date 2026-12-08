@@ -153,6 +153,23 @@ fn catalog_migrates_subgraph_group_publication() {
 }
 
 #[test]
+fn catalog_migrates_relative_white_balance_individual_values() {
+    let mut wb = node(2, "WhiteBalance", json!({"temp": 40.0, "tint": -20.0}));
+    wb["mode"] = json!("Individual");
+    wb["individual"] = json!({"1": {"tint": 30.0}});
+    let text = doc_v(6, vec![node(1, "Source", json!({})), wb, node(3, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (g, notes) = load(&text);
+    let wb = n(&g, 2);
+    assert_eq!(wb.kind, NodeKind::Develop);
+    assert!(wb.toggle("wb_relative", A));
+    assert_eq!(wb.param("shift_temp", A), 40.0);
+    assert_eq!(wb.param("shift_tint", A), 30.0);
+    assert_eq!(wb.param("shift_tint", ImageId(2)), -20.0);
+    assert!(notes.iter().any(|n| n == "Node 2 \"WB Shift (relative)\" became \"White Balance\" (Relative)"));
+    assert!(has_edge(&g, 1, 2, 0) && has_edge(&g, 2, 3, 0));
+}
+
+#[test]
 fn catalog_migrates_parametric_curve_with_individual_and_exposure() {
     let mut curve = node(2, "ToneCurve", json!({"shadows": 0.4, "darks": -0.2, "lights": 0.1, "highlights": -0.3}));
     curve["mode"] = json!("Individual");
@@ -169,6 +186,22 @@ fn catalog_migrates_parametric_curve_with_individual_and_exposure() {
     assert_eq!(exposed(&g, 2), ["shadows"]);
     assert!(has_edge(&g, 1, 2, 0) && has_edge(&g, 2, 3, 0));
     assert_eq!(notes, ["Node 2 \"Parametric Curve\" became \"Curves\" (Parametric tab)"]);
+}
+
+#[test]
+fn catalog_migrates_wb_subgraph_publications() {
+    let mut doc = json!({"format_version": 5, "nodes": [
+        {"kind": "WhiteBalance", "all": {"temp": 12.0, "tint": -8.0}},
+        {"kind": "Group", "group": {"published": [
+            {"node": 0, "param": "temp"}, {"node": 0, "param": "tint"}
+        ]}}
+    ]});
+    let notes = crate::migrate::migrate_subgraph(&mut doc).unwrap();
+    assert_eq!(doc["nodes"][0]["all"]["shift_temp"], 12.0);
+    assert_eq!(doc["nodes"][0]["all"]["shift_tint"], -8.0);
+    assert_eq!(doc["nodes"][1]["group"]["published"][0]["param"], "shift_temp");
+    assert_eq!(doc["nodes"][1]["group"]["published"][1]["param"], "shift_tint");
+    assert_eq!(notes, ["Node 0 \"WB Shift (relative)\" became \"White Balance\" (Relative)"]);
 }
 
 #[test]
@@ -874,4 +907,3 @@ fn a_newer_file_is_refused_before_its_contents_are_read() {
     assert_eq!(err, GraphError::UnsupportedSubgraphVersion(crate::graph::SUBGRAPH_FORMAT_VERSION + 1));
     assert!(err.to_string().contains(&format!("({})", crate::graph::SUBGRAPH_FORMAT_VERSION)), "{err}");
 }
-

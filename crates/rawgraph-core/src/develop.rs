@@ -2,7 +2,7 @@
 //! metadata: the white-balance matrix and the baseline exposure to apply.
 
 use crate::capture::CaptureInfo;
-use crate::color::{absolute_white_balance_matrix, to_f32};
+use crate::color::{absolute_white_balance_matrix, to_f32, white_balance_matrix};
 use crate::graph::{ImageId, Node, WB_PRESETS};
 
 /// What a Develop node does to one image.
@@ -42,6 +42,13 @@ pub fn wb_target(node: &Node, image: ImageId, capture: Option<&CaptureInfo>) -> 
 /// Resolves a Develop node for `image`. `capture` is the image's metadata, if known.
 pub fn develop_settings(node: &Node, image: ImageId, capture: Option<&CaptureInfo>) -> DevelopSettings {
     let as_shot = as_shot_of(capture);
+    if node.toggle("wb_relative", image) {
+        let temp = node.param("shift_temp", image);
+        let tint = node.param("shift_tint", image);
+        let matrix = (temp != 0.0 || tint != 0.0)
+            .then(|| to_f32(&white_balance_matrix(f64::from(temp), f64::from(tint))));
+        return DevelopSettings { matrix, as_shot, effective: as_shot };
+    }
 
     let (effective, matrix) = if node.choice("wb", image) != 0 {
         let target = wb_target(node, image, capture);
@@ -92,6 +99,19 @@ mod tests {
             o[r] = m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2];
         }
         o
+    }
+
+    #[test]
+    fn relative_matches_legacy_matrix_and_ignores_absolute_settings() {
+        let n = develop_node(|n| {
+            n.set_param("wb_relative", A, 1.0);
+            n.set_param("shift_temp", A, 75.0);
+            n.set_param("shift_tint", A, -40.0);
+            n.set_param("wb", A, 1.0);
+            n.set_param("temperature", A, 2000.0);
+        });
+        let settings = develop_settings(&n, A, None);
+        assert_eq!(settings.matrix, Some(to_f32(&white_balance_matrix(75.0, -40.0))));
     }
 
     #[test]

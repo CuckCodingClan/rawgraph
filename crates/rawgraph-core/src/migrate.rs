@@ -74,6 +74,7 @@ fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
     }
     notes.extend(catalog_exposure(obj));
     notes.extend(catalog_colour(obj));
+    notes.extend(catalog_white_balance(obj));
     obj.insert("format_version".into(), json!(current));
     notes
 }
@@ -126,6 +127,51 @@ fn catalog_exposure(obj: &mut Obj) -> Vec<String> {
     notes
 }
 
+/// Preserve relative shifts and per-image overrides when retiring WhiteBalance.
+fn catalog_white_balance(obj: &mut Obj) -> Vec<String> {
+    fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("WhiteBalance") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback_id.to_owned());
+        set_kind(node, "Develop");
+        let all = node.entry("all").or_insert_with(|| json!({}));
+        if let Some(all) = all.as_object_mut() {
+            if let Some(v) = all.remove("temp") { all.insert("shift_temp".into(), v); }
+            if let Some(v) = all.remove("tint") { all.insert("shift_tint".into(), v); }
+            all.insert("wb_relative".into(), json!(1.0));
+        }
+        if let Some(individual) = node.get_mut("individual").and_then(Value::as_object_mut) {
+            for params in individual.values_mut().filter_map(Value::as_object_mut) {
+                if let Some(v) = params.remove("temp") { params.insert("shift_temp".into(), v); }
+                if let Some(v) = params.remove("tint") { params.insert("shift_tint".into(), v); }
+            }
+        }
+        notes.push(format!("Node {id} \"WB Shift (relative)\" became \"White Balance\" (Relative)"));
+    }
+    let mut notes = Vec::new();
+    let mut converted = Vec::new();
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => {
+            for (id, node) in nodes.iter_mut() {
+                if node.get("kind").and_then(Value::as_str) == Some("WhiteBalance") {
+                    if let Some(id) = node.get("id").and_then(Value::as_u64).or_else(|| id.parse().ok()) { converted.push(id); }
+                }
+                convert(node, id, &mut notes);
+            }
+            for node in nodes.values_mut() { remap_publications(node, &converted); }
+        }
+        Some(Value::Array(nodes)) => {
+            for (index, node) in nodes.iter_mut().enumerate() {
+                if node.get("kind").and_then(Value::as_str) == Some("WhiteBalance") { converted.push(index as u64); }
+                convert(node, &index.to_string(), &mut notes);
+            }
+            for node in nodes { remap_publications(node, &converted); }
+        }
+        _ => {}
+    }
+    notes
+}
+
 fn catalog_colour(obj: &mut Obj) -> Vec<String> {
     fn convert(value: &mut Value, fallback: &str, ids: &mut HashSet<String>, notes: &mut Vec<String>) {
         let Some(node) = value.as_object_mut() else { return };
@@ -172,6 +218,19 @@ fn catalog_colour(obj: &mut Obj) -> Vec<String> {
         }
     }
     notes
+}
+
+fn remap_publications(node: &mut Value, converted: &[u64]) {
+    let Some(published) = node.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) else { return };
+    for p in published {
+        if !p.get("node").and_then(Value::as_u64).is_some_and(|id| converted.contains(&id)) { continue; }
+        let Some(param) = p.get_mut("param") else { continue };
+        match param.as_str() {
+            Some("temp") => *param = json!("shift_temp"),
+            Some("tint") => *param = json!("shift_tint"),
+            _ => {}
+        }
+    }
 }
 
 type Obj = Map<String, Value>;

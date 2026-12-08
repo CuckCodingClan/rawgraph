@@ -139,18 +139,6 @@ The bottom layer has no blend, fit or filter. All combinations is not implemente
 
 ## Colour
 
-### WB Shift (relative) (`WhiteBalance`)
-
-Shifts the white balance of an already developed image. RAW white balance is the White Balance node.
-
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
-| Temperature shift | `temp` | 0 | -150 to 150 mired |
-| Tint shift | `tint` | 0 | -100 to 100 |
-
 ### Colour (`HueSaturation`)
 
 - **Inputs:** Images: Images (required)
@@ -315,18 +303,21 @@ Each node also exists on its own; the group is a copy, editing it never changes 
 
 ### White Balance (`Develop`)
 
-The RAW stage: demosaiced camera data to scene-linear ACEScg with white balance. No tone controls.
+The node applies white balance to its input in graph order, with no tone controls. Absolute mode adjusts relative to the capture white balance; Relative mode applies the legacy WB Shift matrix to the incoming pixels anywhere in the chain.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
-| White balance | `wb` | As shot | As shot / Custom |
+| Mode | `wb_relative` | Absolute | Absolute / Relative |
+| White balance | `wb` | As shot | As shot / Custom / Daylight / Cloudy / Shade / Tungsten / Fluorescent / Flash |
 | Temperature | `temperature` | 6500 | 2000 to 25000 K (log scale) |
 | Tint | `tint` | 0 | -150 to 150 |
+| Temperature shift | `shift_temp` | 0 | -150 to 150 mired (Relative) |
+| Tint shift | `shift_tint` | 0 | -100 to 100 (Relative) |
 
-The RAW gain (DNG BaselineExposure or +0.35 EV, plus the fixed rendering offset) is applied by the decoder for every RAW file, independent of this node. Older projects that still store `baseline`, `baseline_default` or `brightness` on this node load with those values dropped.
+The RAW gain (DNG BaselineExposure or +0.35 EV, plus the fixed rendering offset) is applied by the decoder for every RAW file, independent of this node. Evaluation dispatches Develop by kind, not by position; relative mode resolves the old shift matrix instead of absolute settings, and operates on the already evaluated input. It never requests a RAW re-decode. The tail planner likewise uses that matrix in order; the pre-tone path is not a RAW decoder. Older projects that still store `baseline`, `baseline_default` or `brightness` on this node load with those values dropped.
 
 The viewer's white-balance picker sets Custom temperature and tint; in single view it previews live while hovering.
 

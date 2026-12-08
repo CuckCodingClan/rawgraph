@@ -553,9 +553,9 @@ fn values_for_sample(graph: &Graph, provider: &dyn ImageProvider, node: NodeId, 
         return Err("Pick a grey area: every channel must be above black".to_owned());
     }
     let (values, error) = match n.kind {
-        NodeKind::WhiteBalance => {
-            let ((t, tn), e) = logic::neutral_shift(c, (n.param("temp", image), n.param("tint", image))).ok_or("No neutral setting found")?;
-            (vec![("temp", t), ("tint", tn)], e)
+        NodeKind::Develop if n.toggle("wb_relative", image) => {
+            let ((t, tn), e) = logic::neutral_shift(c, (n.param("shift_temp", image), n.param("shift_tint", image))).ok_or("No neutral setting found")?;
+            (vec![("shift_temp", t), ("shift_tint", tn)], e)
         }
         NodeKind::Develop => {
             let s = rawgraph_core::develop_settings(n, image, provider.capture(image).as_ref());

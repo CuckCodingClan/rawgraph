@@ -2037,14 +2037,6 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
             }
             TailStep::Through(ops)
         }
-        NodeKind::WhiteBalance => {
-            let (temp, tint) = (param("temp"), param("tint"));
-            if temp == 0.0 && tint == 0.0 {
-                TailStep::Through(Vec::new())
-            } else {
-                TailStep::Through(vec![TailOp::Matrix(color::to_f32(&color::white_balance_matrix(temp as f64, tint as f64)))])
-            }
-        }
         NodeKind::HueSaturation if !masked => {
             let (vibrance, amount) = (param("vibrance"), param("saturation"));
             let mut ops = Vec::new();
@@ -2506,15 +2498,6 @@ fn compute(
             let b = parameter_values(node, image, inputs, "blacks", &src);
             let maps = ops::DevelopControlMaps { highlights: h.as_deref(), shadows: s.as_deref(), whites: w.as_deref(), blacks: b.as_deref(), ..Default::default() };
             Ok(modified(&src, |img| ops::develop_local_tone_mapped(img, param("highlights"), param("shadows"), param("whites"), param("blacks"), &maps)))
-        }
-        NodeKind::WhiteBalance => {
-            let src = input_image(inputs, 0, id)?;
-            let (temp, tint) = (param("temp"), param("tint"));
-            if temp == 0.0 && tint == 0.0 {
-                return Ok(Value::Images(src));
-            }
-            let m = color::to_f32(&color::white_balance_matrix(temp as f64, tint as f64));
-            Ok(modified(&src, |img| ops::apply_matrix(img, m)))
         }
         NodeKind::HueSaturation => {
             // Colour: vibrance, saturation, then the six hue bands.
@@ -3681,6 +3664,26 @@ mod tests {
     }
 
     #[test]
+    fn relative_wb_matches_legacy_matrix_mid_chain() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let exposure = g.add_node(NodeKind::Exposure, [0.0; 2]);
+        let wb = g.add_node(NodeKind::Develop, [0.0; 2]);
+        g.connect(src, exposure, 0).unwrap();
+        g.connect(exposure, wb, 0).unwrap();
+        set(&mut g, exposure, "ev", A, 0.7);
+        set(&mut g, wb, "wb_relative", A, 1.0);
+        set(&mut g, wb, "shift_temp", A, 75.0);
+        set(&mut g, wb, "shift_tint", A, -40.0);
+        let (p, mut ev, c) = (TestProvider::default(), Evaluator::new(), CancelToken::new());
+        let input = ev.eval_image(&g, exposure, A, &p, &c).unwrap();
+        let mut expected = (*input).clone();
+        ops::apply_matrix(&mut expected, color::to_f32(&color::white_balance_matrix(75.0, -40.0)));
+        let actual = ev.eval_image(&g, wb, A, &p, &c).unwrap();
+        assert_eq!(*actual, expected);
+    }
+
+    #[test]
     fn identity_returns_same_arc() {
         let (g, [src, _, _, out]) = chain();
         let (p, mut ev, c) = (TestProvider::default(), Evaluator::new(), CancelToken::new());
@@ -3691,7 +3694,7 @@ mod tests {
         // White balance neutral and blur at 0 px are identities too.
         let mut g2 = Graph::new();
         let s2 = g2.add_node(NodeKind::Source, [0.0; 2]);
-        let wb = g2.add_node(NodeKind::WhiteBalance, [0.0; 2]);
+        let wb = g2.add_node(NodeKind::Develop, [0.0; 2]);
         let bl = g2.add_node(NodeKind::Blur, [0.0; 2]);
         g2.connect(s2, wb, 0).unwrap();
         g2.connect(wb, bl, 0).unwrap();
@@ -4974,7 +4977,7 @@ mod tests {
         let kinds = [
             NodeKind::Source,
             NodeKind::HueSaturation,
-            NodeKind::WhiteBalance,
+            NodeKind::Develop,
             NodeKind::Exposure,
             NodeKind::HueSaturation,
             NodeKind::Develop,
@@ -4987,8 +4990,9 @@ mod tests {
             g.connect(w[0], w[1], 0).unwrap();
         }
         set(g, ids[1], "vibrance", A, -0.6);
-        set(g, ids[2], "temp", A, 40.0);
-        set(g, ids[2], "tint", A, -10.0);
+        set(g, ids[2], "wb_relative", A, 1.0);
+        set(g, ids[2], "shift_temp", A, 40.0);
+        set(g, ids[2], "shift_tint", A, -10.0);
         set(g, ids[3], "ev", A, -0.7);
         set(g, ids[3], "ev_mode", A, 1.0);
         set(g, ids[4], "saturation", A, 1.4);
@@ -5631,7 +5635,7 @@ mod tests {
             vec![(NodeKind::Blur, &[("radius", 3.0)]), (NodeKind::BlackWhite, &[("red", 0.3), ("green", 0.59), ("blue", 0.11)]), (NodeKind::Vignette, &[("amount", -0.4)]), (NodeKind::ColorWheels, &[("gamma", -0.3), ("gain_b", 0.5)])],
             // 6: everything
             vec![
-                (NodeKind::WhiteBalance, &[("temp", 0.3), ("tint", -0.2)]),
+                (NodeKind::Develop, &[("wb_relative", 1.0), ("shift_temp", 0.3), ("shift_tint", -0.2)]),
                 (NodeKind::HueSaturation, &[("saturation", 1.4)]),
                 (NodeKind::ColorWheels, WHEELS),
                 (NodeKind::HueSaturation, &all_bands),
