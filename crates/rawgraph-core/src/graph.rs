@@ -798,8 +798,9 @@ impl NodeKind {
     pub fn category(self) -> &'static str {
         match self {
             NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => "Input/Output",
-            NodeKind::Develop | NodeKind::DevelopTone | NodeKind::CaptureEv => "Develop",
+            NodeKind::Develop | NodeKind::CaptureEv => "Develop",
             NodeKind::Exposure
+            | NodeKind::DevelopTone
             | NodeKind::Contrast
             | NodeKind::ToneCurve
             | NodeKind::PointCurve => "Tone",
@@ -3831,7 +3832,7 @@ mod tests {
             (NodeKind::VirtualWebcam, "Virtual Webcam", "Input/Output"),
             (NodeKind::Grain, "Grain", "Effects"),
             (NodeKind::Stabilize, "Stabilize", "Geometry"),
-            (NodeKind::DevelopTone, "Tone", "Develop"),
+            (NodeKind::DevelopTone, "Tone", "Tone"),
             (NodeKind::Dehaze, "Dehaze", "Detail"),
             (NodeKind::TimelapseSource, "Timelapse Source", "Input/Output"),
             (NodeKind::Timelapse, "Timelapse", "Collection"),

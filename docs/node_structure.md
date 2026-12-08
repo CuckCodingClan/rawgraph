@@ -339,6 +339,8 @@ The viewer's white-balance picker sets Custom temperature and tint; in single vi
 
 ### Tone (`DevelopTone`)
 
+Category: Tone (not Develop).
+
 Scene-linear, coupled local tone: a 512 px guided-filter grid separates base and detail, the four sliders act on the base.
 
 - **Inputs:** Images: Images (required)
