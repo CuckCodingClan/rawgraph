@@ -711,23 +711,31 @@ fn a_format_5_file_with_keyword_data_loads_and_saves_as_6() {
     let (g, notes) = load(&text);
     assert!(notes.is_empty(), "{notes:?}");
     assert!(meta_keywords(&g, 2, 1));
-    assert!(g.to_json().contains("\"format_version\": 6"));
-    // Sub-graph format 4 (keywords) becomes 5.
+    assert!(g.to_json().contains("\"format_version\": 7"));
+    // Sub-graph format 4 (keywords) becomes 6.
     let sub = json!({"format_version": 4, "nodes": [sub_node("Export", json!({"meta_keywords": 1.0}))], "edges": []}).to_string();
     let sub = Subgraph::from_json(&sub).unwrap();
-    assert!(sub.to_json().contains("\"format_version\": 5"));
+    assert!(sub.to_json().contains("\"format_version\": 6"));
+}
+
+#[test]
+fn format_6_unaffected_graph_loads_without_notes_and_saves_as_7() {
+    let text = doc_v(6, vec![node(1, "Source", json!({})), node(2, "Export", json!({}))], &[(1, 0, 2, 0)]);
+    let (graph, notes) = load(&text);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(serde_json::from_str::<Value>(&graph.to_json()).unwrap()["format_version"], 7);
 }
 
 #[test]
 fn a_build_before_groups_reports_this_format_as_newer() {
     // A format-5 build (keywords, no groups) refuses what this build (format 6) writes: simulate the check
     // with the numbers, on the raw JSON before anything is parsed.
-    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (6, 5));
-    let text = Graph::new().to_json().replace("\"format_version\": 6", "\"format_version\": 7");
-    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(7))));
-    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(7))));
-    let sub = json!({"format_version": 6, "nodes": [], "edges": []}).to_string();
-    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(6)));
+    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (7, 6));
+    let text = Graph::new().to_json().replace("\"format_version\": 7", "\"format_version\": 8");
+    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(8))));
+    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(8))));
+    let sub = json!({"format_version": 7, "nodes": [], "edges": []}).to_string();
+    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(7)));
 }
 
 #[test]

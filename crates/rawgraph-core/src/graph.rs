@@ -35,7 +35,7 @@ use crate::stack::{group_images, group_kind, GroupSettings, ImageGroup, GROUP_MA
 /// Version 2 added the Layer and Export kinds, Source folders, curve sets and
 /// the Develop tone parameters; version 1 files still load. Version 5 added the Export "Keywords"
 /// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are.
-pub const GRAPH_FORMAT_VERSION: u32 = 6;
+pub const GRAPH_FORMAT_VERSION: u32 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -2940,7 +2940,7 @@ impl Graph {
 }
 
 /// Bumped whenever the serialized sub-graph layout changes incompatibly.
-pub const SUBGRAPH_FORMAT_VERSION: u32 = 5;
+pub const SUBGRAPH_FORMAT_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SubNode {

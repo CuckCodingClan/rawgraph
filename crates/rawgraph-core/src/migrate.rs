@@ -41,14 +41,21 @@ const GROUPS_SUBGRAPH_FORMAT: u64 = 5;
 // GRAPH_FORMAT_VERSION and SUBGRAPH_FORMAT_VERSION). To renumber after a rebase change those two
 // constants and the GROUPS_* ones; this step and its tests (`groups_step_*` in migrate_tests.rs) follow them.
 
-/// Older files contain no groups, so the step only re-labels the document with the current number.
-/// Runs after `keyword_step`, so a keyword-era file (format 5) ends up as format 6 unchanged otherwise.
+/// Older files contain no groups, so the step only re-labels the document.
+/// Runs after `keyword_step`, before the catalog step.
 fn groups_step(obj: &mut Obj, version: u64, first_groups: u64, current: u32) {
     if version < first_groups {
         obj.insert("format_version".into(), json!(current));
     }
 }
 // ===========================================================================================
+
+/// The catalog step runs on both graph and subgraph nodes before deserialization.
+/// Group members live in the same node table; their references are kept there.
+fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
+    obj.insert("format_version".into(), json!(current));
+    Vec::new()
+}
 
 type Obj = Map<String, Value>;
 
@@ -1277,7 +1284,10 @@ pub(crate) fn migrate_graph(root: &mut Value) -> Result<Vec<String>, GraphError>
         }
     }
     if version >= MASK_FREE_GRAPH_FORMAT {
-        groups_step(obj, version, GROUPS_GRAPH_FORMAT, GRAPH_FORMAT_VERSION);
+        groups_step(obj, version, GROUPS_GRAPH_FORMAT, GROUPS_GRAPH_FORMAT as u32);
+        if version < u64::from(GRAPH_FORMAT_VERSION) {
+            tone_notes.extend(catalog_step(obj, GRAPH_FORMAT_VERSION));
+        }
         return Ok(tone_notes);
     }
     let (Some(nodes_v), Some(edges_v)) = (obj.get("nodes"), obj.get("edges")) else { return Ok(tone_notes) };
@@ -1299,8 +1309,9 @@ pub(crate) fn migrate_graph(root: &mut Value) -> Result<Vec<String>, GraphError>
     obj.insert("nodes".into(), Value::Object(nodes_out));
     obj.insert("edges".into(), edges_json(&w.edges, &|i| i));
     obj.insert("next_id".into(), json!(w.next_id));
-    obj.insert("format_version".into(), json!(GRAPH_FORMAT_VERSION));
+    obj.insert("format_version".into(), json!(GROUPS_GRAPH_FORMAT));
     tone_notes.extend(w.notes);
+    tone_notes.extend(catalog_step(obj, GRAPH_FORMAT_VERSION));
     Ok(tone_notes)
 }
 
@@ -1318,7 +1329,10 @@ pub(crate) fn migrate_subgraph(root: &mut Value) -> Result<Vec<String>, GraphErr
         }
     }
     if version >= MASK_FREE_SUBGRAPH_FORMAT {
-        groups_step(obj, version, GROUPS_SUBGRAPH_FORMAT, SUBGRAPH_FORMAT_VERSION);
+        groups_step(obj, version, GROUPS_SUBGRAPH_FORMAT, GROUPS_SUBGRAPH_FORMAT as u32);
+        if version < u64::from(SUBGRAPH_FORMAT_VERSION) {
+            tone_notes.extend(catalog_step(obj, SUBGRAPH_FORMAT_VERSION));
+        }
         return Ok(tone_notes);
     }
     let (Some(nodes_v), Some(edges_v)) = (obj.get("nodes"), obj.get("edges")) else { return Ok(tone_notes) };
@@ -1350,7 +1364,8 @@ pub(crate) fn migrate_subgraph(root: &mut Value) -> Result<Vec<String>, GraphErr
         .collect();
     obj.insert("nodes".into(), Value::Array(nodes_out));
     obj.insert("edges".into(), edges_json(&w.edges, &|i| index.get(&i).copied().unwrap_or(0)));
-    obj.insert("format_version".into(), json!(SUBGRAPH_FORMAT_VERSION));
+    obj.insert("format_version".into(), json!(GROUPS_SUBGRAPH_FORMAT));
     tone_notes.extend(w.notes);
+    tone_notes.extend(catalog_step(obj, SUBGRAPH_FORMAT_VERSION));
     Ok(tone_notes)
 }
