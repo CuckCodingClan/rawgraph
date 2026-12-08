@@ -221,7 +221,7 @@ export component TimelinePanel inherits Rectangle {
                     }
                     Rectangle {
                         x: (parent.width - 10px) * TimelineState.compress-strength / 100; y: (22px - 10px) / 2; width: 10px; height: 10px; border-radius: 5px;
-                        background: TimelineState.compress ? Theme.text : Theme.dim; }
+                        background: TimelineState.compress ? Theme.text : Theme.dim;
                     }
                     strength-ta := TouchArea {
                         mouse-cursor: TimelineState.compress ? MouseCursor.pointer : MouseCursor.default;
