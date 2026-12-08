@@ -97,6 +97,8 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
         (t >= tl.t0 && t <= tl.t1).then(|| map.x((t - tl.t0) / (tl.t1 - tl.t0) * tl.bins.len() as f64) as f32)
     }).unwrap_or(-1.0);
     g.set_marker(marker);
+    let marker_label = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)).and_then(|image| x.value(&image.capture)).map(|v| format!("Current: {}", x.fmt(v))).unwrap_or_default();
+    g.set_marker_label(marker_label.into());
     g.set_bins(tl.bins.len().max(1) as i32);
     let hidden = LOCAL.with(|l| l.borrow().hidden.clone());
     let mut visible_tl = tl.clone();

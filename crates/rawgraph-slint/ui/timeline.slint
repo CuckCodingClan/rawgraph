@@ -25,6 +25,7 @@ export global TimelineState {
     callback overview-drag(int, float, float);
     in property <[TmKey]> keys;
     in property <float> marker: -1;
+    in property <string> marker-label;
     in property <[TmTick]> y-ticks;
     in property <[TmTick]> ticks;
     in property <[float]> edges;
@@ -248,7 +249,14 @@ export component TimelinePanel inherits Rectangle {
             border-color: Theme.text;
         }
         if TimelineState.marker >= 0: Rectangle {
-            x: TimelineState.marker * parent.width; y: 0px; width: 2px; height: parent.height; background: Theme.accent;
+            x: TimelineState.marker * parent.width; y: 0px; width: 2px; height: parent.height;
+            for dash[i] in 100: Rectangle { x: 0px; y: i * 8px; width: 2px; height: 4px; background: Theme.accent; }
+        }
+        if TimelineState.marker >= 0 && plot-ta.has-hover && abs(plot-ta.mouse-x - TimelineState.marker * plot.width) < 8px: Rectangle {
+            x: min(max(0px, TimelineState.marker * parent.width), max(0px, parent.width - self.width)); y: 24px;
+            width: min(parent.width, marker-text.preferred-width + 12px); height: 20px;
+            background: Theme.viewer; border-width: 1px; border-color: Theme.accent;
+            marker-text := Text { x: 6px; width: parent.width - 12px; text: TimelineState.marker-label; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; overflow: elide; }
         }
         if TimelineState.hover-text != "": Rectangle {
             x: min(max(0px, plot-ta.mouse-x + 10px), max(0px, parent.width - self.width)); y: 4px;
