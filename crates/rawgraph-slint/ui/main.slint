@@ -88,7 +88,9 @@ export struct RightColumn { controls: length, scopes: length }
 export struct LeftColumn { meta: length, gallery: length }
 
 export component MainWindow inherits Window {
-    title: "RawGraph";
+    // "RawGraph 2612.14 · b1d36cf" (src/build_info.rs): the build is visible in the taskbar too.
+    in property <string> window-title: "RawGraph";
+    title: root.window-title;
     preferred-width: 1400px;
     preferred-height: 860px;
     background: Theme.bg;

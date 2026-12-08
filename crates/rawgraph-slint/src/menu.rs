@@ -477,7 +477,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
             crate::push_layout(ui, &l);
             l.save(path);
         }
-        Action::About => graph_glue::say(ui, c, format!("RawGraph {} (Slint frontend)", env!("CARGO_PKG_VERSION"))),
+        Action::About => graph_glue::say(ui, c, format!("{} · Slint frontend", crate::build_info::long())),
     }
 }
 

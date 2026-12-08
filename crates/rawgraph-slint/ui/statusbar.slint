@@ -26,6 +26,10 @@ export global StatusState {
     in property <string> save-tip;
     // Running File > Export…: "Exporting 3 / 10 · name" (empty when none runs).
     in property <string> export-text;
+    // Build identity (src/build_info.rs): short "2612.14 · b1d36cf", long for the tooltip / copy.
+    in property <string> build-text;
+    in property <string> build-long;
+    callback copy-build();
     callback cancel-scan();
     callback dismiss-hint();
 }
@@ -216,6 +220,14 @@ export component StatusBar inherits Rectangle {
             width: 30px;
             height: parent.height - 6px;
             clicked => { root.show-picker(); }
+        }
+        // Build identity (version · commit): something to quote in a report; a click copies the long form.
+        Tip {
+            tip: "This build: " + StatusState.build-long + "\nClick to copy";
+            bar-w: root.width;
+            clickable: true;
+            clicked => { StatusState.copy-build(); }
+            Text { text: StatusState.build-text; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
         }
     }
 }
