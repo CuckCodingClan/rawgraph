@@ -13,6 +13,8 @@ export struct TmGap { x: float, w: float, text: string }
 export global TimelineState {
     in property <[string]> x-names;
     in property <[string]> z-names;
+    // Same length as z-names: true = section header (not selectable).
+    in property <[bool]> z-headers;
     in property <[string]> bin-names;
     in-out property <int> bin-index: 0;
     callback set-bin(int);
@@ -123,6 +125,81 @@ component TmPick inherits Rectangle {
     }
 }
 
+// Z picker: like TmPick, but `headers[i]` marks a non-selectable section header; the list scrolls when long.
+component TmGroupPick inherits Rectangle {
+    in property <string> caption;
+    in property <[string]> choices;
+    in property <[bool]> headers;
+    in property <int> current;
+    callback picked(int);
+    property <length> row-h: 22px;
+    property <length> list-h: min(root.choices.length * root.row-h + 8px, 420px);
+    height: 22px;
+    preferred-width: 190px;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: gp-ta.has-hover ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s3;
+        Text { text: root.caption; color: Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+        Text {
+            text: root.current >= 0 && root.current < root.choices.length ? root.choices[root.current] : "";
+            color: Theme.text;
+            font-size: Theme.font-s;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        RgIcon { source: Icons.chevron-up; width: 10px; tint: Theme.dim; }
+    }
+    gp-ta := TouchArea { clicked => { gp-pop.show(); } }
+    gp-pop := PopupWindow {
+        x: 0px;
+        y: -(root.list-h + 4px);
+        width: max(root.width, 210px);
+        height: root.list-h;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            gp-list := Flickable {
+                x: 0px;
+                y: 4px;
+                width: parent.width;
+                height: parent.height - 8px;
+                content-width: self.width;
+                content-height: root.choices.length * root.row-h;
+                for c[i] in root.choices: Rectangle {
+                    x: 4px;
+                    y: i * root.row-h;
+                    width: gp-list.width - 8px;
+                    height: root.row-h;
+                    background: root.headers[i] ? transparent : i == root.current ? Theme.selected : row-ta.has-hover ? Theme.hover : transparent;
+                    Text {
+                        x: root.headers[i] ? 4px : 14px;
+                        width: parent.width - 20px;
+                        text: root.headers[i] ? c.to-uppercase() : c;
+                        color: root.headers[i] ? Theme.dim : Theme.text;
+                        font-size: root.headers[i] ? Theme.font-xs : Theme.font-s;
+                        font-weight: root.headers[i] ? 700 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    row-ta := TouchArea {
+                        enabled: !root.headers[i];
+                        clicked => { gp-pop.close(); root.picked(i); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component TimelinePanel inherits Rectangle {
     background: Theme.panel;
     clip: true;
@@ -203,9 +280,10 @@ export component TimelinePanel inherits Rectangle {
             current: TimelineState.bin-index;
             picked(i) => { TimelineState.bin-index = i; TimelineState.set-bin(i); }
         }
-        TmPick {
+        TmGroupPick {
             caption: "Z";
             choices: TimelineState.z-names;
+            headers: TimelineState.z-headers;
             current: TimelineState.z-index;
             picked(i) => { TimelineState.z-index = i; TimelineState.set-z(i); }
         }

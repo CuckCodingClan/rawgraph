@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use rawgraph_core::{CaptureInfo, ImageId};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::timeline::{self, Style, Timeline, XAxis, ZAxis};
+use crate::timeline::{self, Style, Timeline, XAxis, ZAxis, ZRow, ZSource};
 use crate::{Ctx, MainWindow, Shared, TimelineState, TmCell, TmGap, TmKey, TmTick};
 
 /// Bins across the plot (the Slint side reads the same number from `TimelineState.bins`).
@@ -43,6 +43,12 @@ fn items<'a>(c: &'a Ctx, ids: &[ImageId]) -> Vec<(ImageId, &'a CaptureInfo)> {
     ids.iter().filter_map(|id| Some((*id, &p.image(*id)?.capture))).collect()
 }
 
+/// Breakdown sources (rating, label, folder, keywords), index-aligned with `items(c, ids)`.
+fn z_sources<'a>(c: &'a Ctx, ids: &[ImageId]) -> Vec<ZSource<'a>> {
+    let Some(p) = c.app.project.as_ref() else { return Vec::new() };
+    ids.iter().filter_map(|id| p.image(*id)).map(|e| ZSource { cap: &e.capture, rating: e.rating, label: e.color_label, path: Some(e.path.as_path()), keywords: &e.keywords }).collect()
+}
+
 /// Recomputes the chart and shows it. Call after every gallery list refresh; does nothing while the panel is hidden.
 pub fn recompute(ui: &MainWindow, c: &Ctx) {
     let g = ui.global::<TimelineState>();
@@ -65,7 +71,8 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     let steps = [0.0, 1.0, 10.0, 60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 86400.0, 604800.0, 2592000.0];
     let fixed = if x == XAxis::Time { steps.get(aggregation).copied().filter(|s| *s > 0.0) } else { None };
     let adjusted = if x != XAxis::Time { match aggregation { 1 => n_bins * 2, 2 => n_bins, 3 => (n_bins / 2).max(1), _ => n_bins } } else { n_bins };
-    let tl = timeline::bins_with_step(&list, x, z, adjusted, view, fixed);
+    let zs = z_sources(c, &ids);
+    let tl = timeline::bins_z(&list, &zs, x, z, adjusted, view, fixed);
     let mut names: Vec<String> = if x == XAxis::Time { ["Auto", "1 s", "10 s", "1 min", "5 min", "15 min", "30 min", "1 h", "3 h", "1 d", "1 w", "1 month"].iter().map(|s| s.to_string()).collect() } else { ["Auto", "Fine", "Medium", "Coarse"].iter().map(|s| s.to_string()).collect() };
     if let (Some(requested), Some(bin)) = (fixed, tl.bins.first()) {
         let actual = bin.hi - bin.lo;
@@ -174,7 +181,8 @@ fn clear_filter(ui: &MainWindow, c: &mut Ctx) {
 pub fn install(ui: &MainWindow, ctx: &Shared) {
     let g = ui.global::<TimelineState>();
     g.set_x_names(ModelRc::new(VecModel::from(timeline::X_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
-    g.set_z_names(ModelRc::new(VecModel::from(timeline::Z_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
+    g.set_z_names(ModelRc::new(VecModel::from(timeline::Z_MENU.iter().map(|r| match r { ZRow::Header(h) => (*h).into(), ZRow::Item(z) => z.label().into() }).collect::<Vec<slint::SharedString>>())));
+    g.set_z_headers(ModelRc::new(VecModel::from(timeline::Z_MENU.iter().map(|r| matches!(r, ZRow::Header(_))).collect::<Vec<bool>>())));
     g.set_bins(BINS as i32);
     g.on_toggle_series({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
@@ -300,7 +308,9 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |i| {
             let Some(ui) = weak.upgrade() else { return };
-            LOCAL.with(|l| { let mut l = l.borrow_mut(); l.z = ZAxis::from_index(i.max(0) as usize); l.hidden.clear(); });
+            // Rows are looked up in the menu list (headers are not selectable); a stale index changes nothing.
+            let Some(z) = timeline::z_from_menu(i.max(0) as usize) else { return };
+            LOCAL.with(|l| { let mut l = l.borrow_mut(); l.z = z; l.hidden.clear(); });
             recompute(&ui, &ctx.borrow());
         }
     });
