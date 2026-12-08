@@ -27,6 +27,9 @@ pub type Rgba = (u32, u32, Vec<u8>);
 thread_local! {
     static DISPLAY: std::cell::RefCell<rawgraph_core::color::DisplayProfile> = std::cell::RefCell::new(rawgraph_core::color::DisplayProfile::srgb());
     static TILES: std::cell::RefCell<std::collections::HashMap<u64, Rgba>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// Graph signature (`edited_thumbs::signature`) of the tiles that show an edited render, by image id.
+    /// A camera-preview result of the pool never replaces such a tile.
+    static EDITED: std::cell::RefCell<std::collections::HashMap<u64, u64>> = std::cell::RefCell::new(std::collections::HashMap::new());
     static RECOLOUR: slint::Timer = slint::Timer::default();
     static WINDOW: std::cell::RefCell<Option<slint::Weak<crate::MainWindow>>> = const { std::cell::RefCell::new(None) };
 }
@@ -105,9 +108,26 @@ pub fn has_tile(id: u64) -> bool {
     TILES.with(|tiles| tiles.borrow().contains_key(&id))
 }
 
+/// Keep an edited render (made for graph signature `sig`) as the tile of `id`.
+pub fn edited_tile_image(id: u64, sig: u64, rgba: &Rgba) -> slint::Image {
+    EDITED.with(|e| { e.borrow_mut().insert(id, sig); });
+    tile_image(id, rgba)
+}
+
+/// True when the tile of `id` shows an edited render (the camera preview must not replace it).
+pub fn is_edited(id: u64) -> bool {
+    EDITED.with(|e| e.borrow().contains_key(&id))
+}
+
+/// Signature of every edited tile on screen (the truth the background service plans against).
+pub fn edited_signatures() -> std::collections::HashMap<u64, u64> {
+    EDITED.with(|e| e.borrow().clone())
+}
+
 /// Bound the retained bytes to the current gallery.
 pub fn retain_tiles(ids: &std::collections::HashSet<u64>) {
     TILES.with(|tiles| tiles.borrow_mut().retain(|id, _| ids.contains(id)));
+    EDITED.with(|e| e.borrow_mut().retain(|id, _| ids.contains(id)));
 }
 
 pub fn invalidate_tiles(ids: &[rawgraph_core::ImageId]) {
@@ -115,10 +135,15 @@ pub fn invalidate_tiles(ids: &[rawgraph_core::ImageId]) {
         let mut tiles = tiles.borrow_mut();
         for id in ids { tiles.remove(&id.0); }
     });
+    EDITED.with(|e| {
+        let mut e = e.borrow_mut();
+        for id in ids { e.remove(&id.0); }
+    });
 }
 
 pub fn clear_tiles() {
     TILES.with(|tiles| tiles.borrow_mut().clear());
+    EDITED.with(|e| e.borrow_mut().clear());
 }
 
 #[derive(Clone, Debug)]
