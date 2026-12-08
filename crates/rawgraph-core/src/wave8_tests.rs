@@ -787,14 +787,16 @@ fn layer_all_combinations_behaves_like_match_and_is_reported() {
 fn capture_ev_delta_follows_layers_and_exports() {
     let mut g = Graph::new();
     let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-    let low = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-    let high = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
+    let low = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    let high = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
     let export = g.add_node(NodeKind::Export, [0.0, 0.0]);
     g.connect(src, low, 0).unwrap();
     g.connect(src, high, 0).unwrap();
-    g.node_mut(low).unwrap().set_param("delta", id(1), 1.5);
-    g.node_mut(high).unwrap().set_param("delta", id(1), -2.0);
+    g.node_mut(low).unwrap().set_param("ev_mode", id(1), 1.0);
+    g.node_mut(high).unwrap().set_param("ev_mode", id(1), 1.0);
+    g.node_mut(low).unwrap().set_param("ev", id(1), 1.5);
+    g.node_mut(high).unwrap().set_param("ev", id(1), -2.0);
     assert_eq!(g.capture_ev_delta(layer, id(1)), 0.0, "nothing connected");
     g.add_layer(layer).unwrap();
     g.add_layer(layer).unwrap();

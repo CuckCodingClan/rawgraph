@@ -66,7 +66,6 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NodeKind {
     Source,
-    CaptureEv,
     Exposure,
     WhiteBalance,
     Saturation,
@@ -335,8 +334,7 @@ const GENERATOR_PARAMS: &[ParamSpec] = &[
     toggle("invert", "Invert pattern", false),
     choice("output", "Output", &["Display", "Data"], 0),
 ];
-const CAPTURE_EV_PARAMS: &[ParamSpec] = &[p("delta", "EV change", "EV", -6.0, 6.0, 0.0)];
-const EXPOSURE_PARAMS: &[ParamSpec] = &[p("ev", "Exposure", "stops", -6.0, 6.0, 0.0)];
+const EXPOSURE_PARAMS: &[ParamSpec] = &[p("ev", "Exposure", "stops", -6.0, 6.0, 0.0), choice("ev_mode", "Mode", &["Edit", "Capture correction"], 0)];
 const WHITE_BALANCE_PARAMS: &[ParamSpec] = &[
     p("temp", "Temperature shift", "mired", -150.0, 150.0, 0.0),
     p("tint", "Tint shift", "", -100.0, 100.0, 0.0),
@@ -742,9 +740,8 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 41] = [
+    pub const ALL: [NodeKind; 40] = [
         NodeKind::Source,
-        NodeKind::CaptureEv,
         NodeKind::Exposure,
         NodeKind::WhiteBalance,
         NodeKind::Saturation,
@@ -797,7 +794,7 @@ impl NodeKind {
     pub fn category(self) -> &'static str {
         match self {
             NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => "Input/Output",
-            NodeKind::Develop | NodeKind::CaptureEv => "Develop",
+            NodeKind::Develop => "Develop",
             NodeKind::Exposure
             | NodeKind::DevelopTone
             | NodeKind::Contrast
@@ -816,7 +813,6 @@ impl NodeKind {
     pub fn label(self) -> &'static str {
         match self {
             NodeKind::Source => "Source",
-            NodeKind::CaptureEv => "Capture EV",
             NodeKind::Exposure => "Exposure",
             NodeKind::WhiteBalance => "WB Shift (relative)",
             NodeKind::Saturation => "Presence",
@@ -870,7 +866,6 @@ impl NodeKind {
             NodeKind::Layer => LAYER_PARAMS,
             NodeKind::Export => EXPORT_PARAMS,
             NodeKind::VirtualWebcam => VIRTUAL_WEBCAM_PARAMS,
-            NodeKind::CaptureEv => CAPTURE_EV_PARAMS,
             NodeKind::Exposure => EXPOSURE_PARAMS,
             NodeKind::WhiteBalance => WHITE_BALANCE_PARAMS,
             NodeKind::Saturation => SATURATION_PARAMS,
@@ -2209,8 +2204,8 @@ impl Graph {
         let mut cur = node;
         for _ in 0..MAX_WALK {
             let Some(n) = self.node(cur) else { break };
-            if n.kind == NodeKind::CaptureEv {
-                let d = n.param("delta", image);
+            if n.kind == NodeKind::Exposure && n.choice("ev_mode", image) == 1 {
+                let d = n.param("ev", image);
                 if d.is_finite() {
                     total += d;
                 }
@@ -3384,14 +3379,16 @@ mod tests {
     fn capture_ev_changes_add_up_along_the_chain() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let per_image = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-        let offset = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
+        let per_image = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let offset = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         g.connect(src, per_image, 0).unwrap();
         g.connect(per_image, offset, 0).unwrap();
+        g.node_mut(per_image).unwrap().set_param("ev_mode", A, 1.0);
+        g.node_mut(offset).unwrap().set_param("ev_mode", A, 1.0);
         let n = g.node_mut(per_image).unwrap();
         n.mode = Mode::Individual;
-        n.set_param("delta", A, 1.5);
-        g.node_mut(offset).unwrap().set_param("delta", A, -0.5);
+        n.set_param("ev", A, 1.5);
+        g.node_mut(offset).unwrap().set_param("ev", A, -0.5);
         assert_eq!(g.capture_ev_delta(offset, A), 1.0);
         assert_eq!(g.capture_ev_delta(offset, B), -0.5);
         assert_eq!(g.capture_ev_delta(src, A), 0.0);
@@ -3442,7 +3439,8 @@ mod tests {
     fn sample_graph() -> Graph {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let cap = g.add_node(NodeKind::CaptureEv, [1.0, 0.0]);
+        let cap = g.add_node(NodeKind::Exposure, [1.0, 0.0]);
+        g.node_mut(cap).unwrap().set_param("ev_mode", A, 1.0);
         let exp = g.add_node(NodeKind::Exposure, [2.0, 0.0]);
         let wb = g.add_node(NodeKind::WhiteBalance, [3.0, 0.0]);
         let sat = g.add_node(NodeKind::Saturation, [4.0, 0.0]);
@@ -3602,8 +3600,6 @@ mod tests {
         assert_eq!(NodeKind::Blur.param_spec("kernel").unwrap().default, 0.0);
         // Legacy parameters remain continuous and linear.
         for kind in [
-            NodeKind::CaptureEv,
-            NodeKind::Exposure,
             NodeKind::WhiteBalance,
             NodeKind::Saturation,
         ] {
@@ -3800,7 +3796,6 @@ mod tests {
             (NodeKind::Transform, "Crop / Rotate", "Geometry"),
             (NodeKind::Source, "Source", "Input/Output"),
             (NodeKind::Output, "Output", "Input/Output"),
-            (NodeKind::CaptureEv, "Capture EV", "Develop"),
             (NodeKind::Exposure, "Exposure", "Tone"),
             (NodeKind::Contrast, "Contrast", "Tone"),
             (NodeKind::WhiteBalance, "WB Shift (relative)", "Colour"),
@@ -4217,10 +4212,12 @@ mod tests {
         let mut g = Graph::new();
         let s1 = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let s2 = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let c1 = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-        let c2 = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-        g.node_mut(c1).unwrap().set_param("delta", A, 1.0);
-        g.node_mut(c2).unwrap().set_param("delta", A, 2.0);
+        let c1 = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let c2 = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        g.node_mut(c1).unwrap().set_param("ev_mode", A, 1.0);
+        g.node_mut(c2).unwrap().set_param("ev_mode", A, 1.0);
+        g.node_mut(c1).unwrap().set_param("ev", A, 1.0);
+        g.node_mut(c2).unwrap().set_param("ev", A, 2.0);
         g.connect(s1, c1, 0).unwrap();
         g.connect(s2, c2, 0).unwrap();
         let merge = g.add_node(NodeKind::Merge, [0.0, 0.0]);
@@ -4881,8 +4878,9 @@ mod tests {
     fn capture_ev_delta_flows_through_split_ports() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let cap = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-        g.node_mut(cap).unwrap().set_param("delta", A, 1.0);
+        let cap = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        g.node_mut(cap).unwrap().set_param("ev_mode", A, 1.0);
+        g.node_mut(cap).unwrap().set_param("ev", A, 1.0);
         g.connect(src, cap, 0).unwrap();
         let split = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         g.connect(cap, split, 0).unwrap();

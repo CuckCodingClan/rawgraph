@@ -4077,7 +4077,7 @@ pub fn apply_cli_state(session: &mut Session, cli: &Cli) {
         let up = crate::develop::upstream_delta(&session.project.graph, id, image);
         let delta = crate::develop::delta_for_absolute(ev, up, target);
         if let Some(n) = session.project.graph.node_mut(id) {
-            n.set_param("delta", image, delta);
+            if n.kind == rawgraph_core::NodeKind::Exposure && n.choice("ev_mode", image) == 1 { n.set_param("ev", image, delta); }
         }
     }
     if let Some(n) = cli.select_node {
