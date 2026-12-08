@@ -216,46 +216,24 @@ export component ContextMenu inherits Rectangle {
         }
     }
 
-    Rectangle {
-        x: root.x0;
-        y: root.y0;
+    // Each panel owns its rows: the next panel's opaque background covers the
+    // previous panel and its text, including when a narrow window forces overlap.
+    for depth in 3: Rectangle {
+        visible: depth == 0 || (depth == 1 && root.open0 >= 0) || (depth == 2 && root.open0 >= 0 && root.open1 >= 0);
+        x: root.pan-x(depth);
+        y: root.pan-y(depth);
         width: root.pw;
-        height: root.top-h;
+        height: depth == 0 ? root.top-h : depth == 1 ? root.h1 : root.h2;
         background: Theme.panel;
         border-radius: 6px;
         border-width: 1px;
         border-color: Theme.line;
         TouchArea { }
-    }
-    Rectangle {
-        visible: root.open0 >= 0;
-        x: root.x1;
-        y: root.y1;
-        width: root.pw;
-        height: root.h1;
-        background: Theme.panel;
-        border-radius: 6px;
-        border-width: 1px;
-        border-color: Theme.line;
-        TouchArea { }
-    }
-    Rectangle {
-        visible: root.open0 >= 0 && root.open1 >= 0;
-        x: root.x2;
-        y: root.y2;
-        width: root.pw;
-        height: root.h2;
-        background: Theme.panel;
-        border-radius: 6px;
-        border-width: 1px;
-        border-color: Theme.line;
-        TouchArea { }
-    }
 
     for r[i] in root.rows: Rectangle {
-        visible: root.shown(r.depth, r.owner);
-        x: root.pan-x(r.depth) + 4px;
-        y: root.pan-y(r.depth) + r.y;
+        visible: r.depth == depth && root.shown(r.depth, r.owner);
+        x: 4px;
+        y: r.y;
         width: root.pw - 8px;
         height: r.h;
         if r.kind == 1: Rectangle {
@@ -315,5 +293,6 @@ export component ContextMenu inherits Rectangle {
                 clicked => { root.activate(r.depth, i); }
             }
         }
+    }
     }
 }
