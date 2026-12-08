@@ -30,6 +30,7 @@ export component ContextMenu inherits Rectangle {
     property <int> cur: 0;
     property <int> pending-d: 0;
     property <int> pending-i: -1;
+    property <int> close-d: -1;
 
     // Reserve room for all three panels when possible; this avoids reversing
     // the third panel straight onto its grandparent at the right edge.
@@ -112,25 +113,36 @@ export component ContextMenu inherits Rectangle {
         }
     }
     function hover(d: int, i: int) {
+        // Entering a child (or returning to its parent row) cancels the grace close.
+        if close-timer.running && (d > root.close-d || root.open-of(d) == i) {
+            close-timer.running = false;
+        }
         root.cur = d;
         root.set-sel(d, (root.rows[i].kind == 0 || root.rows[i].kind == 2) ? i : -1);
         if root.rows[i].kind == 2 {
+            close-timer.running = false;
             if root.open-of(d) == i {
                 open-timer.running = false;
             } else if root.open-of(d) >= 0 {
                 open-timer.running = false;
                 root.open-sub(d, i, false);
-            } else if !open-timer.running || root.pending-i != i {
+            } else if !open-timer.running || root.pending-d != d || root.pending-i != i {
                 root.pending-d = d;
                 root.pending-i = i;
-                open-timer.restart();
+                open-timer.running = false;
+                open-timer.running = true;
             }
         } else {
             open-timer.running = false;
-            root.close-below(d);
+            if root.open-of(d) >= 0 && (!close-timer.running || root.close-d != d) {
+                root.close-d = d;
+                close-timer.running = false;
+                close-timer.running = true;
+            }
         }
     }
     function activate(d: int, i: int) {
+        close-timer.running = false;
         if root.rows[i].kind == 0 {
             root.picked(root.rows[i].id);
         } else if root.rows[i].kind == 2 {
@@ -140,6 +152,7 @@ export component ContextMenu inherits Rectangle {
     }
     // Keyboard: Up/Down move in the panel, Right/Enter open a submenu, Left/Esc close one level, Enter picks.
     function handle-key(text: string) -> bool {
+        close-timer.running = false;
         if text == Key.Escape {
             open-timer.running = false;
             if root.open1 >= 0 {
@@ -192,11 +205,20 @@ export component ContextMenu inherits Rectangle {
     }
 
     open-timer := Timer {
-        interval: 150ms;
+        interval: 120ms;
         running: false;
         triggered => {
             self.running = false;
             root.open-sub(root.pending-d, root.pending-i, false);
+        }
+    }
+
+    close-timer := Timer {
+        interval: 250ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.close-below(root.close-d);
         }
     }
 
@@ -297,6 +319,7 @@ export component ContextMenu inherits Rectangle {
                 vertical-alignment: center;
             }
             row-ta := TouchArea {
+                pointer-event(e) => { if self.has-hover { root.hover(r.depth, i); } }
                 moved => { root.hover(r.depth, i); }
                 changed has-hover => {
                     if self.has-hover {
