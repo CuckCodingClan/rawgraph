@@ -59,7 +59,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     });
     let n_bins = timeline::adaptive_bin_count(&list, x, width);
     let tl = timeline::bins(&list, x, z, n_bins);
-    g.set_bins(n_bins as i32);
+    g.set_bins(tl.bins.len().max(1) as i32);
     let cells: Vec<TmCell> = timeline::cells(&tl, style)
         .into_iter()
         .map(|cell| TmCell { x: cell.x, y: cell.y, w: cell.w, h: cell.h, z: cell.z as i32, intensity: cell.intensity })

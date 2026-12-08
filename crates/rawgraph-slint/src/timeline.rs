@@ -255,12 +255,7 @@ pub fn adaptive_bin_count(items: &[(ImageId, &CaptureInfo)], x: XAxis, width_px:
         return target as usize;
     }
     let raw = span / target;
-    let step = if x == XAxis::Time {
-        const STEPS: [f64; 13] = [1.0, 10.0, 60.0, 300.0, 900.0, 3600.0, 10800.0, 21600.0, 86400.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
-        STEPS.iter().copied().find(|step| *step >= raw).unwrap_or_else(|| nice_step(raw))
-    } else {
-        nice_step(raw)
-    };
+    let step = bin_step(x, raw);
     (span / step).ceil().clamp(1.0, target) as usize
 }
 
@@ -297,6 +292,13 @@ pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize
         t0 -= pad;
         t1 += pad;
     }
+    // Snap both edges to a nice step. Include the maximum even when it lies
+    // exactly on a boundary, so all bins are half-open and selection agrees.
+    let raw = (t1 - t0) / n as f64;
+    let step = bin_step(x, raw);
+    t0 = (t0 / step).floor() * step;
+    t1 = ((t1 / step).floor() + 1.0) * step;
+    let n = ((t1 - t0) / step).round().max(1.0) as usize;
     tl.t0 = t0;
     tl.t1 = t1;
 
@@ -474,6 +476,15 @@ fn thin(mut v: Vec<f64>) -> Vec<f64> {
     v
 }
 
+fn bin_step(x: XAxis, raw: f64) -> f64 {
+    if x == XAxis::Time {
+        const STEPS: [f64; 13] = [1.0, 10.0, 60.0, 300.0, 900.0, 3600.0, 10800.0, 21600.0, 86400.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
+        STEPS.iter().copied().find(|step| *step >= raw).unwrap_or_else(|| nice_step(raw))
+    } else {
+        nice_step(raw)
+    }
+}
+
 fn nice_step(raw: f64) -> f64 {
     let mag = 10f64.powf(raw.log10().floor());
     let r = raw / mag;
@@ -498,7 +509,7 @@ fn linear_ticks(lo: f64, hi: f64, target: usize) -> Vec<f64> {
     (k0..=k1).take(64).map(|k| k as f64 * step).collect()
 }
 
-const TIME_STEPS: [f64; 14] = [60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 21600.0, 43200.0, 86400.0, 172800.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
+const TIME_STEPS: [f64; 16] = [1.0, 10.0, 60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 21600.0, 43200.0, 86400.0, 172800.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
 
 fn time_step(span: f64) -> f64 {
     TIME_STEPS.iter().copied().find(|s| span / s <= 8.0).unwrap_or_else(|| nice_step(span / 6.0))
@@ -515,7 +526,9 @@ fn time_ticks(lo: f64, hi: f64) -> Vec<f64> {
 
 fn time_label(secs: i64, step: f64) -> String {
     let (y, mo, d, h, mi) = civil(secs);
-    if step < 86400.0 {
+    if step < 60.0 {
+        format!("{h:02}:{mi:02}:{:02}", secs.rem_euclid(60))
+    } else if step < 86400.0 {
         if secs.rem_euclid(86400) == 0 {
             format!("{mo:02}-{d:02}")
         } else {
@@ -580,13 +593,23 @@ mod tests {
         let mut caps: Vec<CaptureInfo> = (0..10).map(|i| cap(100.0, 1_700_000_000 + i * 600)).collect();
         caps.push(CaptureInfo::default());
         let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 5);
-        assert_eq!(tl.bins.len(), 5);
+        assert!(!tl.bins.is_empty());
         assert_eq!(tl.used, 10);
         assert_eq!(tl.missing, 1);
         assert_eq!(tl.bins.iter().map(|b| b.total).sum::<u32>(), 10);
         assert_eq!(tl.bins[0].first, Some(ImageId(1)));
-        assert_eq!(tl.bins[4].counts[0], tl.bins[4].total);
+        assert!(tl.bins.iter().all(|b| b.counts[0] == b.total));
         assert!(!tl.ticks.is_empty());
+    }
+
+    #[test]
+    fn extent_snaps_to_nice_time_boundaries() {
+        let caps = vec![cap(100.0, 1001), cap(100.0, 1599)];
+        let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 10);
+        assert_eq!(tl.bins[0].lo, 960.0);
+        assert_eq!(tl.bins[0].hi, 1020.0);
+        assert!(tl.t1 > 1599.0 && tl.t1 < 1660.0);
+        assert_eq!(tl.bins.iter().map(|b| b.total).sum::<u32>(), 2);
     }
 
     #[test]
@@ -603,11 +626,11 @@ mod tests {
         let caps = vec![cap(100.0, 1_700_000_000), cap(200.0, 1_700_000_600), CaptureInfo::default()];
         let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 10);
         assert_eq!(tl.bins[0].total, 1);
-        assert_eq!(tl.bins[9].total, 1);
-        assert_eq!(tl.bin_of(1_700_000_600.0), 9);
+        assert_eq!(tl.bins.iter().find(|b| b.first == Some(ImageId(2))).unwrap().total, 1);
+        let last = tl.bin_of(1_700_000_600.0);
         assert_eq!(tl.z_totals, vec![2]);
         assert_eq!(tl.missing, 1);
-        assert_eq!(ids_in_bins(&items(&caps), &tl, 9, 9), vec![ImageId(2)]);
+        assert_eq!(ids_in_bins(&items(&caps), &tl, last, last), vec![ImageId(2)]);
     }
 
     #[test]
@@ -662,11 +685,11 @@ mod tests {
         let caps: Vec<CaptureInfo> = (0..10).map(|i| cap(100.0, 1000 + i * 100)).collect();
         let it = items(&caps);
         let tl = bins(&it, XAxis::Time, ZAxis::None, 10);
-        let ids = ids_in_bins(&it, &tl, 0, 4);
-        assert_eq!(ids.len(), 5);
-        assert_eq!(ids_in_bins(&it, &tl, 4, 0), ids);
-        assert_eq!(ids_in_bins(&it, &tl, 0, 9).len(), 10);
-        assert!(!range_label(&tl, 0, 4).is_empty());
+        let last = tl.bins.len() - 1;
+        let ids = ids_in_bins(&it, &tl, 0, last);
+        assert_eq!(ids.len(), 10);
+        assert_eq!(ids_in_bins(&it, &tl, last, 0), ids);
+        assert!(!range_label(&tl, 0, last).is_empty());
     }
 
     #[test]
