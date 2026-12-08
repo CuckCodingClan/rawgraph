@@ -484,8 +484,9 @@ fn develop_group_splices_into_selected_wire() {
     let edge = g.edges()[0];
     let id = crate::graph_edit::add_develop_group(&mut g, [100.0, 0.0], None).unwrap();
     assert!(crate::graph_edit::link_group(&mut g, id, None, Some(edge)));
-    assert!(g.edges().iter().any(|e| e.from == a && e.to == id));
-    assert!(g.edges().iter().any(|e| e.from == id && e.to == b));
+    assert_eq!(g.input_edge(id, 0).map(|(node, _)| node), Some(a));
+    assert_ne!(g.input_edge(b, 0).map(|(node, _)| node), Some(a));
+    assert!(!g.edges().contains(&edge));
 }
 
 #[test]
