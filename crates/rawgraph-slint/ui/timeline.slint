@@ -17,6 +17,7 @@ export global TimelineState {
     in-out property <int> style: 0;
     in property <[TmCell]> cells;
     in property <[TmKey]> keys;
+    in property <float> marker: -1;
     in property <[TmTick]> y-ticks;
     in property <[TmTick]> ticks;
     in property <[float]> edges;
@@ -229,6 +230,17 @@ export component TimelinePanel inherits Rectangle {
             width: max(1px, c.w * parent.width - 1px);
             height: max(1px, c.h * parent.height);
             background: TimelineState.palette(c.z).with-alpha(c.intensity);
+            border-width: root.hover-bin >= 0 && c.x >= TimelineState.edges[root.hover-bin] && c.x < TimelineState.edges[root.hover-bin + 1] ? 1px : 0px;
+            border-color: Theme.text;
+        }
+        if TimelineState.marker >= 0: Rectangle {
+            x: TimelineState.marker * parent.width; y: 0px; width: 2px; height: parent.height; background: Theme.accent;
+        }
+        if TimelineState.hover-text != "": Rectangle {
+            x: min(max(0px, plot-ta.mouse-x + 10px), max(0px, parent.width - self.width)); y: 4px;
+            width: min(parent.width, hover-label.preferred-width + 12px); height: 22px;
+            background: Theme.viewer.with-alpha(0.95); border-width: 1px; border-color: Theme.line;
+            hover-label := Text { x: 6px; width: parent.width - 12px; text: TimelineState.hover-text; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; overflow: elide; }
         }
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         if TimelineState.cells.length == 0: Text {

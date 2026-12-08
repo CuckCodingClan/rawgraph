@@ -190,6 +190,7 @@ fn apply_selection(ui: &MainWindow, c: &mut Ctx, primary: Option<rawgraph_core::
     c.app.select(primary, None);
     crate::mark_gallery(ui, &c.app, &c.rows);
     sync(ui, c);
+    crate::timeline_glue::recompute(ui, c);
     if image_changed {
         crate::refresh_params(ui, &c.app);
         crate::request_render(c);

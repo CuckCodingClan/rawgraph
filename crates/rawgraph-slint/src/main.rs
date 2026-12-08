@@ -532,6 +532,7 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
     c.app.select(id, None);
     mark_gallery(ui, &c.app, &c.rows);
     gallery_glue::sync(ui, c);
+    timeline_glue::recompute(ui, c);
     refresh_params(ui, &c.app);
     panels::refresh(ui, &c.app, &mut c.panels);
     request_render(c);

@@ -67,6 +67,11 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
         text: timeline::gap_duration(tl.bins[b - 1].hi - tl.bins[a].lo).into(),
     }).collect();
     g.set_gaps(ModelRc::new(VecModel::from(gaps)));
+    let marker = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)).and_then(|image| x.value(&image.capture)).and_then(|value| {
+        let t = if x.is_log() { value.ln() } else { value };
+        (t >= tl.t0 && t <= tl.t1).then(|| map.x((t - tl.t0) / (tl.t1 - tl.t0) * tl.bins.len() as f64) as f32)
+    }).unwrap_or(-1.0);
+    g.set_marker(marker);
     g.set_bins(tl.bins.len().max(1) as i32);
     let cells: Vec<TmCell> = timeline::cells(&tl, style)
         .into_iter()
