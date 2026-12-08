@@ -261,6 +261,11 @@ pub fn adaptive_bin_count(items: &[(ImageId, &CaptureInfo)], x: XAxis, width_px:
 
 /// Bins `items` over the axis `x`, split by `z`, into `n_bins` equal bins (equal in log space for log axes).
 pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize) -> Timeline {
+    bins_in_view(items, x, z, n_bins, None)
+}
+
+/// Visible range is in transformed axis units (logarithms for log axes).
+pub fn bins_in_view(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>) -> Timeline {
     let n = n_bins.max(1);
     let log = x.is_log();
     let mut pts: Vec<(ImageId, f64, String)> = Vec::new();
@@ -291,6 +296,10 @@ pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize
         };
         t0 -= pad;
         t1 += pad;
+    }
+    if let Some((lo, hi)) = view.filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && hi > lo) {
+        t0 = lo;
+        t1 = hi;
     }
     // Snap both edges to a nice step. Include the maximum even when it lies
     // exactly on a boundary, so all bins are half-open and selection agrees.
@@ -324,6 +333,7 @@ pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize
     let mut first_v: Vec<f64> = vec![f64::MAX; n];
     let mut z_totals = vec![0u32; keys.len()];
     for (id, v, k) in &pts {
+        if tl.tf(*v) < t0 || tl.tf(*v) >= t1 { continue; }
         // `tl.bins` is populated only after this loop; use the requested bin count.
         let fraction = (tl.tf(*v) - t0) / (t1 - t0);
         let b = ((fraction * n as f64).floor().max(0.0) as usize).min(n - 1);
@@ -342,6 +352,14 @@ pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize
     tl.z_totals = z_totals;
     tl.ticks = ticks(&tl);
     tl
+}
+
+pub fn zoom_range(range: (f64, f64), anchor: f64, factor: f64) -> (f64, f64) {
+    let span = (range.1 - range.0) * factor.clamp(0.1, 10.0);
+    let span = span.clamp(0.001, 1e14);
+    let anchor = anchor.clamp(0.0, 1.0);
+    let center = range.0 + anchor * (range.1 - range.0);
+    (center - anchor * span, center + (1.0 - anchor) * span)
 }
 
 /// Piecewise-linear mapping of bin coordinates to display coordinates.
@@ -405,6 +423,7 @@ pub fn ids_in_bins(items: &[(ImageId, &CaptureInfo)], tl: &Timeline, a: usize, b
         .iter()
         .filter_map(|(id, cap)| {
             let v = tl.x.value(cap)?;
+            if tl.tf(v) < tl.t0 || tl.tf(v) >= tl.t1 { return None; }
             let bin = tl.bin_of(v);
             (a..=b).contains(&bin).then_some(*id)
         })
@@ -654,6 +673,13 @@ mod tests {
         assert_eq!(tl.bins[0].first, Some(ImageId(1)));
         assert!(tl.bins.iter().all(|b| b.counts[0] == b.total));
         assert!(!tl.ticks.is_empty());
+    }
+
+    #[test]
+    fn zoom_preserves_anchor() {
+        let zoomed = zoom_range((10.0, 110.0), 0.25, 0.5);
+        assert_eq!(zoomed, (22.5, 72.5));
+        assert_eq!(zoomed.0 + 0.25 * (zoomed.1 - zoomed.0), 35.0);
     }
 
     #[test]

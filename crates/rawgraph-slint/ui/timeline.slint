@@ -22,6 +22,9 @@ export global TimelineState {
     in property <[TmTick]> gaps;
     in-out property <bool> compress: true;
     callback toggle-compress();
+    callback zoom(float, float);
+    callback pan(float);
+    callback fit();
     callback hit(float) -> int;
     // Number of bins across the plot (the same as src/timeline_glue.rs BINS).
     in property <int> bins: 80;
@@ -247,8 +250,16 @@ export component TimelinePanel inherits Rectangle {
         plot-ta := TouchArea {
             mouse-cursor: MouseCursor.crosshair;
             property <int> bin: 0;
+            property <bool> panning: false;
+            property <length> pan-x: 0px;
+            double-clicked => { TimelineState.fit(); }
+            scroll-event(e) => { TimelineState.zoom(clamp(self.mouse-x / max(1px, self.width), 0, 1), e.delta-y / 1px); return accept; }
             changed mouse-x => { self.bin = TimelineState.hit(clamp(self.mouse-x / max(1px, self.width), 0, 1)); }
             pointer-event(e) => {
+                if (e.button == PointerEventButton.middle) {
+                    if (e.kind == PointerEventKind.down) { self.panning = true; self.pan-x = self.mouse-x; }
+                    else if (e.kind == PointerEventKind.up) { self.panning = false; }
+                }
                 if (e.button == PointerEventButton.left) {
                     if (e.kind == PointerEventKind.down) {
                         root.dragging = true;
@@ -269,6 +280,7 @@ export component TimelinePanel inherits Rectangle {
                 }
             }
             moved => {
+                if (self.panning) { TimelineState.pan((self.mouse-x - self.pan-x) / max(1px, self.width)); self.pan-x = self.mouse-x; }
                 if (root.dragging) {
                     TimelineState.sel-b = self.bin;
                 }

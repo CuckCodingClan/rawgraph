@@ -18,11 +18,12 @@ struct Local {
     z: ZAxis,
     style: Style,
     width: f64,
+    view: Option<(f64, f64)>,
     tl: Option<Timeline>,
 }
 
 thread_local! {
-    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, tl: None }) };
+    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, view: None, tl: None }) };
 }
 
 /// The images the gallery shows, without the Timeline's own range filter (the chart keeps the whole collection).
@@ -53,12 +54,12 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     }
     let ids = collection_ids(c);
     let list = items(c, &ids);
-    let (x, z, style, width) = LOCAL.with(|l| {
+    let (x, z, style, width, view) = LOCAL.with(|l| {
         let l = l.borrow();
-        (l.x, l.z, l.style, l.width)
+        (l.x, l.z, l.style, l.width, l.view)
     });
     let n_bins = timeline::adaptive_bin_count(&list, x, width);
-    let tl = timeline::bins(&list, x, z, n_bins);
+    let tl = if view.is_some() { timeline::bins_in_view(&list, x, z, n_bins, view) } else { timeline::bins(&list, x, z, n_bins) };
     let map = timeline::GapMap::new(&tl, g.get_compress());
     g.set_edges(ModelRc::new(VecModel::from((0..=tl.bins.len()).map(|i| map.x(i as f64) as f32).collect::<Vec<_>>())));
     let gaps: Vec<TmTick> = map.gaps.iter().map(|&(a, b)| TmTick {
@@ -129,6 +130,44 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     g.set_x_names(ModelRc::new(VecModel::from(timeline::X_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
     g.set_z_names(ModelRc::new(VecModel::from(timeline::Z_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
     g.set_bins(BINS as i32);
+    g.on_zoom({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |x, delta| {
+            let Some(ui) = weak.upgrade() else { return };
+            LOCAL.with(|l| {
+                let mut l = l.borrow_mut();
+                let Some(tl) = l.tl.as_ref() else { return };
+                let map = timeline::GapMap::new(tl, ui.global::<TimelineState>().get_compress());
+                let anchor = map.position(f64::from(x)) / tl.bins.len().max(1) as f64;
+                l.view = Some(timeline::zoom_range((tl.t0, tl.t1), anchor, if delta < 0.0 { 0.8 } else { 1.25 }));
+            });
+            ui.global::<TimelineState>().set_sel_a(-1);
+            ui.global::<TimelineState>().set_sel_b(-1);
+            if let Ok(c) = ctx.try_borrow() { recompute(&ui, &c); }
+        }
+    });
+    g.on_pan({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |delta| {
+            let Some(ui) = weak.upgrade() else { return };
+            LOCAL.with(|l| {
+                let mut l = l.borrow_mut();
+                let Some(tl) = l.tl.as_ref() else { return };
+                let shift = f64::from(delta) * (tl.t1 - tl.t0);
+                l.view = Some((tl.t0 - shift, tl.t1 - shift));
+            });
+            ui.global::<TimelineState>().set_sel_a(-1);
+            ui.global::<TimelineState>().set_sel_b(-1);
+            if let Ok(c) = ctx.try_borrow() { recompute(&ui, &c); }
+        }
+    });
+    g.on_fit({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            LOCAL.with(|l| l.borrow_mut().view = None);
+            if let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) { recompute(&ui, &c); }
+        }
+    });
     g.on_hit({
         let weak = ui.as_weak();
         move |x| {
@@ -164,7 +203,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         move |i| {
             let Some(ui) = weak.upgrade() else { return };
             let mut c = ctx.borrow_mut();
-            LOCAL.with(|l| l.borrow_mut().x = XAxis::from_index(i.max(0) as usize));
+            LOCAL.with(|l| { let mut l = l.borrow_mut(); l.x = XAxis::from_index(i.max(0) as usize); l.view = None; });
             // A bin range of the old axis means nothing on the new one.
             clear_filter(&ui, &mut c);
             recompute(&ui, &c);
