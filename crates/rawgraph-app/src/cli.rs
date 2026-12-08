@@ -400,7 +400,7 @@ pub fn parse_kind(name: &str) -> Option<rawgraph_core::NodeKind> {
     match want.as_str() {
         "blur" => return Some(NodeKind::Blur),
         "transform" | "crop" | "rotate" => return Some(NodeKind::Transform),
-        "huesat" | "hsl" => return Some(NodeKind::HueSaturation),
+        "huesat" | "hsl" | "huesaturation" => return Some(NodeKind::HueSaturation),
         "bw" | "blackandwhite" => return Some(NodeKind::BlackWhite),
         "lens" => return Some(NodeKind::LensManual),
         "tone" | "tonecurve" | "parametric" => return Some(NodeKind::PointCurve),
