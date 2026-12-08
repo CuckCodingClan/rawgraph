@@ -162,6 +162,8 @@ share gets the full write).
 
 ## Versioning and migration
 
+Graph format upgrades are separate from SQLite schema migration. Loading converts the graph in memory; the first library save atomically stores the original project snapshot, name, revision and graph format in the `upgrade_backups` table before replacing the project. Backups remain in the library even if the project is deleted. For project packages, an overwrite of the original file first creates `<name>.v<N>.backup` (numbered if it already exists). A backup failure aborts the write. Exporting to a new package does not modify the source.
+
 - `meta.schema_version` is an integer, `SCHEMA_VERSION` is the highest one this
   build writes (3).
 - Loading a file with an older version copies it into an in-memory database,

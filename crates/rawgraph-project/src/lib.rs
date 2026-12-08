@@ -1002,6 +1002,7 @@ impl Project {
     }
 
     fn commit_impl(&mut self, path: &Path, summary: &str, overwrite: bool) -> Result<u64, ProjectError> {
+        store::backup_graph_upgrade(self, path)?;
         let mut base = self.revision;
         let meta = std::fs::metadata(path);
         let choice = writemode::write_mode(path);
@@ -1024,6 +1025,8 @@ impl Project {
                     self.revision = revision;
                     self.history = log;
                     self.migrated_from = None;
+                    self.saved_format = rawgraph_core::GRAPH_FORMAT_VERSION;
+                    self.migration_notes.clear();
                     self.last_write = Some(choice);
                     return Ok(revision);
                 }
@@ -1083,6 +1086,8 @@ impl Project {
         self.revision = revision;
         self.history = log;
         self.migrated_from = None;
+        self.saved_format = rawgraph_core::GRAPH_FORMAT_VERSION;
+        self.migration_notes.clear();
         self.last_write = Some(WriteChoice::new(WriteMode::FullRewrite, why_whole));
         Ok(revision)
     }

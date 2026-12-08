@@ -288,8 +288,12 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
             st.issue = project.and_then(|p| p.graph.validate().first().map(|i| i.message.clone()));
             st.validated = Some(key);
         }
-        let dismissed = uuid.is_some() && st.dismissed == uuid;
-        hint(project.map_or(&[][..], |p| p.migration_notes()), dismissed, st.issue.as_deref())
+        if project.is_some_and(|p| p.needs_upgrade()) {
+            Hint { text: "Project will be upgraded when saved".into(), tip: project.map_or_else(String::new, |p| p.upgrade_notes().join("\n")), click: false }
+        } else {
+            let dismissed = uuid.is_some() && st.dismissed == uuid;
+            hint(project.map_or(&[][..], |p| p.migration_notes()), dismissed, st.issue.as_deref())
+        }
     });
     s.set_hint_text(h.text.into());
     s.set_hint_tip(h.tip.into());
