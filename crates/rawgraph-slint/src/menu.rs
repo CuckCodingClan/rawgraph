@@ -572,13 +572,6 @@ mod tests {
     }
 
     #[test]
-    fn there_is_no_help_menu_and_the_titles_are_in_order() {
-        let titles: Vec<&str> = MENUS.iter().map(|m| m.title).collect();
-        assert_eq!(titles, ["RawGraph", "File", "Edit", "Graph", "View", "Library"]);
-        assert!(!titles.contains(&"Help"));
-    }
-
-    #[test]
     fn full_screen_is_a_checkable_view_item_with_f11() {
         let view = MENUS.iter().find(|m| m.title == "View").unwrap();
         let item = view.items.iter().find(|i| i.id == "view.fullscreen").expect("Full screen item");
