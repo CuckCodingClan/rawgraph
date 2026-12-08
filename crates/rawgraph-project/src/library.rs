@@ -36,7 +36,8 @@ impl Snapshot {
     }
     fn into_project(self, uuid: String, revision: u64) -> Result<Project, ProjectError> {
         let mut p = Project::new();
-        p.graph = rawgraph_core::Graph::from_json_repaired(&self.graph).map_err(db)?.0;
+        p.saved_format = crate::graph_format(&self.graph);
+        (p.graph, p.migration_notes) = rawgraph_core::Graph::from_json_repaired(&self.graph).map_err(crate::graph_error)?;
         p.resume_node = self.resume_node;
         p.resume_image = self.resume_image;
         p.uuid = uuid;

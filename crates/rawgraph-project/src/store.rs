@@ -548,7 +548,8 @@ fn read_current(conn: &Connection) -> Result<Project, ProjectError> {
         .optional()
         .map_err(db_err)?
         .ok_or_else(|| ProjectError::Corrupt("missing graph".into()))?;
-    let (graph, migration_notes) = Graph::from_json_repaired(&graph_json).map_err(|e| ProjectError::Corrupt(e.to_string()))?;
+    let saved_format = crate::graph_format(&graph_json);
+    let (graph, migration_notes) = Graph::from_json_repaired(&graph_json).map_err(crate::graph_error)?;
 
     let mut stmt = conn
         .prepare(
@@ -685,6 +686,7 @@ fn read_current(conn: &Connection) -> Result<Project, ProjectError> {
         folders,
         migrated_from: None,
         migration_notes,
+        saved_format,
         scan_threads: crate::DEFAULT_SCAN_THREADS,
         last_write: None,
     })

@@ -246,7 +246,7 @@ impl fmt::Display for ProjectError {
             ProjectError::Io(e) => write!(f, "file error: {e}"),
             ProjectError::Database(e) => write!(f, "project database error: {e}"),
             ProjectError::UnsupportedVersion(v) => {
-                write!(f, "project format version {v} is newer than this build supports ({SCHEMA_VERSION})")
+                write!(f, "project was saved with a newer RawGraph version (format {v}, this build supports {})", rawgraph_core::GRAPH_FORMAT_VERSION)
             }
             ProjectError::Corrupt(e) => write!(f, "project file is damaged or not a RawGraph project: {e}"),
             ProjectError::Mismatch(e) => write!(f, "file does not match: {e}"),
@@ -266,6 +266,20 @@ impl fmt::Display for ProjectError {
                 )
             }
         }
+    }
+}
+
+pub(crate) fn graph_format(text: &str) -> u32 {
+    serde_json::from_str::<serde_json::Value>(text).ok()
+        .and_then(|v| v.get("format_version").and_then(serde_json::Value::as_u64))
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(rawgraph_core::GRAPH_FORMAT_VERSION)
+}
+
+pub(crate) fn graph_error(error: rawgraph_core::GraphError) -> ProjectError {
+    match error {
+        rawgraph_core::GraphError::UnsupportedVersion(v) => ProjectError::UnsupportedVersion(v),
+        other => ProjectError::Corrupt(other.to_string()),
     }
 }
 
@@ -313,6 +327,7 @@ pub struct Project {
     /// removed mask nodes and ports); empty for a current file. Not persisted and not part of
     /// equality: the next save writes the migrated graph in the current format.
     pub(crate) migration_notes: Vec<String>,
+    pub(crate) saved_format: u32,
     /// Not persisted and not part of equality.
     pub(crate) scan_threads: usize,
     /// How the last commit really wrote its file; not persisted, not part of equality.
@@ -357,6 +372,7 @@ impl Project {
             folders: Vec::new(),
             migrated_from: None,
             migration_notes: Vec::new(),
+            saved_format: rawgraph_core::GRAPH_FORMAT_VERSION,
             scan_threads: DEFAULT_SCAN_THREADS,
             last_write: None,
         }
@@ -375,6 +391,15 @@ impl Project {
     pub fn revision(&self) -> u64 {
         self.revision
     }
+
+    /// Format recorded in the source graph before migration.
+    pub fn saved_format(&self) -> u32 { self.saved_format }
+
+    /// Whether saving will upgrade the source graph format.
+    pub fn needs_upgrade(&self) -> bool { self.saved_format < rawgraph_core::GRAPH_FORMAT_VERSION }
+
+    /// Notes describing conversions and repairs made on load.
+    pub fn upgrade_notes(&self) -> &[String] { &self.migration_notes }
 
     /// Notes of the graph migration done while loading this project (empty when the graph needed none).
     pub fn migration_notes(&self) -> &[String] {
@@ -415,6 +440,8 @@ impl Project {
         self.revision = from.revision;
         self.history = from.history.clone();
         self.migrated_from = from.migrated_from;
+        self.saved_format = from.saved_format;
+        self.migration_notes.clone_from(&from.migration_notes);
     }
 
     /// Adds the images a running scan has found so far (`found`, any order) and
