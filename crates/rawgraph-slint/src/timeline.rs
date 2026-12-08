@@ -2,8 +2,10 @@
 //! capture property, split by a breakdown (z) dimension. `timeline_glue.rs` feeds it and shows the result.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use rawgraph_core::{CaptureInfo, ImageId};
+use rawgraph_project::ColorLabel;
 
 /// Most breakdown keys shown separately; the rest are merged into "Other".
 pub const MAX_Z: usize = 8;
@@ -114,13 +116,150 @@ pub enum ZAxis {
     Lens,
     FileType,
     Flash,
+    CameraSerial,
+    LensSerial,
+    Software,
+    Iso,
+    Aperture,
+    Shutter,
+    ExposureBias,
+    ExposureProgram,
+    ExposureMode,
+    MeteringMode,
+    WbMode,
+    LightSource,
+    Kelvin,
+    Tint,
+    Focal,
+    Focal35,
+    Rating,
+    ColorLabel,
+    Folder,
+    Keyword,
 }
 
-pub const Z_AXES: [ZAxis; 5] = [ZAxis::None, ZAxis::Camera, ZAxis::Lens, ZAxis::FileType, ZAxis::Flash];
+/// Every breakdown, in a STABLE order: indices 0..=4 (None, Camera, Lens, FileType, Flash) must keep their meaning,
+/// so new variants are only appended. The picker's display order is `Z_MENU`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const Z_AXES: [ZAxis; 25] = [
+    ZAxis::None, ZAxis::Camera, ZAxis::Lens, ZAxis::FileType, ZAxis::Flash,
+    ZAxis::CameraSerial, ZAxis::LensSerial, ZAxis::Software, ZAxis::Iso, ZAxis::Aperture, ZAxis::Shutter, ZAxis::ExposureBias,
+    ZAxis::ExposureProgram, ZAxis::ExposureMode, ZAxis::MeteringMode, ZAxis::WbMode, ZAxis::LightSource, ZAxis::Kelvin, ZAxis::Tint,
+    ZAxis::Focal, ZAxis::Focal35, ZAxis::Rating, ZAxis::ColorLabel, ZAxis::Folder, ZAxis::Keyword,
+];
+
+/// One row of the Z picker: a non-selectable section header or a breakdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZRow {
+    Header(&'static str),
+    Item(ZAxis),
+}
+
+/// Display order of the Z picker (grouped; headers are not selectable).
+pub const Z_MENU: [ZRow; 30] = [
+    ZRow::Item(ZAxis::None),
+    ZRow::Header("Camera"),
+    ZRow::Item(ZAxis::Camera), ZRow::Item(ZAxis::CameraSerial), ZRow::Item(ZAxis::Lens), ZRow::Item(ZAxis::LensSerial), ZRow::Item(ZAxis::Software),
+    ZRow::Header("Exposure"),
+    ZRow::Item(ZAxis::Iso), ZRow::Item(ZAxis::Aperture), ZRow::Item(ZAxis::Shutter), ZRow::Item(ZAxis::ExposureBias),
+    ZRow::Item(ZAxis::ExposureProgram), ZRow::Item(ZAxis::ExposureMode), ZRow::Item(ZAxis::MeteringMode), ZRow::Item(ZAxis::Flash),
+    ZRow::Header("White balance"),
+    ZRow::Item(ZAxis::WbMode), ZRow::Item(ZAxis::LightSource), ZRow::Item(ZAxis::Kelvin), ZRow::Item(ZAxis::Tint),
+    ZRow::Header("Optics"),
+    ZRow::Item(ZAxis::Focal), ZRow::Item(ZAxis::Focal35),
+    ZRow::Header("Library"),
+    ZRow::Item(ZAxis::FileType), ZRow::Item(ZAxis::Rating), ZRow::Item(ZAxis::ColorLabel), ZRow::Item(ZAxis::Folder), ZRow::Item(ZAxis::Keyword),
+];
+
+/// The breakdown of picker row `i` (`None` for a header or an index past the end).
+pub fn z_from_menu(i: usize) -> Option<ZAxis> {
+    match Z_MENU.get(i)? {
+        ZRow::Item(z) => Some(*z),
+        ZRow::Header(_) => None,
+    }
+}
+
+/// What a breakdown key is computed from: the capture data plus the project's per-image fields.
+#[derive(Clone, Copy, Debug)]
+pub struct ZSource<'a> {
+    pub cap: &'a CaptureInfo,
+    pub rating: u8,
+    pub label: Option<ColorLabel>,
+    /// Source file (the project entry's own path; falls back to `cap.path`).
+    pub path: Option<&'a Path>,
+    /// Keywords of the image (falls back to `cap.keywords` when empty).
+    pub keywords: &'a [String],
+}
+
+impl<'a> ZSource<'a> {
+    /// Capture data only: unrated, no label, no path, no keywords beyond those in `cap`.
+    pub fn from_cap(cap: &'a CaptureInfo) -> Self {
+        ZSource { cap, rating: 0, label: None, path: None, keywords: &[] }
+    }
+}
+
+fn unknown() -> String {
+    "Unknown".to_owned()
+}
+
+fn named(v: u32, table: &[(u32, &str)]) -> String {
+    table.iter().find(|(n, _)| *n == v).map(|(_, s)| (*s).to_owned()).unwrap_or_else(|| format!("Other ({v})"))
+}
+
+/// A value shown the way the X axis shows it ("400", "f/2.8", "1/250", "35 mm").
+fn numeric_key(x: XAxis, c: &CaptureInfo) -> String {
+    x.value(c).map(|v| x.fmt(v)).unwrap_or_else(unknown)
+}
+
+/// The number behind a numeric breakdown key (for ordering the legend); `None` for "Unknown" and the like.
+fn z_number(z: ZAxis, k: &str) -> Option<f64> {
+    match z {
+        ZAxis::Iso | ZAxis::Tint => k.parse().ok(),
+        ZAxis::Aperture => k.strip_prefix("f/")?.parse().ok(),
+        ZAxis::Shutter => match k.strip_prefix("1/") {
+            Some(d) => d.parse::<f64>().ok().filter(|d| *d > 0.0).map(|d| 1.0 / d),
+            None => k.strip_suffix('s')?.parse().ok(),
+        },
+        ZAxis::ExposureBias => {
+            if k == "0 EV" {
+                Some(0.0)
+            } else {
+                k.strip_suffix(" EV")?.parse().ok()
+            }
+        }
+        ZAxis::Kelvin => k.strip_suffix(" K")?.parse().ok(),
+        ZAxis::Focal | ZAxis::Focal35 => k.strip_suffix(" mm")?.parse().ok(),
+        ZAxis::Rating => {
+            if k == "Unrated" {
+                Some(0.0)
+            } else if k.starts_with('★') {
+                Some(k.chars().count() as f64)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
 
 impl ZAxis {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_index(i: usize) -> ZAxis {
         Z_AXES.get(i).copied().unwrap_or(ZAxis::None)
+    }
+
+    /// Orders the (already chosen) legend keys of a numeric breakdown by value; "Unknown" goes last.
+    /// Other breakdowns keep the frequency order.
+    pub fn order_keys(self, keys: &mut [String]) {
+        if !matches!(self, ZAxis::Iso | ZAxis::Aperture | ZAxis::Shutter | ZAxis::ExposureBias | ZAxis::Kelvin | ZAxis::Tint | ZAxis::Focal | ZAxis::Focal35 | ZAxis::Rating) {
+            return;
+        }
+        keys.sort_by(|a, b| match (z_number(self, a), z_number(self, b)) {
+            (Some(x), Some(y)) => x.total_cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.cmp(b),
+        });
     }
 
     pub fn label(self) -> &'static str {
@@ -130,10 +269,112 @@ impl ZAxis {
             ZAxis::Lens => "Lens",
             ZAxis::FileType => "File type",
             ZAxis::Flash => "Flash",
+            ZAxis::CameraSerial => "Camera serial",
+            ZAxis::LensSerial => "Lens serial",
+            ZAxis::Software => "Software",
+            ZAxis::Iso => "ISO",
+            ZAxis::Aperture => "Aperture",
+            ZAxis::Shutter => "Shutter speed",
+            ZAxis::ExposureBias => "Exposure compensation",
+            ZAxis::ExposureProgram => "Exposure program",
+            ZAxis::ExposureMode => "Exposure mode",
+            ZAxis::MeteringMode => "Metering mode",
+            ZAxis::WbMode => "White balance mode",
+            ZAxis::LightSource => "Light source",
+            ZAxis::Kelvin => "As-shot white balance",
+            ZAxis::Tint => "As-shot tint",
+            ZAxis::Focal => "Focal length",
+            ZAxis::Focal35 => "Focal length (35 mm eq.)",
+            ZAxis::Rating => "Rating",
+            ZAxis::ColorLabel => "Colour label",
+            ZAxis::Folder => "Folder",
+            ZAxis::Keyword => "Keyword (first)",
         }
     }
 
-    pub fn key(self, c: &CaptureInfo) -> String {
+    pub fn key(self, s: &ZSource) -> String {
+        let c = s.cap;
+        let text = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        match self {
+            ZAxis::CameraSerial => match (text(&c.body_serial), text(&c.model)) {
+                (Some(serial), Some(model)) => format!("{model} · {serial}"),
+                (Some(serial), None) => serial,
+                (None, _) => unknown(),
+            },
+            ZAxis::LensSerial => text(&c.lens_serial).unwrap_or_else(unknown),
+            ZAxis::Software => text(&c.software).unwrap_or_else(unknown),
+            ZAxis::Iso => numeric_key(XAxis::Iso, c),
+            ZAxis::Aperture => numeric_key(XAxis::Aperture, c),
+            ZAxis::Shutter => numeric_key(XAxis::Shutter, c),
+            ZAxis::Focal => numeric_key(XAxis::Focal, c),
+            ZAxis::Focal35 => numeric_key(XAxis::Focal35, c),
+            ZAxis::ExposureBias => c
+                .exposure_bias
+                .filter(|v| v.is_finite())
+                .map(|v| {
+                    let thirds = (f64::from(v) * 3.0).round() as i64;
+                    if thirds == 0 { "0 EV".to_owned() } else { format!("{:+.1} EV", thirds as f64 / 3.0) }
+                })
+                .unwrap_or_else(unknown),
+            ZAxis::ExposureProgram => c
+                .exposure_program
+                .map(|v| named(u32::from(v), &[(0, "Not defined"), (1, "Manual"), (2, "Normal program"), (3, "Aperture priority"), (4, "Shutter priority"), (5, "Creative"), (6, "Action"), (7, "Portrait"), (8, "Landscape")]))
+                .unwrap_or_else(unknown),
+            ZAxis::ExposureMode => c.exposure_mode.map(|v| named(u32::from(v), &[(0, "Auto"), (1, "Manual"), (2, "Auto bracket")])).unwrap_or_else(unknown),
+            ZAxis::MeteringMode => c
+                .metering_mode
+                .map(|v| named(u32::from(v), &[(0, "Unknown"), (1, "Average"), (2, "Center-weighted average"), (3, "Spot"), (4, "Multi-spot"), (5, "Pattern"), (6, "Partial"), (255, "Other")]))
+                .unwrap_or_else(unknown),
+            ZAxis::WbMode => c.wb_mode.map(|v| named(u32::from(v), &[(0, "Auto"), (1, "Manual")])).unwrap_or_else(unknown),
+            ZAxis::LightSource => c
+                .light_source
+                .map(|v| {
+                    named(
+                        u32::from(v),
+                        &[
+                            (0, "Unknown"), (1, "Daylight"), (2, "Fluorescent"), (3, "Tungsten"), (4, "Flash"), (9, "Fine weather"), (10, "Cloudy"), (11, "Shade"),
+                            (12, "Daylight fluorescent"), (13, "Day white fluorescent"), (14, "Cool white fluorescent"), (15, "White fluorescent"),
+                            (17, "Standard light A"), (18, "Standard light B"), (19, "Standard light C"), (20, "D55"), (21, "D65"), (22, "D75"), (23, "D50"),
+                            (24, "ISO studio tungsten"), (255, "Other"),
+                        ],
+                    )
+                })
+                .unwrap_or_else(unknown),
+            ZAxis::Kelvin => c
+                .as_shot_kelvin
+                .filter(|k| k.is_finite() && *k > 0.0)
+                .map(|k| format!("{} K", (f64::from(k) / 100.0).round() as i64 * 100))
+                .unwrap_or_else(unknown),
+            ZAxis::Tint => c.as_shot_tint.filter(|t| t.is_finite()).map(|t| format!("{}", t.round() as i64)).unwrap_or_else(unknown),
+            ZAxis::Rating => match s.rating {
+                0 => "Unrated".to_owned(),
+                n => "★".repeat(usize::from(n.min(5))),
+            },
+            ZAxis::ColorLabel => match s.label {
+                Some(ColorLabel::Red) => "Red",
+                Some(ColorLabel::Yellow) => "Yellow",
+                Some(ColorLabel::Green) => "Green",
+                Some(ColorLabel::Blue) => "Blue",
+                Some(ColorLabel::Purple) => "Purple",
+                None => "No label",
+            }
+            .to_owned(),
+            ZAxis::Folder => {
+                let path = s.path.map(|p| p.to_string_lossy().into_owned()).or_else(|| c.path.clone()).unwrap_or_default();
+                // Both separators, whatever the platform running the code.
+                let mut parts: Vec<&str> = path.split(['/', '\\']).collect();
+                parts.pop();
+                parts.into_iter().rev().find(|p| !p.is_empty()).map(str::to_owned).unwrap_or_else(unknown)
+            }
+            ZAxis::Keyword => {
+                let list = if s.keywords.is_empty() { &c.keywords[..] } else { s.keywords };
+                list.iter().map(|k| k.trim()).filter(|k| !k.is_empty()).min_by_key(|k| (k.to_lowercase(), *k)).map(str::to_owned).unwrap_or_else(unknown)
+            }
+            _ => self.key_basic(c),
+        }
+    }
+
+    fn key_basic(self, c: &CaptureInfo) -> String {
         let text = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         match self {
             ZAxis::None => "All".to_owned(),
@@ -162,6 +403,7 @@ impl ZAxis {
                 None => "Unknown",
             }
             .to_owned(),
+            _ => unknown(),
         }
     }
 }
@@ -270,13 +512,18 @@ pub fn bins_in_view(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bin
 }
 
 pub fn bins_with_step(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>, fixed: Option<f64>) -> Timeline {
+    bins_z(items, &[], x, z, n_bins, view, fixed)
+}
+
+/// Like `bins_with_step`; `zs[i]` describes `items[i]` for the breakdown (missing entries: capture data only).
+pub fn bins_z(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>, fixed: Option<f64>) -> Timeline {
     let n = n_bins.max(1);
     let log = x.is_log();
     let mut pts: Vec<(ImageId, f64, String)> = Vec::new();
     let mut missing = 0;
-    for (id, cap) in items {
+    for (i, (id, cap)) in items.iter().enumerate() {
         match x.value(cap) {
-            Some(v) => pts.push((*id, v, z.key(cap))),
+            Some(v) => pts.push((*id, v, zs.get(i).map_or_else(|| z.key(&ZSource::from_cap(cap)), |s| z.key(s)))),
             None => missing += 1,
         }
     }
@@ -323,6 +570,7 @@ pub fn bins_with_step(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_b
     let mut sorted: Vec<(&str, u32)> = freq.into_iter().collect();
     sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let mut keys: Vec<String> = sorted.iter().take(MAX_Z).map(|(k, _)| (*k).to_owned()).collect();
+    z.order_keys(&mut keys);
     let other = (sorted.len() > MAX_Z).then(|| {
         keys.push("Other".to_owned());
         keys.len() - 1
@@ -847,8 +1095,8 @@ mod tests {
         assert_eq!(tl.z_keys[0], "Maker M0");
         assert_eq!(tl.z_keys[MAX_Z], "Other");
         assert_eq!(tl.z_totals.iter().sum::<u32>(), 13);
-        assert_eq!(ZAxis::FileType.key(&CaptureInfo { raw: Some(true), ..CaptureInfo::default() }), "RAW");
-        assert_eq!(ZAxis::Flash.key(&CaptureInfo::default()), "Unknown");
+        assert_eq!(ZAxis::FileType.key(&ZSource::from_cap(&CaptureInfo { raw: Some(true), ..CaptureInfo::default() })), "RAW");
+        assert_eq!(ZAxis::Flash.key(&ZSource::from_cap(&CaptureInfo::default())), "Unknown");
     }
 
     #[test]
@@ -896,5 +1144,126 @@ mod tests {
         assert_eq!(linear_ticks(0.0, 10.0, 5), vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
         assert_eq!(fmt_num(2.8), "2.8");
         assert_eq!(fmt_num(5600.0), "5600");
+    }
+
+    fn zk(z: ZAxis, c: &CaptureInfo) -> String {
+        z.key(&ZSource::from_cap(c))
+    }
+
+    #[test]
+    fn z_menu_indices_zero_to_four_keep_their_meaning() {
+        assert_eq!(&Z_AXES[..5], &[ZAxis::None, ZAxis::Camera, ZAxis::Lens, ZAxis::FileType, ZAxis::Flash]);
+        assert_eq!(ZAxis::from_index(3), ZAxis::FileType);
+        assert_eq!(ZAxis::from_index(999), ZAxis::None);
+        // Every breakdown is in the menu exactly once; headers are not selectable.
+        for z in Z_AXES {
+            assert_eq!(Z_MENU.iter().filter(|r| **r == ZRow::Item(z)).count(), 1, "{z:?}");
+        }
+        let header = Z_MENU.iter().position(|r| matches!(r, ZRow::Header(_))).unwrap();
+        assert_eq!(z_from_menu(header), None);
+        assert_eq!(z_from_menu(0), Some(ZAxis::None));
+        assert_eq!(z_from_menu(Z_MENU.len()), None);
+    }
+
+    #[test]
+    fn z_new_axes_give_expected_keys_and_unknown_when_missing() {
+        let empty = CaptureInfo::default();
+        let c = CaptureInfo {
+            model: Some("A7 IV".into()),
+            body_serial: Some("123".into()),
+            lens_serial: Some("L9".into()),
+            software: Some("Fw 1.2".into()),
+            iso: Some(400.0),
+            aperture: Some(2.8),
+            shutter_s: Some(1.0 / 250.0),
+            exposure_bias: Some(0.7),
+            exposure_program: Some(3),
+            exposure_mode: Some(1),
+            metering_mode: Some(5),
+            wb_mode: Some(0),
+            light_source: Some(21),
+            as_shot_kelvin: Some(5237.0),
+            as_shot_tint: Some(4.6),
+            focal_mm: Some(35.0),
+            focal_35mm: Some(52.0),
+            ..CaptureInfo::default()
+        };
+        let expect = [
+            (ZAxis::CameraSerial, "A7 IV · 123"),
+            (ZAxis::LensSerial, "L9"),
+            (ZAxis::Software, "Fw 1.2"),
+            (ZAxis::Iso, "400"),
+            (ZAxis::Aperture, "f/2.8"),
+            (ZAxis::Shutter, "1/250"),
+            (ZAxis::ExposureBias, "+0.7 EV"),
+            (ZAxis::ExposureProgram, "Aperture priority"),
+            (ZAxis::ExposureMode, "Manual"),
+            (ZAxis::MeteringMode, "Pattern"),
+            (ZAxis::WbMode, "Auto"),
+            (ZAxis::LightSource, "D65"),
+            (ZAxis::Kelvin, "5200 K"),
+            (ZAxis::Tint, "5"),
+            (ZAxis::Focal, "35 mm"),
+            (ZAxis::Focal35, "52 mm"),
+        ];
+        for (z, want) in expect {
+            assert_eq!(zk(z, &c), want, "{z:?}");
+            assert_eq!(zk(z, &empty), "Unknown", "{z:?} missing");
+        }
+        let no_model = CaptureInfo { body_serial: Some("77".into()), ..CaptureInfo::default() };
+        assert_eq!(zk(ZAxis::CameraSerial, &no_model), "77");
+        assert_eq!(zk(ZAxis::ExposureBias, &CaptureInfo { exposure_bias: Some(-0.67), ..CaptureInfo::default() }), "-0.7 EV");
+        assert_eq!(zk(ZAxis::ExposureBias, &CaptureInfo { exposure_bias: Some(0.05), ..CaptureInfo::default() }), "0 EV");
+        assert_eq!(zk(ZAxis::ExposureMode, &CaptureInfo { exposure_mode: Some(9), ..CaptureInfo::default() }), "Other (9)");
+    }
+
+    #[test]
+    fn z_library_axes_rating_label_folder_keyword() {
+        let cap = CaptureInfo::default();
+        let kws = vec!["zebra".to_owned(), "Apple".to_owned(), "mango".to_owned()];
+        let path = std::path::PathBuf::from("/photos/2024/trip/a.nef");
+        let s = ZSource { cap: &cap, rating: 3, label: Some(ColorLabel::Green), path: Some(&path), keywords: &kws };
+        assert_eq!(ZAxis::Rating.key(&s), "★★★");
+        assert_eq!(ZAxis::ColorLabel.key(&s), "Green");
+        assert_eq!(ZAxis::Folder.key(&s), "trip");
+        assert_eq!(ZAxis::Keyword.key(&s), "Apple");
+        assert_eq!(ZAxis::Keyword.label(), "Keyword (first)");
+        let none = ZSource::from_cap(&cap);
+        assert_eq!(ZAxis::Rating.key(&none), "Unrated");
+        assert_eq!(ZAxis::ColorLabel.key(&none), "No label");
+        assert_eq!(ZAxis::Folder.key(&none), "Unknown");
+        assert_eq!(ZAxis::Keyword.key(&none), "Unknown");
+        let win = CaptureInfo { path: Some("C:\\Shots\\Day 1\\b.jpg".into()), keywords: vec!["x".into()], ..CaptureInfo::default() };
+        assert_eq!(zk(ZAxis::Folder, &win), "Day 1");
+        assert_eq!(zk(ZAxis::Keyword, &win), "x");
+    }
+
+    #[test]
+    fn z_numeric_keys_are_ordered_by_value_in_the_legend() {
+        let isos = [800.0, 100.0, 100.0, 100.0, 25600.0, 200.0, 400.0];
+        let caps: Vec<CaptureInfo> = isos.iter().enumerate().map(|(i, v)| CaptureInfo { iso: Some(*v), captured_unix_ms: Some(i as i64 * 1000), ..CaptureInfo::default() }).chain([CaptureInfo { captured_unix_ms: Some(9000), ..CaptureInfo::default() }]).collect();
+        let tl = bins(&items(&caps), XAxis::Time, ZAxis::Iso, 5);
+        assert_eq!(tl.z_keys, vec!["100", "200", "400", "800", "25600", "Unknown"]);
+        assert_eq!(tl.z_totals.iter().sum::<u32>(), 8);
+        let mut shutters = vec!["1s".to_owned(), "1/250".to_owned(), "Unknown".to_owned(), "1/8000".to_owned()];
+        ZAxis::Shutter.order_keys(&mut shutters);
+        assert_eq!(shutters, vec!["1/8000", "1/250", "1s", "Unknown"]);
+        let mut stars = vec!["★★★".to_owned(), "Unrated".to_owned(), "★".to_owned()];
+        ZAxis::Rating.order_keys(&mut stars);
+        assert_eq!(stars, vec!["Unrated", "★", "★★★"]);
+        // Non-numeric breakdowns keep the frequency order.
+        let mut cams = vec!["b".to_owned(), "a".to_owned()];
+        ZAxis::Camera.order_keys(&mut cams);
+        assert_eq!(cams, vec!["b", "a"]);
+    }
+
+    #[test]
+    fn z_bins_use_project_fields() {
+        let caps: Vec<CaptureInfo> = (0..3).map(|i| cap(100.0, 1000 + i * 10)).collect();
+        let it = items(&caps);
+        let zs: Vec<ZSource> = caps.iter().enumerate().map(|(i, c)| ZSource { rating: if i == 0 { 5 } else { 0 }, ..ZSource::from_cap(c) }).collect();
+        let tl = bins_z(&it, &zs, XAxis::Time, ZAxis::Rating, 3, None, None);
+        assert_eq!(tl.z_keys, vec!["Unrated", "★★★★★"]);
+        assert_eq!(tl.z_totals, vec![2, 1]);
     }
 }
