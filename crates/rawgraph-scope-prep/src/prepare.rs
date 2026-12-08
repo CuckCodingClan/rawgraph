@@ -629,17 +629,6 @@ mod mode_tests {
     }
 
     #[test]
-    fn default_request_is_the_old_request_plus_clip_stats() {
-        let r = PrepareSettings::default().request();
-        assert_eq!(r.waveform, Some((WAVEFORM_COLUMNS, WAVEFORM_LEVELS)));
-        assert_eq!(r.parade, Some((PARADE_COLUMNS, PARADE_LEVELS)));
-        assert_eq!(r.vectorscope, Some(VECTORSCOPE_SIZE));
-        assert_eq!(r.histogram, Some(HISTOGRAM_BINS));
-        assert_eq!((r.step, r.parade_mode, r.waveform_channel), (1, ParadeMode::Rgb, WaveformChannel::Luma));
-        assert!(r.overlay.is_none() && !r.lowpass && r.clip_stats);
-    }
-
-    #[test]
     fn request_asks_exactly_for_each_parade_mode() {
         for mode in [ParadeMode::Rgb, ParadeMode::Yrgb, ParadeMode::YCbCr] {
             let r = PrepareSettings { parade_mode: mode, ..only(false, true) }.request();

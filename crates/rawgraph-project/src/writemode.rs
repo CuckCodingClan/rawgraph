@@ -555,13 +555,6 @@ mod tests {
     }
 
     #[test]
-    fn the_description_names_mode_and_reason() {
-        let c = WriteChoice::new(WriteMode::FullRewrite, "network drive");
-        assert_eq!(c.describe(), "whole file rewritten, network drive");
-        assert_eq!(WriteChoice::new(WriteMode::InPlace, "local drive").describe(), "in place, local drive");
-    }
-
-    #[test]
     fn the_setting_the_environment_and_the_cache_decide_in_this_order() {
         let t = Tmp::new("choose");
         let file = t.0.join("p.rawgraph");

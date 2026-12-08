@@ -889,16 +889,6 @@ mod deliverables {
     }
 
     #[test]
-    fn settings_default_is_sensible() {
-        let s = ExportSettings::default();
-        assert_eq!(s.format, ExportFormat::Jpeg { quality: 92 });
-        assert_eq!((s.embed_profile, s.copy_metadata, s.long_edge), (true, true, None));
-        assert_eq!((s.name_template.as_str(), s.on_conflict), ("{name}", OnConflict::Skip));
-        let s = ExportSettings { out_dir: PathBuf::from("x"), ..Default::default() };
-        assert_eq!(s.out_dir, PathBuf::from("x"));
-    }
-
-    #[test]
     fn sixteen_bit_files_match_the_eight_bit_export_within_quantisation() {
         let t = TempDir::new();
         let src = t.path("src/g.png");

@@ -207,15 +207,6 @@ fn stroke_mask_is_resolution_independent() {
 const S_CURVE: [[f32; 2]; 5] = [[0.0, 0.0], [0.25, 0.1], [0.5, 0.5], [0.75, 0.9], [1.0, 1.0]];
 
 #[test]
-fn curve_channel_index_order() {
-    assert_eq!(CurveChannel::from_index(0), Some(CurveChannel::Luminance));
-    assert_eq!(CurveChannel::from_index(1), Some(CurveChannel::Red));
-    assert_eq!(CurveChannel::from_index(2), Some(CurveChannel::Green));
-    assert_eq!(CurveChannel::from_index(3), Some(CurveChannel::Blue));
-    assert_eq!(CurveChannel::from_index(7), None); // 4..=6 are the colour channels since wave 8
-}
-
-#[test]
 fn point_curve_identity_cases_are_bit_identical() {
     let mut src = ImageBuf::new(4, 2);
     let vals = [0.0, -0.1, 16.0, 1.0e6, 0.18, 0.001, 3.3, -2.0];

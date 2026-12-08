@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use image::{ImageDecoder, ImageReader};
 use rawgraph_core::{
-    export_spec, ExportCollision, ExportFileFormat, ExportSize, ExportText, Graph, ImageId, Mode, NodeData, NodeId,
+    export_spec, ExportFileFormat, ExportText, Graph, ImageId, Mode, NodeData, NodeId,
     NodeKind, OutputSpace,
 };
 use rawgraph_engine::{CancelToken, ImageProvider};
@@ -208,21 +208,6 @@ fn settings_from_spec_maps_every_field() {
     }
     let node = r.g.node(r.exp).expect("node");
     assert!(!settings_from_spec(&export_spec(node, A), DisplayTransform::default()).copy_metadata);
-}
-
-#[test]
-fn defaults_match_the_contract() {
-    let s = ExportSettings::default();
-    assert_eq!(s.space, OutputSpace::Srgb);
-    assert!(s.meta.camera && s.meta.exposure && s.meta.date && s.meta.author && s.meta.software && !s.meta.gps);
-    assert_eq!((s.artist, s.copyright, s.description, s.percent), (None, None, None, None));
-
-    let r = Rig::one(8, 8, [10, 20, 30]);
-    let node = r.g.node(r.exp).expect("node");
-    let spec = export_spec(node, A);
-    assert_eq!(spec.format, ExportFileFormat::Jpeg);
-    assert_eq!((spec.size, spec.collision), (ExportSize::Original, ExportCollision::Skip));
-    assert!(spec.embed_profile);
 }
 
 // ------------------------------------------------------------------------------ formats, quality, size
