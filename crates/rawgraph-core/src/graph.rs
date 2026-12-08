@@ -3408,6 +3408,10 @@ mod tests {
         g.rename_node(id, "  Portrait  ").unwrap();
         let loaded = Graph::from_json(&g.to_json()).unwrap();
         assert_eq!(loaded.node(id).unwrap().display_name(), "Portrait");
+        let sub = g.extract_subgraph(&[id]);
+        let mut copied = Graph::new();
+        let ids = copied.insert_subgraph(&sub, [0.0, 0.0]);
+        assert_eq!(copied.node(ids[0]).unwrap().display_name(), "Portrait");
         assert!(g.rename_node(id, &"x".repeat(81)).is_err());
         g.rename_node(id, "   ").unwrap();
         assert_eq!(g.node(id).unwrap().name, None);

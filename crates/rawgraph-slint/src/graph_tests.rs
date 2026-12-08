@@ -282,6 +282,10 @@ fn clicking_selects_ctrl_click_toggles_and_double_click_opens() {
     i.press(&geo, &none, on_a, Button::Left, Mods::default(), 5000);
     i.release(&geo, on_a);
     assert_eq!(i.press(&geo, &none, on_a, Button::Left, Mods::default(), 6000), Action::Select(a));
+    let body = [60.0, 40.0];
+    i.press(&geo, &none, body, Button::Left, Mods::default(), 8000);
+    i.release(&geo, body);
+    assert_eq!(i.press(&geo, &none, body, Button::Left, Mods::default(), 8200), Action::Open(a));
 }
 
 #[test]
