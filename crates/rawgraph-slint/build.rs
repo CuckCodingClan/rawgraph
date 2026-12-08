@@ -47,7 +47,7 @@ fn month_version(date: &str) -> Option<String> {
 /// Recompute the identity when HEAD moves (checkout, commit, pull). Only files that exist are watched:
 /// Cargo reruns the script on every build for a missing one.
 fn watch_git(dir: &Path) {
-    let mut watch = |p: PathBuf| {
+    let watch = |p: PathBuf| {
         if p.exists() {
             println!("cargo:rerun-if-changed={}", p.display());
         }
