@@ -719,7 +719,8 @@ fn group_rank(q: &str, label: &str, category: &str, keywords: &[&str]) -> Option
     }
 }
 
-/// The add-node list includes groups even when their ports are not known until insertion.
+/// The add-node list includes groups even when their ports are not known until insertion (tests: no recipes).
+#[cfg(test)]
 pub fn search_choices(graph: &Graph, query: &str, conn: Option<Conn>, splice: Option<Edge>, level: Option<NodeId>, custom: &[(String, String)]) -> Vec<Choice> {
     search_choices_with(graph, query, conn, splice, level, custom, &[])
 }
