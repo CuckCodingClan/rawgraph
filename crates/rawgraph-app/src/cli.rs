@@ -403,7 +403,7 @@ pub fn parse_kind(name: &str) -> Option<rawgraph_core::NodeKind> {
         "huesat" | "hsl" => return Some(NodeKind::HueSaturation),
         "bw" | "blackandwhite" => return Some(NodeKind::BlackWhite),
         "lens" => return Some(NodeKind::LensManual),
-        "tone" | "tonecurve" | "parametric" => return Some(NodeKind::ToneCurve),
+        "tone" | "tonecurve" | "parametric" => return Some(NodeKind::PointCurve),
         "develop" | "rawwb" => return Some(NodeKind::Develop),
         "curve" | "pointcurve" => return Some(NodeKind::PointCurve),
         "draw" => return Some(NodeKind::Draw),
@@ -951,7 +951,7 @@ mod tests {
     fn new_node_kinds_by_loose_name() {
         use rawgraph_core::NodeKind;
         assert_eq!(parse_kind("curve"), Some(NodeKind::PointCurve));
-        assert_eq!(parse_kind("tonecurve"), Some(NodeKind::ToneCurve));
+        assert_eq!(parse_kind("tonecurve"), Some(NodeKind::PointCurve));
         assert_eq!(parse_kind("draw"), Some(NodeKind::Draw));
         assert_eq!(parse_kind("split"), Some(NodeKind::MetadataSplit));
         assert_eq!(parse_kind("Split by Metadata"), Some(NodeKind::MetadataSplit));

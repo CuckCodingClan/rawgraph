@@ -468,7 +468,7 @@ fn search_filters_by_label_and_category_and_never_offers_output() {
     assert!(filter_kinds("zzzz-nothing").is_empty());
     let tone = filter_kinds("tone");
     assert!(tone.iter().all(|k| k.label().to_lowercase().contains("tone") || k.category().to_lowercase().contains("tone")));
-    assert!(tone.contains(&NodeKind::ToneCurve));
+    assert!(tone.contains(&NodeKind::PointCurve));
     assert_eq!(filter_kinds("  EXPOSURE ").first(), Some(&NodeKind::Exposure), "trimmed, case-insensitive");
 }
 

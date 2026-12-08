@@ -234,7 +234,7 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
                     continue;
                 }
                 // The tabs of the curves editor choose the channel.
-                if kind == NodeKind::PointCurve && name == "channel" {
+                if kind == NodeKind::PointCurve && (name == "channel" || (matches!(name, "shadows" | "darks" | "lights" | "highlights") && session.project.graph.node(id).is_some_and(|n| n.choice("curve_mode", image) == 0))) {
                     continue;
                 }
                 if kind == NodeKind::Generator && session.project.graph.node(id).is_some_and(|n| n.choice("gradient_style", image) == 1) && name == "gradient_scale_y" { continue; }
@@ -295,7 +295,7 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
 
     match kind {
         NodeKind::Generator if session.project.graph.node(id).is_some_and(|n| n.choice("type", image) == 0) => crate::gradient_editor::show(ui, session, id),
-        NodeKind::PointCurve => crate::curve_editor::show(ui, session, id),
+        NodeKind::PointCurve if session.project.graph.node(id).is_some_and(|n| n.choice("curve_mode", image) == 0) => crate::curve_editor::show(ui, session, id),
         NodeKind::Draw => crate::tool_panels::brush_section(ui, session, id),
         NodeKind::WhiteBalance => {
             ui.add_space(6.0);

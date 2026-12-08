@@ -12,6 +12,8 @@ export global EditorState {
     in property <int> kind;
 
     // ---- curve editor ----
+    in property <int> curve-mode;
+    callback curve-mode-picked(int);
     in property <int> curve-channel;
     in property <[bool]> curve-modified;
     in property <string> curve-path;

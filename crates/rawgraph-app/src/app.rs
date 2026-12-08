@@ -2673,7 +2673,7 @@ impl App {
             }
             let kind = match phase {
                 BenchPhase::Develop | BenchPhase::DevelopExposure | BenchPhase::DevelopContrast | BenchPhase::DevelopLights => Some(NodeKind::Develop),
-                BenchPhase::ToneCurve => Some(NodeKind::ToneCurve),
+                BenchPhase::ToneCurve => Some(NodeKind::PointCurve),
                 BenchPhase::CurveDrag => Some(NodeKind::PointCurve),
                 BenchPhase::HueSat => Some(NodeKind::HueSaturation),
                 BenchPhase::FilterRadius => Some(NodeKind::Blur),
@@ -2758,10 +2758,12 @@ impl App {
                 n.set_param("contrast", image, -0.3 + 0.6 * t);
             }
             BenchPhase::ToneCurve => {
+                n.set_param("curve_mode", image, 1.0);
                 n.set_param("shadows", image, -0.4 + 0.8 * t);
                 n.set_param("highlights", image, 0.4 - 0.8 * t);
             }
             BenchPhase::CurveDrag => {
+                n.set_param("curve_mode", image, 0.0);
                 let pts = vec![[0.0, 0.0], [0.25, 0.2 + 0.1 * t], [0.6, 0.55 + 0.3 * t], [1.0, 1.0]];
                 n.set_data(image, Some(rawgraph_core::NodeData::Curve(pts)));
             }

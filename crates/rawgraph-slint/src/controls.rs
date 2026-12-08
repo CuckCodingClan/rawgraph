@@ -25,7 +25,7 @@ pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> boo
         // Only the Motion kernel has a direction.
         NodeKind::Blur => name == "angle" && choice("kernel") != 3,
         // The tabs of the curves editor choose the channel.
-        NodeKind::PointCurve => name == "channel",
+        NodeKind::PointCurve => matches!(name, "channel" | "curve_mode") || (choice("curve_mode") == 0 && matches!(name, "shadows" | "darks" | "lights" | "highlights")),
         // Quality, WebP lossless, long edge / percent and the colour space follow the format and size.
         NodeKind::Export => crate::export_nodes::param_hidden(name, choice),
         _ => false,

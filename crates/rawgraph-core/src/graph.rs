@@ -35,7 +35,7 @@ use crate::stack::{group_images, group_kind, GroupSettings, ImageGroup, GROUP_MA
 /// Version 2 added the Layer and Export kinds, Source folders, curve sets and
 /// the Develop tone parameters; version 1 files still load. Version 5 added the Export "Keywords"
 /// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are.
-pub const GRAPH_FORMAT_VERSION: u32 = 6;
+pub const GRAPH_FORMAT_VERSION: u32 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -83,7 +83,6 @@ pub enum NodeKind {
     Develop,
     /// Coupled scene-linear local tone controls.
     DevelopTone,
-    ToneCurve,
     HueSaturation,
     Sharpen,
     Vignette,
@@ -460,12 +459,6 @@ const DEVELOP_PARAMS: &[ParamSpec] = &[
     plog("temperature", "Temperature", "K", 2000.0, 25000.0, 6500.0),
     p("tint", "Tint", "", -150.0, 150.0, 0.0),
 ];
-const TONE_CURVE_PARAMS: &[ParamSpec] = &[
-    p("shadows", "Shadows", "", -1.0, 1.0, 0.0),
-    p("darks", "Darks", "", -1.0, 1.0, 0.0),
-    p("lights", "Lights", "", -1.0, 1.0, 0.0),
-    p("highlights", "Highlights", "", -1.0, 1.0, 0.0),
-];
 const STABILIZE_MODES: &[&str] = &["Fix to reference", "Smoothed path"];
 const STABILIZE_REFERENCES: &[&str] = &["First image", "Middle image", "Keyframe"];
 const STABILIZE_CROPS: &[&str] = &["Uniform crop", "Mirror edges", "None"];
@@ -557,7 +550,14 @@ pub const CURVE_CHANNEL_COUNT: usize = CURVE_CHANNELS.len();
 /// Order in which the channels of a curve set are applied.
 const CURVE_APPLY_ORDER: [u8; 7] = [0, 1, 2, 3, 5, 6, 4];
 const CURVE_CHANNEL_OPTIONS: &[&str] = &CURVE_CHANNELS;
-const POINT_CURVE_PARAMS: &[ParamSpec] = &[choice("channel", "Channel", CURVE_CHANNEL_OPTIONS, 0)];
+const POINT_CURVE_PARAMS: &[ParamSpec] = &[
+    choice("channel", "Channel", CURVE_CHANNEL_OPTIONS, 0),
+    choice("curve_mode", "Mode", &["Points", "Parametric"], 0),
+    p("shadows", "Shadows", "", -1.0, 1.0, 0.0),
+    p("darks", "Darks", "", -1.0, 1.0, 0.0),
+    p("lights", "Lights", "", -1.0, 1.0, 0.0),
+    p("highlights", "Highlights", "", -1.0, 1.0, 0.0),
+];
 
 const HDR_GROUP_OPTIONS: &[&str] = &crate::stack::GROUP_RULES;
 const HDR_EXPOSURE_OPTIONS: &[&str] = &["Measured", "Metadata"];
@@ -742,7 +742,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 42] = [
+    pub const ALL: [NodeKind; 41] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
@@ -757,7 +757,6 @@ impl NodeKind {
         NodeKind::Merge,
         NodeKind::Develop,
         NodeKind::DevelopTone,
-        NodeKind::ToneCurve,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
         NodeKind::Vignette,
@@ -798,10 +797,10 @@ impl NodeKind {
     pub fn category(self) -> &'static str {
         match self {
             NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => "Input/Output",
-            NodeKind::Develop | NodeKind::DevelopTone | NodeKind::CaptureEv => "Develop",
+            NodeKind::Develop | NodeKind::CaptureEv => "Develop",
             NodeKind::Exposure
+            | NodeKind::DevelopTone
             | NodeKind::Contrast
-            | NodeKind::ToneCurve
             | NodeKind::PointCurve => "Tone",
             NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
             NodeKind::ColorWheels | NodeKind::Lut => "Colour",
@@ -830,7 +829,6 @@ impl NodeKind {
             NodeKind::Merge => "Merge",
             NodeKind::Develop => "White Balance",
             NodeKind::DevelopTone => "Tone",
-            NodeKind::ToneCurve => "Parametric Curve",
             NodeKind::HueSaturation => "Hue / Saturation",
             NodeKind::Sharpen => "Sharpen",
             NodeKind::Vignette => "Vignette",
@@ -883,7 +881,6 @@ impl NodeKind {
             NodeKind::MetadataFilter => METADATA_FILTER_PARAMS,
             NodeKind::Develop => DEVELOP_PARAMS,
             NodeKind::DevelopTone => DEVELOP_TONE_PARAMS,
-            NodeKind::ToneCurve => TONE_CURVE_PARAMS,
             NodeKind::HueSaturation => HUE_SATURATION_PARAMS,
             NodeKind::Sharpen => SHARPEN_PARAMS,
             NodeKind::Vignette => VIGNETTE_PARAMS,
@@ -1853,6 +1850,7 @@ impl Graph {
     pub fn supported_parameter_inputs(kind: NodeKind) -> &'static [&'static str] {
         match kind {
             NodeKind::DevelopTone => &["highlights", "shadows", "whites", "blacks"],
+            NodeKind::PointCurve => &["shadows", "darks", "lights", "highlights"],
             NodeKind::Exposure => &["ev"],
             NodeKind::Contrast | NodeKind::Sharpen => &["amount"],
             NodeKind::Saturation => &["vibrance", "amount"],
@@ -2939,7 +2937,7 @@ impl Graph {
 }
 
 /// Bumped whenever the serialized sub-graph layout changes incompatibly.
-pub const SUBGRAPH_FORMAT_VERSION: u32 = 5;
+pub const SUBGRAPH_FORMAT_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SubNode {
@@ -3696,13 +3694,13 @@ mod tests {
 
     const NEW_KINDS: [NodeKind; 8] = [
         NodeKind::Develop,
-        NodeKind::ToneCurve,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
         NodeKind::Vignette,
         NodeKind::BlackWhite,
         NodeKind::LensManual,
         NodeKind::Transform,
+        NodeKind::PointCurve,
     ];
 
     /// (name, min, max, default) of every parameter of `kind`.
@@ -3723,8 +3721,8 @@ mod tests {
         assert_eq!(table(d).len(), 3, "wb, temperature, tint only");
 
         assert_eq!(
-            table(NodeKind::ToneCurve),
-            ["shadows", "darks", "lights", "highlights"].map(|n| (n, -1.0, 1.0, 0.0)).to_vec()
+            table(NodeKind::PointCurve)[2..],
+            ["shadows", "darks", "lights", "highlights"].map(|n| (n, -1.0, 1.0, 0.0))
         );
     }
 
@@ -3794,7 +3792,6 @@ mod tests {
     fn labels_defaults_and_categories_of_every_kind() {
         let labels = [
             (NodeKind::Develop, "White Balance", "Develop"),
-            (NodeKind::ToneCurve, "Parametric Curve", "Tone"),
             (NodeKind::HueSaturation, "Hue / Saturation", "Colour"),
             (NodeKind::Sharpen, "Sharpen", "Detail"),
             (NodeKind::Vignette, "Vignette", "Effects"),
@@ -3831,7 +3828,7 @@ mod tests {
             (NodeKind::VirtualWebcam, "Virtual Webcam", "Input/Output"),
             (NodeKind::Grain, "Grain", "Effects"),
             (NodeKind::Stabilize, "Stabilize", "Geometry"),
-            (NodeKind::DevelopTone, "Tone", "Develop"),
+            (NodeKind::DevelopTone, "Tone", "Tone"),
             (NodeKind::Dehaze, "Dehaze", "Detail"),
             (NodeKind::TimelapseSource, "Timelapse Source", "Input/Output"),
             (NodeKind::Timelapse, "Timelapse", "Collection"),
@@ -3985,7 +3982,7 @@ mod tests {
         assert!(load(NodeKind::Develop, "wb", json!(7)).is_ok());
         assert_eq!(WB_PRESETS.len(), WB_OPTIONS.len());
         assert!(WB_PRESETS.iter().zip(WB_OPTIONS).all(|(p, o)| p.0 == *o));
-        assert_rejected(load(NodeKind::ToneCurve, "darks", json!(-1.5)), "outside -1..1");
+        assert_rejected(load(NodeKind::PointCurve, "darks", json!(-1.5)), "outside -1..1");
         assert_rejected(load(NodeKind::HueSaturation, "magenta_l", json!(1.01)), "outside -1..1");
         assert_rejected(load(NodeKind::Sharpen, "radius", json!(0.01)), "outside 0.05..2");
         assert_rejected(load(NodeKind::Sharpen, "amount", json!(3.1)), "outside 0..3");
@@ -4435,6 +4432,9 @@ mod tests {
             ParamKind::Choice(&["Luminance", "Red", "Green", "Blue", "Sat vs Sat", "Hue vs Hue", "Hue vs Sat"])
         );
         assert_eq!(ch.default, 0.0);
+        let mode = c.param_spec("curve_mode").unwrap();
+        assert_eq!(mode.kind, ParamKind::Choice(&["Points", "Parametric"]));
+        assert_eq!(mode.default, 0.0);
         assert_eq!(default_curve(), NodeData::Curve(vec![[0.0, 0.0], [1.0, 1.0]]));
         let mut g = Graph::new();
         let curve_node = g.add_node(c, [0.0, 0.0]);
@@ -4453,7 +4453,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 42);
+        assert_eq!(NodeKind::ALL.len(), 41);
     }
 
     #[test]
