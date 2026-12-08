@@ -242,7 +242,7 @@ fn handles_need_the_node_selected_and_in_the_viewed_chain() {
     assert!(!v.painted_handles());
     // Selected, but the viewer is pinned to a node outside its chain.
     v.s.selected_node = Some(v.node);
-    let other = v.s.project.graph.nodes().find(|n| n.kind == NodeKind::Saturation).unwrap().id;
+    let other = v.s.project.graph.nodes().find(|n| n.kind == NodeKind::HueSaturation).unwrap().id;
     v.s.viewed_node = Some(other);
     v.set_frame(other);
     v.frame(vec![]);
@@ -250,7 +250,7 @@ fn handles_need_the_node_selected_and_in_the_viewed_chain() {
     assert_eq!(v.s.project.graph, before, "a pinned unrelated stage shows no handles");
     assert!(node_frame(&v.s, v.node, [FRAME_W, FRAME_H], Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0))).is_none());
     // Downstream through a non-geometry node: handles work on the viewed picture.
-    let sat = v.s.project.graph.add_node(NodeKind::Saturation, [0.0, 0.0]);
+    let sat = v.s.project.graph.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
     v.s.project.graph.connect(v.node, sat, 0).unwrap();
     v.s.viewed_node = Some(sat);
     v.set_frame(sat);

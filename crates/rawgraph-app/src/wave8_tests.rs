@@ -134,9 +134,9 @@ fn set_curve(c: &mut Node, channel: u8, points: Vec<[f32; 2]>) {
 #[test]
 fn presence_vibrance_and_saturation_run_on_the_gpu_like_on_the_cpu() {
     for (vibrance, amount) in [(0.6, 1.0), (-0.5, 1.0), (0.0, 1.4), (0.45, 0.8)] {
-        let (g, out) = chain_of(NodeKind::Saturation, |p, _| {
+        let (g, out) = chain_of(NodeKind::HueSaturation, |p, _| {
             assert!(p.set_param("vibrance", IMG, vibrance));
-            assert!(p.set_param("amount", IMG, amount));
+            assert!(p.set_param("saturation", IMG, amount));
         });
         if let Some((worst, _)) = gpu_vs_cpu(&g, out, false) {
             assert!(worst <= 1, "vibrance {vibrance} saturation {amount}: largest difference {worst}");

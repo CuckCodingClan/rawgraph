@@ -325,7 +325,7 @@ mod tests {
     fn develop_group_has_one_section_per_published_node() {
         let (g, group) = develop();
         let rows = rows(&g, group, IMG, &GroupUi::default());
-        assert_eq!(headers(&rows), ["White Balance", "Exposure", "Contrast", "Tone", "Clarity / Texture", "Presence", "Curves", "Hue / Saturation", "Sharpen", "Noise Reduction", "Lens Correction"]);
+        assert_eq!(headers(&rows), ["White Balance", "Exposure", "Contrast", "Tone", "Clarity / Texture", "Curves", "Colour", "Sharpen", "Noise Reduction", "Lens Correction"]);
         // The Exposure section carries exactly that node's own Controls.
         let exposure: Vec<_> = rows.iter().skip_while(|r| r.label != "Exposure").skip(1).take_while(|r| r.kind != Kind::Header).collect();
         assert!(!exposure.is_empty() && exposure.iter().all(|r| r.kind == Kind::Param));

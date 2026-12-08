@@ -11,7 +11,7 @@ fn develop_preset_copies_ordered_chain_and_publishes_all_parameters() {
     let group = graph.insert_macro(&preset, [10.0, 20.0]).unwrap();
     let def = graph.node(group).unwrap().group().unwrap();
     let kinds = [NodeKind::Develop, NodeKind::Exposure, NodeKind::Contrast, NodeKind::DevelopTone,
-        NodeKind::Clarity, NodeKind::Saturation, NodeKind::PointCurve, NodeKind::HueSaturation,
+        NodeKind::Clarity, NodeKind::PointCurve, NodeKind::HueSaturation,
         NodeKind::Sharpen, NodeKind::NoiseReduction, NodeKind::LensManual];
     assert_eq!(def.members.len(), kinds.len());
     for (id, kind) in def.members.iter().zip(kinds) {
@@ -69,7 +69,7 @@ fn chain() -> Chain {
     let dev = g.add_node(NodeKind::Develop, [220.0, 0.0]);
     let exp = g.add_node(NodeKind::Exposure, [440.0, 10.0]);
     let con = g.add_node(NodeKind::Contrast, [660.0, 20.0]);
-    let sat = g.add_node(NodeKind::Saturation, [880.0, 30.0]);
+    let sat = g.add_node(NodeKind::HueSaturation, [880.0, 30.0]);
     let out = g.add_node(NodeKind::Output, [1100.0, 0.0]);
     for (a, b) in [(src, dev), (dev, exp), (exp, con), (con, sat), (sat, out)] {
         g.connect(a, b, 0).unwrap();
@@ -350,7 +350,7 @@ fn publishing_and_unpublishing_parameters() {
     assert_eq!(group_of(&g, grp).published[j].label, "Punch");
     assert!(g.publish_param(grp, c.exp, "ev", None).is_err(), "twice");
     assert!(g.publish_param(grp, c.exp, "nonsense", None).is_err());
-    assert!(g.publish_param(grp, c.sat, "amount", None).is_err(), "not inside the group");
+    assert!(g.publish_param(grp, c.sat, "saturation", None).is_err(), "not inside the group");
     assert!(g.publish_param(c.exp, c.exp, "ev", None).is_err(), "not a group");
     assert_eq!(g.published_index(grp, c.con, "amount"), Some(j));
     g.rename_published(grp, j, "Contrast boost").unwrap();
@@ -406,7 +406,7 @@ fn published_parameters_survive_grouping_and_ungrouping_around_them() {
     let published = group_of(&g, inner).published.clone();
     let outer = g.group_nodes(&[inner, c.sat], "Outer").unwrap();
     assert_eq!(group_of(&g, inner).published, published);
-    g.publish_param(outer, c.sat, "amount", None).unwrap();
+    g.publish_param(outer, c.sat, "saturation", None).unwrap();
     g.ungroup(outer).unwrap();
     assert_eq!(group_of(&g, inner).published, published, "the nested group keeps what it published");
     g.check_groups().unwrap();
@@ -557,7 +557,7 @@ fn invalid_group_structures_are_rejected_on_load() {
     rejects(|d, grp, ids| gnode(d, grp)["group"]["members"].as_array_mut().unwrap().push(ids.exp.0.into()), "twice");
     rejects(|d, grp, _| gnode(d, grp)["group"]["members"].as_array_mut().unwrap().push(grp.0.into()), "contains itself");
     rejects(|d, grp, _| gnode(d, grp)["group"]["label"] = "".into(), "name is empty");
-    rejects(|d, grp, ids| gnode(d, grp)["group"]["published"] = serde_json::json!([{"label": "x", "node": ids.sat.0, "param": "amount"}]), "published parameter");
+    rejects(|d, grp, ids| gnode(d, grp)["group"]["published"] = serde_json::json!([{"label": "x", "node": ids.sat.0, "param": "saturation"}]), "published parameter");
     rejects(|d, grp, ids| gnode(d, grp)["group"]["published"] = serde_json::json!([{"label": "x", "node": ids.exp.0, "param": "nope"}]), "published parameter");
     rejects(|d, grp, ids| { let p = serde_json::json!({"label": "x", "node": ids.exp.0, "param": "ev"}); gnode(d, grp)["group"]["published"] = serde_json::json!([p.clone(), p]); }, "is published twice");
     rejects(|d, grp, _| { gnode(d, grp).as_object_mut().unwrap().remove("group"); }, "group definition");
@@ -837,7 +837,7 @@ fn damaged_groups_in_project_files_are_repaired_not_refused() {
         let g = &mut gnode(d, grp)["group"];
         g["inputs"][0]["port"] = 9.into();
         g["members"].as_array_mut().unwrap().extend([serde_json::json!(777), ids.exp.0.into(), grp.0.into()]);
-        g["published"] = serde_json::json!([{"label": "x", "node": ids.sat.0, "param": "amount"}, {"label": "y", "node": ids.exp.0, "param": "nope"}]);
+        g["published"] = serde_json::json!([{"label": "x", "node": ids.sat.0, "param": "saturation"}, {"label": "y", "node": ids.exp.0, "param": "nope"}]);
     });
     assert!(notes.iter().any(|n| n.contains("dropped invalid members")), "{notes:?}");
     assert!(notes.iter().any(|n| n.contains("ports")), "{notes:?}");

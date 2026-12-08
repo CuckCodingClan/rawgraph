@@ -2108,7 +2108,7 @@ mod tests {
         g.connect(exp, b, 0).unwrap();
         g.connect(a, c, 0).unwrap();
         g.connect(b, c, 1).unwrap();
-        let ins = g.add_node(NodeKind::Saturation, [insert_x, 400.0]);
+        let ins = g.add_node(NodeKind::HueSaturation, [insert_x, 400.0]);
         (g, src, exp, a, c, ins)
     }
 
@@ -3300,7 +3300,7 @@ mod tests {
     /// Source -> Exposure -> Contrast -> Saturation -> Output in a row, 300 apart.
     fn chain_graph() -> (Graph, [NodeId; 5]) {
         let mut g = Graph::new();
-        let kinds = [NodeKind::Source, NodeKind::Exposure, NodeKind::Contrast, NodeKind::Saturation, NodeKind::Output];
+        let kinds = [NodeKind::Source, NodeKind::Exposure, NodeKind::Contrast, NodeKind::HueSaturation, NodeKind::Output];
         let ids: Vec<NodeId> = kinds.iter().enumerate().map(|(i, k)| g.add_node(*k, [i as f32 * 300.0, 40.0 + i as f32 * 8.0])).collect();
         for w in ids.windows(2) {
             g.connect(w[0], w[1], 0).unwrap();

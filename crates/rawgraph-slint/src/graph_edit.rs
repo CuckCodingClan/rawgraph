@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn insert_on_wire_splices_the_node_in() {
         let (mut g, [a, b, c]) = chain();
-        let n = g.add_node(NodeKind::Saturation, [100.0, 0.0]);
+        let n = g.add_node(NodeKind::HueSaturation, [100.0, 0.0]);
         let edge = *g.edges().iter().find(|e| e.from == a && e.to == b).unwrap();
         insert_on_wire(&mut g, edge, n).unwrap();
         assert!(g.edges().iter().any(|e| e.from == a && e.to == n));

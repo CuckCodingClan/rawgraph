@@ -69,7 +69,6 @@ pub enum NodeKind {
     CaptureEv,
     Exposure,
     WhiteBalance,
-    Saturation,
 
     Blur,
     Output,
@@ -341,10 +340,6 @@ const WHITE_BALANCE_PARAMS: &[ParamSpec] = &[
     p("temp", "Temperature shift", "mired", -150.0, 150.0, 0.0),
     p("tint", "Tint shift", "", -100.0, 100.0, 0.0),
 ];
-const SATURATION_PARAMS: &[ParamSpec] = &[
-    p("vibrance", "Vibrance", "", -1.0, 1.0, 0.0),
-    p("amount", "Saturation", "x", 0.0, 2.0, 1.0),
-];
 // Radius as per-mille of the long edge, so preview and export agree.
 const BLUR_PARAMS: &[ParamSpec] = &[
     plog("radius", "Radius", "\u{2030} of long edge", 0.0, 1000.0, 5.0),
@@ -488,6 +483,8 @@ const GRAIN_PARAMS: &[ParamSpec] = &[
     p("seed", "Seed", "", 0.0, 65535.0, 0.0),
 ];
 const HUE_SATURATION_PARAMS: &[ParamSpec] = &[
+    p("vibrance", "Vibrance", "", -1.0, 1.0, 0.0),
+    p("saturation", "Saturation", "x", 0.0, 2.0, 1.0),
     p("red_h", "Red hue", "", -1.0, 1.0, 0.0),
     p("red_s", "Red saturation", "", -1.0, 1.0, 0.0),
     p("red_l", "Red luminance", "", -1.0, 1.0, 0.0),
@@ -742,12 +739,11 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 41] = [
+    pub const ALL: [NodeKind; 40] = [
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
         NodeKind::WhiteBalance,
-        NodeKind::Saturation,
 
         NodeKind::Blur,
         NodeKind::Output,
@@ -802,7 +798,7 @@ impl NodeKind {
             | NodeKind::DevelopTone
             | NodeKind::Contrast
             | NodeKind::PointCurve => "Tone",
-            NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
+            NodeKind::WhiteBalance | NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
             NodeKind::ColorWheels | NodeKind::Lut => "Colour",
             NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity | NodeKind::Dehaze => "Detail",
             NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize => "Geometry",
@@ -819,7 +815,6 @@ impl NodeKind {
             NodeKind::CaptureEv => "Capture EV",
             NodeKind::Exposure => "Exposure",
             NodeKind::WhiteBalance => "WB Shift (relative)",
-            NodeKind::Saturation => "Presence",
 
             NodeKind::Blur => "Filter",
             NodeKind::Output => "Output",
@@ -829,7 +824,7 @@ impl NodeKind {
             NodeKind::Merge => "Merge",
             NodeKind::Develop => "White Balance",
             NodeKind::DevelopTone => "Tone",
-            NodeKind::HueSaturation => "Hue / Saturation",
+            NodeKind::HueSaturation => "Colour",
             NodeKind::Sharpen => "Sharpen",
             NodeKind::Vignette => "Vignette",
             NodeKind::BlackWhite => "Black & White",
@@ -873,7 +868,6 @@ impl NodeKind {
             NodeKind::CaptureEv => CAPTURE_EV_PARAMS,
             NodeKind::Exposure => EXPOSURE_PARAMS,
             NodeKind::WhiteBalance => WHITE_BALANCE_PARAMS,
-            NodeKind::Saturation => SATURATION_PARAMS,
 
             NodeKind::Blur => BLUR_PARAMS,
             NodeKind::Contrast => CONTRAST_PARAMS,
@@ -1853,7 +1847,7 @@ impl Graph {
             NodeKind::PointCurve => &["shadows", "darks", "lights", "highlights"],
             NodeKind::Exposure => &["ev"],
             NodeKind::Contrast | NodeKind::Sharpen => &["amount"],
-            NodeKind::Saturation => &["vibrance", "amount"],
+            NodeKind::HueSaturation => &["vibrance", "saturation"],
             NodeKind::Blur => &["radius", "direction"],
             _ => &[],
         }
@@ -3287,7 +3281,7 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
-        let sat = g.add_node(NodeKind::Saturation, [0.0, 0.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
         let mask = g.add_node(NodeKind::Generator, [0.0, 0.0]);
         let blur = g.add_node(NodeKind::Blur, [0.0, 0.0]);
         let out = g.add_node(NodeKind::Output, [0.0, 0.0]);
@@ -3370,13 +3364,13 @@ mod tests {
     #[test]
     fn set_param_clamps_and_rejects_unknown_names() {
         let mut g = Graph::new();
-        let id = g.add_node(NodeKind::Saturation, [0.0, 0.0]);
+        let id = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
         let n = g.node_mut(id).unwrap();
-        assert_eq!(n.param("amount", A), 1.0);
-        assert!(n.set_param("amount", A, 99.0));
-        assert_eq!(n.param("amount", A), 2.0);
-        assert!(n.set_param("amount", A, f32::NAN));
-        assert_eq!(n.param("amount", A), 1.0);
+        assert_eq!(n.param("saturation", A), 1.0);
+        assert!(n.set_param("saturation", A, 99.0));
+        assert_eq!(n.param("saturation", A), 2.0);
+        assert!(n.set_param("saturation", A, f32::NAN));
+        assert_eq!(n.param("saturation", A), 1.0);
         assert!(!n.set_param("nope", A, 1.0));
     }
 
@@ -3445,7 +3439,7 @@ mod tests {
         let cap = g.add_node(NodeKind::CaptureEv, [1.0, 0.0]);
         let exp = g.add_node(NodeKind::Exposure, [2.0, 0.0]);
         let wb = g.add_node(NodeKind::WhiteBalance, [3.0, 0.0]);
-        let sat = g.add_node(NodeKind::Saturation, [4.0, 0.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [4.0, 0.0]);
         let mask = g.add_node(NodeKind::Generator, [4.0, 1.0]);
         let blur = g.add_node(NodeKind::Blur, [5.0, 0.0]);
         let out = g.add_node(NodeKind::Output, [6.0, 0.0]);
@@ -3457,8 +3451,8 @@ mod tests {
         g.node_mut(exp).unwrap().set_param("ev", A, 1.5);
         let n = g.node_mut(sat).unwrap();
         n.mode = Mode::Individual;
-        n.set_param("amount", A, 1.7);
-        n.set_param("amount", B, 99.0); // clamped to the range
+        n.set_param("saturation", A, 1.7);
+        n.set_param("saturation", B, 99.0); // clamped to the range
         g.node_mut(blur).unwrap().set_param("radius", A, f32::NAN); // stored as the default
         g
     }
@@ -3547,7 +3541,7 @@ mod tests {
     fn load_rejects_out_of_range_and_non_finite_parameter_values() {
         let r = load_edited(|v| v["nodes"]["3"]["all"]["ev"] = serde_json::json!(6.5));
         assert_rejected(r, "outside -6..6");
-        let r = load_edited(|v| v["nodes"]["5"]["individual"]["1"]["amount"] = serde_json::json!(-0.5));
+        let r = load_edited(|v| v["nodes"]["5"]["individual"]["1"]["saturation"] = serde_json::json!(-0.5));
         assert_rejected(r, "outside 0..2");
         // null is not a number at all; 1e39 overflows f32 to infinity.
         let r = load_edited(|v| v["nodes"]["3"]["all"]["ev"] = serde_json::Value::Null);
@@ -3605,7 +3599,7 @@ mod tests {
             NodeKind::CaptureEv,
             NodeKind::Exposure,
             NodeKind::WhiteBalance,
-            NodeKind::Saturation,
+            NodeKind::HueSaturation,
         ] {
             for spec in kind.params() {
                 assert_eq!((spec.kind, spec.logarithmic), (ParamKind::Continuous, false), "{}", spec.name);
@@ -3729,14 +3723,15 @@ mod tests {
     #[test]
     fn hue_saturation_has_eighteen_band_parameters_in_order() {
         let t = table(NodeKind::HueSaturation);
-        assert_eq!(t.len(), 18);
+        assert_eq!(t.len(), 20);
+        assert_eq!(&t[..2], &[("vibrance", -1.0, 1.0, 0.0), ("saturation", 0.0, 2.0, 1.0)]);
         let mut names = Vec::new();
         for band in ["red", "yellow", "green", "cyan", "blue", "magenta"] {
             for ch in ["h", "s", "l"] {
                 names.push(format!("{band}_{ch}"));
             }
         }
-        for (spec, name) in t.iter().zip(&names) {
+        for (spec, name) in t[2..].iter().zip(&names) {
             assert_eq!((spec.0, spec.1, spec.2, spec.3), (name.as_str(), -1.0, 1.0, 0.0));
         }
     }
@@ -3792,7 +3787,7 @@ mod tests {
     fn labels_defaults_and_categories_of_every_kind() {
         let labels = [
             (NodeKind::Develop, "White Balance", "Develop"),
-            (NodeKind::HueSaturation, "Hue / Saturation", "Colour"),
+            (NodeKind::HueSaturation, "Colour", "Colour"),
             (NodeKind::Sharpen, "Sharpen", "Detail"),
             (NodeKind::Vignette, "Vignette", "Effects"),
             (NodeKind::BlackWhite, "Black & White", "Colour"),
@@ -3804,7 +3799,6 @@ mod tests {
             (NodeKind::Exposure, "Exposure", "Tone"),
             (NodeKind::Contrast, "Contrast", "Tone"),
             (NodeKind::WhiteBalance, "WB Shift (relative)", "Colour"),
-            (NodeKind::Saturation, "Presence", "Colour"),
             (NodeKind::NoiseReduction, "Noise Reduction", "Detail"),
             (NodeKind::Blur, "Filter", "Detail"),
             (NodeKind::PixelSort, "Pixel Sort", "Effects"),
@@ -4293,13 +4287,13 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let exp = g.add_node(NodeKind::Exposure, [1.0, 0.0]);
-        let sat = g.add_node(NodeKind::Saturation, [2.0, 0.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [2.0, 0.0]);
         g.connect(src, exp, 0).unwrap();
         g.connect(exp, sat, 0).unwrap();
         g.node_mut(exp).unwrap().set_param("ev", A, 1.0);
         let n = g.node_mut(sat).unwrap();
         n.mode = Mode::Individual;
-        n.set_param("amount", ImageId(4), 1.5);
+        n.set_param("saturation", ImageId(4), 1.5);
         assert_eq!(loaded, g);
         assert_eq!(loaded.edges()[0].from_port, 0);
         // Old features serialize without any of the new keys.
@@ -4804,7 +4798,7 @@ mod tests {
         let split = split_node(&mut g, src, &[("low", 0.0, 100.0), ("high", 400.0, 1000.0)]);
         let low = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         let high = g.add_node(NodeKind::Contrast, [0.0, 0.0]);
-        let rest = g.add_node(NodeKind::Saturation, [0.0, 0.0]);
+        let rest = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
         let undefined = g.add_node(NodeKind::Blur, [0.0, 0.0]);
         let out = g.add_node(NodeKind::Output, [0.0, 0.0]);
         g.connect_ports(split, 0, low, 0).unwrap();
@@ -4898,14 +4892,14 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let exp = g.add_node(NodeKind::Exposure, [10.0, 0.0]);
-        let sat = g.add_node(NodeKind::Saturation, [20.0, 0.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [20.0, 0.0]);
         let brush = g.add_node(NodeKind::Draw, [20.0, 10.0]);
         let out = g.add_node(NodeKind::Output, [30.0, 0.0]);
         let split = g.add_node(NodeKind::MetadataSplit, [10.0, 20.0]);
         let con = g.add_node(NodeKind::Contrast, [20.0, 20.0]);
         g.connect(src, exp, 0).unwrap();
         g.connect(exp, sat, 0).unwrap();
-        let amount = g.expose_parameter(sat, "amount", PortType::Images).unwrap();
+        let amount = g.expose_parameter(sat, "saturation", PortType::Images).unwrap();
         g.connect(brush, sat, amount).unwrap();
         g.connect(sat, out, 0).unwrap();
         g.connect(exp, split, 0).unwrap();
@@ -4913,9 +4907,9 @@ mod tests {
         g.node_mut(exp).unwrap().set_param("ev", A, 1.5);
         // Saturation: All value 1.2 plus a per-image value for A.
         let n = g.node_mut(sat).unwrap();
-        n.set_param("amount", A, 1.2);
+        n.set_param("saturation", A, 1.2);
         n.mode = Mode::Individual;
-        n.set_param("amount", A, 1.8);
+        n.set_param("saturation", A, 1.8);
         // Draw: All data plus strokes for A.
         let n = g.node_mut(brush).unwrap();
         n.mode = Mode::All;
@@ -4935,7 +4929,7 @@ mod tests {
         assert!(!sub.is_empty());
         assert_eq!(
             sub.kinds(),
-            vec![NodeKind::Exposure, NodeKind::Saturation, NodeKind::Draw, NodeKind::MetadataSplit, NodeKind::Contrast]
+            vec![NodeKind::Exposure, NodeKind::HueSaturation, NodeKind::Draw, NodeKind::MetadataSplit, NodeKind::Contrast]
         );
 
         let mut target = Graph::new();
@@ -4962,7 +4956,7 @@ mod tests {
         assert_eq!(target.node(exp).unwrap().param("ev", B), 1.5, "All values come along");
         let n = target.node(sat).unwrap();
         assert_eq!(n.mode, Mode::Individual, "the mode is kept");
-        assert_eq!(n.param("amount", A), 1.2, "the All value comes along, the per-image one does not");
+        assert_eq!(n.param("saturation", A), 1.2, "the All value comes along, the per-image one does not");
         assert!(!n.has_individual(A));
         let n = target.node(brush).unwrap();
         assert_eq!(n.mode, Mode::Individual);
@@ -4986,7 +4980,7 @@ mod tests {
         assert_eq!(ids.len(), 3);
         assert!(ids.iter().all(|id| !before.contains(id)), "fresh ids");
         assert_eq!(ids, vec![NodeId(8), NodeId(9), NodeId(10)]);
-        assert_eq!(g.node(ids[0]).unwrap().kind, NodeKind::Saturation, "the order of the extraction call");
+        assert_eq!(g.node(ids[0]).unwrap().kind, NodeKind::HueSaturation, "the order of the extraction call");
         assert_eq!(g.node(ids[0]).unwrap().pos, [120.0, 50.0]);
         assert_eq!(g.node(ids[1]).unwrap().pos, [110.0, 50.0]);
         assert_eq!(g.node(ids[2]).unwrap().pos, [120.0, 60.0]);
@@ -5065,7 +5059,7 @@ mod tests {
         parse_err(load(&|v| v["nodes"][0]["kind"] = json!("Teleporter")), "Teleporter");
         parse_err(load(&|v| v["nodes"][0]["all"]["ev"] = json!(9.0)), "outside -6..6");
         parse_err(load(&|v| v["nodes"][0]["all"]["nope"] = json!(1.0)), "unknown parameter");
-        parse_err(load(&|v| v["nodes"][1]["all"]["amount"] = json!(-1.0)), "outside 0..2");
+        parse_err(load(&|v| v["nodes"][1]["all"]["saturation"] = json!(-1.0)), "outside 0..2");
         parse_err(load(&|v| v["edges"][0]["to"] = json!(40)), "has 5 nodes");
         parse_err(load(&|v| v["edges"][0]["to_port"] = json!(9)), "has no input 9");
         parse_err(load(&|v| v["edges"][0]["from_port"] = json!(3)), "no output port 3");

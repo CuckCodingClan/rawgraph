@@ -65,6 +65,65 @@ fn consumer_doc(consumer: &str, params: Value, masks: Vec<Value>, edges: &[(u64,
 }
 
 #[test]
+fn catalog_migrates_presence_all_individual_and_input() {
+    let mut presence = node(2, "Saturation", json!({"vibrance": 0.4, "amount": 1.5}));
+    presence["mode"] = json!("Individual");
+    presence["individual"] = json!({"1": {"amount": 0.7}});
+    presence["exposed_inputs"] = json!([{"parameter": "amount", "ty": "Images"}]);
+    let text = doc_v(6, vec![node(1, "Source", json!({})), presence, node(3, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (g, notes) = load(&text);
+    let colour = n(&g, 2);
+    assert_eq!(colour.kind, NodeKind::HueSaturation);
+    assert_eq!(colour.param("vibrance", A), 0.4);
+    assert_eq!(colour.param("saturation", A), 0.7);
+    assert_eq!(colour.param("saturation", ImageId(2)), 1.5);
+    assert_eq!(exposed(&g, 2), ["saturation"]);
+    assert_eq!(notes, ["Node 2 \"Presence\" became \"Colour\""]);
+}
+
+#[test]
+fn catalog_migrates_published_presence_parameter() {
+    let mut g = Graph::new();
+    let colour = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
+    let group = g.group_nodes(&[colour], "Group").unwrap();
+    g.publish_param(group, colour, "saturation", Some("Saturation")).unwrap();
+    let mut doc: Value = serde_json::from_str(&g.to_json()).unwrap();
+    doc["format_version"] = json!(6);
+    doc["nodes"][colour.0.to_string()]["kind"] = json!("Saturation");
+    doc["nodes"][group.0.to_string()]["group"]["published"][0]["param"] = json!("amount");
+    let (loaded, notes) = load(&doc.to_string());
+    let published = &loaded.node(group).unwrap().group().unwrap().published[0];
+    assert_eq!(published.param.as_deref(), Some("saturation"));
+    assert_eq!(published.label, "Saturation");
+    assert_eq!(notes, [format!("Node {} \"Presence\" became \"Colour\"", colour.0)]);
+}
+
+#[test]
+fn catalog_migrates_subgraph_group_publication() {
+    let mut g = Graph::new();
+    let colour = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
+    let group = g.group_nodes(&[colour], "Group").unwrap();
+    g.publish_param(group, colour, "saturation", Some("Saturation")).unwrap();
+    let sub = g.extract_subgraph(&[group]);
+    let mut doc: Value = serde_json::from_str(&sub.to_json()).unwrap();
+    doc["format_version"] = json!(5);
+    let nodes = doc["nodes"].as_array_mut().unwrap();
+    let index = nodes.iter().position(|n| n["kind"] == "HueSaturation").unwrap();
+    nodes[index]["kind"] = json!("Saturation");
+    for node in nodes.iter_mut() {
+        if let Some(entries) = node.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) {
+            for entry in entries { entry["param"] = json!("amount"); }
+        }
+    }
+    let (loaded, notes) = Subgraph::from_json_with_notes(&doc.to_string()).unwrap();
+    assert_eq!(notes.len(), 1);
+    let mut target = Graph::new();
+    let ids = target.insert_subgraph(&loaded, [0.0, 0.0]);
+    let published = &target.node(ids[0]).unwrap().group().unwrap().published[0];
+    assert_eq!(published.param.as_deref(), Some("saturation"));
+}
+
+#[test]
 fn catalog_migrates_parametric_curve_with_individual_and_exposure() {
     let mut curve = node(2, "ToneCurve", json!({"shadows": 0.4, "darks": -0.2, "lights": 0.1, "highlights": -0.3}));
     curve["mode"] = json!("Individual");
@@ -141,8 +200,13 @@ fn every_old_mask_port_becomes_an_exposed_input_of_the_same_parameter() {
         let source = if param == "direction" { node(3, "Source", json!({})) } else { node(3, "GradientMask", json!({})) };
         let nodes = vec![node(1, "Source", json!({})), node(2, kind, json!({})), node(9, "Output", json!({})), source];
         let (g, notes) = load(&doc(nodes, &[(1, 0, 2, 0), (2, 0, 9, 0), (3, 0, 2, port)]));
-        assert!(notes.is_empty(), "{kind} {param}: {notes:?}");
-        assert_eq!(exposed(&g, 2), [param], "{kind} port {port}");
+        if kind == "Saturation" {
+            assert_eq!(notes, ["Node 2 \"Presence\" became \"Colour\""]);
+        } else {
+            assert!(notes.is_empty(), "{kind} {param}: {notes:?}");
+        }
+        let expected = if kind == "Saturation" { "saturation" } else { param };
+        assert_eq!(exposed(&g, 2), [expected], "{kind} port {port}");
         assert!(has_edge(&g, 3, 2, 1), "{kind} {param}: first exposed slot is port 1");
         assert!(g.validate().is_empty(), "{kind} {param}: {:?}", g.validate());
     }
@@ -321,7 +385,7 @@ fn hue_mask_is_removed_and_the_slider_applies_everywhere() {
     let (g, notes) = load(&doc(nodes, &[(1, 0, 2, 0), (2, 0, 9, 0), (1, 0, 3, 0), (3, 0, 4, 0), (4, 0, 2, 1)]));
     assert!(g.node(NodeId(3)).is_none() && g.node(NodeId(4)).is_none(), "the dependent adjust goes too");
     assert!(exposed(&g, 2).is_empty());
-    assert_eq!(n(&g, 2).param("amount", A), 1.5);
+    assert_eq!(n(&g, 2).param("saturation", A), 1.5);
     assert!(notes.iter().any(|t| t.starts_with("Hue Mask (node 3):") && t.contains("no equivalent")), "{notes:?}");
     assert!(notes.iter().any(|t| t.starts_with("Mask Adjust (node 4):")), "{notes:?}");
     assert!(notes.iter().any(|t| t.starts_with("Saturation (node 2):") && t.contains("slider now applies everywhere")), "{notes:?}");
@@ -663,7 +727,7 @@ fn version_1_sub_graphs_with_masks_migrate_and_paste() {
     .to_string();
     let (sub, notes) = Subgraph::from_json_with_notes(&text).unwrap();
     assert!(notes.iter().any(|t| t.starts_with("Hue Mask")), "{notes:?}");
-    assert_eq!(sub.kinds(), vec![NodeKind::Exposure, NodeKind::Generator, NodeKind::Saturation]);
+    assert_eq!(sub.kinds(), vec![NodeKind::Exposure, NodeKind::Generator, NodeKind::HueSaturation]);
     let mut g = Graph::new();
     let ids = g.insert_subgraph(&sub, [0.0, 0.0]);
     assert_eq!(ids.len(), 3);
