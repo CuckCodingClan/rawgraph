@@ -220,7 +220,12 @@ export component TimelinePanel inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        Text { x: 6px; y: 3px; text: TimelineState.scale-text; color: Theme.dim; font-size: Theme.font-xs; }
+        Rectangle {
+            x: 3px; y: 1px;
+            width: scale-label.preferred-width + 6px; height: scale-label.preferred-height + 4px;
+            background: Theme.viewer.with-alpha(0.9);
+            scale-label := Text { x: 3px; y: 2px; text: TimelineState.scale-text; color: Theme.text; font-size: Theme.font-xs; }
+        }
         plot-ta := TouchArea {
             mouse-cursor: MouseCursor.crosshair;
             property <int> bin: clamp(floor(self.mouse-x / max(1px, self.width) * TimelineState.bins), 0, TimelineState.bins - 1);
@@ -234,9 +239,9 @@ export component TimelinePanel inherits Rectangle {
                     } else if (e.kind == PointerEventKind.up && root.dragging) {
                         root.dragging = false;
                         if (TimelineState.sel-a == self.bin) {
-                            TimelineState.sel-a = -1;
-                            TimelineState.sel-b = -1;
-                            TimelineState.bin-click(self.bin);
+                            TimelineState.sel-a = self.bin;
+                            TimelineState.sel-b = self.bin;
+                            TimelineState.range(self.bin, self.bin);
                         } else {
                             TimelineState.sel-b = self.bin;
                             TimelineState.range(min(TimelineState.sel-a, self.bin), max(TimelineState.sel-a, self.bin));
