@@ -90,7 +90,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     g.set_cells(ModelRc::new(VecModel::from(cells)));
     let keys: Vec<TmKey> = tl.z_keys.iter().enumerate().map(|(i, k)| TmKey { label: k.as_str().into(), z: i as i32, count: tl.z_totals[i] as i32, visible: !hidden.contains(k) }).collect();
     g.set_keys(ModelRc::new(VecModel::from(keys)));
-    let ticks: Vec<TmTick> = tl.ticks.iter().map(|t| TmTick { frac: map.x(f64::from(t.frac) * tl.bins.len() as f64) as f32, text: t.label.as_str().into() }).collect();
+    let ticks: Vec<TmTick> = timeline::mapped_ticks(&tl, &map).iter().map(|t| TmTick { frac: t.frac, text: t.label.as_str().into() }).collect();
     g.set_ticks(ModelRc::new(VecModel::from(ticks)));
     let yt = timeline::y_ticks(visible_tl.max_total);
     let top = yt.last().copied().unwrap_or(1) as f32;

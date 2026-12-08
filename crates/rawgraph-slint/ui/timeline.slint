@@ -192,7 +192,7 @@ export component TimelinePanel inherits Rectangle {
         background: Theme.viewer;
         clip: true;
         // Vertical grid at the axis ticks.
-        for t in TimelineState.ticks: Rectangle { x: t.frac * parent.width; y: 0px; width: 1px; height: parent.height; background: Theme.line.with-alpha(0.6); }
+        for t in TimelineState.ticks: Rectangle { x: t.frac * parent.width; y: 0px; width: 1px; height: parent.height; background: Theme.line.with-alpha(0.2); }
         // Lane separators.
         if TimelineState.style != 0 && TimelineState.keys.length > 1: Rectangle {
             for k in TimelineState.keys: Rectangle {

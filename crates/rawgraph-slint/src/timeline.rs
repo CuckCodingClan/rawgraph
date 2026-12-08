@@ -416,6 +416,29 @@ impl GapMap {
     }
 }
 
+/// Map labelled ticks through the same compressed bin coordinates as the bars.
+pub fn mapped_ticks(tl: &Timeline, map: &GapMap) -> Vec<Tick> {
+    let n = tl.bins.len();
+    let mut previous_day = None;
+    tl.ticks.iter().filter_map(|tick| {
+        let position = f64::from(tick.frac) * n as f64;
+        if map.gaps.iter().any(|&(a, b)| position > a as f64 + 1e-5 && position < b as f64 - 1e-5) {
+            return None;
+        }
+        let mut label = tick.label.clone();
+        if tl.x == XAxis::Time {
+            let value = tl.t0 + f64::from(tick.frac) * (tl.t1 - tl.t0);
+            let day = (value as i64).div_euclid(86400);
+            if previous_day.is_some_and(|previous| previous != day) {
+                let (_, month, date, _, _) = civil(value as i64);
+                label = format!("{month:02}-{date:02} {label}");
+            }
+            previous_day = Some(day);
+        }
+        Some(Tick { frac: map.x(position) as f32, label })
+    }).collect()
+}
+
 pub fn gap_duration(seconds: f64) -> String {
     let seconds = seconds.max(0.0) as u64;
     if seconds >= 86400 { format!("{} d {} h", seconds / 86400, seconds % 86400 / 3600) }
@@ -707,6 +730,19 @@ mod tests {
         }
         let p = tl.bin_of(10000.0) as f64 + 0.5;
         assert_eq!(map.position(map.x(p)).floor() as usize, tl.bin_of(10000.0));
+    }
+
+    #[test]
+    fn mapped_ticks_align_with_bins_and_skip_gaps() {
+        let caps = vec![cap(100.0, 1000), cap(100.0, 10000)];
+        let mut tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 100);
+        let map = GapMap::new(&tl, true);
+        let (a, b) = map.gaps[0];
+        let n = tl.bins.len() as f32;
+        tl.ticks = vec![Tick { frac: a as f32 / n, label: "edge".into() }, Tick { frac: (a + b) as f32 / (2.0 * n), label: "gap".into() }];
+        let ticks = mapped_ticks(&tl, &map);
+        assert_eq!(ticks.len(), 1);
+        assert!((f64::from(ticks[0].frac) - map.x(a as f64)).abs() < 1e-6);
     }
 
     #[test]
