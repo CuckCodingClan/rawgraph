@@ -5671,7 +5671,7 @@ mod tests {
         let (mut g, ids, out) = build(&[
             (NodeKind::Blur, &[("radius", 4.0)]),
             (NodeKind::ColorWheels, &[]),
-            (NodeKind::PointCurve, &[]),
+            (NodeKind::PointCurve, &[("curve_mode", 1.0)]),
             (NodeKind::PointCurve, &[]),
             (NodeKind::HueSaturation, &[]),
             (NodeKind::Vignette, &[]),

@@ -3692,7 +3692,7 @@ mod tests {
 
     // ---- wave 4 kinds ---------------------------------------------------
 
-    const NEW_KINDS: [NodeKind; 7] = [
+    const NEW_KINDS: [NodeKind; 8] = [
         NodeKind::Develop,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
@@ -3700,6 +3700,7 @@ mod tests {
         NodeKind::BlackWhite,
         NodeKind::LensManual,
         NodeKind::Transform,
+        NodeKind::PointCurve,
     ];
 
     /// (name, min, max, default) of every parameter of `kind`.
