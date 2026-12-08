@@ -129,13 +129,13 @@ pub fn close_menu(ui: &MainWindow, c: &mut Ctx) {
 pub fn set_choices(ui: &MainWindow, c: &mut Ctx, query: &str) {
     let level = c.graph.nav.level();
     let (conn, splice) = (c.graph.search_conn, c.graph.search_splice);
-    c.graph.choices = c.app.graph().map_or_else(Vec::new, |g| graph_view::search_choices(g, query, conn, splice, level, &crate::recipes::custom_choices()));
+    c.graph.choices = c.app.graph().map_or_else(Vec::new, |g| graph_view::search_choices_with(g, query, conn, splice, level, &crate::recipes::custom_choices(), &crate::recipes::recipe_stems()));
     if query.trim().is_empty() {
         // The full list reads as category groups; a typed query keeps its relevance order.
         context_menu::group_by_category(&mut c.graph.choices);
     }
     let labels: Vec<String> = c.graph.choices.iter().map(|k| k.label()).collect();
-    let cats: Vec<String> = c.graph.choices.iter().map(|k| k.category().to_owned()).collect();
+    let cats: Vec<String> = c.graph.choices.iter().map(|k| k.tag().to_owned()).collect();
     let gs = ui.global::<GraphState>();
     gs.set_choices(strings(labels));
     gs.set_choice_cats(strings(cats));
@@ -895,6 +895,10 @@ pub fn choose(ui: &MainWindow, c: &mut Ctx, index: usize) {
         graph_view::Choice::DevelopGroup => add_develop_linked(ui, c, at, conn, splice),
         graph_view::Choice::Custom { stem, .. } => {
             crate::recipes::insert_node_linked(ui, c, &stem, [at[0].round(), at[1].round()], conn, splice);
+            sync_primary(ui, c);
+        }
+        graph_view::Choice::Recipe { stem } => {
+            crate::recipes::insert_recipe_linked(ui, c, &stem, [at[0].round(), at[1].round()], conn, splice);
             sync_primary(ui, c);
         }
     }

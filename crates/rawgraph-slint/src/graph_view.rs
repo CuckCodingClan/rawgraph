@@ -657,7 +657,14 @@ pub enum Choice {
     DevelopGroup,
     /// A saved custom node (`stem` is the file stem, `name` what the list shows).
     Custom { stem: String, name: String },
+    /// A saved recipe (several nodes inserted as loose nodes); `stem` is the file stem and the label.
+    Recipe { stem: String },
 }
+
+/// Category of saved recipes (sorting and matching; the list shows [`Choice::tag`]).
+pub const RECIPE_CATEGORY: &str = "Recipes";
+/// Extra words that find recipes.
+const RECIPE_KEYWORDS: [&str; 1] = ["recipe"];
 
 /// Label of the Develop group entry.
 pub const DEVELOP_GROUP_LABEL: &str = "Develop (group)";
@@ -674,6 +681,7 @@ impl Choice {
             Choice::Kind(k) => k.label().to_owned(),
             Choice::DevelopGroup => DEVELOP_GROUP_LABEL.to_owned(),
             Choice::Custom { name, .. } => name.clone(),
+            Choice::Recipe { stem } => stem.clone(),
         }
     }
 
@@ -682,6 +690,17 @@ impl Choice {
             Choice::Kind(k) => k.category(),
             Choice::DevelopGroup => DEVELOP_GROUP_CATEGORY,
             Choice::Custom { .. } => CUSTOM_CATEGORY,
+            Choice::Recipe { .. } => RECIPE_CATEGORY,
+        }
+    }
+
+    /// The dim text the add-node list shows next to the row: the category, but "Custom node" and "Recipe" for
+    /// saved items so the two read differently (a recipe's node count would need parsing the file: omitted).
+    pub fn tag(&self) -> &str {
+        match self {
+            Choice::Custom { .. } => "Custom node",
+            Choice::Recipe { .. } => "Recipe",
+            other => other.category(),
         }
     }
 }
@@ -702,6 +721,12 @@ fn group_rank(q: &str, label: &str, category: &str, keywords: &[&str]) -> Option
 
 /// The add-node list includes groups even when their ports are not known until insertion.
 pub fn search_choices(graph: &Graph, query: &str, conn: Option<Conn>, splice: Option<Edge>, level: Option<NodeId>, custom: &[(String, String)]) -> Vec<Choice> {
+    search_choices_with(graph, query, conn, splice, level, custom, &[])
+}
+
+/// [`search_choices`] plus the saved recipes (stems); like custom nodes they are offered with or without a pending
+/// connection (the insert wires the first compatible free port, or stays unconnected).
+pub fn search_choices_with(graph: &Graph, query: &str, conn: Option<Conn>, splice: Option<Edge>, level: Option<NodeId>, custom: &[(String, String)], recipes: &[String]) -> Vec<Choice> {
     let q = query.trim().to_lowercase();
     let mut ranked: Vec<(u8, Choice)> = search_kinds(graph, query, conn, splice, level).into_iter().map(|k| (kind_rank(&q, k), Choice::Kind(k))).collect();
     if let Some(r) = group_rank(&q, DEVELOP_GROUP_LABEL, DEVELOP_GROUP_CATEGORY, &DEVELOP_GROUP_KEYWORDS) {
@@ -710,6 +735,11 @@ pub fn search_choices(graph: &Graph, query: &str, conn: Option<Conn>, splice: Op
     for (stem, name) in custom {
         if let Some(r) = group_rank(&q, name, CUSTOM_CATEGORY, &[]) {
             ranked.push((r, Choice::Custom { stem: stem.clone(), name: name.clone() }));
+        }
+    }
+    for stem in recipes {
+        if let Some(r) = group_rank(&q, stem, RECIPE_CATEGORY, &RECIPE_KEYWORDS) {
+            ranked.push((r, Choice::Recipe { stem: stem.clone() }));
         }
     }
     ranked.sort_by_key(|(rank, _)| *rank);
