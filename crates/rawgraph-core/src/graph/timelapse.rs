@@ -4,7 +4,7 @@
 //! # Where interpolation sits
 //!
 //! `Node::param` only knows its own node, but interpolation needs the sequence (capture order of the
-//! Timelapse Source's images) and the keyframes of the Timelapse node upstream. So the graph resolves
+//! incoming images) and the keyframes of the Timelapse node upstream. So the graph resolves
 //! it: [`Graph::resolved_node`] hands the evaluator a node whose per-image values already contain the
 //! interpolated numbers for that image; every `node.param(name, image)` call of the engine, the
 //! fingerprints and the GPU tail planner then see them without being changed. A node that nothing
@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 use rawgraph_timelapse::{sample, series, Interp, Scale};
 use serde::{Deserialize, Serialize};
 
-use super::{Catalog, Ctx, Graph, ImageId, Issue, Mode, Node, NodeData, NodeId, NodeKind, ParamKind};
+use super::{Catalog, Ctx, Graph, ImageId, Mode, Node, NodeData, NodeId, NodeKind, ParamKind};
 
 /// Most keyframes a Timelapse node keeps.
 pub const MAX_TIMELAPSE_KEYFRAMES: usize = 10_000;
@@ -241,25 +241,6 @@ impl Graph {
         }
     }
 
-    /// The Timelapse Source behind `node`: the first one found walking up through any input.
-    pub fn timelapse_source_of(&self, node: NodeId) -> Option<NodeId> {
-        let mut seen = std::collections::BTreeSet::from([node]);
-        let mut queue = std::collections::VecDeque::from([node]);
-        while let Some(cur) = queue.pop_front() {
-            for e in self.edges.iter().filter(|e| e.to == cur) {
-                if !seen.insert(e.from) {
-                    continue;
-                }
-                match self.node(e.from) {
-                    Some(n) if n.kind == NodeKind::TimelapseSource => return Some(e.from),
-                    Some(_) => queue.push_back(e.from),
-                    None => {}
-                }
-            }
-        }
-        None
-    }
-
     /// The nearest Timelapse node upstream of `node` (not `node` itself), breadth first.
     fn timelapse_upstream(&self, node: NodeId) -> Option<NodeId> {
         let mut seen = std::collections::BTreeSet::from([node]);
@@ -360,18 +341,7 @@ impl Graph {
         Some(Cow::Owned(n.resolved_copy(image, extra)))
     }
 
-    /// Problems of Timelapse nodes for [`Graph::validate`].
-    pub(super) fn timelapse_issues(&self, node: &Node) -> Vec<Issue> {
-        let mut out = Vec::new();
-        if node.kind == NodeKind::Timelapse && self.input_of(node.id, 0).is_some() && self.timelapse_source_of(node.id).is_none() {
-            out.push(Issue {
-                node: node.id,
-                message: "Timelapse: the input must come from a Timelapse Source (a plain Source has no capture order)".to_owned(),
-                per_item: false,
-            });
-        }
-        out
-    }
+
 }
 
 #[cfg(test)]
@@ -396,7 +366,6 @@ mod tests {
         assert_eq!((partial.smoothing, partial.hg_stretch, partial.deflicker_width), (0.25, 1.0, 5.0));
         // Graphs without any Timelapse node are byte-identical in kind names.
         assert_eq!(serde_json::to_string(&NodeKind::Timelapse).unwrap(), "\"Timelapse\"");
-        assert_eq!(serde_json::to_string(&NodeKind::TimelapseSource).unwrap(), "\"TimelapseSource\"");
     }
 
     #[test]
@@ -404,7 +373,7 @@ mod tests {
         let mut g = Graph::new();
         let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
         let src = g.add_node(NodeKind::Source, [0.0; 2]);
-        let tsrc = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let tsrc = g.add_node(NodeKind::Source, [0.0; 2]);
         assert_eq!(g.timelapse_data(tl), Some(&TimelapseData::default()));
         let wild = TimelapseData { smoothing: 7.0, hg_stretch: 99.0, deflicker_width: -3.0, ..Default::default() };
         assert!(g.set_timelapse_data(tl, wild));
@@ -435,20 +404,24 @@ mod tests {
 
     #[test]
     fn members_come_in_capture_order() {
-        let caps = |i: ImageId| Some(crate::CaptureInfo { captured_unix_ms: [Some(300), Some(100), None, Some(200)][(i.0 - 1) as usize], ..Default::default() });
+        let caps = |i: ImageId| Some(crate::CaptureInfo { captured_unix_ms: [Some(200), Some(100), None, Some(200)][(i.0 - 1) as usize], ..Default::default() });
         let images = [ImageId(1), ImageId(2), ImageId(3), ImageId(4)];
         let catalog = Catalog { images: &images, capture: &caps, memo: None };
         let mut g = Graph::new();
-        let src = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
         g.connect(src, tl, 0).unwrap();
-        let want = vec![ImageId(2), ImageId(4), ImageId(1), ImageId(3)];
+        assert!(g.node_mut(src).unwrap().set_param("order", ImageId(0), 1.0));
+        let want = vec![ImageId(2), ImageId(1), ImageId(4), ImageId(3)];
         assert_eq!(g.members(src, 0, &catalog), want);
         assert_eq!(g.timelapse_sequence(tl, &catalog), want);
         assert!(g.timelapse_sequence(src, &catalog).is_empty());
         // A plain Source keeps catalog order.
         let plain = g.add_node(NodeKind::Source, [0.0; 2]);
         assert_eq!(g.members(plain, 0, &catalog), images.to_vec());
+        let tl_plain = g.add_node(NodeKind::Timelapse, [0.0; 2]);
+        g.connect(plain, tl_plain, 0).unwrap();
+        assert_eq!(g.timelapse_sequence(tl_plain, &catalog), want);
         assert!(g.contains(tl, ImageId(3), &caps));
     }
 
@@ -458,7 +431,7 @@ mod tests {
         let images = [ImageId(1), ImageId(2), ImageId(3)];
         let catalog = Catalog { images: &images, capture: &caps, memo: None };
         let mut g = Graph::new();
-        let src = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
         let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
         g.connect(src, tl, 0).unwrap();
@@ -494,7 +467,7 @@ mod tests {
         let images = [ImageId(1), ImageId(2), ImageId(3), ImageId(4)];
         let catalog = Catalog { images: &images, capture: &caps, memo: None };
         let mut g = Graph::new();
-        let src = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
         let nr = g.add_node(NodeKind::NoiseReduction, [0.0; 2]);
         g.connect(src, tl, 0).unwrap();
@@ -547,7 +520,7 @@ mod tests {
         let images = [ImageId(1), ImageId(2), ImageId(3)];
         let catalog = Catalog { images: &images, capture: &caps, memo: None };
         let mut g = Graph::new();
-        let src = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
         let mid = g.add_node(NodeKind::Contrast, [0.0; 2]);
         let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
@@ -576,7 +549,7 @@ mod tests {
         let memo = QueryMemo::default();
         let catalog = Catalog { images: &images, capture: &caps, memo: Some(&memo) };
         let mut g = Graph::new();
-        let src = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
         let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
         g.connect(src, tl, 0).unwrap();
@@ -615,7 +588,7 @@ mod tests {
         let memo = QueryMemo::default();
         let catalog = Catalog { images: &images, capture: &caps, memo: Some(&memo) };
         let mut g = Graph::new();
-        let src = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
         let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
         g.connect(src, tl, 0).unwrap();

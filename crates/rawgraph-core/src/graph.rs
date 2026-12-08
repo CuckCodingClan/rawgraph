@@ -141,10 +141,8 @@ pub enum NodeKind {
     /// Aligns every image of the incoming collection (a timelapse) to a reference or to a smoothed
     /// camera path (see `rawgraph_fx::stabilize`); tracking points and lines are node data.
     Stabilize,
-    /// Like Source (same folder choice), but lists its images in capture-time order as a timelapse sequence.
-    TimelapseSource,
     /// Timelapse processing: exposure compensation (Holy Grail, deflicker) and keyframe interpolation of
-    /// the parameters of every node behind it. Its input must come from a Timelapse Source.
+    /// the parameters of every node behind it. Its input is sorted by capture time.
     Timelapse,
 }
 
@@ -593,7 +591,7 @@ const PANORAMA_PARAMS: &[ParamSpec] = &[
     p("work_px", "Feature resolution", "px", 600.0, 3000.0, 1200.0),
 ];
 
-const SOURCE_PARAMS: &[ParamSpec] = &[toggle("subfolders", "Include subfolders", true)];
+const SOURCE_PARAMS: &[ParamSpec] = &[toggle("subfolders", "Include subfolders", true), choice("order", "Order", &["File name", "Capture time"], 0)];
 const MERGE_COLLISION_OPTIONS: &[&str] = &["Keep both", "First input wins", "Last input wins"];
 const MERGE_PARAMS: &[ParamSpec] = &[choice("collision", "Same file name", MERGE_COLLISION_OPTIONS, 0)];
 
@@ -784,19 +782,18 @@ impl NodeKind {
         NodeKind::Dehaze,
         NodeKind::Grain,
         NodeKind::Stabilize,
-        NodeKind::TimelapseSource,
         NodeKind::Timelapse,
     ];
 
-    /// A folder source: Source or Timelapse Source (same folder choice and "Include subfolders" option).
+    /// A folder source: Source with a folder choice and "Include subfolders" option.
     pub fn is_source(self) -> bool {
-        matches!(self, NodeKind::Source | NodeKind::TimelapseSource)
+        matches!(self, NodeKind::Source)
     }
 
     /// Menu group of this kind.
     pub fn category(self) -> &'static str {
         match self {
-            NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => "Input/Output",
+            NodeKind::Source | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => "Input/Output",
             NodeKind::Develop | NodeKind::CaptureEv => "Develop",
             NodeKind::Exposure
             | NodeKind::DevelopTone
@@ -857,7 +854,6 @@ impl NodeKind {
             NodeKind::Dehaze => "Dehaze",
             NodeKind::Grain => "Grain",
             NodeKind::Stabilize => "Stabilize",
-            NodeKind::TimelapseSource => "Timelapse Source",
             NodeKind::Timelapse => "Timelapse",
         }
     }
@@ -865,7 +861,7 @@ impl NodeKind {
     pub fn params(self) -> &'static [ParamSpec] {
         match self {
             NodeKind::Output => &[],
-            NodeKind::Source | NodeKind::TimelapseSource => SOURCE_PARAMS,
+            NodeKind::Source => SOURCE_PARAMS,
             NodeKind::Merge => MERGE_PARAMS,
             NodeKind::Layer => LAYER_PARAMS,
             NodeKind::Export => EXPORT_PARAMS,
@@ -909,7 +905,7 @@ impl NodeKind {
 
     pub fn inputs(self) -> &'static [InputSpec] {
         match self {
-            NodeKind::Source | NodeKind::TimelapseSource | NodeKind::Group | NodeKind::LiveCapture => &[],
+            NodeKind::Source | NodeKind::Group | NodeKind::LiveCapture => &[],
             NodeKind::Generator | NodeKind::Draw => OPTIONAL_IMAGE_INPUTS,
             NodeKind::Merge => MERGE_INPUTS,
             NodeKind::Layer => LAYER_INPUTS,
@@ -946,7 +942,7 @@ impl NodeKind {
             NodeKind::Draw => &[DataKind::Strokes],
             NodeKind::MetadataSplit => &[DataKind::Ranges],
             NodeKind::MetadataFilter => &[DataKind::Keyword],
-            NodeKind::Source | NodeKind::TimelapseSource => &[DataKind::Folder],
+            NodeKind::Source => &[DataKind::Folder],
             NodeKind::Timelapse => &[DataKind::Timelapse],
             NodeKind::Export => &[DataKind::Export],
             NodeKind::Lut => &[DataKind::LutFile],
@@ -2083,7 +2079,6 @@ impl Graph {
     pub fn validate(&self) -> Vec<Issue> {
         let mut issues = Vec::new();
         for node in self.nodes.values() {
-            issues.extend(self.timelapse_issues(node));
             let mut add_with = |message: String, per_item: bool| issues.push(Issue { node: node.id, message, per_item });
             let label = node.kind.label();
             macro_rules! add {
@@ -2180,7 +2175,7 @@ impl Graph {
         for _ in 0..MAX_WALK {
             let Some(n) = self.node(cur) else { return false };
             match n.kind {
-                NodeKind::Source | NodeKind::TimelapseSource => return true,
+                NodeKind::Source => return true,
                 NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => return false,
                 _ => {}
             }
@@ -2391,7 +2386,7 @@ impl Graph {
             _ if n.is_bypassed() => self.bypass_input(node).is_some_and(|p| self.input_contains_ctx(ctx, node, p, image)),
             NodeKind::Generator | NodeKind::Draw if self.input_edges(node, 0).next().is_none() => image == ImageId(u64::MAX - node.0) && !ctx.catalog.images.contains(&image),
             NodeKind::LiveCapture => image == generated_image(node) && !ctx.catalog.images.contains(&image),
-            NodeKind::Source | NodeKind::TimelapseSource => match source_folder(n) {
+            NodeKind::Source => match source_folder(n) {
                 None => true,
                 Some((folder, recursive)) => !folder.is_empty() && ctx
                     .cap(image)
@@ -2454,7 +2449,7 @@ impl Graph {
         list
     }
 
-    /// The catalog images a (Timelapse) Source lists, in catalog order.
+    /// The catalog images a Source lists, in catalog order.
     fn source_members(&self, ctx: &Ctx, n: &Node) -> Rc<Vec<ImageId>> {
         match source_folder(n) {
             None => Rc::new(ctx.catalog.images.to_vec()),
@@ -2507,7 +2502,7 @@ impl Graph {
             }
             _ if port != 0 => none(),
             NodeKind::Timelapse => Rc::new(time_sorted(ctx, self.input_members(ctx, node, 0).to_vec())),
-            NodeKind::TimelapseSource => Rc::new(time_sorted(ctx, self.source_members(ctx, n).to_vec())),
+            NodeKind::Source if n.all_choice("order") == 1 => Rc::new(time_sorted(ctx, self.source_members(ctx, n).to_vec())),
             NodeKind::Source => self.source_members(ctx, n),
             NodeKind::MetadataFilter => {
                 let input = self.input_members(ctx, node, 0);
@@ -3830,7 +3825,6 @@ mod tests {
             (NodeKind::Stabilize, "Stabilize", "Geometry"),
             (NodeKind::DevelopTone, "Tone", "Tone"),
             (NodeKind::Dehaze, "Dehaze", "Detail"),
-            (NodeKind::TimelapseSource, "Timelapse Source", "Input/Output"),
             (NodeKind::Timelapse, "Timelapse", "Collection"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
@@ -4407,7 +4401,7 @@ mod tests {
                 NodeKind::PointCurve => Some(DataKind::Curve),
                 NodeKind::Draw => Some(DataKind::Strokes),
                 NodeKind::MetadataSplit => Some(DataKind::Ranges),
-                NodeKind::Source | NodeKind::TimelapseSource => Some(DataKind::Folder),
+                NodeKind::Source => Some(DataKind::Folder),
                 NodeKind::Timelapse => Some(DataKind::Timelapse),
                 NodeKind::Export => Some(DataKind::Export),
                 NodeKind::Lut => Some(DataKind::LutFile),
@@ -5345,7 +5339,7 @@ mod exposed_port_tests {
     #[test]
     fn fixed_ports_only_carry_images() {
         for kind in NodeKind::ALL {
-            let count = match kind { NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture => 0, NodeKind::Merge => 4, NodeKind::Layer => 1, _ => 1 };
+            let count = match kind { NodeKind::Source | NodeKind::LiveCapture => 0, NodeKind::Merge => 4, NodeKind::Layer => 1, _ => 1 };
             assert_eq!(kind.inputs().len(), count, "{kind:?}");
             assert!(kind.inputs().iter().all(|p| p.ty == PortType::Images));
             assert!(kind.outputs().iter().all(|p| p.ty == PortType::Images));

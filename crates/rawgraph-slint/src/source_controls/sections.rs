@@ -696,6 +696,12 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
         }
     });
 
+    on!(on_source_set_order, |c, ui, order| {
+        if set_all_param(&mut c.app, "order", order as f32) {
+            after_change(&ui, c);
+        }
+    });
+
     // LUT. The file dialog runs before the project is borrowed (it is modal and may pump events).
     s.on_lut_pick({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
