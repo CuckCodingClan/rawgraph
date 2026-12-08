@@ -11,6 +11,9 @@ export struct TmTick { frac: float, text: string }
 export global TimelineState {
     in property <[string]> x-names;
     in property <[string]> z-names;
+    in property <[string]> bin-names;
+    in-out property <int> bin-index: 0;
+    callback set-bin(int);
     in property <[string]> style-names: ["Stacked", "Lanes", "Heatmap"];
     in-out property <int> x-index: 0;
     in-out property <int> z-index: 0;
@@ -158,6 +161,12 @@ export component TimelinePanel inherits Rectangle {
             choices: TimelineState.x-names;
             current: TimelineState.x-index;
             picked(i) => { TimelineState.x-index = i; TimelineState.set-x(i); }
+        }
+        TmPick {
+            caption: "Bin";
+            choices: TimelineState.bin-names;
+            current: TimelineState.bin-index;
+            picked(i) => { TimelineState.bin-index = i; TimelineState.set-bin(i); }
         }
         TmPick {
             caption: "Z";

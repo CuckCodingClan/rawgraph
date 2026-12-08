@@ -19,12 +19,13 @@ struct Local {
     style: Style,
     width: f64,
     hidden: Vec<String>,
+    aggregation: usize,
     view: Option<(f64, f64)>,
     tl: Option<Timeline>,
 }
 
 thread_local! {
-    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, hidden: Vec::new(), view: None, tl: None }) };
+    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, hidden: Vec::new(), aggregation: 0, view: None, tl: None }) };
 }
 
 /// The images the gallery shows, without the Timeline's own range filter (the chart keeps the whole collection).
@@ -55,12 +56,21 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     }
     let ids = collection_ids(c);
     let list = items(c, &ids);
-    let (x, z, style, width, view) = LOCAL.with(|l| {
+    let (x, z, style, width, view, aggregation) = LOCAL.with(|l| {
         let l = l.borrow();
-        (l.x, l.z, l.style, l.width, l.view)
+        (l.x, l.z, l.style, l.width, l.view, l.aggregation)
     });
     let n_bins = timeline::adaptive_bin_count(&list, x, width);
-    let tl = if view.is_some() { timeline::bins_in_view(&list, x, z, n_bins, view) } else { timeline::bins(&list, x, z, n_bins) };
+    let steps = [0.0, 1.0, 10.0, 60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 86400.0, 604800.0, 2592000.0];
+    let fixed = if x == XAxis::Time { steps.get(aggregation).copied().filter(|s| *s > 0.0) } else { None };
+    let adjusted = if x != XAxis::Time { match aggregation { 1 => n_bins * 2, 2 => n_bins, 3 => (n_bins / 2).max(1), _ => n_bins } } else { n_bins };
+    let tl = timeline::bins_with_step(&list, x, z, adjusted, view, fixed);
+    let mut names: Vec<String> = if x == XAxis::Time { ["Auto", "1 s", "10 s", "1 min", "5 min", "15 min", "30 min", "1 h", "3 h", "1 d", "1 w", "1 month"].iter().map(|s| s.to_string()).collect() } else { ["Auto", "Fine", "Medium", "Coarse"].iter().map(|s| s.to_string()).collect() };
+    if let (Some(requested), Some(bin)) = (fixed, tl.bins.first()) {
+        let actual = bin.hi - bin.lo;
+        if actual > requested * 1.001 { names[aggregation] = format!("{} (limited to {})", names[aggregation], timeline::gap_duration(actual)); }
+    }
+    g.set_bin_names(ModelRc::new(VecModel::from(names.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())));
     let map = timeline::GapMap::new(&tl, g.get_compress());
     g.set_edges(ModelRc::new(VecModel::from((0..=tl.bins.len()).map(|i| map.x(i as f64) as f32).collect::<Vec<_>>())));
     let gaps: Vec<TmTick> = map.gaps.iter().map(|&(a, b)| TmTick {
@@ -231,12 +241,20 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             recompute(&ui, &c);
         }
     });
+    g.on_set_bin({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |i| {
+            LOCAL.with(|l| l.borrow_mut().aggregation = i.max(0) as usize);
+            if let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) { recompute(&ui, &c); }
+        }
+    });
     g.on_set_x({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |i| {
             let Some(ui) = weak.upgrade() else { return };
             let mut c = ctx.borrow_mut();
-            LOCAL.with(|l| { let mut l = l.borrow_mut(); l.x = XAxis::from_index(i.max(0) as usize); l.view = None; });
+            LOCAL.with(|l| { let mut l = l.borrow_mut(); l.x = XAxis::from_index(i.max(0) as usize); l.view = None; l.aggregation = 0; });
+            ui.global::<TimelineState>().set_bin_index(0);
             // A bin range of the old axis means nothing on the new one.
             clear_filter(&ui, &mut c);
             recompute(&ui, &c);

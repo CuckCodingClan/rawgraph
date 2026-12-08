@@ -240,7 +240,7 @@ impl Timeline {
 
 /// Pick a stable time or numeric bin step for the available plot width.
 pub fn adaptive_bin_count(items: &[(ImageId, &CaptureInfo)], x: XAxis, width_px: f64) -> usize {
-    let target = (width_px / 4.0).floor().clamp(1.0, 120.0);
+    let target = (width_px / 3.0).floor().clamp(1.0, 600.0);
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for (_, cap) in items {
@@ -266,6 +266,10 @@ pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize
 
 /// Visible range is in transformed axis units (logarithms for log axes).
 pub fn bins_in_view(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>) -> Timeline {
+    bins_with_step(items, x, z, n_bins, view, None)
+}
+
+pub fn bins_with_step(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>, fixed: Option<f64>) -> Timeline {
     let n = n_bins.max(1);
     let log = x.is_log();
     let mut pts: Vec<(ImageId, f64, String)> = Vec::new();
@@ -304,7 +308,7 @@ pub fn bins_in_view(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bin
     // Snap both edges to a nice step. Include the maximum even when it lies
     // exactly on a boundary, so all bins are half-open and selection agrees.
     let raw = (t1 - t0) / n as f64;
-    let step = bin_step(x, raw);
+    let step = fixed.map(|s| bin_step(x, s.max((t1 - t0) / 4998.0))).unwrap_or_else(|| bin_step(x, raw));
     t0 = (t0 / step).floor() * step;
     t1 = ((t1 / step).floor() + 1.0) * step;
     let n = ((t1 - t0) / step).round().max(1.0) as usize;
@@ -443,7 +447,8 @@ pub fn gap_duration(seconds: f64) -> String {
     let seconds = seconds.max(0.0) as u64;
     if seconds >= 86400 { format!("{} d {} h", seconds / 86400, seconds % 86400 / 3600) }
     else if seconds >= 3600 { format!("{} h {} min", seconds / 3600, seconds % 3600 / 60) }
-    else { format!("{} min", seconds / 60) }
+    else if seconds >= 60 { format!("{} min", seconds / 60) }
+    else { format!("{} s", seconds) }
 }
 
 /// The images whose value falls into bins `a..=b` of `tl` (same order as `items`).
@@ -581,7 +586,7 @@ fn thin(mut v: Vec<f64>) -> Vec<f64> {
 
 fn bin_step(x: XAxis, raw: f64) -> f64 {
     if x == XAxis::Time {
-        const STEPS: [f64; 13] = [1.0, 10.0, 60.0, 300.0, 900.0, 3600.0, 10800.0, 21600.0, 86400.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
+        const STEPS: [f64; 17] = [1.0, 10.0, 60.0, 120.0, 300.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
         STEPS.iter().copied().find(|step| *step >= raw).unwrap_or_else(|| nice_step(raw))
     } else {
         nice_step(raw)
@@ -756,11 +761,21 @@ mod tests {
     }
 
     #[test]
+    fn fixed_steps_are_bounded_and_exact() {
+        let caps = vec![cap(100.0, 0), cap(100.0, 100000)];
+        let tl = bins_with_step(&items(&caps), XAxis::Time, ZAxis::None, 100, None, Some(1.0));
+        assert!(tl.bins.len() <= 5000);
+        assert!(tl.bins[0].hi - tl.bins[0].lo > 1.0);
+        let tl = bins_with_step(&items(&caps), XAxis::Time, ZAxis::None, 100, Some((0.0, 100.0)), Some(10.0));
+        assert_eq!(tl.bins[0].hi - tl.bins[0].lo, 10.0);
+    }
+
+    #[test]
     fn adaptive_count_respects_plot_width() {
         let caps = vec![cap(100.0, 1_700_000_000), cap(100.0, 1_700_003_600)];
         let items = items(&caps);
-        assert!(adaptive_bin_count(&items, XAxis::Time, 80.0) <= 20);
-        assert!(adaptive_bin_count(&items, XAxis::Time, 800.0) <= 120);
+        assert!(adaptive_bin_count(&items, XAxis::Time, 80.0) <= 27);
+        assert!(adaptive_bin_count(&items, XAxis::Time, 800.0) <= 267);
         assert!(adaptive_bin_count(&items, XAxis::Time, 800.0) > adaptive_bin_count(&items, XAxis::Time, 80.0));
     }
 
