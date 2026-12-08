@@ -17,11 +17,12 @@ struct Local {
     x: XAxis,
     z: ZAxis,
     style: Style,
+    width: f64,
     tl: Option<Timeline>,
 }
 
 thread_local! {
-    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, tl: None }) };
+    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, tl: None }) };
 }
 
 /// The images the gallery shows, without the Timeline's own range filter (the chart keeps the whole collection).
@@ -52,12 +53,13 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     }
     let ids = collection_ids(c);
     let list = items(c, &ids);
-    let (x, z, style) = LOCAL.with(|l| {
+    let (x, z, style, width) = LOCAL.with(|l| {
         let l = l.borrow();
-        (l.x, l.z, l.style)
+        (l.x, l.z, l.style, l.width)
     });
-    let tl = timeline::bins(&list, x, z, BINS);
-    g.set_bins(BINS as i32);
+    let n_bins = timeline::adaptive_bin_count(&list, x, width);
+    let tl = timeline::bins(&list, x, z, n_bins);
+    g.set_bins(n_bins as i32);
     let cells: Vec<TmCell> = timeline::cells(&tl, style)
         .into_iter()
         .map(|cell| TmCell { x: cell.x, y: cell.y, w: cell.w, h: cell.h, z: cell.z as i32, intensity: cell.intensity })
@@ -120,6 +122,15 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     g.set_x_names(ModelRc::new(VecModel::from(timeline::X_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
     g.set_z_names(ModelRc::new(VecModel::from(timeline::Z_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
     g.set_bins(BINS as i32);
+    g.on_resized({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |width| {
+            if width <= 0.0 { return; }
+            LOCAL.with(|l| l.borrow_mut().width = f64::from(width));
+            let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) else { return };
+            recompute(&ui, &c);
+        }
+    });
     g.on_opened({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {

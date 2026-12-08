@@ -61,7 +61,7 @@ impl XAxis {
 
     /// Log-scaled axis (needs positive values).
     pub fn is_log(self) -> bool {
-        matches!(self, XAxis::Iso | XAxis::Shutter)
+        matches!(self, XAxis::Iso | XAxis::Shutter | XAxis::Aperture)
     }
 
     /// The value of this property in `c` (seconds since the Unix epoch for the time), when it is recorded.
@@ -238,6 +238,32 @@ impl Timeline {
     }
 }
 
+/// Pick a stable time or numeric bin step for the available plot width.
+pub fn adaptive_bin_count(items: &[(ImageId, &CaptureInfo)], x: XAxis, width_px: f64) -> usize {
+    let target = (width_px / 4.0).floor().clamp(1.0, 120.0);
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for (_, cap) in items {
+        if let Some(value) = x.value(cap) {
+            let value = if x.is_log() { value.ln() } else { value };
+            lo = lo.min(value);
+            hi = hi.max(value);
+        }
+    }
+    let span = hi - lo;
+    if !span.is_finite() || span <= 1e-9 {
+        return target as usize;
+    }
+    let raw = span / target;
+    let step = if x == XAxis::Time {
+        const STEPS: [f64; 13] = [1.0, 10.0, 60.0, 300.0, 900.0, 3600.0, 10800.0, 21600.0, 86400.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
+        STEPS.iter().copied().find(|step| *step >= raw).unwrap_or_else(|| nice_step(raw))
+    } else {
+        nice_step(raw)
+    };
+    (span / step).ceil().clamp(1.0, target) as usize
+}
+
 /// Bins `items` over the axis `x`, split by `z`, into `n_bins` equal bins (equal in log space for log axes).
 pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize) -> Timeline {
     let n = n_bins.max(1);
@@ -296,7 +322,9 @@ pub fn bins(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize
     let mut first_v: Vec<f64> = vec![f64::MAX; n];
     let mut z_totals = vec![0u32; keys.len()];
     for (id, v, k) in &pts {
-        let b = tl.bin_of(*v);
+        // `tl.bins` is populated only after this loop; use the requested bin count.
+        let fraction = (tl.tf(*v) - t0) / (t1 - t0);
+        let b = ((fraction * n as f64).floor().max(0.0) as usize).min(n - 1);
         let zi = index.get(k).copied().or(other).unwrap_or(0);
         out[b].counts[zi] += 1;
         out[b].total += 1;
@@ -413,6 +441,7 @@ fn ticks(tl: &Timeline) -> Vec<Tick> {
     let values: Vec<f64> = match tl.x {
         XAxis::Time => time_ticks(lo, hi),
         XAxis::Iso => thin(standard(&[25.0, 50.0, 100.0, 200.0, 400.0, 800.0, 1600.0, 3200.0, 6400.0, 12800.0, 25600.0, 51200.0, 102400.0], lo, hi)),
+        XAxis::Aperture => thin(standard(&[0.7, 1.0, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0, 22.0, 32.0, 45.0, 64.0], lo, hi)),
         XAxis::Shutter => thin(standard(
             &[
                 1.0 / 8000.0, 1.0 / 4000.0, 1.0 / 2000.0, 1.0 / 1000.0, 1.0 / 500.0, 1.0 / 250.0, 1.0 / 125.0, 1.0 / 60.0, 1.0 / 30.0, 1.0 / 15.0, 1.0 / 8.0,
@@ -558,6 +587,38 @@ mod tests {
         assert_eq!(tl.bins[0].first, Some(ImageId(1)));
         assert_eq!(tl.bins[4].counts[0], tl.bins[4].total);
         assert!(!tl.ticks.is_empty());
+    }
+
+    #[test]
+    fn adaptive_count_respects_plot_width() {
+        let caps = vec![cap(100.0, 1_700_000_000), cap(100.0, 1_700_003_600)];
+        let items = items(&caps);
+        assert!(adaptive_bin_count(&items, XAxis::Time, 80.0) <= 20);
+        assert!(adaptive_bin_count(&items, XAxis::Time, 800.0) <= 120);
+        assert!(adaptive_bin_count(&items, XAxis::Time, 800.0) > adaptive_bin_count(&items, XAxis::Time, 80.0));
+    }
+
+    #[test]
+    fn distant_values_land_in_separate_bins_and_match_hit_testing() {
+        let caps = vec![cap(100.0, 1_700_000_000), cap(200.0, 1_700_000_600), CaptureInfo::default()];
+        let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 10);
+        assert_eq!(tl.bins[0].total, 1);
+        assert_eq!(tl.bins[9].total, 1);
+        assert_eq!(tl.bin_of(1_700_000_600.0), 9);
+        assert_eq!(tl.z_totals, vec![2]);
+        assert_eq!(tl.missing, 1);
+        assert_eq!(ids_in_bins(&items(&caps), &tl, 9, 9), vec![ImageId(2)]);
+    }
+
+    #[test]
+    fn aperture_uses_standard_log_stops() {
+        let caps = vec![
+            CaptureInfo { aperture: Some(2.8), ..CaptureInfo::default() },
+            CaptureInfo { aperture: Some(11.0), ..CaptureInfo::default() },
+        ];
+        let tl = bins(&items(&caps), XAxis::Aperture, ZAxis::None, 10);
+        assert!(tl.x.is_log());
+        assert!(tl.ticks.iter().any(|t| t.label == "f/5.6"));
     }
 
     #[test]
