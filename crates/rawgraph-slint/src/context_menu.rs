@@ -414,6 +414,7 @@ pub fn typed_query(text: &str, canvas_menu: bool) -> Option<String> {
 fn category_rank(category: &str) -> usize {
     match category {
         c if c == crate::graph_view::CUSTOM_CATEGORY => CATEGORY_ORDER.len() + 1,
+        c if c == crate::graph_view::RECIPE_CATEGORY => CATEGORY_ORDER.len() + 2,
         c => CATEGORY_ORDER.iter().position(|o| *o == c).unwrap_or(CATEGORY_ORDER.len()),
     }
 }

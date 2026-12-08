@@ -523,18 +523,27 @@ fn insert(ui: &MainWindow, c: &mut Ctx, stem: &str) {
 
 /// Canvas menu > Recipes: inserts the recipe with its anchor at graph point `at` (one undo step, selected).
 pub fn insert_recipe_at(ui: &MainWindow, c: &mut Ctx, stem: &str, at: [f32; 2]) {
+    insert_recipe_linked(ui, c, stem, at, None, None);
+}
+
+/// Add-node search / canvas menu: inserts the recipe at graph point `at` (one undo step, inserted boxes selected).
+/// With a dragged connection or a wire to splice into, the first compatible free port of the inserted boxes is
+/// wired; when none fits the recipe stays unconnected and the status line says so.
+pub fn insert_recipe_linked(ui: &MainWindow, c: &mut Ctx, stem: &str, at: [f32; 2], conn: Option<crate::graph_view::Conn>, splice: Option<rawgraph_core::Edge>) {
     let Some(dir) = dir() else { return graph_glue::say(ui, c, "Recipes are not available".into()) };
     let (sub, notes) = match load_with_notes(&dir, stem) {
         Ok(v) => v,
         Err(e) => return graph_glue::say(ui, c, e),
     };
     let level = c.graph.nav.level();
-    match c.app.edit_graph(|g| graph_edit::paste(g, &sub, Anchor::At(at), level)) {
-        Ok(ids) => {
+    match c.app.edit_graph(|g| graph_edit::paste_linked(g, &sub, at, level, conn, splice)) {
+        Ok((ids, linked)) => {
+            c.graph.wire = None;
             c.graph.sel.set(ids);
             graph_glue::graph_edited(ui, c);
             let extra = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
-            graph_glue::say(ui, c, format!("Inserted recipe \"{stem}\": {} node(s){extra}", sub.node_count()));
+            let link_note = if linked { "" } else { "; inserted unconnected: no compatible free port" };
+            graph_glue::say(ui, c, format!("Inserted recipe \"{stem}\": {} node(s){extra}{link_note}", sub.node_count()));
         }
         Err(e) => graph_glue::say(ui, c, e),
     }
@@ -636,6 +645,62 @@ mod tests {
         let b = g.add_node(NodeKind::Contrast, [250.0, 0.0]);
         g.connect(a, b, 0).unwrap();
         g.extract_subgraph(&[a, b])
+    }
+
+    #[test]
+    fn recipe_with_a_develop_group_and_exposure_round_trips_through_the_file() {
+        let mut g = Graph::new();
+        let preset = rawgraph_core::graph::develop_preset().unwrap();
+        let grp = g.insert_macro(&preset, [0.0, 0.0]).unwrap();
+        g.set_group_color(grp, Some([52, 92, 150])).unwrap();
+        let exp = g.add_node(NodeKind::Exposure, [400.0, 0.0]);
+        g.node_mut(exp).unwrap().set_param("ev", rawgraph_core::ImageId(0), 0.75);
+        g.connect(grp, exp, 0).unwrap();
+        let before = g.node(grp).unwrap().group().unwrap().clone();
+        assert_eq!((before.members.len(), before.published.len()), (11, 11));
+
+        let sub = graph_edit::copy(&g, &[grp, exp]).unwrap();
+        assert_eq!(sub.node_count(), 13, "group box + 11 members + Exposure");
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("recipes");
+        let stem = save(&dir, "Look", &sub).unwrap();
+        let (loaded, _) = load_with_notes(&dir, &stem).unwrap();
+
+        let mut target = Graph::new();
+        let top = graph_edit::paste(&mut target, &loaded, Anchor::At([100.0, 50.0]), None).unwrap();
+        assert_eq!(top.len(), 2, "one group box and Exposure at the top level");
+        let new_grp = *top.iter().find(|i| target.node(**i).unwrap().kind == NodeKind::Group).unwrap();
+        let new_exp = *top.iter().find(|i| target.node(**i).unwrap().kind == NodeKind::Exposure).unwrap();
+        let def = target.node(new_grp).unwrap().group().unwrap();
+        assert_eq!(def.members.len(), 11);
+        assert_eq!(def.published.len(), 11);
+        assert_eq!(def.color, Some([52, 92, 150]));
+        assert_eq!(def.label, before.label);
+        assert_eq!(def.origin, before.origin);
+        assert!(def.members.iter().all(|m| target.parent_of(*m) == Some(new_grp)));
+        assert_eq!(target.node(new_exp).unwrap().param("ev", rawgraph_core::ImageId(0)), 0.75);
+        assert!(target.edges().iter().any(|e| target.parent_of(e.from) == Some(new_grp) && e.to == new_exp), "group -> Exposure wire kept");
+        assert_eq!(target.children(None).len(), 2);
+    }
+
+    #[test]
+    fn recipe_keeps_nested_groups() {
+        let mut g = Graph::new();
+        let a = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let b = g.add_node(NodeKind::Contrast, [250.0, 0.0]);
+        g.connect(a, b, 0).unwrap();
+        let inner = g.group_nodes(&[a, b], "Inner").unwrap();
+        let outer = g.group_nodes(&[inner], "Outer").unwrap();
+        let sub = graph_edit::copy(&g, &[outer]).unwrap();
+        assert_eq!(sub.node_count(), 4);
+        let (back, _) = Subgraph::from_json_with_notes(&sub.to_json()).unwrap();
+        let mut t = Graph::new();
+        let top = graph_edit::paste(&mut t, &back, Anchor::Offset(0), None).unwrap();
+        assert_eq!(top.len(), 1);
+        let o = t.node(top[0]).unwrap().group().unwrap();
+        assert_eq!((o.label.as_str(), o.members.len()), ("Outer", 1));
+        let i = t.node(o.members[0]).unwrap().group().unwrap();
+        assert_eq!((i.label.as_str(), i.members.len()), ("Inner", 2));
     }
 
     #[test]

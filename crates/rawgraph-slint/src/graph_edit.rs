@@ -58,6 +58,54 @@ pub fn paste(graph: &mut Graph, sub: &Subgraph, anchor: Anchor, level: Option<No
     Ok(top)
 }
 
+/// Pastes `sub` like [`paste`], then wires the pasted boxes to the add-node context: spliced into `splice`
+/// (one box fitting into the wire), or `conn` connected to the first free, compatible port of the pasted boxes
+/// (an input for a wire dragged from an output, an output for one dragged from an input). Returns the boxes and
+/// whether a wire was made (`true` too when there was nothing to wire); on `false` the nodes stay unconnected.
+pub fn paste_linked(graph: &mut Graph, sub: &Subgraph, at: P, level: Option<NodeId>, conn: Option<Conn>, splice: Option<Edge>) -> Result<(Vec<NodeId>, bool), String> {
+    let ids = paste(graph, sub, Anchor::At(at), level)?;
+    Ok((ids.clone(), link_pasted(graph, &ids, conn, splice)))
+}
+
+fn link_pasted(graph: &mut Graph, ids: &[NodeId], conn: Option<Conn>, splice: Option<Edge>) -> bool {
+    if conn.is_none() && splice.is_none() {
+        return true;
+    }
+    if splice.is_some() {
+        return ids.iter().any(|id| link_group(graph, *id, None, splice));
+    }
+    let Some(c) = conn else { return true };
+    for id in ids {
+        let Some(node) = graph.node(*id) else { continue };
+        let count = match c {
+            Conn::FromOutput { .. } => node.input_len(),
+            Conn::FromInput { .. } => node.output_len(),
+        };
+        for port in 0..count {
+            let free = match c {
+                Conn::FromOutput { .. } => graph.input_edges(*id, port).next().is_none(),
+                Conn::FromInput { .. } => {
+                    let (inner, inner_port) = graph.resolve_output(*id, port);
+                    !graph.edges().iter().any(|e| e.from == inner && e.from_port == inner_port)
+                }
+            };
+            if !free {
+                continue;
+            }
+            let backup = graph.clone();
+            let result = match c {
+                Conn::FromOutput { node, port: from } => graph.connect_ports(node, from, *id, port),
+                Conn::FromInput { node, port: to } => graph.connect_ports(*id, port, node, to),
+            };
+            if result.is_ok() {
+                return true;
+            }
+            *graph = backup;
+        }
+    }
+    false
+}
+
 /// Groups the boxes `ids` of one level into a new group placed at their top-left corner.
 pub fn group(graph: &mut Graph, ids: &[NodeId]) -> Result<NodeId, String> {
     if ids.is_empty() {

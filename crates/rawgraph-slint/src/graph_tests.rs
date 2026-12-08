@@ -479,6 +479,40 @@ fn search_offers_the_develop_group_and_saved_custom_nodes() {
 }
 
 #[test]
+fn search_offers_recipes_with_and_without_a_connection() {
+    let (g, a, _) = chain();
+    let recipes = vec!["Warm Film".to_owned(), "Sky".to_owned()];
+    let all = search_choices_with(&g, "", None, None, None, &[], &recipes);
+    assert!(all.contains(&Choice::Recipe { stem: "Sky".into() }));
+    let found: Vec<Choice> = search_choices_with(&g, "film", None, None, None, &[], &recipes).into_iter().filter(|c| matches!(c, Choice::Recipe { .. })).collect();
+    assert_eq!(found, vec![Choice::Recipe { stem: "Warm Film".into() }]);
+    assert_eq!((found[0].category(), found[0].tag(), found[0].label().as_str()), ("Recipes", "Recipe", "Warm Film"));
+    assert_eq!(search_choices_with(&g, "recipe", None, None, None, &[], &recipes).iter().filter(|c| matches!(c, Choice::Recipe { .. })).count(), 2);
+    let conn = Conn::FromOutput { node: a, port: 0 };
+    for list in [search_choices_with(&g, "", Some(conn), None, None, &[], &recipes), search_choices_with(&g, "", None, Some(g.edges()[0]), None, &[], &recipes)] {
+        assert!(list.contains(&Choice::Recipe { stem: "Sky".into() }));
+    }
+    let custom = Choice::Custom { stem: "x".into(), name: "x".into() };
+    assert_eq!(custom.tag(), "Custom node");
+}
+
+#[test]
+fn recipe_insert_wires_the_first_free_compatible_port() {
+    use crate::graph_edit::paste_linked;
+    let (mut g, a, _) = chain();
+    let mut src = Graph::new();
+    let x = src.add_node(NodeKind::Saturation, [0.0, 0.0]);
+    let y = src.add_node(NodeKind::Contrast, [250.0, 0.0]);
+    src.connect(x, y, 0).unwrap();
+    let sub = src.extract_subgraph(&[x, y]);
+    let (ids, linked) = paste_linked(&mut g, &sub, [0.0, 300.0], None, Some(Conn::FromOutput { node: a, port: 0 }), None).unwrap();
+    assert!(linked);
+    assert!(g.edges().iter().any(|e| e.from == a && ids.contains(&e.to)), "wired into an input of the recipe");
+    let (_, linked) = paste_linked(&mut g, &sub, [0.0, 600.0], None, None, None).unwrap();
+    assert!(linked, "nothing to wire counts as done");
+}
+
+#[test]
 fn develop_group_splices_into_selected_wire() {
     let (mut g, a, b) = chain();
     let edge = g.edges()[0];
