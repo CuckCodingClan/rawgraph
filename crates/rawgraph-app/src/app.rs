@@ -5088,7 +5088,7 @@ mod tests {
         let id = s.node_by_index(3).unwrap();
         s.project.graph.node_mut(id).unwrap().pos = [999.0, 999.0];
         assert!(a == key(&s, out, None, None), "moving a node must not trigger a render");
-        s.project.graph.node_mut(id).unwrap().set_param("temp", ImageId(1), 20.0);
+        s.project.graph.node_mut(id).unwrap().set_param("shift_temp", ImageId(1), 20.0);
         assert!(a != key(&s, out, None, None), "a parameter change must");
         let b = key(&s, out, None, None);
         s.provider.set_preview_size(1280);

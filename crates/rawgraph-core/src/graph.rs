@@ -3697,7 +3697,7 @@ mod tests {
         let t = d.param_spec("temperature").unwrap();
         assert_eq!((t.min, t.max, t.default, t.unit, t.logarithmic), (2000.0, 25000.0, 6500.0, "K", true));
         assert_eq!(table(d)[2], ("tint", -150.0, 150.0, 0.0));
-        assert_eq!(table(d).len(), 3, "wb, temperature, tint only");
+        assert_eq!(table(d).len(), 6, "wb, temperature, tint and the relative shift (wb_relative, shift_temp, shift_tint)");
 
         assert_eq!(
             table(NodeKind::PointCurve)[2..],
@@ -4431,7 +4431,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 41);
+        assert_eq!(NodeKind::ALL.len(), 37);
     }
 
     #[test]

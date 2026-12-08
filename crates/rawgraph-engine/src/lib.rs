@@ -5628,7 +5628,7 @@ mod tests {
             // 2: old and new mixed
             vec![(NodeKind::Exposure, &[("ev", 1.0)][..]), (NodeKind::ColorWheels, WHEELS), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.4), ("darks", -0.3), ("lights", 0.2), ("highlights", -0.5)]), (NodeKind::HueSaturation, &[("saturation", 0.6)])],
             // 3: develop + hue/sat + vignette
-            vec![(NodeKind::Develop, &[]), (NodeKind::HueSaturation, &all_bands), (NodeKind::Vignette, &[("saturation", -0.7), ("midpoint", 0.35), ("feather", 0.45)])],
+            vec![(NodeKind::Develop, &[]), (NodeKind::HueSaturation, &all_bands), (NodeKind::Vignette, &[("amount", -0.7), ("midpoint", 0.35), ("feather", 0.45)])],
             // 4: base in the middle
             vec![(NodeKind::Blur, &[("radius", 6.0)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.5), ("highlights", -0.2)]), (NodeKind::Vignette, &[("amount", 0.6), ("midpoint", 0.5), ("feather", 0.5)])],
             // 5: black and white then vignette and cdl

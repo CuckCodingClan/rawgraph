@@ -816,7 +816,7 @@ fn capture_ev_delta_follows_layers_and_exports() {
 fn develop_is_raw_stage_only() {
     let d = NodeKind::Develop;
     let names: Vec<&str> = d.params().iter().map(|s| s.name).collect();
-    assert_eq!(names, ["wb", "temperature", "tint"]);
+    assert_eq!(names, ["wb", "temperature", "tint", "wb_relative", "shift_temp", "shift_tint"]);
     let presence: Vec<&str> = NodeKind::HueSaturation.params().iter().map(|s| s.name).collect();
     assert_eq!(&presence[..2], ["vibrance", "saturation"]);
     assert_eq!(NodeKind::HueSaturation.label(), "Colour");
@@ -1654,7 +1654,7 @@ fn new_kinds_are_in_every_list_and_round_trip() {
     for kind in [NodeKind::Layer, NodeKind::Export] {
         assert!(NodeKind::ALL.contains(&kind));
     }
-    assert_eq!(NodeKind::ALL.len(), 41);
+    assert_eq!(NodeKind::ALL.len(), 37);
     let mut seen = std::collections::HashSet::new();
     for kind in NodeKind::ALL {
         assert!(seen.insert(kind), "{kind:?} listed twice");

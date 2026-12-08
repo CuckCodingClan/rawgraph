@@ -657,10 +657,10 @@ mod tests {
         g.node_mut(exp).unwrap().set_param("ev", rawgraph_core::ImageId(0), 0.75);
         g.connect(grp, exp, 0).unwrap();
         let before = g.node(grp).unwrap().group().unwrap().clone();
-        assert_eq!((before.members.len(), before.published.len()), (11, 11));
+        assert_eq!((before.members.len(), before.published.len()), (10, 10));
 
         let sub = graph_edit::copy(&g, &[grp, exp]).unwrap();
-        assert_eq!(sub.node_count(), 13, "group box + 11 members + Exposure");
+        assert_eq!(sub.node_count(), 12, "group box + 10 members + Exposure");
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("recipes");
         let stem = save(&dir, "Look", &sub).unwrap();
@@ -672,8 +672,8 @@ mod tests {
         let new_grp = *top.iter().find(|i| target.node(**i).unwrap().kind == NodeKind::Group).unwrap();
         let new_exp = *top.iter().find(|i| target.node(**i).unwrap().kind == NodeKind::Exposure).unwrap();
         let def = target.node(new_grp).unwrap().group().unwrap();
-        assert_eq!(def.members.len(), 11);
-        assert_eq!(def.published.len(), 11);
+        assert_eq!(def.members.len(), 10);
+        assert_eq!(def.published.len(), 10);
         assert_eq!(def.color, Some([52, 92, 150]));
         assert_eq!(def.label, before.label);
         assert_eq!(def.origin, before.origin);

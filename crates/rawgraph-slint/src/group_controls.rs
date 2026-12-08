@@ -387,7 +387,7 @@ mod tests {
         let mut ui = GroupUi::default();
         ui.toggle_edit(group);
         let rows = rows(&g, group, IMG, &ui);
-        assert_eq!(rows.iter().filter(|r| r.kind == Kind::Edit).count(), 11);
+        assert_eq!(rows.iter().filter(|r| r.kind == Kind::Edit).count(), 10);
         assert!(rows.iter().all(|r| matches!(r.kind, Kind::Edit | Kind::Input)));
         // The Exposure entry lists its slider that takes an image, not yet added.
         let ev = rows.iter().find(|r| r.kind == Kind::Input && r.slider.as_deref() == Some("ev")).expect("exposure slider");

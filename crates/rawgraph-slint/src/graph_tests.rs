@@ -542,7 +542,7 @@ fn develop_group_splices_into_selected_wire() {
 }
 
 #[test]
-fn inserting_the_develop_group_is_one_group_node_with_eleven_nodes_and_one_undo_step() {
+fn inserting_the_develop_group_is_one_group_node_with_ten_nodes_and_one_undo_step() {
     use crate::graph_edit::add_develop_group;
     let (mut g, _, _) = chain();
     let mut history = crate::history::History::new(&g);
@@ -550,8 +550,8 @@ fn inserting_the_develop_group_is_one_group_node_with_eleven_nodes_and_one_undo_
     let id = add_develop_group(&mut g, [40.0, 60.0], None).unwrap();
     assert!(history.commit(&g));
     assert_eq!(g.node(id).unwrap().kind, NodeKind::Group);
-    assert_eq!(g.node(id).unwrap().group().unwrap().members.len(), 11);
-    assert_eq!(g.nodes().count(), before + 12, "the group box plus its 11 nodes");
+    assert_eq!(g.node(id).unwrap().group().unwrap().members.len(), 10);
+    assert_eq!(g.nodes().count(), before + 11, "the group box plus its 10 nodes (Presence is part of Colour since #96)");
     assert_eq!(history.undo_len(), 1);
     let undone = history.undo().unwrap();
     assert_eq!(undone.nodes().count(), before);

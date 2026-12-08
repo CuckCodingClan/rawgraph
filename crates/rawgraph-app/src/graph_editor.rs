@@ -2787,7 +2787,7 @@ mod tests {
         }
         let rows = summary_rows(g.node(id).unwrap(), ImageId(1));
         assert_eq!(rows.len(), 5);
-        assert!(rows[4].0.starts_with('\u{2026}') && rows[4].0.contains("+14"));
+        assert!(rows[4].0.starts_with('\u{2026}') && rows[4].0.contains("+16"));
     }
 
     #[test]
@@ -2817,7 +2817,7 @@ mod tests {
         for i in 0..4 {
             assert!(builtin_input_port([0.0, 0.0], i).y < size.y);
         }
-        assert!(node_size(NodeKind::MetadataFilter).y > node_size(NodeKind::Exposure).y);
+        assert!(node_size(NodeKind::MetadataFilter).y > node_size(NodeKind::Dehaze).y);
     }
 
     #[test]
