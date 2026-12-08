@@ -120,6 +120,33 @@ fn add_linked_inner(graph: &mut Graph, kind: NodeKind, pos: P, level: Option<Nod
     Ok(id)
 }
 
+/// Connect an inserted group using its actual exposed ports. On failure keep it unconnected.
+pub fn link_group(graph: &mut Graph, id: NodeId, conn: Option<Conn>, splice: Option<Edge>) -> bool {
+    if conn.is_none() && splice.is_none() { return true; }
+    let Some(node) = graph.node(id) else { return false };
+    let (inputs, outputs) = (node.input_len(), node.output_len());
+    let backup = graph.clone();
+    if let Some(edge) = splice {
+        for input in 0..inputs {
+            for output in 0..outputs {
+                if graph.splice_edge(edge, id, input, output).is_ok() { return true; }
+                *graph = backup.clone();
+            }
+        }
+    } else if let Some(c) = conn {
+        let count = match c { Conn::FromOutput { .. } => inputs, Conn::FromInput { .. } => outputs };
+        for port in 0..count {
+            let result = match c {
+                Conn::FromOutput { node, port: from } => graph.connect_ports(node, from, id, port),
+                Conn::FromInput { node, port: to } => graph.connect_ports(id, port, node, to),
+            };
+            if result.is_ok() { return true; }
+            *graph = backup.clone();
+        }
+    }
+    false
+}
+
 /// Inserts the built-in Develop group at `pos` (adopted into group `level`); rolls the graph back
 /// on any error.
 pub fn add_develop_group(graph: &mut Graph, pos: P, level: Option<NodeId>) -> Result<NodeId, String> {

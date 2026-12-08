@@ -700,20 +700,16 @@ fn group_rank(q: &str, label: &str, category: &str, keywords: &[&str]) -> Option
     }
 }
 
-/// The add-node list: the kinds of `search_kinds`, then (only without a dragged connection or a wire
-/// to splice into, because a group's ports are not known before it exists) the Develop group and the
-/// saved custom nodes `custom` = (stem, name), each ranked like kinds by name, then category.
+/// The add-node list includes groups even when their ports are not known until insertion.
 pub fn search_choices(graph: &Graph, query: &str, conn: Option<Conn>, splice: Option<Edge>, level: Option<NodeId>, custom: &[(String, String)]) -> Vec<Choice> {
     let q = query.trim().to_lowercase();
     let mut ranked: Vec<(u8, Choice)> = search_kinds(graph, query, conn, splice, level).into_iter().map(|k| (kind_rank(&q, k), Choice::Kind(k))).collect();
-    if conn.is_none() && splice.is_none() {
-        if let Some(r) = group_rank(&q, DEVELOP_GROUP_LABEL, DEVELOP_GROUP_CATEGORY, &DEVELOP_GROUP_KEYWORDS) {
-            ranked.push((r, Choice::DevelopGroup));
-        }
-        for (stem, name) in custom {
-            if let Some(r) = group_rank(&q, name, CUSTOM_CATEGORY, &[]) {
-                ranked.push((r, Choice::Custom { stem: stem.clone(), name: name.clone() }));
-            }
+    if let Some(r) = group_rank(&q, DEVELOP_GROUP_LABEL, DEVELOP_GROUP_CATEGORY, &DEVELOP_GROUP_KEYWORDS) {
+        ranked.push((r, Choice::DevelopGroup));
+    }
+    for (stem, name) in custom {
+        if let Some(r) = group_rank(&q, name, CUSTOM_CATEGORY, &[]) {
+            ranked.push((r, Choice::Custom { stem: stem.clone(), name: name.clone() }));
         }
     }
     ranked.sort_by_key(|(rank, _)| *rank);

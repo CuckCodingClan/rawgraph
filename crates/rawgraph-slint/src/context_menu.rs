@@ -307,12 +307,12 @@ fn capped(mut list: Vec<Entry>, total: usize) -> Vec<Entry> {
 
 /// Right click on empty canvas.
 pub fn canvas_menu(ctx: &CanvasCtx) -> Vec<Entry> {
-    let categories: Vec<Entry> = add_node_groups()
+    let mut categories: Vec<Entry> = add_node_groups()
         .into_iter()
         .map(|(cat, kinds)| {
             let mut list = Vec::new();
             if cat == "Develop" {
-                list.push(Entry::item("Develop preset group", "", "add-develop"));
+                list.push(Entry::item("Develop (group)", "", "add-develop"));
             }
             list.extend(kinds.into_iter().map(|k| Entry::item(k.label(), "", add_id(k))));
             Entry::sub(cat, list)
@@ -321,9 +321,9 @@ pub fn canvas_menu(ctx: &CanvasCtx) -> Vec<Entry> {
     let custom = capped(ctx.custom.iter().take(MAX_LIST).map(|(stem, name)| Entry::item(name.clone(), "", format!("custom:{stem}"))).collect(), ctx.custom.len());
     let recipes = capped(ctx.recipes.iter().take(MAX_LIST).map(|stem| Entry::item(stem.clone(), "", format!("recipe:{stem}"))).collect(), ctx.recipes.len());
     let none = || vec![Entry::disabled("None saved", "")];
+    categories.push(Entry::sub("Custom nodes", if custom.is_empty() { vec![Entry::disabled("None saved", ""), Entry::disabled("Save group as custom node…", "")] } else { custom }));
     vec![
         Entry::sub("Add node", categories),
-        Entry::sub("Custom nodes", if custom.is_empty() { none() } else { custom }),
         Entry::sub("Recipes", if recipes.is_empty() { none() } else { recipes }),
         Entry::sep(),
         Entry::when(ctx.can_paste, "Paste here", "Ctrl+V", "paste"),
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn canvas_menu_lists_add_custom_recipes_then_commands() {
         let m = canvas_menu(&ctx());
-        assert_eq!(labels(&m), ["Add node", "Custom nodes", "Recipes", "Paste here", "Select all", "Group selection", "Up one level", "Frame all"]);
+        assert_eq!(labels(&m), ["Add node", "Recipes", "Paste here", "Select all", "Group selection", "Up one level", "Frame all"]);
         assert_eq!(find(&m, "Paste here").shortcut, "Ctrl+V");
         assert_eq!(find(&m, "Select all").shortcut, "Ctrl+A");
         assert_eq!(find(&m, "Group selection").shortcut, "Ctrl+G");
@@ -465,13 +465,12 @@ mod tests {
         assert_eq!(find(&m, "Group selection").kind, Kind::Disabled);
         assert!(m.iter().all(|e| e.label != "Up one level"), "only inside a group");
         assert_eq!(find(&m, "Select all").kind, Kind::Item);
-        for name in ["Custom nodes", "Recipes"] {
-            let e = find(&m, name);
-            assert_eq!(e.children, vec![Entry::disabled("None saved", "")], "{name}");
-        }
+        let custom = find(&find(&m, "Add node").children, "Custom nodes");
+        assert_eq!(custom.children, vec![Entry::disabled("None saved", ""), Entry::disabled("Save group as custom node…", "")]);
+        assert_eq!(find(&m, "Recipes").children, vec![Entry::disabled("None saved", "")]);
         let m = canvas_menu(&ctx());
         assert_eq!(find(&m, "Paste here").kind, Kind::Item);
-        assert_eq!(find(&find(&m, "Custom nodes").children, "Warm").id, "custom:Warm");
+        assert_eq!(find(&find(&find(&m, "Add node").children, "Custom nodes").children, "Warm").id, "custom:Warm");
         assert_eq!(find(&find(&m, "Recipes").children, "Film").id, "recipe:Film");
     }
 
@@ -482,7 +481,8 @@ mod tests {
         let cats: Vec<&str> = add.children.iter().map(|e| e.label.as_str()).collect();
         let expected: Vec<&str> = CATEGORY_ORDER.iter().copied().filter(|c| NodeKind::ALL.iter().any(|k| k.category() == *c)).collect();
         assert_eq!(&cats[..expected.len()], &expected[..]);
-        assert_eq!(find(&add.children, "Develop").children[0].label, "Develop preset group");
+        assert_eq!(cats.last(), Some(&"Custom nodes"));
+        assert_eq!(find(&add.children, "Develop").children[0].label, "Develop (group)");
         // Every kind but Output exactly once.
         let mut all = Vec::new();
         walk(&add.children, &mut all);

@@ -837,14 +837,23 @@ pub fn view_node(ui: &MainWindow, c: &mut Ctx, id: NodeId) {
 
 /// Adds the built-in Develop group at graph point `at` (inside the open group), selected: one undo step.
 fn add_develop_at(ui: &MainWindow, c: &mut Ctx, at: [f32; 2]) {
+    add_develop_linked(ui, c, at, None, None);
+}
+
+fn add_develop_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>) {
     let level = c.graph.nav.level();
     let pos = [at[0].round(), at[1].round()];
-    match c.app.edit_graph(|g| graph_edit::add_develop_group(g, pos, level)) {
-        Ok(id) => {
+    match c.app.edit_graph(|g| {
+        let id = graph_edit::add_develop_group(g, pos, level)?;
+        let linked = graph_edit::link_group(g, id, conn, splice);
+        Ok((id, linked))
+    }) {
+        Ok((id, linked)) => {
             c.graph.wire = None;
             c.graph.sel.replace(id);
             graph_edited(ui, c);
             sync_primary(ui, c);
+            if !linked { say(ui, c, "Group inserted unconnected: no compatible ports".into()); }
         }
         Err(e) => say(ui, c, e),
     }
@@ -883,10 +892,9 @@ pub fn choose(ui: &MainWindow, c: &mut Ctx, index: usize) {
     let (Some(choice), Some(at)) = (choice, at) else { return };
     match choice {
         graph_view::Choice::Kind(k) => add_kind_linked(ui, c, k, at, conn, splice),
-        // Groups are only offered without a dragged connection or a wire (see `search_choices`).
-        graph_view::Choice::DevelopGroup => add_develop_at(ui, c, at),
+        graph_view::Choice::DevelopGroup => add_develop_linked(ui, c, at, conn, splice),
         graph_view::Choice::Custom { stem, .. } => {
-            crate::recipes::insert_node_at(ui, c, &stem, [at[0].round(), at[1].round()]);
+            crate::recipes::insert_node_linked(ui, c, &stem, [at[0].round(), at[1].round()], conn, splice);
             sync_primary(ui, c);
         }
     }

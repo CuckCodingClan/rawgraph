@@ -104,6 +104,9 @@ export component ContextMenu inherits Rectangle {
         if root.rows[i].kind == 2 {
             if root.open-of(d) == i {
                 open-timer.running = false;
+            } else if root.open-of(d) >= 0 {
+                open-timer.running = false;
+                root.open-sub(d, i, false);
             } else if !open-timer.running || root.pending-i != i {
                 root.pending-d = d;
                 root.pending-i = i;
@@ -176,7 +179,7 @@ export component ContextMenu inherits Rectangle {
     }
 
     open-timer := Timer {
-        interval: 180ms;
+        interval: 150ms;
         running: false;
         triggered => {
             self.running = false;
@@ -303,6 +306,7 @@ export component ContextMenu inherits Rectangle {
                 vertical-alignment: center;
             }
             row-ta := TouchArea {
+                moved => { root.hover(r.depth, i); }
                 changed has-hover => {
                     if self.has-hover {
                         root.hover(r.depth, i);
