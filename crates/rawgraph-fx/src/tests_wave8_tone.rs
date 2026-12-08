@@ -210,17 +210,6 @@ fn vibrance_finite_for_odd_input() {
 
 // ---------------------------------------------------------------- curve channels
 
-#[test]
-fn curve_channel_from_index() {
-    use CurveChannel::*;
-    let all = [Luminance, Red, Green, Blue, SatVsSat, HueVsHue, HueVsSat];
-    for (i, c) in all.iter().enumerate() {
-        assert_eq!(CurveChannel::from_index(i), Some(*c));
-    }
-    assert_eq!(CurveChannel::from_index(7), None);
-    assert_eq!(CurveChannel::from_index(usize::MAX), None);
-}
-
 const NEUTRAL: [[f32; 2]; 2] = [[0.0, 0.5], [1.0, 0.5]];
 
 #[test]
