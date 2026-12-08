@@ -99,12 +99,40 @@ fn catalog_white_balance(obj: &mut Obj) -> Vec<String> {
         notes.push(format!("Node {id} \"WB Shift (relative)\" became \"White Balance\" (Relative)"));
     }
     let mut notes = Vec::new();
+    let mut converted = Vec::new();
     match obj.get_mut("nodes") {
-        Some(Value::Object(nodes)) => for (id, node) in nodes { convert(node, id, &mut notes); },
-        Some(Value::Array(nodes)) => for (index, node) in nodes.iter_mut().enumerate() { convert(node, &index.to_string(), &mut notes); },
+        Some(Value::Object(nodes)) => {
+            for (id, node) in nodes.iter_mut() {
+                if node.get("kind").and_then(Value::as_str) == Some("WhiteBalance") {
+                    if let Some(id) = node.get("id").and_then(Value::as_u64).or_else(|| id.parse().ok()) { converted.push(id); }
+                }
+                convert(node, id, &mut notes);
+            }
+            for node in nodes.values_mut() { remap_publications(node, &converted); }
+        }
+        Some(Value::Array(nodes)) => {
+            for (index, node) in nodes.iter_mut().enumerate() {
+                if node.get("kind").and_then(Value::as_str) == Some("WhiteBalance") { converted.push(index as u64); }
+                convert(node, &index.to_string(), &mut notes);
+            }
+            for node in nodes { remap_publications(node, &converted); }
+        }
         _ => {}
     }
     notes
+}
+
+fn remap_publications(node: &mut Value, converted: &[u64]) {
+    let Some(published) = node.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) else { return };
+    for p in published {
+        if !p.get("node").and_then(Value::as_u64).is_some_and(|id| converted.contains(&id)) { continue; }
+        let Some(param) = p.get_mut("param") else { continue };
+        match param.as_str() {
+            Some("temp") => *param = json!("shift_temp"),
+            Some("tint") => *param = json!("shift_tint"),
+            _ => {}
+        }
+    }
 }
 
 type Obj = Map<String, Value>;

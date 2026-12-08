@@ -101,6 +101,22 @@ fn catalog_migrates_parametric_curve_with_individual_and_exposure() {
 }
 
 #[test]
+fn catalog_migrates_wb_subgraph_publications() {
+    let mut doc = json!({"format_version": 5, "nodes": [
+        {"kind": "WhiteBalance", "all": {"temp": 12.0, "tint": -8.0}},
+        {"kind": "Group", "group": {"published": [
+            {"node": 0, "param": "temp"}, {"node": 0, "param": "tint"}
+        ]}}
+    ]});
+    let notes = crate::migrate::migrate_subgraph(&mut doc).unwrap();
+    assert_eq!(doc["nodes"][0]["all"]["shift_temp"], 12.0);
+    assert_eq!(doc["nodes"][0]["all"]["shift_tint"], -8.0);
+    assert_eq!(doc["nodes"][1]["group"]["published"][0]["param"], "shift_temp");
+    assert_eq!(doc["nodes"][1]["group"]["published"][1]["param"], "shift_tint");
+    assert_eq!(notes, ["Node 0 \"WB Shift (relative)\" became \"White Balance\" (Relative)"]);
+}
+
+#[test]
 fn catalog_migrates_subgraph_array_and_preserves_group_publications() {
     let mut doc = json!({"format_version": 5, "nodes": [
         {"kind": "ToneCurve", "all": {"lights": 0.3}, "individual": {"1": {"lights": -0.5}}},
