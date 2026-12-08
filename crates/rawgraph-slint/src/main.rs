@@ -13,6 +13,7 @@ mod brush;
 mod brush_logic;
 mod handles;
 mod handles_logic;
+mod idle_preview;
 mod crop_logic;
 mod curve_logic;
 pub mod display_profile;
@@ -560,6 +561,18 @@ fn request_render(c: &Ctx) {
     }
 }
 
+/// Background work after the picture of the wanted image is shown: decode the neighbours into the
+/// cache and make viewer-size previews of the images likely to be opened next (`Renderer::warm`).
+/// Cheap on the UI thread: the graph clone shares its nodes and the lists are small.
+fn warm_background(c: &Ctx) {
+    let (Some(g), Some(node), Some(image)) = (c.app.graph(), c.app.node, c.app.image) else { return };
+    // A Live Capture view shows its own generated picture, not a photo of the gallery.
+    if capture::view_image(g, node, c.app.image, &c.provider) != Some(image) { return; }
+    let shown = crop::view_graph(g, node, image);
+    let previews = shown == *g;
+    c.renderer.warm(&shown, node, image, &c.rows, c.visible.clone(), previews);
+}
+
 /// Selects the image of gallery row `index` and shows it.
 fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
     let id = c.rows.get(index).copied();
@@ -751,6 +764,8 @@ fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
 }
 
 fn show_project(ui: &MainWindow, c: &mut Ctx) {
+    // Warmed pictures belong to the old project (ImageIds repeat between projects).
+    c.renderer.forget_warm();
     // Pending/running thumbnail re-renders belong to the old project's graph; ImageIds repeat
     // between projects, so a late result would land on the wrong picture.
     c.thumb_epoch.fetch_add(1, Ordering::SeqCst);
@@ -879,6 +894,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     display_profile::on_change(|p| render::set_viewer_profile(p.clone()));
+    // The shown picture is done and the renderer idle: prefetch the neighbours, warm previews.
+    render::set_frame_hook({
+        let ctx = Rc::downgrade(&ctx);
+        move || {
+            if let Some(ctx) = ctx.upgrade() {
+                if let Ok(c) = ctx.try_borrow() { warm_background(&c); }
+            }
+        }
+    });
     // Choosing a frequency scope needs every pixel: render the current image again.
     scopes::set_resample_hook({
         let ctx = ctx.clone();

@@ -76,6 +76,12 @@ impl ImageProvider for PreviewProvider<'_> {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
         if let Some(frame) = self.0.live_frame(id) { return Ok(frame); }
         let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        // A proxy the prefetcher (or an earlier render) decoded: reduce it instead of decoding the file again.
+        if let Some(hit) = self.0.cached_proxy(id) {
+            let small = if hit.width().max(hit.height()) > PREVIEW_EDGE { Arc::new(hit.downscale_box(PREVIEW_EDGE)) } else { hit };
+            self.0.note_decoded_size(id, generation, PREVIEW_EDGE, (small.width(), small.height()));
+            return Ok(small);
+        }
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
@@ -138,8 +144,37 @@ impl ImageProvider for SizedProvider<'_> {
     fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> { self.base.decoded_size(id, self.size) }
 }
 
+/// Source of the background previews: a picture already in the proxy cache is used as is, any other
+/// one is decoded straight from the file at the proxy size WITHOUT entering the cache (48 warmed
+/// pictures would otherwise evict the neighbours the prefetcher decoded for the viewer).
+pub struct BackgroundProvider<'a>(pub &'a Provider);
+
+impl ImageProvider for BackgroundProvider<'_> {
+    fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        if self.0.is_cached(id) {
+            return self.0.image(id);
+        }
+        let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
+        if !path.is_file() {
+            return Err(format!("File not found: {}", path.display()));
+        }
+        let loaded = rawgraph_io::load(&path, Some(PROXY)).map_err(|e| e.to_string())?;
+        self.0.note_full_size(id, generation, loaded.full_size);
+        self.0.note_decoded_size(id, generation, PROXY, (loaded.image.width(), loaded.image.height()));
+        Ok(Arc::new(loaded.image))
+    }
+    fn revision(&self, id: ImageId) -> u64 { self.0.revision(id) }
+    fn capture(&self, id: ImageId) -> Option<CaptureInfo> { self.0.capture(id) }
+    fn images(&self) -> Vec<ImageId> { self.0.images() }
+    fn full_size(&self, id: ImageId) -> Option<(u32, u32)> { self.0.full_size(id) }
+    fn lens_profile(&self, id: ImageId) -> Option<LensProfile> { self.0.lens_profile(id) }
+    fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        self.0.proxy_size(id).or_else(|| self.0.decoded_size(id, PROXY))
+    }
+}
+
 /// Long edge of the small first render's decode.
-pub const PREVIEW_EDGE: u32 = 1600;
+const PREVIEW_EDGE: u32 = 1600;
 
 pub struct Provider {
     paths: RwLock<Vec<(ImageId, PathBuf, CaptureInfo)>>,
@@ -296,6 +331,16 @@ impl Provider {
     /// True when the decoded proxy of `id` is in memory (or it is a live frame). Does not touch the LRU order.
     pub fn is_cached(&self, id: ImageId) -> bool {
         self.live_frame(id).is_some() || self.cache.lock().is_ok_and(|c| c.peek(id).is_some())
+    }
+
+    /// The decoded proxy of `id` when it is in the cache (a file decode never happens here).
+    pub fn cached_proxy(&self, id: ImageId) -> Option<Arc<ImageBuf>> {
+        self.cache.lock().ok()?.get(id)
+    }
+
+    /// Moves whenever the cache was cleared or the files changed (`set_images`, scans, keywords).
+    pub fn file_revision(&self) -> u64 {
+        self.file_rev.load(Ordering::Relaxed)
     }
 
     /// Decodes `id` into the proxy cache unless it is there already (speculative work for a

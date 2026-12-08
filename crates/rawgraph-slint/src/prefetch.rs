@@ -48,7 +48,8 @@ pub fn wait_while_busy(busy: &Busy, stop: impl Fn() -> bool) {
 pub struct Prefetcher {
     tx: Sender<(u64, Vec<ImageId>)>,
     generation: Arc<AtomicU64>,
-    last: Mutex<Vec<ImageId>>,
+    /// Epoch and list of the newest request (the same pair again does nothing).
+    last: Mutex<(u64, Vec<ImageId>)>,
 }
 
 impl Prefetcher {
@@ -57,6 +58,7 @@ impl Prefetcher {
         let generation = Arc::new(AtomicU64::new(0));
         let g = generation.clone();
         let _ = std::thread::Builder::new().name("rawgraph-prefetch".into()).spawn(move || {
+            crate::idle_preview::lower_priority();
             while let Ok(mut job) = rx.recv() {
                 while let Ok(newer) = rx.try_recv() {
                     job = newer;
@@ -72,25 +74,19 @@ impl Prefetcher {
                 }
             }
         });
-        Self { tx, generation, last: Mutex::new(Vec::new()) }
+        Self { tx, generation, last: Mutex::new((0, Vec::new())) }
     }
 
-    /// Asks for `ids` (most useful first) to be decoded into the cache; the same list again does nothing.
-    pub fn request(&self, ids: Vec<ImageId>) {
+    /// Asks for `ids` (most useful first) to be decoded into the cache. The same `epoch` and list again
+    /// does nothing; a new `epoch` (the provider's revision moved: its cache was cleared) goes through.
+    pub fn request(&self, epoch: u64, ids: Vec<ImageId>) {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if *last == ids {
+        if last.0 == epoch && last.1 == ids {
             return;
         }
-        last.clone_from(&ids);
+        *last = (epoch, ids.clone());
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.tx.send((generation, ids));
-    }
-
-    /// Cancels the running request and lets the next `request` through even for the same list
-    /// (the cache was cleared by a project switch).
-    pub fn forget(&self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        self.last.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }
 
@@ -134,7 +130,7 @@ mod tests {
         provider.add_path_for_test(ImageId(1), jpeg(dir.path(), "a.jpg"));
         provider.add_path_for_test(ImageId(2), jpeg(dir.path(), "b.jpg"));
         let p = Prefetcher::new(provider.clone(), Arc::new(|| false));
-        p.request(ids(&[2, 1]));
+        p.request(0, ids(&[2, 1]));
         assert!(wait_for(|| provider.is_cached(ImageId(1)) && provider.is_cached(ImageId(2))));
     }
 
@@ -146,7 +142,7 @@ mod tests {
         let busy = Arc::new(AtomicBool::new(true));
         let flag = busy.clone();
         let p = Prefetcher::new(provider.clone(), Arc::new(move || flag.load(Ordering::SeqCst)));
-        p.request(ids(&[1]));
+        p.request(0, ids(&[1]));
         std::thread::sleep(Duration::from_millis(300));
         assert!(!provider.is_cached(ImageId(1)), "nothing is decoded while the viewer renders");
         busy.store(false, Ordering::SeqCst);
@@ -162,9 +158,10 @@ mod tests {
         let busy = Arc::new(AtomicBool::new(true));
         let flag = busy.clone();
         let p = Prefetcher::new(provider.clone(), Arc::new(move || flag.load(Ordering::SeqCst)));
-        p.request(ids(&[1]));
+        p.request(0, ids(&[1]));
         std::thread::sleep(Duration::from_millis(100));
-        p.request(ids(&[2]));
+        p.request(0, ids(&[2]));
+        p.request(0, ids(&[2])); // the same request again is dropped
         busy.store(false, Ordering::SeqCst);
         assert!(wait_for(|| provider.is_cached(ImageId(2))));
         assert!(!provider.is_cached(ImageId(1)), "the replaced request never ran");
