@@ -50,6 +50,18 @@ const fn off(id: &'static str, label: &'static str, shortcut: &'static str) -> I
 const SEP: Item = Item { id: "", label: "", shortcut: "", kind: Kind::Separator };
 
 pub static MENUS: &[Menu] = &[
+    // The app menu (the first title, bold): what used to be Help, Settings and Quit.
+    Menu {
+        title: "RawGraph",
+        items: &[
+            act("help.about", "About RawGraph", ""),
+            act("help.shortcuts", "Keyboard shortcuts", ""),
+            SEP,
+            act("view.settings", "Settings…", ""),
+            SEP,
+            act("file.quit", "Quit", "Ctrl+Q"),
+        ],
+    },
     Menu {
         title: "File",
         items: &[
@@ -67,8 +79,6 @@ pub static MENUS: &[Menu] = &[
             act("file.undo-rename", "Undo last rename", ""),
             off("file.demo", "Open demo images", ""),
             off("file.clear-thumbs", "Clear thumbnail cache…", ""),
-            SEP,
-            act("file.quit", "Quit", ""),
         ],
     },
     Menu {
@@ -134,7 +144,7 @@ pub static MENUS: &[Menu] = &[
             check("view.missing-only", "Show missing files only"),
             SEP,
             act("view.reset-layout", "Reset layout", ""),
-            act("view.settings", "Settings…", ""),
+            Item { id: "view.fullscreen", label: "Full screen", shortcut: "F11", kind: Kind::Check },
         ],
     },
     Menu {
@@ -142,13 +152,6 @@ pub static MENUS: &[Menu] = &[
         items: &[
             act("project-library", "Project library…", ""),
             off("library.scan-report", "Last scan report", ""),
-        ],
-    },
-    Menu {
-        title: "Help",
-        items: &[
-            act("help.shortcuts", "Shortcuts", ""),
-            act("help.about", "About", ""),
         ],
     },
 ];
@@ -179,6 +182,7 @@ pub enum Action {
     MissingOnly,
     MaskOverlay,
     ResetLayout,
+    FullScreen,
     Workspace(Cmd),
     Settings,
     Shortcuts,
@@ -230,6 +234,7 @@ pub fn parse(id: &str) -> Option<Action> {
         "view.mask-overlay" => Action::MaskOverlay,
         "view.reset-layout" => Action::ResetLayout,
         "view.settings" => Action::Settings,
+        "view.fullscreen" => Action::FullScreen,
         "help.shortcuts" => Action::Shortcuts,
         "help.about" => Action::About,
         "file.run-export" => Action::RunExport,
@@ -367,6 +372,21 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::shortcuts::open(ui);
         return;
     }
+    if action == Action::FullScreen {
+        crate::titlebar::toggle_fullscreen(ui);
+        return;
+    }
+    // About shows the build; it needs no project.
+    if action == Action::About {
+        ui.set_status(format!("{} · Slint frontend", crate::build_info::long()).into());
+        return;
+    }
+    // Quitting while a rename runs: it is stopped first, the application is quit by the next request.
+    // Same path as the window's close request (unsaved changes flushed, rename stopped, feed shut down).
+    if action == Action::Quit {
+        crate::titlebar::request_close(ui);
+        return;
+    }
     // Opens the dialog, which borrows the context itself.
     if action == Action::RunExport {
         crate::export_nodes::open(ui, ctx, None);
@@ -389,16 +409,10 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::revisions::open(ui, ctx);
         return;
     }
-    // Quitting while a rename runs: it is stopped first, the application is quit by the next request.
-    if action == Action::Quit {
-        if let Some(text) = crate::rename::close_blocked() {
-            return ui.set_status(text.into());
-        }
-    }
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
-        Action::ProjectLibrary | Action::CleanFeed | Action::Workspace(_) | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ImportXmp | Action::History | Action::Recovery | Action::ExposureGraph => {}
+        Action::ProjectLibrary | Action::CleanFeed | Action::Workspace(_) | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ImportXmp | Action::History | Action::Recovery | Action::ExposureGraph | Action::FullScreen | Action::About | Action::Quit => {}
         Action::SaveRecipe => crate::recipes::open_save(ui, c),
         Action::SaveCustomNode => crate::recipes::open_save_node(ui, c),
         Action::Recipes => crate::recipes::open_manage(ui, c),
@@ -438,14 +452,6 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
             };
             ui.set_status(text.into());
         }
-        Action::Quit => {
-            workspaces::shutdown();
-            crate::clean_feed::shutdown();
-            if let Err(e) = c.app.flush() {
-                eprintln!("{e}");
-            }
-            let _ = slint::quit_event_loop();
-        }
         Action::Undo => graph_glue::undo(ui, c),
         Action::Redo => graph_glue::redo(ui, c),
         Action::Cut => graph_glue::cut_selection(ui, c),
@@ -477,7 +483,6 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
             crate::push_layout(ui, &l);
             l.save(path);
         }
-        Action::About => graph_glue::say(ui, c, format!("{} · Slint frontend", crate::build_info::long())),
     }
 }
 
@@ -547,6 +552,38 @@ mod tests {
             assert!(seen.insert(item.id), "duplicate id {:?}", item.id);
         }
         assert_eq!(MENUS.iter().flat_map(|m| m.items).filter(|i| i.id == "project-library").count(), 2);
+    }
+
+    #[test]
+    fn the_app_menu_is_first_and_holds_about_shortcuts_settings_and_quit() {
+        let app = &MENUS[0];
+        assert_eq!(app.title, "RawGraph");
+        let ids: Vec<&str> = app.items.iter().filter(|i| i.kind != Kind::Separator).map(|i| i.id).collect();
+        assert_eq!(ids, ["help.about", "help.shortcuts", "view.settings", "file.quit"]);
+        assert_eq!(parse("help.about"), Some(Action::About));
+        assert_eq!(parse("help.shortcuts"), Some(Action::Shortcuts));
+        assert_eq!(parse("view.settings"), Some(Action::Settings));
+        assert_eq!(parse("file.quit"), Some(Action::Quit));
+        assert_eq!(app.items.iter().find(|i| i.id == "file.quit").map(|i| i.shortcut), Some("Ctrl+Q"));
+        // The moved items are not listed twice.
+        for m in MENUS.iter().skip(1) {
+            assert!(m.items.iter().all(|i| !matches!(i.id, "help.about" | "help.shortcuts" | "view.settings" | "file.quit")), "{} still lists one", m.title);
+        }
+    }
+
+    #[test]
+    fn there_is_no_help_menu_and_the_titles_are_in_order() {
+        let titles: Vec<&str> = MENUS.iter().map(|m| m.title).collect();
+        assert_eq!(titles, ["RawGraph", "File", "Edit", "Graph", "View", "Library"]);
+        assert!(!titles.contains(&"Help"));
+    }
+
+    #[test]
+    fn full_screen_is_a_checkable_view_item_with_f11() {
+        let view = MENUS.iter().find(|m| m.title == "View").unwrap();
+        let item = view.items.iter().find(|i| i.id == "view.fullscreen").expect("Full screen item");
+        assert_eq!((item.kind, item.shortcut), (Kind::Check, "F11"));
+        assert_eq!(parse("view.fullscreen"), Some(Action::FullScreen));
     }
 
     #[test]

@@ -9,7 +9,8 @@ import { Viewer, ViewerLogic } from "viewer.slint";
 import { CropState, BrushState, HandlesState, HandlePoint } from "viewer_overlay.slint";
 import { ScopesPanel, ScopesState } from "scopes.slint";
 import { ScopeSlot, ReadoutSpan } from "scope_parts.slint";
-import { AppMenuBar, TopMenu, TopMenuItem } from "menubar.slint";
+import { MenuDropdown, TopMenu, TopMenuItem } from "menubar.slint";
+import { TitleBar, TitleState, ResizeBorders, FeedMonitor } from "titlebar.slint";
 import { StatusBar, StatusState } from "statusbar.slint";
 import { SettingsWindow, SettingsState } from "settings.slint";
 import { RunExportWindow, ExportNodesState, ExportRow } from "export_nodes.slint";
@@ -34,62 +35,18 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
-export { WorkspaceState, MenuRow, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey, TimelineState, TmCell, TmKey, TmTick }
-
-component Row inherits Rectangle {
-    in property <string> text;
-    in property <bool> selected;
-    in property <bool> dimmed;
-    callback clicked;
-    height: 28px;
-    background: root.selected ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
-    border-radius: Theme.radius-m;
-    Text {
-        x: 10px;
-        width: parent.width - 20px;
-        text: root.text;
-        color: root.dimmed ? Theme.dim : Theme.text;
-        font-size: Theme.font-l;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    ta := TouchArea { clicked => { root.clicked(); } }
-}
-
-// Top bar button: icon + label, highlighted while its panel is shown.
-component PanelToggle inherits Rectangle {
-    in property <string> text;
-    in property <image> icon;
-    in property <bool> on;
-    callback clicked;
-    border-radius: Theme.radius-s;
-    background: root.on ? Theme.accent.with-alpha(0.12) : ta.has-hover ? Theme.hover : transparent;
-    HorizontalLayout {
-        padding-left: Theme.s3;
-        padding-right: Theme.s3;
-        spacing: Theme.s2;
-        RgIcon { source: root.icon; width: 1rem; tint: root.on ? Theme.accent : #6b7080; }
-        Text {
-            text: root.text;
-            color: root.on ? Theme.text : #6b7080;
-            font-size: Theme.font-m;
-            vertical-alignment: center;
-        }
-    }
-    // Active underline
-    Rectangle { y: parent.height - 2px; x: Theme.s2; width: parent.width - 2 * Theme.s2; height: 2px; background: Theme.accent; visible: root.on; }
-    ta := TouchArea { clicked => { root.clicked(); } }
-}
+export { FeedMonitor, TitleState, WorkspaceState, MenuRow, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey, TimelineState, TmCell, TmKey, TmTick }
 
 // Heights of the right column's panels (filled by `distribute-right`) and of the left column's (`split-left`);
-// both are implemented in src/layout.rs.
-export struct FeedMonitor { id: string, label: string, enabled: bool, note: string, current: bool }
+// both are implemented in src/layout.rs. (`FeedMonitor` lives in ui/titlebar.slint.)
 export struct RightColumn { controls: length, scopes: length }
 export struct LeftColumn { meta: length, gallery: length }
 
 export component MainWindow inherits Window {
     // "RawGraph 2612.14 · b1d36cf" (src/build_info.rs): the build is visible in the taskbar too.
     in property <string> window-title: "RawGraph";
+    // Frameless main window: our top bar is the caption (ui/titlebar.slint, src/titlebar.rs).
+    no-frame: true;
     title: root.window-title;
     preferred-width: 1400px;
     preferred-height: 860px;
@@ -206,82 +163,84 @@ export component MainWindow inherits Window {
 
     // Top bar, body and status bar are placed explicitly from the window height (no stretch layout:
     // a layout let leftover space leak in as blank bands above the columns).
-    property <length> body-h: max(0px, root.height - Theme.bar-h - Theme.status-h - root.tl-h);
+    // Full screen hides the bar (the body moves up); it is shown again as an overlay while `TitleState.peek`.
+    property <length> bar-h: TitleState.fullscreen ? 0px : Theme.bar-h;
+    property <length> body-h: max(0px, root.height - root.bar-h - Theme.status-h - root.tl-h);
     // Timeline strip (full width, under the columns): shown from the top bar, height = fraction of the whole body.
-    property <length> tl-h: root.show-timeline ? round((max(0px, root.height - Theme.bar-h - Theme.status-h) * root.timeline-frac) / 1px) * 1px : 0px;
+    property <length> tl-h: root.show-timeline ? round((max(0px, root.height - root.bar-h - Theme.status-h) * root.timeline-frac) / 1px) * 1px : 0px;
 
-    Rectangle {
-        // Top bar
-        Rectangle {
-            y: 0px;
-            width: root.width;
-            height: Theme.bar-h;
-            background: Theme.panel;
-            HorizontalLayout {
-                padding-left: Theme.s4;
-                padding-right: Theme.s3;
-                padding-top: 3px;
-                padding-bottom: 3px;
-                spacing: Theme.s2;
-                AppMenuBar {
-                    menus: root.menus;
-                    show-gallery: root.show-gallery;
-                    show-scopes: root.show-scopes;
-                    show-metadata: root.show-metadata;
-                    show-controls: root.show-controls;
-                    show-timeline: root.show-timeline;
-                    feed-open: root.feed-open;
-                    mask-on: root.mask-on;
-                    scopes-window: WorkspaceState.scopes-window;
-                    viewer-window: WorkspaceState.viewer-window;
-                    action(id) => { root.menu-action(id); }
-                }
-                // The status bar's home icon opens the project picker; no duplicate glyph here.
-                Text {
-                    text: root.project-name == "" ? "RawGraph" : root.project-name;
-                    color: Theme.text;
-                    font-size: Theme.font-l;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                Rectangle {
-                    width: 110px;
-                    PanelToggle { text: "Clean feed"; icon: Icons.clean-feed; on: root.feed-open; clicked => { root.feed-menu(); feed-popup.show(); } }
-                    feed-popup := PopupWindow {
-                        y: Theme.bar-h;
-                        width: 300px;
-                        height: min(320px, 68px + root.feed-monitors.length * 28px);
-                        Rectangle {
-                            background: Theme.panel;
-                            border-width: 1px;
-                            border-color: Theme.line;
-                            VerticalLayout {
-                                padding: 4px;
-                                Row { text: "Open default display"; dimmed: !root.feed-default-enabled; clicked => { if root.feed-default-enabled { root.feed-select(""); feed-popup.close(); } } }
-                                if root.feed-open: Row { text: "Close clean feed"; clicked => { root.feed-close(); feed-popup.close(); } }
-                                if !root.feed-has-free: Row { text: "No free display (connect another one)"; dimmed: true; }
-                                for monitor in root.feed-monitors: Row {
-                                    text: (monitor.current ? "✓ " : "") + monitor.label + monitor.note;
-                                    dimmed: !monitor.enabled;
-                                    clicked => { if monitor.enabled { root.feed-select(monitor.id); feed-popup.close(); } }
-                                }
-                            }
-                        }
+    // Top menus (ui/menubar.slint, src/menu.rs): index of the open one (-1 none), the highlighted row, and the
+    // x of its title. The dropdown is an overlay drawn in this window (a PopupWindow would grab the pointer, so
+    // hovering another title could not switch menus).
+    in-out property <int> open-menu: -1;
+    property <int> menu-sel: -1;
+    property <length> menu-x: 0px;
+    pure function is-checked(id: string) -> bool {
+        return id == "view.gallery" ? root.show-gallery
+            : id == "view.controls" ? root.show-controls
+            : id == "view.metadata" ? root.show-metadata
+            : id == "view.scopes" ? root.show-scopes
+            : id == "view.timeline" ? root.show-timeline
+            : id == "view.clean-feed" ? root.feed-open
+            : id == "view.fullscreen" ? TitleState.fullscreen
+            : id == "view.missing-only" ? GalleryState.missing-only
+            : id == "view.mask-overlay" ? root.mask-on
+            : id == "view.scopes-window" ? WorkspaceState.scopes-window
+            : id == "view.viewer-window" ? WorkspaceState.viewer-window
+            : false;
+    }
+    function close-menu() {
+        root.open-menu = -1;
+        root.menu-sel = -1;
+        // A menu opened from the peeked bar: the bar goes with the pointer leaving it (the catcher below).
+    }
+    function open-at(i: int) {
+        if (root.open-menu != i) {
+            root.open-menu = i;
+            root.menu-sel = -1;
+        }
+        kbd.focus();
+    }
+    function pick(id: string) {
+        // Act first, then close: closing destroys the row (and `id` with it).
+        root.menu-action(id);
+        root.close-menu();
+    }
+
+    // Keyboard: menu navigation, F11 / Esc (full screen), Ctrl+Q. The capture handler sees every key whose focus
+    // item is inside; dialogs are outside it and keep their own keys.
+    kbd := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        init => { self.focus(); }
+        capture-key-pressed(e) => {
+            if (root.open-menu >= 0) {
+                if (e.text == Key.Escape) { root.close-menu(); return accept; }
+                if (e.text == Key.RightArrow) { root.open-menu = root.open-menu + 1 >= root.menus.length ? 0 : root.open-menu + 1; root.menu-sel = -1; return accept; }
+                if (e.text == Key.LeftArrow) { root.open-menu = root.open-menu <= 0 ? root.menus.length - 1 : root.open-menu - 1; root.menu-sel = -1; return accept; }
+                if (e.text == Key.DownArrow) { root.menu-sel = TitleState.menu-step(root.open-menu, root.menu-sel, 1); return accept; }
+                if (e.text == Key.UpArrow) { root.menu-sel = TitleState.menu-step(root.open-menu, root.menu-sel, -1); return accept; }
+                if (e.text == Key.Return || e.text == "\n") {
+                    if (root.menu-sel >= 0) {
+                        root.pick(root.menus[root.open-menu].entries[root.menu-sel].id);
                     }
+                    return accept;
                 }
-                PanelToggle { text: "Gallery"; icon: Icons.gallery; on: root.show-gallery; clicked => { root.toggle-panel(0); } }
-                PanelToggle { text: "Controls"; icon: Icons.controls; on: root.show-controls; clicked => { root.toggle-panel(3); } }
-                PanelToggle { text: "Metadata"; icon: Icons.metadata; on: root.show-metadata; clicked => { root.toggle-panel(2); } }
-                PanelToggle { text: "Scopes"; icon: Icons.scopes; on: root.show-scopes; clicked => { root.toggle-panel(1); } }
-                PanelToggle { text: "Timeline"; icon: Icons.timeline; on: root.show-timeline; clicked => { root.toggle-panel(4); } }
+                // Other keys do nothing while a menu is open.
+                return accept;
             }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            if (e.text == Key.F11) { TitleState.toggle-fullscreen(); return accept; }
+            // Esc leaves full screen (captured: the graph would otherwise take it for "up one level").
+            if (e.text == Key.Escape && TitleState.fullscreen) { TitleState.toggle-fullscreen(); return accept; }
+            if (e.modifiers.control && !e.modifiers.alt && (e.text == "q" || e.text == "Q")) { root.menu-action("file.quit"); return accept; }
+            return reject;
         }
 
         // Body: every panel is placed from the fractions above.
         body := Rectangle {
-            y: Theme.bar-h;
+            y: root.bar-h;
             width: root.width;
             height: root.body-h;
             clip: true;
@@ -469,14 +428,14 @@ export component MainWindow inherits Window {
         // Timeline strip (ui/timeline.slint, src/timeline_glue.rs) with its splitter on top.
         if root.show-timeline: TimelinePanel {
             x: 0px;
-            y: Theme.bar-h + root.body-h;
+            y: root.bar-h + root.body-h;
             width: root.width;
             height: root.tl-h;
         }
         if root.show-timeline: Splitter {
             bar-is-vertical: false;
             x: 0px;
-            y: Theme.bar-h + root.body-h - Theme.split-hit / 2;
+            y: root.bar-h + root.body-h - Theme.split-hit / 2;
             width: root.width;
             height: Theme.split-hit;
             dragged(d) => { root.drag-split(5, -d / max(1px, root.body-h + root.tl-h)); }
@@ -484,7 +443,7 @@ export component MainWindow inherits Window {
 
         // Status bar (ui/statusbar.slint, src/statusbar.rs)
         StatusBar {
-            y: Theme.bar-h + root.body-h + root.tl-h;
+            y: root.bar-h + root.body-h + root.tl-h;
             width: root.width;
             height: Theme.status-h;
             status: root.status;
@@ -494,6 +453,65 @@ export component MainWindow inherits Window {
             cm-warn: root.cm-warn;
             toggle-cm => { root.toggle-cm(); }
             show-picker => { root.show-picker(); }
+        }
+
+        // Click outside an open menu closes it (below the bar and the dropdown, above the body).
+        if root.open-menu >= 0: TouchArea {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) { root.close-menu(); }
+            }
+        }
+
+        // Full screen: the bar is hidden; src/titlebar.rs sets `TitleState.peek` while the pointer is in the top
+        // 4 px (and clears it when the pointer leaves the bar), so the bar shows as an overlay.
+        if !TitleState.fullscreen || TitleState.peek: bar := TitleBar {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            menus: root.menus;
+            open-menu: root.open-menu;
+            project-name: root.project-name;
+            show-gallery: root.show-gallery;
+            show-controls: root.show-controls;
+            show-metadata: root.show-metadata;
+            show-scopes: root.show-scopes;
+            show-timeline: root.show-timeline;
+            feed-open: root.feed-open;
+            feed-monitors: root.feed-monitors;
+            feed-default-enabled: root.feed-default-enabled;
+            feed-has-free: root.feed-has-free;
+            title-click(i) => {
+                if (root.open-menu == i) { root.close-menu(); } else { root.open-at(i); }
+            }
+            // Hover switches only while a menu is open (Windows behaviour).
+            title-hover(i) => { if (root.open-menu >= 0) { root.open-at(i); } }
+            title-open(i, x) => { root.menu-x = x; }
+            dismiss-menu() => { root.close-menu(); }
+            toggle-panel(i) => { root.toggle-panel(i); }
+            feed-menu() => { root.feed-menu(); }
+            feed-select(id) => { root.feed-select(id); }
+            feed-close() => { root.feed-close(); }
+        }
+        if root.open-menu >= 0 && root.open-menu < root.menus.length: MenuDropdown {
+            x: min(root.menu-x, max(0px, root.width - self.width));
+            y: Theme.bar-h + 1px;
+            group: root.menus[root.open-menu];
+            sel: root.menu-sel;
+            is-checked(id) => { root.is-checked(id) }
+            action(id) => { root.pick(id); }
+            row-hover(i) => { root.menu-sel = i; }
+        }
+
+        // Frameless window: resize borders (not while maximised or full screen), above everything of the body.
+        if !TitleState.maximized && !TitleState.fullscreen: ResizeBorders {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
         }
     }
 

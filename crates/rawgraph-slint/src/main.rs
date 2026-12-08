@@ -60,6 +60,7 @@ mod source_controls;
 mod statusbar;
 mod thumbs;
 mod timeline;
+mod titlebar;
 mod timeline_glue;
 mod timelapse;
 mod timelapse_graph;
@@ -1037,6 +1038,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     projects::install(&ui, &ctx, &path, app_thumb_cache.clone());
     settings::install(&ui, &ctx, &path, app_thumb_cache);
     shortcuts::install(&ui);
+    titlebar::install(&ui);
     compare::install(&ui);
     statusbar::install(&ui, &ctx);
     // No project reopened: the manager is already showing (`picking` starts true), fill it.

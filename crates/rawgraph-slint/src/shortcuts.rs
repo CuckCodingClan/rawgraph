@@ -76,10 +76,13 @@ pub static GROUPS: &[Group] = &[
     Group {
         title: "Windows",
         rows: &[
+            ("Top bar", "Drag the empty bar to move the window, double-click it to maximise; the buttons at the right minimise, maximise and close"),
+            ("F11, Esc", "Full screen on / off (the pointer at the top edge shows the bar; Esc leaves)"),
+            ("Ctrl+Q", "Quit"),
             ("Esc", "Close Settings, Shortcuts or the project library"),
-            ("Top bar buttons", "Show or hide Gallery, Controls, Metadata and Scopes"),
+            ("Top bar buttons", "Show or hide Gallery, Controls, Metadata, Scopes and Timeline; the last one opens the clean feed"),
             ("F, double-click, Esc (clean feed)", "Fullscreen on / off, close the clean feed"),
-            ("Top menu", "File, Edit, Graph, View, Library, Help; shortcuts are shown next to the items"),
+            ("Top menu", "RawGraph, File, Edit, Graph, View, Library; shortcuts are shown next to the items; once one is open, pointing at another title switches to it; Left / Right / Up / Down / Enter / Esc work too"),
         ],
     },
 ];
