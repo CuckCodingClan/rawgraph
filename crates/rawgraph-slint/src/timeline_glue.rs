@@ -146,12 +146,13 @@ fn hover_text(bin: i32) -> String {
         let l = l.borrow();
         let Some(tl) = l.tl.as_ref() else { return String::new() };
         let Some(b) = usize::try_from(bin).ok().and_then(|i| tl.bins.get(i)) else { return String::new() };
-        if b.total == 0 {
+        let total: u32 = tl.z_keys.iter().zip(&b.counts).filter(|(k, _)| !l.hidden.contains(k)).map(|(_, n)| *n).sum();
+        if total == 0 {
             return format!("0 images · {}", timeline::range_label(tl, bin as usize, bin as usize));
         }
-        let mut text = format!("{} image{} · {}", b.total, if b.total == 1 { "" } else { "s" }, timeline::range_label(tl, bin as usize, bin as usize));
+        let mut text = format!("{} image{} · {}", total, if total == 1 { "" } else { "s" }, timeline::range_label(tl, bin as usize, bin as usize));
         if tl.z != ZAxis::None {
-            let parts: Vec<String> = tl.z_keys.iter().zip(&b.counts).filter(|(_, n)| **n > 0).map(|(k, n)| format!("{k} {n}")).collect();
+            let parts: Vec<String> = tl.z_keys.iter().zip(&b.counts).filter(|(k, n)| **n > 0 && !l.hidden.contains(k)).map(|(k, n)| format!("{k} {n}")).collect();
             text.push_str(" · ");
             text.push_str(&parts.join(", "));
         }

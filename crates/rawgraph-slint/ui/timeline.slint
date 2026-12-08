@@ -287,7 +287,7 @@ export component TimelinePanel inherits Rectangle {
             property <int> bin: 0;
             property <bool> panning: false;
             property <length> pan-x: 0px;
-            double-clicked => { TimelineState.fit(); }
+            double-clicked => { root.dragging = false; TimelineState.clear(); TimelineState.fit(); }
             scroll-event(e) => { TimelineState.zoom(clamp(self.mouse-x / max(1px, self.width), 0, 1), e.delta-y / 1px); return accept; }
             changed mouse-x => { self.bin = TimelineState.hit(clamp(self.mouse-x / max(1px, self.width), 0, 1)); }
             pointer-event(e) => {
@@ -382,7 +382,7 @@ export component TimelinePanel inherits Rectangle {
         TouchArea {
             property <int> mode: 0;
             property <float> last: 0;
-            double-clicked => { TimelineState.fit(); }
+            double-clicked => { root.dragging = false; TimelineState.clear(); TimelineState.fit(); }
             pointer-event(e) => {
                 if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
                     self.last = clamp(self.mouse-x / max(1px, self.width), 0, 1);
