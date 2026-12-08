@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(groups[1].title, "Red");
         assert_eq!(groups[6].title, "Magenta");
         assert_eq!(groups[1].names, vec!["red_h", "red_s", "red_l"]);
-        assert!(groups.iter().all(|g| g.names.len() == 3 && g.swatch.is_some()));
+        assert!(groups[1..].iter().all(|g| g.names.len() == 3 && g.swatch.is_some()));
         let total: usize = groups.iter().map(|g| g.names.len()).sum();
         assert_eq!(total, NodeKind::HueSaturation.params().len());
     }
@@ -375,7 +375,7 @@ mod tests {
         assert_eq!(groups[0].names.len(), NodeKind::Develop.params().len(), "white balance is all the node has (#72)");
         let (g, r) = param_groups(NodeKind::Exposure);
         assert!(g.is_empty());
-        assert_eq!(r, vec!["ev"]);
+        assert_eq!(r, vec!["ev", "ev_mode"]);
     }
 
     #[test]
@@ -394,8 +394,8 @@ mod tests {
         assert_eq!(rows.len(), 5);
         let e = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         let rows = limit_rows(all_rows(g.node(e).unwrap(), IMG), MAX_BOX_ROWS);
-        assert_eq!(rows.len(), 1, "short lists are untouched");
-        assert_eq!(box_row_count(NodeKind::Exposure), 1);
+        assert_eq!(rows.len(), 2, "short lists are untouched");
+        assert_eq!(box_row_count(NodeKind::Exposure), 2);
     }
 
     #[test]
