@@ -918,8 +918,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut c = ctx.borrow_mut();
         if let Ok(Some(id)) = c.app.library.last_opened() {
             let name = c.app.list().ok().and_then(|l| l.into_iter().find(|p| p.id == id)).map(|p| p.name).unwrap_or_default();
-            if c.app.open(&id, &name).is_ok() {
-                show_project(&ui, &mut c);
+            match c.app.library.load(&id) {
+                Ok(p) if p.needs_upgrade() => { /* The manager asks before opening it. */ }
+                Ok(_) => {
+                    if c.app.open(&id, &name).is_ok() { show_project(&ui, &mut c); }
+                }
+                Err(e) => ui.set_status(format!("Cannot open the project: {e}").into()),
             }
         }
     }

@@ -28,6 +28,11 @@ use crate::{Ctx, MainWindow, ProjectRow, ProjectsState, Shared};
 
 // ---- pure logic (tested below) ----
 
+/// User-facing explanation of the format upgrade.
+pub fn upgrade_text(old: u32, new: u32) -> String {
+    format!("This project was saved with graph format {old}; this version uses {new}. It will be upgraded when you save. A backup of the original is kept.")
+}
+
 /// One project of the list with what is known about it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -284,6 +289,7 @@ struct State {
     active: Option<String>,
     renaming: bool,
     confirm_delete: Option<String>,
+    pending_upgrade: Option<String>,
     busy: bool,
     message: (String, bool),
     lib_path: PathBuf,
@@ -400,6 +406,17 @@ pub fn install(ui: &MainWindow, ctx: &Shared, library_path: &Path, cache: Option
             });
             push_ui(ui);
         }
+    });
+    bind!(on_accept_upgrade, |ui, c| {
+        if let Some(id) = STATE.with(|s| s.borrow_mut().pending_upgrade.take()) {
+            push_ui(ui);
+            open_confirmed(ui, c, &id);
+        }
+    });
+    bind!(on_cancel_upgrade, |ui, c| {
+        let _ = &c;
+        STATE.with(|s| s.borrow_mut().pending_upgrade = None);
+        push_ui(ui);
     });
     bind!(on_open_selected, |ui, c| {
         if let Some(e) = selected_entry() {
@@ -540,6 +557,29 @@ fn do_open(ui: &MainWindow, c: &mut Ctx, id: &str) {
     if let Some(why) = crate::rename::running_reason() {
         return fail(ui, &why);
     }
+    if !is_open(&c.app, id) {
+        match c.app.library.load(id) {
+            Ok(p) if p.needs_upgrade() => {
+                let st = ui.global::<ProjectsState>();
+                st.set_upgrade_text(upgrade_text(p.saved_format(), rawgraph_core::GRAPH_FORMAT_VERSION).into());
+                let notes: Vec<slint::SharedString> = if p.upgrade_notes().is_empty() {
+                    vec!["No node conversions were needed.".into()]
+                } else {
+                    p.upgrade_notes().iter().map(|n| n.as_str().into()).collect()
+                };
+                st.set_upgrade_notes(ModelRc::new(VecModel::from(notes)));
+                STATE.with(|s| s.borrow_mut().pending_upgrade = Some(id.to_owned()));
+                push_ui(ui);
+                return;
+            }
+            Err(e) => return fail(ui, &format!("Cannot open the project: {e}")),
+            _ => {}
+        }
+    }
+    open_confirmed(ui, c, id);
+}
+
+fn open_confirmed(ui: &MainWindow, c: &mut Ctx, id: &str) {
     match open_project(&mut c.app, id) {
         Ok(true) => crate::show_project(ui, c),
         Ok(false) => ui.set_picking(false),
@@ -776,6 +816,7 @@ fn push_ui(ui: &MainWindow) {
         }
         st.set_renaming(s.renaming && sel.is_some());
         st.set_confirm_delete(s.confirm_delete.is_some());
+        st.set_confirm_upgrade(s.pending_upgrade.is_some());
         st.set_busy(s.busy);
         st.set_message(s.message.0.clone().into());
         st.set_message_warn(s.message.1);
@@ -793,6 +834,11 @@ fn push_ui(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_message_names_both_formats() {
+        assert_eq!(upgrade_text(6, 7), "This project was saved with graph format 6; this version uses 7. It will be upgraded when you save. A backup of the original is kept.");
+    }
 
     fn entry(id: &str, name: &str, modified: Option<i64>) -> Entry {
         Entry { id: id.into(), name: name.into(), revision: 0, modified_ms: modified, images: None }
