@@ -72,7 +72,38 @@ fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
         Some(Value::Array(nodes)) => for (index, node) in nodes.iter_mut().enumerate() { convert(node, &index.to_string(), &mut notes); },
         _ => {}
     }
+    notes.extend(catalog_white_balance(obj));
     obj.insert("format_version".into(), json!(current));
+    notes
+}
+
+/// Preserve relative shifts and per-image overrides when retiring WhiteBalance.
+fn catalog_white_balance(obj: &mut Obj) -> Vec<String> {
+    fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("WhiteBalance") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback_id.to_owned());
+        set_kind(node, "Develop");
+        let all = node.entry("all").or_insert_with(|| json!({}));
+        if let Some(all) = all.as_object_mut() {
+            if let Some(v) = all.remove("temp") { all.insert("shift_temp".into(), v); }
+            if let Some(v) = all.remove("tint") { all.insert("shift_tint".into(), v); }
+            all.insert("wb_relative".into(), json!(1.0));
+        }
+        if let Some(individual) = node.get_mut("individual").and_then(Value::as_object_mut) {
+            for params in individual.values_mut().filter_map(Value::as_object_mut) {
+                if let Some(v) = params.remove("temp") { params.insert("shift_temp".into(), v); }
+                if let Some(v) = params.remove("tint") { params.insert("shift_tint".into(), v); }
+            }
+        }
+        notes.push(format!("Node {id} \"WB Shift (relative)\" became \"White Balance\" (Relative)"));
+    }
+    let mut notes = Vec::new();
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => for (id, node) in nodes { convert(node, id, &mut notes); },
+        Some(Value::Array(nodes)) => for (index, node) in nodes.iter_mut().enumerate() { convert(node, &index.to_string(), &mut notes); },
+        _ => {}
+    }
     notes
 }
 

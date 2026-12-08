@@ -108,6 +108,8 @@ export global ControlsState {
     callback capture-ev-text(string);
     // White Balance node: the mode icon row (slot = position in the row, see controls::WB_SLOTS).
     in property <bool> wb-shown;
+    in property <bool> wb-relative;
+    callback wb-relative-picked(bool);
     in property <int> wb-slot;
     in property <[string]> wb-tips;
     callback wb-pick(int);
@@ -366,6 +368,8 @@ export component Controls inherits Rectangle {
                 }
                 if ControlsState.wb-shown && !root.group-shown: WbCard {
                     slot: ControlsState.wb-slot;
+                    relative: ControlsState.wb-relative;
+                    relative-picked(v) => { ControlsState.wb-relative-picked(v); }
                     tips: ControlsState.wb-tips;
                     pick(i) => { ControlsState.wb-pick(i); }
                 }

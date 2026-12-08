@@ -243,7 +243,7 @@ pub fn section_param(kind: NodeKind, name: &str) -> bool {
         NodeKind::Source | NodeKind::TimelapseSource => name == "subfolders",
         NodeKind::Layer => name == "mode" || layer_of_param(name).is_some(),
         // The White Balance mode is the icon row of the node's card; Temperature and Tint stay rows.
-        NodeKind::Develop => name == "wb",
+        NodeKind::Develop => matches!(name, "wb" | "wb_relative"),
         _ => false,
     }
 }

@@ -68,7 +68,6 @@ pub enum NodeKind {
     Source,
     CaptureEv,
     Exposure,
-    WhiteBalance,
     Saturation,
 
     Blur,
@@ -337,10 +336,6 @@ const GENERATOR_PARAMS: &[ParamSpec] = &[
 ];
 const CAPTURE_EV_PARAMS: &[ParamSpec] = &[p("delta", "EV change", "EV", -6.0, 6.0, 0.0)];
 const EXPOSURE_PARAMS: &[ParamSpec] = &[p("ev", "Exposure", "stops", -6.0, 6.0, 0.0)];
-const WHITE_BALANCE_PARAMS: &[ParamSpec] = &[
-    p("temp", "Temperature shift", "mired", -150.0, 150.0, 0.0),
-    p("tint", "Tint shift", "", -100.0, 100.0, 0.0),
-];
 const SATURATION_PARAMS: &[ParamSpec] = &[
     p("vibrance", "Vibrance", "", -1.0, 1.0, 0.0),
     p("amount", "Saturation", "x", 0.0, 2.0, 1.0),
@@ -458,6 +453,9 @@ const DEVELOP_PARAMS: &[ParamSpec] = &[
     choice("wb", "White balance", WB_OPTIONS, 0),
     plog("temperature", "Temperature", "K", 2000.0, 25000.0, 6500.0),
     p("tint", "Tint", "", -150.0, 150.0, 0.0),
+    toggle("wb_relative", "Relative", false),
+    p("shift_temp", "Temperature shift", "mired", -150.0, 150.0, 0.0),
+    p("shift_tint", "Tint shift", "", -100.0, 100.0, 0.0),
 ];
 const STABILIZE_MODES: &[&str] = &["Fix to reference", "Smoothed path"];
 const STABILIZE_REFERENCES: &[&str] = &["First image", "Middle image", "Keyframe"];
@@ -746,7 +744,6 @@ impl NodeKind {
         NodeKind::Source,
         NodeKind::CaptureEv,
         NodeKind::Exposure,
-        NodeKind::WhiteBalance,
         NodeKind::Saturation,
 
         NodeKind::Blur,
@@ -802,7 +799,7 @@ impl NodeKind {
             | NodeKind::DevelopTone
             | NodeKind::Contrast
             | NodeKind::PointCurve => "Tone",
-            NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
+            NodeKind::Saturation | NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
             NodeKind::ColorWheels | NodeKind::Lut => "Colour",
             NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity | NodeKind::Dehaze => "Detail",
             NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize => "Geometry",
@@ -818,7 +815,6 @@ impl NodeKind {
             NodeKind::Source => "Source",
             NodeKind::CaptureEv => "Capture EV",
             NodeKind::Exposure => "Exposure",
-            NodeKind::WhiteBalance => "WB Shift (relative)",
             NodeKind::Saturation => "Presence",
 
             NodeKind::Blur => "Filter",
@@ -872,7 +868,6 @@ impl NodeKind {
             NodeKind::VirtualWebcam => VIRTUAL_WEBCAM_PARAMS,
             NodeKind::CaptureEv => CAPTURE_EV_PARAMS,
             NodeKind::Exposure => EXPOSURE_PARAMS,
-            NodeKind::WhiteBalance => WHITE_BALANCE_PARAMS,
             NodeKind::Saturation => SATURATION_PARAMS,
 
             NodeKind::Blur => BLUR_PARAMS,
@@ -3420,12 +3415,13 @@ mod tests {
     fn json_roundtrip_keeps_everything() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [10.0, 20.0]);
-        let wb = g.add_node(NodeKind::WhiteBalance, [200.0, 20.0]);
+        let wb = g.add_node(NodeKind::Develop, [200.0, 20.0]);
         g.connect(src, wb, 0).unwrap();
         let n = g.node_mut(wb).unwrap();
-        n.set_param("temp", A, 25.0);
+        n.set_param("wb_relative", A, 1.0);
+        n.set_param("shift_temp", A, 25.0);
         n.mode = Mode::Individual;
-        n.set_param("tint", B, -10.0);
+        n.set_param("shift_tint", B, -10.0);
         let back = Graph::from_json(&g.to_json()).unwrap();
         assert_eq!(back, g);
         let id = back.clone().add_node(NodeKind::Output, [0.0, 0.0]);
@@ -3444,7 +3440,7 @@ mod tests {
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let cap = g.add_node(NodeKind::CaptureEv, [1.0, 0.0]);
         let exp = g.add_node(NodeKind::Exposure, [2.0, 0.0]);
-        let wb = g.add_node(NodeKind::WhiteBalance, [3.0, 0.0]);
+        let wb = g.add_node(NodeKind::Develop, [3.0, 0.0]);
         let sat = g.add_node(NodeKind::Saturation, [4.0, 0.0]);
         let mask = g.add_node(NodeKind::Generator, [4.0, 1.0]);
         let blur = g.add_node(NodeKind::Blur, [5.0, 0.0]);
@@ -3604,7 +3600,7 @@ mod tests {
         for kind in [
             NodeKind::CaptureEv,
             NodeKind::Exposure,
-            NodeKind::WhiteBalance,
+            NodeKind::Develop,
             NodeKind::Saturation,
         ] {
             for spec in kind.params() {
@@ -3803,7 +3799,6 @@ mod tests {
             (NodeKind::CaptureEv, "Capture EV", "Develop"),
             (NodeKind::Exposure, "Exposure", "Tone"),
             (NodeKind::Contrast, "Contrast", "Tone"),
-            (NodeKind::WhiteBalance, "WB Shift (relative)", "Colour"),
             (NodeKind::Saturation, "Presence", "Colour"),
             (NodeKind::NoiseReduction, "Noise Reduction", "Detail"),
             (NodeKind::Blur, "Filter", "Detail"),

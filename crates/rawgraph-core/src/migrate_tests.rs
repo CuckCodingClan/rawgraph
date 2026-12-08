@@ -65,6 +65,23 @@ fn consumer_doc(consumer: &str, params: Value, masks: Vec<Value>, edges: &[(u64,
 }
 
 #[test]
+fn catalog_migrates_relative_white_balance_individual_values() {
+    let mut wb = node(2, "WhiteBalance", json!({"temp": 40.0, "tint": -20.0}));
+    wb["mode"] = json!("Individual");
+    wb["individual"] = json!({"1": {"tint": 30.0}});
+    let text = doc_v(6, vec![node(1, "Source", json!({})), wb, node(3, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (g, notes) = load(&text);
+    let wb = n(&g, 2);
+    assert_eq!(wb.kind, NodeKind::Develop);
+    assert!(wb.toggle("wb_relative", A));
+    assert_eq!(wb.param("shift_temp", A), 40.0);
+    assert_eq!(wb.param("shift_tint", A), 30.0);
+    assert_eq!(wb.param("shift_tint", ImageId(2)), -20.0);
+    assert!(notes.iter().any(|n| n == "Node 2 \"WB Shift (relative)\" became \"White Balance\" (Relative)"));
+    assert!(has_edge(&g, 1, 2, 0) && has_edge(&g, 2, 3, 0));
+}
+
+#[test]
 fn catalog_migrates_parametric_curve_with_individual_and_exposure() {
     let mut curve = node(2, "ToneCurve", json!({"shadows": 0.4, "darks": -0.2, "lights": 0.1, "highlights": -0.3}));
     curve["mode"] = json!("Individual");

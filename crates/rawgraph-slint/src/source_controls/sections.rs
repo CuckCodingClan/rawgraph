@@ -492,6 +492,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     match sel.filter(|_| is(NodeKind::Develop)) {
         Some((_, n, _, image)) => {
             s.set_wb_shown(true);
+            s.set_wb_relative(n.toggle("wb_relative", image));
             s.set_wb_slot(controls::wb_slot(n.choice("wb", image)));
             s.set_wb_tips(strings(&controls::wb_tips().iter().map(String::as_str).collect::<Vec<_>>()));
         }
@@ -876,6 +877,13 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
                 after_change(&ui, c);
             }
             Err(e) => crate::graph_glue::say(&ui, c, e.to_string()),
+        }
+    });
+
+    on!(on_wb_relative_picked, |c, ui, relative| {
+        if c.app.set_params(&[("wb_relative", if relative { 1.0 } else { 0.0 })]).is_some() {
+            crate::graph_glue::graph_edited(&ui, c);
+            crate::thumbs_stale(c);
         }
     });
 
