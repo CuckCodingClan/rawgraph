@@ -870,6 +870,21 @@ mod tests {
     }
 
     #[test]
+    fn selecting_exposure_with_an_image_produces_slider_rows() {
+        let dir = scratch("exposure-selection-rows");
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let image = app.image.expect("seeded project has a selected image");
+        let exposure = app.graph().unwrap().nodes().find(|n| n.kind == NodeKind::Exposure).unwrap().id;
+        let source = app.graph().unwrap().nodes().find(|n| n.kind == NodeKind::Source).unwrap().id;
+        app.select(None, Some(source));
+        app.select(None, Some(exposure));
+        assert_eq!(app.image, Some(image), "node selection keeps the image");
+        assert!(app.params().iter().any(|row| row.name == "ev" && row.kind == 0), "Exposure must provide its slider row");
+    }
+
+    #[test]
     fn exposure_edit_changes_the_graph_the_viewer_renders() {
         use rawgraph_engine::{CancelToken, Evaluator};
         let dir = scratch("edit-pixels");
