@@ -39,6 +39,7 @@ icons! {
     ChevronDown => "chevron-down", ChevronUp => "chevron-up", ChevronRight => "chevron-right", More => "more",
     WbAsShot => "wb-as-shot", WbDaylight => "wb-daylight", WbCloudy => "wb-cloudy", WbShade => "wb-shade",
     WbTungsten => "wb-tungsten", WbFluorescent => "wb-fluorescent", WbFlash => "wb-flash", WbCustom => "wb-custom",
+    Minimize => "minimize", Maximize => "maximize", Restore => "restore", Close => "close",
 }
 
 /// Rasterise an icon to a `px` x `px` white, premultiplied image. Errors mean a broken SVG file.
