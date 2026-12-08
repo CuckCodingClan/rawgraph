@@ -41,6 +41,7 @@ mod menu;
 mod metadata;
 mod overlay;
 mod panels;
+mod prefetch;
 mod provider;
 mod projects;
 mod recovery;

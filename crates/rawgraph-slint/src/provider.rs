@@ -139,7 +139,7 @@ impl ImageProvider for SizedProvider<'_> {
 }
 
 /// Long edge of the small first render's decode.
-const PREVIEW_EDGE: u32 = 1600;
+pub const PREVIEW_EDGE: u32 = 1600;
 
 pub struct Provider {
     paths: RwLock<Vec<(ImageId, PathBuf, CaptureInfo)>>,
@@ -291,6 +291,27 @@ impl Provider {
 
     fn live_frame(&self, id: ImageId) -> Option<Arc<ImageBuf>> {
         self.live.read().ok()?.get(&id).cloned()
+    }
+
+    /// True when the decoded proxy of `id` is in memory (or it is a live frame). Does not touch the LRU order.
+    pub fn is_cached(&self, id: ImageId) -> bool {
+        self.live_frame(id).is_some() || self.cache.lock().is_ok_and(|c| c.peek(id).is_some())
+    }
+
+    /// Decodes `id` into the proxy cache unless it is there already (speculative work for a
+    /// background thread; a missing or broken file is ignored, the viewer reports it when opened).
+    pub fn prefetch(&self, id: ImageId) {
+        if !self.is_cached(id) {
+            let _ = self.image(id);
+        }
+    }
+
+    /// Registers a file for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn add_path_for_test(&self, id: ImageId, path: PathBuf) {
+        if let Ok(mut p) = self.paths.write() {
+            p.push((id, path, CaptureInfo::default()));
+        }
     }
 
     /// The project generation (tests; production code uses `path_and_generation`).
