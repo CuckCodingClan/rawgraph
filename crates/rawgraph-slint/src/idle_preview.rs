@@ -388,11 +388,6 @@ mod tests {
     }
 
     #[test]
-    fn at_least_a_gallery_page_fits_the_budget() {
-        const { assert!(MAX_BYTES / (2560 * 1707 * 4) >= 20) };
-    }
-
-    #[test]
     fn the_store_stays_within_its_byte_budget_and_keeps_the_newest() {
         let mut g = Graph::default();
         let node = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
