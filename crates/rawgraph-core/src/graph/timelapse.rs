@@ -211,6 +211,7 @@ impl Node {
             exposed_inputs: self.exposed_inputs.clone(),
             exposed_outputs: self.exposed_outputs.clone(),
             pos: self.pos,
+            name: self.name.clone(),
             group: self.group.clone(),
             layers: self.layers.clone(),
             next_layer: self.next_layer,
