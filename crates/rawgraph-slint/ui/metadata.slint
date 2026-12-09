@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "types.slint";
-import { PanelHeader } from "widgets.slint";
+import { PanelHeader, RgIcon, Icons } from "widgets.slint";
 import { KeywordsState, KeywordsSection } from "keywords.slint";
 
 // icon: camera lens focal exposure ev flash date size aspect orientation gps file.
@@ -167,7 +167,7 @@ export component MetadataPanel inherits Rectangle {
                             width: 16px;
                             border-radius: 3px;
                             background: cv-ta.has-hover ? Theme.hover : transparent;
-                            Text { text: "⧉"; color: Theme.dim; font-size: 11px; horizontal-alignment: center; vertical-alignment: top; }
+                            RgIcon { x: (parent.width - 12px) / 2; y: 1px; width: 12px; height: 12px; source: Icons.copy; tint: cv-ta.has-hover ? Theme.text : Theme.dim; }
                             cv-ta := TouchArea { clicked => { MetadataState.copy-value(r.value); } }
                         }
                     }

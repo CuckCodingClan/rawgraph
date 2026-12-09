@@ -83,6 +83,19 @@ mod tests {
     use super::*;
     use crate::build_info::Field;
 
+    /// Symbol characters the UI font lacks render as empty boxes; icons come from assets/icons (#113).
+    #[test]
+    fn no_slint_file_draws_a_copy_symbol_as_text() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "slint") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains('\u{29c9}'), "{} draws U+29C9 as text", path.display());
+            }
+        }
+    }
+
     #[test]
     fn a_copy_button_copies_its_own_row() {
         let fields = vec![Field { label: "Version", value: "1".into() }, Field { label: "Branch", value: "main".into() }];
