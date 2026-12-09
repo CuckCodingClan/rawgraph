@@ -24,6 +24,13 @@ export global ExportNodesState {
     in property <string> card-blocker;
     // "Output: 6000 × 4000 px (24 MP)" for the selected image; empty while its size is unknown.
     in property <string> card-output;
+    // HEIC: why this computer cannot write it (or that the check runs); "Check HEIC again" after a failure.
+    in property <string> card-heic;
+    in property <bool> card-heic-warn;
+    in property <bool> card-heic-recheck;
+    // The card's node is set to HEIC (keeps the short re-poll of a running check alive).
+    in property <bool> card-heic-format;
+    callback card-heic-check();
     // field: 0 folder, 1 file name, 2 artist, 3 copyright, 4 description.
     callback card-commit(int, string);
     callback card-pick-folder();
@@ -61,6 +68,17 @@ export component ExportCard inherits Rectangle {
     VerticalLayout {
         padding: 0.5rem;
         spacing: 0.3rem;
+        // HEIC reason first: it belongs to the format row above the card.
+        if ExportNodesState.card-heic != "": Text {
+            text: ExportNodesState.card-heic;
+            color: ExportNodesState.card-heic-warn ? Theme.warn : Theme.dim;
+            font-size: 0.85rem;
+            wrap: word-wrap;
+        }
+        if ExportNodesState.card-heic-recheck: HorizontalLayout {
+            alignment: start;
+            TextButton { text: "Check HEIC again"; clicked => { ExportNodesState.card-heic-check(); } }
+        }
         Text { text: "Destination"; color: Theme.text; font-size: 1rem; font-weight: 700; }
         // The folder is a link: click opens it in the file manager.
         Rectangle {
