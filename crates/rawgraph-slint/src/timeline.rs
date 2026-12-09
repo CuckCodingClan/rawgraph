@@ -923,6 +923,61 @@ pub fn range_label(tl: &Timeline, a: usize, b: usize) -> String {
     }
 }
 
+/// The breakdown key (index into `tl.z_keys`) under a point `frac` (0 = top, 1 = bottom of the plot) in Lanes,
+/// for `kz` lanes. Key 0 is the BOTTOM lane, as drawn by `cells` (lane index from the top = `kz - 1 - key`).
+/// The plot's TouchArea in ui/timeline.slint computes the same expression (`plot-ta.lane-key`); keep them in step.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn lane_key(frac: f64, kz: usize) -> usize {
+    if kz == 0 {
+        return 0;
+    }
+    let frac = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 0.0 };
+    let lane_from_top = ((frac * kz as f64).floor() as usize).min(kz - 1);
+    kz - 1 - lane_from_top
+}
+
+/// Index into `tl.z_keys` of an image's breakdown key, by the same rule as `bins_z` (keys not shown on their own
+/// go to the merged "Other" key).
+fn key_index(tl: &Timeline, key: &str) -> usize {
+    if let Some(i) = tl.z_keys.iter().position(|k| k == key) {
+        return i;
+    }
+    let other = tl.z_keys.len() > MAX_Z && tl.z_keys.last().is_some_and(|k| k == "Other");
+    if other { tl.z_keys.len() - 1 } else { 0 }
+}
+
+/// The images of a Lanes box: their value falls into bins `bins.0..=bins.1` (same rule as `ids_in_bins`) and their
+/// breakdown key is one of `tl.z_keys[keys.0..=keys.1]`, except the `hidden` (legend-off, not drawn) keys. `zs[i]`
+/// describes `items[i]` (missing entries: capture data only, like `bins_z`). Same order as `items`.
+pub fn ids_in_box(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], tl: &Timeline, bins: (usize, usize), keys: (usize, usize), hidden: &[String]) -> Vec<ImageId> {
+    let (a, b) = (bins.0.min(bins.1), bins.0.max(bins.1));
+    let (k_lo, k_hi) = (keys.0.min(keys.1), keys.0.max(keys.1));
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (id, cap))| {
+            let v = tl.x.value(cap)?;
+            if tl.tf(v) < tl.t0 || tl.tf(v) >= tl.t1 { return None; }
+            if !(a..=b).contains(&tl.bin_of(v)) { return None; }
+            let key = zs.get(i).map_or_else(|| tl.z.key(&ZSource::from_cap(cap)), |s| tl.z.key(s));
+            let k = key_index(tl, &key);
+            let shown = tl.z_keys.get(k).is_some_and(|name| !hidden.contains(name));
+            ((k_lo..=k_hi).contains(&k) && shown).then_some(*id)
+        })
+        .collect()
+}
+
+/// Text of a Lanes box: the data range of the bins, then the key range ("100 – 800"; one key: just that key).
+pub fn box_label(tl: &Timeline, bins: (usize, usize), keys: (usize, usize)) -> String {
+    let (k_lo, k_hi) = (keys.0.min(keys.1), keys.0.max(keys.1));
+    let range = range_label(tl, bins.0, bins.1);
+    match (tl.z_keys.get(k_lo), tl.z_keys.get(k_hi)) {
+        (Some(lo), _) if k_lo == k_hi => format!("{range}, {lo}"),
+        (Some(lo), Some(hi)) => format!("{range}, {lo} – {hi}"),
+        _ => range,
+    }
+}
+
 /// One rectangle of the chart, as fractions (0..=1) of the plot area.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
@@ -1594,6 +1649,58 @@ mod tests {
         let lanes = cells(&tl, Style::Lanes);
         let y_of = |iso: &str| lanes.iter().find(|c| tl.z_keys[c.z].contains(iso)).map(|c| c.y + c.h).unwrap();
         assert!(y_of("100") > y_of("800") && y_of("800") > y_of("3200"), "keys {:?}", tl.z_keys);
+    }
+
+    /// Two shots of ISO 100/400/800 at t=1000 and ISO 100/800 at t=5000, 10 min bins (keys 0 = "100", 1 = "400",
+    /// 2 = "800").
+    fn box_caps() -> Vec<CaptureInfo> {
+        vec![cap(100.0, 1000), cap(400.0, 1000), cap(800.0, 1000), cap(100.0, 5000), cap(800.0, 5000)]
+    }
+
+    #[test]
+    fn box_picks_only_the_selected_keys_in_the_selected_bins() {
+        let caps = box_caps();
+        let it = items(&caps);
+        let tl = bins_with_step(&it, XAxis::Time, ZAxis::Iso, 100, None, Some(600.0));
+        assert_eq!(tl.z_keys, vec!["100", "400", "800"]);
+        let (b1, b2) = (tl.bin_of(1000.0), tl.bin_of(5000.0));
+        assert!(b2 > b1 + 1);
+        let zs: Vec<ZSource> = caps.iter().map(ZSource::from_cap).collect();
+        // A single cell: one bin, one lane.
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b1, b1), (0, 0), &[]), vec![ImageId(1)]);
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b2, b2), (2, 2), &[]), vec![ImageId(5)]);
+        // A key range over several lanes and both bins (ends in either order).
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b1, b2), (1, 2), &[]), vec![ImageId(2), ImageId(3), ImageId(5)]);
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b2, b1), (2, 1), &[]), vec![ImageId(2), ImageId(3), ImageId(5)]);
+        // All lanes = the plain bin range; without `zs` the capture data gives the same keys.
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b1, b2), (0, 2), &[]), ids_in_bins(&it, &tl, b1, b2));
+        assert_eq!(ids_in_box(&it, &[], &tl, (b1, b2), (1, 2), &[]), vec![ImageId(2), ImageId(3), ImageId(5)]);
+        // Hidden legend keys are not drawn, so a box never picks them.
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b1, b1), (0, 2), &["400".to_owned()]), vec![ImageId(1), ImageId(3)]);
+        // An empty box: empty bins between the shots, or a lane without images in that bin.
+        assert!(ids_in_box(&it, &zs, &tl, (b1 + 1, b2 - 1), (0, 2), &[]).is_empty());
+        assert!(ids_in_box(&it, &zs, &tl, (b2, b2), (1, 1), &[]).is_empty());
+        // Label: the time range, then the key range (one key: just that key).
+        let range = range_label(&tl, b1, b2);
+        assert_eq!(box_label(&tl, (b1, b2), (1, 2)), format!("{range}, 400 – 800"));
+        assert_eq!(box_label(&tl, (b1, b2), (2, 2)), format!("{range}, 800"));
+    }
+
+    /// The pointer → key mapping of the box agrees with the drawing: key 0 is the bottom lane.
+    #[test]
+    fn lane_key_puts_key_zero_at_the_bottom() {
+        assert_eq!(lane_key(0.0, 3), 2);
+        assert_eq!(lane_key(0.5, 3), 1);
+        assert_eq!(lane_key(0.99, 3), 0);
+        assert_eq!(lane_key(1.0, 3), 0);
+        assert_eq!(lane_key(-0.5, 3), 2);
+        assert_eq!(lane_key(0.7, 1), 0);
+        assert_eq!(lane_key(0.7, 0), 0);
+        let caps = box_caps();
+        let tl = bins_with_step(&items(&caps), XAxis::Time, ZAxis::Iso, 100, None, Some(600.0));
+        for c in cells(&tl, Style::Lanes) {
+            assert_eq!(lane_key(f64::from(c.y + c.h / 2.0), tl.z_keys.len()), c.z, "cell {c:?}");
+        }
     }
 
     #[test]
