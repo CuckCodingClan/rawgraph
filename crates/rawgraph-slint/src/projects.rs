@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn upgrade_message_names_both_formats() {
-        assert_eq!(upgrade_text(6, 7), "This project was saved with graph format 6; this version uses 7. It will be upgraded when you save. A backup of the original is kept.");
+        assert_eq!(upgrade_text(7, 8), "This project was saved with graph format 7; this version uses 8. It will be upgraded when you save. A backup of the original is kept.");
     }
 
     fn entry(id: &str, name: &str, modified: Option<i64>) -> Entry {

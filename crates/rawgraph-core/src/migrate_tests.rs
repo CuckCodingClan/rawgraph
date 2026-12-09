@@ -894,31 +894,31 @@ fn a_format_5_file_with_keyword_data_loads_and_saves_as_6() {
     let (g, notes) = load(&text);
     assert!(notes.is_empty(), "{notes:?}");
     assert!(meta_keywords(&g, 2, 1));
-    assert!(g.to_json().contains("\"format_version\": 7"));
+    assert!(g.to_json().contains("\"format_version\": 8"));
     // Sub-graph format 4 (keywords) becomes 6.
     let sub = json!({"format_version": 4, "nodes": [sub_node("Export", json!({"meta_keywords": 1.0}))], "edges": []}).to_string();
     let sub = Subgraph::from_json(&sub).unwrap();
-    assert!(sub.to_json().contains("\"format_version\": 6"));
+    assert!(sub.to_json().contains("\"format_version\": 7"));
 }
 
 #[test]
-fn format_6_unaffected_graph_loads_without_notes_and_saves_as_7() {
+fn format_6_unaffected_graph_loads_without_notes_and_saves_as_8() {
     let text = doc_v(6, vec![node(1, "Source", json!({})), node(2, "Export", json!({}))], &[(1, 0, 2, 0)]);
     let (graph, notes) = load(&text);
     assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(serde_json::from_str::<Value>(&graph.to_json()).unwrap()["format_version"], 7);
+    assert_eq!(serde_json::from_str::<Value>(&graph.to_json()).unwrap()["format_version"], 8);
 }
 
 #[test]
 fn a_build_before_groups_reports_this_format_as_newer() {
     // A format-5 build (keywords, no groups) refuses what this build (format 6) writes: simulate the check
     // with the numbers, on the raw JSON before anything is parsed.
-    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (7, 6));
-    let text = Graph::new().to_json().replace("\"format_version\": 7", "\"format_version\": 8");
-    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(8))));
-    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(8))));
-    let sub = json!({"format_version": 7, "nodes": [], "edges": []}).to_string();
-    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(7)));
+    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (8, 7));
+    let text = Graph::new().to_json().replace("\"format_version\": 8", "\"format_version\": 9");
+    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(9))));
+    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(9))));
+    let sub = json!({"format_version": 8, "nodes": [], "edges": []}).to_string();
+    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(8)));
 }
 
 #[test]
@@ -930,4 +930,146 @@ fn a_newer_file_is_refused_before_its_contents_are_read() {
     let err = crate::Subgraph::from_json(&sub).unwrap_err();
     assert_eq!(err, GraphError::UnsupportedSubgraphVersion(crate::graph::SUBGRAPH_FORMAT_VERSION + 1));
     assert!(err.to_string().contains(&format!("({})", crate::graph::SUBGRAPH_FORMAT_VERSION)), "{err}");
+}
+
+// ---------------------------------------------------------------- Export metadata -> Metadata node (graph 8)
+
+fn meta_edits_of(g: &Graph, id: u64, image: ImageId) -> MetaEdits {
+    match n(g, id).data(image) {
+        Some(NodeData::MetaEdits(e)) => e.clone(),
+        other => panic!("node {id} has no MetaEdits: {other:?}"),
+    }
+}
+
+fn export_with_data(all: Value, data: Value) -> Value {
+    with(node(2, "Export", all), "data", data)
+}
+
+#[test]
+fn default_export_metadata_gets_no_metadata_node() {
+    for version in [2, 6, 7] {
+        let text = doc_v(version, vec![node(1, "Source", json!({})), node(2, "Export", json!({}))], &[(1, 0, 2, 0)]);
+        let (g, notes) = load(&text);
+        assert_eq!(g.nodes().count(), 2, "format {version}");
+        assert!(g.nodes().all(|x| x.kind != NodeKind::Metadata));
+        assert!(has_edge(&g, 1, 2, 0));
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+}
+
+#[test]
+fn gps_switched_on_or_off_and_other_switches_become_field_edits() {
+    // GPS on (the old non-default): the Metadata node passes everything, so it needs no exclusions.
+    let text = doc_v(7, vec![node(1, "Source", json!({})), node(2, "Export", json!({"meta_gps": 1.0}))], &[(1, 0, 2, 0)]);
+    let (g, notes) = load(&text);
+    assert_eq!(n(&g, 3).kind, NodeKind::Metadata);
+    assert!(has_edge(&g, 1, 3, 0) && has_edge(&g, 3, 2, 0) && !has_edge(&g, 1, 2, 0));
+    let e = meta_edits_of(&g, 3, A);
+    assert!(e.fields.is_empty() && !e.strip_all, "{e:?}");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(!n(&g, 2).toggle("meta_gps", A), "the old parameter is dropped (back to its default)");
+
+    // Camera and GPS-less: the camera fields are excluded, GPS (off by default and untouched) is not mentioned.
+    let text = doc_v(7, vec![node(1, "Source", json!({})), node(2, "Export", json!({"meta_camera": 0.0, "meta_software": 0.0}))], &[(1, 0, 2, 0)]);
+    let (g, _) = load(&text);
+    let e = meta_edits_of(&g, 3, A);
+    for name in ["Make", "Model", "LensModel", "Software"] {
+        assert_eq!(e.get(&MetaKey::exif(name)), Some(&FieldEdit::Exclude), "{name}");
+    }
+    assert!(e.get(&MetaKey::exif("Artist")).is_none() && !e.strip_all);
+}
+
+#[test]
+fn artist_copyright_and_description_become_set_edits() {
+    let data = json!({"Export": {"out_dir": "/o", "name_template": "{name}", "artist": "Ann", "copyright": "(c) Ann", "description": "Alps"}});
+    let text = doc_v(7, vec![node(1, "Source", json!({})), export_with_data(json!({}), data)], &[(1, 0, 2, 0)]);
+    let (g, _) = load(&text);
+    let e = meta_edits_of(&g, 3, A);
+    assert_eq!(e.get(&MetaKey::exif("Artist")), Some(&FieldEdit::Set("Ann".into())));
+    assert_eq!(e.get(&MetaKey::exif("Copyright")), Some(&FieldEdit::Set("(c) Ann".into())));
+    assert_eq!(e.get(&MetaKey::exif("ImageDescription")), Some(&FieldEdit::Set("Alps".into())));
+    // The Export keeps its folder and file name, and loses the metadata texts.
+    let t = export_spec(n(&g, 2), A).text;
+    assert_eq!((t.out_dir.as_str(), t.name_template.as_str(), t.artist.as_str(), t.copyright.as_str(), t.description.as_str()), ("/o", "{name}", "", "", ""));
+
+    // The Author switch off: artist and copyright were not written, the description was.
+    let data = json!({"Export": {"artist": "Ann", "copyright": "(c) Ann", "description": "Alps"}});
+    let text = doc_v(7, vec![node(1, "Source", json!({})), export_with_data(json!({"meta_author": 0.0}), data)], &[(1, 0, 2, 0)]);
+    let (g, _) = load(&text);
+    let e = meta_edits_of(&g, 3, A);
+    assert_eq!(e.get(&MetaKey::exif("Artist")), Some(&FieldEdit::Exclude));
+    assert_eq!(e.get(&MetaKey::exif("ImageDescription")), Some(&FieldEdit::Set("Alps".into())));
+}
+
+#[test]
+fn every_switch_off_strips_everything() {
+    let off = json!({"meta_camera": 0.0, "meta_exposure": 0.0, "meta_date": 0.0, "meta_gps": 0.0, "meta_author": 0.0, "meta_software": 0.0, "meta_keywords": 0.0});
+    let text = doc_v(7, vec![node(1, "Source", json!({})), node(2, "Export", off)], &[(1, 0, 2, 0)]);
+    let (g, _) = load(&text);
+    assert!(meta_edits_of(&g, 3, A).strip_all);
+}
+
+#[test]
+fn per_image_export_choices_become_per_image_edits() {
+    let mut export = node(2, "Export", json!({}));
+    export["mode"] = json!("Individual");
+    export["individual"] = json!({"7": {"meta_gps": 1.0, "meta_camera": 0.0}});
+    let (g, _) = load(&doc_v(7, vec![node(1, "Source", json!({})), export], &[(1, 0, 2, 0)]));
+    assert_eq!(n(&g, 3).mode, Mode::Individual);
+    assert!(meta_edits_of(&g, 3, A).is_noop());
+    assert_eq!(meta_edits_of(&g, 3, ImageId(7)).get(&MetaKey::exif("Make")), Some(&FieldEdit::Exclude));
+}
+
+#[test]
+fn a_migrated_or_new_file_is_left_alone() {
+    let mut g = Graph::new();
+    let s = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let m = g.add_node(NodeKind::Metadata, [100.0, 0.0]);
+    let e = g.add_node(NodeKind::Export, [200.0, 0.0]);
+    g.connect(s, m, 0).unwrap();
+    g.connect(m, e, 0).unwrap();
+    assert!(g.node_mut(e).unwrap().set_param("meta_gps", A, 1.0));
+    let (back, notes) = Graph::from_json_with_notes(&g.to_json()).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back.nodes().count(), 3);
+    assert_eq!(back.to_json(), g.to_json());
+}
+
+#[test]
+fn sub_graph_exports_get_a_metadata_node_too() {
+    let nodes = json!([sub_node("Source", json!({})), with(sub_node("Export", json!({"meta_gps": 1.0})), "data", json!({"Export": {"artist": "Ann"}}))]);
+    let text = json!({"format_version": 6, "nodes": nodes, "edges": [{"from": 0, "to": 1, "to_port": 0}]}).to_string();
+    let (sub, notes) = Subgraph::from_json_with_notes(&text).unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(sub.kinds(), vec![NodeKind::Source, NodeKind::Export, NodeKind::Metadata]);
+    let mut g = Graph::new();
+    let ids = g.insert_subgraph(&sub, [0.0, 0.0]);
+    assert!(g.edges().iter().any(|e| e.from == ids[0] && e.to == ids[2]));
+    assert!(g.edges().iter().any(|e| e.from == ids[2] && e.to == ids[1]));
+    assert!(!g.edges().iter().any(|e| e.from == ids[0] && e.to == ids[1]));
+    assert_eq!(g.node(ids[2]).unwrap().data(A), Some(&NodeData::MetaEdits({
+        let mut e = MetaEdits::default();
+        e.set(MetaKey::exif("Artist"), "Ann");
+        e
+    })));
+    // A default sub-graph Export gets nothing.
+    let text = json!({"format_version": 6, "nodes": [sub_node("Export", json!({}))], "edges": []}).to_string();
+    assert_eq!(Subgraph::from_json(&text).unwrap().kinds(), vec![NodeKind::Export]);
+}
+
+#[test]
+fn a_grouped_export_brings_its_metadata_node_into_the_group() {
+    let mut g = Graph::new();
+    let s = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let e = g.add_node(NodeKind::Export, [200.0, 0.0]);
+    g.connect(s, e, 0).unwrap();
+    g.group_nodes(&[e], "Out").expect("group");
+    let mut doc: Value = serde_json::from_str(&g.to_json()).unwrap();
+    doc["format_version"] = json!(7);
+    doc["nodes"][e.0.to_string()]["all"] = json!({"meta_gps": 1.0});
+    let (back, _) = Graph::from_json_with_notes(&doc.to_string()).expect("loads and validates");
+    let meta: Vec<_> = back.nodes().filter(|x| x.kind == NodeKind::Metadata).map(|x| x.id).collect();
+    assert_eq!(meta.len(), 1);
+    let group = back.nodes().find(|x| x.group().is_some()).and_then(|x| x.group()).expect("group stays");
+    assert!(group.members.contains(&meta[0]) && group.members.contains(&e));
 }

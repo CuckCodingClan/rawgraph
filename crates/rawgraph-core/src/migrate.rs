@@ -76,6 +76,7 @@ fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
     notes.extend(catalog_colour(obj));
     notes.extend(catalog_white_balance(obj));
     notes.extend(catalog_source(obj));
+    notes.extend(catalog_metadata(obj));
     obj.insert("format_version".into(), json!(current));
     notes
 }
@@ -1421,6 +1422,249 @@ fn keyword_step<'a>(nodes: impl Iterator<Item = &'a mut Obj>) {
         }
     }
 }
+
+// ===== Export metadata -> Metadata node (graph 8 / sub-graph 7) ===============================
+// Before, an Export node carried the metadata choices itself: seven include switches (`meta_*`) and the
+// artist / copyright / description texts of its data. They now live in a Metadata node directly upstream of
+// the Export. An Export whose choices were all at the defaults gets none (an Export without a Metadata node
+// still writes exactly what the defaults wrote). Otherwise the node gets the equivalent per-field edits:
+// a switched-off group excludes its fields (GPS is off by default, so it is excluded too, since a Metadata
+// node passes every untouched field through), the texts become `Set`s (artist and copyright only while the
+// old "Author" switch was on, as before). The old parameters and texts are removed from the Export.
+
+use crate::metadata_edit::{MetaEdits, MetaKey};
+
+const META_PARAMS: [&str; 7] = ["meta_camera", "meta_exposure", "meta_date", "meta_gps", "meta_author", "meta_software", "meta_keywords"];
+const META_DEFAULTS: [bool; 7] = [true, true, true, false, true, true, true];
+/// EXIF fields (and the keywords) each switch used to cover, as the export writer can write them.
+const META_GROUP_FIELDS: [&[&str]; 7] = [
+    &["Make", "Model", "LensModel"],
+    &["PhotographicSensitivity", "ExposureTime", "FNumber", "FocalLength"],
+    &["DateTimeOriginal"],
+    &["GPSLatitude", "GPSLatitudeRef", "GPSLongitude", "GPSLongitudeRef", "GPSAltitude", "GPSAltitudeRef"],
+    &["Artist", "Copyright"],
+    &["Software"],
+    &[],
+];
+
+struct OldMeta {
+    on: [bool; 7],
+    artist: String,
+    copyright: String,
+    description: String,
+}
+
+fn old_meta(all: Option<&Obj>, individual: Option<&Obj>, data: Option<&Value>) -> OldMeta {
+    let mut on = META_DEFAULTS;
+    for (slot, name) in on.iter_mut().zip(META_PARAMS) {
+        if let Some(v) = toggle_in(individual, name).or_else(|| toggle_in(all, name)) {
+            *slot = v;
+        }
+    }
+    let text = |key: &str| data.and_then(|d| d.get("Export")).and_then(|e| e.get(key)).and_then(Value::as_str).unwrap_or("").to_owned();
+    OldMeta { on, artist: text("artist"), copyright: text("copyright"), description: text("description") }
+}
+
+impl OldMeta {
+    fn is_default(&self) -> bool {
+        self.on == META_DEFAULTS && self.artist.is_empty() && self.copyright.is_empty() && self.description.is_empty()
+    }
+
+    fn edits(&self) -> MetaEdits {
+        let mut e = MetaEdits::default();
+        // Every switch off (and so no metadata block at all before): strip everything, then add the texts back.
+        e.strip_all = self.on.iter().all(|on| !on);
+        for (i, names) in META_GROUP_FIELDS.iter().enumerate() {
+            if !self.on[i] {
+                for name in *names {
+                    e.exclude(MetaKey::exif(name));
+                }
+            }
+        }
+        if !self.on[6] {
+            e.exclude(MetaKey::iptc("Keywords"));
+        }
+        if self.on[4] {
+            if !self.artist.is_empty() {
+                e.set(MetaKey::exif("Artist"), self.artist.clone());
+            }
+            if !self.copyright.is_empty() {
+                e.set(MetaKey::exif("Copyright"), self.copyright.clone());
+            }
+        }
+        if !self.description.is_empty() {
+            e.set(MetaKey::exif("ImageDescription"), self.description.clone());
+        }
+        e
+    }
+}
+
+struct MetaPlan {
+    all: MetaEdits,
+    /// Per-image edits that differ from `all`, keyed like the Export's `individual`.
+    per: BTreeMap<String, MetaEdits>,
+    mode: Value,
+    pos: [f64; 2],
+}
+
+/// Reads the old metadata choices of an Export node and removes them from it. `None`: nothing to migrate.
+fn take_export_meta(node: &mut Obj) -> Option<MetaPlan> {
+    let all_p = node.get("all").and_then(Value::as_object).cloned();
+    let ind_p = node.get("individual").and_then(Value::as_object).cloned();
+    let data = node.get("data").cloned();
+    let ind_d = node.get("individual_data").and_then(Value::as_object).cloned();
+    let base = old_meta(all_p.as_ref(), None, data.as_ref());
+    let base_edits = base.edits();
+    let mut needed = !base.is_default();
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    keys.extend(ind_p.iter().flat_map(|m| m.keys().cloned()));
+    keys.extend(ind_d.iter().flat_map(|m| m.keys().cloned()));
+    let mut per = BTreeMap::new();
+    for k in keys {
+        let own = ind_p.as_ref().and_then(|m| m.get(&k)).and_then(Value::as_object);
+        let d = ind_d.as_ref().and_then(|m| m.get(&k)).or(data.as_ref());
+        let m = old_meta(all_p.as_ref(), own, d);
+        needed |= !m.is_default();
+        let e = m.edits();
+        if e != base_edits {
+            per.insert(k, e);
+        }
+    }
+    // Remove the old choices (also where nothing is migrated: they are at their defaults).
+    let strip_params = |v: &mut Value| {
+        if let Some(m) = v.as_object_mut() {
+            m.retain(|k, _| !META_PARAMS.contains(&k.as_str()));
+        }
+    };
+    let strip_text = |v: &mut Value| {
+        if let Some(Value::Object(e)) = v.get_mut("Export") {
+            for k in ["artist", "copyright", "description"] {
+                e.remove(k);
+            }
+        }
+    };
+    if let Some(v) = node.get_mut("all") {
+        strip_params(v);
+    }
+    if let Some(Value::Object(m)) = node.get_mut("individual") {
+        m.values_mut().for_each(strip_params);
+    }
+    if let Some(v) = node.get_mut("data") {
+        strip_text(v);
+    }
+    if let Some(Value::Object(m)) = node.get_mut("individual_data") {
+        m.values_mut().for_each(strip_text);
+    }
+    let pos = node.get("pos").and_then(Value::as_array).and_then(|p| Some([p.first()?.as_f64()?, p.get(1)?.as_f64()?])).unwrap_or([0.0, 0.0]);
+    let mode = if per.is_empty() { json!("All") } else { node.get("mode").cloned().unwrap_or_else(|| json!("All")) };
+    needed.then_some(MetaPlan { all: base_edits, per, mode, pos })
+}
+
+fn for_each_node(obj: &mut Obj, mut f: impl FnMut(&mut Value)) {
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => nodes.values_mut().for_each(&mut f),
+        Some(Value::Array(nodes)) => nodes.iter_mut().for_each(&mut f),
+        _ => {}
+    }
+}
+
+/// Adds the Metadata node of `plan` between the inputs of Export `export` and the Export; returns its id
+/// (graph: node id, sub-graph: node index).
+fn insert_metadata_node(obj: &mut Obj, sub: bool, export: u64, plan: MetaPlan) -> u64 {
+    let data = |e: &MetaEdits| json!({"MetaEdits": serde_json::to_value(e).unwrap_or(Value::Null)});
+    let mut node = Obj::new();
+    node.insert("kind".into(), json!("Metadata"));
+    node.insert("mode".into(), plan.mode.clone());
+    node.insert("all".into(), json!({}));
+    node.insert("data".into(), data(&plan.all));
+    node.insert("pos".into(), json!([plan.pos[0] - 190.0, plan.pos[1]]));
+    let id = match obj.get("nodes") {
+        Some(Value::Array(nodes)) => nodes.len() as u64,
+        Some(Value::Object(nodes)) => {
+            let top = nodes.keys().filter_map(|k| k.parse::<u64>().ok()).max().unwrap_or(0);
+            obj.get("next_id").and_then(Value::as_u64).unwrap_or(1).max(top + 1)
+        }
+        _ => return export,
+    };
+    if !sub {
+        node.insert("id".into(), json!(id));
+        node.insert("individual".into(), json!({}));
+        if !plan.per.is_empty() {
+            let per: Obj = plan.per.iter().map(|(k, e)| (k.clone(), data(e))).collect();
+            node.insert("individual_data".into(), Value::Object(per));
+        }
+    }
+    match obj.get_mut("nodes") {
+        Some(Value::Array(nodes)) => nodes.push(Value::Object(node)),
+        Some(Value::Object(nodes)) => {
+            nodes.insert(id.to_string(), Value::Object(node));
+        }
+        _ => {}
+    }
+    if !sub {
+        obj.insert("next_id".into(), json!(id + 1));
+    }
+    // Every image wire of the Export now ends in the Metadata node, which feeds the Export.
+    if let Some(Value::Array(edges)) = obj.get_mut("edges") {
+        for e in edges.iter_mut() {
+            if e.get("to").and_then(Value::as_u64) == Some(export) && e.get("to_port").and_then(Value::as_u64) == Some(0) {
+                e["to"] = json!(id);
+            }
+        }
+        edges.push(json!({"from": id, "to": export, "to_port": 0}));
+    }
+    // Groups: the new node joins the Export's group, group inputs that stood for the Export's input now
+    // stand for the Metadata node's, and publications of the removed switches go.
+    for_each_node(obj, |n| {
+        let Some(g) = n.get_mut("group").and_then(Value::as_object_mut) else { return };
+        let member = g.get("members").and_then(Value::as_array).is_some_and(|m| m.iter().any(|x| x.as_u64() == Some(export)));
+        if member {
+            if let Some(Value::Array(m)) = g.get_mut("members") {
+                m.push(json!(id));
+            }
+        }
+        if let Some(Value::Array(inputs)) = g.get_mut("inputs") {
+            for p in inputs {
+                if p.get("node").and_then(Value::as_u64) == Some(export) && p.get("port").and_then(Value::as_u64) == Some(0) {
+                    p["node"] = json!(id);
+                }
+            }
+        }
+        if let Some(Value::Array(published)) = g.get_mut("published") {
+            published.retain(|p| {
+                !(p.get("node").and_then(Value::as_u64) == Some(export) && p.get("param").and_then(Value::as_str).is_some_and(|q| META_PARAMS.contains(&q)))
+            });
+        }
+    });
+    id
+}
+
+fn catalog_metadata(obj: &mut Obj) -> Vec<String> {
+    let sub = matches!(obj.get("nodes"), Some(Value::Array(_)));
+    let exports: Vec<u64> = match obj.get("nodes") {
+        Some(Value::Object(nodes)) => nodes
+            .iter()
+            .filter(|(_, n)| n.as_object().and_then(kind_of) == Some("Export"))
+            .filter_map(|(k, n)| n.get("id").and_then(Value::as_u64).or_else(|| k.parse().ok()))
+            .collect(),
+        Some(Value::Array(nodes)) => nodes.iter().enumerate().filter(|(_, n)| n.as_object().and_then(kind_of) == Some("Export")).map(|(i, _)| i as u64).collect(),
+        _ => Vec::new(),
+    };
+    let mut notes = Vec::new();
+    for export in exports {
+        let plan = match obj.get_mut("nodes") {
+            Some(Value::Object(nodes)) => nodes.get_mut(&export.to_string()).and_then(Value::as_object_mut).and_then(take_export_meta),
+            Some(Value::Array(nodes)) => nodes.get_mut(export as usize).and_then(Value::as_object_mut).and_then(take_export_meta),
+            _ => None,
+        };
+        if let Some(plan) = plan {
+            let id = insert_metadata_node(obj, sub, export, plan);
+            notes.push(format!("Node {export} \"Export\": its metadata settings moved to a new Metadata node ({id}) in front of it"));
+        }
+    }
+    notes
+}
+// ===========================================================================================
 
 /// Parameters the White Balance (Develop) node used to have. They never reach the pixels any more, so
 /// older files that still store them load with the values ignored (silently dropped).
