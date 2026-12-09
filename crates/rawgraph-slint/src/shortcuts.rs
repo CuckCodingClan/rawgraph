@@ -22,6 +22,7 @@ pub static GROUPS: &[Group] = &[
             ("0 - 5", "Rating (0 clears)"),
             ("P / X / U", "Pick / reject / remove the flag"),
             ("6 7 8 9", "Colour label red / yellow / green / blue (same key again clears)"),
+            ("Space", "Source selected: leave the selected images out of it, or take excluded ones back in"),
             ("Click", "Toggle Fit and the zoom of the last chosen preset"),
             ("Double-click", "Fit"),
             ("Mouse wheel", "Previous / next image"),
@@ -143,7 +144,7 @@ mod tests {
         assert_eq!(key_action("\u{F700}", ctrl), Some(KeyAction::PreviousKeyframe));
         assert_eq!(key_action("\u{F701}", ctrl), Some(KeyAction::NextKeyframe));
         // Every key the gallery lists stays the gallery's: none of them is a Timelapse key.
-        for k in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "p", "x", "u", "m"] {
+        for k in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "p", "x", "u", "m", " "] {
             assert_eq!(key_action(k, Mods::default()), None, "{k}");
         }
     }
