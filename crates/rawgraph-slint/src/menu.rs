@@ -275,10 +275,11 @@ pub struct Dynamic {
 }
 
 fn row(id: String, label: String, shortcut: &str, check: bool) -> TopMenuItem {
-    TopMenuItem { id: id.into(), label: label.into(), shortcut: shortcut.into(), enabled: true, separator: false, check }
+    TopMenuItem { id: id.into(), label: label.into(), shortcut: shortcut.into(), enabled: true, separator: false, check, marked: false }
 }
 
-/// The menus as the window shows them.
+/// The menus as the window shows them. The current workspace and display choices are `marked` (a drawn dot,
+/// never a check-mark glyph in the label: the UI font has none).
 fn build(dynamic: &Dynamic) -> Vec<TopMenu> {
     MENUS
         .iter()
@@ -292,26 +293,27 @@ fn build(dynamic: &Dynamic) -> Vec<TopMenu> {
                     enabled: matches!(i.kind, Kind::Action | Kind::Check),
                     separator: i.kind == Kind::Separator,
                     check: i.kind == Kind::Check,
+                    marked: false,
                 };
                 if let Some(slug) = i.id.strip_prefix("view.ws.") {
-                    if dynamic.active.as_deref() == Some(slug) {
-                        e.label = format!("✓ {}", i.label).into();
-                    }
+                    e.marked = dynamic.active.as_deref() == Some(slug);
                 }
                 entries.push(e);
                 if m.title == "View" {
                     if i.id == "view.ws.clean-feed" {
                         for name in &dynamic.saved {
-                            let mark = if dynamic.active.as_deref() == Some(name.as_str()) { "✓ " } else { "" };
-                            entries.push(row(format!("view.wsuser.{name}"), format!("{mark}Workspace: {name}"), "", false));
+                            let mut entry = row(format!("view.wsuser.{name}"), format!("Workspace: {name}"), "", false);
+                            entry.marked = dynamic.active.as_deref() == Some(name.as_str());
+                            entries.push(entry);
                         }
                     }
                     if i.id == "view.viewer-window" {
                         for (window, prefix, choices) in &dynamic.displays {
                             for (n, (label, on, enabled)) in choices.iter().enumerate() {
                                 let key = if n == 0 { "auto".to_owned() } else { (n - 1).to_string() };
-                                let mut entry = row(format!("view.disp.{prefix}.{key}"), format!("{}{window} display: {label}", if *on { "✓ " } else { "" }), "", false);
+                                let mut entry = row(format!("view.disp.{prefix}.{key}"), format!("{window} display: {label}"), "", false);
                                 entry.enabled = *enabled;
+                                entry.marked = *on;
                                 entries.push(entry);
                             }
                         }
@@ -534,9 +536,12 @@ mod tests {
         let view = menus.iter().find(|m| m.title == "View").unwrap();
         let rows: Vec<TopMenuItem> = view.entries.iter().collect();
         let find = |id: &str| rows.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no entry {id}"));
-        assert_eq!(find("view.wsuser.Grading").label, "✓ Workspace: Grading");
-        assert_eq!(find("view.disp.viewer.auto").label, "✓ Viewer display: Automatic");
+        assert_eq!(find("view.wsuser.Grading").label, "Workspace: Grading");
+        assert!(find("view.wsuser.Grading").marked);
+        assert_eq!(find("view.disp.viewer.auto").label, "Viewer display: Automatic");
+        assert!(find("view.disp.viewer.auto").marked);
         assert_eq!(find("view.disp.viewer.0").label, "Viewer display: DELL");
+        assert!(!find("view.disp.viewer.0").marked);
         assert_eq!(find("view.ws.dual").shortcut, "Ctrl+Alt+2");
         // Without dynamic entries nothing extra is listed; the height always matches the rows.
         let plain = build(&Dynamic::default());
@@ -545,7 +550,8 @@ mod tests {
         assert!(menus.iter().all(|m| (m.height - h(m)).abs() < 0.01));
         let active = Dynamic { active: Some("dual".into()), ..Dynamic::default() };
         let view = build(&active).into_iter().find(|m| m.title == "View").unwrap();
-        assert!(view.entries.iter().any(|e| e.label == "✓ Workspace: Dual"));
+        assert!(view.entries.iter().any(|e| e.label == "Workspace: Dual" && e.marked));
+        assert!(view.entries.iter().all(|e| !e.label.contains('\u{2713}')), "no check-mark glyph in a label");
     }
 
     #[test]

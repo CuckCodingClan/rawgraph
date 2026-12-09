@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "types.slint";
-import { PanelHeader, RgIcon, Icons } from "widgets.slint";
+import { PanelHeader } from "widgets.slint";
 import { KeywordsState, KeywordsSection } from "keywords.slint";
 
 // icon: camera lens focal exposure ev flash date size aspect orientation gps file.
@@ -20,9 +20,13 @@ export global MetadataState {
     callback set-show-all(bool);
     callback set-include-raw(bool);
     callback reload();
-    // Copy the visible fields (all-fields view) or the summary to the clipboard; one value.
+    // Copy the visible fields (all-fields view) or the summary to the clipboard.
     callback copy-all();
-    callback copy-value(string);
+    // A click on a value copies it: (row index in the visible list, value).
+    callback copy-value(int, string);
+    // Row of the visible list (summary or all fields) whose value was just copied: shows "Copied"
+    // for a moment (src/panels.rs clears it). -1: none.
+    in property <int> copied: -1;
     // Called (on the UI thread) when the background reader finished a file.
     callback ready();
 }
@@ -132,7 +136,7 @@ export component MetadataPanel inherits Rectangle {
                 if !MetadataState.show-all: VerticalLayout {
                     alignment: start;
                     spacing: 4px;
-                    for r in MetadataState.summary: HorizontalLayout {
+                    for r[i] in MetadataState.summary: HorizontalLayout {
                         spacing: 8px;
                         MetaIcon { name: r.icon; }
                         Text { text: r.label; color: Theme.dim; font-size: 11px; width: 74px; vertical-alignment: center; overflow: elide; }
@@ -141,7 +145,24 @@ export component MetadataPanel inherits Rectangle {
                             horizontal-stretch: 1;
                             alignment: start;
                             spacing: 6px;
-                            Text { text: r.value; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                            // A click on the value copies it; hover highlights it, "Copied" follows it briefly.
+                            Rectangle {
+                                border-radius: 3px;
+                                background: sv-ta.has-hover ? Theme.hover : transparent;
+                                accessible-role: button;
+                                accessible-label: "Copy " + r.label;
+                                HorizontalLayout {
+                                    padding-left: 3px;
+                                    padding-right: 3px;
+                                    spacing: 6px;
+                                    Text { text: r.value; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                    if MetadataState.copied == i: Text { text: "Copied"; color: Theme.accent; font-size: 10px; vertical-alignment: center; }
+                                }
+                                sv-ta := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { MetadataState.copy-value(i, r.value); }
+                                }
+                            }
                             if r.note != "": Rectangle {
                                 width: tag.preferred-width + 8px;
                                 height: 15px;
@@ -156,19 +177,29 @@ export component MetadataPanel inherits Rectangle {
                 if MetadataState.show-all: VerticalLayout {
                     alignment: start;
                     spacing: 2px;
-                    for r in MetadataState.detail: HorizontalLayout {
+                    for r[i] in MetadataState.detail: HorizontalLayout {
                         spacing: 6px;
                         if r.header: Text { text: r.label; color: Theme.accent; font-size: 11px; font-weight: 700; }
                         if !r.header: Text { text: r.label; color: Theme.dim; font-size: 11px; wrap: word-wrap; horizontal-stretch: 3; }
-                        // Read-only TextInput: the value can be selected and copied with Ctrl+C.
-                        if !r.header: TextInput { text: r.value; read-only: true; color: Theme.text; font-size: 11px; wrap: word-wrap; horizontal-stretch: 7; }
-                        // Copy value (egui: context menu entry): a small button at the end of the row.
+                        // A click on the value copies the whole value (no copy button, no partial selection);
+                        // hover highlights it, "Copied" follows it briefly.
                         if !r.header: Rectangle {
-                            width: 16px;
+                            horizontal-stretch: 7;
                             border-radius: 3px;
-                            background: cv-ta.has-hover ? Theme.hover : transparent;
-                            RgIcon { x: (parent.width - 12px) / 2; y: 1px; width: 12px; height: 12px; source: Icons.copy; tint: cv-ta.has-hover ? Theme.text : Theme.dim; }
-                            cv-ta := TouchArea { clicked => { MetadataState.copy-value(r.value); } }
+                            background: dv-ta.has-hover ? Theme.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: "Copy " + r.label;
+                            HorizontalLayout {
+                                padding-left: 3px;
+                                padding-right: 3px;
+                                spacing: 6px;
+                                Text { text: r.value; color: Theme.text; font-size: 11px; wrap: word-wrap; horizontal-stretch: 1; }
+                                if MetadataState.copied == i: Text { text: "Copied"; color: Theme.accent; font-size: 10px; vertical-alignment: top; }
+                            }
+                            dv-ta := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => { MetadataState.copy-value(i, r.value); }
+                            }
                         }
                     }
                 }
