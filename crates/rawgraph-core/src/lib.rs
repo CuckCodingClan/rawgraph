@@ -19,6 +19,7 @@ pub mod keywords;
 mod migrate;
 pub mod lut;
 pub mod ops;
+pub mod source_picks;
 pub mod stack;
 pub mod tracking;
 
@@ -31,7 +32,7 @@ mod hdr_tests;
 #[cfg(test)]
 mod pano_tests;
 
-pub use capture::{path_in_folder, CaptureInfo, Measure};
+pub use capture::{normalize_path, path_in_folder, CaptureInfo, Measure};
 pub use color::{OutputSpace, Transfer, OUTPUT_SPACES};
 pub use develop::{develop_settings, wb_target, DevelopSettings};
 pub use graph::WB_PRESETS;

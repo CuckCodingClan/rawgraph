@@ -350,10 +350,15 @@ pub enum MenuAction {
     Locate,
     RelinkFolder,
     SetReference,
+    /// 240 / 241: leave the selection out of the selected Source / take it back in.
+    ExcludeFromSource,
+    IncludeInSource,
 }
 
 pub fn menu_action(code: i32) -> Option<MenuAction> {
     Some(match code {
+        240 => MenuAction::ExcludeFromSource,
+        241 => MenuAction::IncludeInSource,
         100..=105 => MenuAction::Command(Command::Rating((code - 100) as u8)),
         110 => MenuAction::Command(Command::Flag(Flag::Pick)),
         111 => MenuAction::Command(Command::Flag(Flag::Reject)),

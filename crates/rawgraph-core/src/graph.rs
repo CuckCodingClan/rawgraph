@@ -19,7 +19,7 @@ use timelapse::time_sorted;
 pub use timelapse::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
 pub use group::{develop_preset, grain_preset, vignette_preset, GroupDef, GroupPort, MacroFile, Published, PublishedTarget, ValueMap, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
 pub use crate::capture::path_in_folder;
-use crate::capture::{name_key, CaptureInfo, Measure};
+use crate::capture::{name_key, normalize_path, CaptureInfo, Measure};
 use crate::color::OUTPUT_SPACES;
 use crate::export::{
     ExportText, EXPORT_COLLISIONS, EXPORT_FORMATS, EXPORT_MP_MAX, EXPORT_MP_MIN, EXPORT_PERCENT_MAX, EXPORT_PX_MAX,
@@ -1026,6 +1026,18 @@ pub enum NodeData {
     Ranges(Vec<NamedRange>),
     /// Source: absolute directory the images must lie in; "" = every image.
     Folder(String),
+    /// Source with single-image picks: the folder (as `Folder`), the images of it left out
+    /// (normalised paths, see `capture::normalize_path`) and extra files added by path. Written
+    /// only when `excluded` or `extra` is non-empty; a plain `Folder` stays `Folder`, so projects
+    /// that never use picks are byte-identical and older builds still read them. With
+    /// `folder == ""` and a non-empty `extra` the Source is exactly those files.
+    SourceSet {
+        folder: String,
+        #[serde(default)]
+        excluded: BTreeSet<String>,
+        #[serde(default)]
+        extra: Vec<String>,
+    },
     /// Curves: several curves, one per channel.
     CurveSet(Vec<CurveEntry>),
     /// Export: folder, file name template and text metadata.
@@ -1055,6 +1067,9 @@ pub enum DataKind {
     Timelapse,
 }
 
+/// Source data as (folder, excluded files, extra files); `None` excluded = plain folder data.
+pub type SourceParts<'a> = (&'a str, Option<&'a BTreeSet<String>>, &'a [String]);
+
 impl NodeData {
     pub fn kind(&self) -> DataKind {
         match self {
@@ -1062,7 +1077,7 @@ impl NodeData {
             NodeData::Curve(_) => DataKind::Curve,
             NodeData::Strokes(_) => DataKind::Strokes,
             NodeData::Ranges(_) => DataKind::Ranges,
-            NodeData::Folder(_) => DataKind::Folder,
+            NodeData::Folder(_) | NodeData::SourceSet { .. } => DataKind::Folder,
             NodeData::CurveSet(_) => DataKind::CurveSet,
             NodeData::Export(_) => DataKind::Export,
             NodeData::LutFile(_) => DataKind::LutFile,
@@ -1071,7 +1086,42 @@ impl NodeData {
             NodeData::Timelapse(_) => DataKind::Timelapse,
         }
     }
+
+    /// Builds Source data: a plain `Folder` when nothing is excluded or added (the old form,
+    /// byte-identical in files), otherwise a `SourceSet`.
+    pub fn source(folder: String, excluded: BTreeSet<String>, extra: Vec<String>) -> NodeData {
+        if excluded.is_empty() && extra.is_empty() {
+            NodeData::Folder(folder)
+        } else {
+            NodeData::SourceSet { folder, excluded, extra }
+        }
+    }
+
+    /// Source data read as (folder, excluded, extra); `Folder` is a set without picks.
+    pub fn source_parts(&self) -> Option<SourceParts<'_>> {
+        match self {
+            NodeData::Folder(f) => Some((f.as_str(), None, &[])),
+            NodeData::SourceSet { folder, excluded, extra } => Some((folder.as_str(), Some(excluded), extra.as_slice())),
+            _ => None,
+        }
+    }
+
+    /// The folder of Source data (`""` = none), whichever form it has.
+    pub fn source_folder_str(&self) -> Option<&str> {
+        self.source_parts().map(|p| p.0)
+    }
+
+    /// Source data with its folder replaced; excluded and extra stay.
+    pub fn with_source_folder(&self, folder: String) -> NodeData {
+        match self.source_parts() {
+            Some((_, ex, extra)) => NodeData::source(folder, ex.cloned().unwrap_or_default(), extra.to_vec()),
+            None => NodeData::Folder(folder),
+        }
+    }
 }
+
+/// Most extra files / exclusions one Source holds.
+pub const MAX_SOURCE_PICKS: usize = 100_000;
 
 /// Clamps brush parameters into their ranges (non-finite values stay and fail validation).
 fn clamp_data(data: &mut NodeData) {
@@ -1114,6 +1164,15 @@ fn validate_data(kind: NodeKind, data: &NodeData) -> Result<(), String> {
             }
         }
         NodeData::Folder(path) => validate_text("folder", path)?,
+        NodeData::SourceSet { folder, excluded, extra } => {
+            validate_text("folder", folder)?;
+            if excluded.len() > MAX_SOURCE_PICKS || extra.len() > MAX_SOURCE_PICKS {
+                return Err("too many picks in one Source".to_owned());
+            }
+            for p in excluded.iter().chain(extra.iter()) {
+                validate_text("file path", p)?;
+            }
+        }
         NodeData::LutFile(path) => validate_text("LUT file", path)?,
         NodeData::Keyword(text) => validate_text("keyword", text)?,
         NodeData::Tracking(t) => t.validate()?,
@@ -1411,7 +1470,7 @@ impl Node {
     }
 
     /// The structured data of the All scope, whatever the mode.
-    pub(crate) fn all_data(&self) -> Option<&NodeData> {
+    pub fn all_data(&self) -> Option<&NodeData> {
         self.data.as_ref()
     }
 
@@ -1481,7 +1540,7 @@ impl Node {
         self.all.clear();
         self.individual.clear();
         self.individual_data.clear();
-        if !matches!(self.data, Some(NodeData::Folder(_) | NodeData::Export(_) | NodeData::LutFile(_))) {
+        if !matches!(self.data, Some(NodeData::Folder(_) | NodeData::SourceSet { .. } | NodeData::Export(_) | NodeData::LutFile(_))) {
             self.data = None;
         }
     }
@@ -1578,12 +1637,27 @@ pub fn lut_file(node: &Node, image: ImageId) -> Option<&str> {
     }
 }
 
-/// The folder a Source restricts its images to and whether subfolders count.
-fn source_folder(n: &Node) -> Option<(&str, bool)> {
-    match n.all_data() {
-        Some(NodeData::Folder(f)) => Some((f.as_str(), n.all_toggle("subfolders"))),
-        _ => None,
+/// Source data resolved for membership tests.
+struct SourceSpec<'a> {
+    folder: &'a str,
+    recursive: bool,
+    excluded: Option<&'a BTreeSet<String>>,
+    extra: &'a [String],
+}
+
+impl SourceSpec<'_> {
+    /// True if a file of this path is in the folder part (and not excluded).
+    fn in_folder(&self, path: &str) -> bool {
+        !self.folder.is_empty()
+            && path_in_folder(path, self.folder, self.recursive)
+            && !self.excluded.is_some_and(|e| e.contains(&normalize_path(path)))
     }
+}
+
+/// The folder a Source restricts its images to, whether subfolders count, and its picks.
+fn source_folder(n: &Node) -> Option<SourceSpec<'_>> {
+    let (folder, excluded, extra) = n.all_data()?.source_parts()?;
+    Some(SourceSpec { folder, recursive: n.all_toggle("subfolders"), excluded, extra })
 }
 
 /// The output port a Split by Metadata sends an image through, given the
@@ -2366,9 +2440,11 @@ impl Graph {
             NodeKind::LiveCapture => image == generated_image(node) && !ctx.catalog.images.contains(&image),
             NodeKind::Source => match source_folder(n) {
                 None => true,
-                Some((folder, recursive)) => !folder.is_empty() && ctx
-                    .cap(image)
-                    .is_some_and(|c| c.path.as_deref().is_some_and(|p| path_in_folder(p, folder, recursive))),
+                Some(spec) => ctx.cap(image).is_some_and(|c| {
+                    c.path.as_deref().is_some_and(|p| {
+                        spec.in_folder(p) || (!spec.extra.is_empty() && { let k = normalize_path(p); spec.extra.iter().any(|e| normalize_path(e) == k) })
+                    })
+                }),
             },
             NodeKind::Merge => {
                 if ctx.merge_is_plain(n) {
@@ -2427,20 +2503,31 @@ impl Graph {
         list
     }
 
-    /// The catalog images a Source lists, in catalog order.
+    /// The catalog images a Source lists: the folder part in catalog order minus the excluded
+    /// ones, then the extra files present in the catalog in their own order. The Source's sort
+    /// order ("Capture time") is applied by the caller in `compute_members`.
     fn source_members(&self, ctx: &Ctx, n: &Node) -> Rc<Vec<ImageId>> {
-        match source_folder(n) {
-            None => Rc::new(ctx.catalog.images.to_vec()),
-            Some(("", _)) => Rc::new(Vec::new()),
-            Some((folder, recursive)) => Rc::new(
-                ctx.catalog
-                    .images
-                    .iter()
-                    .copied()
-                    .filter(|&i| ctx.cap(i).is_some_and(|c| c.path.as_deref().is_some_and(|p| path_in_folder(p, folder, recursive))))
-                    .collect(),
-            ),
+        let Some(spec) = source_folder(n) else { return Rc::new(ctx.catalog.images.to_vec()) };
+        let path_of = |i: ImageId| ctx.cap(i).and_then(|c| c.path.clone());
+        let mut out: Vec<ImageId> = Vec::new();
+        let mut by_path: HashMap<String, ImageId> = HashMap::new();
+        for &i in ctx.catalog.images {
+            let Some(p) = path_of(i) else { continue };
+            if spec.in_folder(&p) {
+                out.push(i);
+            } else if !spec.extra.is_empty() {
+                by_path.entry(normalize_path(&p)).or_insert(i);
+            }
         }
+        let mut seen: HashSet<ImageId> = out.iter().copied().collect();
+        for e in spec.extra {
+            if let Some(&i) = by_path.get(&normalize_path(e)) {
+                if seen.insert(i) {
+                    out.push(i);
+                }
+            }
+        }
+        Rc::new(out)
     }
 
     fn compute_members(&self, ctx: &Ctx, node: NodeId, port: usize) -> Rc<Vec<ImageId>> {
