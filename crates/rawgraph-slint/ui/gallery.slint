@@ -58,6 +58,43 @@ component PopRow inherits Rectangle {
     pa := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
 }
 
+// One-line text field of the filter bar with a dim placeholder; `edited` fires on every change.
+component FilterField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    callback edited;
+    min-height: 22px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : root.text != "" ? Theme.accent : Theme.line;
+    background: Theme.bg;
+    clip: true;
+    input := TextInput {
+        x: 6px;
+        y: 0px;
+        width: root.width - 12px;
+        height: root.height;
+        text <=> root.text;
+        single-line: true;
+        color: Theme.text;
+        font-size: Theme.font-s;
+        vertical-alignment: center;
+        accessible-label: root.placeholder;
+        edited => { root.edited(); }
+    }
+    if root.text == "": Text {
+        x: 6px;
+        y: 0px;
+        width: root.width - 12px;
+        height: root.height;
+        text: root.placeholder;
+        color: Theme.dim;
+        font-size: Theme.font-s;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
 // Small text button of the context menu rows (rating numbers, flag names).
 component MiniButton inherits Rectangle {
     in property <string> text;
@@ -236,8 +273,8 @@ export component Gallery inherits Rectangle {
     property <int> shown-rows: ceil(sv.height / root.pitch) + 1;
     property <int> first-visible: root.first-row * root.columns;
     property <int> last-visible: min(root.items.length, (root.first-row + root.shown-rows) * root.columns);
-    // Filter bar: three rows of 24 px.
-    property <length> bar-h: 3 * 24px + 2 * Theme.s2 + 2 * Theme.s2;
+    // Filter bar: four rows of 24 px.
+    property <length> bar-h: 4 * 24px + 3 * Theme.s2 + 2 * Theme.s2;
     // Context menu state (set when it opens).
     property <length> menu-x: 0px;
     property <length> menu-y: 0px;
@@ -328,7 +365,7 @@ export component Gallery inherits Rectangle {
                 icon: Icons.gallery;
                 Text { text: root.count-text; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
             }
-            // Filter bar: stars + flash + clear; flag / label / keywords; sort key + direction.
+            // Filter bar: name; stars + flash + clear; flag / label / keywords; ISO range + sort key + direction.
             if root.show-filters: Rectangle {
                 height: root.bar-h;
                 background: Theme.panel-header;
@@ -337,6 +374,15 @@ export component Gallery inherits Rectangle {
                     padding-left: Theme.s3;
                     padding-right: Theme.s3;
                     spacing: Theme.s2;
+                    HorizontalLayout {
+                        height: 24px;
+                        FilterField {
+                            horizontal-stretch: 1;
+                            placeholder: "Filter by name";
+                            text <=> GalleryState.name-text;
+                            edited => { root.changed(); }
+                        }
+                    }
                     HorizontalLayout {
                         spacing: 1px;
                         height: 24px;
@@ -398,8 +444,20 @@ export component Gallery inherits Rectangle {
                     HorizontalLayout {
                         spacing: Theme.s2;
                         height: 24px;
+                        FilterField {
+                            width: 54px;
+                            placeholder: "ISO min";
+                            text <=> GalleryState.iso-min;
+                            edited => { root.changed(); }
+                        }
+                        FilterField {
+                            width: 54px;
+                            placeholder: "ISO max";
+                            text <=> GalleryState.iso-max;
+                            edited => { root.changed(); }
+                        }
                         Rectangle { horizontal-stretch: 1; }
-                        if root.width >= 230px: Text { text: "Sort"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                        if root.width >= 280px: Text { text: "Sort"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
                         Chip {
                             text: root.sort-name(GalleryState.sort);
                             min-width: 70px;
