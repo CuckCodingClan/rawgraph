@@ -4176,6 +4176,8 @@ mod tests {
     fn grain_group_matches_the_old_grain_node_follows_seed_scale_and_amount() {
         let p = TestProvider::default();
         let mut ev = Evaluator::new();
+        // A Layer node resolves its layers through the catalog (an empty one has no collection).
+        *p.catalog.lock().unwrap() = vec![A, B];
         let base = p.image(A).unwrap();
         let (mut g, group) = grain_group();
         // Amount 0: the picture itself, within rounding of the neutral Exposure in front.
