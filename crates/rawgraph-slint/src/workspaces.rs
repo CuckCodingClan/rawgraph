@@ -404,8 +404,8 @@ fn reconcile(state: &State) {
     let mut notes = Vec::new();
     for a in &actions {
         place(state, &monitors, a, primary);
-        if a.role == WindowRole::CleanFeed && a.placement.monitor().is_none() {
-            notes.push(format!("Clean feed: {}", model::NO_FREE_DISPLAY));
+        if let (WindowRole::CleanFeed, Some(reason)) = (a.role, a.closed) {
+            notes.push(format!("Clean feed: {reason}"));
         } else {
             notes.extend(model::describe(a));
         }
@@ -417,9 +417,9 @@ fn reconcile(state: &State) {
 }
 
 fn place(state: &State, monitors: &[MonitorInfo], a: &model::Action, primary: usize) {
-    if a.role == WindowRole::CleanFeed && a.placement.monitor().is_none() {
+    if let Some(reason) = a.closed.filter(|_| a.role == WindowRole::CleanFeed) {
         crate::clean_feed::close_feed();
-        if let Some(ui) = ui_of(state) { say(&ui, format!("Clean feed: {}", model::NO_FREE_DISPLAY)); }
+        if let Some(ui) = ui_of(state) { say(&ui, format!("Clean feed: {reason}")); }
         return;
     }
     let (fullscreen, own, spare) = match a.role {

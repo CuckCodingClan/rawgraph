@@ -814,6 +814,8 @@ pub struct Action {
     pub role: WindowRole,
     pub placement: Placement,
     pub change: Change,
+    /// The window is closed instead of placed (the clean feed without a free display), with the reason.
+    pub closed: Option<&'static str>,
 }
 
 /// The windows the application wants (`windows`, the intended layout - never changed by a fallback) and where each
@@ -939,7 +941,11 @@ impl Intent {
             };
             self.placed.retain(|(r, _)| *r != role);
             self.placed.push((role, now));
-            actions.push(Action { role, placement, change });
+            let closed = match decision {
+                OutputAction::Close(reason) => Some(reason),
+                _ => None,
+            };
+            actions.push(Action { role, placement, change, closed });
         }
         actions
     }
