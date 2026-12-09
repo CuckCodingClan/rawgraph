@@ -1596,6 +1596,125 @@ pub fn develop_preset() -> Result<MacroFile, GraphError> {
     graph.extract_macro(group, "Develop", "Develop controls composed from processing nodes")
 }
 
+/// Sets All-mode parameters of a node of a preset under construction.
+fn set_all(graph: &mut Graph, node: NodeId, values: &[(&str, f32)]) {
+    if let Some(n) = graph.node_mut(node) {
+        for (name, v) in values {
+            n.set_param(name, ImageId(0), *v);
+        }
+    }
+}
+
+/// Number of the Layer-node blend choice "Grain Merge" / "Multiply" (index in `LAYER_BLEND_MODES`).
+const BLEND_GRAIN_MERGE: f32 = 14.0;
+const BLEND_MULTIPLY: f32 = 3.0;
+/// Layer 2 of a preset Layer node: stretched (same size anyway), nearest (exact values).
+const LAYER2_EXACT: [(&str, f32); 2] = [("l2_fit", 3.0), ("l2_filter", 2.0)];
+/// Frame-axes radial gradient: distance 1 at the corner is `sqrt(2)` of the unit, so 141.42 % puts
+/// the corner at ramp position 1 (like `rawgraph_fx::vignette`, whose distance is 1 at the corner).
+const VIGNETTE_CORNER_SCALE: f32 = 141.42;
+
+/// The built-in Grain group: an input-sized Generator (Noise, style Grain: the exact field of
+/// `rawgraph_fx::grain_noise`) merged over the picture with the Layer blend mode "Grain Merge"
+/// (`rawgraph_fx::grain_merge`, the pixel rule of the old Grain node). Published: Amount (0..100,
+/// the opacity of the noise layer), Size, Roughness, Colour, Seed.
+///
+/// Inside: a neutral Exposure (the one entry of the group, so one wire feeds both the picture and
+/// the size of the Generator) -> Layer (layer 1 = picture, layer 2 = noise).
+pub fn grain_preset() -> Result<MacroFile, GraphError> {
+    let mut graph = Graph::new();
+    let entry = graph.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    let noise = graph.add_node(NodeKind::Generator, [240.0, 140.0]);
+    let layer = graph.add_node(NodeKind::Layer, [480.0, 0.0]);
+    graph.connect(entry, noise, 0)?;
+    graph.connect(entry, layer, 0)?;
+    graph.connect(noise, layer, 1)?;
+    set_all(&mut graph, noise, &[("type", 1.0), ("noise_style", 1.0), ("noise_size", 1.0), ("noise_roughness", 50.0), ("noise_colour", 0.0), ("noise_seed", 0.0), ("output", 1.0)]);
+    set_all(&mut graph, layer, &[("l2_blend", BLEND_GRAIN_MERGE), ("l2_opacity", 0.25), LAYER2_EXACT[0], LAYER2_EXACT[1]]);
+    let group = graph.group_nodes(&[entry, noise, layer], "Grain")?;
+    let amount = Published {
+        range: Some((0.0, 100.0, 25.0)),
+        map: ValueMap::linear(0.01, 0.0),
+        ..Published::new("Amount".into(), layer, Some("l2_opacity".into()))
+    };
+    graph.publish_mapped(group, amount)?;
+    graph.publish_param(group, noise, "noise_size", Some("Size"))?;
+    graph.publish_param(group, noise, "noise_roughness", Some("Roughness"))?;
+    graph.publish_param(group, noise, "noise_colour", Some("Colour"))?;
+    graph.publish_param(group, noise, "noise_seed", Some("Seed"))?;
+    graph.extract_macro(group, "Grain", "Film grain from a Generator noise layer")
+}
+
+/// The built-in Vignette group: two input-sized radial Generators (Data output, ramp 1 -> 1 at the
+/// Midpoint -> gain at the corner) multiplied over the picture by two Layer nodes, one for the
+/// darkening half of the signed Amount (gain `1 + 0.75 a`, a < 0: 1 .. 0.25) and one for the
+/// brightening half (gain `1 + 3 a`, a > 0: 1 .. 4). Published: Amount (-1..1, split with
+/// `neg_only` / `pos_only` over the two Generators), Midpoint (radius where the falloff starts,
+/// as `midpoint - 0.25` of the corner distance) and Feather (skew of the falloff).
+///
+/// Differs from `rawgraph_fx::vignette` (see `docs/node_structure.md`): the frame-axes radial
+/// follows the frame (an ellipse; identical on a square image), the falloff ends at the corner and
+/// interpolates the gain linearly instead of in stops. Centre and corners are exact.
+pub fn vignette_preset() -> Result<MacroFile, GraphError> {
+    let mut graph = Graph::new();
+    let entry = graph.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    let dark_ramp = graph.add_node(NodeKind::Generator, [240.0, 140.0]);
+    let dark = graph.add_node(NodeKind::Layer, [480.0, 0.0]);
+    let light_ramp = graph.add_node(NodeKind::Generator, [480.0, 140.0]);
+    let light = graph.add_node(NodeKind::Layer, [720.0, 0.0]);
+    graph.connect(entry, dark_ramp, 0)?;
+    graph.connect(entry, light_ramp, 0)?;
+    graph.connect(entry, dark, 0)?;
+    graph.connect(dark_ramp, dark, 1)?;
+    graph.connect(dark, light, 0)?;
+    graph.connect(light_ramp, light, 1)?;
+    for ramp in [dark_ramp, light_ramp] {
+        set_all(&mut graph, ramp, &[
+            ("type", 0.0), ("gradient_style", 1.0), ("gradient_frame_axes", 1.0),
+            ("gradient_scale", VIGNETTE_CORNER_SCALE), ("gradient_scale_y", VIGNETTE_CORNER_SCALE),
+            ("start_r", 1.0), ("start_g", 1.0), ("start_b", 1.0), ("end_r", 1.0), ("end_g", 1.0), ("end_b", 1.0),
+            ("ramp_middle_color", 1.0), ("ramp_color_position", 25.0),
+            ("ramp_color_r", 1.0), ("ramp_color_g", 1.0), ("ramp_color_b", 1.0),
+            ("ramp_color_midpoint_1", 50.0), ("ramp_color_midpoint_2", 50.0),
+            ("ramp_interpolation", 1.0), ("ramp_smoothness", 100.0), ("output", 1.0),
+        ]);
+    }
+    for layer in [dark, light] {
+        set_all(&mut graph, layer, &[("l2_blend", BLEND_MULTIPLY), ("l2_opacity", 1.0), LAYER2_EXACT[0], LAYER2_EXACT[1]]);
+    }
+    let group = graph.group_nodes(&[entry, dark_ramp, dark, light_ramp, light], "Vignette")?;
+    let target = |node: NodeId, param: &str, map: ValueMap| PublishedTarget { node, param: param.into(), map };
+    let neg = ValueMap { scale: 0.75, offset: 1.0, neg_only: true, ..ValueMap::default() };
+    let pos = ValueMap { scale: 3.0, offset: 1.0, pos_only: true, ..ValueMap::default() };
+    let amount = Published {
+        range: Some((-1.0, 1.0, 0.0)),
+        map: neg,
+        fan: vec![
+            target(dark_ramp, "end_g", neg), target(dark_ramp, "end_b", neg),
+            target(light_ramp, "end_r", pos), target(light_ramp, "end_g", pos), target(light_ramp, "end_b", pos),
+        ],
+        ..Published::new("Amount".into(), dark_ramp, Some("end_r".into()))
+    };
+    graph.publish_mapped(group, amount)?;
+    let start = ValueMap { scale: 100.0, offset: -25.0, clamp_min: Some(0.0), clamp_max: Some(100.0), ..ValueMap::default() };
+    let midpoint = Published {
+        range: Some((0.0, 1.0, 0.5)),
+        map: start,
+        fan: vec![target(light_ramp, "ramp_color_position", start)],
+        ..Published::new("Midpoint".into(), dark_ramp, Some("ramp_color_position".into()))
+    };
+    graph.publish_mapped(group, midpoint)?;
+    let skew = ValueMap::linear(98.0, 1.0);
+    let feather = Published {
+        range: Some((0.0, 1.0, 0.5)),
+        map: skew,
+        fan: vec![target(light_ramp, "ramp_color_midpoint_2", skew)],
+        ..Published::new("Feather".into(), dark_ramp, Some("ramp_color_midpoint_2".into()))
+    };
+    graph.publish_mapped(group, feather)?;
+    graph.extract_macro(group, "Vignette", "Radial darkening or brightening from two Generator ramps")
+}
+
 impl Graph {
     /// Saves the group `id` with everything inside it as a macro.
     pub fn extract_macro(&self, id: NodeId, name: &str, description: &str) -> Result<MacroFile, GraphError> {

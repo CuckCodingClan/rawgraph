@@ -985,6 +985,89 @@ fn adopt_refuses_ancestors_and_too_deep_nesting_and_ids_are_not_reused() {
 }
 
 #[test]
+fn grain_preset_structure_and_published_controls() {
+    let preset = grain_preset().unwrap();
+    assert_eq!(preset.name, "Grain");
+    assert_eq!(preset.published_labels(), ["Amount", "Size", "Roughness", "Colour", "Seed"]);
+    assert_eq!((preset.input_labels().len(), preset.output_labels().len()), (1, 1));
+    let mut g = Graph::new();
+    let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let group = g.insert_macro(&preset, [100.0, 0.0]).unwrap();
+    let out = g.add_node(NodeKind::Output, [400.0, 0.0]);
+    g.connect(src, group, 0).unwrap();
+    g.connect(group, out, 0).unwrap();
+    let def = g.node(group).unwrap().group().unwrap().clone();
+    let kinds: Vec<NodeKind> = def.members.iter().map(|m| g.node(*m).unwrap().kind).collect();
+    assert_eq!(kinds.iter().filter(|k| **k == NodeKind::Generator).count(), 1);
+    assert_eq!(kinds.iter().filter(|k| **k == NodeKind::Layer).count(), 1);
+    // The noise generator is input-sized (wired from the group's entry) and a Data output.
+    let noise = *def.members.iter().find(|m| g.node(**m).unwrap().kind == NodeKind::Generator).unwrap();
+    assert!(g.edges().iter().any(|e| e.to == noise && e.to_port == 0));
+    let n = g.node(noise).unwrap();
+    assert_eq!((n.choice("type", A), n.choice("noise_style", A), n.choice("output", A)), (1, 1, 1));
+    // Amount is a 0..100 control that drives the noise layer's opacity.
+    let amount = def.published[0].clone();
+    assert_eq!(g.published_range(&amount), Some((0.0, 100.0, 25.0)));
+    assert!((g.published_value(&amount, A).unwrap() - 25.0).abs() < 1e-3);
+    assert!(g.set_published_value(&amount, A, 80.0));
+    let layer = *def.members.iter().find(|m| g.node(**m).unwrap().kind == NodeKind::Layer).unwrap();
+    assert!((g.node(layer).unwrap().param("l2_opacity", A) - 0.8).abs() < 1e-6);
+    assert_eq!(g.node(layer).unwrap().choice("l2_blend", A), 14, "Grain Merge");
+    // The other four are plain 1:1 controls of the generator.
+    for p in &def.published[1..] {
+        assert!(!p.is_mapped() && p.node == noise);
+    }
+    // The preset survives a save and load of the whole graph.
+    let (back, _) = Graph::from_json_with_notes(&g.to_json()).unwrap();
+    assert_eq!(back.to_json(), g.to_json());
+}
+
+#[test]
+fn vignette_preset_structure_and_signed_amount() {
+    let preset = vignette_preset().unwrap();
+    assert_eq!(preset.published_labels(), ["Amount", "Midpoint", "Feather"]);
+    let mut g = Graph::new();
+    let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let group = g.insert_macro(&preset, [100.0, 0.0]).unwrap();
+    g.connect(src, group, 0).unwrap();
+    let def = g.node(group).unwrap().group().unwrap().clone();
+    let ramps: Vec<NodeId> = def.members.iter().copied().filter(|m| g.node(*m).unwrap().kind == NodeKind::Generator).collect();
+    let layers: Vec<NodeId> = def.members.iter().copied().filter(|m| g.node(*m).unwrap().kind == NodeKind::Layer).collect();
+    assert_eq!((ramps.len(), layers.len()), (2, 2));
+    for l in &layers {
+        assert_eq!(g.node(*l).unwrap().choice("l2_blend", A), 3, "Multiply");
+    }
+    let amount = def.published[0].clone();
+    assert_eq!(amount.targets().len(), 6, "3 channels of the dark ramp and 3 of the bright one");
+    let gain = |g: &Graph, ramp: NodeId| g.node(ramp).unwrap().param("end_r", A);
+    let (dark, light) = (amount.node, amount.fan.iter().find(|t| t.node != amount.node).unwrap().node);
+    // Neutral by default.
+    assert_eq!((gain(&g, dark), gain(&g, light)), (1.0, 1.0));
+    g.set_published_value(&amount, A, -1.0);
+    assert_eq!((gain(&g, dark), gain(&g, light)), (0.25, 1.0), "-2 stops at the corner, the other half stays neutral");
+    assert_eq!(g.node(dark).unwrap().param("end_b", A), 0.25);
+    g.set_published_value(&amount, A, 0.5);
+    assert_eq!((gain(&g, dark), gain(&g, light)), (1.0, 2.5));
+    assert!((g.published_value(&amount, A).unwrap() - 0.5).abs() < 1e-6);
+    g.set_published_value(&amount, A, -0.4);
+    assert!((g.published_value(&amount, A).unwrap() + 0.4).abs() < 1e-6);
+    // Midpoint and Feather have their own 0..1 range and move both ramps.
+    let mid = def.published[1].clone();
+    assert_eq!(g.published_range(&mid), Some((0.0, 1.0, 0.5)));
+    g.set_published_value(&mid, A, 0.7);
+    for r in &ramps {
+        assert!((g.node(*r).unwrap().param("ramp_color_position", A) - 45.0).abs() < 1e-4);
+    }
+    let feather = def.published[2].clone();
+    g.set_published_value(&feather, A, 1.0);
+    for r in &ramps {
+        assert!((g.node(*r).unwrap().param("ramp_color_midpoint_2", A) - 99.0).abs() < 1e-4);
+    }
+    let (back, _) = Graph::from_json_with_notes(&g.to_json()).unwrap();
+    assert_eq!(back.to_json(), g.to_json());
+}
+
+#[test]
 fn huge_macros_are_refused_before_validation_and_descendants_are_fast() {
     let (g, grp, _) = grouped();
     let m = g.extract_macro(grp, "Tone", "").unwrap();

@@ -17,7 +17,7 @@ mod timelapse;
 
 use timelapse::time_sorted;
 pub use timelapse::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
-pub use group::{develop_preset, GroupDef, GroupPort, MacroFile, Published, PublishedTarget, ValueMap, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
+pub use group::{develop_preset, grain_preset, vignette_preset, GroupDef, GroupPort, MacroFile, Published, PublishedTarget, ValueMap, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
 pub use crate::capture::path_in_folder;
 use crate::capture::{name_key, CaptureInfo, Measure};
 use crate::color::OUTPUT_SPACES;
