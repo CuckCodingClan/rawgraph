@@ -403,7 +403,7 @@ pub fn luminance_counts(rgba: &[f32], pixels: usize) -> Vec<u32> {
     }
     let stride = pixels.div_ceil(HIST_SAMPLES).max(1);
     let w = rawgraph_core::color::AP1_LUMA;
-    for px in rgba.chunks_exact(4).step_by(stride) {
+    for px in rgba.as_chunks::<4>().0.iter().step_by(stride) {
         counts[hist_bin(w[0] * px[0] + w[1] * px[1] + w[2] * px[2])] += 1;
     }
     counts
