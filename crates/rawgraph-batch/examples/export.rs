@@ -92,6 +92,10 @@ fn real_main() -> Result<(), String> {
                 embed_profile = false;
                 continue;
             }
+            "--no-metadata" => {
+                copy_metadata = false;
+                continue;
+            }
             "--enlarge" => {
                 enlarge = true;
                 continue;
