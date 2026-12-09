@@ -172,11 +172,14 @@ pub struct App {
     auto_keyframe: Option<NodeId>,
     /// The saved state the next revision's summary is compared against (History window).
     pub baseline: Option<crate::revisions::Baseline>,
+    /// Pin viewer (`viewed_node` of the egui app): the node / image the viewer keeps while the selection
+    /// changes; the renderer follows `viewer::publish`ed copies of it (session only).
+    pub pin: crate::viewer::Pin,
 }
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, show_excluded: false, groups: Default::default(), live_enabled: true, last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None }
+        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, show_excluded: false, groups: Default::default(), live_enabled: true, last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None, pin: Default::default() }
     }
 
     /// True while the members of the viewer's node are not known yet (a node was just selected and
@@ -292,6 +295,9 @@ impl App {
         *self.queries.get_mut() = None;
         self.baseline = Some(crate::revisions::Baseline::of(&project));
         self.project = Some(project);
+        // The pin names a node and an image of the old project.
+        self.pin = Default::default();
+        crate::viewer::publish(self.pin);
         self.dirty = false;
         self.resume_dirty = false;
         self.live = LiveSave::default();

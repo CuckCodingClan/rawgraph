@@ -6,6 +6,7 @@ import { EditorState } from "editor_types.slint";
 import { RgColorPicker } from "color_picker.slint";
 import { RgAngleDial } from "angle_dial.slint";
 import { Icons, RgIcon } from "widgets.slint";
+import { ViewerState } from "viewer_overlay.slint";
 
 // Node-specific Controls sections (LUT, Layer, Metadata Filter / Split, Draw, capture info, publish).
 // Pure views: every value comes in as a property and every edit leaves as a callback; the wiring
@@ -251,7 +252,14 @@ export component WbCard inherits VerticalLayout {
         Icons.wb-tungsten, Icons.wb-fluorescent, Icons.wb-flash, Icons.wb-custom,
     ];
     spacing: 0.25rem;
-    Text { text: "White balance"; color: Theme.text; font-size: 0.95rem; }
+    HorizontalLayout {
+        Text { text: "White balance"; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; horizontal-stretch: 1; }
+        // Eyedropper (src/handles.rs): click a grey or white area in the viewer; Esc cancels.
+        TextButton {
+            text: ViewerState.wb-armed ? "Picking\u{2026}" : "Pick neutral";
+            clicked => { ViewerState.wb-arm(); }
+        }
+    }
     Rectangle {
         height: 1.8rem;
         background: Theme.bg;

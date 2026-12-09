@@ -181,7 +181,7 @@ impl NodeFrame {
 /// The frame of `node` while the viewer shows `viewed` for `image` at `shown` pixels. `source` gives the
 /// decoded source size of a node (only asked when Crop / Rotate nodes lie in between).
 pub fn node_frame(graph: &Graph, node: NodeId, viewed: NodeId, image: ImageId, shown: [f32; 2], source: impl FnOnce(NodeId) -> Option<(u32, u32)>) -> Option<NodeFrame> {
-    if !(shown[0] > 0.0 && shown[1] > 0.0) {
+    if !shown.iter().all(|v| v.is_finite() && *v > 0.0) {
         return None;
     }
     let (anchor, chain) = frame_chain(graph, node, viewed)?;

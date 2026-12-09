@@ -4,8 +4,9 @@
 //! live, and the undo history gets ONE step on release. Brush settings are the Draw card's (`sections::brush`).
 //! Keys `[` `]` (size) and `{` `}` (hardness) are routed from the viewer through `BrushState.key`.
 //!
-//! Not done: mapping strokes painted behind a Crop / Rotate node back through it; the pointer maps straight
-//! onto the picture shown.
+//! The strokes live in the frame of the node the drawing is applied in (the Draw node itself, or the consumer
+//! of its control output). When the viewer shows a node behind Crop / Rotate nodes (pinned viewer), the pointer
+//! is mapped back through them (`frames::node_frame`); with other geometry in between the brush is off.
 
 use std::cell::RefCell;
 
@@ -13,6 +14,7 @@ use rawgraph_core::{BrushStroke, ImageId, NodeData, NodeId, NodeKind};
 use slint::ComponentHandle;
 
 use crate::app::App;
+use crate::frames::NodeFrame;
 use crate::brush_logic::{self as bl, StrokeBuilder};
 use crate::overlay::ImageRect;
 use crate::source_controls::sections as sc;
@@ -21,6 +23,8 @@ use crate::{BrushState, MainWindow, Shared};
 struct Paint {
     node: NodeId,
     image: ImageId,
+    /// How the drawing's frame lies on the picture shown.
+    frame: NodeFrame,
     /// Strokes that existed when the pointer went down.
     base: Vec<BrushStroke>,
     builder: StrokeBuilder,
@@ -30,12 +34,13 @@ thread_local! {
     static PAINT: RefCell<Option<Paint>> = const { RefCell::new(None) };
 }
 
-/// The selected Draw node and the image its strokes belong to.
-fn target(app: &App) -> Option<(NodeId, ImageId)> {
+/// The selected Draw node, the image its strokes belong to and its frame on the picture shown.
+fn target(app: &App) -> Option<(NodeId, ImageId, NodeFrame)> {
     let g = app.graph()?;
     let id = app.node?;
     g.node(id).filter(|n| n.kind == NodeKind::Draw && n.group().is_none())?;
-    Some((id, sc::draw_image(g, id, app.image?)))
+    let (frame, viewed_image) = crate::handles::frame_of(app, id)?;
+    Some((id, sc::draw_image(g, id, viewed_image), frame))
 }
 
 /// Stores the stroke list; `false` when the core refuses it (too many strokes or points).
@@ -63,18 +68,18 @@ pub fn refresh(ui: &MainWindow, app: &App) {
 
 /// Press in the viewer: starts a stroke. `false`: the viewer pans as usual.
 fn grab(ui: &MainWindow, c: &mut crate::Ctx, p: [f32; 2], img: ImageRect, alt: bool) -> bool {
-    let Some((node, image)) = target(&c.app) else { return false };
-    let Some(first) = img.to_frac(p) else { return false };
+    let Some((node, image, frame)) = target(&c.app) else { return false };
+    let Some(first) = img.to_frac(p).map(|v| frame.to_frame(v)) else { return false };
     let base = c.app.graph().and_then(|g| g.node(node)).map(|n| sc::strokes_of(n, image)).unwrap_or_default();
     if !bl::can_add_stroke(base.len()) {
         crate::graph_glue::say(ui, c, format!("A drawing holds at most {} strokes", rawgraph_core::graph::MAX_STROKES));
         return false;
     }
     let b = sc::brush();
-    let aspect = img.w / img.h;
+    let aspect = frame.size[0] / frame.size[1];
     let builder = StrokeBuilder::new(b.size_pct, b.hardness, b.flow, b.erase != alt, first, aspect);
     let live = bl::with_stroke(&base, &builder.stroke);
-    PAINT.with(|st| *st.borrow_mut() = Some(Paint { node, image, base, builder }));
+    PAINT.with(|st| *st.borrow_mut() = Some(Paint { node, image, frame, base, builder }));
     c.app.gesture = true;
     if set_strokes(&mut c.app, node, image, live) {
         crate::request_render(c);
@@ -85,7 +90,7 @@ fn grab(ui: &MainWindow, c: &mut crate::Ctx, p: [f32; 2], img: ImageRect, alt: b
 /// Pointer events of a stroke: kind 1 move, 2 release.
 fn drag(ui: &MainWindow, c: &mut crate::Ctx, kind: i32, p: [f32; 2], img: ImageRect) {
     let Some(mut paint) = PAINT.with(|st| st.borrow_mut().take()) else { return };
-    let at = img.to_frac(p);
+    let at = img.to_frac(p).map(|v| paint.frame.to_frame(v));
     let release = kind == 2;
     let mut changed = false;
     if let Some(n) = at {

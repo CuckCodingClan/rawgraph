@@ -119,6 +119,8 @@ pub struct Request {
     /// The viewer already shows a warmed picture of this image: the small preview stage is skipped
     /// (it would replace a proxy-size picture with a smaller one).
     warm: bool,
+    /// Viewer display exposure (EV): preview and scopes only.
+    exposure: f32,
 }
 
 /// Everything a finished frame depends on. A request equal to the previous one is dropped: timers
@@ -145,6 +147,8 @@ struct RequestKey {
     /// Mask overlay port: switching the overlay on or off must render (the mask is a part of the frame).
     overlay: Option<usize>,
     detail: Option<u32>,
+    /// Viewer display exposure (EV).
+    exposure: f32,
 }
 
 impl RequestKey {
@@ -226,7 +230,7 @@ fn drop_after_render<T, E>(cancelled: bool, result: &Result<T, E>) -> bool {
 
 /// Status text of a failed render: engine jargon becomes a plain sentence. The provider's
 /// "File not found: <path>" (wrapped by the engine as "could not load image: ...") is shown as is.
-fn render_error_text(e: String, viewed: &str) -> String {
+pub(crate) fn render_error_text(e: String, viewed: &str) -> String {
     if let Some(at) = e.find("File not found: ") {
         return e[at..].to_owned();
     }
@@ -234,6 +238,11 @@ fn render_error_text(e: String, viewed: &str) -> String {
         return format!("This image is not in the collection of the {viewed} node (outside a Source folder, or filtered out on the way)");
     }
     e
+}
+
+/// The image is left out of the viewed node's collection (an information, not an error).
+pub(crate) fn is_excluded_text(text: &str) -> bool {
+    text.starts_with("This image is not in the collection")
 }
 
 fn accept_stage(shown: (u64, u8), generation: u64, stage: u8, same_target: bool) -> bool {
@@ -262,6 +271,33 @@ pub enum Path {
 static CPU_ONLY: AtomicBool = AtomicBool::new(false);
 static GPU_PRESENT: AtomicBool = AtomicBool::new(false);
 static TONE: AtomicU8 = AtomicU8::new(TONE_ACES);
+/// Viewer display exposure in EV as f32 bits (preview and scopes only; exports never read it).
+static EXPOSURE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The viewer bar's display exposure changed: the picture is made again (`viewer::clamp_exposure` applied).
+pub fn set_display_exposure(ev: f32) {
+    let bits = crate::viewer::clamp_exposure(ev).to_bits();
+    if EXPOSURE.swap(bits, Ordering::Relaxed) != bits {
+        rerender();
+    }
+}
+
+pub fn display_exposure() -> f32 {
+    f32::from_bits(EXPOSURE.load(Ordering::Relaxed))
+}
+
+/// Asks the app for the current view again (the render hook; later on the UI thread, so callers may hold the context).
+pub fn rerender() {
+    slint::Timer::single_shot(std::time::Duration::ZERO, || {
+        let hook = RENDER_HOOK.with(|hook| hook.borrow().clone());
+        if let Some(hook) = hook { hook(); }
+    });
+}
+
+/// The display profile the viewer renders for (the compare reference uses it too).
+pub fn current_profile() -> DisplayProfile {
+    viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
 
 /// View tone indices of the Settings window (0 Clip, 1 Soft highlights, 2 ACES 2.0).
 pub const TONE_ACES: u8 = 2;
@@ -422,7 +458,9 @@ impl Worker {
 
     fn render_cpu(&mut self, req: &Request, provider: &dyn ImageProvider, note: Option<String>, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<Frame, String> {
         let img = self.eval.eval_image(&req.graph, req.node, req.image, provider, &req.cancel).map_err(|e| e.to_string())?;
-        let transform = DisplayTransform { exposure_ev: 0.0, tone_map: tone() };
+        // A viewed Export node shows the file as written: no display exposure there.
+        let exposure = if req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export) { 0.0 } else { req.exposure };
+        let transform = DisplayTransform { exposure_ev: exposure, tone_map: tone() };
         // A viewed Export node shows the picture through its export settings.
         let (display, mut rgba, codec) = match export_frame(&req.graph, req.node, req.image, &img, transform)? {
             Some(f) => (f.display, f.rgba, f.note),
@@ -481,14 +519,14 @@ impl Worker {
             Ok(n) => n,
             Err(e) => return GpuOutcome::Fallback(e.to_string()),
         };
-        match viewer.render(&nodes, 0.0, gpu_tone(tone())) {
+        match viewer.render(&nodes, req.exposure, gpu_tone(tone())) {
             Ok(texture) => {
                 // SCOPES HOOK (GPU frames): the texture has no CPU copy, so the scopes get the
                 // display-encoded picture read back at the working resolution (every 1st / 2nd /
                 // 4th pixel), or at every pixel while a frequency scope is visible (it measures
                 // the real picture; the other panes then sub-sample to the working resolution).
                 let step = crate::scopes::sample_step();
-                match viewer.scope_samples(0.0, gpu_tone(tone()), step as u32) {
+                match viewer.scope_samples(req.exposure, gpu_tone(tone()), step as u32) {
                     Ok(display) => crate::scopes::submit(display, step),
                     Err(e) => eprintln!("GPU scope readback failed (scopes not updated for this frame): {e}"),
                 }
@@ -559,7 +597,7 @@ impl Renderer {
                         print_timings("preview", preview_start.elapsed(), preview_eval.timings().as_deref());
                     }
                     if let Some(img) = preview.filter(|_| !req.cancel.is_cancelled()) {
-                            let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: tone() }.apply_with_rgba8(&img);
+                            let (_, mut rgba) = DisplayTransform { exposure_ev: req.exposure, tone_map: tone() }.apply_with_rgba8(&img);
                             // The clean feed / detached windows get the fast picture too (their own profile), not
                             // only the full stage: otherwise they lag behind the viewer by a whole render.
                             let feed = secondary_pixels(secondary.as_ref(), &rgba);
@@ -577,6 +615,7 @@ impl Renderer {
                                     }
                                     ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)));
                                     crate::workspaces::mirror_viewer_now();
+                                    crate::viewer::preview_shown(&ui);
                                 }
                             });
                     }
@@ -610,6 +649,7 @@ impl Renderer {
                             let mut shown = stages.lock().unwrap_or_else(PoisonError::into_inner);
                             if !accept_stage(*shown, generation, 2, same) { return; }
                             *shown = (generation, 2);
+                            crate::viewer::frame_shown(&ui);
                             ui.set_mask_overlay(overlay.map_or_else(Image::default, |(w, h, px)| Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h))));
                             crate::workspaces::mirror_viewer_now();
                         }
@@ -649,6 +689,7 @@ impl Renderer {
                             Err(e) => {
                                 // Engine wording ("not part of the collection at node N") is jargon: say what it means.
                                 let text = render_error_text(e, viewed);
+                                crate::viewer::show_notice(&ui, &text, !is_excluded_text(&text));
                                 ui.set_status_warn(true);
                                 ui.set_status(text.into());
                             }
@@ -694,12 +735,21 @@ impl Renderer {
             ui.set_photo(Image::default());
             crate::workspaces::mirror_viewer_now();
             crate::statusbar::frame_cleared(&ui);
+            crate::viewer::frame_shown(&ui);
         }
     }
 
     /// Latest request wins: older queued or running ones are discarded. `overlay`: the input port of
     /// `node` whose mask is tinted red over the picture, if any.
     pub fn request(&self, graph: Graph, node: NodeId, image: ImageId, overlay: Option<usize>) {
+        // Compare: the reference pane follows (or pins) the same selection with its own live render.
+        crate::compare::follow(&self.provider, &self.ui, &graph, node, image);
+        // Pin viewer: the pinned node / image replace the selection (the mask overlay names a port of the
+        // selected node, so it is off while another node is shown).
+        let (node, image, overlay) = match crate::viewer::pinned_target(&graph, node, image) {
+            Some((n, i)) => (n, i, overlay.filter(|_| n == node)),
+            None => (node, image, overlay),
+        };
         if self.wanted.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|(n, i, _)| *n != node || *i != image) {
             self.detail.set(None);
         }
@@ -713,6 +763,7 @@ impl Renderer {
             tone: tone(),
             overlay,
             detail: self.detail.get(),
+            exposure: display_exposure(),
             graph,
             node,
             image,
@@ -725,6 +776,7 @@ impl Renderer {
             *last = Some(key.clone());
         }
         let detail = key.detail;
+        let exposure = key.exposure;
         let warm_key = key.warm_key();
         let graph = key.graph;
         // Another view (edit, LUT, tone, profile, node): the pictures warmed for the old one are stale.
@@ -742,12 +794,14 @@ impl Renderer {
             if let Some(ui) = self.ui.upgrade() {
                 // Another picture: the size / path / time of the old one no longer describe it.
                 crate::statusbar::frame_cleared(&ui);
+                crate::viewer::new_target(&ui);
                 // The tint belongs to the picture it was computed for.
                 ui.set_mask_overlay(Image::default());
                 crate::workspaces::mirror_viewer_now();
                 // A viewer-size picture made while idle: shown at once (the clean feed and a detached viewer get
                 // it too, as with the fast preview stage); the render below refines it.
-                let warmed = if detail.is_none() { self.warm.get(&warm_key, image) } else { None };
+                // Warmed pictures are made at 0 EV: not shown while a display exposure is set.
+                let warmed = if detail.is_none() && exposure == 0.0 { self.warm.get(&warm_key, image) } else { None };
                 let gallery = ui.get_gallery();
                 let thumb = (0..gallery.row_count()).filter_map(|i| gallery.row_data(i)).find(|r| r.id as u64 == image.0 && r.has_thumb).map(|r| r.thumb);
                 if let Some(px) = warmed {
@@ -775,7 +829,16 @@ impl Renderer {
                 }
             }
         }
-        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm });
+        // A render of the same picture that takes longer than 150 ms shows the Rendering… pill.
+        if !changed {
+            let (weak, delivered) = (self.ui.clone(), self.delivered.clone());
+            slint::Timer::single_shot(std::time::Duration::from_millis(150), move || {
+                if delivered.load(Ordering::SeqCst) < generation {
+                    if let Some(ui) = weak.upgrade() { crate::viewer::new_target(&ui); }
+                }
+            });
+        }
+        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm, exposure });
     }
 
     /// The picture of the wanted image is on screen and the renderer is idle: decode the neighbours
@@ -790,7 +853,8 @@ impl Renderer {
         }
         let neighbours = prefetch::neighbours(rows, image, prefetch::RADIUS);
         self.prefetch.request(self.provider.file_revision(), neighbours);
-        if !previews || idle_preview::skipped(graph) || self.provider.revision(image) & (1 << 63) != 0 {
+        // Pinned viewer: `graph` / `node` / `image` are the selection's, not what is shown; nothing to warm.
+        if !previews || display_exposure() != 0.0 || crate::viewer::pin().is_pinned() || idle_preview::skipped(graph) || self.provider.revision(image) & (1 << 63) != 0 {
             return;
         }
         let key = idle_preview::Key {
@@ -827,6 +891,8 @@ mod tests {
         let text = render_error_text("this image is not part of the collection at node 3".to_owned(), "Source");
         assert!(text.starts_with("This image is not in the collection of the Source node"));
         assert_eq!(render_error_text("boom".to_owned(), "Source"), "boom");
+        assert!(is_excluded_text(&text), "an excluded image is a notice, not an error");
+        assert!(!is_excluded_text("File not found: /pics/a.nef"));
     }
 
     #[test]
@@ -859,7 +925,7 @@ mod tests {
     fn a_repeated_request_is_dropped_but_any_change_renders() {
         let mut graph = Graph::default();
         let node = graph.add_node(rawgraph_core::NodeKind::Exposure, [0.0, 0.0]);
-        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2, lut: 0, cpu_only: false, tone: ToneMap::Aces2, overlay: None, detail: None };
+        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2, lut: 0, cpu_only: false, tone: ToneMap::Aces2, overlay: None, detail: None, exposure: 0.0 };
         assert!(is_new_request(None, &key));
         assert!(!is_new_request(Some(&key), &key.clone()), "same picture again: keep the running render");
         assert!(is_new_request(Some(&key), &RequestKey { detail: Some(5120), ..key.clone() }), "detail has a distinct request key");
@@ -870,6 +936,7 @@ mod tests {
         assert!(is_new_request(Some(&key), &RequestKey { cpu_only: true, ..key.clone() }), "Settings > Renderer changed");
         assert!(is_new_request(Some(&key), &RequestKey { tone: ToneMap::Clip, ..key.clone() }), "Settings > View tone changed");
         assert!(is_new_request(Some(&key), &RequestKey { overlay: Some(2), ..key.clone() }), "the mask overlay switched on");
+        assert!(is_new_request(Some(&key), &RequestKey { exposure: 1.5, ..key.clone() }), "the display exposure changed");
         let mut p3 = DisplayProfile::srgb();
         p3.name = "P3".into();
         p3.matrix[0][1] = 0.1;
