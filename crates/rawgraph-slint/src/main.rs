@@ -1,3 +1,4 @@
+mod about;
 mod app;
 mod aux_window;
 mod build_info;
@@ -22,6 +23,7 @@ mod editor_logic;
 mod editors;
 mod edited_thumbs;
 mod export_nodes;
+mod drop_ghost;
 mod file_drop;
 mod folder_sync;
 mod gallery;
@@ -928,8 +930,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut c = ctx.borrow_mut();
         if let Ok(Some(id)) = c.app.library.last_opened() {
             let name = c.app.list().ok().and_then(|l| l.into_iter().find(|p| p.id == id)).map(|p| p.name).unwrap_or_default();
-            if c.app.open(&id, &name).is_ok() {
-                show_project(&ui, &mut c);
+            match c.app.library.load(&id) {
+                Ok(p) if p.needs_upgrade() => { /* The manager asks before opening it. */ }
+                Ok(_) => {
+                    if c.app.open(&id, &name).is_ok() { show_project(&ui, &mut c); }
+                }
+                Err(e) => ui.set_status(format!("Cannot open the project: {e}").into()),
             }
         }
     }
@@ -1049,6 +1055,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     projects::install(&ui, &ctx, &path, app_thumb_cache.clone());
     settings::install(&ui, &ctx, &path, app_thumb_cache);
     shortcuts::install(&ui);
+    about::install(&ui);
     titlebar::install(&ui);
     compare::install(&ui);
     statusbar::install(&ui, &ctx);

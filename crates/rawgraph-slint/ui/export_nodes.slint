@@ -22,6 +22,8 @@ export global ExportNodesState {
     in property <string> card-note;
     in property <bool> card-note-warn;
     in property <string> card-blocker;
+    // "Output: 6000 × 4000 px (24 MP)" for the selected image; empty while its size is unknown.
+    in property <string> card-output;
     // field: 0 folder, 1 file name, 2 artist, 3 copyright, 4 description.
     callback card-commit(int, string);
     callback card-pick-folder();
@@ -85,11 +87,8 @@ export component ExportCard inherits Rectangle {
                 clicked => { ExportNodesState.card-open-folder(); }
             }
         }
-        if ExportNodesState.card-folder != "" && folder-touch.has-hover: Text {
-            text: "Click to open in " + ExportNodesState.file-manager;
-            color: Theme.dim;
-            font-size: 0.75rem;
-        }
+        // No hint line under the path: it pushed the rows below down on hover (board task t_fba716e3).
+        // The accent colour, underline and pointer cursor show that the path opens the folder.
         HorizontalLayout {
             alignment: start;
             spacing: 0.3rem;

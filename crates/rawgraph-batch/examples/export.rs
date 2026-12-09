@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use rawgraph_batch::{export, ExportFormat, ExportItem, ExportSettings, ItemStatus, OnConflict};
-use rawgraph_core::{CaptureInfo, Graph, ImageId, NodeId, NodeKind};
+use rawgraph_core::{CaptureInfo, ExportSize, Graph, ImageId, NodeId, NodeKind};
 use rawgraph_engine::CancelToken;
 use rawgraph_scopes::DisplayTransform;
 
@@ -77,7 +77,8 @@ fn real_main() -> Result<(), String> {
     let (Some(src), Some(out)) = (args.next(), args.next()) else {
         return Err("usage: export <source folder> <out dir> [--format jpg|png|tif|png16|tif16|exr|avif] [--long-edge N] [--ev X] [--quality Q] [--iso-split T] [--iso-only MIN:MAX] [--develop] [--no-profile] [--no-metadata]".into());
     };
-    let (mut format, mut long_edge, mut ev, mut quality) = ("jpg".to_string(), None, 0.0f32, 92u8);
+    let (mut format, mut size, mut ev, mut quality) = ("jpg".to_string(), ExportSize::Original, 0.0f32, 92u8);
+    let mut enlarge = false;
     let (mut iso_split, mut iso_only): (Option<f32>, Option<(f32, f32)>) = (None, None);
     let mut develop = false;
     let (mut embed_profile, mut copy_metadata) = (true, true);
@@ -95,12 +96,28 @@ fn real_main() -> Result<(), String> {
                 copy_metadata = false;
                 continue;
             }
+            "--enlarge" => {
+                enlarge = true;
+                continue;
+            }
             _ => {}
         }
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--format" => format = value,
-            "--long-edge" => long_edge = Some(value.parse::<u32>().map_err(|e| format!("--long-edge: {e}"))?),
+            "--long-edge" => size = ExportSize::LongEdge(value.parse::<u32>().map_err(|e| format!("--long-edge: {e}"))?),
+            "--short-edge" => size = ExportSize::ShortEdge(value.parse::<u32>().map_err(|e| format!("--short-edge: {e}"))?),
+            "--width" => size = ExportSize::Width(value.parse::<u32>().map_err(|e| format!("--width: {e}"))?),
+            "--height" => size = ExportSize::Height(value.parse::<u32>().map_err(|e| format!("--height: {e}"))?),
+            "--megapixels" => size = ExportSize::Megapixels(value.parse::<f32>().map_err(|e| format!("--megapixels: {e}"))?),
+            "--percent" => size = ExportSize::Percent(value.parse::<f32>().map_err(|e| format!("--percent: {e}"))?),
+            "--fit" => {
+                let (w, h) = value.split_once('x').ok_or("--fit needs WxH")?;
+                size = ExportSize::Fit {
+                    width: w.parse().map_err(|e| format!("--fit: {e}"))?,
+                    height: h.parse().map_err(|e| format!("--fit: {e}"))?,
+                };
+            }
             "--ev" => ev = value.parse().map_err(|e| format!("--ev: {e}"))?,
             "--quality" => quality = value.parse().map_err(|e| format!("--quality: {e}"))?,
             "--iso-split" => iso_split = Some(value.parse().map_err(|e| format!("--iso-split: {e}"))?),
@@ -202,7 +219,8 @@ fn real_main() -> Result<(), String> {
         out_dir: PathBuf::from(&out),
         format,
         name_template: "{name}".into(),
-        long_edge,
+        size,
+        enlarge,
         on_conflict: OnConflict::Overwrite,
         display: DisplayTransform::default(),
         embed_profile,
@@ -211,10 +229,10 @@ fn real_main() -> Result<(), String> {
     };
 
     println!(
-        "{} files, format {:?}, long edge {:?}, ev {ev}, profile {embed_profile}, metadata {copy_metadata}",
+        "{} files, format {:?}, size {:?} (enlarge {enlarge}), ev {ev}, profile {embed_profile}, metadata {copy_metadata}",
         items.len(),
         format,
-        long_edge
+        size
     );
     let start = Instant::now();
     let mut last = Instant::now();

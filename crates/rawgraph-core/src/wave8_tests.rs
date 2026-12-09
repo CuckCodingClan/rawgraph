@@ -844,14 +844,16 @@ fn layer_all_combinations_behaves_like_match_and_is_reported() {
 fn capture_ev_delta_follows_layers_and_exports() {
     let mut g = Graph::new();
     let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-    let low = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-    let high = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
+    let low = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    let high = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
     let export = g.add_node(NodeKind::Export, [0.0, 0.0]);
     g.connect(src, low, 0).unwrap();
     g.connect(src, high, 0).unwrap();
-    g.node_mut(low).unwrap().set_param("delta", id(1), 1.5);
-    g.node_mut(high).unwrap().set_param("delta", id(1), -2.0);
+    g.node_mut(low).unwrap().set_param("ev_mode", id(1), 1.0);
+    g.node_mut(high).unwrap().set_param("ev_mode", id(1), 1.0);
+    g.node_mut(low).unwrap().set_param("ev", id(1), 1.5);
+    g.node_mut(high).unwrap().set_param("ev", id(1), -2.0);
     assert_eq!(g.capture_ev_delta(layer, id(1)), 0.0, "nothing connected");
     g.add_layer(layer).unwrap();
     g.add_layer(layer).unwrap();
@@ -871,10 +873,10 @@ fn capture_ev_delta_follows_layers_and_exports() {
 fn develop_is_raw_stage_only() {
     let d = NodeKind::Develop;
     let names: Vec<&str> = d.params().iter().map(|s| s.name).collect();
-    assert_eq!(names, ["wb", "temperature", "tint"]);
-    let presence: Vec<&str> = NodeKind::Saturation.params().iter().map(|s| s.name).collect();
-    assert_eq!(presence, ["vibrance", "amount"]);
-    assert_eq!(NodeKind::Saturation.label(), "Presence");
+    assert_eq!(names, ["wb", "temperature", "tint", "wb_relative", "shift_temp", "shift_tint"]);
+    let presence: Vec<&str> = NodeKind::HueSaturation.params().iter().map(|s| s.name).collect();
+    assert_eq!(&presence[..2], ["vibrance", "saturation"]);
+    assert_eq!(NodeKind::HueSaturation.label(), "Colour");
 }
 
 // ---------------------------------------------------------------------------
@@ -1066,7 +1068,7 @@ fn lens_auto_usable_needs_an_uncropped_path_to_a_source() {
     for chain in [
         vec![],
         vec![NodeKind::Develop],
-        vec![NodeKind::Exposure, NodeKind::Saturation, NodeKind::Blur],
+        vec![NodeKind::Exposure, NodeKind::HueSaturation, NodeKind::Blur],
         vec![NodeKind::MetadataFilter, NodeKind::MetadataSplit, NodeKind::Merge],
         vec![NodeKind::Vignette, NodeKind::Sharpen, NodeKind::Clarity, NodeKind::PointCurve],
     ] {
@@ -1076,7 +1078,7 @@ fn lens_auto_usable_needs_an_uncropped_path_to_a_source() {
     // A crop or rotation anywhere upstream breaks it, so does another lens correction or a layer.
     for chain in [
         vec![NodeKind::Transform],
-        vec![NodeKind::Exposure, NodeKind::Transform, NodeKind::Saturation],
+        vec![NodeKind::Exposure, NodeKind::Transform, NodeKind::HueSaturation],
         vec![NodeKind::LensManual],
         vec![NodeKind::Develop, NodeKind::LensManual, NodeKind::Exposure],
         vec![NodeKind::Layer],
@@ -1171,7 +1173,14 @@ fn export_node_shape() {
             "meta_gps",
             "meta_author",
             "meta_software",
-            "meta_keywords"
+            "meta_keywords",
+            "short_edge",
+            "width",
+            "height",
+            "fit_width",
+            "fit_height",
+            "megapixels",
+            "enlarge"
         ]
     );
     assert_eq!(
@@ -1180,11 +1189,21 @@ fn export_node_shape() {
     );
     let q = k.param_spec("quality").unwrap();
     assert_eq!((q.min, q.max, q.default), (1.0, 100.0, 92.0));
-    assert_eq!(k.param_spec("size").unwrap().kind, ParamKind::Choice(&["Original", "Long edge", "Percent"]));
+    assert_eq!(
+        k.param_spec("size").unwrap().kind,
+        ParamKind::Choice(&["Original", "Long edge", "Percent", "Short edge", "Width", "Height", "Fit inside", "Megapixels"])
+    );
     let le = k.param_spec("long_edge").unwrap();
-    assert_eq!((le.min, le.max, le.default, le.logarithmic, le.unit), (16.0, 32000.0, 2048.0, true, "px"));
+    assert_eq!((le.min, le.max, le.default, le.logarithmic, le.unit), (16.0, 65535.0, 2048.0, true, "px"));
     let pc = k.param_spec("percent").unwrap();
-    assert_eq!((pc.min, pc.max, pc.default), (1.0, 100.0, 100.0));
+    assert_eq!((pc.min, pc.max, pc.default, pc.logarithmic), (1.0, 1000.0, 100.0, true));
+    for (name, default) in [("short_edge", 2048.0), ("width", 3000.0), ("height", 2000.0), ("fit_width", 3840.0), ("fit_height", 2160.0)] {
+        let s = k.param_spec(name).unwrap();
+        assert_eq!((s.min, s.max, s.default, s.logarithmic, s.unit), (16.0, 65535.0, default, true, "px"), "{name}");
+    }
+    let mp = k.param_spec("megapixels").unwrap();
+    assert_eq!((mp.min, mp.max, mp.default, mp.logarithmic, mp.unit), (0.01, 500.0, 12.0, true, "MP"));
+    assert_eq!((k.param_spec("enlarge").unwrap().kind, k.param_spec("enlarge").unwrap().default), (ParamKind::Toggle, 0.0));
     assert_eq!(
         k.param_spec("color_space").unwrap().kind,
         ParamKind::Choice(&["sRGB", "Display P3", "Adobe RGB (1998)", "Rec. 2020"])
@@ -1224,6 +1243,7 @@ fn export_spec_defaults() {
             quality: 92,
             webp_lossless: false,
             size: ExportSize::Original,
+            enlarge: false,
             space: OutputSpace::Srgb,
             embed_profile: true,
             collision: ExportCollision::Skip,
@@ -1269,11 +1289,48 @@ fn export_spec_reads_every_param() {
     n.set_param("long_edge", id(1), 5.0);
     assert_eq!(export_spec(n, id(1)).size, ExportSize::LongEdge(16));
     n.set_param("long_edge", id(1), 99999.0);
-    assert_eq!(export_spec(n, id(1)).size, ExportSize::LongEdge(32000));
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::LongEdge(65535));
     n.set_param("size", id(1), 2.0);
     assert_eq!(export_spec(n, id(1)).size, ExportSize::Percent(100.0));
     n.set_param("percent", id(1), 37.5);
     assert_eq!(export_spec(n, id(1)).size, ExportSize::Percent(37.5));
+    n.set_param("percent", id(1), 250.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Percent(250.0), "percent may enlarge");
+    // The appended variants, by choice index, with their defaults and clamps.
+    n.set_param("size", id(1), 3.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::ShortEdge(2048));
+    n.set_param("short_edge", id(1), 1080.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::ShortEdge(1080));
+    n.set_param("short_edge", id(1), 1.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::ShortEdge(16));
+    n.set_param("size", id(1), 4.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Width(3000));
+    n.set_param("width", id(1), 1920.4);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Width(1920));
+    n.set_param("size", id(1), 5.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Height(2000));
+    n.set_param("height", id(1), 1e9);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Height(65535));
+    n.set_param("size", id(1), 6.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Fit { width: 3840, height: 2160 });
+    n.set_param("fit_width", id(1), 800.0);
+    n.set_param("fit_height", id(1), 600.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Fit { width: 800, height: 600 });
+    n.set_param("size", id(1), 7.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Megapixels(12.0));
+    n.set_param("megapixels", id(1), 200.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Megapixels(200.0));
+    n.set_param("megapixels", id(1), 9999.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Megapixels(500.0));
+    n.set_param("megapixels", id(1), 0.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Megapixels(0.01));
+    n.set_param("size", id(1), 0.0);
+    assert_eq!(export_spec(n, id(1)).size, ExportSize::Original);
+    assert!(!export_spec(n, id(1)).enlarge);
+    n.set_param("enlarge", id(1), 1.0);
+    assert!(export_spec(n, id(1)).enlarge);
+    n.set_param("enlarge", id(1), 0.0);
+    n.set_param("percent", id(1), 100.0);
     for (i, space) in OutputSpace::ALL.iter().enumerate() {
         n.set_param("color_space", id(1), i as f32);
         assert_eq!(export_spec(n, id(1)).space, *space);
@@ -1698,8 +1755,8 @@ fn loading_rejects_invalid_new_data() {
     // Bad parameter values of the new parameters.
     parse_err(load(&|v| v["nodes"]["2"]["all"]["quality"] = serde_json::json!(101)), "outside 1..100");
     parse_err(load(&|v| v["nodes"]["2"]["all"]["format"] = serde_json::json!(11)), "outside 0..10");
-    parse_err(load(&|v| v["nodes"]["2"]["all"]["long_edge"] = serde_json::json!(15)), "outside 16..32000");
-    parse_err(load(&|v| v["nodes"]["2"]["all"]["percent"] = serde_json::json!(0)), "outside 1..100");
+    parse_err(load(&|v| v["nodes"]["2"]["all"]["long_edge"] = serde_json::json!(15)), "outside 16..65535");
+    parse_err(load(&|v| v["nodes"]["2"]["all"]["percent"] = serde_json::json!(0)), "outside 1..1000");
     parse_err(load(&|v| v["nodes"]["1"]["all"]["subfolders"] = serde_json::json!(2)), "outside 0..1");
     parse_err(load(&|v| v["nodes"]["1"]["all"]["collision"] = serde_json::json!(1)), "unknown parameter");
 }
@@ -1709,7 +1766,7 @@ fn new_kinds_are_in_every_list_and_round_trip() {
     for kind in [NodeKind::Layer, NodeKind::Export] {
         assert!(NodeKind::ALL.contains(&kind));
     }
-    assert_eq!(NodeKind::ALL.len(), 42);
+    assert_eq!(NodeKind::ALL.len(), 37);
     let mut seen = std::collections::HashSet::new();
     for kind in NodeKind::ALL {
         assert!(seen.insert(kind), "{kind:?} listed twice");

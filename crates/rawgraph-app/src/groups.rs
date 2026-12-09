@@ -92,6 +92,11 @@ pub fn param_groups(kind: NodeKind) -> (Vec<ParamGroup>, Vec<&'static str>) {
     let mut groups: Vec<ParamGroup> = Vec::new();
     match kind {
         NodeKind::HueSaturation => {
+            // Global vibrance / saturation (the former Presence node) before the six bands.
+            let global: Vec<&'static str> = all.iter().copied().filter(|n| matches!(*n, "vibrance" | "saturation")).collect();
+            if !global.is_empty() {
+                groups.push(ParamGroup { title: "Global".to_owned(), names: global, swatch: None });
+            }
             for (title, prefix, swatch) in BANDS {
                 let mut names: Vec<&'static str> = all.iter().copied().filter(|n| n.strip_prefix(prefix).is_some_and(|r| r.starts_with('_'))).collect();
                 // Hue, Saturation, Lightness in this order.
@@ -128,7 +133,7 @@ pub fn param_groups(kind: NodeKind) -> (Vec<ParamGroup>, Vec<&'static str>) {
         }
         NodeKind::Develop => {
             let pick = |names: &[&str]| -> Vec<&'static str> { names.iter().filter_map(|n| all.iter().copied().find(|a| a == n)).collect() };
-            let names = pick(&["wb", "temperature", "tint"]);
+            let names = pick(&["wb", "temperature", "tint", "wb_relative", "shift_temp", "shift_tint"]);
             if !names.is_empty() {
                 groups.push(ParamGroup { title: "White balance".to_owned(), names, swatch: None });
             }
@@ -253,12 +258,14 @@ mod tests {
     #[test]
     fn hue_saturation_has_six_groups_of_three() {
         let (groups, rest) = param_groups(NodeKind::HueSaturation);
-        assert_eq!(groups.len(), 6);
+        assert_eq!(groups.len(), 7);
         assert!(rest.is_empty(), "{rest:?}");
-        assert_eq!(groups[0].title, "Red");
-        assert_eq!(groups[5].title, "Magenta");
-        assert_eq!(groups[0].names, vec!["red_h", "red_s", "red_l"]);
-        assert!(groups.iter().all(|g| g.names.len() == 3 && g.swatch.is_some()));
+        assert_eq!(groups[0].title, "Global");
+        assert_eq!(groups[0].names, vec!["vibrance", "saturation"]);
+        assert_eq!(groups[1].title, "Red");
+        assert_eq!(groups[6].title, "Magenta");
+        assert_eq!(groups[1].names, vec!["red_h", "red_s", "red_l"]);
+        assert!(groups[1..].iter().all(|g| g.names.len() == 3 && g.swatch.is_some()));
         let total: usize = groups.iter().map(|g| g.names.len()).sum();
         assert_eq!(total, NodeKind::HueSaturation.params().len());
     }
@@ -363,12 +370,12 @@ mod tests {
     fn develop_groups_and_plain_kinds() {
         let (groups, rest) = param_groups(NodeKind::Develop);
         assert_eq!(groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), vec!["White balance"]);
-        assert_eq!(groups[0].names, vec!["wb", "temperature", "tint"]);
+        assert_eq!(groups[0].names, vec!["wb", "temperature", "tint", "wb_relative", "shift_temp", "shift_tint"]);
         assert!(rest.is_empty(), "no other settings: {rest:?}");
         assert_eq!(groups[0].names.len(), NodeKind::Develop.params().len(), "white balance is all the node has (#72)");
         let (g, r) = param_groups(NodeKind::Exposure);
         assert!(g.is_empty());
-        assert_eq!(r, vec!["ev"]);
+        assert_eq!(r, vec!["ev", "ev_mode"]);
     }
 
     #[test]
@@ -377,7 +384,7 @@ mod tests {
         let hs = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
         let rows = limit_rows(all_rows(g.node(hs).unwrap(), IMG), MAX_BOX_ROWS);
         assert_eq!(rows.len(), 5);
-        assert_eq!(rows[4].label, "\u{2026} +14");
+        assert_eq!(rows[4].label, "\u{2026} +16");
         assert_eq!(rows.len(), box_row_count(NodeKind::HueSaturation));
         // A changed parameter later in the list takes a place among the four.
         let n = g.node_mut(hs).unwrap();
@@ -387,8 +394,8 @@ mod tests {
         assert_eq!(rows.len(), 5);
         let e = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         let rows = limit_rows(all_rows(g.node(e).unwrap(), IMG), MAX_BOX_ROWS);
-        assert_eq!(rows.len(), 1, "short lists are untouched");
-        assert_eq!(box_row_count(NodeKind::Exposure), 1);
+        assert_eq!(rows.len(), 2, "short lists are untouched");
+        assert_eq!(box_row_count(NodeKind::Exposure), 2);
     }
 
     #[test]

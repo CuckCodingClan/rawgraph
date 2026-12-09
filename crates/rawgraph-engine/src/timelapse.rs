@@ -389,7 +389,7 @@ mod tests {
 
     fn graph() -> (Graph, NodeId, NodeId) {
         let mut g = Graph::new();
-        let src = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let tl = g.add_node(NodeKind::Timelapse, [1.0, 0.0]);
         g.connect(src, tl, 0).unwrap();
         (g, src, tl)
@@ -572,24 +572,12 @@ mod tests {
     }
 
     #[test]
-    fn validation_requires_a_timelapse_source() {
+    fn validation_accepts_a_plain_source() {
         let mut g = Graph::new();
-        let plain = g.add_node(NodeKind::Source, [0.0; 2]);
+        let source = g.add_node(NodeKind::Source, [0.0; 2]);
         let tl = g.add_node(NodeKind::Timelapse, [0.0; 2]);
-        g.connect(plain, tl, 0).unwrap();
-        let issues = g.validate();
-        assert!(issues.iter().any(|i| i.node == tl && i.message.contains("Timelapse Source")), "{issues:?}");
-        let ts = g.add_node(NodeKind::TimelapseSource, [0.0; 2]);
-        g.connect(ts, tl, 0).unwrap();
-        // A second wire keeps the plain source too, but a Timelapse Source is now upstream.
-        assert!(g.validate().iter().all(|i| !i.message.contains("Timelapse Source")));
-        // Through other nodes it still counts.
-        let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
-        let tl2 = g.add_node(NodeKind::Timelapse, [0.0; 2]);
-        g.connect(ts, exp, 0).unwrap();
-        g.connect(exp, tl2, 0).unwrap();
-        assert_eq!(g.timelapse_source_of(tl2), Some(ts));
-        assert!(g.validate().iter().all(|i| i.node != tl2));
+        g.connect(source, tl, 0).unwrap();
+        assert!(g.validate().iter().all(|i| i.node != tl));
     }
 
     #[test]

@@ -1320,10 +1320,12 @@ pub fn demo_graph() -> Graph {
     let (dx, y) = (240.0, 40.0);
     let src = g.add_node(NodeKind::Source, [0.0, y]);
     let dev = g.add_node(NodeKind::Develop, [dx, y]);
-    let cap = g.add_node(NodeKind::CaptureEv, [2.0 * dx, y]);
-    let wb = g.add_node(NodeKind::WhiteBalance, [3.0 * dx, y]);
+    let cap = g.add_node(NodeKind::Exposure, [2.0 * dx, y]);
+    g.node_mut(cap).unwrap().set_param("ev_mode", ImageId(0), 1.0);
+    let wb = g.add_node(NodeKind::Develop, [3.0 * dx, y]);
+    g.node_mut(wb).unwrap().set_param("wb_relative", ImageId(0), 1.0);
     let exp = g.add_node(NodeKind::Exposure, [4.0 * dx, y]);
-    let sat = g.add_node(NodeKind::Saturation, [5.0 * dx, y]);
+    let sat = g.add_node(NodeKind::HueSaturation, [5.0 * dx, y]);
     let blur = g.add_node(NodeKind::Blur, [6.0 * dx, y]);
     let out = g.add_node(NodeKind::Output, [7.0 * dx, y]);
     let mask = g.add_node(NodeKind::Generator, [5.0 * dx, y + 170.0]);
@@ -1415,10 +1417,10 @@ pub mod tests {
             [
                 NodeKind::Source,
                 NodeKind::Develop,
-                NodeKind::CaptureEv,
-                NodeKind::WhiteBalance,
                 NodeKind::Exposure,
-                NodeKind::Saturation,
+                NodeKind::Develop,
+                NodeKind::Exposure,
+                NodeKind::HueSaturation,
                 NodeKind::Blur,
                 NodeKind::Output,
                 NodeKind::Generator

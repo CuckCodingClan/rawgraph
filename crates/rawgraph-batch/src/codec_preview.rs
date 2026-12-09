@@ -1,7 +1,7 @@
 //! What an Export node shows in a viewer: the picture after the export's codec (shared by the egui and
 //! the Slint frontend). Pure image code, no filesystem I/O.
 
-use rawgraph_core::{ExportFileFormat, ExportSpec, ImageBuf};
+use rawgraph_core::{ExportFileFormat, ExportSpec, ImageBuf, PREVIEW_MAX_PIXELS};
 use rawgraph_scopes::{DisplayImage, DisplayTransform};
 
 /// What an Export node shows: the viewer picture after the export's codec, and a note when that is
@@ -26,6 +26,19 @@ pub fn preview_description(spec: &ExportSpec) -> Option<&'static str> {
     })
 }
 
+/// Size of the live preview of a `width` x `height` viewer buffer: the export size rule applied to
+/// the buffer (never larger than the buffer unless enlarging is allowed). A target above
+/// [`PREVIEW_MAX_PIXELS`] is not rendered: the preview keeps the buffer size and the note names the
+/// export size.
+pub fn preview_dims(width: u32, height: u32, settings: &crate::ExportSettings) -> ((u32, u32), Option<String>) {
+    let (dims, _) = crate::target_dims_capped(width, height, settings.size, settings.enlarge);
+    if dims.0 as u64 * dims.1 as u64 > PREVIEW_MAX_PIXELS {
+        let note = format!("Preview shown at screen size; the export is {} \u{d7} {}.", dims.0, dims.1);
+        return ((width, height), Some(note));
+    }
+    (dims, None)
+}
+
 /// Roundtrip the same rendered samples and codec settings as batch export, without filesystem I/O.
 /// Lossy and 8-bit codecs (JPEG, PNG and TIFF 8-bit, WebP, HEIC through the system decoder) are
 /// encoded and decoded again; lossless wide formats show their (practically identical) picture and
@@ -36,15 +49,15 @@ pub fn codec_preview(buf: &ImageBuf, spec: &ExportSpec, transform: DisplayTransf
         return Ok(None);
     }
     let settings = crate::settings_from_spec(spec, transform);
-    let long = match (settings.long_edge, settings.percent) {
-        (Some(n), _) => Some(n),
-        (_, Some(p)) if p.is_finite() && p < 100.0 => Some(((buf.width().max(buf.height()) as f64 * p as f64 / 100.0).round() as u32).max(1)),
-        _ => None,
-    };
-    let resized = long.map(|n| crate::resize_to_long_edge(buf, n));
-    let source = resized.as_deref().unwrap_or(buf);
+    let (dims, size_note) = preview_dims(buf.width(), buf.height(), &settings);
+    let resized = crate::resize_to(buf, dims.0, dims.1);
+    let source: &ImageBuf = &resized;
     let finite = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
-    let note = preview_description(spec).map(str::to_owned);
+    let note = match (preview_description(spec), size_note) {
+        (Some(d), Some(s)) => Some(format!("{d} {s}")),
+        (Some(d), None) => Some(d.to_owned()),
+        (None, s) => s,
+    };
     // Formats without a colour transform of their own.
     match spec.format {
         ExportFileFormat::Exr => return Ok(Some(CodecPreview { image: transform.apply(source), note })),
@@ -193,5 +206,35 @@ mod tests {
             }
             Err(why) => assert_eq!(p.note, Some(format!("No HEIC preview: {why}"))),
         }
+    }
+
+    #[test]
+    fn preview_size_follows_the_export_rule_and_is_capped() {
+        use rawgraph_core::ExportSize;
+        let t = default_transform();
+        let (img, mut spec) = preview_rig(1.0, false, 92.0);
+        // Shrinking applies to the buffer.
+        spec.size = ExportSize::Width(24);
+        let p = codec_preview(&img, &spec, t).unwrap().unwrap();
+        assert_eq!((p.image.width, p.image.height), (24, 24));
+        assert!(p.note.is_none());
+        // Larger than the buffer without enlarge: the buffer itself.
+        spec.size = ExportSize::Width(480);
+        let p = codec_preview(&img, &spec, t).unwrap().unwrap();
+        assert_eq!((p.image.width, p.image.height), (48, 48));
+        // Enlarging within the preview cap is shown at the target size.
+        spec.enlarge = true;
+        let p = codec_preview(&img, &spec, t).unwrap().unwrap();
+        assert_eq!((p.image.width, p.image.height), (480, 480));
+        // A 200 MP target is not rendered: buffer size and the explanatory note.
+        spec.size = ExportSize::Megapixels(200.0);
+        let p = codec_preview(&img, &spec, t).unwrap().unwrap();
+        assert_eq!((p.image.width, p.image.height), (48, 48));
+        let (w, h) = crate::target_dims(48, 48, spec.size, true);
+        assert_eq!(p.note, Some(format!("Preview shown at screen size; the export is {w} \u{d7} {h}.")));
+        // The dims helper itself never exceeds the cap.
+        let settings = crate::settings_from_spec(&spec, t);
+        let ((pw, ph), _) = preview_dims(48, 48, &settings);
+        assert!(pw as u64 * ph as u64 <= PREVIEW_MAX_PIXELS);
     }
 }

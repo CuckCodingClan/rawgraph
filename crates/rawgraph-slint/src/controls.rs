@@ -25,7 +25,7 @@ pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> boo
         // Only the Motion kernel has a direction.
         NodeKind::Blur => name == "angle" && choice("kernel") != 3,
         // The tabs of the curves editor choose the channel.
-        NodeKind::PointCurve => name == "channel",
+        NodeKind::PointCurve => matches!(name, "channel" | "curve_mode") || (choice("curve_mode") == 0 && matches!(name, "shadows" | "darks" | "lights" | "highlights")),
         // Quality, WebP lossless, long edge / percent and the colour space follow the format and size.
         NodeKind::Export => crate::export_nodes::param_hidden(name, choice),
         _ => false,
@@ -54,7 +54,7 @@ fn generator_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
 /// individual as a whole), and not for a Source, Merge or Live Capture, whose settings are
 /// collection-level.
 pub fn mode_switch_shown(kind: NodeKind, in_group: bool) -> bool {
-    !in_group && !matches!(kind, NodeKind::Source | NodeKind::TimelapseSource | NodeKind::Timelapse | NodeKind::Merge | NodeKind::LiveCapture | NodeKind::VirtualWebcam)
+    !in_group && !matches!(kind, NodeKind::Source | NodeKind::Timelapse | NodeKind::Merge | NodeKind::LiveCapture | NodeKind::VirtualWebcam)
 }
 
 /// The line under the mode switch while a node is Individual; empty in All mode.
@@ -97,9 +97,33 @@ pub fn label(kind: NodeKind, spec: &ParamSpec) -> String {
 
 /// Up to three decimals, trailing zeros dropped (`0.5`, `12`, `-1.25`).
 pub fn format_value(v: f32) -> String {
-    let s = format!("{v:.MAX_DECIMALS$}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format_decimals(v, MAX_DECIMALS)
+}
+
+/// Most decimals a value of `unit` shows: 2 for `%`, 1 for `px`, 3 for everything else.
+pub fn decimals_for(unit: &str) -> usize {
+    match unit.trim() {
+        "%" => 2,
+        "px" => 1,
+        _ => MAX_DECIMALS,
+    }
+}
+
+/// [`format_value`] with the decimals of the parameter's unit (`%` 2, `px` 1), trailing zeros dropped.
+pub fn format_value_for(v: f32, unit: &str) -> String {
+    format_decimals(v, decimals_for(unit))
+}
+
+fn format_decimals(v: f32, decimals: usize) -> String {
+    let s = format!("{v:.decimals$}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { s.as_str() };
     if s.is_empty() || s == "-" || s == "-0" { "0".to_owned() } else { s.to_owned() }
+}
+
+/// Parameters edited with the endless jog wheel instead of a slider: the Export node's size values,
+/// which have no natural maximum.
+pub fn uses_jog(kind: NodeKind, name: &str) -> bool {
+    kind == NodeKind::Export && matches!(name, "long_edge" | "short_edge" | "width" | "height" | "fit_width" | "fit_height" | "megapixels" | "percent")
 }
 
 /// What the user typed into the value field, as a shown value. `,` counts as the decimal point.
@@ -219,7 +243,7 @@ impl Gestures {
 pub fn has_own_section(kind: NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::CaptureEv | NodeKind::Export | NodeKind::Timelapse
+        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::Exposure | NodeKind::Export | NodeKind::Timelapse
     )
 }
 
@@ -240,10 +264,10 @@ pub fn note(kind: NodeKind) -> Option<&'static str> {
 /// stack. (Group Controls keep the generic rows of a published node.)
 pub fn section_param(kind: NodeKind, name: &str) -> bool {
     match kind {
-        NodeKind::Source | NodeKind::TimelapseSource => name == "subfolders",
+        NodeKind::Source => name == "subfolders" || name == "order",
         NodeKind::Layer => name == "mode" || layer_of_param(name).is_some(),
         // The White Balance mode is the icon row of the node's card; Temperature and Tint stay rows.
-        NodeKind::Develop => name == "wb",
+        NodeKind::Develop => matches!(name, "wb" | "wb_relative"),
         _ => false,
     }
 }
@@ -596,6 +620,23 @@ mod tests {
         assert_eq!(format_value(-1.2504), "-1.25");
         assert_eq!(format_value(-0.0001), "0");
         assert_eq!(format_value(0.3333), "0.333");
+        // Per unit: % 2 decimals, px 1, the rest 3; trailing zeros still dropped.
+        assert_eq!(format_value_for(33.3333, "%"), "33.33");
+        assert_eq!(format_value_for(50.0, "%"), "50");
+        assert_eq!(format_value_for(12.345, "px"), "12.3");
+        assert_eq!(format_value_for(2048.04, "px"), "2048");
+        assert_eq!(format_value_for(0.3333, "EV"), "0.333");
+        assert_eq!(format_value_for(0.3333, ""), "0.333");
+        assert_eq!(format_value_for(-0.001, "%"), "0");
+        assert_eq!(format_value_for(100.0, "px"), "100");
+    }
+
+    #[test]
+    fn export_size_values_use_the_jog_wheel() {
+        for name in ["long_edge", "short_edge", "width", "height", "fit_width", "fit_height", "megapixels", "percent"] {
+            assert!(uses_jog(NodeKind::Export, name), "{name}");
+        }
+        assert!(!uses_jog(NodeKind::Export, "quality") && !uses_jog(NodeKind::Blur, "radius") && !uses_jog(NodeKind::Export, "size"));
     }
 
     #[test]
@@ -665,6 +706,7 @@ mod tests {
     #[test]
     fn section_params_are_left_out_of_the_generic_rows() {
         assert!(section_param(NodeKind::Source, "subfolders"));
+        assert!(section_param(NodeKind::Source, "order"));
         assert!(section_param(NodeKind::Layer, "mode"));
         assert!(section_param(NodeKind::Layer, "l3_blend"));
         assert!(!section_param(NodeKind::Exposure, "ev"));

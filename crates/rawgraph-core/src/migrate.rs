@@ -41,14 +41,217 @@ const GROUPS_SUBGRAPH_FORMAT: u64 = 5;
 // GRAPH_FORMAT_VERSION and SUBGRAPH_FORMAT_VERSION). To renumber after a rebase change those two
 // constants and the GROUPS_* ones; this step and its tests (`groups_step_*` in migrate_tests.rs) follow them.
 
-/// Older files contain no groups, so the step only re-labels the document with the current number.
-/// Runs after `keyword_step`, so a keyword-era file (format 5) ends up as format 6 unchanged otherwise.
+/// Older files contain no groups, so the step only re-labels the document.
+/// Runs after `keyword_step`, before the catalog step.
 fn groups_step(obj: &mut Obj, version: u64, first_groups: u64, current: u32) {
     if version < first_groups {
         obj.insert("format_version".into(), json!(current));
     }
 }
 // ===========================================================================================
+
+/// The catalog step runs on both graph and subgraph nodes before deserialization.
+/// Group members live in the same node table; their references are kept there.
+fn kind_of(node: &Obj) -> Option<&str> { node.get("kind")?.as_str() }
+
+fn set_kind(node: &mut Obj, kind: &str) { node.insert("kind".into(), json!(kind)); }
+
+fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
+    fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("ToneCurve") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback_id.to_owned());
+        set_kind(node, "PointCurve");
+        let all = node.entry("all").or_insert_with(|| json!({}));
+        if let Some(all) = all.as_object_mut() { all.insert("curve_mode".into(), json!(1.0)); }
+        notes.push(format!("Node {id} \"Parametric Curve\" became \"Curves\" (Parametric tab)"));
+    }
+    let mut notes = Vec::new();
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => for (id, node) in nodes { convert(node, id, &mut notes); },
+        Some(Value::Array(nodes)) => for (index, node) in nodes.iter_mut().enumerate() { convert(node, &index.to_string(), &mut notes); },
+        _ => {}
+    }
+    notes.extend(catalog_exposure(obj));
+    notes.extend(catalog_colour(obj));
+    notes.extend(catalog_white_balance(obj));
+    notes.extend(catalog_source(obj));
+    obj.insert("format_version".into(), json!(current));
+    notes
+}
+
+fn catalog_exposure(obj: &mut Obj) -> Vec<String> {
+    fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("CaptureEv") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback_id.to_owned());
+        set_kind(node, "Exposure");
+        let all = node.entry("all").or_insert_with(|| json!({}));
+        if let Some(all) = all.as_object_mut() {
+            if let Some(delta) = all.remove("delta") { all.insert("ev".into(), delta); }
+            all.insert("ev_mode".into(), json!(1.0));
+        }
+        if let Some(individual) = node.get_mut("individual").and_then(Value::as_object_mut) {
+            for params in individual.values_mut().filter_map(Value::as_object_mut) {
+                if let Some(delta) = params.remove("delta") { params.insert("ev".into(), delta); }
+            }
+        }
+        notes.push(format!("Node {id} \"Capture EV\" became \"Exposure\" (Capture correction)"));
+    }
+    let mut notes = Vec::new();
+    let mut converted = HashSet::new();
+    let mut visit = |id: String, node: &mut Value| {
+        if node.as_object().and_then(kind_of) == Some("CaptureEv") {
+            converted.insert(node.get("id").map(Value::to_string).unwrap_or_else(|| id.clone()));
+        }
+        convert(node, &id, &mut notes);
+    };
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => for (id, node) in nodes { visit(id.clone(), node); },
+        Some(Value::Array(nodes)) => for (index, node) in nodes.iter_mut().enumerate() { visit(index.to_string(), node); },
+        _ => {}
+    }
+    let rewrite = |node: &mut Value| {
+        if let Some(published) = node.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) {
+            for entry in published {
+                if entry.get("node").is_some_and(|id| converted.contains(&id.to_string())) && entry.get("param").and_then(Value::as_str) == Some("delta") {
+                    entry["param"] = json!("ev");
+                }
+            }
+        }
+    };
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => nodes.values_mut().for_each(rewrite),
+        Some(Value::Array(nodes)) => nodes.iter_mut().for_each(rewrite),
+        _ => {}
+    }
+    notes
+}
+
+fn catalog_source(obj: &mut Obj) -> Vec<String> {
+    fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("TimelapseSource") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback_id.to_owned());
+        set_kind(node, "Source");
+        let all = node.entry("all").or_insert_with(|| json!({}));
+        if let Some(all) = all.as_object_mut() { all.insert("order".into(), json!(1.0)); }
+        notes.push(format!("Node {id} \"Timelapse Source\" became \"Source\" (order: capture time)"));
+    }
+    let mut notes = Vec::new();
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => for (id, node) in nodes { convert(node, id, &mut notes); },
+        Some(Value::Array(nodes)) => for (index, node) in nodes.iter_mut().enumerate() { convert(node, &index.to_string(), &mut notes); },
+        _ => {}
+    }
+    notes
+}
+
+/// Preserve relative shifts and per-image overrides when retiring WhiteBalance.
+fn catalog_white_balance(obj: &mut Obj) -> Vec<String> {
+    fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("WhiteBalance") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback_id.to_owned());
+        set_kind(node, "Develop");
+        let all = node.entry("all").or_insert_with(|| json!({}));
+        if let Some(all) = all.as_object_mut() {
+            if let Some(v) = all.remove("temp") { all.insert("shift_temp".into(), v); }
+            if let Some(v) = all.remove("tint") { all.insert("shift_tint".into(), v); }
+            all.insert("wb_relative".into(), json!(1.0));
+        }
+        if let Some(individual) = node.get_mut("individual").and_then(Value::as_object_mut) {
+            for params in individual.values_mut().filter_map(Value::as_object_mut) {
+                if let Some(v) = params.remove("temp") { params.insert("shift_temp".into(), v); }
+                if let Some(v) = params.remove("tint") { params.insert("shift_tint".into(), v); }
+            }
+        }
+        notes.push(format!("Node {id} \"WB Shift (relative)\" became \"White Balance\" (Relative)"));
+    }
+    let mut notes = Vec::new();
+    let mut converted = Vec::new();
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => {
+            for (id, node) in nodes.iter_mut() {
+                if node.get("kind").and_then(Value::as_str) == Some("WhiteBalance") {
+                    if let Some(id) = node.get("id").and_then(Value::as_u64).or_else(|| id.parse().ok()) { converted.push(id); }
+                }
+                convert(node, id, &mut notes);
+            }
+            for node in nodes.values_mut() { remap_publications(node, &converted); }
+        }
+        Some(Value::Array(nodes)) => {
+            for (index, node) in nodes.iter_mut().enumerate() {
+                if node.get("kind").and_then(Value::as_str) == Some("WhiteBalance") { converted.push(index as u64); }
+                convert(node, &index.to_string(), &mut notes);
+            }
+            for node in nodes { remap_publications(node, &converted); }
+        }
+        _ => {}
+    }
+    notes
+}
+
+fn catalog_colour(obj: &mut Obj) -> Vec<String> {
+    fn convert(value: &mut Value, fallback: &str, ids: &mut HashSet<String>, notes: &mut Vec<String>) {
+        let Some(node) = value.as_object_mut() else { return };
+        if kind_of(node) != Some("Saturation") { return; }
+        let id = node.get("id").map(Value::to_string).unwrap_or_else(|| fallback.to_owned());
+        ids.insert(id.clone());
+        set_kind(node, "HueSaturation");
+        fn rename(map: &mut Value) {
+            if let Some(map) = map.as_object_mut() {
+                if let Some(value) = map.remove("amount") { map.insert("saturation".into(), value); }
+            }
+        }
+        if let Some(all) = node.get_mut("all") { rename(all); }
+        if let Some(individual) = node.get_mut("individual").and_then(Value::as_object_mut) {
+            for values in individual.values_mut() { rename(values); }
+        }
+        if let Some(inputs) = node.get_mut("exposed_inputs").and_then(Value::as_array_mut) {
+            for input in inputs {
+                if input.get("parameter").and_then(Value::as_str) == Some("amount") { input["parameter"] = json!("saturation"); }
+            }
+        }
+        notes.push(format!("Node {id} \"Presence\" became \"Colour\""));
+    }
+    let mut ids = HashSet::new();
+    let mut notes = Vec::new();
+    if let Some(nodes) = obj.get_mut("nodes") {
+        match &mut *nodes {
+            Value::Object(nodes) => for (id, node) in nodes { convert(node, id, &mut ids, &mut notes); },
+            Value::Array(nodes) => for (i, node) in nodes.iter_mut().enumerate() { convert(node, &i.to_string(), &mut ids, &mut notes); },
+            _ => {}
+        }
+        fn published(node: &mut Value, ids: &HashSet<String>) {
+            let Some(entries) = node.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) else { return };
+            for entry in entries {
+                if entry.get("node").map(Value::to_string).is_some_and(|id| ids.contains(&id)) && entry.get("param").and_then(Value::as_str) == Some("amount") {
+                    entry["param"] = json!("saturation");
+                }
+            }
+        }
+        match nodes {
+            Value::Object(nodes) => for node in nodes.values_mut() { published(node, &ids); },
+            Value::Array(nodes) => for node in nodes { published(node, &ids); },
+            _ => {}
+        }
+    }
+    notes
+}
+
+fn remap_publications(node: &mut Value, converted: &[u64]) {
+    let Some(published) = node.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) else { return };
+    for p in published {
+        if !p.get("node").and_then(Value::as_u64).is_some_and(|id| converted.contains(&id)) { continue; }
+        let Some(param) = p.get_mut("param") else { continue };
+        match param.as_str() {
+            Some("temp") => *param = json!("shift_temp"),
+            Some("tint") => *param = json!("shift_tint"),
+            _ => {}
+        }
+    }
+}
 
 type Obj = Map<String, Value>;
 
@@ -1277,7 +1480,10 @@ pub(crate) fn migrate_graph(root: &mut Value) -> Result<Vec<String>, GraphError>
         }
     }
     if version >= MASK_FREE_GRAPH_FORMAT {
-        groups_step(obj, version, GROUPS_GRAPH_FORMAT, GRAPH_FORMAT_VERSION);
+        groups_step(obj, version, GROUPS_GRAPH_FORMAT, GROUPS_GRAPH_FORMAT as u32);
+        if version < u64::from(GRAPH_FORMAT_VERSION) {
+            tone_notes.extend(catalog_step(obj, GRAPH_FORMAT_VERSION));
+        }
         return Ok(tone_notes);
     }
     let (Some(nodes_v), Some(edges_v)) = (obj.get("nodes"), obj.get("edges")) else { return Ok(tone_notes) };
@@ -1299,8 +1505,9 @@ pub(crate) fn migrate_graph(root: &mut Value) -> Result<Vec<String>, GraphError>
     obj.insert("nodes".into(), Value::Object(nodes_out));
     obj.insert("edges".into(), edges_json(&w.edges, &|i| i));
     obj.insert("next_id".into(), json!(w.next_id));
-    obj.insert("format_version".into(), json!(GRAPH_FORMAT_VERSION));
+    obj.insert("format_version".into(), json!(GROUPS_GRAPH_FORMAT));
     tone_notes.extend(w.notes);
+    tone_notes.extend(catalog_step(obj, GRAPH_FORMAT_VERSION));
     Ok(tone_notes)
 }
 
@@ -1318,7 +1525,10 @@ pub(crate) fn migrate_subgraph(root: &mut Value) -> Result<Vec<String>, GraphErr
         }
     }
     if version >= MASK_FREE_SUBGRAPH_FORMAT {
-        groups_step(obj, version, GROUPS_SUBGRAPH_FORMAT, SUBGRAPH_FORMAT_VERSION);
+        groups_step(obj, version, GROUPS_SUBGRAPH_FORMAT, GROUPS_SUBGRAPH_FORMAT as u32);
+        if version < u64::from(SUBGRAPH_FORMAT_VERSION) {
+            tone_notes.extend(catalog_step(obj, SUBGRAPH_FORMAT_VERSION));
+        }
         return Ok(tone_notes);
     }
     let (Some(nodes_v), Some(edges_v)) = (obj.get("nodes"), obj.get("edges")) else { return Ok(tone_notes) };
@@ -1350,7 +1560,8 @@ pub(crate) fn migrate_subgraph(root: &mut Value) -> Result<Vec<String>, GraphErr
         .collect();
     obj.insert("nodes".into(), Value::Array(nodes_out));
     obj.insert("edges".into(), edges_json(&w.edges, &|i| index.get(&i).copied().unwrap_or(0)));
-    obj.insert("format_version".into(), json!(SUBGRAPH_FORMAT_VERSION));
+    obj.insert("format_version".into(), json!(GROUPS_SUBGRAPH_FORMAT));
     tone_notes.extend(w.notes);
+    tone_notes.extend(catalog_step(obj, SUBGRAPH_FORMAT_VERSION));
     Ok(tone_notes)
 }

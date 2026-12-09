@@ -118,6 +118,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
 }
 
 fn push_curve(es: &EditorState<'_>, n: &Node, image: ImageId, st: &State) {
+    es.set_curve_mode(n.choice("curve_mode", image) as i32);
     let channel = cl::visible_channel(n, image);
     let points = cl::curve_for(n, image, channel);
     es.set_curve_channel(i32::from(channel));
@@ -294,6 +295,12 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     on!(on_curve_event, |c, ui, code, x, y, w, h| { curve_event(&ui, c, code, x, y, w, h) });
     on!(on_grad_event, |c, ui, code, x, y, w, h| { gradient_event(&ui, c, code, x, y, w, h) });
     on!(on_grad_set, |c, ui, field, v| { gradient_set(&ui, c, field, v) });
+    on!(on_curve_mode_picked, |c, ui, mode| {
+        edit(&mut c.app, |n, image| { n.set_param("curve_mode", image, mode.clamp(0, 1) as f32); ((), true) });
+        crate::request_render(c);
+        crate::thumbs_stale(c);
+        crate::refresh_params(&ui, &c.app);
+    });
     on!(on_curve_channel_picked, |c, ui, channel| {
         let channel = channel.clamp(0, 6) as u8;
         edit(&mut c.app, |n, image| {
@@ -329,4 +336,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     let logic = ui.global::<EditorLogic>();
     logic.on_pointer_angle(el::pointer_angle);
     logic.on_key_angle(el::key_angle);
+    logic.on_jog_drag(|v, dx, mult, unit, min, max| el::jog_drag(v, dx, mult, &unit, min, max));
+    logic.on_jog_round(|v, unit, min, max| el::jog_round(v, &unit, min, max));
+    logic.on_jog_step(|v, up, unit, min, max| el::jog_step(v, up, &unit, min, max));
 }

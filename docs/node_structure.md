@@ -139,36 +139,18 @@ The bottom layer has no blend, fit or filter. All combinations is not implemente
 
 ## Colour
 
-### WB Shift (relative) (`WhiteBalance`)
-
-Shifts the white balance of an already developed image. RAW white balance is the White Balance node.
+### Colour (`HueSaturation`)
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
+- **Add Input:** Vibrance (`vibrance`), Saturation (`saturation`)
 
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
-| Temperature shift | `temp` | 0 | -150 to 150 mired |
-| Tint shift | `tint` | 0 | -100 to 100 |
-
-### Presence (`Saturation`)
-
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-- **Add Input:** Vibrance (`vibrance`), Saturation (`amount`)
+Vibrance and saturation are applied before the six colour bands.
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Vibrance | `vibrance` | 0 | -1 to 1 (boosts low-saturation colours more) |
-| Saturation | `amount` | 1 | 0 to 2 x |
-
-### Hue / Saturation (`HueSaturation`)
-
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
+| Saturation | `saturation` | 1 | 0 to 2 x |
 | Red hue | `red_h` | 0 | -1 to 1 |
 | Red saturation | `red_s` | 0 | -1 to 1 |
 | Red luminance | `red_l` | 0 | -1 to 1 |
@@ -311,33 +293,37 @@ Add Node → Develop → Develop preset group; new projects start with it. It is
 | 3 | Contrast | Basic: contrast |
 | 4 | Tone (`DevelopTone`) | Basic: highlights, shadows, whites, blacks |
 | 5 | Clarity / Texture | Basic: presence (clarity, texture) |
-| 6 | Presence (`Saturation`) | Basic: presence (vibrance, saturation) |
-| 7 | Curves (`PointCurve`) | Tone Curve |
-| 8 | Hue / Saturation | Color Mixer |
-| 9 | Sharpen | Detail |
-| 10 | Noise Reduction | Detail |
-| 11 | Lens Correction | Lens Corrections |
+| 6 | Curves (`PointCurve`) | Tone Curve |
+| 7 | Colour (`HueSaturation`) | Basic presence and Color Mixer |
+| 8 | Sharpen | Detail |
+| 9 | Noise Reduction | Detail |
+| 10 | Lens Correction | Lens Corrections |
 
 Each node also exists on its own; the group is a copy, editing it never changes the preset. Crop / Rotate, Vignette and Lift / Gamma / Gain are not part of the group.
 
 ### White Balance (`Develop`)
 
-The RAW stage: demosaiced camera data to scene-linear ACEScg with white balance. No tone controls.
+The node applies white balance to its input in graph order, with no tone controls. Absolute mode adjusts relative to the capture white balance; Relative mode applies the legacy WB Shift matrix to the incoming pixels anywhere in the chain.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
-| White balance | `wb` | As shot | As shot / Custom |
+| Mode | `wb_relative` | Absolute | Absolute / Relative |
+| White balance | `wb` | As shot | As shot / Custom / Daylight / Cloudy / Shade / Tungsten / Fluorescent / Flash |
 | Temperature | `temperature` | 6500 | 2000 to 25000 K (log scale) |
 | Tint | `tint` | 0 | -150 to 150 |
+| Temperature shift | `shift_temp` | 0 | -150 to 150 mired (Relative) |
+| Tint shift | `shift_tint` | 0 | -100 to 100 (Relative) |
 
-The RAW gain (DNG BaselineExposure or +0.35 EV, plus the fixed rendering offset) is applied by the decoder for every RAW file, independent of this node. Older projects that still store `baseline`, `baseline_default` or `brightness` on this node load with those values dropped.
+The RAW gain (DNG BaselineExposure or +0.35 EV, plus the fixed rendering offset) is applied by the decoder for every RAW file, independent of this node. Evaluation dispatches Develop by kind, not by position; relative mode resolves the old shift matrix instead of absolute settings, and operates on the already evaluated input. It never requests a RAW re-decode. The tail planner likewise uses that matrix in order; the pre-tone path is not a RAW decoder. Older projects that still store `baseline`, `baseline_default` or `brightness` on this node load with those values dropped.
 
 The viewer's white-balance picker sets Custom temperature and tint; in single view it previews live while hovering.
 
 ### Tone (`DevelopTone`)
+
+Category: Tone (not Develop).
 
 Scene-linear, coupled local tone: a 512 px guided-filter grid separates base and detail, the four sliders act on the base.
 
@@ -353,15 +339,6 @@ Scene-linear, coupled local tone: a 512 px guided-filter grid separates base and
 | Black | `blacks` | 0 | -1 to 1 |
 
 GPU preview: the grid is estimated on the CPU (cached) and the per-pixel part runs in the GPU tail. A connected control map keeps the node on the CPU.
-
-### Capture EV (`CaptureEv`)
-
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
-| EV change | `delta` | 0 | -6 to 6 EV |
 
 ## Effects
 
@@ -572,6 +549,9 @@ Choose a source folder; a new Source is empty until it is bound. Include subfold
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Include subfolders | `subfolders` | On | Off / On |
+| Order | `order` | File name | File name / Capture time |
+
+Capture time sorts timed images first, then untimed images, with image ID breaking ties. Timelapse always applies this ordering to its input, regardless of Source order.
 
 ### Live Capture (`LiveCapture`)
 
@@ -616,9 +596,9 @@ Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`
 | Format | `format` | JPEG | JPEG / PNG / PNG 16-bit / TIFF / TIFF 16-bit / EXR / AVIF / Adobe XMP sidecar / PNG 16-bit data map / WebP / HEIC |
 | Quality | `quality` | 92 | 1 to 100 (JPEG, AVIF, HEIC, lossy WebP) |
 | WebP lossless | `webp_lossless` | Off | Off / On |
-| Size | `size` | Original | Original / Long edge / Percent |
-| Long edge | `long_edge` | 2048 | 16 to 32000 px (log scale) |
-| Percent | `percent` | 100 | 1 to 100 % |
+| Size | `size` | Original | Original / Long edge / Percent / Short edge / Width / Height / Fit inside / Megapixels (the first three keep their stored index) |
+| Long edge | `long_edge` | 2048 | 16 to 65535 px (log scale); used by Long edge |
+| Percent | `percent` | 100 | 1 to 1000 % (log scale); used by Percent |
 | Colour space | `color_space` | sRGB | sRGB / Display P3 / Adobe RGB (1998) / Rec. 2020 |
 | Embed colour profile | `profile` | On | Off / On |
 | If the file exists | `collision` | Skip | Skip / Overwrite / Rename |
@@ -629,6 +609,15 @@ Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`
 | Author | `meta_author` | On | Off / On |
 | Software | `meta_software` | On | Off / On |
 | Keywords | `meta_keywords` | On | Off / On |
+| Short edge | `short_edge` | 2048 | 16 to 65535 px (log scale); used by Short edge |
+| Width | `width` | 3000 | 16 to 65535 px (log scale); used by Width |
+| Height | `height` | 2000 | 16 to 65535 px (log scale); used by Height |
+| Max width | `fit_width` | 3840 | 16 to 65535 px (log scale); Fit inside box |
+| Max height | `fit_height` | 2160 | 16 to 65535 px (log scale); Fit inside box |
+| Megapixels | `megapixels` | 12 | 0.01 to 500 MP (log scale); used by Megapixels |
+| Allow enlarging | `enlarge` | Off | Off / On |
+
+Size rules keep the aspect ratio. Long edge, Short edge, Width and Height make that edge exactly the given size; Fit inside is the largest size within the Max width x Max height box; Megapixels scales so width x height is about the given millions of pixels; Percent scales both edges. With Allow enlarging off, no rule makes the picture larger than the rendered image (a larger target keeps the original size); on, the picture is enlarged with bilinear interpolation. The written image never exceeds 500 megapixels: a larger target is reduced proportionally and the item reports a warning. The live Export preview applies the same rule to the viewer picture, never beyond 16 megapixels; a larger target is shown at the viewer size with the note "Preview shown at screen size; the export is W x H".
 
 **Keywords in exports.** With the Keywords switch on, the keywords of an image are written into rendered files as an XMP packet: `dc:subject` (flat: the last level of every keyword) and `lr:hierarchicalSubject` (`Parent|Child` paths of the keywords that have levels), the same fields Lightroom writes. Where: JPEG (APP1 `http://ns.adobe.com/xap/1.0/`, after the Exif segment, shortened to fit 65,000 bytes when a list is huge), PNG (uncompressed `iTXt` chunk `XML:com.adobe.xmp` before the pixel data), TIFF 8 and 16 bit (tag 700), WebP lossy and lossless (`XMP ` chunk and the XMP flag of the `VP8X` header). **Not written:** AVIF (the container writer has no XMP item), EXR, PNG 16-bit data map; HEIC is not implemented. An image without keywords gets no packet; with every metadata switch off (including Keywords) and no description the file has no metadata block at all. For Adobe XMP sidecars the switch decides whether the sidecar carries the keywords. File names: the template token `{keywords}` is the last level of every keyword joined with `-`, with characters that are not allowed in file names replaced by `_`, at most 80 characters (`untagged` for an image without keywords or when the text leaves no usable name, e.g. only dots or a reserved device name such as `CON`). A JPEG XMP segment is limited to about 65,000 bytes: keywords that do not fit are dropped from the end of the sorted list and reported as "N keywords not embedded (JPEG XMP limit)". HEIC exports carry no keywords yet.
 
@@ -643,6 +632,9 @@ Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Exposure | `ev` | 0 | -6 to 6 stops |
+| Mode | `ev_mode` | Edit | Edit / Capture correction |
+
+Both modes apply the same gain. Capture correction also contributes to the displayed absolute EV100 and shows capture metadata. Older Capture EV nodes migrate to this mode.
 
 ### Contrast (`Contrast`)
 
@@ -655,28 +647,20 @@ Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`
 | Amount | `amount` | 0 | -1 to 1 |
 | Pivot | `pivot` | 0.18 | 0.02 to 1 scene linear (log scale) |
 
-### Parametric Curve (`ToneCurve`)
-
-Four range sliders bending a fixed curve; for a point curve use Curves.
-
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
-| Shadows | `shadows` | 0 | -1 to 1 |
-| Darks | `darks` | 0 | -1 to 1 |
-| Lights | `lights` | 0 | -1 to 1 |
-| Highlights | `highlights` | 0 | -1 to 1 |
-
 ### Curves (`PointCurve`)
 
-Interactive control points per channel. The current curve set and the legacy single curve are both supported.
+Points offers interactive control points per channel (including legacy single curves); Parametric bends a fixed curve using four tonal ranges.
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** Images: Images
+- **Add Input:** Shadows, Darks, Lights, Highlights (Parametric)
 - **Structured settings:** `Curve`, `CurveSet`
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
 | Channel | `channel` | Luminance | Luminance / Red / Green / Blue / Sat vs Sat / Hue vs Hue / Hue vs Sat |
+| Mode | `curve_mode` | Points | Points / Parametric |
+| Shadows | `shadows` | 0 | -1 to 1 |
+| Darks | `darks` | 0 | -1 to 1 |
+| Lights | `lights` | 0 | -1 to 1 |
+| Highlights | `highlights` | 0 | -1 to 1 |

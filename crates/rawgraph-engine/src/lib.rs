@@ -343,7 +343,7 @@ impl Evaluator {
     ///
     /// The walk goes upstream along the image input (following the edge's output port,
     /// and for a Merge the input the image comes from). Output, Export, Metadata Filter,
-    /// Metadata Split and Merge are transparent. Capture EV, unmasked Exposure, Develop,
+    /// Metadata Split and Merge are transparent. Unmasked Exposure, Develop,
     /// White Balance, unmasked Saturation and Contrast, Highlights/Shadows, Color Wheels,
     /// Tone Curve, Curves (one operation per curve), Hue/Saturation and Vignette contribute
     /// operations (none when neutral, exactly where the evaluator returns its input). Black
@@ -1711,7 +1711,7 @@ fn node_fingerprint_inner(
     } else {
         None
     };
-    if matches!(node.kind, NodeKind::MetadataFilter | NodeKind::Source | NodeKind::TimelapseSource) {
+    if matches!(node.kind, NodeKind::MetadataFilter | NodeKind::Source) {
         // Filter: the metadata decision. Source: the folder membership (the folder itself is
         // node data, but the answer also depends on the image's path).
         env.cat(|c| graph.contains_in(id, image, c)).hash(&mut hasher);
@@ -2023,7 +2023,6 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
         NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge => {
             TailStep::Through(Vec::new())
         }
-        NodeKind::CaptureEv => TailStep::Through(gain_op(param("delta"))),
         NodeKind::Timelapse => TailStep::Through(gain_op(node.timelapse().map_or(0.0, |t| t.exposure_offset(image)))),
         NodeKind::Exposure if !masked => TailStep::Through(gain_op(param("ev"))),
         NodeKind::DevelopTone => {
@@ -2044,21 +2043,16 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
             }
             TailStep::Through(ops)
         }
-        NodeKind::WhiteBalance => {
-            let (temp, tint) = (param("temp"), param("tint"));
-            if temp == 0.0 && tint == 0.0 {
-                TailStep::Through(Vec::new())
-            } else {
-                TailStep::Through(vec![TailOp::Matrix(color::to_f32(&color::white_balance_matrix(temp as f64, tint as f64)))])
-            }
-        }
-        NodeKind::Saturation if !masked => {
-            let (vibrance, amount) = (param("vibrance"), param("amount"));
+        NodeKind::HueSaturation if !masked => {
+            let (vibrance, amount) = (param("vibrance"), param("saturation"));
             let mut ops = Vec::new();
             if vibrance != 0.0 { ops.push(TailOp::Vibrance(vibrance)); }
             if amount != 1.0 { ops.push(TailOp::Saturation(amount)); }
+            let bands = hue_bands(node, image);
+            if bands.iter().flatten().any(|v| *v != 0.0) { ops.push(TailOp::HueSaturation { bands }); }
             TailStep::Through(ops)
         }
+        NodeKind::HueSaturation => TailStep::Base,
         NodeKind::Contrast if !masked => {
             let amount = param("amount");
             TailStep::Through(if amount == 0.0 { Vec::new() } else { vec![TailOp::Contrast { amount, pivot: param("pivot") }] })
@@ -2071,7 +2065,7 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
                 vec![TailOp::Cdl { slope: cdl.slope, offset: cdl.offset, power: cdl.power }]
             })
         }
-        NodeKind::ToneCurve => {
+        NodeKind::PointCurve if node.choice("curve_mode", image) == 1 && !masked => {
             let (s, d, l, h) = (param("shadows"), param("darks"), param("lights"), param("highlights"));
             TailStep::Through(if s == 0.0 && d == 0.0 && l == 0.0 && h == 0.0 {
                 Vec::new()
@@ -2079,11 +2073,8 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
                 vec![TailOp::ToneCurve { shadows: s, darks: d, lights: l, highlights: h }]
             })
         }
+        NodeKind::PointCurve if node.choice("curve_mode", image) == 1 => TailStep::Base,
         NodeKind::PointCurve => TailStep::Through(curve_ops(node, image)),
-        NodeKind::HueSaturation => {
-            let bands = hue_bands(node, image);
-            TailStep::Through(if bands.iter().flatten().all(|v| *v == 0.0) { Vec::new() } else { vec![TailOp::HueSaturation { bands }] })
-        }
         NodeKind::Vignette => {
             let amount = param("amount");
             TailStep::Through(if amount == 0.0 {
@@ -2477,7 +2468,7 @@ fn compute(
             let values = src.data().as_chunks::<4>().0.iter().map(luma).collect();
             Ok(Value::Images(Arc::new(normals_map(src.width(), src.height(), values, param("strength"), param("smoothing"), node.toggle("flip_y", image)))))
         }
-        NodeKind::Source | NodeKind::TimelapseSource => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
+        NodeKind::Source => provider.image(image).map(Value::Images).map_err(EvalError::Provider),
         NodeKind::Timelapse => {
             let src = input_image(inputs, 0, id)?;
             let ev = node.timelapse().map_or(0.0, |t| t.exposure_offset(image));
@@ -2495,12 +2486,12 @@ fn compute(
         NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
         }
-        NodeKind::CaptureEv | NodeKind::Exposure => {
+        NodeKind::Exposure => {
             let src = input_image(inputs, 0, id)?;
             if let Some(values) = parameter_values(node, image, inputs, "ev", &src) {
                 return Ok(modified(&src, |img| ops::exposure_mapped(img, &values)));
             }
-            let ev = if node.kind == NodeKind::CaptureEv { param("delta") } else { param("ev") };
+            let ev = param("ev");
             Ok(if ev == 0.0 { Value::Images(src) } else { modified(&src, |img| ops::apply_gain(img, ev.exp2())) })
         }
         // Develop is computed by `Evaluator::compute_develop` (pre-tone cache), Layer by `Evaluator::eval_layer`.
@@ -2514,22 +2505,15 @@ fn compute(
             let maps = ops::DevelopControlMaps { highlights: h.as_deref(), shadows: s.as_deref(), whites: w.as_deref(), blacks: b.as_deref(), ..Default::default() };
             Ok(modified(&src, |img| ops::develop_local_tone_mapped(img, param("highlights"), param("shadows"), param("whites"), param("blacks"), &maps)))
         }
-        NodeKind::WhiteBalance => {
-            let src = input_image(inputs, 0, id)?;
-            let (temp, tint) = (param("temp"), param("tint"));
-            if temp == 0.0 && tint == 0.0 {
-                return Ok(Value::Images(src));
-            }
-            let m = color::to_f32(&color::white_balance_matrix(temp as f64, tint as f64));
-            Ok(modified(&src, |img| ops::apply_matrix(img, m)))
-        }
-        NodeKind::Saturation => {
-            // Presence: vibrance, then saturation (each optionally per pixel).
+        NodeKind::HueSaturation => {
+            // Colour: vibrance, saturation, then the six hue bands.
             let src = input_image(inputs, 0, id)?;
             let vib_map = parameter_values(node, image, inputs, "vibrance", &src);
-            let sat_map = parameter_values(node, image, inputs, "amount", &src);
-            let (vibrance, amount) = (param("vibrance"), param("amount"));
-            if vib_map.is_none() && sat_map.is_none() && vibrance == 0.0 && amount == 1.0 {
+            let sat_map = parameter_values(node, image, inputs, "saturation", &src);
+            let (vibrance, amount) = (param("vibrance"), param("saturation"));
+            let bands = hue_bands(node, image);
+            let bands_identity = bands.iter().flatten().all(|v| *v == 0.0);
+            if vib_map.is_none() && sat_map.is_none() && vibrance == 0.0 && amount == 1.0 && bands_identity {
                 return Ok(Value::Images(src));
             }
             Ok(modified(&src, |img| {
@@ -2541,6 +2525,7 @@ fn compute(
                     Some(v) => ops::saturation_mapped(img, v),
                     None => if amount != 1.0 { ops::saturation(img, amount) },
                 }
+                if !bands_identity { fx::hue_saturation(img, &bands); }
             }))
         }
         NodeKind::PixelSort => {
@@ -2601,22 +2586,6 @@ fn compute(
             }
             let radius_px = param("radius") / 1000.0 * long_edge(&src);
             Ok(Value::Images(Arc::new(ops::noise_reduction(&src, luma, chroma, radius_px))))
-        }
-        NodeKind::ToneCurve => {
-            let src = input_image(inputs, 0, id)?;
-            let (s, d, l, h) = (param("shadows"), param("darks"), param("lights"), param("highlights"));
-            if s == 0.0 && d == 0.0 && l == 0.0 && h == 0.0 {
-                return Ok(Value::Images(src));
-            }
-            Ok(modified(&src, |img| fx::tone_curve(img, s, d, l, h)))
-        }
-        NodeKind::HueSaturation => {
-            let src = input_image(inputs, 0, id)?;
-            let bands = hue_bands(node, image);
-            if bands.iter().flatten().all(|v| *v == 0.0) {
-                return Ok(Value::Images(src));
-            }
-            Ok(modified(&src, |img| fx::hue_saturation(img, &bands)))
         }
         NodeKind::Sharpen => {
             let src = input_image(inputs, 0, id)?;
@@ -2686,6 +2655,19 @@ fn compute(
         }
         NodeKind::PointCurve => {
             let src = input_image(inputs, 0, id)?;
+            if node.choice("curve_mode", image) == 1 {
+                let (s, d, l, h) = (param("shadows"), param("darks"), param("lights"), param("highlights"));
+                let names = ["shadows", "darks", "lights", "highlights"];
+                let maps = names.map(|key| parameter_values(node, image, inputs, key, &src));
+                if maps.iter().any(Option::is_some) {
+                    let defaults = [s, d, l, h];
+                    let count = src.data().len() / 4;
+                    let values: [Vec<f32>; 4] = std::array::from_fn(|i| maps[i].clone().unwrap_or_else(|| vec![defaults[i]; count]));
+                    return Ok(modified(&src, |img| fx::tone_curve_mapped(img, values.each_ref().map(Vec::as_slice))));
+                }
+                if s == 0.0 && d == 0.0 && l == 0.0 && h == 0.0 { return Ok(Value::Images(src)); }
+                return Ok(modified(&src, |img| fx::tone_curve(img, s, d, l, h)));
+            }
             let curves = curve_ops(node, image);
             if curves.is_empty() {
                 return Ok(Value::Images(src));
@@ -2952,7 +2934,7 @@ mod tests {
         let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let exp = g.add_node(NodeKind::Exposure, [200.0, 0.0]);
         let con = g.add_node(NodeKind::Contrast, [400.0, 0.0]);
-        let sat = g.add_node(NodeKind::Saturation, [600.0, 0.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [600.0, 0.0]);
         let out = g.add_node(NodeKind::Output, [800.0, 0.0]);
         for (a, b) in [(src, exp), (exp, con), (con, sat), (sat, out)] { g.connect(a, b, 0).unwrap(); }
         g.node_mut(exp).unwrap().set_param("ev", A, 1.0);
@@ -3039,7 +3021,7 @@ mod tests {
         let mut g = Graph::new();
         let src = add(&mut g, NodeKind::Source);
         let sp = add(&mut g, NodeKind::MetadataSplit);
-        let sat = add(&mut g, NodeKind::Saturation);
+        let sat = add(&mut g, NodeKind::HueSaturation);
         let out = add(&mut g, NodeKind::Output);
         g.connect(src, sp, 0).unwrap();
         g.connect_ports(sp, 1, sat, 0).unwrap();
@@ -3550,7 +3532,7 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0; 2]);
         let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
-        let sat = g.add_node(NodeKind::Saturation, [0.0; 2]);
+        let sat = g.add_node(NodeKind::HueSaturation, [0.0; 2]);
         let out = g.add_node(NodeKind::Output, [0.0; 2]);
         g.connect(src, exp, 0).unwrap();
         g.connect(exp, sat, 0).unwrap();
@@ -3589,10 +3571,29 @@ mod tests {
     }
 
     #[test]
+    fn exposure_modes_produce_identical_pixels_and_gain() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
+        g.connect(src, exp, 0).unwrap();
+        set(&mut g, exp, "ev", A, -0.75);
+        let p = TestProvider::default();
+        let edit = Evaluator::new().eval_image(&g, exp, A, &p, &CancelToken::new()).unwrap();
+        assert_eq!(g.capture_ev_delta(exp, A), 0.0);
+        set(&mut g, exp, "ev_mode", A, 1.0);
+        let capture = Evaluator::new().eval_image(&g, exp, A, &p, &CancelToken::new()).unwrap();
+        assert_eq!(g.capture_ev_delta(exp, A), -0.75);
+        for y in 0..64 { for x in 0..64 {
+            assert_eq!(edit.pixel(x, y), capture.pixel(x, y));
+        }}
+        assert_eq!(check_invariant(&g, exp, A, &p).ops, vec![TailOp::Gain((-0.75f32).exp2())]);
+    }
+
+    #[test]
     fn nodes_compose_in_graph_order() {
         let (mut g, [_, exp, sat, out]) = chain();
         set(&mut g, exp, "ev", A, 1.5);
-        set(&mut g, sat, "amount", A, 0.3);
+        set(&mut g, sat, "saturation", A, 0.3);
         let p = TestProvider::default();
         let mut ev = Evaluator::new();
         let res = ev.eval_image(&g, out, A, &p, &CancelToken::new()).unwrap();
@@ -3642,7 +3643,7 @@ mod tests {
         let (p, mut ev, c) = (TestProvider::default(), Evaluator::new(), CancelToken::new());
         ev.eval(&g, out, A, &p, &c).unwrap();
         let before = ev.misses();
-        set(&mut g, sat, "amount", A, 0.5);
+        set(&mut g, sat, "saturation", A, 0.5);
         ev.eval(&g, out, A, &p, &c).unwrap();
         // Saturation changed; Output sees a new input fingerprint. Source and Exposure stay cached.
         assert_eq!(ev.misses() - before, 2);
@@ -3669,6 +3670,26 @@ mod tests {
     }
 
     #[test]
+    fn relative_wb_matches_legacy_matrix_mid_chain() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let exposure = g.add_node(NodeKind::Exposure, [0.0; 2]);
+        let wb = g.add_node(NodeKind::Develop, [0.0; 2]);
+        g.connect(src, exposure, 0).unwrap();
+        g.connect(exposure, wb, 0).unwrap();
+        set(&mut g, exposure, "ev", A, 0.7);
+        set(&mut g, wb, "wb_relative", A, 1.0);
+        set(&mut g, wb, "shift_temp", A, 75.0);
+        set(&mut g, wb, "shift_tint", A, -40.0);
+        let (p, mut ev, c) = (TestProvider::default(), Evaluator::new(), CancelToken::new());
+        let input = ev.eval_image(&g, exposure, A, &p, &c).unwrap();
+        let mut expected = (*input).clone();
+        ops::apply_matrix(&mut expected, color::to_f32(&color::white_balance_matrix(75.0, -40.0)));
+        let actual = ev.eval_image(&g, wb, A, &p, &c).unwrap();
+        assert_eq!(*actual, expected);
+    }
+
+    #[test]
     fn identity_returns_same_arc() {
         let (g, [src, _, _, out]) = chain();
         let (p, mut ev, c) = (TestProvider::default(), Evaluator::new(), CancelToken::new());
@@ -3679,7 +3700,7 @@ mod tests {
         // White balance neutral and blur at 0 px are identities too.
         let mut g2 = Graph::new();
         let s2 = g2.add_node(NodeKind::Source, [0.0; 2]);
-        let wb = g2.add_node(NodeKind::WhiteBalance, [0.0; 2]);
+        let wb = g2.add_node(NodeKind::Develop, [0.0; 2]);
         let bl = g2.add_node(NodeKind::Blur, [0.0; 2]);
         g2.connect(s2, wb, 0).unwrap();
         g2.connect(wb, bl, 0).unwrap();
@@ -3913,7 +3934,7 @@ mod tests {
         let fa = g.add_node(NodeKind::MetadataFilter, [0.0; 2]);
         let fb = g.add_node(NodeKind::MetadataFilter, [0.0; 2]);
         let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
-        let sat = g.add_node(NodeKind::Saturation, [0.0; 2]);
+        let sat = g.add_node(NodeKind::HueSaturation, [0.0; 2]);
         let mg = g.add_node(NodeKind::Merge, [0.0; 2]);
         let out = g.add_node(NodeKind::Output, [0.0; 2]);
         g.connect(src, fa, 0).unwrap();
@@ -3928,7 +3949,7 @@ mod tests {
         set(&mut g, fb, "min", A, 500.0);
         set(&mut g, fb, "max", A, 3200.0);
         set(&mut g, exp, "ev", A, 1.0);
-        set(&mut g, sat, "amount", A, 0.2);
+        set(&mut g, sat, "saturation", A, 0.2);
         (g, fa, fb, exp, out)
     }
 
@@ -4032,7 +4053,7 @@ mod tests {
         let mut d = Graph::new();
         let src = d.add_node(NodeKind::Source, [0.0; 2]);
         let exp = d.add_node(NodeKind::Exposure, [0.0; 2]);
-        let sa = d.add_node(NodeKind::Saturation, [0.0; 2]);
+        let sa = d.add_node(NodeKind::HueSaturation, [0.0; 2]);
         let sb = d.add_node(NodeKind::Contrast, [0.0; 2]);
         let mg = d.add_node(NodeKind::Merge, [0.0; 2]);
         d.connect(src, exp, 0).unwrap();
@@ -4041,7 +4062,7 @@ mod tests {
         d.connect(sa, mg, 0).unwrap();
         d.connect(sb, mg, 1).unwrap();
         set(&mut d, exp, "ev", A, 1.0);
-        set(&mut d, sa, "amount", A, 0.5);
+        set(&mut d, sa, "saturation", A, 0.5);
         let (mut e1, mut e2) = (Evaluator::new(), Evaluator::new());
         e2.set_keep_intermediates(false);
         assert_eq!(*run(&d, mg, A, &p, &mut e1), *run(&d, mg, A, &p, &mut e2));
@@ -4088,7 +4109,7 @@ mod tests {
         let mut ev = Evaluator::new();
         for kind in [
             NodeKind::Develop,
-            NodeKind::ToneCurve,
+            NodeKind::PointCurve,
             NodeKind::HueSaturation,
             NodeKind::Sharpen,
             NodeKind::Vignette,
@@ -4157,7 +4178,8 @@ mod tests {
         let mut ev = Evaluator::new();
         let base = p.image(A).unwrap();
 
-        let (mut g, src, n) = one(NodeKind::ToneCurve);
+        let (mut g, src, n) = one(NodeKind::PointCurve);
+        set(&mut g, n, "curve_mode", A, 1.0);
         set(&mut g, n, "shadows", A, 0.4);
         set(&mut g, n, "lights", A, -0.3);
         let mut m = (*base).clone();
@@ -4355,7 +4377,7 @@ mod tests {
         let src = add(&mut g, NodeKind::Source);
         let sp = add(&mut g, NodeKind::MetadataSplit);
         let exp = add(&mut g, NodeKind::Exposure);
-        let sat = add(&mut g, NodeKind::Saturation);
+        let sat = add(&mut g, NodeKind::HueSaturation);
         let con = add(&mut g, NodeKind::Contrast);
         let mg = add(&mut g, NodeKind::Merge);
         let out = add(&mut g, NodeKind::Output);
@@ -4369,7 +4391,7 @@ mod tests {
         g.connect(mg, out, 0).unwrap();
         set_data(&mut g, sp, A, Some(ranges(&[("low", 50.0, 400.0), ("mid", 401.0, 1600.0)])));
         set(&mut g, exp, "ev", A, 1.0);
-        set(&mut g, sat, "amount", A, 0.2);
+        set(&mut g, sat, "saturation", A, 0.2);
         set(&mut g, con, "amount", A, 0.5);
         (g, sp, [exp, sat, con], out)
     }
@@ -4564,7 +4586,7 @@ mod tests {
 
     #[test]
     fn exposed_amount_matches_scalar_endpoints_and_invalidates() {
-        for kind in [NodeKind::Contrast, NodeKind::Saturation, NodeKind::Sharpen] {
+        for kind in [NodeKind::Contrast, NodeKind::HueSaturation, NodeKind::Sharpen] {
             let (mut g, _, effect) = one(kind);
             let map = add(&mut g, NodeKind::Generator);
             let width = if kind == NodeKind::Sharpen { 512 } else { 64 };
@@ -4576,14 +4598,15 @@ mod tests {
             *p.dims.lock().unwrap() = Some((width, 64));
             p.texture.store(true, Ordering::Relaxed);
             let mut ev = Evaluator::new();
-            let spec = kind.param_spec("amount").unwrap();
-            set(&mut g, effect, "amount", A, spec.default);
+            let key = if kind == NodeKind::HueSaturation { "saturation" } else { "amount" };
+            let spec = kind.param_spec(key).unwrap();
+            set(&mut g, effect, key, A, spec.default);
             let black = run(&g, effect, A, &p, &mut ev);
-            set(&mut g, effect, "amount", A, spec.max);
+            set(&mut g, effect, key, A, spec.max);
             let white = run(&g, effect, A, &p, &mut ev);
             assert!(black != white, "{kind:?}");
             // The slider stays at max: the map scales from no effect (black) to the slider (white).
-            let port = g.expose_parameter(effect, "amount", PortType::Images).unwrap();
+            let port = g.expose_parameter(effect, key, PortType::Images).unwrap();
             g.connect(map, effect, port).unwrap();
             let spatial = run(&g, effect, A, &p, &mut ev);
             for y in 0..64 {
@@ -4594,16 +4617,16 @@ mod tests {
             assert_ne!(spatial, white);
             // Lowering the slider lowers the white end: the map is intensity, not an absolute value.
             let half = spec.default + 0.5 * (spec.max - spec.default);
-            set(&mut g, effect, "amount", A, half);
+            set(&mut g, effect, key, A, half);
             let half_spatial = run(&g, effect, A, &p, &mut ev);
             g.remove_exposed_input(effect, port);
             let half_scalar = run(&g, effect, A, &p, &mut ev);
             for y in 0..64 {
                 for x in (width - width / 5)..width { assert_eq!(half_spatial.pixel(x, y), half_scalar.pixel(x, y), "{kind:?}"); }
             }
-            let port = g.expose_parameter(effect, "amount", PortType::Images).unwrap();
+            let port = g.expose_parameter(effect, key, PortType::Images).unwrap();
             g.connect(map, effect, port).unwrap();
-            set(&mut g, effect, "amount", A, spec.max);
+            set(&mut g, effect, key, A, spec.max);
             assert_eq!(ev.plan_tail(&g, effect, A, &p).unwrap().base, effect);
             let misses = ev.misses();
             set(&mut g, map, "gradient_reverse", A, 1.0);
@@ -4698,8 +4721,8 @@ mod tests {
             add(&mut g, NodeKind::Develop),
             add(&mut g, NodeKind::Exposure),
             add(&mut g, NodeKind::Contrast),
-            add(&mut g, NodeKind::Saturation),
-            add(&mut g, NodeKind::Saturation),
+            add(&mut g, NodeKind::HueSaturation),
+            add(&mut g, NodeKind::HueSaturation),
             add(&mut g, NodeKind::Output),
         ];
         for w in ids.windows(2) {
@@ -4732,7 +4755,7 @@ mod tests {
 
     #[test]
     fn bypassed_maps_pass_their_input_through_without_running_a_model() {
-        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange, NodeKind::Transform, NodeKind::LensManual, NodeKind::CaptureEv] {
+        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange, NodeKind::Transform, NodeKind::LensManual, NodeKind::Exposure] {
             let mut g = Graph::new();
             let src = g.add_node(NodeKind::Source, [0.0; 2]);
             let map = g.add_node(kind, [0.0; 2]);
@@ -4826,7 +4849,7 @@ mod tests {
         set(&mut g, exp, "ev", A, 1.0);
         set(&mut g, con, "amount", A, 0.4);
         set(&mut g, hs, "vibrance", A, 0.3);
-        set(&mut g, sat, "amount", A, 0.7);
+        set(&mut g, sat, "saturation", A, 0.7);
         set(&mut g, dev, "wb", A, 1.0);
         set(&mut g, dev, "temperature", A, 3200.0);
         let tp = plan(&g, out, A, &p);
@@ -4856,7 +4879,7 @@ mod tests {
             NodeKind::Exposure,
             NodeKind::Blur,
             NodeKind::Contrast,
-            NodeKind::Saturation,
+            NodeKind::HueSaturation,
             NodeKind::Output,
         ]
         .map(|k| add(&mut g, k));
@@ -4865,7 +4888,7 @@ mod tests {
         }
         set(&mut g, e1, "ev", A, 1.0);
         set(&mut g, con, "amount", A, 0.5);
-        set(&mut g, sat, "amount", A, 0.5);
+        set(&mut g, sat, "saturation", A, 0.5);
         let tp = check_invariant(&g, out, A, &p);
         assert_eq!(tp.base, blur);
         assert_eq!(tp.ops.len(), 2);
@@ -4896,10 +4919,10 @@ mod tests {
         let port = g.expose_parameter(masked_exp, "ev", PortType::Images).unwrap();
         g.connect(src, masked_exp, 0).unwrap();
         g.connect(mask, masked_exp, port).unwrap();
-        let sat = add(&mut g, NodeKind::Saturation);
+        let sat = add(&mut g, NodeKind::HueSaturation);
         g.connect(masked_exp, sat, 0).unwrap();
         set(&mut g, masked_exp, "ev", A, 1.0);
-        set(&mut g, sat, "amount", A, 0.5);
+        set(&mut g, sat, "saturation", A, 0.5);
         let tp = check_invariant(&g, sat, A, &p);
         assert_eq!((tp.base, tp.ops), (masked_exp, vec![TailOp::Saturation(0.5)]));
 
@@ -4959,10 +4982,10 @@ mod tests {
     fn all_ops_graph(g: &mut Graph) -> NodeId {
         let kinds = [
             NodeKind::Source,
-            NodeKind::Saturation,
-            NodeKind::WhiteBalance,
-            NodeKind::CaptureEv,
-            NodeKind::Saturation,
+            NodeKind::HueSaturation,
+            NodeKind::Develop,
+            NodeKind::Exposure,
+            NodeKind::HueSaturation,
             NodeKind::Develop,
             NodeKind::Contrast,
             NodeKind::Exposure,
@@ -4973,10 +4996,12 @@ mod tests {
             g.connect(w[0], w[1], 0).unwrap();
         }
         set(g, ids[1], "vibrance", A, -0.6);
-        set(g, ids[2], "temp", A, 40.0);
-        set(g, ids[2], "tint", A, -10.0);
-        set(g, ids[3], "delta", A, -0.7);
-        set(g, ids[4], "amount", A, 1.4);
+        set(g, ids[2], "wb_relative", A, 1.0);
+        set(g, ids[2], "shift_temp", A, 40.0);
+        set(g, ids[2], "shift_tint", A, -10.0);
+        set(g, ids[3], "ev", A, -0.7);
+        set(g, ids[3], "ev_mode", A, 1.0);
+        set(g, ids[4], "saturation", A, 1.4);
         set(g, ids[5], "wb", A, 1.0);
         set(g, ids[5], "temperature", A, 4300.0);
         set(g, ids[6], "amount", A, -0.3);
@@ -5045,7 +5070,7 @@ mod tests {
         g.node_mut(exp).unwrap().mode = rawgraph_core::Mode::Individual;
         set(&mut g, exp, "ev", A, 1.0);
         set(&mut g, exp, "ev", B, -2.0);
-        set(&mut g, sat, "amount", A, 0.5);
+        set(&mut g, sat, "saturation", A, 0.5);
         let (ta, tb, tc) = (check_invariant(&g, out, A, &p), check_invariant(&g, out, B, &p), check_invariant(&g, out, C, &p));
         assert_eq!(ta.ops, vec![TailOp::Gain(2.0), TailOp::Saturation(0.5)]);
         assert_eq!(tb.ops, vec![TailOp::Gain(0.25), TailOp::Saturation(0.5)]);
@@ -5071,7 +5096,7 @@ mod tests {
         let s = add(&mut g, NodeKind::Source);
         let gm = add(&mut g, NodeKind::Generator);
         let blur = add(&mut g, NodeKind::Blur);
-        let hs = add(&mut g, NodeKind::Saturation);
+        let hs = add(&mut g, NodeKind::HueSaturation);
         let con = add(&mut g, NodeKind::Contrast);
         let exp = add(&mut g, NodeKind::Exposure);
         g.connect(s, blur, 0).unwrap();
@@ -5095,9 +5120,9 @@ mod tests {
         // A crop in the middle changes the frame size; the tail still matches.
         let mut g = Graph::new();
         let (_, t) = cropped(&mut g);
-        let sat = add(&mut g, NodeKind::Saturation);
+        let sat = add(&mut g, NodeKind::HueSaturation);
         g.connect(t, sat, 0).unwrap();
-        set(&mut g, sat, "amount", A, 0.1);
+        set(&mut g, sat, "saturation", A, 0.1);
         let tp = check_invariant(&g, sat, A, &p);
         assert_eq!((tp.base, tp.ops), (t, vec![TailOp::Saturation(0.1)]));
 
@@ -5135,7 +5160,7 @@ mod tests {
         }
         // A required input missing further upstream is reported like eval does.
         let mut g3 = Graph::new();
-        let (sat, out) = (add(&mut g3, NodeKind::Saturation), add(&mut g3, NodeKind::Output));
+        let (sat, out) = (add(&mut g3, NodeKind::HueSaturation), add(&mut g3, NodeKind::Output));
         g3.connect(sat, out, 0).unwrap();
         assert_eq!(ev.plan_tail(&g3, out, A, &p).unwrap_err(), real.eval(&g3, out, A, &q, &c).unwrap_err());
         assert_eq!(p.calls(), 0, "plan_tail never calls provider.image()");
@@ -5148,7 +5173,7 @@ mod tests {
         // Source -> Develop -> Blur -> Exposure -> Saturation.
         let mut g = Graph::new();
         let [src, dev, blur, exp, sat] =
-            [NodeKind::Source, NodeKind::Develop, NodeKind::Blur, NodeKind::Exposure, NodeKind::Saturation].map(|k| add(&mut g, k));
+            [NodeKind::Source, NodeKind::Develop, NodeKind::Blur, NodeKind::Exposure, NodeKind::HueSaturation].map(|k| add(&mut g, k));
         for (a, b) in [(src, dev), (dev, blur), (blur, exp), (exp, sat)] {
             g.connect(a, b, 0).unwrap();
         }
@@ -5158,7 +5183,7 @@ mod tests {
 
         // Tail parameters: no change, so nothing is re-uploaded.
         set(&mut g, exp, "ev", A, 2.0);
-        set(&mut g, sat, "amount", A, 0.3);
+        set(&mut g, sat, "saturation", A, 0.3);
         let tp = plan(&g, sat, A, &p);
         assert_eq!(tp.base_fingerprint, fp0);
         assert_eq!(tp.base, blur);
@@ -5201,7 +5226,7 @@ mod tests {
         g.disconnect(sat, 0);
         g.connect(blur, sat, 0).unwrap();
         set(&mut g, exp, "ev", A, 1.0);
-        set(&mut g, sat, "amount", A, 0.4);
+        set(&mut g, sat, "saturation", A, 0.4);
         let (mut ev, c) = (Evaluator::new(), CancelToken::new());
 
         let tp = ev.plan_tail(&g, out, A, &p).unwrap();
@@ -5214,7 +5239,7 @@ mod tests {
         assert_eq!(ev.misses(), misses);
         assert!(Arc::ptr_eq(&first, &again));
         // A tail change: same fingerprint, still cached.
-        set(&mut g, sat, "amount", A, 0.9);
+        set(&mut g, sat, "saturation", A, 0.9);
         let tp2 = ev.plan_tail(&g, out, A, &p).unwrap();
         assert_eq!(tp2.base_fingerprint, tp.base_fingerprint);
         assert!(Arc::ptr_eq(&first, &ev.eval_base(&g, &tp2, A, &p, &c).unwrap()));
@@ -5478,7 +5503,7 @@ mod tests {
         };
         let mut expect = (*base).clone();
         fx::tone_curve(&mut expect, 0.3, -0.2, 0.1, -0.4);
-        assert_eq!(*eval(&[(NodeKind::ToneCurve, &[("shadows", 0.3), ("darks", -0.2), ("lights", 0.1), ("highlights", -0.4)])]), expect);
+        assert_eq!(*eval(&[(NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.3), ("darks", -0.2), ("lights", 0.1), ("highlights", -0.4)])]), expect);
 
         let params: Vec<(String, f32)> = [("red", 0.0f32), ("yellow", 0.0), ("green", 0.0), ("cyan", 0.0), ("blue", 0.0), ("magenta", 0.0)]
             .iter()
@@ -5497,6 +5522,14 @@ mod tests {
         let mut expect = (*base).clone();
         fx::hue_saturation(&mut expect, &bands);
         assert_eq!(*eval(&[(NodeKind::HueSaturation, &refs)]), expect);
+
+        let mut combined = refs.clone();
+        combined.extend([("vibrance", 0.45), ("saturation", 1.3)]);
+        let mut expect = (*base).clone();
+        fx::vibrance(&mut expect, 0.45);
+        ops::saturation(&mut expect, 1.3);
+        fx::hue_saturation(&mut expect, &bands);
+        assert_eq!(*eval(&[(NodeKind::HueSaturation, &combined)]), expect);
 
         let mut expect = (*base).clone();
         fx::vignette(&mut expect, -0.6, 0.4, 0.3);
@@ -5521,7 +5554,7 @@ mod tests {
     fn new_kinds_identity_short_circuits() {
         let p = TestProvider::default();
         let (mut ev, c) = (Evaluator::new(), CancelToken::new());
-        for kind in [NodeKind::ColorWheels, NodeKind::Clarity, NodeKind::ToneCurve, NodeKind::HueSaturation, NodeKind::Vignette, NodeKind::PointCurve] {
+        for kind in [NodeKind::ColorWheels, NodeKind::Clarity, NodeKind::PointCurve, NodeKind::HueSaturation, NodeKind::Vignette, NodeKind::PointCurve] {
             let (g, src, n) = one(kind);
             let (s, r) = (ev.eval_image(&g, src, A, &p, &c).unwrap(), ev.eval_image(&g, n, A, &p, &c).unwrap());
             assert!(Arc::ptr_eq(&s, &r), "{kind:?}");
@@ -5538,7 +5571,7 @@ mod tests {
     fn plan_shapes_of_the_new_tail_kinds() {
         let p = TestProvider::default();
         // Neutral defaults contribute nothing (BlackWhite has no neutral case).
-        for kind in [NodeKind::ColorWheels, NodeKind::ToneCurve, NodeKind::PointCurve, NodeKind::HueSaturation, NodeKind::Vignette] {
+        for kind in [NodeKind::ColorWheels, NodeKind::PointCurve, NodeKind::PointCurve, NodeKind::HueSaturation, NodeKind::Vignette] {
             let (g, ids, out) = build(&[(kind, &[])]);
             let tp = check_invariant(&g, out, A, &p);
             assert_eq!((tp.base, tp.ops.len()), (ids[0], 0), "{kind:?}");
@@ -5549,7 +5582,7 @@ mod tests {
         let tp = check_invariant(&g, out, A, &p);
         assert_eq!(tp.ops, vec![TailOp::Cdl { slope: cdl.slope, offset: cdl.offset, power: cdl.power }]);
         // ToneCurve.
-        let (g, _, out) = build(&[(NodeKind::ToneCurve, &[("shadows", 0.2), ("highlights", -0.1)])]);
+        let (g, _, out) = build(&[(NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.2), ("highlights", -0.1)])]);
         let tp = check_invariant(&g, out, A, &p);
         assert_eq!(tp.ops, vec![TailOp::ToneCurve { shadows: 0.2, darks: 0.0, lights: 0.0, highlights: -0.1 }]);
         // PointCurve with a channel.
@@ -5579,7 +5612,7 @@ mod tests {
         assert_eq!(plan(&g, out, A, &p).ops.len(), 1);
         // Clarity and an ISO-adaptive NoiseReduction end the tail.
         for kind in [NodeKind::Clarity, NodeKind::NoiseReduction] {
-            let (g, ids, out) = build(&[(kind, &[]), (NodeKind::ToneCurve, &[("lights", 0.3)])]);
+            let (g, ids, out) = build(&[(kind, &[]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("lights", 0.3)])]);
             let tp = check_invariant(&g, out, A, &p);
             assert_eq!((tp.base, tp.ops.len()), (ids[1], 1), "{kind:?}");
         }
@@ -5599,29 +5632,29 @@ mod tests {
             // 1: just CDL
             vec![(NodeKind::ColorWheels, WHEELS)],
             // 2: old and new mixed
-            vec![(NodeKind::Exposure, &[("ev", 1.0)][..]), (NodeKind::ColorWheels, WHEELS), (NodeKind::ToneCurve, &[("shadows", 0.4), ("darks", -0.3), ("lights", 0.2), ("highlights", -0.5)]), (NodeKind::Saturation, &[("amount", 0.6)])],
+            vec![(NodeKind::Exposure, &[("ev", 1.0)][..]), (NodeKind::ColorWheels, WHEELS), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.4), ("darks", -0.3), ("lights", 0.2), ("highlights", -0.5)]), (NodeKind::HueSaturation, &[("saturation", 0.6)])],
             // 3: develop + hue/sat + vignette
             vec![(NodeKind::Develop, &[]), (NodeKind::HueSaturation, &all_bands), (NodeKind::Vignette, &[("amount", -0.7), ("midpoint", 0.35), ("feather", 0.45)])],
             // 4: base in the middle
-            vec![(NodeKind::Blur, &[("radius", 6.0)]), (NodeKind::ToneCurve, &[("shadows", 0.5), ("highlights", -0.2)]), (NodeKind::Vignette, &[("amount", 0.6), ("midpoint", 0.5), ("feather", 0.5)])],
+            vec![(NodeKind::Blur, &[("radius", 6.0)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.5), ("highlights", -0.2)]), (NodeKind::Vignette, &[("amount", 0.6), ("midpoint", 0.5), ("feather", 0.5)])],
             // 5: black and white then vignette and cdl
             vec![(NodeKind::Blur, &[("radius", 3.0)]), (NodeKind::BlackWhite, &[("red", 0.3), ("green", 0.59), ("blue", 0.11)]), (NodeKind::Vignette, &[("amount", -0.4)]), (NodeKind::ColorWheels, &[("gamma", -0.3), ("gain_b", 0.5)])],
             // 6: everything
             vec![
-                (NodeKind::WhiteBalance, &[("temp", 0.3), ("tint", -0.2)]),
-                (NodeKind::Saturation, &[("amount", 1.4)]),
+                (NodeKind::Develop, &[("wb_relative", 1.0), ("shift_temp", 0.3), ("shift_tint", -0.2)]),
+                (NodeKind::HueSaturation, &[("saturation", 1.4)]),
                 (NodeKind::ColorWheels, WHEELS),
                 (NodeKind::HueSaturation, &all_bands),
                 (NodeKind::Contrast, &[("amount", 0.3)]),
-                (NodeKind::Saturation, &[("vibrance", -0.3)]),
+                (NodeKind::HueSaturation, &[("vibrance", -0.3)]),
                 (NodeKind::BlackWhite, &[("red", 0.2), ("green", 0.7), ("blue", 0.1)]),
             ],
             // 7: clarity as base, then tail
             vec![(NodeKind::Clarity, &[("clarity", 0.5), ("texture", 0.3)]), (NodeKind::ColorWheels, WHEELS), (NodeKind::Vignette, &[("amount", 0.5)])],
             // 8: iso adaptive noise reduction as base
-            vec![(NodeKind::NoiseReduction, &[("luma", 0.4), ("chroma", 0.3), ("iso_adaptive", 1.0)]), (NodeKind::ToneCurve, &[("darks", 0.4)]), (NodeKind::Vignette, &[("amount", -0.3)])],
+            vec![(NodeKind::NoiseReduction, &[("luma", 0.4), ("chroma", 0.3), ("iso_adaptive", 1.0)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("darks", 0.4)]), (NodeKind::Vignette, &[("amount", -0.3)])],
             // 9: sharpen, transform (crop changes the frame) then vignette
-            vec![(NodeKind::Transform, &[("left", 0.1), ("right", 0.8), ("top", 0.2), ("bottom", 0.9)]), (NodeKind::Vignette, &[("amount", -0.8)]), (NodeKind::ToneCurve, &[("lights", -0.4)])],
+            vec![(NodeKind::Transform, &[("left", 0.1), ("right", 0.8), ("top", 0.2), ("bottom", 0.9)]), (NodeKind::Vignette, &[("amount", -0.8)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("lights", -0.4)])],
         ] {
             let (g, _, out) = build(&specs);
             graphs.push((g, out));
@@ -5643,7 +5676,7 @@ mod tests {
 
         // Individual mode: A and B carry different values, each equals its own evaluation.
         let (mut g, ids, out) = build(&[
-            (NodeKind::ToneCurve, &[("shadows", 0.4)]),
+            (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.4)]),
             (NodeKind::ColorWheels, &[("gain", 0.3)]),
             (NodeKind::HueSaturation, &[]),
             (NodeKind::Vignette, &[("amount", 0.4)]),
@@ -5670,7 +5703,7 @@ mod tests {
         let (mut g, ids, out) = build(&[
             (NodeKind::Blur, &[("radius", 4.0)]),
             (NodeKind::ColorWheels, &[]),
-            (NodeKind::ToneCurve, &[]),
+            (NodeKind::PointCurve, &[("curve_mode", 1.0)]),
             (NodeKind::PointCurve, &[]),
             (NodeKind::HueSaturation, &[]),
             (NodeKind::Vignette, &[]),
@@ -6302,7 +6335,7 @@ mod tests {
             (NodeKind::Blur, &[("radius", 20.0)]),
             (NodeKind::NoiseReduction, &[("luma", 0.3)]),
             (NodeKind::Sharpen, &[("amount", 1.0), ("radius", 5.0)]),
-            (NodeKind::Saturation, &[("amount", 1.2)]),
+            (NodeKind::HueSaturation, &[("saturation", 1.2)]),
         ]);
         let tp = check_invariant_gpu(&g, out, A, &p);
         assert_eq!(tp.base, ids[2]);

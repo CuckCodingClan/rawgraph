@@ -355,7 +355,7 @@ pub fn export_frame(graph: &Graph, node: NodeId, image: ImageId, buf: &rawgraph_
 
 /// "JPEG 92 %, 2048 px" for a lossy format with a real roundtrip.
 fn codec_summary(spec: &rawgraph_core::ExportSpec) -> Option<String> {
-    use rawgraph_core::{ExportFileFormat as F, ExportSize};
+    use rawgraph_core::ExportFileFormat as F;
     let lossy = matches!(spec.format, F::Jpeg | F::Webp | F::Heic) && !(spec.format == F::Webp && spec.webp_lossless);
     let mut parts = Vec::new();
     if lossy {
@@ -363,10 +363,8 @@ fn codec_summary(spec: &rawgraph_core::ExportSpec) -> Option<String> {
     } else {
         parts.push(spec.format.label().to_owned());
     }
-    match spec.size {
-        ExportSize::LongEdge(n) => parts.push(format!("{n} px")),
-        ExportSize::Percent(p) if p < 100.0 => parts.push(format!("{p:.0} %")),
-        _ => {}
+    if let Some(s) = crate::export_nodes::size_label(spec.size) {
+        parts.push(s);
     }
     Some(parts.join(", "))
 }

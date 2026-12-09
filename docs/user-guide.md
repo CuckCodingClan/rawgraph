@@ -113,7 +113,7 @@ the CPU for that frame; the status bar then says why.
 
 | Node | On the GPU | Notes |
 | --- | --- | --- |
-| Capture EV, Exposure, White Balance, Saturation, Contrast, Highlights / Shadows, Color Wheels, Tone Curve, Curves (all channels), Hue / Saturation, Vignette, Black & White | pointwise tail, fused into **one pass** | without a connected control map |
+| Exposure, White Balance, Saturation, Contrast, Highlights / Shadows, Color Wheels, Tone Curve, Curves (all channels), Hue / Saturation, Vignette, Black & White | pointwise tail, fused into **one pass** | without a connected control map |
 | Develop (exposure, contrast, vibrance, saturation, Legacy tone, white/black, dynamic) | pointwise tail | the base part (white balance) is the cached CPU base |
 | Develop **Lights / Shadows / White / Black** (non-Legacy local tone) | neighbourhood node | the 512 px guided-filter grid is estimated on the CPU from the base with the exposure gain applied, cached by an id (16 grids, kept across images and also estimated for the neighbours that are preloaded) and uploaded once; the per-pixel part runs on the GPU. Dragging Lights, Shadows, White, Black, Contrast or Saturation re-runs the GPU chain but not the CPU estimate; changing Exposure or the base re-estimates the grid |
 | Filter: Gaussian and Box, low and high pass | neighbourhood node | separable passes; radii from 16 px on use the same box-downscaled approximation as the CPU |
@@ -192,6 +192,10 @@ benchmark. The GPU tail (pointwise and neighbourhood operations) has no per-node
 base or Develop pre-tone base may not appear. Turning the option off disables the
 per-node timing clocks. Overlay, histogram, and scope work is not included.
 
+## Build number and About
+
+The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, short commit). Click it, or choose **About RawGraph** in the app menu, to open the About dialog with the full commit, branch, commit date, build type and platform. Each row has a copy button, **Copy all** copies every line, and Esc closes the dialog. Quote it when reporting a problem.
+
 ## Panel buttons
 
 The right end of the menu bar has four toggle buttons: **Gallery**, **Scopes**, **Metadata** and **Controls** (the node's parameters, formerly called the Inspector). A button is bright while its panel is open; a click opens or closes it, and a closed panel gives its space back. The buttons never move.
@@ -251,7 +255,7 @@ Choose a display under **View → Clean feed display**, before or while it is op
 (see Workspaces above for how a missing display is handled). Placement depends on the
 OS/window manager; verify it on your display setup, especially on Wayland.
 
-Drop a folder onto the graph to create a Source there and scan that folder. The ghost wire previews the nearest compatible input within about 0.6 of a card width of the ghost's output (the reach scales with zoom, like the cards). If the input accepts multiple Sources, dropping adds a wire alongside the existing ones. Occupied single-connection inputs are skipped. One Undo restores the previous graph. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
+Drop a folder onto the graph to create a Source there and scan that folder. The ghost wire previews the nearest compatible input within about 0.6 of a card width of the ghost's output (the reach scales with zoom, like the cards). If the input accepts multiple Sources, dropping adds a wire alongside the existing ones. Occupied single-connection inputs are skipped. One Undo restores the previous graph. In the Slint app, dragging folders or files from the file manager over the graph shows a ghost Source card under the cursor with a preview wire to the input it would connect to; dropping creates the Source and connects it (one Undo step), and a drop outside the graph creates it unconnected. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
 
 ## Multiple image inputs
 
@@ -571,10 +575,9 @@ The viewer's "ACES 2.0" tone is the ACES 2.0 SDR Output Transform (100 nit, Rec.
 Two nodes turn a folder of interval shots into a timelapse sequence. They only prepare the sequence and
 the edits; there is no video export yet.
 
-**Timelapse Source** works like Source (same folder choice, same "Include subfolders" option) but lists
-its images in capture-time order. **Timelapse** takes one input, which must come from a Timelapse Source
-(directly or through other nodes); anything else is reported as a problem on the node. Put the edit
-nodes (Exposure, White Balance, ...) behind it.
+**Source** offers an Order choice: File name (default) or Capture time. **Timelapse** accepts any
+image collection and always sorts it by capture time, with missing times last and image IDs breaking ties.
+Put the edit nodes (Exposure, White Balance, ...) behind it.
 
 What the Timelapse node does:
 

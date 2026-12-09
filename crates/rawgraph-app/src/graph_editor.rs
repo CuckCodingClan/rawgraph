@@ -2108,7 +2108,7 @@ mod tests {
         g.connect(exp, b, 0).unwrap();
         g.connect(a, c, 0).unwrap();
         g.connect(b, c, 1).unwrap();
-        let ins = g.add_node(NodeKind::Saturation, [insert_x, 400.0]);
+        let ins = g.add_node(NodeKind::HueSaturation, [insert_x, 400.0]);
         (g, src, exp, a, c, ins)
     }
 
@@ -2763,9 +2763,9 @@ mod tests {
             assert!(kinds.iter().all(|k| k.category() == *cat));
         }
         let develop = groups.iter().find(|(g, _)| *g == "Develop").unwrap();
-        assert_eq!(develop.1, vec![NodeKind::CaptureEv, NodeKind::Develop, NodeKind::DevelopTone]);
+        assert_eq!(develop.1, vec![NodeKind::Develop]);
         let tone: Vec<NodeKind> = groups.iter().find(|(g, _)| *g == "Tone").unwrap().1.clone();
-        assert!(tone.contains(&NodeKind::Exposure) && tone.contains(&NodeKind::ToneCurve));
+        assert!(tone.contains(&NodeKind::Exposure) && tone.contains(&NodeKind::PointCurve) && tone.contains(&NodeKind::DevelopTone));
         let generators = &groups.iter().find(|(g, _)| *g == "Generators").unwrap().1;
         assert_eq!(generators.len(), 5);
         for kind in [NodeKind::Generator, NodeKind::Draw, NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange] {
@@ -2787,7 +2787,7 @@ mod tests {
         }
         let rows = summary_rows(g.node(id).unwrap(), ImageId(1));
         assert_eq!(rows.len(), 5);
-        assert!(rows[4].0.starts_with('\u{2026}') && rows[4].0.contains("+14"));
+        assert!(rows[4].0.starts_with('\u{2026}') && rows[4].0.contains("+16"));
     }
 
     #[test]
@@ -2817,7 +2817,7 @@ mod tests {
         for i in 0..4 {
             assert!(builtin_input_port([0.0, 0.0], i).y < size.y);
         }
-        assert!(node_size(NodeKind::MetadataFilter).y > node_size(NodeKind::CaptureEv).y);
+        assert!(node_size(NodeKind::MetadataFilter).y > node_size(NodeKind::Dehaze).y);
     }
 
     #[test]
@@ -3300,7 +3300,7 @@ mod tests {
     /// Source -> Exposure -> Contrast -> Saturation -> Output in a row, 300 apart.
     fn chain_graph() -> (Graph, [NodeId; 5]) {
         let mut g = Graph::new();
-        let kinds = [NodeKind::Source, NodeKind::Exposure, NodeKind::Contrast, NodeKind::Saturation, NodeKind::Output];
+        let kinds = [NodeKind::Source, NodeKind::Exposure, NodeKind::Contrast, NodeKind::HueSaturation, NodeKind::Output];
         let ids: Vec<NodeId> = kinds.iter().enumerate().map(|(i, k)| g.add_node(*k, [i as f32 * 300.0, 40.0 + i as f32 * 8.0])).collect();
         for w in ids.windows(2) {
             g.connect(w[0], w[1], 0).unwrap();

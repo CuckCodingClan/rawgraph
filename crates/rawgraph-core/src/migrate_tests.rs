@@ -65,6 +65,184 @@ fn consumer_doc(consumer: &str, params: Value, masks: Vec<Value>, edges: &[(u64,
 }
 
 #[test]
+fn catalog_migrates_capture_ev_values_and_derived_exposure() {
+    let mut capture = node(2, "CaptureEv", json!({"delta": 1.25}));
+    capture["mode"] = json!("Individual");
+    capture["individual"] = json!({"1": {"delta": -0.75}});
+    let text = doc_v(6, vec![node(1, "Source", json!({})), capture, node(3, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (mut g, notes) = load(&text);
+    assert_eq!(n(&g, 2).kind, NodeKind::Exposure);
+    assert_eq!(n(&g, 2).choice("ev_mode", A), 1);
+    assert_eq!(n(&g, 2).choice("ev_mode", ImageId(2)), 1);
+    assert_eq!(n(&g, 2).param("ev", A), -0.75);
+    assert_eq!(g.capture_ev_delta(NodeId(3), A), -0.75);
+    assert_eq!(g.capture_ev_delta(NodeId(3), ImageId(2)), 1.25);
+    assert_eq!(notes, ["Node 2 \"Capture EV\" became \"Exposure\" (Capture correction)"]);
+    assert_eq!(g.expose_parameter(NodeId(2), "ev", PortType::Images).unwrap(), 1);
+}
+
+#[test]
+fn catalog_migrates_capture_ev_subgraph_publication() {
+    let mut doc = json!({"format_version": 5, "nodes": [
+        {"kind": "CaptureEv", "all": {"delta": 2.0}},
+        {"kind": "Group", "group": {"published": [{"node": 0, "param": "delta"}]}}
+    ]});
+    let notes = crate::migrate::migrate_subgraph(&mut doc).unwrap();
+    assert_eq!(doc["nodes"][0]["all"]["ev"], 2.0);
+    assert_eq!(doc["nodes"][1]["group"]["published"][0]["param"], "ev");
+    assert_eq!(notes, ["Node 0 \"Capture EV\" became \"Exposure\" (Capture correction)"]);
+}
+
+#[test]
+fn catalog_migrates_presence_all_individual_and_input() {
+    let mut presence = node(2, "Saturation", json!({"vibrance": 0.4, "amount": 1.5}));
+    presence["mode"] = json!("Individual");
+    presence["individual"] = json!({"1": {"amount": 0.7}});
+    presence["exposed_inputs"] = json!([{"parameter": "amount", "ty": "Images"}]);
+    let text = doc_v(6, vec![node(1, "Source", json!({})), presence, node(3, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (g, notes) = load(&text);
+    let colour = n(&g, 2);
+    assert_eq!(colour.kind, NodeKind::HueSaturation);
+    assert_eq!(colour.param("vibrance", A), 0.4);
+    assert_eq!(colour.param("saturation", A), 0.7);
+    assert_eq!(colour.param("saturation", ImageId(2)), 1.5);
+    assert_eq!(exposed(&g, 2), ["saturation"]);
+    assert_eq!(notes, ["Node 2 \"Presence\" became \"Colour\""]);
+}
+
+#[test]
+fn catalog_migrates_published_presence_parameter() {
+    let mut g = Graph::new();
+    let colour = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
+    let group = g.group_nodes(&[colour], "Group").unwrap();
+    g.publish_param(group, colour, "saturation", Some("Saturation")).unwrap();
+    let mut doc: Value = serde_json::from_str(&g.to_json()).unwrap();
+    doc["format_version"] = json!(6);
+    doc["nodes"][colour.0.to_string()]["kind"] = json!("Saturation");
+    doc["nodes"][group.0.to_string()]["group"]["published"][0]["param"] = json!("amount");
+    let (loaded, notes) = load(&doc.to_string());
+    let published = &loaded.node(group).unwrap().group().unwrap().published[0];
+    assert_eq!(published.param.as_deref(), Some("saturation"));
+    assert_eq!(published.label, "Saturation");
+    assert_eq!(notes, [format!("Node {} \"Presence\" became \"Colour\"", colour.0)]);
+}
+
+#[test]
+fn catalog_migrates_subgraph_group_publication() {
+    let mut g = Graph::new();
+    let colour = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
+    let group = g.group_nodes(&[colour], "Group").unwrap();
+    g.publish_param(group, colour, "saturation", Some("Saturation")).unwrap();
+    let sub = g.extract_subgraph(&[group]);
+    let mut doc: Value = serde_json::from_str(&sub.to_json()).unwrap();
+    doc["format_version"] = json!(5);
+    let nodes = doc["nodes"].as_array_mut().unwrap();
+    let index = nodes.iter().position(|n| n["kind"] == "HueSaturation").unwrap();
+    nodes[index]["kind"] = json!("Saturation");
+    for node in nodes.iter_mut() {
+        if let Some(entries) = node.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) {
+            for entry in entries { entry["param"] = json!("amount"); }
+        }
+    }
+    let (loaded, notes) = Subgraph::from_json_with_notes(&doc.to_string()).unwrap();
+    assert_eq!(notes.len(), 1);
+    let mut target = Graph::new();
+    let ids = target.insert_subgraph(&loaded, [0.0, 0.0]);
+    let published = &target.node(ids[0]).unwrap().group().unwrap().published[0];
+    assert_eq!(published.param.as_deref(), Some("saturation"));
+}
+
+#[test]
+fn catalog_migrates_relative_white_balance_individual_values() {
+    let mut wb = node(2, "WhiteBalance", json!({"temp": 40.0, "tint": -20.0}));
+    wb["mode"] = json!("Individual");
+    wb["individual"] = json!({"1": {"tint": 30.0}});
+    let text = doc_v(6, vec![node(1, "Source", json!({})), wb, node(3, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (g, notes) = load(&text);
+    let wb = n(&g, 2);
+    assert_eq!(wb.kind, NodeKind::Develop);
+    assert!(wb.toggle("wb_relative", A));
+    assert_eq!(wb.param("shift_temp", A), 40.0);
+    assert_eq!(wb.param("shift_tint", A), 30.0);
+    assert_eq!(wb.param("shift_tint", ImageId(2)), -20.0);
+    assert!(notes.iter().any(|n| n == "Node 2 \"WB Shift (relative)\" became \"White Balance\" (Relative)"));
+    assert!(has_edge(&g, 1, 2, 0) && has_edge(&g, 2, 3, 0));
+}
+
+#[test]
+fn catalog_migrates_timelapse_source_graph_and_subgraph() {
+    let source = with(node(1, "TimelapseSource", json!({"subfolders": 0.0})), "data", json!({"Folder": "C:/photos"}));
+    let text = doc_v(6, vec![source, node(2, "Timelapse", json!({}))], &[(1, 0, 2, 0)]);
+    let (g, notes) = load(&text);
+    assert_eq!(n(&g, 1).kind, NodeKind::Source);
+    assert_eq!(n(&g, 1).choice("order", A), 1);
+    assert!(!n(&g, 1).toggle("subfolders", A));
+    assert_eq!(n(&g, 1).data(A), Some(&NodeData::Folder("C:/photos".into())));
+    assert!(has_edge(&g, 1, 2, 0));
+    assert_eq!(notes, ["Node 1 \"Timelapse Source\" became \"Source\" (order: capture time)"]);
+    let (again, notes) = load(&g.to_json());
+    assert!(notes.is_empty());
+    assert_eq!(n(&again, 1).choice("order", A), 1);
+
+    let mut doc = json!({"format_version": 5, "nodes": [{"kind": "TimelapseSource", "all": {"subfolders": 0}, "data": {"Folder": "C:/photos"}}]});
+    let notes = crate::migrate::migrate_subgraph(&mut doc).unwrap();
+    assert_eq!(doc["nodes"][0]["kind"], "Source");
+    assert_eq!(doc["nodes"][0]["all"]["order"], 1.0);
+    assert_eq!(doc["nodes"][0]["all"]["subfolders"], 0);
+    assert_eq!(doc["nodes"][0]["data"]["Folder"], "C:/photos");
+    assert_eq!(notes, ["Node 0 \"Timelapse Source\" became \"Source\" (order: capture time)"]);
+}
+
+#[test]
+fn catalog_migrates_parametric_curve_with_individual_and_exposure() {
+    let mut curve = node(2, "ToneCurve", json!({"shadows": 0.4, "darks": -0.2, "lights": 0.1, "highlights": -0.3}));
+    curve["mode"] = json!("Individual");
+    curve["individual"] = json!({"1": {"darks": 0.7}});
+    curve["exposed_inputs"] = json!([{"parameter": "shadows", "ty": "Images"}]);
+    let text = doc_v(6, vec![node(1, "Source", json!({})), curve, node(3, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (g, notes) = load(&text);
+    let c = n(&g, 2);
+    assert_eq!(c.kind, NodeKind::PointCurve);
+    assert_eq!(c.choice("curve_mode", A), 1);
+    assert_eq!(c.param("shadows", A), 0.4);
+    assert_eq!(c.param("darks", A), 0.7);
+    assert_eq!(c.param("darks", ImageId(2)), -0.2);
+    assert_eq!(exposed(&g, 2), ["shadows"]);
+    assert!(has_edge(&g, 1, 2, 0) && has_edge(&g, 2, 3, 0));
+    assert_eq!(notes, ["Node 2 \"Parametric Curve\" became \"Curves\" (Parametric tab)"]);
+}
+
+#[test]
+fn catalog_migrates_wb_subgraph_publications() {
+    let mut doc = json!({"format_version": 5, "nodes": [
+        {"kind": "WhiteBalance", "all": {"temp": 12.0, "tint": -8.0}},
+        {"kind": "Group", "group": {"published": [
+            {"node": 0, "param": "temp"}, {"node": 0, "param": "tint"}
+        ]}}
+    ]});
+    let notes = crate::migrate::migrate_subgraph(&mut doc).unwrap();
+    assert_eq!(doc["nodes"][0]["all"]["shift_temp"], 12.0);
+    assert_eq!(doc["nodes"][0]["all"]["shift_tint"], -8.0);
+    assert_eq!(doc["nodes"][1]["group"]["published"][0]["param"], "shift_temp");
+    assert_eq!(doc["nodes"][1]["group"]["published"][1]["param"], "shift_tint");
+    assert_eq!(notes, ["Node 0 \"WB Shift (relative)\" became \"White Balance\" (Relative)"]);
+}
+
+#[test]
+fn catalog_migrates_subgraph_array_and_preserves_group_publications() {
+    let mut doc = json!({"format_version": 5, "nodes": [
+        {"kind": "ToneCurve", "all": {"lights": 0.3}, "individual": {"1": {"lights": -0.5}}},
+        {"kind": "Group", "group": {"published": [{"label": "Lights", "node": 0, "param": "lights"}]}}
+    ]});
+    let notes = crate::migrate::migrate_subgraph(&mut doc).unwrap();
+    assert_eq!(doc["nodes"][0]["kind"], "PointCurve");
+    assert_eq!(doc["nodes"][0]["all"]["curve_mode"], 1.0);
+    assert_eq!(doc["nodes"][0]["individual"]["1"]["lights"], -0.5);
+    assert_eq!(doc["nodes"][1]["group"]["published"][0]["param"], "lights");
+    assert_eq!(notes, ["Node 0 \"Parametric Curve\" became \"Curves\" (Parametric tab)"]);
+}
+
+#[test]
 fn gradient_mask_becomes_a_linear_data_generator_on_the_consumers_frame() {
     let mask = node(3, "GradientMask", json!({"angle": 30.0, "center": 0.4, "width": 0.6}));
     let (g, notes) = load(&consumer_doc("Exposure", json!({"ev": 1.0}), vec![mask], &[(3, 0, 2, 1)]));
@@ -108,8 +286,13 @@ fn every_old_mask_port_becomes_an_exposed_input_of_the_same_parameter() {
         let source = if param == "direction" { node(3, "Source", json!({})) } else { node(3, "GradientMask", json!({})) };
         let nodes = vec![node(1, "Source", json!({})), node(2, kind, json!({})), node(9, "Output", json!({})), source];
         let (g, notes) = load(&doc(nodes, &[(1, 0, 2, 0), (2, 0, 9, 0), (3, 0, 2, port)]));
-        assert!(notes.is_empty(), "{kind} {param}: {notes:?}");
-        assert_eq!(exposed(&g, 2), [param], "{kind} port {port}");
+        if kind == "Saturation" {
+            assert_eq!(notes, ["Node 2 \"Presence\" became \"Colour\""]);
+        } else {
+            assert!(notes.is_empty(), "{kind} {param}: {notes:?}");
+        }
+        let expected = if kind == "Saturation" { "saturation" } else { param };
+        assert_eq!(exposed(&g, 2), [expected], "{kind} port {port}");
         assert!(has_edge(&g, 3, 2, 1), "{kind} {param}: first exposed slot is port 1");
         assert!(g.validate().is_empty(), "{kind} {param}: {:?}", g.validate());
     }
@@ -288,7 +471,7 @@ fn hue_mask_is_removed_and_the_slider_applies_everywhere() {
     let (g, notes) = load(&doc(nodes, &[(1, 0, 2, 0), (2, 0, 9, 0), (1, 0, 3, 0), (3, 0, 4, 0), (4, 0, 2, 1)]));
     assert!(g.node(NodeId(3)).is_none() && g.node(NodeId(4)).is_none(), "the dependent adjust goes too");
     assert!(exposed(&g, 2).is_empty());
-    assert_eq!(n(&g, 2).param("amount", A), 1.5);
+    assert_eq!(n(&g, 2).param("saturation", A), 1.5);
     assert!(notes.iter().any(|t| t.starts_with("Hue Mask (node 3):") && t.contains("no equivalent")), "{notes:?}");
     assert!(notes.iter().any(|t| t.starts_with("Mask Adjust (node 4):")), "{notes:?}");
     assert!(notes.iter().any(|t| t.starts_with("Saturation (node 2):") && t.contains("slider now applies everywhere")), "{notes:?}");
@@ -630,7 +813,7 @@ fn version_1_sub_graphs_with_masks_migrate_and_paste() {
     .to_string();
     let (sub, notes) = Subgraph::from_json_with_notes(&text).unwrap();
     assert!(notes.iter().any(|t| t.starts_with("Hue Mask")), "{notes:?}");
-    assert_eq!(sub.kinds(), vec![NodeKind::Exposure, NodeKind::Generator, NodeKind::Saturation]);
+    assert_eq!(sub.kinds(), vec![NodeKind::Exposure, NodeKind::Generator, NodeKind::HueSaturation]);
     let mut g = Graph::new();
     let ids = g.insert_subgraph(&sub, [0.0, 0.0]);
     assert_eq!(ids.len(), 3);
@@ -711,23 +894,31 @@ fn a_format_5_file_with_keyword_data_loads_and_saves_as_6() {
     let (g, notes) = load(&text);
     assert!(notes.is_empty(), "{notes:?}");
     assert!(meta_keywords(&g, 2, 1));
-    assert!(g.to_json().contains("\"format_version\": 6"));
-    // Sub-graph format 4 (keywords) becomes 5.
+    assert!(g.to_json().contains("\"format_version\": 7"));
+    // Sub-graph format 4 (keywords) becomes 6.
     let sub = json!({"format_version": 4, "nodes": [sub_node("Export", json!({"meta_keywords": 1.0}))], "edges": []}).to_string();
     let sub = Subgraph::from_json(&sub).unwrap();
-    assert!(sub.to_json().contains("\"format_version\": 5"));
+    assert!(sub.to_json().contains("\"format_version\": 6"));
+}
+
+#[test]
+fn format_6_unaffected_graph_loads_without_notes_and_saves_as_7() {
+    let text = doc_v(6, vec![node(1, "Source", json!({})), node(2, "Export", json!({}))], &[(1, 0, 2, 0)]);
+    let (graph, notes) = load(&text);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(serde_json::from_str::<Value>(&graph.to_json()).unwrap()["format_version"], 7);
 }
 
 #[test]
 fn a_build_before_groups_reports_this_format_as_newer() {
     // A format-5 build (keywords, no groups) refuses what this build (format 6) writes: simulate the check
     // with the numbers, on the raw JSON before anything is parsed.
-    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (6, 5));
-    let text = Graph::new().to_json().replace("\"format_version\": 6", "\"format_version\": 7");
-    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(7))));
-    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(7))));
-    let sub = json!({"format_version": 6, "nodes": [], "edges": []}).to_string();
-    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(6)));
+    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (7, 6));
+    let text = Graph::new().to_json().replace("\"format_version\": 7", "\"format_version\": 8");
+    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(8))));
+    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(8))));
+    let sub = json!({"format_version": 7, "nodes": [], "edges": []}).to_string();
+    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(7)));
 }
 
 #[test]
@@ -740,4 +931,3 @@ fn a_newer_file_is_refused_before_its_contents_are_read() {
     assert_eq!(err, GraphError::UnsupportedSubgraphVersion(crate::graph::SUBGRAPH_FORMAT_VERSION + 1));
     assert!(err.to_string().contains(&format!("({})", crate::graph::SUBGRAPH_FORMAT_VERSION)), "{err}");
 }
-

@@ -210,20 +210,15 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     let progress = ctx.borrow().folder_sync.progress.clone();
     let s = ui.global::<StatusState>();
     s.on_cancel_scan(move || progress.cancel());
-    // Build identity: title bar, status bar (click copies), About.
+    // Build identity: title bar, status bar (click opens About).
     ui.set_window_title(format!("RawGraph {}", crate::build_info::short()).into());
     s.set_build_text(crate::build_info::short().into());
     s.set_build_long(crate::build_info::long().into());
-    s.on_copy_build({
+    s.on_open_about({
         let weak = ui.as_weak();
         move || {
-            let text = crate::build_info::long();
-            let note = match crate::metadata::copy_to_clipboard(&text) {
-                Ok(()) => format!("Copied: {text}"),
-                Err(e) => e,
-            };
             if let Some(ui) = weak.upgrade() {
-                ui.set_status(note.into());
+                crate::about::open(&ui);
             }
         }
     });
@@ -288,8 +283,12 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
             st.issue = project.and_then(|p| p.graph.validate().first().map(|i| i.message.clone()));
             st.validated = Some(key);
         }
-        let dismissed = uuid.is_some() && st.dismissed == uuid;
-        hint(project.map_or(&[][..], |p| p.migration_notes()), dismissed, st.issue.as_deref())
+        if project.is_some_and(|p| p.needs_upgrade()) {
+            Hint { text: "Project will be upgraded when saved".into(), tip: project.map_or_else(String::new, |p| p.upgrade_notes().join("\n")), click: false }
+        } else {
+            let dismissed = uuid.is_some() && st.dismissed == uuid;
+            hint(project.map_or(&[][..], |p| p.migration_notes()), dismissed, st.issue.as_deref())
+        }
     });
     s.set_hint_text(h.text.into());
     s.set_hint_tip(h.tip.into());

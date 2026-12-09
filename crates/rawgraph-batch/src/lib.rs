@@ -36,7 +36,7 @@ pub use codec_preview::{codec_preview, preview_description, CodecPreview};
 
 pub use rawgraph_rename::SheetBinding;
 
-pub use resize::{resize_area, resize_to_long_edge, target_size};
+pub use resize::{resize_area, resize_to, resize_to_long_edge, target_dims, target_dims_capped, target_size};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportFormat {
@@ -81,9 +81,10 @@ pub struct ExportSettings {
     /// with a caption sheet `{sheet_name}` (column B), `{caption}` (column C), and `{no}` / `{no:03}`
     /// (photo number of the source name). Default `{name}`.
     pub name_template: String,
-    /// Exact long edge of the output in pixels; `None` = see `percent`. Never upscales. Wins over
-    /// `percent`.
-    pub long_edge: Option<u32>,
+    /// Output size rule (see [`target_dims`]); `Original` = rendered size. Aspect ratio is kept.
+    pub size: ExportSize,
+    /// Allow the output to be larger than the rendered picture (default: never enlarge).
+    pub enlarge: bool,
     pub on_conflict: OnConflict,
     /// Applied for Jpeg/Png/Tiff/Png16/Tiff16/Avif/Webp/Heic. Ignored for Exr.
     pub display: DisplayTransform,
@@ -106,9 +107,6 @@ pub struct ExportSettings {
     pub copyright: Option<String>,
     /// Image description; written whenever it is set and not empty.
     pub description: Option<String>,
-    /// Output size as a percentage (1..=100) of the rendered size when `long_edge` is `None`.
-    /// Never upscales.
-    pub percent: Option<f32>,
     /// Caption sheet for the name tokens `{sheet_name}`, `{caption}` (and the number pattern of `{no}`).
     /// An image without a row in the sheet fails on its own; there is no fallback name.
     pub sheet: Option<Arc<SheetBinding>>,
@@ -123,7 +121,8 @@ impl Default for ExportSettings {
             out_dir: PathBuf::new(),
             format: ExportFormat::Jpeg { quality: 92 },
             name_template: "{name}".into(),
-            long_edge: None,
+            size: ExportSize::Original,
+            enlarge: false,
             on_conflict: OnConflict::Skip,
             display: DisplayTransform::default(),
             generator_view_tone: rawgraph_scopes::ToneMap::Aces2,
@@ -134,7 +133,6 @@ impl Default for ExportSettings {
             artist: None,
             copyright: None,
             description: None,
-            percent: None,
             sheet: None,
         }
     }
@@ -158,11 +156,6 @@ pub fn settings_from_spec(spec: &ExportSpec, display: DisplayTransform) -> Expor
         ExportFileFormat::Heic => ExportFormat::Heic { quality: spec.quality },
         ExportFileFormat::Xmp => ExportFormat::Xmp,
     };
-    let (long_edge, percent) = match spec.size {
-        ExportSize::Original => (None, None),
-        ExportSize::LongEdge(n) => (Some(n), None),
-        ExportSize::Percent(p) => (None, Some(p)),
-    };
     let on_conflict = match spec.collision {
         ExportCollision::Skip => OnConflict::Skip,
         ExportCollision::Overwrite => OnConflict::Overwrite,
@@ -175,7 +168,8 @@ pub fn settings_from_spec(spec: &ExportSpec, display: DisplayTransform) -> Expor
         out_dir: PathBuf::from(&spec.text.out_dir),
         format,
         name_template: spec.text.name_template.clone(),
-        long_edge,
+        size: spec.size,
+        enlarge: spec.enlarge,
         on_conflict,
         display,
         generator_view_tone: display.tone_map,
@@ -186,7 +180,6 @@ pub fn settings_from_spec(spec: &ExportSpec, display: DisplayTransform) -> Expor
         artist: non_empty(&spec.text.artist),
         copyright: non_empty(&spec.text.copyright),
         description,
-        percent,
         sheet: None,
     }
 }
@@ -386,13 +379,20 @@ fn check_settings(settings: &ExportSettings) -> Result<Vec<template::Token>, Exp
     if settings.format == ExportFormat::Xmp { return invalid("XMP requires project culling metadata; use the application Export node"); }
     let tokens = template::parse(&settings.name_template).map_err(ExportError::InvalidSettings)?;
     check_sheet(&tokens, settings)?;
-    if settings.long_edge == Some(0) {
-        return invalid("the long edge must be at least 1 pixel");
-    }
-    if let Some(p) = settings.percent {
-        if !p.is_finite() || p <= 0.0 {
+    match settings.size {
+        ExportSize::LongEdge(0) | ExportSize::ShortEdge(0) | ExportSize::Width(0) | ExportSize::Height(0) => {
+            return invalid("the size in pixels must be at least 1");
+        }
+        ExportSize::Fit { width, height } if width == 0 || height == 0 => {
+            return invalid("the fit box must be at least 1 x 1 pixel");
+        }
+        ExportSize::Percent(p) if !p.is_finite() || p <= 0.0 => {
             return invalid(format!("the size percentage {p} must be greater than 0"));
         }
+        ExportSize::Megapixels(mp) if !mp.is_finite() || mp <= 0.0 => {
+            return invalid(format!("the size {mp} MP must be greater than 0"));
+        }
+        _ => {}
     }
     if matches!(settings.format, ExportFormat::Heic { .. }) {
         // Refuse the whole batch up front instead of failing every image with the same message.
@@ -607,18 +607,17 @@ fn with_suffix(planned: &Path, n: usize) -> PathBuf {
     planned.with_file_name(format!("{stem} ({n}).{ext}"))
 }
 
-/// The long edge the output is shrunk to: `long_edge` wins, else `percent` of the rendered long
-/// edge (at least 1 pixel), else full size. Never larger than the rendered image.
-fn effective_long_edge(settings: &ExportSettings, width: u32, height: u32) -> Option<u32> {
-    if let Some(le) = settings.long_edge {
-        return Some(le);
-    }
-    let p = settings.percent?;
-    if !p.is_finite() || p >= 100.0 {
-        return None;
-    }
-    let long = width.max(height) as f64;
-    Some(((long * p as f64 / 100.0).round() as u32).max(1))
+/// The output size of a rendered `width` x `height` picture and, when the hard pixel cap reduced
+/// it, the warning text for the report. `None` size: unchanged.
+fn output_dims(settings: &ExportSettings, width: u32, height: u32) -> ((u32, u32), Option<String>) {
+    let (dims, capped) = resize::target_dims_capped(width, height, settings.size, settings.enlarge);
+    let warning = capped.then(|| format!(
+        "the requested size is above the limit of {} megapixels; written at {} x {}",
+        rawgraph_core::EXPORT_MAX_PIXELS / 1_000_000,
+        dims.0,
+        dims.1
+    ));
+    (dims, warning)
 }
 
 /// The metadata block of one export: the source's, narrowed to the selected groups, plus the
@@ -779,12 +778,11 @@ fn run_item(ctx: &Ctx, ev: &mut Evaluator, provider: &CatalogProvider, job: &Job
         Err(e) => return ItemStatus::Failed(format!("evaluating the graph: {e}")),
     };
 
-    let resized = match effective_long_edge(settings, image.width(), image.height()) {
-        Some(le) => match resize_to_long_edge(&image, le) {
-            std::borrow::Cow::Borrowed(_) => None,
-            std::borrow::Cow::Owned(small) => Some(small),
-        },
-        None => None,
+    let (dims, cap_warning) = output_dims(settings, image.width(), image.height());
+    warnings.extend(cap_warning);
+    let resized = match resize_to(&image, dims.0, dims.1) {
+        std::borrow::Cow::Borrowed(_) => None,
+        std::borrow::Cow::Owned(changed) => Some(changed),
     };
     let output = match settings.format {
         ExportFormat::Png16Data => {

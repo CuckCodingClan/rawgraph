@@ -38,7 +38,8 @@ pub use develop::{develop_settings, wb_target, DevelopSettings};
 pub use graph::WB_PRESETS;
 pub use export::{
     export_spec, ExportCollision, ExportFileFormat, ExportSize, ExportSpec, ExportText, MetaSelection, EXPORT_COLLISIONS,
-    EXPORT_FORMATS, EXPORT_SIZES,
+    EXPORT_FORMATS, EXPORT_MAX_PIXELS, EXPORT_MP_MAX, EXPORT_MP_MIN, EXPORT_PERCENT_MAX, EXPORT_PX_MAX, EXPORT_PX_MIN,
+    EXPORT_SIZES, PREVIEW_MAX_PIXELS,
 };
 pub use graph::{
     cdl_params, curve_set, default_curve, iso_noise_scale, lut_file, lut_file_status, neutral_curve, BrushStroke, StrokePoints, Catalog, CaptureFn, CdlParams,

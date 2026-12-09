@@ -305,6 +305,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
             s.set_source_picks(v.picks);
             s.set_source_has_excluded(v.excluded > 0);
             s.set_source_show_excluded(app.show_excluded);
+            s.set_source_order(app.graph().zip(app.node).and_then(|(g, id)| g.node(id)).map_or(0, |n| { let mut n = n.clone(); n.mode = rawgraph_core::Mode::All; n.choice("order", rawgraph_core::ImageId(0)) as i32 }));
         }
         None => s.set_source_shown(false),
     }

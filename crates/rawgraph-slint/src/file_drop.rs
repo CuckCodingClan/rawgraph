@@ -1,13 +1,16 @@
 //! Native winit file events; positions are window-local logical pixels.
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::ComponentHandle;
 
-use crate::{graph_glue, GraphState, MainWindow, Shared};
+use crate::{drop_ghost, graph_glue, Ctx, GraphState, MainWindow, Shared};
+
+/// How often the ghost follows the cursor while files hover (an OLE drag on Windows sends no CursorMoved).
+const GHOST_TICK: Duration = Duration::from_millis(30);
 
 #[derive(Default)]
 struct Pending {
@@ -16,6 +19,8 @@ struct Pending {
     position: Option<[f32; 2]>,
     scheduled: bool,
     hovering: bool,
+    /// Repeats while files hover: moves the ghost with the native cursor.
+    ticker: Rc<slint::Timer>,
 }
 
 fn logical(p: [f64; 2], scale: f64) -> [f32; 2] {
@@ -33,6 +38,26 @@ fn canvas_position(ui: &MainWindow, position: Option<[f32; 2]>) -> Option<[f32; 
     let gs = ui.global::<GraphState>();
     let q = [p[0] - gs.get_canvas_x(), p[1] - gs.get_canvas_y()];
     (q[0] >= 0.0 && q[1] >= 0.0 && q[0] < gs.get_canvas_w() && q[1] < gs.get_canvas_h()).then_some(q)
+}
+
+/// The canvas position the ghost is drawn at: only while files hover, and only over the canvas.
+fn ghost_cursor(hovering: bool, canvas: Option<[f32; 2]>) -> Option<[f32; 2]> {
+    if hovering { canvas } else { None }
+}
+
+/// Updates the canvas frame and the ghost for a cursor at window position `cursor`.
+fn refresh_ghost(ui: &MainWindow, ctx: &Weak<RefCell<Ctx>>, hovering: bool, cursor: Option<[f32; 2]>) {
+    let at = ghost_cursor(hovering, canvas_position(ui, cursor));
+    ui.global::<GraphState>().set_drop_hover(at.is_some());
+    drop_ghost::show(ui, ctx, at);
+}
+
+/// Hides the ghost and the frame and stops following the cursor.
+fn end_hover(ui: &MainWindow, state: &mut Pending) {
+    state.hovering = false;
+    state.ticker.stop();
+    ui.global::<GraphState>().set_drop_hover(false);
+    drop_ghost::clear(ui);
 }
 
 // OLE drag-over does not necessarily send CursorMoved; query the native cursor on Windows.
@@ -77,21 +102,30 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 if let Some(c) = state.cursor {
                     crate::titlebar::cursor_moved(&ui, c[1]);
                 }
-                ui.global::<GraphState>().set_drop_hover(state.hovering && canvas_position(&ui, state.cursor).is_some());
+                if state.hovering {
+                    refresh_ghost(&ui, &ctx, true, state.cursor);
+                }
             }
             // Snap, maximise by the system, full screen: the caption buttons and borders follow the real state.
             WindowEvent::Resized(_) => crate::titlebar::sync(&ui, window),
             WindowEvent::HoveredFile(_) => {
                 state.hovering = true;
-                ui.global::<GraphState>().set_drop_hover(canvas_position(&ui, current_cursor(window, state.cursor)).is_some());
+                refresh_ghost(&ui, &ctx, true, current_cursor(window, state.cursor));
+                if !state.ticker.running() {
+                    let (pending, weak, ctx) = (Rc::downgrade(&pending), weak.clone(), ctx.clone());
+                    state.ticker.start(slint::TimerMode::Repeated, GHOST_TICK, move || {
+                        let (Some(pending), Some(ui)) = (pending.upgrade(), weak.upgrade()) else { return };
+                        let Ok(state) = pending.try_borrow() else { return };
+                        if !state.hovering {
+                            return;
+                        }
+                        refresh_ghost(&ui, &ctx, true, current_cursor(ui.window(), state.cursor));
+                    });
+                }
             }
-            WindowEvent::HoveredFileCancelled => {
-                state.hovering = false;
-                ui.global::<GraphState>().set_drop_hover(false);
-            }
+            WindowEvent::HoveredFileCancelled => end_hover(&ui, &mut state),
             WindowEvent::DroppedFile(path) => {
-                state.hovering = false;
-                ui.global::<GraphState>().set_drop_hover(false);
+                end_hover(&ui, &mut state);
                 if state.paths.is_empty() {
                     state.position = canvas_position(&ui, current_cursor(window, state.cursor));
                 }
@@ -106,8 +140,8 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                             (std::mem::take(&mut state.paths), state.position.take())
                         };
                         if let (Some(ui), Some(ctx)) = (weak.upgrade(), ctx.upgrade()) {
-                            // Off the canvas (gallery, viewer, panels): new Source nodes in the middle of the graph;
-                            // image files join the selected Source.
+                            // Off the canvas (gallery, viewer, panels): new Source nodes in the middle of the graph,
+                            // unconnected; image files join the selected Source. On the canvas a new Source autoconnects.
                             let on_canvas = position.is_some();
                             let position = position.unwrap_or_else(|| canvas_centre(&ui));
                             if let Ok(mut c) = ctx.try_borrow_mut() {
@@ -130,6 +164,13 @@ mod tests {
     #[test]
     fn physical_position_is_scaled_to_logical() {
         assert_eq!(logical([300.0, 150.0], 1.5), [200.0, 100.0]);
+    }
+
+    #[test]
+    fn the_ghost_shows_only_while_hovering_over_the_canvas() {
+        assert_eq!(ghost_cursor(true, Some([5.0, 6.0])), Some([5.0, 6.0]));
+        assert_eq!(ghost_cursor(true, None), None, "cursor left the canvas");
+        assert_eq!(ghost_cursor(false, Some([5.0, 6.0])), None, "after a drop or a cancel");
     }
 
     #[test]

@@ -140,7 +140,7 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
         // A Source and a Merge only have collection-level settings, which cannot differ per image.
         let mut mode = session.project.graph.node(id).map_or(Mode::All, |n| n.mode);
         let before = mode;
-        if session.project.graph.parent_of(id).is_none() && !matches!(kind, NodeKind::Source | NodeKind::TimelapseSource | NodeKind::Timelapse | NodeKind::Merge | NodeKind::VirtualWebcam) {
+        if session.project.graph.parent_of(id).is_none() && !matches!(kind, NodeKind::Source | NodeKind::Timelapse | NodeKind::Merge | NodeKind::VirtualWebcam) {
             ui.horizontal(|ui| {
                 ui.label("Mode");
                 ui.selectable_value(&mut mode, Mode::All, "All").on_hover_text("One set of values for every image");
@@ -234,7 +234,7 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
                     continue;
                 }
                 // The tabs of the curves editor choose the channel.
-                if kind == NodeKind::PointCurve && name == "channel" {
+                if kind == NodeKind::PointCurve && (name == "channel" || (matches!(name, "shadows" | "darks" | "lights" | "highlights") && session.project.graph.node(id).is_some_and(|n| n.choice("curve_mode", image) == 0))) {
                     continue;
                 }
                 if kind == NodeKind::Generator && session.project.graph.node(id).is_some_and(|n| n.choice("gradient_style", image) == 1) && name == "gradient_scale_y" { continue; }
@@ -295,12 +295,8 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
 
     match kind {
         NodeKind::Generator if session.project.graph.node(id).is_some_and(|n| n.choice("type", image) == 0) => crate::gradient_editor::show(ui, session, id),
-        NodeKind::PointCurve => crate::curve_editor::show(ui, session, id),
+        NodeKind::PointCurve if session.project.graph.node(id).is_some_and(|n| n.choice("curve_mode", image) == 0) => crate::curve_editor::show(ui, session, id),
         NodeKind::Draw => crate::tool_panels::brush_section(ui, session, id),
-        NodeKind::WhiteBalance => {
-            ui.add_space(6.0);
-            crate::tool_panels::wb_picker_button(ui, session, id);
-        }
         NodeKind::MetadataSplit => crate::tool_panels::split_section(ui, session, id),
         NodeKind::Lut => node_ui::lut_section(ui, session, id, image),
         _ => {}
@@ -311,7 +307,7 @@ pub(crate) fn node_body(ui: &mut egui::Ui, session: &mut Session, id: NodeId, in
     if kind == NodeKind::Merge {
         merge_section(ui, session, id);
     }
-    if kind == NodeKind::CaptureEv {
+    if kind == NodeKind::Exposure && session.project.graph.node(id).is_some_and(|n| n.choice("ev_mode", image) == 1) {
         capture_section(ui, session, id);
     }
     if kind == NodeKind::Blur {
@@ -467,6 +463,14 @@ fn develop_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, image: 
     for group in groups_ {
         if group.title == "White balance" {
             group_frame(ui, session, id, image, group, |ui, session| {
+                if let Some(spec) = kind.param_spec("wb_relative") { param_widget(ui, session, id, spec, image); }
+                if session.project.graph.node(id).is_some_and(|n| n.toggle("wb_relative", image)) {
+                    crate::tool_panels::wb_picker_button(ui, session, id);
+                    for name in ["shift_temp", "shift_tint"] {
+                        if let Some(spec) = kind.param_spec(name) { param_widget(ui, session, id, spec, image); }
+                    }
+                    return;
+                }
                 let target_before = session.project.graph.node(id).map(|n| rawgraph_core::wb_target(n, image, capture.as_ref()));
                 if let Some(spec) = kind.param_spec("wb") {
                     ui.label("White balance");
@@ -868,7 +872,7 @@ fn capture_section(ui: &mut egui::Ui, session: &mut Session, id: rawgraph_core::
         }
     });
     if let (Some(d), Some(n)) = (new_delta, session.project.graph.node_mut(id)) {
-        n.set_param("delta", image, d);
+        n.set_param("ev", image, d);
     }
 }
 

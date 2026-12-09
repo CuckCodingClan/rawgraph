@@ -235,8 +235,8 @@ fn capture_view(app: &App, g: &Graph, n: &Node, id: NodeId, image: ImageId) -> O
     let ev = c.ev100();
     // The stored deltas sum to `capture_ev_delta`; the node's own share is shown as interpolated
     // behind a Timelapse node.
-    let upstream = g.capture_ev_delta(id, image) - n.param("delta", image);
-    let own = app.shown_node(id, image).map_or_else(|| n.param("delta", image), |r| r.param("delta", image));
+    let upstream = g.capture_ev_delta(id, image) - n.param("ev", image);
+    let own = app.shown_node(id, image).map_or_else(|| n.param("ev", image), |r| r.param("ev", image));
     let delta = upstream + own;
     let row = |key: &str, value: String| InfoRow { key: key.into(), value: value.into() };
     let missing = || "missing".to_owned();
@@ -474,7 +474,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     }
     crate::brush::refresh(ui, app);
 
-    match sel.filter(|_| is(NodeKind::CaptureEv)).and_then(|(g, n, id, image)| capture_view(app, g, n, id, image)) {
+    match sel.filter(|(_, n, _, image)| n.kind == NodeKind::Exposure && n.choice("ev_mode", *image) == 1).and_then(|(g, n, id, image)| capture_view(app, g, n, id, image)) {
         Some(v) => {
             if let Some(m) = put(s.get_capture_rows(), v.rows) {
                 s.set_capture_rows(m);
@@ -492,6 +492,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     match sel.filter(|_| is(NodeKind::Develop)) {
         Some((_, n, _, image)) => {
             s.set_wb_shown(true);
+            s.set_wb_relative(n.toggle("wb_relative", image));
             s.set_wb_slot(controls::wb_slot(n.choice("wb", image)));
             s.set_wb_tips(strings(&controls::wb_tips().iter().map(String::as_str).collect::<Vec<_>>()));
         }
@@ -513,7 +514,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
 
 pub fn after_row(ui: &MainWindow, app: &App) {
     update_headings(ui, app);
-    if app.node.and_then(|id| app.graph()?.node(id)).is_some_and(|n| matches!(n.kind, NodeKind::CaptureEv | NodeKind::Develop)) {
+    if app.node.and_then(|id| app.graph()?.node(id)).is_some_and(|n| matches!(n.kind, NodeKind::Exposure | NodeKind::Develop)) {
         refresh(ui, app);
     }
 }
@@ -692,6 +693,12 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     // Source: include subfolders (a new scan of the folder is found by the folder sync).
     on!(on_source_set_recursive, |c, ui, on| {
         if set_all_param(&mut c.app, "subfolders", if on { 1.0 } else { 0.0 }) {
+            after_change(&ui, c);
+        }
+    });
+
+    on!(on_source_set_order, |c, ui, order| {
+        if set_all_param(&mut c.app, "order", order as f32) {
             after_change(&ui, c);
         }
     });
@@ -879,6 +886,13 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
         }
     });
 
+    on!(on_wb_relative_picked, |c, ui, relative| {
+        if c.app.set_params(&[("wb_relative", if relative { 1.0 } else { 0.0 })]).is_some() {
+            crate::graph_glue::graph_edited(&ui, c);
+            crate::thumbs_stale(c);
+        }
+    });
+
     // White Balance: a click on the icon row (slot -> stored mode). One edit, one undo step.
     on!(on_wb_pick, |c, ui, slot| {
         let Some(mode) = controls::WB_SLOTS.get(slot.max(0) as usize).copied() else { return };
@@ -940,15 +954,15 @@ fn set_capture_ev(ui: &MainWindow, c: &mut Ctx, absolute: f32) {
     let (Some(id), Some(image)) = (c.app.node, c.app.image) else { return };
     let Some(g) = c.app.graph() else { return };
     let ev = c.app.project.as_ref().and_then(|p| p.image(image)).and_then(|e| e.capture.ev100());
-    if ev.is_none() || g.node(id).is_none() {
+    if !g.node(id).is_some_and(|n| n.kind == NodeKind::Exposure && n.choice("ev_mode", image) == 1) || ev.is_none() {
         return;
     }
     let v = ev.unwrap_or_default();
     // `capture_ev_delta` sums the stored deltas, so the stored own share comes off it.
-    let own = g.node(id).map_or(0.0, |n| n.param("delta", image));
+    let own = g.node(id).map_or(0.0, |n| n.param("ev", image));
     let upstream = g.capture_ev_delta(id, image) - own;
     let delta = controls::delta_for_absolute(v, upstream, absolute);
-    if param_node_mut(&mut c.app).is_some_and(|n| n.set_param("delta", image, delta)) {
+    if param_node_mut(&mut c.app).is_some_and(|n| n.set_param("ev", image, delta)) {
         c.app.touch();
         light(ui, c);
         // The generic "EV change" slider shows the same value.

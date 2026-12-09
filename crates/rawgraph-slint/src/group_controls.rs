@@ -121,11 +121,11 @@ pub fn rows_resolved(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi, res
                 }
                 let choice = |name: &str| node.choice(name, image);
                 for s in node.param_specs() {
-                    if !controls::hidden(node.kind, s.name, &choice) {
+                    if (node.kind == NodeKind::PointCurve && s.name == "curve_mode") || !controls::hidden(node.kind, s.name, &choice) {
                         out.push(row(Kind::Param, &p.label, true, Some(param_row(node, s, image, None))));
                     }
                 }
-                if node.kind == NodeKind::PointCurve {
+                if node.kind == NodeKind::PointCurve && node.choice("curve_mode", image) == 0 {
                     // The CurveEditor of `ui/controls.slint` sits here; src/editors.rs points it at this node
                     // (`App::group_curve_node`).
                     out.push(row(Kind::Curve, "Curve editor", true, None));
@@ -325,7 +325,7 @@ mod tests {
     fn develop_group_has_one_section_per_published_node() {
         let (g, group) = develop();
         let rows = rows(&g, group, IMG, &GroupUi::default());
-        assert_eq!(headers(&rows), ["White Balance", "Exposure", "Contrast", "Tone", "Clarity / Texture", "Presence", "Curves", "Hue / Saturation", "Sharpen", "Noise Reduction", "Lens Correction"]);
+        assert_eq!(headers(&rows), ["White Balance", "Exposure", "Contrast", "Tone", "Clarity / Texture", "Curves", "Colour", "Sharpen", "Noise Reduction", "Lens Correction"]);
         // The Exposure section carries exactly that node's own Controls.
         let exposure: Vec<_> = rows.iter().skip_while(|r| r.label != "Exposure").skip(1).take_while(|r| r.kind != Kind::Header).collect();
         assert!(!exposure.is_empty() && exposure.iter().all(|r| r.kind == Kind::Param));
@@ -387,7 +387,7 @@ mod tests {
         let mut ui = GroupUi::default();
         ui.toggle_edit(group);
         let rows = rows(&g, group, IMG, &ui);
-        assert_eq!(rows.iter().filter(|r| r.kind == Kind::Edit).count(), 11);
+        assert_eq!(rows.iter().filter(|r| r.kind == Kind::Edit).count(), 10);
         assert!(rows.iter().all(|r| matches!(r.kind, Kind::Edit | Kind::Input)));
         // The Exposure entry lists its slider that takes an image, not yet added.
         let ev = rows.iter().find(|r| r.kind == Kind::Input && r.slider.as_deref() == Some("ev")).expect("exposure slider");

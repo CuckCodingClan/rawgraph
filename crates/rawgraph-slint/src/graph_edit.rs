@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn insert_on_wire_splices_the_node_in() {
         let (mut g, [a, b, c]) = chain();
-        let n = g.add_node(NodeKind::Saturation, [100.0, 0.0]);
+        let n = g.add_node(NodeKind::HueSaturation, [100.0, 0.0]);
         let edge = *g.edges().iter().find(|e| e.from == a && e.to == b).unwrap();
         insert_on_wire(&mut g, edge, n).unwrap();
         assert!(g.edges().iter().any(|e| e.from == a && e.to == n));
@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn delete_keep_chain_of_a_run_bridges_around_the_whole_run() {
         let (mut g, [a, b, c]) = chain();
-        let d = g.add_node(NodeKind::Saturation, [600.0, 0.0]);
+        let d = g.add_node(NodeKind::Clarity, [600.0, 0.0]);
         g.connect(c, d, 0).unwrap();
         delete_keep_chain(&mut g, &[b, c]).unwrap();
         assert_eq!(g.edges().len(), 1);
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn delete_keep_chain_keeps_every_consumer_of_a_fan_out() {
         let (mut g, [a, b, c]) = chain();
-        let d = g.add_node(NodeKind::Saturation, [400.0, 100.0]);
+        let d = g.add_node(NodeKind::Clarity, [400.0, 100.0]);
         g.connect(b, d, 0).unwrap();
         delete_keep_chain(&mut g, &[b]).unwrap();
         assert_eq!(g.edges().len(), 2);
@@ -484,7 +484,7 @@ mod tests {
     fn extract_then_insert_moves_a_node_between_chains() {
         let (mut g, [a, b, c]) = chain();
         let x = g.add_node(NodeKind::Source, [0.0, 300.0]);
-        let y = g.add_node(NodeKind::Saturation, [400.0, 300.0]);
+        let y = g.add_node(NodeKind::Clarity, [400.0, 300.0]);
         g.connect(x, y, 0).unwrap();
         extract(&mut g, &[b]).unwrap();
         let edge = *g.edges().iter().find(|e| e.from == x && e.to == y).unwrap();
@@ -497,7 +497,7 @@ mod tests {
     #[test]
     fn delete_keep_chain_works_inside_a_group() {
         let (mut g, [a, b, c]) = chain();
-        let d = g.add_node(NodeKind::Saturation, [600.0, 0.0]);
+        let d = g.add_node(NodeKind::Clarity, [600.0, 0.0]);
         g.connect(c, d, 0).unwrap();
         let grp = group(&mut g, &[b, c, d]).unwrap();
         delete_keep_chain(&mut g, &[c]).unwrap();

@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn case_b_only_crop_and_rotate_between_are_mapped_consumer_side_first() {
-        let (b, _, post) = chain(&[], &[NodeKind::Transform, NodeKind::Saturation, NodeKind::Transform]);
+        let (b, _, post) = chain(&[], &[NodeKind::Transform, NodeKind::HueSaturation, NodeKind::Transform]);
         let plan = brush_plan(&b.g, b.brush, Some(b.output));
         assert_eq!(plan, BrushPlan::Mapped { consumer: b.exposure, chain: vec![post[0], post[2]] });
         assert_eq!(plan.consumer(), Some(b.exposure));
@@ -370,15 +370,15 @@ mod tests {
 
     #[test]
     fn a_viewed_node_in_front_of_the_consumer_is_direct_unless_geometry_lies_between() {
-        let (b, pre, _) = chain(&[NodeKind::Saturation, NodeKind::Contrast], &[]);
+        let (b, pre, _) = chain(&[NodeKind::HueSaturation, NodeKind::Contrast], &[]);
         assert_eq!(brush_plan(&b.g, b.brush, Some(pre[0])), BrushPlan::Direct { consumer: Some(b.exposure) });
-        let (b, pre, _) = chain(&[NodeKind::Saturation, NodeKind::Transform, NodeKind::Contrast], &[]);
+        let (b, pre, _) = chain(&[NodeKind::HueSaturation, NodeKind::Transform, NodeKind::Contrast], &[]);
         assert_eq!(brush_plan(&b.g, b.brush, Some(pre[0])), BrushPlan::ShowConsumer { consumer: b.exposure });
     }
 
     #[test]
     fn full_and_preview_sizes_run_through_all_upstream_crop_nodes() {
-        let (b, pre, _) = chain(&[NodeKind::Transform, NodeKind::Saturation, NodeKind::Transform], &[]);
+        let (b, pre, _) = chain(&[NodeKind::Transform, NodeKind::HueSaturation, NodeKind::Transform], &[]);
         let mut g = b.g;
         {
             let n = g.node_mut(pre[0]).unwrap();

@@ -77,7 +77,7 @@ pub fn delta_for_absolute(capture_ev100: f32, upstream_delta: f32, target: f32) 
 
 /// Sum of the Capture EV changes upstream of `node` (without the node's own).
 pub fn upstream_delta(graph: &Graph, node: NodeId, image: ImageId) -> f32 {
-    let own = graph.node(node).filter(|n| n.kind == NodeKind::CaptureEv).map_or(0.0, |n| n.param("delta", image));
+    let own = graph.node(node).filter(|n| n.kind == NodeKind::Exposure && n.choice("ev_mode", image) == 1).map_or(0.0, |n| n.param("ev", image));
     graph.capture_ev_delta(node, image) - own
 }
 
@@ -147,18 +147,20 @@ mod tests {
     fn upstream_capture_ev_nodes_count_but_the_nodes_own_delta_does_not() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let a = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-        let b = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
+        let a = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let b = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         g.connect(src, a, 0).unwrap();
         g.connect(a, b, 0).unwrap();
         let img = ImageId(1);
-        g.node_mut(a).unwrap().set_param("delta", img, 1.0);
-        g.node_mut(b).unwrap().set_param("delta", img, -0.5);
+        g.node_mut(a).unwrap().set_param("ev_mode", img, 1.0);
+        g.node_mut(b).unwrap().set_param("ev_mode", img, 1.0);
+        g.node_mut(a).unwrap().set_param("ev", img, 1.0);
+        g.node_mut(b).unwrap().set_param("ev", img, -0.5);
         assert!((upstream_delta(&g, a, img)).abs() < 1e-6);
         assert!((upstream_delta(&g, b, img) - 1.0).abs() < 1e-6);
         // Typing 13 into node b with a capture EV of 12 must give 13 at b.
         let d = delta_for_absolute(12.0, upstream_delta(&g, b, img), 13.0);
-        g.node_mut(b).unwrap().set_param("delta", img, d);
+        g.node_mut(b).unwrap().set_param("ev", img, d);
         let at_b = absolute_ev(Some(12.0), g.capture_ev_delta(b, img)).unwrap();
         assert!((at_b - 13.0).abs() < 1e-5, "{at_b}");
         // Unknown capture EV: no absolute value, only the delta.

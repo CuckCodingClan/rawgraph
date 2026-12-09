@@ -22,7 +22,8 @@ pub use crate::capture::path_in_folder;
 use crate::capture::{name_key, normalize_path, CaptureInfo, Measure};
 use crate::color::OUTPUT_SPACES;
 use crate::export::{
-    ExportText, EXPORT_COLLISIONS, EXPORT_FORMATS, EXPORT_LONG_EDGE_MAX, EXPORT_LONG_EDGE_MIN, EXPORT_SIZES,
+    ExportText, EXPORT_COLLISIONS, EXPORT_FORMATS, EXPORT_MP_MAX, EXPORT_MP_MIN, EXPORT_PERCENT_MAX, EXPORT_PX_MAX,
+    EXPORT_PX_MIN, EXPORT_SIZES,
     MAX_EXPORT_TEXT_CHARS,
 };
 use crate::layer::{layer_of_param, layer_param_spec, LayerId, DEFAULT_LAYERS, LAYER_MODES};
@@ -35,7 +36,7 @@ use crate::stack::{group_images, group_kind, GroupSettings, ImageGroup, GROUP_MA
 /// Version 2 added the Layer and Export kinds, Source folders, curve sets and
 /// the Develop tone parameters; version 1 files still load. Version 5 added the Export "Keywords"
 /// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are.
-pub const GRAPH_FORMAT_VERSION: u32 = 6;
+pub const GRAPH_FORMAT_VERSION: u32 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -66,10 +67,7 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NodeKind {
     Source,
-    CaptureEv,
     Exposure,
-    WhiteBalance,
-    Saturation,
 
     Blur,
     Output,
@@ -83,7 +81,6 @@ pub enum NodeKind {
     Develop,
     /// Coupled scene-linear local tone controls.
     DevelopTone,
-    ToneCurve,
     HueSaturation,
     Sharpen,
     Vignette,
@@ -142,10 +139,8 @@ pub enum NodeKind {
     /// Aligns every image of the incoming collection (a timelapse) to a reference or to a smoothed
     /// camera path (see `rawgraph_fx::stabilize`); tracking points and lines are node data.
     Stabilize,
-    /// Like Source (same folder choice), but lists its images in capture-time order as a timelapse sequence.
-    TimelapseSource,
     /// Timelapse processing: exposure compensation (Holy Grail, deflicker) and keyframe interpolation of
-    /// the parameters of every node behind it. Its input must come from a Timelapse Source.
+    /// the parameters of every node behind it. Its input is sorted by capture time.
     Timelapse,
 }
 
@@ -336,16 +331,7 @@ const GENERATOR_PARAMS: &[ParamSpec] = &[
     toggle("invert", "Invert pattern", false),
     choice("output", "Output", &["Display", "Data"], 0),
 ];
-const CAPTURE_EV_PARAMS: &[ParamSpec] = &[p("delta", "EV change", "EV", -6.0, 6.0, 0.0)];
-const EXPOSURE_PARAMS: &[ParamSpec] = &[p("ev", "Exposure", "stops", -6.0, 6.0, 0.0)];
-const WHITE_BALANCE_PARAMS: &[ParamSpec] = &[
-    p("temp", "Temperature shift", "mired", -150.0, 150.0, 0.0),
-    p("tint", "Tint shift", "", -100.0, 100.0, 0.0),
-];
-const SATURATION_PARAMS: &[ParamSpec] = &[
-    p("vibrance", "Vibrance", "", -1.0, 1.0, 0.0),
-    p("amount", "Saturation", "x", 0.0, 2.0, 1.0),
-];
+const EXPOSURE_PARAMS: &[ParamSpec] = &[p("ev", "Exposure", "stops", -6.0, 6.0, 0.0), choice("ev_mode", "Mode", &["Edit", "Capture correction"], 0)];
 // Radius as per-mille of the long edge, so preview and export agree.
 const BLUR_PARAMS: &[ParamSpec] = &[
     plog("radius", "Radius", "\u{2030} of long edge", 0.0, 1000.0, 5.0),
@@ -459,12 +445,9 @@ const DEVELOP_PARAMS: &[ParamSpec] = &[
     choice("wb", "White balance", WB_OPTIONS, 0),
     plog("temperature", "Temperature", "K", 2000.0, 25000.0, 6500.0),
     p("tint", "Tint", "", -150.0, 150.0, 0.0),
-];
-const TONE_CURVE_PARAMS: &[ParamSpec] = &[
-    p("shadows", "Shadows", "", -1.0, 1.0, 0.0),
-    p("darks", "Darks", "", -1.0, 1.0, 0.0),
-    p("lights", "Lights", "", -1.0, 1.0, 0.0),
-    p("highlights", "Highlights", "", -1.0, 1.0, 0.0),
+    toggle("wb_relative", "Relative", false),
+    p("shift_temp", "Temperature shift", "mired", -150.0, 150.0, 0.0),
+    p("shift_tint", "Tint shift", "", -100.0, 100.0, 0.0),
 ];
 const STABILIZE_MODES: &[&str] = &["Fix to reference", "Smoothed path"];
 const STABILIZE_REFERENCES: &[&str] = &["First image", "Middle image", "Keyframe"];
@@ -495,6 +478,8 @@ const GRAIN_PARAMS: &[ParamSpec] = &[
     p("seed", "Seed", "", 0.0, 65535.0, 0.0),
 ];
 const HUE_SATURATION_PARAMS: &[ParamSpec] = &[
+    p("vibrance", "Vibrance", "", -1.0, 1.0, 0.0),
+    p("saturation", "Saturation", "x", 0.0, 2.0, 1.0),
     p("red_h", "Red hue", "", -1.0, 1.0, 0.0),
     p("red_s", "Red saturation", "", -1.0, 1.0, 0.0),
     p("red_l", "Red luminance", "", -1.0, 1.0, 0.0),
@@ -557,7 +542,14 @@ pub const CURVE_CHANNEL_COUNT: usize = CURVE_CHANNELS.len();
 /// Order in which the channels of a curve set are applied.
 const CURVE_APPLY_ORDER: [u8; 7] = [0, 1, 2, 3, 5, 6, 4];
 const CURVE_CHANNEL_OPTIONS: &[&str] = &CURVE_CHANNELS;
-const POINT_CURVE_PARAMS: &[ParamSpec] = &[choice("channel", "Channel", CURVE_CHANNEL_OPTIONS, 0)];
+const POINT_CURVE_PARAMS: &[ParamSpec] = &[
+    choice("channel", "Channel", CURVE_CHANNEL_OPTIONS, 0),
+    choice("curve_mode", "Mode", &["Points", "Parametric"], 0),
+    p("shadows", "Shadows", "", -1.0, 1.0, 0.0),
+    p("darks", "Darks", "", -1.0, 1.0, 0.0),
+    p("lights", "Lights", "", -1.0, 1.0, 0.0),
+    p("highlights", "Highlights", "", -1.0, 1.0, 0.0),
+];
 
 const HDR_GROUP_OPTIONS: &[&str] = &crate::stack::GROUP_RULES;
 const HDR_EXPOSURE_OPTIONS: &[&str] = &["Measured", "Metadata"];
@@ -593,7 +585,7 @@ const PANORAMA_PARAMS: &[ParamSpec] = &[
     p("work_px", "Feature resolution", "px", 600.0, 3000.0, 1200.0),
 ];
 
-const SOURCE_PARAMS: &[ParamSpec] = &[toggle("subfolders", "Include subfolders", true)];
+const SOURCE_PARAMS: &[ParamSpec] = &[toggle("subfolders", "Include subfolders", true), choice("order", "Order", &["File name", "Capture time"], 0)];
 const MERGE_COLLISION_OPTIONS: &[&str] = &["Keep both", "First input wins", "Last input wins"];
 const MERGE_PARAMS: &[ParamSpec] = &[choice("collision", "Same file name", MERGE_COLLISION_OPTIONS, 0)];
 
@@ -615,8 +607,8 @@ const EXPORT_PARAMS: &[ParamSpec] = &[
     p("quality", "Quality", "", 1.0, 100.0, 92.0),
     toggle("webp_lossless", "WebP lossless", false),
     choice("size", "Size", EXPORT_SIZE_OPTIONS, 0),
-    plog("long_edge", "Long edge", "px", EXPORT_LONG_EDGE_MIN as f32, EXPORT_LONG_EDGE_MAX as f32, 2048.0),
-    p("percent", "Percent", "%", 1.0, 100.0, 100.0),
+    plog("long_edge", "Long edge", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2048.0),
+    plog("percent", "Percent", "%", 1.0, EXPORT_PERCENT_MAX, 100.0),
     choice("color_space", "Colour space", OUTPUT_SPACE_OPTIONS, 0),
     toggle("profile", "Embed colour profile", true),
     choice("collision", "If the file exists", EXPORT_COLLISION_OPTIONS, 0),
@@ -627,6 +619,14 @@ const EXPORT_PARAMS: &[ParamSpec] = &[
     toggle("meta_author", "Author", true),
     toggle("meta_software", "Software", true),
     toggle("meta_keywords", "Keywords", true),
+    // Appended: the other size variants (choices 3..=7) and enlarging.
+    plog("short_edge", "Short edge", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2048.0),
+    plog("width", "Width", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 3000.0),
+    plog("height", "Height", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2000.0),
+    plog("fit_width", "Max width", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 3840.0),
+    plog("fit_height", "Max height", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2160.0),
+    plog("megapixels", "Megapixels", "MP", EXPORT_MP_MIN, EXPORT_MP_MAX, 12.0),
+    toggle("enlarge", "Allow enlarging", false),
 ];
 /// How the picture meets the camera frame when the aspect ratios differ.
 pub const VCAM_FIT_OPTIONS: &[&str] = &["Fit (bars)", "Fill (crop)"];
@@ -742,12 +742,9 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 42] = [
+    pub const ALL: [NodeKind; 37] = [
         NodeKind::Source,
-        NodeKind::CaptureEv,
         NodeKind::Exposure,
-        NodeKind::WhiteBalance,
-        NodeKind::Saturation,
 
         NodeKind::Blur,
         NodeKind::Output,
@@ -757,7 +754,6 @@ impl NodeKind {
         NodeKind::Merge,
         NodeKind::Develop,
         NodeKind::DevelopTone,
-        NodeKind::ToneCurve,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
         NodeKind::Vignette,
@@ -785,25 +781,24 @@ impl NodeKind {
         NodeKind::Dehaze,
         NodeKind::Grain,
         NodeKind::Stabilize,
-        NodeKind::TimelapseSource,
         NodeKind::Timelapse,
     ];
 
-    /// A folder source: Source or Timelapse Source (same folder choice and "Include subfolders" option).
+    /// A folder source: Source with a folder choice and "Include subfolders" option.
     pub fn is_source(self) -> bool {
-        matches!(self, NodeKind::Source | NodeKind::TimelapseSource)
+        matches!(self, NodeKind::Source)
     }
 
     /// Menu group of this kind.
     pub fn category(self) -> &'static str {
         match self {
-            NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => "Input/Output",
-            NodeKind::Develop | NodeKind::DevelopTone | NodeKind::CaptureEv => "Develop",
+            NodeKind::Source | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => "Input/Output",
+            NodeKind::Develop => "Develop",
             NodeKind::Exposure
+            | NodeKind::DevelopTone
             | NodeKind::Contrast
-            | NodeKind::ToneCurve
             | NodeKind::PointCurve => "Tone",
-            NodeKind::WhiteBalance | NodeKind::Saturation | NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
+            NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
             NodeKind::ColorWheels | NodeKind::Lut => "Colour",
             NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity | NodeKind::Dehaze => "Detail",
             NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize => "Geometry",
@@ -817,10 +812,7 @@ impl NodeKind {
     pub fn label(self) -> &'static str {
         match self {
             NodeKind::Source => "Source",
-            NodeKind::CaptureEv => "Capture EV",
             NodeKind::Exposure => "Exposure",
-            NodeKind::WhiteBalance => "WB Shift (relative)",
-            NodeKind::Saturation => "Presence",
 
             NodeKind::Blur => "Filter",
             NodeKind::Output => "Output",
@@ -830,8 +822,7 @@ impl NodeKind {
             NodeKind::Merge => "Merge",
             NodeKind::Develop => "White Balance",
             NodeKind::DevelopTone => "Tone",
-            NodeKind::ToneCurve => "Parametric Curve",
-            NodeKind::HueSaturation => "Hue / Saturation",
+            NodeKind::HueSaturation => "Colour",
             NodeKind::Sharpen => "Sharpen",
             NodeKind::Vignette => "Vignette",
             NodeKind::BlackWhite => "Black & White",
@@ -859,7 +850,6 @@ impl NodeKind {
             NodeKind::Dehaze => "Dehaze",
             NodeKind::Grain => "Grain",
             NodeKind::Stabilize => "Stabilize",
-            NodeKind::TimelapseSource => "Timelapse Source",
             NodeKind::Timelapse => "Timelapse",
         }
     }
@@ -867,15 +857,12 @@ impl NodeKind {
     pub fn params(self) -> &'static [ParamSpec] {
         match self {
             NodeKind::Output => &[],
-            NodeKind::Source | NodeKind::TimelapseSource => SOURCE_PARAMS,
+            NodeKind::Source => SOURCE_PARAMS,
             NodeKind::Merge => MERGE_PARAMS,
             NodeKind::Layer => LAYER_PARAMS,
             NodeKind::Export => EXPORT_PARAMS,
             NodeKind::VirtualWebcam => VIRTUAL_WEBCAM_PARAMS,
-            NodeKind::CaptureEv => CAPTURE_EV_PARAMS,
             NodeKind::Exposure => EXPOSURE_PARAMS,
-            NodeKind::WhiteBalance => WHITE_BALANCE_PARAMS,
-            NodeKind::Saturation => SATURATION_PARAMS,
 
             NodeKind::Blur => BLUR_PARAMS,
             NodeKind::Contrast => CONTRAST_PARAMS,
@@ -883,7 +870,6 @@ impl NodeKind {
             NodeKind::MetadataFilter => METADATA_FILTER_PARAMS,
             NodeKind::Develop => DEVELOP_PARAMS,
             NodeKind::DevelopTone => DEVELOP_TONE_PARAMS,
-            NodeKind::ToneCurve => TONE_CURVE_PARAMS,
             NodeKind::HueSaturation => HUE_SATURATION_PARAMS,
             NodeKind::Sharpen => SHARPEN_PARAMS,
             NodeKind::Vignette => VIGNETTE_PARAMS,
@@ -912,7 +898,7 @@ impl NodeKind {
 
     pub fn inputs(self) -> &'static [InputSpec] {
         match self {
-            NodeKind::Source | NodeKind::TimelapseSource | NodeKind::Group | NodeKind::LiveCapture => &[],
+            NodeKind::Source | NodeKind::Group | NodeKind::LiveCapture => &[],
             NodeKind::Generator | NodeKind::Draw => OPTIONAL_IMAGE_INPUTS,
             NodeKind::Merge => MERGE_INPUTS,
             NodeKind::Layer => LAYER_INPUTS,
@@ -949,7 +935,7 @@ impl NodeKind {
             NodeKind::Draw => &[DataKind::Strokes],
             NodeKind::MetadataSplit => &[DataKind::Ranges],
             NodeKind::MetadataFilter => &[DataKind::Keyword],
-            NodeKind::Source | NodeKind::TimelapseSource => &[DataKind::Folder],
+            NodeKind::Source => &[DataKind::Folder],
             NodeKind::Timelapse => &[DataKind::Timelapse],
             NodeKind::Export => &[DataKind::Export],
             NodeKind::Lut => &[DataKind::LutFile],
@@ -1924,9 +1910,10 @@ impl Graph {
     pub fn supported_parameter_inputs(kind: NodeKind) -> &'static [&'static str] {
         match kind {
             NodeKind::DevelopTone => &["highlights", "shadows", "whites", "blacks"],
+            NodeKind::PointCurve => &["shadows", "darks", "lights", "highlights"],
             NodeKind::Exposure => &["ev"],
             NodeKind::Contrast | NodeKind::Sharpen => &["amount"],
-            NodeKind::Saturation => &["vibrance", "amount"],
+            NodeKind::HueSaturation => &["vibrance", "saturation"],
             NodeKind::Blur => &["radius", "direction"],
             _ => &[],
         }
@@ -2085,7 +2072,6 @@ impl Graph {
         self.ensure_boundary_ports(edge);
         Ok(())
     }
-
     /// Label of an output port for display: the static label, or for a Split by
     /// Metadata the name of the range defined for `image` (its own ranges in
     /// Individual mode) and "Unmatched" for the last port. Empty for unknown ports.
@@ -2156,7 +2142,6 @@ impl Graph {
     pub fn validate(&self) -> Vec<Issue> {
         let mut issues = Vec::new();
         for node in self.nodes.values() {
-            issues.extend(self.timelapse_issues(node));
             let mut add_with = |message: String, per_item: bool| issues.push(Issue { node: node.id, message, per_item });
             let label = node.kind.label();
             macro_rules! add {
@@ -2253,7 +2238,7 @@ impl Graph {
         for _ in 0..MAX_WALK {
             let Some(n) = self.node(cur) else { return false };
             match n.kind {
-                NodeKind::Source | NodeKind::TimelapseSource => return true,
+                NodeKind::Source => return true,
                 NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama => return false,
                 _ => {}
             }
@@ -2282,8 +2267,8 @@ impl Graph {
         let mut cur = node;
         for _ in 0..MAX_WALK {
             let Some(n) = self.node(cur) else { break };
-            if n.kind == NodeKind::CaptureEv {
-                let d = n.param("delta", image);
+            if n.kind == NodeKind::Exposure && n.choice("ev_mode", image) == 1 {
+                let d = n.param("ev", image);
                 if d.is_finite() {
                     total += d;
                 }
@@ -2464,7 +2449,7 @@ impl Graph {
             _ if n.is_bypassed() => self.bypass_input(node).is_some_and(|p| self.input_contains_ctx(ctx, node, p, image)),
             NodeKind::Generator | NodeKind::Draw if self.input_edges(node, 0).next().is_none() => image == ImageId(u64::MAX - node.0) && !ctx.catalog.images.contains(&image),
             NodeKind::LiveCapture => image == generated_image(node) && !ctx.catalog.images.contains(&image),
-            NodeKind::Source | NodeKind::TimelapseSource => match source_folder(n) {
+            NodeKind::Source => match source_folder(n) {
                 None => true,
                 Some(spec) => ctx.cap(image).is_some_and(|c| {
                     c.path.as_deref().is_some_and(|p| {
@@ -2529,8 +2514,9 @@ impl Graph {
         list
     }
 
-    /// The catalog images a (Timelapse) Source lists: the folder part in catalog order minus the
-    /// excluded ones, then the extra files present in the catalog in their own order.
+    /// The catalog images a Source lists: the folder part in catalog order minus the excluded
+    /// ones, then the extra files present in the catalog in their own order. The Source's sort
+    /// order ("Capture time") is applied by the caller in `compute_members`.
     fn source_members(&self, ctx: &Ctx, n: &Node) -> Rc<Vec<ImageId>> {
         let Some(spec) = source_folder(n) else { return Rc::new(ctx.catalog.images.to_vec()) };
         let path_of = |i: ImageId| ctx.cap(i).and_then(|c| c.path.clone());
@@ -2592,7 +2578,7 @@ impl Graph {
             }
             _ if port != 0 => none(),
             NodeKind::Timelapse => Rc::new(time_sorted(ctx, self.input_members(ctx, node, 0).to_vec())),
-            NodeKind::TimelapseSource => Rc::new(time_sorted(ctx, self.source_members(ctx, n).to_vec())),
+            NodeKind::Source if n.all_choice("order") == 1 => Rc::new(time_sorted(ctx, self.source_members(ctx, n).to_vec())),
             NodeKind::Source => self.source_members(ctx, n),
             NodeKind::MetadataFilter => {
                 let input = self.input_members(ctx, node, 0);
@@ -3022,7 +3008,7 @@ impl Graph {
 }
 
 /// Bumped whenever the serialized sub-graph layout changes incompatibly.
-pub const SUBGRAPH_FORMAT_VERSION: u32 = 5;
+pub const SUBGRAPH_FORMAT_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SubNode {
@@ -3372,7 +3358,7 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
-        let sat = g.add_node(NodeKind::Saturation, [0.0, 0.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
         let mask = g.add_node(NodeKind::Generator, [0.0, 0.0]);
         let blur = g.add_node(NodeKind::Blur, [0.0, 0.0]);
         let out = g.add_node(NodeKind::Output, [0.0, 0.0]);
@@ -3455,13 +3441,13 @@ mod tests {
     #[test]
     fn set_param_clamps_and_rejects_unknown_names() {
         let mut g = Graph::new();
-        let id = g.add_node(NodeKind::Saturation, [0.0, 0.0]);
+        let id = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
         let n = g.node_mut(id).unwrap();
-        assert_eq!(n.param("amount", A), 1.0);
-        assert!(n.set_param("amount", A, 99.0));
-        assert_eq!(n.param("amount", A), 2.0);
-        assert!(n.set_param("amount", A, f32::NAN));
-        assert_eq!(n.param("amount", A), 1.0);
+        assert_eq!(n.param("saturation", A), 1.0);
+        assert!(n.set_param("saturation", A, 99.0));
+        assert_eq!(n.param("saturation", A), 2.0);
+        assert!(n.set_param("saturation", A, f32::NAN));
+        assert_eq!(n.param("saturation", A), 1.0);
         assert!(!n.set_param("nope", A, 1.0));
     }
 
@@ -3469,14 +3455,16 @@ mod tests {
     fn capture_ev_changes_add_up_along_the_chain() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let per_image = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-        let offset = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
+        let per_image = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let offset = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         g.connect(src, per_image, 0).unwrap();
         g.connect(per_image, offset, 0).unwrap();
+        g.node_mut(per_image).unwrap().set_param("ev_mode", A, 1.0);
+        g.node_mut(offset).unwrap().set_param("ev_mode", A, 1.0);
         let n = g.node_mut(per_image).unwrap();
         n.mode = Mode::Individual;
-        n.set_param("delta", A, 1.5);
-        g.node_mut(offset).unwrap().set_param("delta", A, -0.5);
+        n.set_param("ev", A, 1.5);
+        g.node_mut(offset).unwrap().set_param("ev", A, -0.5);
         assert_eq!(g.capture_ev_delta(offset, A), 1.0);
         assert_eq!(g.capture_ev_delta(offset, B), -0.5);
         assert_eq!(g.capture_ev_delta(src, A), 0.0);
@@ -3505,12 +3493,13 @@ mod tests {
     fn json_roundtrip_keeps_everything() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [10.0, 20.0]);
-        let wb = g.add_node(NodeKind::WhiteBalance, [200.0, 20.0]);
+        let wb = g.add_node(NodeKind::Develop, [200.0, 20.0]);
         g.connect(src, wb, 0).unwrap();
         let n = g.node_mut(wb).unwrap();
-        n.set_param("temp", A, 25.0);
+        n.set_param("wb_relative", A, 1.0);
+        n.set_param("shift_temp", A, 25.0);
         n.mode = Mode::Individual;
-        n.set_param("tint", B, -10.0);
+        n.set_param("shift_tint", B, -10.0);
         let back = Graph::from_json(&g.to_json()).unwrap();
         assert_eq!(back, g);
         let id = back.clone().add_node(NodeKind::Output, [0.0, 0.0]);
@@ -3527,10 +3516,11 @@ mod tests {
     fn sample_graph() -> Graph {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let cap = g.add_node(NodeKind::CaptureEv, [1.0, 0.0]);
+        let cap = g.add_node(NodeKind::Exposure, [1.0, 0.0]);
+        g.node_mut(cap).unwrap().set_param("ev_mode", A, 1.0);
         let exp = g.add_node(NodeKind::Exposure, [2.0, 0.0]);
-        let wb = g.add_node(NodeKind::WhiteBalance, [3.0, 0.0]);
-        let sat = g.add_node(NodeKind::Saturation, [4.0, 0.0]);
+        let wb = g.add_node(NodeKind::Develop, [3.0, 0.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [4.0, 0.0]);
         let mask = g.add_node(NodeKind::Generator, [4.0, 1.0]);
         let blur = g.add_node(NodeKind::Blur, [5.0, 0.0]);
         let out = g.add_node(NodeKind::Output, [6.0, 0.0]);
@@ -3542,8 +3532,8 @@ mod tests {
         g.node_mut(exp).unwrap().set_param("ev", A, 1.5);
         let n = g.node_mut(sat).unwrap();
         n.mode = Mode::Individual;
-        n.set_param("amount", A, 1.7);
-        n.set_param("amount", B, 99.0); // clamped to the range
+        n.set_param("saturation", A, 1.7);
+        n.set_param("saturation", B, 99.0); // clamped to the range
         g.node_mut(blur).unwrap().set_param("radius", A, f32::NAN); // stored as the default
         g
     }
@@ -3632,7 +3622,7 @@ mod tests {
     fn load_rejects_out_of_range_and_non_finite_parameter_values() {
         let r = load_edited(|v| v["nodes"]["3"]["all"]["ev"] = serde_json::json!(6.5));
         assert_rejected(r, "outside -6..6");
-        let r = load_edited(|v| v["nodes"]["5"]["individual"]["1"]["amount"] = serde_json::json!(-0.5));
+        let r = load_edited(|v| v["nodes"]["5"]["individual"]["1"]["saturation"] = serde_json::json!(-0.5));
         assert_rejected(r, "outside 0..2");
         // null is not a number at all; 1e39 overflows f32 to infinity.
         let r = load_edited(|v| v["nodes"]["3"]["all"]["ev"] = serde_json::Value::Null);
@@ -3687,10 +3677,7 @@ mod tests {
         assert_eq!(NodeKind::Blur.param_spec("kernel").unwrap().default, 0.0);
         // Legacy parameters remain continuous and linear.
         for kind in [
-            NodeKind::CaptureEv,
-            NodeKind::Exposure,
-            NodeKind::WhiteBalance,
-            NodeKind::Saturation,
+            NodeKind::HueSaturation,
         ] {
             for spec in kind.params() {
                 assert_eq!((spec.kind, spec.logarithmic), (ParamKind::Continuous, false), "{}", spec.name);
@@ -3779,13 +3766,13 @@ mod tests {
 
     const NEW_KINDS: [NodeKind; 8] = [
         NodeKind::Develop,
-        NodeKind::ToneCurve,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
         NodeKind::Vignette,
         NodeKind::BlackWhite,
         NodeKind::LensManual,
         NodeKind::Transform,
+        NodeKind::PointCurve,
     ];
 
     /// (name, min, max, default) of every parameter of `kind`.
@@ -3803,25 +3790,26 @@ mod tests {
         let t = d.param_spec("temperature").unwrap();
         assert_eq!((t.min, t.max, t.default, t.unit, t.logarithmic), (2000.0, 25000.0, 6500.0, "K", true));
         assert_eq!(table(d)[2], ("tint", -150.0, 150.0, 0.0));
-        assert_eq!(table(d).len(), 3, "wb, temperature, tint only");
+        assert_eq!(table(d).len(), 6, "wb, temperature, tint and the relative shift (wb_relative, shift_temp, shift_tint)");
 
         assert_eq!(
-            table(NodeKind::ToneCurve),
-            ["shadows", "darks", "lights", "highlights"].map(|n| (n, -1.0, 1.0, 0.0)).to_vec()
+            table(NodeKind::PointCurve)[2..],
+            ["shadows", "darks", "lights", "highlights"].map(|n| (n, -1.0, 1.0, 0.0))
         );
     }
 
     #[test]
     fn hue_saturation_has_eighteen_band_parameters_in_order() {
         let t = table(NodeKind::HueSaturation);
-        assert_eq!(t.len(), 18);
+        assert_eq!(t.len(), 20);
+        assert_eq!(&t[..2], &[("vibrance", -1.0, 1.0, 0.0), ("saturation", 0.0, 2.0, 1.0)]);
         let mut names = Vec::new();
         for band in ["red", "yellow", "green", "cyan", "blue", "magenta"] {
             for ch in ["h", "s", "l"] {
                 names.push(format!("{band}_{ch}"));
             }
         }
-        for (spec, name) in t.iter().zip(&names) {
+        for (spec, name) in t[2..].iter().zip(&names) {
             assert_eq!((spec.0, spec.1, spec.2, spec.3), (name.as_str(), -1.0, 1.0, 0.0));
         }
     }
@@ -3877,8 +3865,7 @@ mod tests {
     fn labels_defaults_and_categories_of_every_kind() {
         let labels = [
             (NodeKind::Develop, "White Balance", "Develop"),
-            (NodeKind::ToneCurve, "Parametric Curve", "Tone"),
-            (NodeKind::HueSaturation, "Hue / Saturation", "Colour"),
+            (NodeKind::HueSaturation, "Colour", "Colour"),
             (NodeKind::Sharpen, "Sharpen", "Detail"),
             (NodeKind::Vignette, "Vignette", "Effects"),
             (NodeKind::BlackWhite, "Black & White", "Colour"),
@@ -3886,11 +3873,8 @@ mod tests {
             (NodeKind::Transform, "Crop / Rotate", "Geometry"),
             (NodeKind::Source, "Source", "Input/Output"),
             (NodeKind::Output, "Output", "Input/Output"),
-            (NodeKind::CaptureEv, "Capture EV", "Develop"),
             (NodeKind::Exposure, "Exposure", "Tone"),
             (NodeKind::Contrast, "Contrast", "Tone"),
-            (NodeKind::WhiteBalance, "WB Shift (relative)", "Colour"),
-            (NodeKind::Saturation, "Presence", "Colour"),
             (NodeKind::NoiseReduction, "Noise Reduction", "Detail"),
             (NodeKind::Blur, "Filter", "Detail"),
             (NodeKind::PixelSort, "Pixel Sort", "Effects"),
@@ -3914,9 +3898,8 @@ mod tests {
             (NodeKind::VirtualWebcam, "Virtual Webcam", "Input/Output"),
             (NodeKind::Grain, "Grain", "Effects"),
             (NodeKind::Stabilize, "Stabilize", "Geometry"),
-            (NodeKind::DevelopTone, "Tone", "Develop"),
+            (NodeKind::DevelopTone, "Tone", "Tone"),
             (NodeKind::Dehaze, "Dehaze", "Detail"),
-            (NodeKind::TimelapseSource, "Timelapse Source", "Input/Output"),
             (NodeKind::Timelapse, "Timelapse", "Collection"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
@@ -4068,7 +4051,7 @@ mod tests {
         assert!(load(NodeKind::Develop, "wb", json!(7)).is_ok());
         assert_eq!(WB_PRESETS.len(), WB_OPTIONS.len());
         assert!(WB_PRESETS.iter().zip(WB_OPTIONS).all(|(p, o)| p.0 == *o));
-        assert_rejected(load(NodeKind::ToneCurve, "darks", json!(-1.5)), "outside -1..1");
+        assert_rejected(load(NodeKind::PointCurve, "darks", json!(-1.5)), "outside -1..1");
         assert_rejected(load(NodeKind::HueSaturation, "magenta_l", json!(1.01)), "outside -1..1");
         assert_rejected(load(NodeKind::Sharpen, "radius", json!(0.01)), "outside 0.05..2");
         assert_rejected(load(NodeKind::Sharpen, "amount", json!(3.1)), "outside 0..3");
@@ -4303,10 +4286,12 @@ mod tests {
         let mut g = Graph::new();
         let s1 = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let s2 = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let c1 = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-        let c2 = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-        g.node_mut(c1).unwrap().set_param("delta", A, 1.0);
-        g.node_mut(c2).unwrap().set_param("delta", A, 2.0);
+        let c1 = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let c2 = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        g.node_mut(c1).unwrap().set_param("ev_mode", A, 1.0);
+        g.node_mut(c2).unwrap().set_param("ev_mode", A, 1.0);
+        g.node_mut(c1).unwrap().set_param("ev", A, 1.0);
+        g.node_mut(c2).unwrap().set_param("ev", A, 2.0);
         g.connect(s1, c1, 0).unwrap();
         g.connect(s2, c2, 0).unwrap();
         let merge = g.add_node(NodeKind::Merge, [0.0, 0.0]);
@@ -4379,13 +4364,13 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let exp = g.add_node(NodeKind::Exposure, [1.0, 0.0]);
-        let sat = g.add_node(NodeKind::Saturation, [2.0, 0.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [2.0, 0.0]);
         g.connect(src, exp, 0).unwrap();
         g.connect(exp, sat, 0).unwrap();
         g.node_mut(exp).unwrap().set_param("ev", A, 1.0);
         let n = g.node_mut(sat).unwrap();
         n.mode = Mode::Individual;
-        n.set_param("amount", ImageId(4), 1.5);
+        n.set_param("saturation", ImageId(4), 1.5);
         assert_eq!(loaded, g);
         assert_eq!(loaded.edges()[0].from_port, 0);
         // Old features serialize without any of the new keys.
@@ -4493,7 +4478,7 @@ mod tests {
                 NodeKind::PointCurve => Some(DataKind::Curve),
                 NodeKind::Draw => Some(DataKind::Strokes),
                 NodeKind::MetadataSplit => Some(DataKind::Ranges),
-                NodeKind::Source | NodeKind::TimelapseSource => Some(DataKind::Folder),
+                NodeKind::Source => Some(DataKind::Folder),
                 NodeKind::Timelapse => Some(DataKind::Timelapse),
                 NodeKind::Export => Some(DataKind::Export),
                 NodeKind::Lut => Some(DataKind::LutFile),
@@ -4518,6 +4503,9 @@ mod tests {
             ParamKind::Choice(&["Luminance", "Red", "Green", "Blue", "Sat vs Sat", "Hue vs Hue", "Hue vs Sat"])
         );
         assert_eq!(ch.default, 0.0);
+        let mode = c.param_spec("curve_mode").unwrap();
+        assert_eq!(mode.kind, ParamKind::Choice(&["Points", "Parametric"]));
+        assert_eq!(mode.default, 0.0);
         assert_eq!(default_curve(), NodeData::Curve(vec![[0.0, 0.0], [1.0, 1.0]]));
         let mut g = Graph::new();
         let curve_node = g.add_node(c, [0.0, 0.0]);
@@ -4536,7 +4524,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 42);
+        assert_eq!(NodeKind::ALL.len(), 37);
     }
 
     #[test]
@@ -4887,7 +4875,7 @@ mod tests {
         let split = split_node(&mut g, src, &[("low", 0.0, 100.0), ("high", 400.0, 1000.0)]);
         let low = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         let high = g.add_node(NodeKind::Contrast, [0.0, 0.0]);
-        let rest = g.add_node(NodeKind::Saturation, [0.0, 0.0]);
+        let rest = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
         let undefined = g.add_node(NodeKind::Blur, [0.0, 0.0]);
         let out = g.add_node(NodeKind::Output, [0.0, 0.0]);
         g.connect_ports(split, 0, low, 0).unwrap();
@@ -4964,8 +4952,9 @@ mod tests {
     fn capture_ev_delta_flows_through_split_ports() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let cap = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-        g.node_mut(cap).unwrap().set_param("delta", A, 1.0);
+        let cap = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        g.node_mut(cap).unwrap().set_param("ev_mode", A, 1.0);
+        g.node_mut(cap).unwrap().set_param("ev", A, 1.0);
         g.connect(src, cap, 0).unwrap();
         let split = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         g.connect(cap, split, 0).unwrap();
@@ -4981,14 +4970,14 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let exp = g.add_node(NodeKind::Exposure, [10.0, 0.0]);
-        let sat = g.add_node(NodeKind::Saturation, [20.0, 0.0]);
+        let sat = g.add_node(NodeKind::HueSaturation, [20.0, 0.0]);
         let brush = g.add_node(NodeKind::Draw, [20.0, 10.0]);
         let out = g.add_node(NodeKind::Output, [30.0, 0.0]);
         let split = g.add_node(NodeKind::MetadataSplit, [10.0, 20.0]);
         let con = g.add_node(NodeKind::Contrast, [20.0, 20.0]);
         g.connect(src, exp, 0).unwrap();
         g.connect(exp, sat, 0).unwrap();
-        let amount = g.expose_parameter(sat, "amount", PortType::Images).unwrap();
+        let amount = g.expose_parameter(sat, "saturation", PortType::Images).unwrap();
         g.connect(brush, sat, amount).unwrap();
         g.connect(sat, out, 0).unwrap();
         g.connect(exp, split, 0).unwrap();
@@ -4996,9 +4985,9 @@ mod tests {
         g.node_mut(exp).unwrap().set_param("ev", A, 1.5);
         // Saturation: All value 1.2 plus a per-image value for A.
         let n = g.node_mut(sat).unwrap();
-        n.set_param("amount", A, 1.2);
+        n.set_param("saturation", A, 1.2);
         n.mode = Mode::Individual;
-        n.set_param("amount", A, 1.8);
+        n.set_param("saturation", A, 1.8);
         // Draw: All data plus strokes for A.
         let n = g.node_mut(brush).unwrap();
         n.mode = Mode::All;
@@ -5018,7 +5007,7 @@ mod tests {
         assert!(!sub.is_empty());
         assert_eq!(
             sub.kinds(),
-            vec![NodeKind::Exposure, NodeKind::Saturation, NodeKind::Draw, NodeKind::MetadataSplit, NodeKind::Contrast]
+            vec![NodeKind::Exposure, NodeKind::HueSaturation, NodeKind::Draw, NodeKind::MetadataSplit, NodeKind::Contrast]
         );
 
         let mut target = Graph::new();
@@ -5045,7 +5034,7 @@ mod tests {
         assert_eq!(target.node(exp).unwrap().param("ev", B), 1.5, "All values come along");
         let n = target.node(sat).unwrap();
         assert_eq!(n.mode, Mode::Individual, "the mode is kept");
-        assert_eq!(n.param("amount", A), 1.2, "the All value comes along, the per-image one does not");
+        assert_eq!(n.param("saturation", A), 1.2, "the All value comes along, the per-image one does not");
         assert!(!n.has_individual(A));
         let n = target.node(brush).unwrap();
         assert_eq!(n.mode, Mode::Individual);
@@ -5069,7 +5058,7 @@ mod tests {
         assert_eq!(ids.len(), 3);
         assert!(ids.iter().all(|id| !before.contains(id)), "fresh ids");
         assert_eq!(ids, vec![NodeId(8), NodeId(9), NodeId(10)]);
-        assert_eq!(g.node(ids[0]).unwrap().kind, NodeKind::Saturation, "the order of the extraction call");
+        assert_eq!(g.node(ids[0]).unwrap().kind, NodeKind::HueSaturation, "the order of the extraction call");
         assert_eq!(g.node(ids[0]).unwrap().pos, [120.0, 50.0]);
         assert_eq!(g.node(ids[1]).unwrap().pos, [110.0, 50.0]);
         assert_eq!(g.node(ids[2]).unwrap().pos, [120.0, 60.0]);
@@ -5148,7 +5137,7 @@ mod tests {
         parse_err(load(&|v| v["nodes"][0]["kind"] = json!("Teleporter")), "Teleporter");
         parse_err(load(&|v| v["nodes"][0]["all"]["ev"] = json!(9.0)), "outside -6..6");
         parse_err(load(&|v| v["nodes"][0]["all"]["nope"] = json!(1.0)), "unknown parameter");
-        parse_err(load(&|v| v["nodes"][1]["all"]["amount"] = json!(-1.0)), "outside 0..2");
+        parse_err(load(&|v| v["nodes"][1]["all"]["saturation"] = json!(-1.0)), "outside 0..2");
         parse_err(load(&|v| v["edges"][0]["to"] = json!(40)), "has 5 nodes");
         parse_err(load(&|v| v["edges"][0]["to_port"] = json!(9)), "has no input 9");
         parse_err(load(&|v| v["edges"][0]["from_port"] = json!(3)), "no output port 3");
@@ -5428,7 +5417,7 @@ mod exposed_port_tests {
     #[test]
     fn fixed_ports_only_carry_images() {
         for kind in NodeKind::ALL {
-            let count = match kind { NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture => 0, NodeKind::Merge => 4, NodeKind::Layer => 1, _ => 1 };
+            let count = match kind { NodeKind::Source | NodeKind::LiveCapture => 0, NodeKind::Merge => 4, NodeKind::Layer => 1, _ => 1 };
             assert_eq!(kind.inputs().len(), count, "{kind:?}");
             assert!(kind.inputs().iter().all(|p| p.ty == PortType::Images));
             assert!(kind.outputs().iter().all(|p| p.ty == PortType::Images));

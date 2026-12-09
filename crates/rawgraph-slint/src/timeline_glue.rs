@@ -219,7 +219,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 let Some(tl) = l.tl.as_ref() else { return };
                 let map = timeline::GapMap::new(tl, threshold(&ui.global::<TimelineState>()), l.width);
                 let anchor = (tl.value_at(map.position(f64::from(x))) - tl.t0) / (tl.t1 - tl.t0);
-                let view = timeline::zoom_range((tl.t0, tl.t1), anchor, if delta < 0.0 { 0.8 } else { 1.25 });
+                let view = timeline::zoom_range((tl.t0, tl.t1), anchor, timeline::wheel_zoom_factor(f64::from(delta)));
                 let extent = l.overview.as_ref().map(|o| (o.t0, o.t1)).unwrap_or(view);
                 l.view = timeline::clamp_view(extent, view);
             });

@@ -98,7 +98,7 @@ fn only_wires_into_the_viewed_node_are_active() {
     let a = g.add_node(NodeKind::Source, [0.0, 0.0]);
     let b = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
     let c = g.add_node(NodeKind::Contrast, [600.0, 0.0]);
-    let d = g.add_node(NodeKind::Saturation, [600.0, 200.0]);
+    let d = g.add_node(NodeKind::HueSaturation, [600.0, 200.0]);
     g.connect(a, b, 0).unwrap();
     g.connect(b, c, 0).unwrap();
     g.connect(b, d, 0).unwrap();
@@ -215,7 +215,7 @@ fn drop_target_needs_a_free_node_with_both_ports_near_a_direct_wire() {
     let b = g.add_node(NodeKind::Exposure, [600.0, 0.0]);
     g.connect(a, b, 0).unwrap();
     let wire_mid = bezier_at(&curve(port_pos([0.0, 0.0], true, 0), port_pos([600.0, 0.0], false, 0)), 0.5);
-    let n = g.add_node(NodeKind::Saturation, [0.0, 0.0]);
+    let n = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
     let place = |g: &mut Graph, id: NodeId, centre: P| {
         let s = node_size(1, 1, true);
         g.node_mut(id).unwrap().pos = [centre[0] - s[0] / 2.0, centre[1] - s[1] / 2.0];
@@ -491,7 +491,7 @@ fn search_filters_by_label_and_category_and_never_offers_output() {
     assert!(filter_kinds("zzzz-nothing").is_empty());
     let tone = filter_kinds("tone");
     assert!(tone.iter().all(|k| k.label().to_lowercase().contains("tone") || k.category().to_lowercase().contains("tone")));
-    assert!(tone.contains(&NodeKind::ToneCurve));
+    assert!(tone.contains(&NodeKind::PointCurve));
     assert_eq!(filter_kinds("  EXPOSURE ").first(), Some(&NodeKind::Exposure), "trimmed, case-insensitive");
 }
 
@@ -542,7 +542,7 @@ fn recipe_insert_wires_the_first_free_compatible_port() {
     use crate::graph_edit::paste_linked;
     let (mut g, a, _) = chain();
     let mut src = Graph::new();
-    let x = src.add_node(NodeKind::Saturation, [0.0, 0.0]);
+    let x = src.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
     let y = src.add_node(NodeKind::Contrast, [250.0, 0.0]);
     src.connect(x, y, 0).unwrap();
     let sub = src.extract_subgraph(&[x, y]);
@@ -565,7 +565,7 @@ fn develop_group_splices_into_selected_wire() {
 }
 
 #[test]
-fn inserting_the_develop_group_is_one_group_node_with_eleven_nodes_and_one_undo_step() {
+fn inserting_the_develop_group_is_one_group_node_with_ten_nodes_and_one_undo_step() {
     use crate::graph_edit::add_develop_group;
     let (mut g, _, _) = chain();
     let mut history = crate::history::History::new(&g);
@@ -573,8 +573,8 @@ fn inserting_the_develop_group_is_one_group_node_with_eleven_nodes_and_one_undo_
     let id = add_develop_group(&mut g, [40.0, 60.0], None).unwrap();
     assert!(history.commit(&g));
     assert_eq!(g.node(id).unwrap().kind, NodeKind::Group);
-    assert_eq!(g.node(id).unwrap().group().unwrap().members.len(), 11);
-    assert_eq!(g.nodes().count(), before + 12, "the group box plus its 11 nodes");
+    assert_eq!(g.node(id).unwrap().group().unwrap().members.len(), 10);
+    assert_eq!(g.nodes().count(), before + 11, "the group box plus its 10 nodes (Presence is part of Colour since #96)");
     assert_eq!(history.undo_len(), 1);
     let undone = history.undo().unwrap();
     assert_eq!(undone.nodes().count(), before);
@@ -611,11 +611,11 @@ fn a_dragged_connection_only_lists_kinds_with_a_matching_port() {
 fn splice_search_lists_kinds_that_fit_and_blank_drop_positions_hit_the_port() {
     let (g, _, _) = chain();
     let edge = g.edges()[0];
-    assert_eq!(splice_ports(&g, edge, NodeKind::Saturation, None), Some((0, 0)));
+    assert_eq!(splice_ports(&g, edge, NodeKind::HueSaturation, None), Some((0, 0)));
     assert_eq!(splice_ports(&g, edge, NodeKind::Source, None), None);
     assert_eq!(splice_ports(&g, edge, NodeKind::Export, None), None);
     let list = search_kinds(&g, "", None, Some(edge), None);
-    assert!(list.contains(&NodeKind::Saturation) && !list.contains(&NodeKind::Source) && !list.contains(&NodeKind::Export));
+    assert!(list.contains(&NodeKind::HueSaturation) && !list.contains(&NodeKind::Source) && !list.contains(&NodeKind::Export));
     let at = [500.0, 300.0];
     assert!(near2(port_pos(blank_drop_pos(at, true), false, 0), at), "input port lands on the release point");
     assert!(near2(port_pos(blank_drop_pos(at, false), true, 0), at), "output port lands on the release point");
@@ -629,7 +629,7 @@ fn add_linked_wires_the_new_node_or_splices_it_and_rolls_back_on_failure() {
     use crate::graph_edit::add_linked;
     let (mut g, a, b) = chain();
     // Dragged from the Source output: new Saturation gets it as input.
-    let id = add_linked(&mut g, NodeKind::Saturation, [0.0, 100.0], None, Some(Conn::FromOutput { node: a, port: 0 }), None).unwrap();
+    let id = add_linked(&mut g, NodeKind::HueSaturation, [0.0, 100.0], None, Some(Conn::FromOutput { node: a, port: 0 }), None).unwrap();
     assert!(g.edges().iter().any(|e| e.from == a && e.to == id));
     // Dragged from the Exposure input: new Contrast feeds it.
     let up = add_linked(&mut g, NodeKind::Contrast, [0.0, 200.0], None, Some(Conn::FromInput { node: b, port: 0 }), None).unwrap();

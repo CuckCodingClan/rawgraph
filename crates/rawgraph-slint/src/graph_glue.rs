@@ -984,7 +984,7 @@ enum DropAction {
 /// What a dropped path does, from the kind of node under it (`None` = empty canvas), whether it
 /// is a folder, and whether it is a file of a supported image type.
 fn drop_action(hit: Option<NodeKind>, is_dir: bool, image: bool) -> DropAction {
-    let on_source = matches!(hit, Some(NodeKind::Source | NodeKind::TimelapseSource));
+    let on_source = hit.is_some_and(|k| k.is_source());
     match (is_dir, image) {
         (true, _) if on_source => DropAction::SetSourceFolder,
         // On any other node (or a drop placed at the canvas centre over one): a new Source, never
@@ -998,11 +998,13 @@ fn drop_action(hit: Option<NodeKind>, is_dir: bool, image: bool) -> DropAction {
 
 /// Dropped paths: folders as before, image files as a Source of exactly those files (empty canvas)
 /// or added to the Source under the cursor. `on_canvas` is false when the drop landed elsewhere
-/// (gallery, viewer, panels): files then join the selected Source, if there is one.
+/// (gallery, viewer, panels): files then join the selected Source, if there is one. On the canvas
+/// every NEW Source (folder or file list) is autoconnected like the ghost previewed; adding files
+/// to an existing Source or setting its folder creates no wire.
 pub fn drop_paths(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], position: [f32; 2], on_canvas: bool) {
     let (dirs, files): (Vec<_>, Vec<_>) = paths.iter().cloned().partition(|p| p.is_dir());
     if !dirs.is_empty() {
-        drop_folders(ui, c, &dirs, position);
+        drop_folders(ui, c, &dirs, position, on_canvas);
     }
     if !files.is_empty() {
         drop_files(ui, c, &files, position, on_canvas);
@@ -1046,6 +1048,9 @@ fn drop_files(ui: &MainWindow, c: &mut Ctx, files: &[std::path::PathBuf], positi
             c.app.set_source_folder_for(id, None);
             c.graph.sel.replace(id);
             crate::source_controls::add_files(ui, c, id, files);
+            if on_canvas {
+                autoconnect_first_source(ui, c, Some(id));
+            }
         }
         _ => return,
     }
@@ -1056,8 +1061,20 @@ fn drop_files(ui: &MainWindow, c: &mut Ctx, files: &[std::path::PathBuf], positi
     request_render(c);
 }
 
+/// Wires the first new Source of a drop to the input the ghost previewed (same rule, same undo
+/// step: the caller commits once after the node creation). A rejected wire leaves the graph as is.
+fn autoconnect_first_source(ui: &MainWindow, c: &mut Ctx, first: Option<NodeId>) {
+    let Some(id) = first else { return };
+    let level = c.graph.nav.level();
+    if let Err(e) = c.app.edit_graph(|g| crate::drop_ghost::autoconnect_dropped(g, level, id)) {
+        say(ui, c, e);
+    }
+}
+
 /// Import folders at a canvas-local position, using the same Source path as the picker.
-pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], position: [f32; 2]) {
+/// `on_canvas`: the drop landed on the canvas (not the centre fallback), so the first new Source
+/// is connected to the input under it.
+pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], position: [f32; 2], on_canvas: bool) {
     use graph_view::Hit;
     let hit = match c.graph.geo.hit(&c.graph.inter.view, position) {
         Hit::Node(id) | Hit::Port { node: id, .. } => Some(id),
@@ -1067,6 +1084,7 @@ pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], 
     let at = c.graph.inter.view.to_graph(position);
     let mut created = 0;
     let mut changed = false;
+    let mut first_new = None;
     for path in paths {
         let folder = Some(path.to_string_lossy().into_owned());
         match drop_action(kind, path.is_dir(), false) {
@@ -1084,11 +1102,15 @@ pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], 
                 }
                 c.app.set_source_folder_for(id, folder);
                 c.graph.sel.replace(id);
+                first_new.get_or_insert(id);
                 created += 1;
                 changed = true;
             }
             DropAction::Ignore | DropAction::AddFiles | DropAction::NewFileSource => {}
         }
+    }
+    if on_canvas {
+        autoconnect_first_source(ui, c, first_new);
     }
     if changed {
         graph_edited(ui, c);
@@ -1132,7 +1154,6 @@ mod drop_tests {
         assert_eq!(drop_action(Some(NodeKind::Exposure), true, false), DropAction::NewSource);
         // Image files: onto a Source they join it, anywhere else they make a new file-list Source.
         assert_eq!(drop_action(src, false, true), DropAction::AddFiles);
-        assert_eq!(drop_action(Some(NodeKind::TimelapseSource), false, true), DropAction::AddFiles);
         assert_eq!(drop_action(None, false, true), DropAction::NewFileSource);
         assert_eq!(drop_action(Some(NodeKind::Exposure), false, true), DropAction::NewFileSource);
         // Anything else that is not a folder is ignored (and counted as skipped).

@@ -94,7 +94,7 @@ pub fn rect_text(rect: Option<[f32; 4]>) -> String {
 /// The summary line of the card.
 pub fn card_summary(frames: usize, keys: usize, has_input: bool) -> String {
     if !has_input {
-        return "Connect a Timelapse Source to this node.".to_owned();
+        return "Connect an image collection to this node.".to_owned();
     }
     format!("{frames} frame{} \u{b7} {keys} keyframe{}", if frames == 1 { "" } else { "s" }, if keys == 1 { "" } else { "s" })
 }
@@ -1234,7 +1234,7 @@ mod tests {
         assert_eq!(rect_text(Some([0.1, 0.2, 0.8, 0.9])), "x 10 \u{2013} 80 %, y 20 \u{2013} 90 %");
         assert_eq!(card_summary(1, 0, true), "1 frame \u{b7} 0 keyframes");
         assert_eq!(card_summary(10, 1, true), "10 frames \u{b7} 1 keyframe");
-        assert!(card_summary(0, 0, false).contains("Timelapse Source"));
+        assert!(card_summary(0, 0, false).contains("image collection"));
         assert!(deflicker_text(0.01, true, Some(2)).starts_with("Converged after 2 passes"));
         let open = deflicker_text(0.2, false, Some(6));
         assert!(open.contains("after 6 passes") && open.contains("Deflicker again") && !open.contains("Refine"), "{open}");
@@ -1283,7 +1283,7 @@ mod tests {
     #[test]
     fn a_timelapse_edit_is_a_graph_change_and_a_second_identical_one_is_not() {
         let mut g = Graph::new();
-        let src = g.add_node(NodeKind::TimelapseSource, [0.0, 0.0]);
+        let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let node = g.add_node(NodeKind::Timelapse, [200.0, 0.0]);
         g.connect(src, node, 0).unwrap();
         let before = g.clone();
