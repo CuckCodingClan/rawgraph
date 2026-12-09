@@ -350,6 +350,19 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
             c.graph.sel.clear();
             refresh_graph(ui, c);
         }
+        Action::ExtractStart(ids) => {
+            // Part of the drag gesture: `commit` is skipped until the release, so this edit, the
+            // moves and an insert on drop end up in ONE undo step.
+            c.graph.wire = None;
+            c.graph.drop_target = None;
+            match c.app.edit_graph(|g| graph_edit::extract(g, &ids)) {
+                Ok(_) => {
+                    rebuild_geometry(c);
+                    push_visuals(ui, c);
+                }
+                Err(e) => say(ui, c, e),
+            }
+        }
         Action::Move(list) => {
             for (id, pos) in &list {
                 c.app.set_node_pos(*id, *pos);
