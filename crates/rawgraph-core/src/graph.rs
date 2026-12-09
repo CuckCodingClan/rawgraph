@@ -1495,7 +1495,7 @@ impl Node {
     }
 
     /// The structured data of the All scope, whatever the mode.
-    pub(crate) fn all_data(&self) -> Option<&NodeData> {
+    pub fn all_data(&self) -> Option<&NodeData> {
         self.data.as_ref()
     }
 

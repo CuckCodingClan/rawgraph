@@ -147,10 +147,11 @@ impl Picks {
     }
 
     /// Counts the given catalog files (paths) the Source lists and leaves out.
-    pub fn counts<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> Counts {
+    pub fn counts<S: AsRef<str>>(&self, paths: impl IntoIterator<Item = S>) -> Counts {
         let extra: HashSet<String> = self.extra.iter().map(|e| normalize_path(e)).collect();
         let mut c = Counts::default();
         for p in paths {
+            let p = p.as_ref();
             if self.in_folder(p) || (!extra.is_empty() && extra.contains(&normalize_path(p))) {
                 if self.is_excluded(p) {
                     c.excluded += 1;

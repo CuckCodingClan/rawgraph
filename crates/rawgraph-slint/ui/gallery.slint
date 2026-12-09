@@ -83,7 +83,9 @@ component Tile inherits Rectangle {
     background: Theme.viewer;
     border-radius: 3px;
     clip: true;
-    opacity: root.item.flag == -1 || root.item.missing ? 0.55 : 1.0;
+    opacity: root.item.flag == -1 || root.item.missing ? 0.55 : root.item.excluded ? 0.4 : 1.0;
+    // Tick box (top left, Source only): checked = in the Source.
+    callback toggle-include;
 
     pure function label-color(l: int) -> color {
         return l == 1 ? #e05555 : l == 2 ? #e0c040 : l == 3 ? #4cb860 : l == 4 ? #4c8ce0 : l == 5 ? #a060d8 : transparent;
@@ -187,6 +189,24 @@ component Tile inherits Rectangle {
             }
         }
     }
+    // Include box, top left: shown on hover and always on excluded tiles (not under an `if`, so its own hover keeps it visible).
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: 18px;
+        height: 18px;
+        visible: root.item.pickable && (ta.has-hover || box-ta.has-hover || root.item.excluded);
+        border-radius: 3px;
+        background: root.item.excluded ? #000000b0 : Theme.accent;
+        border-width: 1px;
+        border-color: white;
+        if !root.item.excluded: Text { text: "✓"; color: white; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+        box-ta := TouchArea {
+            enabled: root.item.pickable;
+            mouse-cursor: pointer;
+            clicked => { root.toggle-include(); }
+        }
+    }
 }
 
 // Vertical thumbnail grid with a compact filter + sort bar. Place it in a column of any width and height
@@ -223,6 +243,9 @@ export component Gallery inherits Rectangle {
     property <length> menu-y: 0px;
     property <string> menu-name;
     property <bool> menu-missing;
+    property <bool> menu-pickable;
+    // The right-clicked tile is excluded from the Source (offers "Include in this Source").
+    property <bool> menu-excluded;
 
     pure function label-color(l: int) -> color {
         return l == 1 ? #e05555 : l == 2 ? #e0c040 : l == 3 ? #4cb860 : l == 4 ? #4c8ce0 : l == 5 ? #a060d8 : transparent;
@@ -421,6 +444,7 @@ export component Gallery inherits Rectangle {
                         GalleryState.tile-click(i, ctrl, shift);
                         fs.focus();
                     }
+                    toggle-include => { GalleryState.toggle-include(i); fs.focus(); }
                     context(px, py) => {
                         // A right click outside the selection selects that tile first.
                         if !entry.selected {
@@ -431,6 +455,8 @@ export component Gallery inherits Rectangle {
                         GalleryState.menu-image = entry.id;
                         root.menu-name = entry.name;
                         root.menu-missing = entry.missing;
+                        root.menu-pickable = entry.pickable;
+                        root.menu-excluded = entry.excluded;
                         ctx-popup.show();
                     }
                 }
@@ -536,7 +562,7 @@ export component Gallery inherits Rectangle {
         x: root.menu-x;
         y: root.menu-y;
         width: 196px;
-        height: 8px + 22px + 3 * 28px + 9px + 2 * 22px + (root.menu-missing ? 2 * 22px : 0px);
+        height: 8px + 22px + 3 * 28px + 9px + 2 * 22px + (root.menu-missing ? 2 * 22px : 0px) + (root.menu-pickable ? 22px + 9px : 0px);
         Rectangle {
             background: Theme.panel;
             border-width: 1px;
@@ -586,6 +612,11 @@ export component Gallery inherits Rectangle {
                     MiniButton { text: "×"; width: 24px; tint: Theme.dim; clicked => { GalleryState.menu-action(120); ctx-popup.close(); } }
                 }
                 Rectangle { height: 9px; Rectangle { y: 4px; height: 1px; background: Theme.line; } }
+                if root.menu-pickable: PopRow {
+                    text: root.menu-excluded ? "Include in this Source" : "Exclude from this Source";
+                    clicked => { GalleryState.menu-action(root.menu-excluded ? 241 : 240); ctx-popup.close(); }
+                }
+                if root.menu-pickable: Rectangle { height: 9px; Rectangle { y: 4px; height: 1px; background: Theme.line; } }
                 PopRow { text: "Set as reference"; clicked => { GalleryState.menu-action(230); ctx-popup.close(); } }
                 PopRow { text: "Show in file manager"; clicked => { GalleryState.menu-action(200); ctx-popup.close(); } }
                 if root.menu-missing: PopRow { text: "Locate file…"; clicked => { GalleryState.menu-action(220); ctx-popup.close(); } }

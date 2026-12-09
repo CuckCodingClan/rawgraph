@@ -143,6 +143,51 @@ impl Project {
         scan
     }
 
+    /// Records the file in the project catalog without reading it, for files dropped or chosen by
+    /// hand (not found by a folder scan): a file already in the catalog keeps its entry, any other
+    /// supported existing file gets a pending entry (hash and metadata follow in the background,
+    /// see [`Project::index_pending`]). Returns (absolute path, id) of every accepted file.
+    pub fn add_files_pending(&mut self, files: &[PathBuf]) -> Vec<(PathBuf, ImageId)> {
+        let mut by_path: HashMap<String, ImageId> = self.images.iter().map(|e| (util::path_key(&e.path), e.id)).collect();
+        let mut out = Vec::new();
+        for file in files {
+            let Ok(path) = std::path::absolute(file) else { continue };
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let key = util::path_key(&path);
+            let id = match by_path.get(&key) {
+                Some(&id) => id,
+                None => {
+                    let e = self.add_pending(path.clone(), meta.len(), modified_ms(&meta));
+                    by_path.insert(key, e.id);
+                    e.id
+                }
+            };
+            out.push((path, id));
+        }
+        out
+    }
+
+    /// The background work still open for `ids` (run on a snapshot): a hash for entries without
+    /// one, capture metadata for entries whose metadata is pending. Nothing for finished entries.
+    pub fn index_pending(&self, ids: &[ImageId]) -> CatalogScan {
+        let mut scan = CatalogScan {
+            entries: Vec::new(), report: ScanReport::default(), hashes: Vec::new(),
+            metadata: Vec::new(), candidates: HashMap::new(),
+        };
+        for &id in ids {
+            let Some(e) = self.image(id) else { continue };
+            if e.content_hash.is_empty() {
+                scan.hashes.push(HashJob { path: e.path.clone(), id: Some(id), size: e.file_size, mtime: e.modified_unix_ms, previous: None });
+            } else if e.capture.scan_pending {
+                scan.metadata.push(id);
+            }
+        }
+        scan
+    }
+
     fn add_pending(&mut self, path: PathBuf, size: u64, mtime: Option<i64>) -> ImageEntry {
         let id = self.alloc_id();
         let e = ImageEntry {

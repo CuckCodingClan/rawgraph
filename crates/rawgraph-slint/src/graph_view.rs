@@ -3,7 +3,7 @@
 //! tested. Positions are `[x, y]` in logical pixels: *graph* units are the stored `Node::pos`
 //! space, *screen* units are canvas-local pixels (`screen = graph * zoom + pan`).
 
-use rawgraph_core::{export_spec, Edge, End, Graph, ImageId, NodeData, NodeId, NodeKind, ParamKind, Subgraph};
+use rawgraph_core::{export_spec, Edge, End, Graph, ImageId, NodeId, NodeKind, ParamKind, Subgraph};
 
 use crate::graph_input::{Interaction, Selection};
 use crate::graph_nav::Nav;
@@ -156,13 +156,7 @@ fn node_summary(n: &rawgraph_core::Node) -> String {
         return String::new();
     }
     if n.kind.is_source() {
-        return match n.data(image) {
-            Some(NodeData::Folder(f)) if !f.is_empty() => {
-                let t = f.trim_end_matches(['/', '\\']);
-                t.rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).unwrap_or(t).to_owned()
-            }
-            _ => "All images".to_owned(),
-        };
+        return crate::source_controls::source_summary(n.data(image));
     }
     if n.kind == NodeKind::Export {
         return match node_folder(n) {

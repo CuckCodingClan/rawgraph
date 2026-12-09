@@ -36,6 +36,8 @@ const DIRTY_EVERY: Duration = Duration::from_secs(2);
 enum Request {
     Check { project: String, folders: Vec<Folder> },
     Scan { project: Box<Project>, folders: Vec<(Folder, FolderFingerprint)> },
+    /// Hash and read the metadata of single files added by hand (dropped or chosen).
+    Index { project: Box<Project>, ids: Vec<ImageId> },
 }
 
 /// Entries of one stage of a scan, for the project `project` (uuid).
@@ -285,6 +287,20 @@ fn index(project: &mut Project, scan: &mut CatalogScan, uuid: &str, progress: &P
     (done, total)
 }
 
+/// Hash and metadata of single files added by hand (their entries are in the project already,
+/// pending). Same stages, batches and merging as a folder scan, without listing a folder.
+fn index_files(mut project: Project, ids: &[ImageId], progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> ScanResult {
+    let uuid = project.uuid().to_owned();
+    progress.start_indexing();
+    let mut scan = project.index_pending(ids);
+    let mut failed = 0;
+    if !scan.hashes.is_empty() || !scan.metadata.is_empty() {
+        index(&mut project, &mut scan, &uuid, progress, send, (0, 0));
+        failed = scan.report.failed.len();
+    }
+    ScanResult { project: uuid, added: 0, relinked: 0, updated: 0, failed, confirmed: Vec::new(), missing: Vec::new() }
+}
+
 fn scan(mut project: Project, folders: Vec<(Folder, FolderFingerprint)>, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> ScanResult {
     let uuid = project.uuid().to_owned();
     let (mut added, mut relinked, mut updated, mut failed) = (0, 0, 0, 0);
@@ -337,6 +353,9 @@ fn scan(mut project: Project, folders: Vec<(Folder, FolderFingerprint)>, progres
 pub struct Worker {
     tx: Sender<Request>,
     rx: Receiver<Reply>,
+    /// Files added by hand (dropped or chosen) that still need their hash and metadata; started
+    /// as soon as the worker is free (`start_queued`).
+    pub queued: Vec<ImageId>,
     /// A request is out; the next one waits (folders dropped meanwhile are picked up then).
     pub busy: bool,
     /// The folder list of the last check: a different list (a folder dropped or chosen) is checked at once.
@@ -379,6 +398,10 @@ impl Worker {
                             let result = scan(*project, folders, &thread_progress, &mut |r| replies.send(r).is_ok());
                             replies.send(Reply::Finished(Box::new(result))).is_ok()
                         }
+                        Request::Index { project, ids } => {
+                            let result = index_files(*project, &ids, &thread_progress, &mut |r| replies.send(r).is_ok());
+                            replies.send(Reply::Finished(Box::new(result))).is_ok()
+                        }
                     };
                     if !sent {
                         break;
@@ -386,7 +409,7 @@ impl Worker {
                 }
             })
             .expect("spawn folder sync thread");
-        Self { tx, rx, busy: false, last: Vec::new(), known, progress, listed: HashMap::new(), unsaved: false, last_dirty: None }
+        Self { tx, rx, queued: Vec::new(), busy: false, last: Vec::new(), known, progress, listed: HashMap::new(), unsaved: false, last_dirty: None }
     }
 
     /// Asks which of `folders` changed (cheap for the UI: only paths are sent).
@@ -403,6 +426,29 @@ impl Worker {
         self.progress.begin();
         self.listed.clear();
         self.busy = self.tx.send(Request::Scan { project: Box::new(project.clone()), folders }).is_ok();
+        if !self.busy {
+            self.progress.end();
+        }
+    }
+
+    /// Queues files added by hand for hashing and metadata reading in the background.
+    pub fn queue_files(&mut self, ids: &[ImageId]) {
+        for id in ids {
+            if !self.queued.contains(id) {
+                self.queued.push(*id);
+            }
+        }
+    }
+
+    /// Starts the queued files when the worker is free (UI thread; sends a snapshot of the project).
+    pub fn start_queued(&mut self, project: &Project) {
+        if self.busy || self.queued.is_empty() {
+            return;
+        }
+        let ids = std::mem::take(&mut self.queued);
+        self.progress.begin();
+        self.listed.clear();
+        self.busy = self.tx.send(Request::Index { project: Box::new(project.clone()), ids }).is_ok();
         if !self.busy {
             self.progress.end();
         }

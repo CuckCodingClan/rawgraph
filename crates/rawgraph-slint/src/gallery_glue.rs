@@ -198,6 +198,24 @@ fn apply_selection(ui: &MainWindow, c: &mut Ctx, primary: Option<rawgraph_core::
     panels::refresh(ui, &c.app, &mut c.panels);
 }
 
+/// Leaves the selection out of the selected Source (or takes it back in): one undo step. `image`
+/// is the right-clicked / ticked tile; the whole selection is used when it is part of it.
+fn set_inclusion(ui: &MainWindow, c: &mut Ctx, image: ImageId, include: bool) {
+    let mut ids = c.app.selection();
+    if !ids.contains(&image) {
+        ids = vec![image];
+    }
+    if !c.app.set_inclusion(&ids, include) {
+        return;
+    }
+    crate::graph_glue::graph_edited(ui, c);
+    crate::refresh_gallery(ui, c);
+    crate::refresh_params(ui, &c.app);
+    let n = ids.len();
+    let what = if include { "Included in" } else { "Excluded from" };
+    crate::graph_glue::say(ui, c, format!("{what} the Source: {n} image{}", if n == 1 { "" } else { "s" }));
+}
+
 fn reveal(ui: &MainWindow, c: &mut Ctx) {
     let path = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)).map(|e| e.path.clone());
     if let Some(Err(e)) = path.map(|p| gallery::reveal(&p)) {
@@ -282,6 +300,17 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             apply_selection(&ui, &mut c, primary);
         }
     });
+    g.on_toggle_include({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let Some(id) = c.rows.get(index.max(0) as usize).copied() else { return };
+            // The box shows the state of its own tile: an excluded one takes the selection back in.
+            let include = c.app.is_excluded(id);
+            set_inclusion(&ui, &mut c, id, include);
+        }
+    });
     g.on_select_all({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {
@@ -312,6 +341,8 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 }
                 Some(MenuAction::Reveal) => reveal(&ui, &mut c),
                 Some(MenuAction::SetReference) => crate::compare::set_reference_tile(&ui, &c, image),
+                Some(MenuAction::ExcludeFromSource) => set_inclusion(&ui, &mut c, image, false),
+                Some(MenuAction::IncludeInSource) => set_inclusion(&ui, &mut c, image, true),
                 Some(MenuAction::Remove) => remove_selected(&ui, &mut c),
                 Some(MenuAction::Locate | MenuAction::RelinkFolder) | None => {}
             }
