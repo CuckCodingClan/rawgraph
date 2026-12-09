@@ -81,9 +81,9 @@ fn nodes_carry_a_one_line_summary_and_fit_uses_the_full_height() {
     let (mut g, a, b) = chain();
     g.node_mut(b).unwrap().set_param("ev", ImageId(0), 1.0);
     let geo = Geometry::from_graph(&g, None, &[]);
-    assert_eq!(geo.node(a).unwrap().summary, "All images");
-    let s = &geo.node(b).unwrap().summary;
-    assert!(s.contains("+1.00"), "got {s:?}");
+    assert_eq!(geo.node(a).unwrap().rows, vec![BoxRow { label: String::new(), value: "All images".into(), own: false }]);
+    let rows = &geo.node(b).unwrap().rows;
+    assert_eq!((rows[0].label.as_str(), rows[0].value.as_str()), ("Exposure", "+1 EV"), "got {rows:?}");
     let (min, max) = geo.bounds().unwrap();
     assert!(near(max[1] - min[1], node_size(1, 1, true)[1]), "bounds include the summary line");
     let canvas = [1600.0, 900.0];
@@ -717,12 +717,12 @@ fn export_node_summary_shows_its_folder_or_none() {
     use rawgraph_core::{ExportText, NodeData};
     let (mut g, s, e) = folder_graph();
     let geo = Geometry::from_graph(&g, None, &[]);
-    assert_eq!(geo.node(e).unwrap().summary, "\u{2192} final");
+    assert_eq!(geo.node(e).unwrap().rows[0].value, "\u{2192} final");
     assert!(geo.node(e).unwrap().link && geo.node(s).unwrap().link);
     let blank = ExportText { out_dir: "  ".to_owned(), ..ExportText::default() };
     g.node_mut(e).unwrap().set_data(ImageId(0), Some(NodeData::Export(blank)));
     let geo = Geometry::from_graph(&g, None, &[]);
-    assert_eq!(geo.node(e).unwrap().summary, "No folder");
+    assert_eq!(geo.node(e).unwrap().rows[0].value, "No folder");
     assert!(!geo.node(e).unwrap().link, "nothing to open without a folder");
 }
 
@@ -753,4 +753,216 @@ fn only_a_selected_folder_summary_line_is_a_link_click() {
     ui.link_press(inside, false);
     assert_eq!(ui.link_press, None, "only the plain left button");
     let _ = e;
+}
+
+// ------------------------------------------------------------------ WP-2: rows, tabs, badges, timing
+
+#[test]
+fn box_rows_show_exposed_inputs_first_then_changed_settings_at_most_four() {
+    let mut g = Graph::new();
+    let hs = g.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
+    let img = ImageId(0);
+    assert!(param_rows(g.node(hs).unwrap(), img).is_empty(), "nothing changed, nothing exposed: no rows");
+    // An exposed input is a row even at its default value.
+    g.expose_parameter(hs, "saturation", rawgraph_core::PortType::Images).unwrap();
+    let rows = param_rows(g.node(hs).unwrap(), img);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, g.node(hs).unwrap().kind.param_spec("saturation").unwrap().label);
+    // Six changed settings: the exposed row, two more and "… +4".
+    let names: Vec<&str> = NodeKind::HueSaturation.params().iter().map(|s| s.name).filter(|n| *n != "saturation").take(6).collect();
+    for n in &names {
+        let spec = NodeKind::HueSaturation.param_spec(n).unwrap();
+        let v = if spec.max > spec.default { spec.max } else { spec.min };
+        g.node_mut(hs).unwrap().set_param(n, img, v);
+    }
+    let rows = param_rows(g.node(hs).unwrap(), img);
+    assert_eq!(rows.len(), MAX_BOX_ROWS);
+    assert_eq!(rows[0].label, NodeKind::HueSaturation.param_spec("saturation").unwrap().label, "exposed first");
+    assert_eq!(rows[3].label, "\u{2026} +4");
+    // The box grows by one PARAM_H per row.
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let n = geo.node(hs).unwrap();
+    assert!(near(n.size()[1], node_size_rows(1, 1, 0)[1] + 4.0 * PARAM_H));
+}
+
+#[test]
+fn group_boxes_show_their_published_parameters() {
+    let mut g = Graph::new();
+    let s = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let e = g.add_node(NodeKind::Exposure, [200.0, 0.0]);
+    g.connect(s, e, 0).unwrap();
+    g.node_mut(e).unwrap().set_param("ev", ImageId(0), -0.5);
+    let grp = g.group_nodes(&[e], "Look").unwrap();
+    assert!(Geometry::from_graph(&g, None, &[]).node(grp).unwrap().rows.is_empty(), "nothing published yet");
+    g.publish_param(grp, e, "ev", Some("Brightness")).unwrap();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let rows = &geo.node(grp).unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].label.as_str(), rows[0].value.as_str()), ("Brightness", "-0.5 EV"));
+    let n = geo.node(grp).unwrap();
+    assert!(!n.input_tab && !n.output_tab && n.mode.is_none(), "a group box has no tabs and no mode badge");
+    assert!(n.members.contains(&e), "the group's timing adds up its members");
+}
+
+#[test]
+fn which_parameters_can_become_inputs_and_which_channels_outputs() {
+    let mut g = Graph::new();
+    let e = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    let f = g.add_node(NodeKind::Blur, [0.0, 200.0]);
+    let s = g.add_node(NodeKind::Source, [0.0, 400.0]);
+    let x = g.add_node(NodeKind::Export, [0.0, 600.0]);
+    assert_eq!(addable_inputs(g.node(e).unwrap()), vec![("ev", "Exposure")]);
+    assert_eq!(addable_inputs(g.node(f).unwrap()).iter().map(|(p, _)| *p).collect::<Vec<_>>(), ["radius", "direction"]);
+    assert_eq!(addable_inputs(g.node(f).unwrap())[1].1, "Direction (hue)");
+    assert!(addable_inputs(g.node(s).unwrap()).is_empty());
+    assert!(has_input_tab(NodeKind::DevelopTone) && has_input_tab(NodeKind::Sharpen) && has_input_tab(NodeKind::PointCurve));
+    assert!(!has_input_tab(NodeKind::Source) && !has_input_tab(NodeKind::Export) && !has_input_tab(NodeKind::Group));
+    assert_eq!(addable_outputs(g.node(e).unwrap()), OUTPUT_ALIASES.to_vec());
+    assert!(addable_outputs(g.node(x).unwrap()).is_empty(), "Export has no image output");
+    g.expose_parameter(f, "radius", rawgraph_core::PortType::Images).unwrap();
+    assert_eq!(addable_inputs(g.node(f).unwrap()).len(), 1, "an exposed parameter is not offered again");
+    g.expose_output(e, 0, "G").unwrap();
+    assert!(!addable_outputs(g.node(e).unwrap()).contains(&"G"));
+}
+
+#[test]
+fn an_exposed_input_port_sits_on_its_parameter_row_and_a_removed_one_vanishes() {
+    let (mut g, _, b) = chain();
+    let port = g.expose_parameter(b, "ev", rawgraph_core::PortType::Images).unwrap();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let n = geo.node(b).unwrap();
+    let rows_top = TITLE_H + BODY_GAP + n.port_rows as f32 * ROW_H;
+    assert!(near(n.port(false, port)[1] - n.pos[1], rows_top + PARAM_H / 2.0), "centred on the first parameter row");
+    assert_eq!(n.rows[0].label, "Exposure");
+    assert_eq!(n.in_labels[port], "", "the row names the input, no port label beside it");
+    assert_eq!(geo.hit(&ID, n.port(false, port)), Hit::Port { node: b, port, output: false });
+    // An output alias takes the next port row on the right.
+    let out = g.expose_output(b, 0, "Luma").unwrap();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let n = geo.node(b).unwrap();
+    assert_eq!(n.port_rows, 2);
+    assert!(near(n.port(true, out)[1] - n.pos[1], TITLE_H + BODY_GAP + 1.5 * ROW_H));
+    // A removed input leaves a hole in the port numbers but is neither drawn nor hit.
+    let drawn = |g: &Graph| GraphUi { geo: Geometry::from_graph(g, None, &[]), ..GraphUi::default() }.visuals().ports.len();
+    let before = drawn(&g);
+    assert!(g.remove_exposed_input(b, port));
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let n = geo.node(b).unwrap();
+    assert!(n.port_opt(false, port).is_none());
+    assert_eq!(drawn(&g), before - 1);
+}
+
+#[test]
+fn badges_follow_mode_count_zoom_and_group_membership() {
+    let (mut g, a, b) = chain();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let n = geo.node(b).unwrap();
+    assert_eq!(n.mode, Some(rawgraph_core::Mode::All));
+    let t = title_layout(n, 1.0);
+    assert_eq!(t.input, Some(TAB_INSET), "Add Input tab at the left");
+    assert_eq!(t.output, Some(NODE_W - TAB_INSET - TAB_SIZE), "Add Output tab at the far right");
+    assert_eq!(t.mode, Some(NODE_W - TAB_INSET - 2.0 * TAB_SIZE - TITLE_GAP), "the mode badge left of it");
+    assert!(t.count.is_none() && t.warning.is_none());
+    assert!(t.text.0 >= TAB_INSET + TAB_SIZE && t.text.1 <= t.mode.unwrap());
+    assert!(title_layout(n, 0.45).mode.is_none(), "badges leave out at small zoom; the tabs stay");
+    assert!(title_layout(n, 0.45).input.is_some());
+    // Individual mode with own values on two images: I badge and a count of 2.
+    {
+        let node = g.node_mut(b).unwrap();
+        node.mode = rawgraph_core::Mode::Individual;
+        node.set_param("ev", ImageId(3), 1.0);
+        node.set_param("ev", ImageId(4), 1.0);
+    }
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let n = geo.node(b).unwrap();
+    assert_eq!((n.mode, n.own_count), (Some(rawgraph_core::Mode::Individual), 2));
+    let t = title_layout(n, 1.0);
+    let (cx, cw) = t.count.unwrap();
+    assert!(near(cw, count_width(2)) && cx + cw <= t.mode.unwrap());
+    let mid = [n.pos[0] + cx + cw / 2.0, n.pos[1] + TITLE_H / 2.0];
+    assert_eq!(n.tip_at(mid, 1.0), count_tip(2));
+    let on_mode = [n.pos[0] + t.mode.unwrap() + 4.0, n.pos[1] + TITLE_H / 2.0];
+    assert_eq!(n.tip_at(on_mode, 1.0), mode_tip(rawgraph_core::Mode::Individual));
+    // The tabs are hit as tabs, not as the box.
+    let on_in = [n.pos[0] + TAB_INSET + 4.0, n.pos[1] + TITLE_H / 2.0];
+    assert_eq!(geo.tab_at(&ID, on_in), Some((b, false)));
+    let on_out = [n.pos[0] + t.output.unwrap() + 4.0, n.pos[1] + TITLE_H / 2.0];
+    assert_eq!(geo.tab_at(&ID, on_out), Some((b, true)));
+    assert_eq!(geo.tab_at(&ID, [n.pos[0] + 80.0, n.pos[1] + TITLE_H / 2.0]), None);
+    // A Source has settings, so it shows the badge too (as in egui); inside a group no node has one.
+    assert_eq!(geo.node(a).unwrap().mode, Some(rawgraph_core::Mode::All));
+    let grp = g.group_nodes(&[b], "G").unwrap();
+    let inside = Geometry::from_graph(&g, Some(grp), &[]);
+    assert!(inside.node(b).unwrap().mode.is_none(), "an inner node shows no mode badge");
+}
+
+#[test]
+fn warnings_map_to_the_visible_box_and_join_lines() {
+    let mut g = Graph::new();
+    let s = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let x = g.add_node(NodeKind::Export, [300.0, 0.0]);
+    let y = g.add_node(NodeKind::Export, [300.0, 200.0]);
+    g.connect(s, x, 0).unwrap();
+    let top = issue_map(&g, None);
+    assert!(top.get(&x).is_some_and(|t| t.contains("no output folder")), "{top:?}");
+    assert!(top.get(&y).is_some_and(|t| t.lines().count() == 2), "unconnected and no folder: two lines {top:?}");
+    assert!(!top.contains_key(&s));
+    let grp = g.group_nodes(&[x], "Out").unwrap();
+    let top = issue_map(&g, None);
+    let on_group = top.get(&grp).expect("the issue inside shows on the group box");
+    assert!(on_group.starts_with("Inside the group, Export: "), "{on_group}");
+    assert!(!top.contains_key(&x), "the inner node is not visible at the top level");
+    let inside = issue_map(&g, Some(grp));
+    assert!(inside.get(&x).is_some_and(|t| !t.starts_with("Inside")), "inside the open group the node shows its own");
+    assert!(!inside.contains_key(&y), "issues outside the open group are left out");
+    // The badge sits in the title bar and its hover text is the message.
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let n = geo.node(grp).unwrap();
+    let t = title_layout(n, 1.0);
+    let w = t.warning.expect("warning badge");
+    assert_eq!(n.tip_at([n.pos[0] + w + TAB_SIZE / 2.0, n.pos[1] + TITLE_H / 2.0], 1.0), *on_group);
+    assert!(title_layout(n, 0.4).warning.is_none());
+}
+
+#[test]
+fn timing_pills_add_up_group_members_and_colour_by_share() {
+    use rawgraph_engine::NodeTiming;
+    use std::time::Duration;
+    let t = |n: u64, ms: u64, computed: u64, hits: u64| NodeTiming { node: NodeId(n), cpu: Duration::from_millis(ms), computed, cache_hits: hits };
+    let timings = NodeTimings::new(&[t(1, 60, 1, 0), t(2, 30, 1, 0), t(3, 10, 1, 0), t(4, 0, 0, 3)], false);
+    let p = timings.pill(&[NodeId(1)]).unwrap();
+    assert_eq!((p.text.as_str(), p.level), ("60 ms", 3), "60 % of the preview: red");
+    assert_eq!(timings.pill(&[NodeId(2)]).unwrap().level, 2, "30 %: amber");
+    let small = timings.pill(&[NodeId(3)]).unwrap();
+    assert_eq!((small.text.as_str(), small.level), ("10 ms", 1));
+    assert_eq!(timings.pill(&[NodeId(4)]).unwrap().text, "cached");
+    assert_eq!(timings.pill(&[NodeId(4)]).unwrap().level, 0);
+    assert!(timings.pill(&[NodeId(9)]).is_none(), "not evaluated: no pill");
+    let group = timings.pill(&[NodeId(99), NodeId(2), NodeId(3)]).unwrap();
+    assert_eq!(group.text, "40 ms", "a group box adds up its members");
+    assert!(NodeTimings::new(&[t(1, 5, 1, 0)], true).pill(&[NodeId(1)]).unwrap().tip.contains("GPU"));
+    // The canvas only shows pills while the toggle is on.
+    let (g, a, _) = chain();
+    let mut ui = GraphUi { inter: Interaction::with_view(ID), ..GraphUi::default() };
+    ui.rebuild(&g);
+    ui.timings = Some(NodeTimings::new(&[NodeTiming { node: a, cpu: Duration::from_micros(1500), computed: 1, cache_hits: 0 }], false));
+    assert!(ui.visuals().nodes.iter().all(|n| n.pill.is_empty()), "toggle off");
+    ui.timing_on = true;
+    let v = ui.visuals();
+    let pill = v.nodes.iter().find(|n| !n.pill.is_empty()).unwrap();
+    assert_eq!(pill.pill, "1.5 ms");
+    let n = ui.geo.node(a).unwrap();
+    let s = n.size();
+    let under = [n.pos[0] + s[0] - 5.0, n.pos[1] + s[1] + PILL_GAP + PILL_H / 2.0];
+    assert!(ui.tip_at(under).contains("exclusive CPU time"));
+}
+
+#[test]
+fn param_text_uses_units_signs_and_choices() {
+    let ev = NodeKind::Exposure.param_spec("ev").unwrap();
+    assert_eq!(param_text(ev, 1.5), "+1.5 EV");
+    assert_eq!(param_text(ev, -0.25), "-0.25 EV");
+    assert_eq!(param_text(ev, 0.0), "0 EV");
+    let mode = NodeKind::Exposure.param_spec("ev_mode").unwrap();
+    assert_eq!(param_text(mode, 1.0), "Capture correction");
 }
