@@ -142,7 +142,6 @@ component TmGroupPick inherits Rectangle {
     in property <int> current;
     callback picked(int);
     property <length> row-h: 22px;
-    property <length> list-h: min(root.choices.length * root.row-h + 8px, 420px);
     height: 22px;
     preferred-width: 190px;
     horizontal-stretch: 0;
@@ -166,42 +165,45 @@ component TmGroupPick inherits Rectangle {
         RgIcon { source: Icons.chevron-up; width: 10px; tint: Theme.dim; }
     }
     gp-ta := TouchArea { clicked => { gp-pop.show(); } }
+    // Same structure as TmPick (whose rows work): default close policy, rows are plain TouchAreas in layouts,
+    // no Flickable / wrapping TouchArea / explicit close() in the row handler (#109). The 30 rows are split into
+    // two columns so the menu fits without scrolling; column 2 starts at the "White balance" header (Z_MENU[16]).
+    property <int> split: 16;
+    property <length> col-w: 200px;
     gp-pop := PopupWindow {
         x: 0px;
-        y: -(root.list-h + 4px);
-        width: max(root.width, 210px);
-        height: root.list-h;
-        close-policy: close-on-click-outside;
+        y: -(root.split * root.row-h + 12px);
+        width: 2 * root.col-w + 8px;
+        height: root.split * root.row-h + 8px;
         Rectangle {
             background: Theme.panel;
             border-width: 1px;
             border-color: Theme.line;
-            gp-list := Flickable {
-                x: 0px;
-                y: 4px;
-                width: parent.width;
-                height: parent.height - 8px;
-                content-width: self.width;
-                content-height: root.choices.length * root.row-h;
-                for c[i] in root.choices: Rectangle {
-                    x: 4px;
-                    y: i * root.row-h;
-                    width: gp-list.width - 8px;
-                    height: root.row-h;
-                    background: root.headers[i] ? transparent : i == root.current ? Theme.selected : row-ta.has-hover ? Theme.hover : transparent;
-                    Text {
-                        x: root.headers[i] ? 4px : 14px;
-                        width: parent.width - 20px;
-                        text: root.headers[i] ? c.to-uppercase() : c;
-                        color: root.headers[i] ? Theme.dim : Theme.text;
-                        font-size: root.headers[i] ? Theme.font-xs : Theme.font-s;
-                        font-weight: root.headers[i] ? 700 : 400;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    row-ta := TouchArea {
-                        enabled: !root.headers[i];
-                        clicked => { gp-pop.close(); root.picked(i); }
+            HorizontalLayout {
+                padding: 4px;
+                alignment: start;
+                for col in 2: VerticalLayout {
+                    width: root.col-w;
+                    alignment: start;
+                    for c[j] in root.choices: Rectangle {
+                        property <bool> mine: col == 0 ? j < root.split : j >= root.split;
+                        height: self.mine ? root.row-h : 0px;
+                        visible: self.mine;
+                        background: root.headers[j] ? transparent : j == root.current ? Theme.selected : row-ta.has-hover ? Theme.hover : transparent;
+                        Text {
+                            x: root.headers[j] ? 4px : 14px;
+                            width: parent.width - 20px;
+                            text: root.headers[j] ? c.to-uppercase() : c;
+                            color: root.headers[j] ? Theme.dim : Theme.text;
+                            font-size: root.headers[j] ? Theme.font-xs : Theme.font-s;
+                            font-weight: root.headers[j] ? 700 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        row-ta := TouchArea {
+                            enabled: parent.mine && !root.headers[j];
+                            clicked => { root.picked(j); }
+                        }
                     }
                 }
             }

@@ -678,6 +678,12 @@ pub fn zoom_range(range: (f64, f64), anchor: f64, factor: f64) -> (f64, f64) {
     (center - anchor * span, center + (1.0 - anchor) * span)
 }
 
+/// Span factor for one wheel event, the same direction as the viewer and the node graph: scrolling up
+/// (positive `delta`, Slint's wheel-up) zooms in (factor < 1), scrolling down zooms out.
+pub fn wheel_zoom_factor(delta: f64) -> f64 {
+    if delta > 0.0 { 0.8 } else if delta < 0.0 { 1.25 } else { 1.0 }
+}
+
 /// Keeps a zoomed / panned view inside the data extent: a view never shows empty time before the first or after
 /// the last image. A view as wide as the extent (or wider) is no zoom at all (`None` = fit).
 pub fn clamp_view(extent: (f64, f64), view: (f64, f64)) -> Option<(f64, f64)> {
@@ -1176,6 +1182,18 @@ mod tests {
     }
 
     #[test]
+    fn wheel_up_zooms_in_and_down_zooms_out_like_the_viewer() {
+        let range = (0.0, 100.0);
+        let up = zoom_range(range, 0.5, wheel_zoom_factor(60.0));
+        let down = zoom_range(range, 0.5, wheel_zoom_factor(-60.0));
+        assert!(up.1 - up.0 < 100.0, "wheel up shows less time: {up:?}");
+        assert!(down.1 - down.0 > 100.0, "wheel down shows more time: {down:?}");
+        assert_eq!(wheel_zoom_factor(0.0), 1.0);
+        // Same direction as the viewer's wheel_factor (> 1 = bigger picture on wheel up).
+        assert!(crate::viewer::wheel_factor(60.0) > 1.0 && wheel_zoom_factor(60.0) < 1.0);
+    }
+
+    #[test]
     fn gap_map_round_trip_and_hit() {
         let caps = vec![cap(100.0, 1000), cap(100.0, 10000)];
         let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 100);
@@ -1572,6 +1590,9 @@ mod tests {
         assert_eq!(z_from_menu(header), None);
         assert_eq!(z_from_menu(0), Some(ZAxis::None));
         assert_eq!(z_from_menu(Z_MENU.len()), None);
+        // The Slint picker shows rows 0..16 in its first column and 16.. in the second; the second column must
+        // start with a section header (TmGroupPick `split` in ui/timeline.slint).
+        assert!(matches!(Z_MENU[16], ZRow::Header("White balance")));
     }
 
     #[test]

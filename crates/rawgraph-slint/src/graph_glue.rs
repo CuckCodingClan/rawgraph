@@ -1003,8 +1003,20 @@ fn drop_action(hit: Option<NodeKind>, is_dir: bool) -> DropAction {
     }
 }
 
+/// Wires the first new Source of a drop to the input the ghost previewed (same rule, same undo
+/// step: the caller commits once after the node creation). A rejected wire leaves the graph as is.
+fn autoconnect_first_source(ui: &MainWindow, c: &mut Ctx, first: Option<NodeId>) {
+    let Some(id) = first else { return };
+    let level = c.graph.nav.level();
+    if let Err(e) = c.app.edit_graph(|g| crate::drop_ghost::autoconnect_dropped(g, level, id)) {
+        say(ui, c, e);
+    }
+}
+
 /// Import folders at a canvas-local position, using the same Source path as the picker.
-pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], position: [f32; 2]) {
+/// `on_canvas`: the drop landed on the canvas (not the centre fallback), so the first new Source
+/// is connected to the input under it.
+pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], position: [f32; 2], on_canvas: bool) {
     use graph_view::Hit;
     let hit = match c.graph.geo.hit(&c.graph.inter.view, position) {
         Hit::Node(id) | Hit::Port { node: id, .. } => Some(id),
@@ -1014,6 +1026,7 @@ pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], 
     let at = c.graph.inter.view.to_graph(position);
     let mut created = 0;
     let mut changed = false;
+    let mut first_new = None;
     for path in paths {
         let folder = Some(path.to_string_lossy().into_owned());
         match drop_action(kind, path.is_dir()) {
@@ -1031,11 +1044,15 @@ pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], 
                 }
                 c.app.set_source_folder_for(id, folder);
                 c.graph.sel.replace(id);
+                first_new.get_or_insert(id);
                 created += 1;
                 changed = true;
             }
             DropAction::Ignore => {}
         }
+    }
+    if on_canvas {
+        autoconnect_first_source(ui, c, first_new);
     }
     if changed {
         graph_edited(ui, c);

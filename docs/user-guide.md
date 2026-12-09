@@ -192,6 +192,10 @@ benchmark. The GPU tail (pointwise and neighbourhood operations) has no per-node
 base or Develop pre-tone base may not appear. Turning the option off disables the
 per-node timing clocks. Overlay, histogram, and scope work is not included.
 
+## Build number and About
+
+The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, short commit). Click it, or choose **About RawGraph** in the app menu, to open the About dialog with the full commit, branch, commit date, build type and platform. Each row has a copy button, **Copy all** copies every line, and Esc closes the dialog. Quote it when reporting a problem.
+
 ## Panel buttons
 
 The right end of the menu bar has four toggle buttons: **Gallery**, **Scopes**, **Metadata** and **Controls** (the node's parameters, formerly called the Inspector). A button is bright while its panel is open; a click opens or closes it, and a closed panel gives its space back. The buttons never move.
@@ -251,7 +255,7 @@ Choose a display under **View → Clean feed display**, before or while it is op
 (see Workspaces above for how a missing display is handled). Placement depends on the
 OS/window manager; verify it on your display setup, especially on Wayland.
 
-Drop a folder onto the graph to create a Source there and scan that folder. The ghost wire previews the nearest compatible input within about 0.6 of a card width of the ghost's output (the reach scales with zoom, like the cards). If the input accepts multiple Sources, dropping adds a wire alongside the existing ones. Occupied single-connection inputs are skipped. One Undo restores the previous graph. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
+Drop a folder onto the graph to create a Source there and scan that folder. The ghost wire previews the nearest compatible input within about 0.6 of a card width of the ghost's output (the reach scales with zoom, like the cards). If the input accepts multiple Sources, dropping adds a wire alongside the existing ones. Occupied single-connection inputs are skipped. One Undo restores the previous graph. In the Slint app, dragging folders or files from the file manager over the graph shows a ghost Source card under the cursor with a preview wire to the input it would connect to; dropping creates the Source and connects it (one Undo step), and a drop outside the graph creates it unconnected. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
 
 ## Multiple image inputs
 
