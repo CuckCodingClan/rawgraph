@@ -59,7 +59,20 @@ pub fn param_row(n: &rawgraph_core::Node, s: &'static rawgraph_core::ParamSpec, 
     let scale = controls::display_scale(kind, s.name);
     let value = n.param(s.name, image);
     let (row_kind, choice, choices) = match s.kind {
-        ParamKind::Continuous => (if controls::is_angle(kind, s.name) { 3 } else if kind == NodeKind::Generator && s.name == "solid_r" { 4 } else { 0 }, String::new(), Vec::new()),
+        ParamKind::Continuous => (
+            if controls::is_angle(kind, s.name) {
+                3
+            } else if kind == NodeKind::Generator && s.name == "solid_r" {
+                4
+            } else if controls::uses_jog(kind, s.name) {
+                // 5 is the Lift / Gamma / Gain heading; the jog wheel is 6.
+                6
+            } else {
+                0
+            },
+            String::new(),
+            Vec::new(),
+        ),
         ParamKind::Choice(labels) => (1, labels.get(value.round().max(0.0) as usize).copied().unwrap_or("").to_owned(), labels.iter().map(|l| (*l).to_owned()).collect()),
         ParamKind::Toggle => (2, String::new(), Vec::new()),
     };
@@ -74,7 +87,7 @@ pub fn param_row(n: &rawgraph_core::Node, s: &'static rawgraph_core::ParamSpec, 
         max: s.max * scale,
         default: s.default * scale,
         choice,
-        text: controls::format_value(shown),
+        text: controls::format_value_for(shown, s.unit),
         choices,
         logarithmic: s.logarithmic && s.min >= 0.0,
         scale,
@@ -431,7 +444,7 @@ impl App {
                 };
                 if let Some(v) = v {
                     row.value = v;
-                    row.text = controls::format_value(v);
+                    row.text = controls::format_value_for(v, s.unit);
                 }
             }
             row.interpolated = resolved.is_some() && (shown.param(s.name, image) - n.param(s.name, image)).abs() > 1e-6;
