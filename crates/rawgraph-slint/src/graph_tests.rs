@@ -385,9 +385,9 @@ fn sink_nodes_are_drawn_as_sinks() {
 }
 
 #[test]
-fn grain_is_found_by_the_add_node_search() {
-    assert_eq!(filter_kinds("grain"), vec![NodeKind::Grain]);
-    assert!(filter_kinds("").contains(&NodeKind::Grain));
+fn sharpen_is_found_by_the_add_node_search() {
+    assert_eq!(filter_kinds("sharpen"), vec![NodeKind::Sharpen]);
+    assert!(filter_kinds("").contains(&NodeKind::Sharpen));
 }
 
 fn wire_mid(geo: &Geometry) -> P {
@@ -520,6 +520,23 @@ fn search_offers_the_develop_group_and_saved_custom_nodes() {
 }
 
 #[test]
+fn search_offers_the_grain_and_vignette_groups_and_inserts_them() {
+    let (g, _, _) = chain();
+    for (word, preset) in [("grain", Preset::Grain), ("film", Preset::Grain), ("vignette", Preset::Vignette), ("darken", Preset::Vignette)] {
+        assert!(search_choices(&g, word, None, None, None, &[]).contains(&Choice::Preset(preset)), "{word}");
+    }
+    assert!(!search_choices(&g, "grain", None, None, None, &[]).contains(&Choice::Preset(Preset::Vignette)));
+    assert_eq!(Choice::Preset(Preset::Grain).category(), "Effects");
+    assert_eq!(Choice::Preset(Preset::Vignette).label(), "Vignette (group)");
+    assert!(search_choices(&g, "", None, None, None, &[]).contains(&Choice::Preset(Preset::Grain)));
+    let mut g = Graph::new();
+    let grain = crate::graph_edit::add_grain_group(&mut g, [0.0, 0.0], None).unwrap();
+    let vignette = crate::graph_edit::add_vignette_group(&mut g, [200.0, 0.0], None).unwrap();
+    assert_eq!(g.node(grain).unwrap().group().unwrap().label, "Grain");
+    assert_eq!(g.node(vignette).unwrap().group().unwrap().label, "Vignette");
+}
+
+#[test]
 fn search_offers_recipes_with_and_without_a_connection() {
     let (g, a, _) = chain();
     let recipes = vec!["Warm Film".to_owned(), "Sky".to_owned()];
@@ -644,7 +661,7 @@ fn add_linked_wires_the_new_node_or_splices_it_and_rolls_back_on_failure() {
     assert!(add_linked(&mut g, NodeKind::Source, [0.0, 0.0], None, Some(Conn::FromOutput { node: a, port: 0 }), None).is_err());
     assert_eq!(g, before);
     // No connection: a plain add.
-    let plain = add_linked(&mut g, NodeKind::Vignette, [5.0, 5.0], None, None, None).unwrap();
+    let plain = add_linked(&mut g, NodeKind::Contrast, [5.0, 5.0], None, None, None).unwrap();
     assert_eq!(g.node(plain).unwrap().pos, [5.0, 5.0]);
 }
 

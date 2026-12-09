@@ -1,5 +1,5 @@
-//! On-image handles (egui `handles.rs`): while a Generator gradient, Vignette or Motion Blur node is selected,
-//! knobs on the picture drag the node's own parameters (centre / start / end / angle / radius / rings). The
+//! On-image handles (egui `handles.rs`): while a Generator gradient or Motion Blur node is selected,
+//! knobs on the picture drag the node's own parameters (centre / start / end / angle / radius). The
 //! viewer shows the selected node's output, so the picture is the node's frame. Values go through
 //! `App::set_params_for` (Individual mode, keyframes behind a Timelapse node work as for a slider) and the drag
 //! is one undo step (`gesture` until release). Knobs are drawn by `HandlesOverlay` (ui/viewer_overlay.slint).
@@ -24,7 +24,6 @@ const HIT: f32 = 10.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shape {
     Gradient(Gradient),
-    Vignette { midpoint: f32, feather: f32 },
     Motion { angle: f32 },
 }
 
@@ -61,7 +60,6 @@ fn model_of(node: &Node, image: ImageId, size: [f32; 2]) -> Option<Shape> {
             size: if node.toggle("gradient_frame_axes", image) { [1.0, 1.0] } else { size },
             center: [p("gradient_center_x") / 100.0, p("gradient_center_y") / 100.0],
         })),
-        NodeKind::Vignette => Some(Shape::Vignette { midpoint: p("midpoint"), feather: p("feather") }),
         NodeKind::Blur if node.choice("kernel", image) == 3 => Some(Shape::Motion { angle: p("angle") }),
         _ => None,
     }
@@ -70,7 +68,6 @@ fn model_of(node: &Node, image: ImageId, size: [f32; 2]) -> Option<Shape> {
 fn parts(model: &Shape) -> &'static [Part] {
     match model {
         Shape::Gradient(g) => g.parts(),
-        Shape::Vignette { .. } => &[Part::Midpoint, Part::FeatherOuter, Part::FeatherInner],
         Shape::Motion { .. } => &[Part::Motion],
     }
 }
@@ -79,15 +76,6 @@ fn parts(model: &Shape) -> &'static [Part] {
 fn position(model: &Shape, part: Part, size: [f32; 2]) -> [f32; 2] {
     match model {
         Shape::Gradient(g) => g.position(part),
-        Shape::Vignette { midpoint, feather } => {
-            let [e0, m, e1] = logic::vignette_rings(*midpoint, *feather);
-            let (d, upper) = match part {
-                Part::Midpoint => (m, true),
-                Part::FeatherInner => (e0, false),
-                _ => (e1, false),
-            };
-            logic::vignette_knob(d, size, upper)
-        }
         Shape::Motion { angle } => {
             let v = logic::motion_vector(*angle, size[0].max(size[1]) * 0.2, size);
             [0.5 + v[0], 0.5 + v[1]]
@@ -107,10 +95,6 @@ fn drag_values(start: &Shape, part: Part, n: [f32; 2], size: [f32; 2]) -> Vec<(&
                 Part::Center => vec![("gradient_center_x", g.center[0] * 100.0), ("gradient_center_y", g.center[1] * 100.0)],
                 _ => vec![("gradient_angle", g.angle), ("gradient_scale", g.scale * 100.0), ("gradient_center_x", g.center[0] * 100.0), ("gradient_center_y", g.center[1] * 100.0)],
             }
-        }
-        Shape::Vignette { midpoint, feather } => {
-            let (m, f) = logic::vignette_drag(part, logic::vignette_distance(n, size), midpoint, feather);
-            vec![("midpoint", m), ("feather", f)]
         }
         Shape::Motion { angle } => vec![("angle", logic::motion_angle(n, size, angle))],
     }
@@ -267,15 +251,6 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_vignette_drag_gives_midpoint_and_feather() {
-        let m = Shape::Vignette { midpoint: 0.5, feather: 0.4 };
-        let size = [100.0, 100.0];
-        let at = position(&m, Part::Midpoint, size);
-        let v = drag_values(&m, Part::Midpoint, at, size);
-        assert!((v[0].1 - 0.5).abs() < 1e-4 && (v[1].1 - 0.4).abs() < 1e-6);
-    }
 
     #[test]
     fn the_motion_knob_follows_the_angle() {

@@ -554,15 +554,16 @@ mod tests {
         assert!(app.library.is_some(), "library must open in {:?}", dir.path());
         app.live.enabled = false; // the prompt path (Live Save off)
 
-        // Project A gets a Vignette node, project B a Blur node, both saved.
+        // Project A gets a Pixel Sort node (not part of the Develop group a new project starts with),
+        // project B a Blur node, both saved.
         app.request_library_action(LibraryAction::Create("A".into()), &ctx);
         assert_eq!(app.session.project_name(), "A");
-        app.session.project.graph.add_node(NodeKind::Vignette, [10.0, 10.0]);
+        app.session.project.graph.add_node(NodeKind::PixelSort, [10.0, 10.0]);
         app.session.touch();
         app.save_project(None, &ctx);
         assert!(!app.session.dirty);
         app.request_library_action(LibraryAction::Create("B".into()), &ctx);
-        let (a_vig, b_vig) = (1, count(&app, NodeKind::Vignette));
+        let (a_vig, b_vig) = (1, count(&app, NodeKind::PixelSort));
         assert_eq!(b_vig, 0, "B must not inherit A's node");
         let b_blur_before = count(&app, NodeKind::Blur);
         app.session.project.graph.add_node(NodeKind::Blur, [20.0, 20.0]);
@@ -580,7 +581,7 @@ mod tests {
         let pending = app.prompt.take().unwrap();
         app.save_project(Some(pending), &ctx);
         assert_eq!(app.session.project_name(), "A");
-        assert_eq!(count(&app, NodeKind::Vignette), a_vig);
+        assert_eq!(count(&app, NodeKind::PixelSort), a_vig);
         assert_eq!(count(&app, NodeKind::Blur), b_blur_before, "A must not see B's blur nodes");
 
         // Reopen the whole library from disk in a fresh app: last opened is A, B kept both edits.
@@ -588,11 +589,11 @@ mod tests {
         let mut app2 = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), Cli { data_dir: Some(dir.path().to_owned()), ..Default::default() });
         assert_eq!(app2.library_active.as_deref(), Some(a_id.as_str()));
         assert_eq!(app2.session.project_name(), "A");
-        assert_eq!(count(&app2, NodeKind::Vignette), a_vig);
+        assert_eq!(count(&app2, NodeKind::PixelSort), a_vig);
         assert_eq!(count(&app2, NodeKind::Blur), b_blur_before);
         app2.request_library_action(LibraryAction::Open(b_id.clone()), &ctx);
         assert_eq!(app2.session.project_name(), "B");
-        assert_eq!(count(&app2, NodeKind::Vignette), 0);
+        assert_eq!(count(&app2, NodeKind::PixelSort), 0);
         assert_eq!(count(&app2, NodeKind::Blur), b_blur_before + 2);
     }
 
@@ -604,7 +605,7 @@ mod tests {
         app.live.enabled = false; // the prompt path (Live Save off)
         app.request_library_action(LibraryAction::Create("One".into()), &ctx);
         let one = id_of(&app, "One");
-        app.session.project.graph.add_node(NodeKind::Vignette, [1.0, 1.0]);
+        app.session.project.graph.add_node(NodeKind::PixelSort, [1.0, 1.0]);
         app.session.touch();
         app.request_library_action(LibraryAction::Create("Two".into()), &ctx);
         // Discard from the prompt: the edit of One is dropped, Two opens.
@@ -612,7 +613,7 @@ mod tests {
         app.execute(pending, &ctx);
         assert_eq!(app.session.project_name(), "Two");
         app.request_library_action(LibraryAction::Open(one.clone()), &ctx);
-        assert_eq!(count(&app, NodeKind::Vignette), 0, "discarded edit must not persist");
+        assert_eq!(count(&app, NodeKind::PixelSort), 0, "discarded edit must not persist");
 
         app.library_rename(&one, "Uno");
         assert_eq!(app.session.project_name(), "Uno");

@@ -588,7 +588,7 @@ mod tests {
     fn chain() -> (Graph, NodeId, NodeId, NodeId) {
         let mut g = Graph::new();
         let s = g.add_node(NodeKind::Source, [0.0; 2]);
-        let a = g.add_node(NodeKind::Grain, [0.0; 2]);
+        let a = g.add_node(NodeKind::Contrast, [0.0; 2]);
         let b = g.add_node(NodeKind::Dehaze, [0.0; 2]);
         g.connect(s, a, 0).unwrap();
         g.connect(a, b, 0).unwrap();
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(before, sig(&g, dehaze, 1), "deterministic");
         // Unrelated: the position of a node, a node that feeds nothing, an edit below the viewed node.
         g.node_mut(grain).unwrap().pos = [50.0, 80.0];
-        g.add_node(NodeKind::Grain, [9.0, 9.0]);
+        g.add_node(NodeKind::Contrast, [9.0, 9.0]);
         assert_eq!(before, sig(&g, dehaze, 1), "position and unconnected nodes do not matter");
         let grain_before = sig(&g, grain, 1);
         edit(&mut g, dehaze, ImageId(1));
@@ -703,14 +703,14 @@ mod tests {
         let mut m = Graph::new();
         let src = m.add_node(NodeKind::Source, [0.0; 2]);
         let depth = m.add_node(NodeKind::DepthMap, [0.0; 2]);
-        let grain = m.add_node(NodeKind::Grain, [0.0; 2]);
+        let grain = m.add_node(NodeKind::Contrast, [0.0; 2]);
         m.connect(src, depth, 0).unwrap();
         m.connect(depth, grain, 0).unwrap();
         assert_eq!(skip_reason(&m, grain), Some(Skip::Ml));
         assert_eq!(skip_reason(&m, src), Some(Skip::Plain), "only what feeds the viewed node counts; a lone Source is the camera picture");
         let mut l = Graph::new();
         let live = l.add_node(NodeKind::LiveCapture, [0.0; 2]);
-        let after = l.add_node(NodeKind::Grain, [0.0; 2]);
+        let after = l.add_node(NodeKind::Contrast, [0.0; 2]);
         l.connect(live, after, 0).unwrap();
         assert_eq!(skip_reason(&l, after), Some(Skip::LiveCapture));
         let _ = s;

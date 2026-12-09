@@ -56,9 +56,9 @@ pub(crate) fn layer_param_spec(name: &str) -> Option<&'static ParamSpec> {
     Some(spec)
 }
 
-pub const LAYER_BLEND_MODES: [&str; 14] = [
+pub const LAYER_BLEND_MODES: [&str; 15] = [
     "Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference",
-    "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion",
+    "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion", "Grain Merge",
 ];
 pub const LAYER_FITS: [&str; 4] = ["Fit", "Fill", "Crop", "Stretch"];
 pub const LAYER_FILTERS: [&str; 3] = ["Linear", "Bicubic", "Nearest"];
@@ -82,10 +82,13 @@ pub enum BlendMode {
     ColorDodge,
     ColorBurn,
     Exclusion,
+    /// Film grain: the layer is an encoded noise field (`0.5 + n / 8`, see `rawgraph_fx::grain_merge`)
+    /// that modulates the base like film grain; the layer opacity is the grain amount.
+    GrainMerge,
 }
 
 impl BlendMode {
-    pub const ALL: [BlendMode; 14] = [
+    pub const ALL: [BlendMode; 15] = [
         BlendMode::Normal,
         BlendMode::Add,
         BlendMode::Subtract,
@@ -100,6 +103,7 @@ impl BlendMode {
         BlendMode::ColorDodge,
         BlendMode::ColorBurn,
         BlendMode::Exclusion,
+        BlendMode::GrainMerge,
     ];
 
     /// Mode with this index in [`LAYER_BLEND_MODES`]; out of range gives Normal.

@@ -32,7 +32,6 @@ const HOT: Color32 = Color32::from_rgb(255, 210, 90);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Model {
     Gradient(Gradient),
-    Vignette { midpoint: f32, feather: f32 },
     /// Motion angle in degrees; `radius` of the blur in pixels of the node's frame.
     Motion { angle: f32, radius: f32 },
 }
@@ -51,7 +50,6 @@ pub fn model_of(_graph: &Graph, node: &Node, image: ImageId, size: [f32; 2]) -> 
             size: if node.toggle("gradient_frame_axes", image) { [1.0, 1.0] } else { size },
             center: [p("gradient_center_x") / 100.0, p("gradient_center_y") / 100.0],
         })),
-        NodeKind::Vignette => Some(Model::Vignette { midpoint: p("midpoint"), feather: p("feather") }),
         NodeKind::Blur if node.choice("kernel", image) == 3 => {
             Some(Model::Motion { angle: p("angle"), radius: p("radius") / 1000.0 * size[0].max(size[1]) })
         }
@@ -63,7 +61,6 @@ pub fn model_of(_graph: &Graph, node: &Node, image: ImageId, size: [f32; 2]) -> 
 fn parts(model: &Model) -> &'static [Part] {
     match model {
         Model::Gradient(g) => g.parts(),
-        Model::Vignette { .. } => &[Part::Midpoint, Part::FeatherOuter, Part::FeatherInner],
         Model::Motion { .. } => &[Part::Motion],
     }
 }
@@ -81,10 +78,6 @@ pub fn drag_values(start: &Model, part: Part, n: [f32; 2], size: [f32; 2]) -> Ve
                 _ => vec![("gradient_angle", g.angle), ("gradient_scale", g.scale * 100.0), ("gradient_center_x", g.center[0] * 100.0), ("gradient_center_y", g.center[1] * 100.0)],
             }
         }
-        Model::Vignette { midpoint, feather } => {
-            let (m, f) = logic::vignette_drag(part, logic::vignette_distance(n, size), midpoint, feather);
-            vec![("midpoint", m), ("feather", f)]
-        }
         Model::Motion { angle, .. } => vec![("angle", logic::motion_angle(n, size, angle))],
     }
 }
@@ -97,8 +90,6 @@ pub fn reset_names(model: &Model, part: Part) -> &'static [&'static str] {
         (Model::Gradient(_), Part::RadialX) => &["gradient_scale"],
         (Model::Gradient(_), Part::RadialY) => &["gradient_scale_y"],
         (Model::Gradient(_), _) => &["gradient_angle", "gradient_scale"],
-        (Model::Vignette { .. }, Part::Midpoint) => &["midpoint"],
-        (Model::Vignette { .. }, _) => &["feather"],
         (Model::Motion { .. }, _) => &["angle"],
     }
 }
@@ -192,11 +183,6 @@ fn part_positions(model: &Model, f: &NodeFrame) -> Vec<(Part, Pos2)> {
 fn part_position(model: &Model, part: Part, f: &NodeFrame) -> Pos2 {
     match model {
         Model::Gradient(g) => f.to_screen(g.position(part)),
-        Model::Vignette { midpoint, feather } => {
-            let [e0, m, e1] = logic::vignette_rings(*midpoint, *feather);
-            let (d, upper) = match part { Part::Midpoint => (m, true), Part::FeatherInner => (e0, false), _ => (e1, false) };
-            f.to_screen(logic::vignette_knob(d, f.size, upper))
-        }
         Model::Motion { angle, .. } => {
             let (c, dir) = motion_screen(*angle, f);
             c + dir * ARROW
@@ -651,19 +637,6 @@ fn paint(ui: &egui::Ui, viewport: Rect, model: &Model, f: &NodeFrame, positions:
                 }
             }
             knob(&painter, c, false, hot == Some(Part::Center), 4.5);
-        }
-        Model::Vignette { midpoint, feather } => {
-            let rings = logic::vignette_rings(*midpoint, *feather);
-            for (i, d) in rings.iter().enumerate() {
-                if *d <= 0.0 {
-                    continue;
-                }
-                let pts: Vec<Pos2> = logic::vignette_ring(*d, f.size, 96).into_iter().map(|p| f.to_screen(p)).collect();
-                polyline(&painter, &pts, i == 1);
-            }
-            for (part, p) in positions {
-                knob(&painter, *p, *part == Part::Midpoint, hot == Some(*part), if *part == Part::Midpoint { 5.5 } else { 4.5 });
-            }
         }
         Model::Motion { angle, radius } => {
             let (c, dir) = motion_screen(*angle, f);
