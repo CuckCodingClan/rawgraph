@@ -2,7 +2,6 @@
 // Opened from the status bar's build text and from the app menu; src/about.rs fills the state and copies.
 import { Theme } from "types.slint";
 import { ModalCard } from "modal.slint";
-import { RgIcon, Icons } from "widgets.slint";
 
 export struct AboutField { label: string, value: string }
 
@@ -17,17 +16,14 @@ export global AboutState {
     callback copy-all();
 }
 
-// A text button that can be reached with Tab and pressed with Enter or Space. With `icon` set it shows the
-// icon instead of the text (`text` is then only the accessible name).
+// A text button that can be reached with Tab and pressed with Enter or Space.
 component AboutButton inherits Rectangle {
     in property <string> text;
-    in property <image> icon;
-    in property <bool> has-icon: false;
     in property <bool> primary: false;
     in property <length> pad: 24px;
     callback clicked;
     height: 28px;
-    min-width: root.has-icon ? 28px : bl.preferred-width + root.pad;
+    min-width: bl.preferred-width + root.pad;
     border-radius: Theme.radius-s;
     border-width: 1px;
     border-color: fs.has-focus ? Theme.accent : root.primary ? Theme.accent : Theme.line;
@@ -35,20 +31,11 @@ component AboutButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.text;
     public function focus-me() { fs.focus(); }
-    if root.has-icon: RgIcon {
-        x: (parent.width - 14px) / 2;
-        y: (parent.height - 14px) / 2;
-        width: 14px;
-        height: 14px;
-        source: root.icon;
-        tint: fs.has-focus || ba.has-hover ? Theme.text : Theme.dim;
-    }
     bl := Text {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        visible: !root.has-icon;
         text: root.text;
         color: root.primary || fs.has-focus ? Theme.accent : Theme.text;
         font-size: Theme.font-m;
@@ -102,16 +89,23 @@ export component AboutDialog inherits Rectangle {
             vertical-stretch: 1;
             alignment: start;
             spacing: 2px;
-            for f[i] in AboutState.fields: HorizontalLayout {
+            // A click on a row copies its value (no per-row buttons); hover highlights the row.
+            for f[i] in AboutState.fields: Rectangle {
                 height: 28px;
-                spacing: Theme.s3;
-                Text { text: f.label; color: Theme.dim; font-size: Theme.font-s; width: 84px; vertical-alignment: center; }
-                Text { text: f.value; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                if AboutState.copied == i || AboutState.copied == -2: Text { text: "Copied"; color: Theme.accent; font-size: Theme.font-xs; vertical-alignment: center; }
-                AboutButton {
-                    text: "Copy " + f.label;
-                    icon: Icons.copy;
-                    has-icon: true;
+                border-radius: Theme.radius-s;
+                background: row-ta.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: "Copy " + f.label;
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: Theme.s3;
+                    Text { text: f.label; color: Theme.dim; font-size: Theme.font-s; width: 84px; vertical-alignment: center; }
+                    Text { text: f.value; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    if AboutState.copied == i || AboutState.copied == -2: Text { text: "Copied"; color: Theme.accent; font-size: Theme.font-xs; vertical-alignment: center; }
+                }
+                row-ta := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
                     clicked => { AboutState.copy(i); }
                 }
             }

@@ -198,7 +198,7 @@ per-node timing clocks. Overlay, histogram, and scope work is not included.
 
 ## Build number and About
 
-The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, short commit). Click it, or choose **About RawGraph** in the app menu, to open the About dialog with the full commit, branch, commit date, build type and platform. Each row has a copy button, **Copy all** copies every line, and Esc closes the dialog. Quote it when reporting a problem.
+The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, short commit). Click it, or choose **About RawGraph** in the app menu, to open the About dialog with the full commit, branch, commit date, build type and platform. Click a row to copy its value, **Copy all** copies every line, and Esc closes the dialog. Quote it when reporting a problem.
 
 ## Panel buttons
 
