@@ -126,7 +126,7 @@ mod tests {
 
     /// Why `c` must not be drawn as text, or `None` when it is fine.
     fn forbidden_glyph(c: char) -> Option<&'static str> {
-        if let Some((_, name)) = FORBIDDEN_GLYPHS.iter().find(|(g, _)| *g == c) {
+        if let Some(&(_, name)) = FORBIDDEN_GLYPHS.iter().find(|(g, _)| *g == c) {
             return Some(name);
         }
         match u32::from(c) {
