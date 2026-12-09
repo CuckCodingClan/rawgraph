@@ -1816,9 +1816,8 @@ impl OldMeta {
     }
 
     fn edits(&self) -> MetaEdits {
-        let mut e = MetaEdits::default();
         // Every switch off (and so no metadata block at all before): strip everything, then add the texts back.
-        e.strip_all = self.on.iter().all(|on| !on);
+        let mut e = MetaEdits { strip_all: self.on.iter().all(|on| !on), ..MetaEdits::default() };
         for (i, names) in META_GROUP_FIELDS.iter().enumerate() {
             if !self.on[i] {
                 for name in *names {
