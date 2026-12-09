@@ -6,6 +6,8 @@ mod merge;
 mod size;
 mod value;
 mod xml;
+#[cfg(test)]
+mod tests;
 
 use value::Shape;
 use xml::{Attr, Element, Node, DC, LR, PS, RDF};

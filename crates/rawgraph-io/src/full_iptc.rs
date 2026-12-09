@@ -5,6 +5,8 @@ mod container;
 mod edit;
 mod schema;
 mod write;
+#[cfg(test)]
+mod tests;
 pub(crate) use write::embed_jpeg;
 
 pub(crate) fn is_keywords(key: &rawgraph_core::MetaKey) -> bool {
@@ -41,19 +43,22 @@ impl Dataset {
         }
     }
 
+    pub(crate) fn xmp_value(&self) -> String {
+        let value = if schema::is_text(self.record, self.number) { self.text() } else { self.hex(None) };
+        format!("{}:{}={value}", self.record, self.number)
+    }
+
+    fn hex(&self, limit: Option<usize>) -> String {
+        use std::fmt::Write;
+        let mut out = String::from("0x");
+        let limit = limit.unwrap_or(self.bytes.len());
+        for b in self.bytes.iter().take(limit) { let _ = write!(out, "{b:02x}"); }
+        if self.bytes.len() > limit { out.push_str(" … [truncated]"); }
+        out
+    }
+
     pub(crate) fn display(&self) -> String {
-        if schema::is_text(self.record, self.number) {
-            self.text()
-        } else {
-            use std::fmt::Write;
-            let mut out = String::from("0x");
-            // Bound binary previews before formatting; the model still retains all the bytes.
-            for b in self.bytes.iter().take(1024) {
-                let _ = write!(out, "{b:02x}");
-            }
-            if self.bytes.len() > 1024 { out.push_str(" … [truncated]"); }
-            out
-        }
+        if schema::is_text(self.record, self.number) { self.text() } else { self.hex(Some(1024)) }
     }
 }
 

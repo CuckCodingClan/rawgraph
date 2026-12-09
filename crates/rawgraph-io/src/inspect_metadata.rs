@@ -298,6 +298,10 @@ fn inspect_iptc(path: &Path, out: &mut InspectedMetadata) {
     }
 }
 
+fn at_path(stack: &[String], name: &str) -> String {
+    if stack.is_empty() { name.to_owned() } else { format!("{}/{name}", stack.join("/")) }
+}
+
 fn parse_xmp(out: &mut InspectedMetadata, group: &str, packet: &str) {
     use quick_xml::{events::Event, Reader};
     let mut reader = Reader::from_str(packet);
@@ -313,7 +317,9 @@ fn parse_xmp(out: &mut InspectedMetadata, group: &str, packet: &str) {
                     let key = String::from_utf8_lossy(a.key.as_ref());
                     if !key.starts_with("xmlns") {
                         let raw = String::from_utf8_lossy(&a.value);
-                        if let Ok(value) = quick_xml::escape::unescape(&raw) { add(out, group, &format!("{name}/@{key}"), &value); }
+                        if let Ok(value) = quick_xml::escape::unescape(&raw) {
+                            add(out, group, &format!("{}/@{key}", at_path(&stack, &name)), &value);
+                        }
                     }
                 }
                 if !e.is_empty() { stack.push(name); }

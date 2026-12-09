@@ -41,6 +41,7 @@ impl Xmp {
     }
 
     pub(super) fn merge_iptc(&mut self, iptc: &Iptc) {
+        let mut carried = std::collections::BTreeSet::new();
         for &Mapping(id, name, ns, shape) in MAPPINGS {
             if self.excluded.contains(name) || self.root.as_mut().is_some_and(|root| property_in(root, ns, name, false)) { continue; }
             let items: Vec<_> = iptc.0.iter().filter(|f| f.record == 2 && f.number == id).map(|f| {
@@ -49,13 +50,20 @@ impl Xmp {
                     format!("{}-{}-{}", &text[..4], &text[4..6], &text[6..])
                 } else { text }
             }).collect();
-            if !items.is_empty() { self.add_values(name, ns, shape, &items); }
+            if !items.is_empty() {
+                carried.insert(id);
+                self.add_values(name, ns, shape, &items);
+            }
         }
-        // IIM has binary/private fields and duplicate values with no equivalent in standard XMP.
-        // Keep their record numbers and values in an auxiliary XMP bag rather than dropping them.
-        let remaining: Vec<_> = iptc.0.iter().filter(|f| (f.record, f.number) != (1, 90)
-            && (f.record != 2 || !MAPPINGS.iter().any(|m| m.0 == f.number)))
-            .map(|f| format!("{}:{}={}", f.record, f.number, f.display())).collect();
+        // Unmapped IIM datasets, duplicate scalar values and any mapped field that already has
+        // a native XMP property still need a home. Keep their dataset IDs and exact binary bytes.
+        let mut first = std::collections::BTreeSet::new();
+        let remaining: Vec<_> = iptc.0.iter().filter(|f| {
+            if (f.record, f.number) == (1, 90) { return false; }
+            if f.record != 2 || !carried.contains(&f.number) { return true; }
+            let single = MAPPINGS.iter().any(|m| m.0 == f.number && matches!(m.3, Shape::Text | Shape::Alt));
+            single && !first.insert(f.number)
+        }).map(crate::full_iptc::Dataset::xmp_value).collect();
         if !remaining.is_empty() && !self.excluded.contains("rawgraph:IimDatasets") {
             self.add_values("rawgraph:IimDatasets", "https://rawgraph.org/ns/metadata/1.0/", Shape::Bag, &remaining);
         }

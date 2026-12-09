@@ -58,7 +58,13 @@ impl Element {
     fn write(&self, writer: &mut Writer<Vec<u8>>) -> std::io::Result<()> {
         let mut start = BytesStart::new(self.name.as_str());
         for a in &self.attributes {
-            start.push_attribute(Attribute { key: QName(a.name.as_bytes()), value: a.raw.as_slice().into() });
+            let value = if a.raw.contains(&b'"') {
+                // The input may use single quotes around a raw double quote; the writer uses double quotes.
+                String::from_utf8_lossy(&a.raw).replace('"', "&quot;").into_bytes().into()
+            } else {
+                a.raw.as_slice().into()
+            };
+            start.push_attribute(Attribute { key: QName(a.name.as_bytes()), value });
         }
         if self.body.is_empty() { return writer.write_event(Event::Empty(start)); }
         writer.write_event(Event::Start(start.borrow()))?;

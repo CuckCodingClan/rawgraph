@@ -1,6 +1,9 @@
 //! Add an HEIF MIME metadata item to our `avif-serialize` output (which only supports Exif).
 use crate::IoError;
 
+#[cfg(test)]
+mod tests;
+
 const ITEM: u16 = 4; // encoder: image = 1, alpha = 2 (not used here), Exif = 3
 const MIME: &[u8] = b"application/rdf+xml\0";
 

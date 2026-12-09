@@ -11,6 +11,7 @@ pub(super) fn values(node: &mut Element, shape: Shape, items: &[String]) {
         Shape::Bag | Shape::Seq | Shape::Alt => {
             let kind = match shape { Shape::Bag => "rdf:Bag", Shape::Seq => "rdf:Seq", _ => "rdf:Alt" };
             let mut list = Element::new(kind, RDF);
+            list.attributes.push(Attr::new("xmlns:rdf", "", RDF));
             for item in items {
                 let mut li = Element::new("rdf:li", RDF);
                 if matches!(shape, Shape::Alt) {
@@ -19,8 +20,7 @@ pub(super) fn values(node: &mut Element, shape: Shape, items: &[String]) {
                 li.set_text(item);
                 list.push(li);
             }
-            node.attributes.retain(|a| a.declaration() && a.name != "xmlns:rdf");
-            node.attributes.push(Attr::new("xmlns:rdf", "", RDF));
+            node.attributes.retain(Attr::declaration);
             node.body = vec![Node::Element(list)];
         }
     }
