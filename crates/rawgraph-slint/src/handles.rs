@@ -347,9 +347,12 @@ fn arm(ui: &MainWindow, c: &mut Ctx) {
     ui.global::<ViewerState>().set_wb_armed(true);
 }
 
+/// Parameter values to set and an optional note (the colour lies beyond the ranges).
+pub type NeutralValues = (Vec<(&'static str, f32)>, Option<String>);
+
 /// Parameter values of a Develop node that make the colour `c` of its input neutral, and a note when the
 /// colour lies beyond the ranges.
-pub fn values_for_sample(n: &Node, image: ImageId, capture: Option<&rawgraph_core::CaptureInfo>, c: [f32; 3]) -> Result<(Vec<(&'static str, f32)>, Option<String>), String> {
+pub fn values_for_sample(n: &Node, image: ImageId, capture: Option<&rawgraph_core::CaptureInfo>, c: [f32; 3]) -> Result<NeutralValues, String> {
     if c.iter().any(|v| !v.is_finite() || *v <= 1e-6) {
         return Err("Pick a grey area: every channel must be above black".to_owned());
     }
