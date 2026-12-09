@@ -7,8 +7,9 @@ import { RgIcon, Icons, PanelHeader } from "widgets.slint";
 export struct TmCell { x: float, y: float, w: float, h: float, z: int, intensity: float }
 export struct TmKey { label: string, z: int, count: int, visible: bool }
 export struct TmTick { frac: float, text: string }
-// A collapsed empty stretch (gap compression): its band on the plot (fractions of the width) and the time it hides.
-export struct TmGap { x: float, w: float, text: string }
+// A collapsed empty stretch (gap compression): its band on the plot (fractions of the width) and the time it hides
+// (`text`: e.g. "3 d 4 h"; `short`: only the largest unit, for a band too short for `text`).
+export struct TmGap { x: float, w: float, text: string, short: string }
 
 export global TimelineState {
     in property <[string]> x-names;
@@ -35,8 +36,16 @@ export global TimelineState {
     in property <[float]> edges;
     in property <[TmGap]> gaps;
     in-out property <bool> compress: true;
-    callback toggle-series(int);
+    // Gap threshold in seconds (1 s .. 7 d): only empty stretches longer than this are compressed (while `compress`
+    // is on). Changed by the Rust side (`threshold-typed` / `threshold-step`), which also sets `threshold-label`.
+    in-out property <float> compress-threshold: 3600;
+    in property <string> threshold-label: "1 h";
     callback toggle-compress();
+    // Text typed into the threshold box ("30s", "1h30m", ...); Rust parses it and ignores invalid text.
+    callback threshold-typed(string);
+    // Drag / wheel on the threshold box: rungs up (positive) or down on the ladder.
+    callback threshold-step(int);
+    callback toggle-series(int);
     callback zoom(float, float);
     callback pan(float);
     callback fit();
@@ -209,6 +218,8 @@ export component TimelinePanel inherits Rectangle {
     property <length> plot-w: max(0px, root.width - 2 * root.side);
     property <length> plot-h: max(0px, root.height - Theme.header-h - 6px - root.axis-h - root.foot-h - 30px);
     property <bool> dragging: false;
+    // True while the threshold box is a text input.
+    property <bool> thr-editing: false;
     property <int> hover-bin: -1;
     property <int> lo-bin: min(TimelineState.sel-a, TimelineState.sel-b);
     init => { TimelineState.resized(root.plot-w / 1px); TimelineState.opened(); }
@@ -264,6 +275,107 @@ export component TimelinePanel inherits Rectangle {
                 gap-tip := Text {
                     x: 7px; y: 5px;
                     text: "Long stretches without photos shrink to a hatched band\nthat shows how much time it hides. Off: true time scale.";
+                    color: Theme.text; font-size: Theme.font-xs;
+                }
+            }
+        }
+        // Gap threshold: only empty stretches longer than this are compressed. A value box: click to type
+        // ("30s", "5m", "1h30m", "90"), drag sideways or use the wheel to step through 1 s .. 7 d.
+        Rectangle {
+            horizontal-stretch: 0; width: 124px; height: 22px;
+            HorizontalLayout {
+                x: 6px;
+                spacing: 6px;
+                alignment: start;
+                Text { text: "longer than"; color: TimelineState.compress ? Theme.text : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+                Rectangle {
+                    width: 54px; height: 22px;
+                    border-radius: Theme.radius-s;
+                    border-width: 1px;
+                    border-color: root.thr-editing ? Theme.accent : Theme.line;
+                    background: TimelineState.compress && thr-ta.has-hover && !root.thr-editing ? Theme.hover : transparent;
+                    opacity: TimelineState.compress ? 1.0 : 0.45;
+                    if !root.thr-editing: Text {
+                        width: parent.width;
+                        text: TimelineState.threshold-label;
+                        color: Theme.text; font-size: Theme.font-xs;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    thr-ta := TouchArea {
+                        enabled: !root.thr-editing;
+                        mouse-cursor: TimelineState.compress ? MouseCursor.ew-resize : MouseCursor.default;
+                        property <length> press-x: 0px;
+                        property <bool> dragged: false;
+                        property <int> applied: 0;
+                        scroll-event(e) => {
+                            if (!TimelineState.compress) { return reject; }
+                            TimelineState.threshold-step(e.delta-y > 0px ? 1 : -1);
+                            return accept;
+                        }
+                        pointer-event(e) => {
+                            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                self.press-x = self.mouse-x;
+                                self.dragged = false;
+                                self.applied = 0;
+                            } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                                if (!self.dragged && TimelineState.compress) { root.thr-editing = true; }
+                            }
+                        }
+                        moved => {
+                            if (self.pressed && TimelineState.compress) {
+                                if (abs(self.mouse-x - self.press-x) > 3px) { self.dragged = true; }
+                                if (self.dragged && round((self.mouse-x - self.press-x) / 8px) != self.applied) {
+                                    // One rung per ~8 px.
+                                    TimelineState.threshold-step(round((self.mouse-x - self.press-x) / 8px) - self.applied);
+                                    self.applied = round((self.mouse-x - self.press-x) / 8px);
+                                }
+                            }
+                        }
+                    }
+                    if root.thr-editing: FocusScope {
+                        capture-key-pressed(e) => {
+                            if (e.text == Key.Escape) {
+                                root.thr-editing = false;
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        Rectangle {
+                            background: Theme.bg;
+                            thr-input := TextInput {
+                                x: 4px;
+                                width: parent.width - 8px;
+                                text: TimelineState.threshold-label;
+                                color: Theme.text; font-size: Theme.font-xs;
+                                horizontal-alignment: center; vertical-alignment: center;
+                                single-line: true;
+                                accepted => {
+                                    root.thr-editing = false;
+                                    TimelineState.threshold-typed(self.text);
+                                }
+                                changed has-focus => {
+                                    if (!self.has-focus && root.thr-editing) {
+                                        root.thr-editing = false;
+                                        TimelineState.threshold-typed(self.text);
+                                    }
+                                }
+                                init => {
+                                    self.focus();
+                                    self.select-all();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if thr-ta.has-hover && !root.thr-editing: Rectangle {
+                x: 0px; y: parent.height + 4px;
+                width: thr-tip.preferred-width + 14px; height: thr-tip.preferred-height + 10px;
+                background: Theme.panel; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.line;
+                thr-tip := Text {
+                    x: 7px; y: 5px;
+                    text: "Only empty stretches longer than this are compressed.\nType e.g. 30s, 5m, 2h — or drag.";
                     color: Theme.text; font-size: Theme.font-xs;
                 }
             }
@@ -342,12 +454,13 @@ export component TimelinePanel inherits Rectangle {
             border-width: 1px;
             border-color: Theme.accent;
         }
-        // Collapsed gaps: a hatched band in place of the hidden empty time, a zig-zag "torn axis" at both edges and the
-        // hidden duration in a chip, so a compressed stretch never reads as a normal piece of the axis.
+        // Collapsed gaps: a hatched band of fixed on-screen width in place of the hidden empty time, a zig-zag "torn
+        // axis" at both edges and the hidden duration inside, rotated vertical (reads bottom to top), so a compressed
+        // stretch never reads as a normal piece of the axis.
         for gap in TimelineState.gaps: Rectangle {
             x: gap.x * parent.width;
             y: 0px;
-            width: max(6px, gap.w * parent.width);
+            width: gap.w * parent.width;
             height: parent.height;
             clip: true;
             background: Theme.panel.with-alpha(0.85);
@@ -371,17 +484,26 @@ export component TimelinePanel inherits Rectangle {
                 stroke: Theme.dim; stroke-width: 1px;
                 commands: "M 2 0 L 0 4 L 4 8 L 0 12 L 4 16 L 0 20 L 4 24 L 0 28 L 4 32 L 0 36 L 2 40";
             }
-        }
-        for gap in TimelineState.gaps: Rectangle {
-            x: max(0px, min(parent.width - self.width, gap.x * parent.width + gap.w * parent.width / 2 - self.width / 2));
-            y: 6px;
-            width: gap-label.preferred-width + 10px;
-            height: 16px;
-            border-radius: 3px;
-            background: Theme.panel;
-            border-width: 1px;
-            border-color: Theme.line;
-            gap-label := Text { x: 5px; text: "⋯ " + gap.text + " skipped"; color: Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+            // Measures the long text (not shown); when it is taller than the plot the short form is used instead.
+            gap-measure := Text { visible: false; text: gap.text; font-size: Theme.font-xs; }
+            // A chip of the text's length, turned by -90deg around its centre, which is the centre of the band.
+            Rectangle {
+                property <length> len: min(parent.height - 6px, (gap-measure.preferred-width <= parent.height - 14px ? gap-measure.preferred-width : gap-short.preferred-width) + 8px);
+                width: self.len;
+                height: 14px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: Theme.panel;
+                border-radius: 2px;
+                transform-rotation: -90deg;
+                gap-short := Text {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    text: gap-measure.preferred-width <= parent.height - 14px ? gap.text : gap.short;
+                    color: Theme.dim; font-size: Theme.font-xs;
+                    horizontal-alignment: center; vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
         }
         for c in TimelineState.cells: Rectangle {
             x: c.x * parent.width;

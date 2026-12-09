@@ -457,6 +457,12 @@ pub struct Timeline {
     /// Axis range in the transformed space (ln for log axes).
     pub t0: f64,
     pub t1: f64,
+    /// Bin boundaries in the transformed space: `bins.len() + 1` strictly increasing values from `t0` to `t1`.
+    /// Inner boundaries sit on multiples of the bin step; the first and last bin are clipped to `t0`/`t1`, so bins
+    /// differ in width (their real duration) at the two ends.
+    pub edges: Vec<f64>,
+    /// Values (transformed space) of the images inside `t0..t1`, sorted ascending (the gap detection needs them).
+    pub times: Vec<f64>,
     /// Images with a value / without one ("no data").
     pub used: usize,
     pub missing: usize,
@@ -472,12 +478,40 @@ impl Timeline {
         }
     }
 
-    /// The bin that holds the value `v`.
+    /// The bin that holds the value `v` (the nearest edge bin when `v` is outside the extent).
     pub fn bin_of(&self, v: f64) -> usize {
-        let n = self.bins.len().max(1);
-        let f = (self.tf(v) - self.t0) / (self.t1 - self.t0);
-        ((f * n as f64).floor().max(0.0) as usize).min(n - 1)
+        locate(&self.edges, self.tf(v))
     }
+
+    /// Bin coordinate (bin index + fraction inside that bin, 0..=bins) of the transformed-space value `t`.
+    pub fn position_of(&self, t: f64) -> f64 {
+        if self.bins.is_empty() || self.edges.len() < 2 {
+            return 0.0;
+        }
+        let i = locate(&self.edges, t);
+        let (a, b) = (self.edges[i], self.edges[i + 1]);
+        i as f64 + ((t - a) / (b - a)).clamp(0.0, 1.0)
+    }
+
+    /// Inverse of `position_of`: the transformed-space value at bin coordinate `p`.
+    pub fn value_at(&self, p: f64) -> f64 {
+        if self.bins.is_empty() || self.edges.len() < 2 {
+            return self.t0;
+        }
+        let n = self.edges.len() - 1;
+        let p = p.clamp(0.0, n as f64);
+        let i = (p.floor() as usize).min(n - 1);
+        self.edges[i] + (self.edges[i + 1] - self.edges[i]) * (p - i as f64)
+    }
+}
+
+/// Index of the bin of `t` among bins bounded by the increasing `edges` (clamped to the first/last bin).
+fn locate(edges: &[f64], t: f64) -> usize {
+    let n = edges.len().saturating_sub(1);
+    if n == 0 {
+        return 0;
+    }
+    edges.partition_point(|e| *e <= t).saturating_sub(1).min(n - 1)
 }
 
 /// Pick a stable time or numeric bin step for the available plot width.
@@ -511,6 +545,11 @@ pub fn bins_in_view(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bin
     bins_with_step(items, x, z, n_bins, view, None)
 }
 
+/// Margin added before the first and after the last value (fraction of the data span) ...
+const EXTENT_MARGIN: f64 = 0.02;
+/// ... but at least this fraction of a bin step.
+const MIN_MARGIN_STEPS: f64 = 0.05;
+
 pub fn bins_with_step(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>, fixed: Option<f64>) -> Timeline {
     bins_z(items, &[], x, z, n_bins, view, fixed)
 }
@@ -527,7 +566,7 @@ pub fn bins_z(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], x: XAxis, z: ZA
             None => missing += 1,
         }
     }
-    let mut tl = Timeline { x, z, bins: Vec::new(), z_keys: Vec::new(), z_totals: Vec::new(), ticks: Vec::new(), t0: 0.0, t1: 1.0, used: pts.len(), missing, max_total: 0 };
+    let mut tl = Timeline { x, z, bins: Vec::new(), z_keys: Vec::new(), z_totals: Vec::new(), ticks: Vec::new(), t0: 0.0, t1: 1.0, edges: Vec::new(), times: Vec::new(), used: pts.len(), missing, max_total: 0 };
     if pts.is_empty() {
         return tl;
     }
@@ -537,7 +576,8 @@ pub fn bins_z(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], x: XAxis, z: ZA
         t0 = t0.min(t);
         t1 = t1.max(t);
     }
-    if t1 - t0 < 1e-9 {
+    let degenerate = t1 - t0 < 1e-9;
+    if degenerate {
         let pad = if x == XAxis::Time {
             1800.0
         } else if log {
@@ -548,17 +588,33 @@ pub fn bins_z(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], x: XAxis, z: ZA
         t0 -= pad;
         t1 += pad;
     }
-    if let Some((lo, hi)) = view.filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && hi > lo) {
+    let view = view.filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && hi > lo);
+    if let Some((lo, hi)) = view {
         t0 = lo;
         t1 = hi;
     }
-    // Snap both edges to a nice step. Include the maximum even when it lies
-    // exactly on a boundary, so all bins are half-open and selection agrees.
+    // The bin step is a nice value; the bin GRID stays on multiples of it (so a bin means e.g. "Sept 19"), but the
+    // axis itself is NOT snapped out to whole steps: it is the data extent plus a small margin (or the view), and
+    // the first and last bin are clipped to it. All bins are half-open, so selection and hit-testing agree.
     let raw = (t1 - t0) / n as f64;
     let step = fixed.map(|s| bin_step(x, s.max((t1 - t0) / 4998.0))).unwrap_or_else(|| bin_step(x, raw));
-    t0 = (t0 / step).floor() * step;
-    t1 = ((t1 / step).floor() + 1.0) * step;
-    let n = ((t1 - t0) / step).round().max(1.0) as usize;
+    if view.is_none() && !degenerate {
+        let margin = ((t1 - t0) * EXTENT_MARGIN).max(step * MIN_MARGIN_STEPS);
+        t0 -= margin;
+        t1 += margin;
+    }
+    let mut edges = vec![t0];
+    let eps = step * 1e-9;
+    let mut k = (t0 / step).floor() as i64 + 1;
+    while (k as f64) * step < t1 - eps {
+        let g = k as f64 * step;
+        if g > t0 + eps {
+            edges.push(g);
+        }
+        k += 1;
+    }
+    edges.push(t1);
+    let n = edges.len() - 1;
     tl.t0 = t0;
     tl.t1 = t1;
 
@@ -578,17 +634,14 @@ pub fn bins_z(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], x: XAxis, z: ZA
     let index: HashMap<String, usize> = keys.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect();
 
     let inv = |t: f64| if log { t.exp() } else { t };
-    let width = (t1 - t0) / n as f64;
     let mut out: Vec<Bin> = (0..n)
-        .map(|i| Bin { lo: inv(t0 + i as f64 * width), hi: inv(t0 + (i + 1) as f64 * width), counts: vec![0; keys.len()], total: 0, first: None })
+        .map(|i| Bin { lo: inv(edges[i]), hi: inv(edges[i + 1]), counts: vec![0; keys.len()], total: 0, first: None })
         .collect();
     let mut first_v: Vec<f64> = vec![f64::MAX; n];
     let mut z_totals = vec![0u32; keys.len()];
     for (id, v, k) in &pts {
         if tl.tf(*v) < t0 || tl.tf(*v) >= t1 { continue; }
-        // `tl.bins` is populated only after this loop; use the requested bin count.
-        let fraction = (tl.tf(*v) - t0) / (t1 - t0);
-        let b = ((fraction * n as f64).floor().max(0.0) as usize).min(n - 1);
+        let b = locate(&edges, tl.tf(*v));
         let zi = index.get(k).copied().or(other).unwrap_or(0);
         out[b].counts[zi] += 1;
         out[b].total += 1;
@@ -598,8 +651,12 @@ pub fn bins_z(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], x: XAxis, z: ZA
             out[b].first = Some(*id);
         }
     }
+    let mut times: Vec<f64> = pts.iter().map(|(_, v, _)| tl.tf(*v)).filter(|t| *t >= t0 && *t < t1).collect();
+    times.sort_by(f64::total_cmp);
+    tl.times = times;
     tl.max_total = out.iter().map(|b| b.total).max().unwrap_or(0);
     tl.bins = out;
+    tl.edges = edges;
     tl.z_keys = keys;
     tl.z_totals = z_totals;
     tl.ticks = ticks(&tl);
@@ -639,41 +696,69 @@ pub fn navigator_range(extent: (f64, f64), range: (f64, f64), delta: f64, mode: 
     }
 }
 
-/// Piecewise-linear mapping of bin coordinates to display coordinates.
-/// Long runs of empty bins occupy the width of two ordinary bins.
+/// Mapping of bin coordinates (bin index + fraction inside the bin) to display coordinates (0..=1).
+///
+/// Every bin is as wide as its real duration (the first and last bin are clipped to the extent, so they can be
+/// narrower than the others). With a threshold, every interval between two consecutive images (sorted
+/// `tl.times`; the ends of the extent do not count) that is longer than the threshold is a gap. Only whole bins
+/// that lie completely inside the interval are compressed (so the bars next to the gap stay intact); a gap shorter
+/// than about two bins at the current bin step therefore is not drawn compressed at this zoom, it is after zooming
+/// in or choosing a smaller bin. Every compressed run of bins is drawn exactly `GAP_PX` pixels wide whatever its
+/// duration (at most half of the plot in total: then they shrink evenly); the data bins share the rest of the
+/// width in proportion to their real duration.
 #[derive(Clone, Debug)]
 pub struct GapMap {
     edges: Vec<f64>,
     pub gaps: Vec<(usize, usize)>,
 }
 
+/// On-screen width of one compressed gap, in pixels.
+pub const GAP_PX: f64 = 18.0;
+/// All gaps together never take more than this share of the plot width.
+const GAP_MAX_SHARE: f64 = 0.5;
+
 impl GapMap {
-    pub fn new(tl: &Timeline, enabled: bool) -> Self {
-        let n = tl.bins.len();
-        let mut widths = vec![1.0; n];
-        let mut gaps = Vec::new();
-        let mut i = 0;
-        while i < n {
-            if tl.bins[i].total != 0 { i += 1; continue; }
-            let start = i;
-            while i < n && tl.bins[i].total == 0 { i += 1; }
-            if enabled && tl.x == XAxis::Time && i - start > 10 {
-                for width in &mut widths[start..i] { *width = 2.0 / (i - start) as f64; }
-                gaps.push((start, i));
+    /// `threshold_s` None (or not finite / not positive) = true scale, no gaps. `plot_w_px` turns `GAP_PX` into a
+    /// fraction of the width. Only the time axis has gaps.
+    pub fn new(tl: &Timeline, threshold_s: Option<f64>, plot_w_px: f64) -> Self {
+        let n = tl.bins.len().min(tl.edges.len().saturating_sub(1));
+        let dur: Vec<f64> = (0..n).map(|i| tl.edges[i + 1] - tl.edges[i]).collect();
+        let mut gaps: Vec<(usize, usize)> = Vec::new();
+        if let (Some(threshold), true) = (threshold_s.filter(|t| t.is_finite() && *t > 0.0), tl.x == XAxis::Time && n > 0) {
+            let edges = &tl.edges[..=n];
+            for pair in tl.times.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if b - a <= threshold { continue; }
+                // First bin that starts after `a`, last bin that ends at or before `b` (exclusive end index `m`).
+                let start = edges.partition_point(|e| *e <= a);
+                let end = edges.partition_point(|e| *e <= b).saturating_sub(1);
+                if end > start && start < n { gaps.push((start, end.min(n))); }
             }
+        }
+        let mut in_gap = vec![false; n];
+        for &(a, b) in &gaps { for flag in &mut in_gap[a..b] { *flag = true; } }
+        let k = gaps.len() as f64;
+        let each = if gaps.is_empty() { 0.0 } else { (GAP_PX / plot_w_px.max(1.0)).min(GAP_MAX_SHARE / k) };
+        let data_total: f64 = dur.iter().zip(&in_gap).filter(|(_, g)| !**g).map(|(d, _)| *d).sum();
+        let mut widths: Vec<f64> = dur.iter().zip(&in_gap).map(|(d, g)| if *g || data_total <= 0.0 { 0.0 } else { d / data_total * (1.0 - k * each) }).collect();
+        for &(a, b) in &gaps {
+            let real: f64 = dur[a..b].iter().sum();
+            for (w, d) in widths[a..b].iter_mut().zip(&dur[a..b]) { *w = d / real * each; }
         }
         let mut edges = vec![0.0];
         for width in widths { edges.push(edges.last().copied().unwrap_or(0.0) + width); }
-        let total = edges.last().copied().unwrap_or(0.0).max(1.0);
-        for edge in &mut edges { *edge /= total; }
+        let total = edges.last().copied().unwrap_or(0.0);
+        if total > 0.0 {
+            for edge in &mut edges { *edge /= total; }
+        }
         Self { edges, gaps }
     }
 
     pub fn x(&self, bin_position: f64) -> f64 {
         let n = self.edges.len() - 1;
-        let p = bin_position.clamp(0.0, n as f64);
-        let i = (p.floor() as usize).min(n.saturating_sub(1));
         if n == 0 { return 0.0; }
+        let p = bin_position.clamp(0.0, n as f64);
+        let i = (p.floor() as usize).min(n - 1);
         self.edges[i] + (self.edges[i + 1] - self.edges[i]) * (p - i as f64)
     }
 
@@ -682,25 +767,26 @@ impl GapMap {
         if n == 0 { return 0.0; }
         let x = x.clamp(0.0, 1.0);
         let i = self.edges.partition_point(|edge| *edge <= x).saturating_sub(1).min(n - 1);
-        i as f64 + (x - self.edges[i]) / (self.edges[i + 1] - self.edges[i])
+        let width = self.edges[i + 1] - self.edges[i];
+        if width <= 0.0 { return i as f64; }
+        i as f64 + (x - self.edges[i]) / width
     }
 }
 
-/// Map labelled ticks through the same compressed bin coordinates as the bars.
+/// Map labelled ticks through the same compressed coordinates as the bars.
 pub fn mapped_ticks(tl: &Timeline, map: &GapMap) -> Vec<Tick> {
-    let n = tl.bins.len();
     let mut previous_day = None;
     tl.ticks.iter().filter_map(|tick| {
-        let position = f64::from(tick.frac) * n as f64;
+        let t = tl.t0 + f64::from(tick.frac) * (tl.t1 - tl.t0);
+        let position = tl.position_of(t);
         if map.gaps.iter().any(|&(a, b)| position > a as f64 + 1e-5 && position < b as f64 - 1e-5) {
             return None;
         }
         let mut label = tick.label.clone();
         if tl.x == XAxis::Time {
-            let value = tl.t0 + f64::from(tick.frac) * (tl.t1 - tl.t0);
-            let day = (value as i64).div_euclid(86400);
+            let day = (t as i64).div_euclid(86400);
             if previous_day.is_some_and(|previous| previous != day) {
-                let (_, month, date, _, _) = civil(value as i64);
+                let (_, month, date, _, _) = civil(t as i64);
                 label = format!("{month:02}-{date:02} {label}");
             }
             previous_day = Some(day);
@@ -709,12 +795,91 @@ pub fn mapped_ticks(tl: &Timeline, map: &GapMap) -> Vec<Tick> {
     }).collect()
 }
 
+/// Compact duration for the gap indicator: the two largest units at most, zero second units dropped
+/// ("3 d 4 h", "10 h", "45 min", "30 s").
 pub fn gap_duration(seconds: f64) -> String {
-    let seconds = seconds.max(0.0) as u64;
-    if seconds >= 86400 { format!("{} d {} h", seconds / 86400, seconds % 86400 / 3600) }
-    else if seconds >= 3600 { format!("{} h {} min", seconds / 3600, seconds % 3600 / 60) }
+    let seconds = seconds.max(0.0).round() as u64;
+    let pair = |big: u64, big_unit: &str, rest: u64, small_unit: &str| if rest == 0 { format!("{big} {big_unit}") } else { format!("{big} {big_unit} {rest} {small_unit}") };
+    if seconds >= 86400 { pair(seconds / 86400, "d", seconds % 86400 / 3600, "h") }
+    else if seconds >= 3600 { pair(seconds / 3600, "h", seconds % 3600 / 60, "min") }
     else if seconds >= 60 { format!("{} min", seconds / 60) }
-    else { format!("{} s", seconds) }
+    else { format!("{seconds} s") }
+}
+
+/// The shortest form of `gap_duration` (only the largest unit), for a gap label that does not fit.
+pub fn gap_duration_short(seconds: f64) -> String {
+    let long = gap_duration(seconds);
+    let mut parts = long.split(' ');
+    match (parts.next(), parts.next()) {
+        (Some(n), Some(unit)) => format!("{n} {unit}"),
+        _ => long,
+    }
+}
+
+/// Smallest and largest gap threshold in seconds (1 s .. 7 d).
+pub const THRESHOLD_MIN: f64 = 1.0;
+pub const THRESHOLD_MAX: f64 = 7.0 * 86400.0;
+/// Default gap threshold (1 h).
+pub const THRESHOLD_DEFAULT: f64 = 3600.0;
+/// The values the drag / wheel on the threshold box steps through (seconds).
+pub const THRESHOLD_LADDER: [f64; 21] = [
+    1.0, 2.0, 5.0, 10.0, 15.0, 30.0,
+    60.0, 120.0, 300.0, 600.0, 900.0, 1800.0,
+    3600.0, 7200.0, 10800.0, 21600.0, 43200.0,
+    86400.0, 172_800.0, 259_200.0, 604_800.0,
+];
+
+/// The ladder value `steps` rungs above (negative: below) `current`. A value between two rungs first moves to the
+/// next rung in that direction. Clamped to the ladder (1 s .. 7 d).
+pub fn step_threshold(current: f64, steps: i32) -> f64 {
+    let current = if current.is_finite() { current } else { THRESHOLD_DEFAULT };
+    let last = THRESHOLD_LADDER.len() as i32 - 1;
+    let index = {
+        // The rung at or below `current` (-1 when below the first); between two rungs a step down lands on that rung.
+        let below = THRESHOLD_LADDER.iter().rposition(|r| *r <= current * (1.0 + 1e-9)).map_or(-1, |i| i as i32);
+        let exact = below >= 0 && (THRESHOLD_LADDER[below as usize] - current).abs() <= current * 1e-9;
+        if steps < 0 && !exact { below + steps + 1 } else { below + steps }
+    };
+    THRESHOLD_LADDER[index.clamp(0, last) as usize]
+}
+
+/// Parses "30s", "30 s", "5m", "2h", "1h30m", "1.5h", "2d", "90" (plain number = seconds), case-insensitive, spaces
+/// allowed. The result is clamped to 1 s .. 7 d; `None` for anything else (empty, negative, unknown unit, ...).
+pub fn parse_duration(text: &str) -> Option<f64> {
+    let s: String = text.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    if s.is_empty() { return None; }
+    let mut total = 0.0;
+    let mut rest = s.as_str();
+    let mut parts = 0;
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',')).unwrap_or(rest.len());
+        let number: f64 = rest[..end].replace(',', ".").parse().ok()?;
+        rest = &rest[end..];
+        let unit = rest.find(|c: char| c.is_ascii_digit() || c == '.' || c == ',').unwrap_or(rest.len());
+        let factor = match &rest[..unit] {
+            "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
+            "d" | "day" | "days" => 86400.0,
+            "" if parts == 0 && rest.is_empty() => 1.0,
+            _ => return None,
+        };
+        rest = &rest[unit..];
+        if !number.is_finite() { return None; }
+        total += number * factor;
+        parts += 1;
+    }
+    (total > 0.0).then(|| total.clamp(THRESHOLD_MIN, THRESHOLD_MAX))
+}
+
+/// Text of a threshold in the box: "1 s", "45 s", "5 m", "1 h 30 m", "24 h", "2 d 3 h". Round trips through
+/// `parse_duration` for whole seconds.
+pub fn fmt_threshold(seconds: f64) -> String {
+    let total = seconds.clamp(THRESHOLD_MIN, THRESHOLD_MAX).round() as u64;
+    // Days only from 2 d on, so a day reads "24 h".
+    let (d, rest) = if total >= 2 * 86400 { (total / 86400, total % 86400) } else { (0, total) };
+    let (h, m, s) = (rest / 3600, rest % 3600 / 60, rest % 60);
+    [(d, "d"), (h, "h"), (m, "m"), (s, "s")].iter().filter(|(n, _)| *n > 0).map(|(n, u)| format!("{n} {u}")).collect::<Vec<_>>().join(" ")
 }
 
 /// The images whose value falls into bins `a..=b` of `tl` (same order as `items`).
@@ -1001,7 +1166,7 @@ mod tests {
     fn gap_map_round_trip_and_hit() {
         let caps = vec![cap(100.0, 1000), cap(100.0, 10000)];
         let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 100);
-        let map = GapMap::new(&tl, true);
+        let map = GapMap::new(&tl, Some(600.0), 800.0);
         assert!(!map.gaps.is_empty());
         for p in [0.0, 1.5, 20.25, tl.bins.len() as f64] {
             assert!((map.position(map.x(p)) - p).abs() < 1e-8);
@@ -1010,26 +1175,257 @@ mod tests {
         assert_eq!(map.position(map.x(p)).floor() as usize, tl.bin_of(10000.0));
     }
 
+    /// Two clusters with a long empty stretch between them.
+    fn gap_timeline() -> Timeline {
+        let caps = vec![cap(100.0, 1000), cap(100.0, 1100), cap(100.0, 90_000), cap(100.0, 90_100)];
+        bins_with_step(&items(&caps), XAxis::Time, ZAxis::None, 100, None, Some(600.0))
+    }
+
+    /// Three clusters: a 6000 s gap and a 72 000 s gap between them.
+    fn two_gap_timeline() -> Timeline {
+        let caps = vec![cap(100.0, 1000), cap(100.0, 1100), cap(100.0, 7100), cap(100.0, 7200), cap(100.0, 79_200)];
+        bins_with_step(&items(&caps), XAxis::Time, ZAxis::None, 100, None, Some(600.0))
+    }
+
+    #[test]
+    fn no_threshold_is_the_true_time_scale() {
+        let tl = gap_timeline();
+        let map = GapMap::new(&tl, None, 800.0);
+        assert!(map.gaps.is_empty());
+        for t in [tl.t0, 1050.0, 40_000.0, 90_050.0, tl.t1] {
+            let expected = (t - tl.t0) / (tl.t1 - tl.t0);
+            assert!((map.x(tl.position_of(t)) - expected).abs() < 1e-9, "t={t}");
+        }
+    }
+
+    #[test]
+    fn gaps_only_where_the_interval_exceeds_the_threshold() {
+        let tl = two_gap_timeline();
+        // Intervals: 100 s, 6000 s, 100 s, 72 000 s.
+        assert_eq!(GapMap::new(&tl, Some(100.0), 800.0).gaps.len(), 2);
+        assert_eq!(GapMap::new(&tl, Some(3600.0), 800.0).gaps.len(), 2);
+        assert_eq!(GapMap::new(&tl, Some(6000.0), 800.0).gaps.len(), 1);
+        assert!(GapMap::new(&tl, Some(80_000.0), 800.0).gaps.is_empty());
+        // No gap before the first or after the last image (the extent ends).
+        let map = GapMap::new(&tl, Some(1.0), 800.0);
+        for &(a, b) in &map.gaps {
+            assert!(a > tl.bin_of(1000.0) && b <= tl.bin_of(79_200.0));
+            assert!(tl.bins[a..b].iter().all(|bin| bin.total == 0));
+        }
+    }
+
+    #[test]
+    fn a_larger_threshold_gives_a_subset_of_the_gaps() {
+        let tl = two_gap_timeline();
+        let small = GapMap::new(&tl, Some(1000.0), 800.0).gaps;
+        let large = GapMap::new(&tl, Some(10_000.0), 800.0).gaps;
+        assert!(!large.is_empty() && large.len() < small.len());
+        assert!(large.iter().all(|g| small.contains(g)));
+    }
+
+    #[test]
+    fn every_gap_has_the_same_display_width() {
+        let tl = two_gap_timeline();
+        for width in [400.0, 800.0] {
+            let map = GapMap::new(&tl, Some(1000.0), width);
+            assert_eq!(map.gaps.len(), 2);
+            let widths: Vec<f64> = map.gaps.iter().map(|&(a, b)| map.x(b as f64) - map.x(a as f64)).collect();
+            assert!((widths[0] - widths[1]).abs() < 1e-9);
+            assert!((widths[0] * width - GAP_PX).abs() < 1e-6, "{} px", widths[0] * width);
+        }
+        // Too many gaps for the plot: they shrink evenly and stay equal.
+        let map = GapMap::new(&tl, Some(1000.0), 40.0);
+        let widths: Vec<f64> = map.gaps.iter().map(|&(a, b)| map.x(b as f64) - map.x(a as f64)).collect();
+        assert!((widths[0] - widths[1]).abs() < 1e-9);
+        assert!(widths.iter().sum::<f64>() <= GAP_MAX_SHARE + 1e-9);
+    }
+
+    #[test]
+    fn data_bins_share_the_rest_by_duration() {
+        let tl = gap_timeline();
+        let map = GapMap::new(&tl, Some(3600.0), 800.0);
+        let &(a, b) = map.gaps.first().expect("gap");
+        let data: Vec<usize> = (0..tl.bins.len()).filter(|i| *i < a || *i >= b).collect();
+        let total: f64 = data.iter().map(|i| map.x((i + 1) as f64) - map.x(*i as f64)).sum();
+        assert!((total + (map.x(b as f64) - map.x(a as f64)) - 1.0).abs() < 1e-9);
+        let ratio = |i: usize| (map.x((i + 1) as f64) - map.x(i as f64)) / (tl.edges[i + 1] - tl.edges[i]);
+        assert!((ratio(data[0]) - ratio(data[data.len() - 1])).abs() < 1e-12);
+    }
+
+    #[test]
+    fn positions_round_trip_with_gaps_and_hits_agree() {
+        let tl = gap_timeline();
+        let map = GapMap::new(&tl, Some(3600.0), 800.0);
+        let &(a, b) = map.gaps.first().unwrap();
+        assert!(tl.bins[a..b].iter().all(|bin| bin.total == 0));
+        for p in [0.0, 0.5, 3.25, tl.bin_of(50_000.0) as f64 + 0.5, tl.bins.len() as f64] {
+            assert!((map.position(map.x(p)) - p).abs() < 1e-8, "p={p}");
+        }
+        let mid = (map.x(a as f64) + map.x(b as f64)) / 2.0;
+        assert!((a..b).contains(&(map.position(mid).floor() as usize)));
+        // A point right of the gap hits the bin with the later cluster.
+        let x = map.x(tl.bin_of(90_050.0) as f64 + 0.5);
+        assert_eq!(map.position(x).floor() as usize, tl.bin_of(90_050.0));
+    }
+
+    #[test]
+    fn gap_shorter_than_two_bins_is_not_compressed() {
+        // 100 s interval but 600 s bins: no whole bin fits inside it, only the long gap is compressed.
+        let tl = gap_timeline();
+        assert_eq!(GapMap::new(&tl, Some(10.0), 800.0).gaps.len(), 1);
+        let caps = vec![cap(100.0, 1000), cap(100.0, 1100), cap(100.0, 90_000)];
+        let tl = bins_with_step(&items(&caps), XAxis::Time, ZAxis::None, 100, None, Some(600.0));
+        assert_eq!(GapMap::new(&tl, Some(10.0), 800.0).gaps.len(), 1);
+    }
+
+    #[test]
+    fn real_durations_set_bin_widths() {
+        let first = 1_758_276_000_i64;
+        let caps = vec![cap(100.0, first), cap(100.0, first + 32 * 3600)];
+        let tl = bins_with_step(&items(&caps), XAxis::Time, ZAxis::None, 100, None, Some(86_400.0));
+        let map = GapMap::new(&tl, None, 800.0);
+        for i in 0..tl.bins.len() {
+            let w = map.x((i + 1) as f64) - map.x(i as f64);
+            let expect = (tl.edges[i + 1] - tl.edges[i]) / (tl.t1 - tl.t0);
+            assert!((w - expect).abs() < 1e-9);
+        }
+    }
+
     #[test]
     fn mapped_ticks_align_with_bins_and_skip_gaps() {
         let caps = vec![cap(100.0, 1000), cap(100.0, 10000)];
         let mut tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 100);
-        let map = GapMap::new(&tl, true);
+        let map = GapMap::new(&tl, Some(600.0), 800.0);
         let (a, b) = map.gaps[0];
-        let n = tl.bins.len() as f32;
-        tl.ticks = vec![Tick { frac: a as f32 / n, label: "edge".into() }, Tick { frac: (a + b) as f32 / (2.0 * n), label: "gap".into() }];
+        let frac_of = |p: f64| ((tl.value_at(p) - tl.t0) / (tl.t1 - tl.t0)) as f32;
+        // Just before the gap (f32 fractions are not exact enough to sit exactly on its edge).
+        let before = a as f64 - 0.05;
+        tl.ticks = vec![Tick { frac: frac_of(before), label: "edge".into() }, Tick { frac: frac_of((a + b) as f64 / 2.0), label: "gap".into() }];
         let ticks = mapped_ticks(&tl, &map);
         assert_eq!(ticks.len(), 1);
-        assert!((f64::from(ticks[0].frac) - map.x(a as f64)).abs() < 1e-6);
+        assert!((f64::from(ticks[0].frac) - map.x(before)).abs() < 1e-4);
+        // The regular ticks never land inside a gap either.
+        let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 100);
+        let map = GapMap::new(&tl, Some(600.0), 800.0);
+        for tick in mapped_ticks(&tl, &map) {
+            for &(a, b) in &map.gaps {
+                assert!(f64::from(tick.frac) <= map.x(a as f64) + 1e-6 || f64::from(tick.frac) >= map.x(b as f64) - 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn parse_duration_accepts_units_and_rejects_nonsense() {
+        let ok = |s: &str| parse_duration(s);
+        assert_eq!(ok("30s"), Some(30.0));
+        assert_eq!(ok("30 s"), Some(30.0));
+        assert_eq!(ok("5m"), Some(300.0));
+        assert_eq!(ok("2h"), Some(7200.0));
+        assert_eq!(ok("1h30m"), Some(5400.0));
+        assert_eq!(ok(" 1 H 30 M "), Some(5400.0));
+        assert_eq!(ok("1.5h"), Some(5400.0));
+        assert_eq!(ok("90"), Some(90.0));
+        assert_eq!(ok("2d"), Some(172_800.0));
+        // Clamped to 1 s .. 7 d.
+        assert_eq!(ok("0.2s"), Some(1.0));
+        assert_eq!(ok("30d"), Some(THRESHOLD_MAX));
+        for bad in ["", "   ", "abc", "h", "-5m", "5x", "1h30", "0", "1..5h", "5 m m"] {
+            assert_eq!(ok(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn fmt_threshold_round_trips() {
+        assert_eq!(fmt_threshold(1.0), "1 s");
+        assert_eq!(fmt_threshold(45.0), "45 s");
+        assert_eq!(fmt_threshold(300.0), "5 m");
+        assert_eq!(fmt_threshold(5400.0), "1 h 30 m");
+        assert_eq!(fmt_threshold(86_400.0), "24 h");
+        assert_eq!(fmt_threshold(2.0 * 86_400.0 + 3.0 * 3600.0), "2 d 3 h");
+        for seconds in THRESHOLD_LADDER.iter().copied().chain([5400.0, 3661.0, 90.0]) {
+            assert_eq!(parse_duration(&fmt_threshold(seconds)), Some(seconds), "{seconds}");
+        }
+    }
+
+    #[test]
+    fn threshold_ladder_steps_and_clamps() {
+        assert_eq!(step_threshold(3600.0, 1), 7200.0);
+        assert_eq!(step_threshold(3600.0, -1), 1800.0);
+        assert_eq!(step_threshold(3600.0, 3), 21_600.0);
+        assert_eq!(step_threshold(1.0, -5), 1.0);
+        assert_eq!(step_threshold(THRESHOLD_MAX, 4), THRESHOLD_MAX);
+        assert_eq!(step_threshold(86_400.0, 2), 259_200.0);
+        // Between two rungs: the next one in the direction of the step.
+        assert_eq!(step_threshold(4000.0, 1), 7200.0);
+        assert_eq!(step_threshold(4000.0, -1), 3600.0);
+        assert_eq!(step_threshold(0.5, 1), 1.0);
+        // Up and down are inverse on every rung.
+        for pair in THRESHOLD_LADDER.windows(2) {
+            assert_eq!(step_threshold(pair[0], 1), pair[1]);
+            assert_eq!(step_threshold(pair[1], -1), pair[0]);
+        }
+    }
+
+    #[test]
+    fn gap_labels_are_compact() {
+        assert_eq!(gap_duration(36_000.0), "10 h");
+        assert_eq!(gap_duration(3.0 * 86400.0 + 4.0 * 3600.0), "3 d 4 h");
+        assert_eq!(gap_duration(2700.0), "45 min");
+        assert_eq!(gap_duration(30.0), "30 s");
+        assert_eq!(gap_duration(5400.0), "1 h 30 min");
+        assert_eq!(gap_duration_short(5400.0), "1 h");
+        assert_eq!(gap_duration_short(30.0), "30 s");
+    }
+    #[test]
+    fn axis_ends_at_the_data_not_at_the_next_step() {
+        // 19.9. 10:00 and 20.9. 18:00 (UTC), as in the bug report.
+        let first = 1_758_276_000_i64; // 2025-09-19 10:00:00
+        let last = first + 32 * 3600; // 2025-09-20 18:00:00
+        let caps = vec![cap(100.0, first), cap(100.0, last)];
+        let it = items(&caps);
+        for step in [86_400.0, 604_800.0] {
+            let tl = bins_with_step(&it, XAxis::Time, ZAxis::None, 100, None, Some(step));
+            let margin = (last - first) as f64 * 0.02 + 1.0;
+            assert!(tl.t1 <= last as f64 + margin.max(step * 0.05), "step {step}: t1 {} too far", tl.t1);
+            assert!(tl.t0 >= first as f64 - margin.max(step * 0.05));
+            assert_eq!(tl.edges.len(), tl.bins.len() + 1);
+            assert_eq!(tl.edges[0], tl.t0);
+            assert_eq!(*tl.edges.last().unwrap(), tl.t1);
+            // The last bin is the one of the last image: no empty bin after it.
+            assert_eq!(tl.bin_of(last as f64), tl.bins.len() - 1);
+            assert!(tl.bins.last().unwrap().total > 0);
+            // Edge bins are clipped to the extent, inner boundaries stay on the step grid.
+            assert_eq!(tl.bins[0].lo, tl.t0);
+            assert_eq!(tl.bins.last().unwrap().hi, tl.t1);
+            assert!(tl.bins[0].hi - tl.bins[0].lo <= step + 1e-6);
+            for b in &tl.bins[..tl.bins.len() - 1] {
+                assert!((b.hi / step - (b.hi / step).round()).abs() < 1e-9);
+            }
+            // Every image lands in a bin and bin_of agrees with the counts.
+            assert_eq!(tl.bins.iter().map(|b| b.total).sum::<u32>(), 2);
+            for t in [first, last] {
+                assert!(tl.bins[tl.bin_of(t as f64)].total > 0);
+            }
+            assert_eq!(ids_in_bins(&it, &tl, 0, tl.bins.len() - 1).len(), 2);
+            assert!(!tl.ticks.is_empty());
+            for tick in &tl.ticks {
+                assert!((0.0..=1.0).contains(&tick.frac));
+            }
+            let hi = tl.t1;
+            let lo = tl.t0;
+            assert!(time_ticks(lo, hi).iter().all(|t| *t >= lo && *t <= hi));
+        }
     }
 
     #[test]
     fn extent_snaps_to_nice_time_boundaries() {
         let caps = vec![cap(100.0, 1001), cap(100.0, 1599)];
         let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 10);
-        assert_eq!(tl.bins[0].lo, 960.0);
-        assert_eq!(tl.bins[0].hi, 1020.0);
-        assert!(tl.t1 > 1599.0 && tl.t1 < 1660.0);
+        // The grid is on whole minutes, but the edge bins are clipped to the extent (data plus a small margin).
+        assert_eq!(tl.bins[0].lo, tl.t0);
+        assert!(tl.t0 <= 1001.0 && tl.t0 > 960.0);
+        assert!(tl.bins[0].hi % 60.0 == 0.0);
+        assert!(tl.t1 >= 1599.0 && tl.t1 < 1620.0);
         assert_eq!(tl.bins.iter().map(|b| b.total).sum::<u32>(), 2);
     }
 
