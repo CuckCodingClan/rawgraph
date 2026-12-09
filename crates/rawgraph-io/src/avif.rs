@@ -31,6 +31,8 @@ use ravif::{Encoder, Img, RGB8};
 use crate::meta::exif_blob;
 use crate::{IoError, SaveOptions};
 
+mod xmp;
+
 /// rav1e speed preset (1 slowest .. 10 fastest). Measured once: a synthetic 6000x4000 image (gradients
 /// plus noise) at quality 80 took 7.5 s with `cargo run --release` on 6 threads (1.7 MB); photographs
 /// with more detail take longer.
@@ -90,7 +92,12 @@ pub(crate) fn encode(width: u32, height: u32, rgb8: &[u8], options: &SaveOptions
     if let Some(md) = &options.metadata {
         serializer.set_exif(exif_blob(md, options.space == OutputSpace::Srgb, (width, height)));
     }
-    Ok(serializer.to_vec(&av1, None, width, height, AV1_DEPTH))
+    let file = serializer.to_vec(&av1, None, width, height, AV1_DEPTH);
+    if let Some(packet) = options.metadata.as_ref().and_then(|md| crate::xmp::export_packet(md, "avif")) {
+        xmp::embed(&file, &packet)
+    } else {
+        Ok(file)
+    }
 }
 
 /// Rewrites the colour description of the sequence header OBU in `av1` (primaries, transfer;
