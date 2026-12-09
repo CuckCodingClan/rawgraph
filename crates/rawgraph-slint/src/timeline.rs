@@ -963,14 +963,17 @@ pub fn cells(tl: &Timeline, style: Style) -> Vec<Cell> {
             // with fewer images must look smaller, not be stretched to full height (#114).
             let lane = 1.0 / kz as f32;
             let max = tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap_or(0).max(1) as f32;
+            // Key 0 (the lowest value of a numeric breakdown, the most frequent otherwise) is the BOTTOM lane, like
+            // the bottom segment of Stacked: values grow upwards (#114).
             for k in 0..kz {
+                let bottom = (kz - k) as f32 * lane;
                 for (i, b) in tl.bins.iter().enumerate() {
                     let c = b.counts[k];
                     if c == 0 {
                         continue;
                     }
                     let h = c as f32 / max * lane;
-                    out.push(Cell { x: i as f32 / nf, y: (k + 1) as f32 * lane - h, w, h, z: k, bin: i });
+                    out.push(Cell { x: i as f32 / nf, y: bottom - h, w, h, z: k, bin: i });
                 }
             }
         }
@@ -1574,6 +1577,23 @@ mod tests {
         // The JPEG lane (1 image per bin) is a quarter of the RAW maximum (4), not full height.
         let jpeg_max = lanes.iter().filter(|c| tl.bins[c.bin].counts[c.z] == 1).map(|c| c.h).fold(0.0f32, f32::max);
         assert!((jpeg_max - lane / 4.0).abs() < 1e-6);
+        // Key 0 sits in the bottom lane, the last key in the top one (values grow upwards).
+        for c in &lanes {
+            let lane_index_from_top = tl.z_keys.len() - 1 - c.z;
+            let bottom = (lane_index_from_top + 1) as f32 * lane;
+            assert!((c.y + c.h - bottom).abs() < 1e-6, "key {} stands on the bottom of its lane", c.z);
+        }
+    }
+
+    /// Numeric breakdowns list their keys from low to high (ISO 100 before ISO 800), so the lowest value is the
+    /// bottom lane.
+    #[test]
+    fn iso_lanes_go_from_low_at_the_bottom_to_high_at_the_top() {
+        let caps: Vec<CaptureInfo> = [800.0, 100.0, 3200.0, 100.0].iter().enumerate().map(|(i, &iso)| cap(iso, 1000 + i as i64 * 60)).collect();
+        let tl = bins(&items(&caps), XAxis::Time, ZAxis::Iso, 2);
+        let lanes = cells(&tl, Style::Lanes);
+        let y_of = |iso: &str| lanes.iter().find(|c| tl.z_keys[c.z].contains(iso)).map(|c| c.y + c.h).unwrap();
+        assert!(y_of("100") > y_of("800") && y_of("800") > y_of("3200"), "keys {:?}", tl.z_keys);
     }
 
     #[test]
