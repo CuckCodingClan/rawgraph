@@ -1,10 +1,7 @@
 //! The per-field edits of Metadata nodes applied to the metadata an export writes.
 //!
-//! The writer ([`crate::meta`]) can only carry the fields of [`ExportMetadata`]; [`WRITABLE_FIELDS`] lists
-//! them with the node field names that reach each one. Every other field of a Metadata node:
-//! * `Exclude` / strip all: honoured trivially, the writer never writes it (EXIF fields it does not know are
-//!   not copied from the source either; IPTC and the XMP properties other than the keywords are not carried);
-//! * `Set`: cannot be written; it is reported in the warnings of [`apply_meta_edits`] and left out.
+//! EXIF edits go to the typed model when present. The reduced writer and the current
+//! keyword-only XMP behavior remain available for the legacy export paths.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,7 +10,7 @@ use rawgraph_core::{resolve_tokens_with, FieldEdit, MetaEdits, MetaKey};
 
 use crate::meta::{exposure_rational, tenth_rational, ExportMetadata, GpsInfo};
 
-/// The fields the export writer can write: (what it writes, the Metadata node field names that reach it).
+/// The fields the reduced export writer can write: (what it writes, the Metadata node field names that reach it).
 /// EXIF names are matched ignoring case, in any group that starts with `EXIF`; `ISO` is also accepted.
 pub const WRITABLE_FIELDS: &[(&str, &[&str])] = &[
     ("Make", &["Make"]),
@@ -171,7 +168,7 @@ fn text(t: &str) -> Option<String> {
 /// the writer cannot write, see [`WRITABLE_FIELDS`]).
 pub fn apply_meta_edits(md: ExportMetadata, edits: &[MetaEdits], source: &Path) -> (ExportMetadata, Vec<String>) {
     let mut md = md;
-    let mut warnings: Vec<String> = Vec::new();
+    let mut warnings = md.full.as_mut().map_or_else(Vec::new, |full| full.apply_edits(edits, source));
     let mut originals: Option<Vec<(MetaKey, String)>> = None;
     let extra = [
         ("filename".to_owned(), source.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
@@ -181,6 +178,9 @@ pub fn apply_meta_edits(md: ExportMetadata, edits: &[MetaEdits], source: &Path) 
         let mut decisions: BTreeMap<Field, Decision> = BTreeMap::new();
         let mut ignored: Vec<String> = Vec::new();
         for (key, edit) in &e.fields {
+            if md.full.is_some() && crate::full_exif::is_exif_key(key) {
+                continue;
+            }
             match (classify(key), edit) {
                 (Some(f), FieldEdit::Exclude) => {
                     decisions.entry(f).or_insert(Decision::Drop);

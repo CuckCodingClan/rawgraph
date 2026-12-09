@@ -435,6 +435,24 @@ fn build_entries(md: &ExportMetadata, srgb: bool) -> (Vec<Entry>, Vec<Entry>, Ve
     (ifd0, exif, gps)
 }
 
+/// Reads the full source EXIF used by Metadata nodes. If the container is unsupported, keep the
+/// same capture fields available from the RAW decoder, as typed fields that can still be edited.
+pub fn read_full_export_metadata(path: &Path) -> ExportMetadata {
+    let full = FullExif::read(path).unwrap_or_else(|_| {
+        let reduced = read_export_metadata(path);
+        let (ifd0, exif, gps) = build_entries(&reduced, true);
+        let fields = [(exif::Context::Tiff, ifd0), (exif::Context::Exif, exif), (exif::Context::Gps, gps)]
+            .into_iter().flat_map(|(context, entries)| entries.into_iter().filter_map(move |entry| {
+                let Entry::New { tag, typ, count, data } = entry else { return None };
+                let tag = exif::Tag(context, tag);
+                (crate::full_exif::copyable(tag) && !matches!(tag, exif::Tag::Software | exif::Tag::ExifVersion))
+                    .then_some(crate::full_exif::ExifField { tag, typ, count, data })
+            })).collect();
+        FullExif { fields }
+    });
+    ExportMetadata { full: Some(Box::new(full)), ..Default::default() }
+}
+
 fn export_ifds(md: &ExportMetadata, srgb: bool, size: (u32, u32)) -> Ifds {
     if let Some(full) = &md.full {
         Ifds::from_full(full, srgb, size)

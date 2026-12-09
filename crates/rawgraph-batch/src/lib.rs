@@ -637,8 +637,12 @@ fn build_metadata(
     if !settings.copy_metadata {
         return None;
     }
-    // Reading metadata never fails an item: an unreadable source gives an (almost) empty block.
-    let mut meta = rawgraph_io::read_export_metadata(source);
+    // HEIC uses a separate platform writer with only reduced EXIF support.
+    let mut meta = if edits.is_empty() || matches!(settings.format, ExportFormat::Heic { .. }) {
+        rawgraph_io::read_export_metadata(source)
+    } else {
+        rawgraph_io::read_full_export_metadata(source)
+    };
     // The keywords come from the project, not from the source file.
     meta.keywords = keywords.to_vec();
     if !edits.is_empty() {
