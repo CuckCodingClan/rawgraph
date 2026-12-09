@@ -238,6 +238,12 @@ pub enum Cmd {
     PortRemoveGroup,
     PortRemoveExposed,
     PortExpose,
+    /// Add Input: expose this parameter of the node as an intensity-map input.
+    ExposeInput(String),
+    /// Add Output: a channel alias of the node's image output.
+    ExposeOutput(String),
+    /// Canvas menu: per-node CPU timing pills on / off.
+    Timing,
 }
 
 fn add_id(kind: NodeKind) -> String {
@@ -264,6 +270,12 @@ pub fn parse(id: &str) -> Option<Cmd> {
     if let Some(i) = id.strip_prefix("rm-out:") {
         return Some(Cmd::RemoveExposed { output: true, port: i.parse().ok()? });
     }
+    if let Some(p) = id.strip_prefix("expose-in:") {
+        return (!p.is_empty()).then(|| Cmd::ExposeInput(p.to_owned()));
+    }
+    if let Some(l) = id.strip_prefix("expose-out:") {
+        return crate::graph_view::OUTPUT_ALIASES.contains(&l).then(|| Cmd::ExposeOutput(l.to_owned()));
+    }
     Some(match id {
         "add-develop" => Cmd::AddDevelop,
         "add-grain" => Cmd::AddPreset(crate::graph_view::Preset::Grain),
@@ -288,6 +300,7 @@ pub fn parse(id: &str) -> Option<Cmd> {
         "port-remove-group" => Cmd::PortRemoveGroup,
         "port-remove" => Cmd::PortRemoveExposed,
         "port-expose" => Cmd::PortExpose,
+        "timing" => Cmd::Timing,
         _ => return None,
     })
 }
@@ -318,6 +331,8 @@ pub struct CanvasCtx {
     pub can_paste: bool,
     pub has_selection: bool,
     pub inside_group: bool,
+    /// Per-node CPU timing pills are shown (the Debug entry reads Hide then).
+    pub timing: bool,
     /// Saved custom nodes as (stem, name) and saved recipe stems.
     pub custom: Vec<(String, String)>,
     pub recipes: Vec<String>,
@@ -363,10 +378,23 @@ pub fn canvas_menu(ctx: &CanvasCtx) -> Vec<Entry> {
         if ctx.inside_group { Entry::item("Up one level", "Esc", "up") } else { Entry::sep() },
         Entry::sep(),
         Entry::item("Frame all", "", "frame"),
+        Entry::sep(),
+        Entry::sub("Debug", vec![Entry::item(if ctx.timing { "Hide per-node CPU timing" } else { "Show per-node CPU timing" }, "", "timing")]),
     ]
 }
 
 // ------------------------------------------------------------------ node, group and port menus
+
+/// The rows of the Add Input (`output` false) or Add Output tab of `id`: the parameters that can still
+/// become intensity-map inputs, or the channel aliases not added yet. Empty when nothing is left.
+pub fn tab_menu(graph: &Graph, id: NodeId, output: bool) -> Vec<Entry> {
+    let Some(node) = graph.node(id) else { return Vec::new() };
+    if output {
+        crate::graph_view::addable_outputs(node).into_iter().map(|l| Entry::item(l, "", format!("expose-out:{l}"))).collect()
+    } else {
+        crate::graph_view::addable_inputs(node).into_iter().map(|(p, l)| Entry::item(l, "", format!("expose-in:{p}"))).collect()
+    }
+}
 
 /// Right click on a node or a group box; `selected` is the number of selected boxes.
 pub fn node_menu(graph: &Graph, id: NodeId, selected: usize) -> Vec<Entry> {
@@ -382,6 +410,12 @@ pub fn node_menu(graph: &Graph, id: NodeId, selected: usize) -> Vec<Entry> {
         out.push(Entry::sep());
     } else {
         out.push(Entry::item("Rename…", "F2", "rename"));
+        if crate::graph_view::has_input_tab(node.kind) {
+            out.push(Entry::sub("Add Input", tab_menu(graph, id, false)));
+        }
+        if crate::graph_view::alias_source(node.kind).is_some() {
+            out.push(Entry::sub("Add Output", tab_menu(graph, id, true)));
+        }
         let mut ports = Vec::new();
         for (i, p) in node.exposed_inputs().iter().enumerate() {
             if let Some(p) = p {
@@ -482,7 +516,7 @@ mod tests {
     }
 
     fn ctx() -> CanvasCtx {
-        CanvasCtx { can_paste: true, has_selection: true, inside_group: true, custom: vec![("Warm".into(), "Warm".into())], recipes: vec!["Film".into()] }
+        CanvasCtx { can_paste: true, has_selection: true, inside_group: true, timing: false, custom: vec![("Warm".into(), "Warm".into())], recipes: vec!["Film".into()] }
     }
 
     fn walk<'a>(entries: &'a [Entry], out: &mut Vec<&'a Entry>) {
@@ -495,7 +529,7 @@ mod tests {
     #[test]
     fn canvas_menu_lists_add_custom_recipes_then_commands() {
         let m = canvas_menu(&ctx());
-        assert_eq!(labels(&m), ["Add node", "Recipes", "Paste here", "Select all", "Group selection", "Up one level", "Frame all"]);
+        assert_eq!(labels(&m), ["Add node", "Recipes", "Paste here", "Select all", "Group selection", "Up one level", "Frame all", "Debug"]);
         assert_eq!(find(&m, "Paste here").shortcut, "Ctrl+V");
         assert_eq!(find(&m, "Select all").shortcut, "Ctrl+A");
         assert_eq!(find(&m, "Group selection").shortcut, "Ctrl+G");
@@ -564,7 +598,8 @@ mod tests {
         let b = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
         g.connect(a, b, 0).unwrap();
         let plain = node_menu(&g, b, 1);
-        assert_eq!(labels(&plain), ["Rename…", "Bypass", "Group selection", "Copy", "Cut", "Save selection as recipe…", "Reset settings", "View this node", "Delete node", "Delete, keep connection"]);
+        assert_eq!(labels(&plain), ["Rename…", "Add Input", "Add Output", "Bypass", "Group selection", "Copy", "Cut", "Save selection as recipe…", "Reset settings", "View this node", "Delete node", "Delete, keep connection"]);
+        assert_eq!(&labels(&node_menu(&g, a, 1))[..2], ["Rename…", "Add Output"], "a Source has no intensity-map parameter");
         assert_eq!(find(&plain, "Bypass").shortcut, "Ctrl+D");
         assert_eq!(find(&plain, "Copy").shortcut, "Ctrl+C");
         assert_eq!(find(&plain, "Cut").shortcut, "Ctrl+X");
@@ -583,6 +618,46 @@ mod tests {
         assert!(m.iter().all(|e| e.label != "Reset settings"), "a group has no settings of its own");
         // Several boxes selected: the group cannot be saved on its own.
         assert_eq!(find(&node_menu(&g, group, 2), "Save group as custom node…").kind, Kind::Disabled);
+    }
+
+    #[test]
+    fn tab_menus_offer_only_what_can_still_be_added() {
+        let mut g = Graph::new();
+        let e = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let d = g.add_node(NodeKind::DevelopTone, [0.0, 200.0]);
+        let s = g.add_node(NodeKind::Source, [0.0, 400.0]);
+        let x = g.add_node(NodeKind::Export, [0.0, 600.0]);
+        assert_eq!(labels(&tab_menu(&g, e, false)), ["Exposure"]);
+        assert_eq!(tab_menu(&g, e, false)[0].id, "expose-in:ev");
+        assert_eq!(labels(&tab_menu(&g, d, false)).len(), 4, "Lights, Shadows, White, Black");
+        assert!(tab_menu(&g, s, false).is_empty(), "a Source has nothing to expose");
+        assert_eq!(labels(&tab_menu(&g, e, true)), ["Luma", "R", "G", "B", "A"]);
+        assert!(tab_menu(&g, x, true).is_empty(), "Export has no image output");
+        g.expose_parameter(e, "ev", rawgraph_core::PortType::Images).unwrap();
+        g.expose_output(e, 0, "Luma").unwrap();
+        assert!(tab_menu(&g, e, false).is_empty(), "already exposed");
+        assert_eq!(labels(&tab_menu(&g, e, true)), ["R", "G", "B", "A"]);
+        // The ids round-trip.
+        assert_eq!(parse("expose-in:ev"), Some(Cmd::ExposeInput("ev".to_owned())));
+        assert_eq!(parse("expose-out:R"), Some(Cmd::ExposeOutput("R".to_owned())));
+        assert_eq!(parse("expose-out:Q"), None);
+        assert_eq!(parse("expose-in:"), None);
+        assert_eq!(parse("timing"), Some(Cmd::Timing));
+        // The node menu holds the same rows as submenus.
+        let m = node_menu(&g, d, 1);
+        assert_eq!(find(&m, "Add Input").children.len(), 4);
+        // A group box has no tabs.
+        let grp = g.group_nodes(&[d], "G").unwrap();
+        assert!(node_menu(&g, grp, 1).iter().all(|e| e.label != "Add Input" && e.label != "Add Output"));
+    }
+
+    #[test]
+    fn the_debug_entry_switches_its_label() {
+        let on = canvas_menu(&CanvasCtx { timing: true, ..CanvasCtx::default() });
+        assert_eq!(find(&on, "Debug").children[0].label, "Hide per-node CPU timing");
+        let off = canvas_menu(&CanvasCtx::default());
+        assert_eq!(find(&off, "Debug").children[0].label, "Show per-node CPU timing");
+        assert_eq!(find(&off, "Debug").children[0].id, "timing");
     }
 
     #[test]
