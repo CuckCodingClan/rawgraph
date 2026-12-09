@@ -1,7 +1,6 @@
 //! Export nodes in the Slint app: the destination card of the Controls column (folder, file name,
 //! artist / copyright / description; the other settings are the generic parameter rows, so every
-//! edit is an ordinary undoable graph edit) and File > Run Export nodes. Ported from
-//! `rawgraph-app/src/export.rs` (`export_nodes`, `node_blocker`, `node_settings`, the node dialog).
+//! edit is an ordinary undoable graph edit) and File > Run Export nodes.
 //!
 //! The run happens on a worker thread (`rawgraph_batch::export_node`) with progress and cancel; the UI
 //! thread only drains messages from a timer. The plan the worker gets is a snapshot taken when
@@ -27,7 +26,7 @@ use crate::{Ctx, ExportNodesState, ExportRow, MainWindow, Shared};
 
 // ------------------------------------------------------------------------------ pure rules
 
-/// Why a combination of the Export node cannot work, if it cannot (egui `node_ui::export_conflict`).
+/// Why a combination of the Export node cannot work, if it cannot.
 pub fn conflict(format: ExportFileFormat, space: OutputSpace) -> Option<&'static str> {
     (format == ExportFileFormat::Avif && space == OutputSpace::AdobeRgb).then_some("AVIF cannot carry Adobe RGB (1998): choose another colour space or another format")
 }
@@ -95,7 +94,7 @@ pub fn output_line(full: Option<(u32, u32)>, size: ExportSize, enlarge: bool) ->
     Some(format!("Output: {ow} \u{d7} {oh} px ({mp} MP)"))
 }
 
-/// Why an Export node cannot run, if it cannot (egui `node_blocker` plus the checks of the list).
+/// Why an Export node cannot run, if it cannot (including the checks of the list).
 pub fn problem(spec: &ExportSpec, has_input: bool) -> Option<String> {
     if spec.text.out_dir.trim().is_empty() {
         Some("The Export node has no output folder".to_owned())
@@ -117,7 +116,7 @@ pub struct Entry {
     pub checked: bool,
 }
 
-/// Every Export node of the graph, in graph order, with a short description (egui `export_nodes`).
+/// Every Export node of the graph, in graph order, with a short description.
 /// Nodes that cannot run start unchecked.
 pub fn entries(g: &Graph, image: ImageId) -> Vec<Entry> {
     g.nodes()

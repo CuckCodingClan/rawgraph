@@ -83,7 +83,7 @@ crates/
   rawgraph-engine/             # Caching, cancellable graph evaluator per image identity
   rawgraph-scopes/             # Provisional SDR display transform, histogram/waveform/parade/
                                #   vectorscope computation, test patterns
-  rawgraph-scope-views/        # egui widgets that draw the scopes with graticules
+  rawgraph-scope-prep/         # UI-free scope picture preparation (traces, histogram raster, readout text)
   rawgraph-io/                 # RAW/DNG (rawler) and JPEG/PNG/TIFF decoding, metadata, export writers
   rawgraph-project/            # Project file (SQLite), stable image ids with relinking, culling data,
                                #   filter/sort, parallel folder scan
@@ -95,8 +95,7 @@ crates/
                                #   undo log, block check
   rawgraph-gpu/                # GPU pixel path (wgpu): display transform and pointwise operations, verified
                                #   against the CPU reference; used by the application's interactive preview
-  rawgraph-app/                # Desktop application (eframe/egui 0.37, wgpu)
-  rawgraph-slint/              # Slint frontend, migration in progress (docs/slint-migration.md)
+  rawgraph-slint/              # Desktop application (Slint 1.19, wgpu 30); the only frontend since #112
 docs/offene-punkte.md          # Open questions and open points (German)
 docs/project-format.md         # Project file format 3: schema, migration, revisions, conflict rule
 packaging/                     # Script that builds the distributable folder and zip (static runtime, licences)

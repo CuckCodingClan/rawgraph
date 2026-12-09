@@ -1,6 +1,5 @@
 //! Slint-free state of the scopes panel: layout, per-slot scope choice and settings, and the
-//! per-pane `PrepareSettings` sent to the scope thread. Mirrors egui's `ScopePanel` (see
-//! `rawgraph-scope-views/src/panel.rs`, `prepare_settings`).
+//! per-pane `PrepareSettings` sent to the scope thread.
 
 use rawgraph_scope_prep::{HistogramMode, ParadeMode, PrepareSettings, ScaleKind, WaveformMode};
 
@@ -18,7 +17,7 @@ pub enum Kind {
 
 impl Kind {
     pub const ALL: [Kind; 5] = [Kind::Waveform, Kind::Parade, Kind::Vectorscope, Kind::Histogram, Kind::Frequency];
-    /// What the first four slots show by default (as egui).
+    /// What the first four slots show by default.
     pub const CLASSIC: [Kind; 4] = [Kind::Waveform, Kind::Parade, Kind::Vectorscope, Kind::Histogram];
 
     pub fn index(self) -> i32 {
@@ -251,7 +250,7 @@ impl Panel {
         self.slots[..count].to_vec()
     }
 
-    /// Settings of one pane (the same fields egui's `prepare_settings` sets per pane).
+    /// Settings of one pane.
     pub fn pane_settings(slot: &Slot, step: usize, clipping: bool) -> PrepareSettings {
         let k = slot.kind;
         let mut s = PrepareSettings {

@@ -11,14 +11,14 @@ use crate::history::History;
 
 pub type P = [f32; 2];
 
-// Same units and proportions as the egui editor (`graph_editor.rs`), so stored positions look alike.
+// Units and proportions of the node cards (graph units). Kept from the former egui editor, so stored positions look alike.
 pub const NODE_W: f32 = 196.0;
 pub const TITLE_H: f32 = 26.0;
 pub const ROW_H: f32 = 21.0;
-/// Gap between the title bar and the first port row (egui `TITLE_H + 6.0`).
+/// Gap between the title bar and the first port row.
 pub const BODY_GAP: f32 = 6.0;
 pub const PAD: f32 = 8.0;
-/// Height of the one-line parameter summary under the port rows (egui `PARAM_H`).
+/// Height of the one-line parameter summary under the port rows.
 pub const SUMMARY_H: f32 = 16.0;
 pub const PORT_R: f32 = 5.0;
 /// Lowest zoom the wheel reaches.
@@ -148,7 +148,7 @@ pub fn node_folder(n: &rawgraph_core::Node) -> Option<String> {
     None
 }
 
-/// One-line parameter summary of a box (like the egui box rows, on one line): a Source shows its
+/// One-line parameter summary of a box: a Source shows its
 /// folder, other nodes the first settings that differ from their defaults. Empty when none.
 fn node_summary(n: &rawgraph_core::Node) -> String {
     let image = ImageId(0);
@@ -185,7 +185,7 @@ fn node_summary(n: &rawgraph_core::Node) -> String {
 }
 
 /// Centre of port `index` of a node at `pos` (graph units). All inputs sit on the left edge, all
-/// outputs on the right edge, one row each (as in egui).
+/// outputs on the right edge, one row each.
 pub fn port_pos(pos: P, output: bool, index: usize) -> P {
     [pos[0] + if output { NODE_W } else { 0.0 }, pos[1] + TITLE_H + BODY_GAP + (index as f32 + 0.5) * ROW_H]
 }
@@ -234,7 +234,7 @@ pub enum Role {
     Group,
 }
 
-/// Colour of a node kind's title bar: the egui editor's per-category colours.
+/// Colour of a node kind's title bar: one colour per category.
 pub fn kind_accent(kind: NodeKind) -> [u8; 3] {
     match kind {
         NodeKind::Source | NodeKind::LiveCapture => return [52, 104, 70],
@@ -257,7 +257,7 @@ pub fn kind_accent(kind: NodeKind) -> [u8; 3] {
     }
 }
 
-/// Default colour of a group box (egui `GROUP_COLOR`).
+/// Default colour of a group box.
 pub const GROUP_COLOR: [u8; 3] = [88, 92, 132];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -606,7 +606,7 @@ pub fn dash_path(c: &[P; 4], phase: f32) -> String {
 
 // ------------------------------------------------------------------ add-node search
 
-/// Kinds the add-node list offers: every kind except Output (Export is the sink, as in egui).
+/// Kinds the add-node list offers: every kind except Output (Export is the sink).
 pub fn filter_kinds(query: &str) -> Vec<NodeKind> {
     let q = query.trim().to_lowercase();
     let mut ranked: Vec<(u8, NodeKind)> = NodeKind::ALL
@@ -732,7 +732,7 @@ const RECIPE_KEYWORDS: [&str; 1] = ["recipe"];
 
 /// Label of the Develop group entry.
 pub const DEVELOP_GROUP_LABEL: &str = "Develop (group)";
-/// Category shown for the Develop group (the egui add menu files it under Develop).
+/// Category shown for the Develop group (filed under Develop in the add menu).
 pub const DEVELOP_GROUP_CATEGORY: &str = "Develop";
 /// Category shown for saved custom nodes.
 pub const CUSTOM_CATEGORY: &str = "Custom nodes";
@@ -941,7 +941,7 @@ pub enum MenuTarget {
 
 /// Title font at zoom 1 (readable) and the smallest font drawn.
 pub const LABEL_FONT: f32 = 14.0;
-/// Port label font at zoom 1 (egui 11.5).
+/// Port label font at zoom 1.
 pub const PORT_FONT: f32 = 12.0;
 pub const MIN_FONT: f32 = 8.0;
 /// Parameter summary font at zoom 1.

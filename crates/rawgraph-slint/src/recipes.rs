@@ -1,7 +1,6 @@
-//! Graph > Save selection as recipe… / Recipes… (port of the egui `recipes.rs` and its prompt / manage window).
-//! Storage is exactly the egui one: `<data dir>/recipes/<name>.rawgraph-recipe.json` (a `Subgraph` as JSON), same
-//! name rules, never overwritten. The storage functions are a copy of `rawgraph-app/src/recipes.rs` (that crate is
-//! the egui binary and cannot be a dependency). Inserting is one undo step at the centre of the graph view.
+//! Graph > Save selection as recipe… / Recipes… (prompt and manage window).
+//! Storage: `<data dir>/recipes/<name>.rawgraph-recipe.json` (a `Subgraph` as JSON), same
+//! name rules, never overwritten. Inserting is one undo step at the centre of the graph view.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -17,7 +16,7 @@ pub const RECIPE_EXT: &str = ".rawgraph-recipe.json";
 const MAX_STEM_CHARS: usize = 80;
 const MAX_RECIPE_BYTES: u64 = 4 << 20;
 
-/// Reduces free text to a safe file stem (same rules as the egui app). `None` when nothing is left.
+/// Reduces free text to a safe file stem. `None` when nothing is left.
 pub fn safe_name(name: &str) -> Option<String> {
     let mapped: String = name
         .trim()
@@ -152,8 +151,8 @@ fn import(dir: &Path, source: &Path) -> Result<String, String> {
     save(dir, &name, &sub)
 }
 
-// ---- Custom nodes (egui "macros"): same folder, copy of `rawgraph-app/src/macros.rs` ----
-// The file extension, the JSON and the format number are unchanged, so files of both frontends interchange.
+// ---- Custom nodes (formerly "macros"): same folder ----
+// The file extension, the JSON and the format number are those of the former egui frontend, so its files still load.
 
 pub const NODE_EXT: &str = ".rawgraph-macro.json";
 const MAX_NODE_BYTES: u64 = 8 << 20;
@@ -305,7 +304,7 @@ fn refresh_custom_cache() {
     RECIPES.with(|c| *c.borrow_mut() = dir().map(|d| recipe_stems_in(&d)).unwrap_or_default());
 }
 
-/// The data directory (the folder of the project library); recipes live in its `recipes` subfolder like in egui.
+/// The data directory (the folder of the project library); recipes live in its `recipes` subfolder.
 pub fn set_root(root: Option<PathBuf>) {
     DIR.with(|d| *d.borrow_mut() = root.map(|r| r.join("recipes")));
     refresh_custom_cache();

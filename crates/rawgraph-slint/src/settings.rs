@@ -1,6 +1,5 @@
 //! Settings window state (View > Settings…): what is persisted (`settings.json` next to the library), what it
-//! drives, and the glue to `SettingsState` (ui/settings.slint). The egui app keeps the same options in its
-//! eframe storage, which the Slint app cannot read, so Slint has its own file. Options without an effect in the
+//! drives, and the glue to `SettingsState` (ui/settings.slint). Options without an effect in the
 //! Slint app are shown disabled by the window; they are not stored here.
 //! Never does disk work beyond the small settings file; the thumbnail cache trim runs on its own thread.
 
@@ -15,11 +14,11 @@ use slint::ComponentHandle;
 
 use crate::{MainWindow, SettingsState, Shared};
 
-/// Most GiB the thumbnail cache may be given (same range as egui's cache setting).
+/// Most GiB the thumbnail cache may be given.
 pub const MAX_GIB: u32 = 128;
 /// Same as `thumbs::CACHE_BUDGET` (1 GiB), the size the cache had before this setting existed.
 pub const DEFAULT_GIB: u32 = 1;
-/// Shown (disabled) for egui's "Editable thumbnail cache", which has no Slint counterpart yet.
+/// Shown (disabled) for the "Editable thumbnail cache" option, which is not implemented yet.
 const EGUI_EDITABLE_GIB: i32 = 8;
 /// Index of 2560 px in the (disabled) preview size selector: the long edge the Slint proxy decodes to.
 const PREVIEW_INDEX: i32 = 2;

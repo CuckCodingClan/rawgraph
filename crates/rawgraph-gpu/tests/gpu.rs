@@ -684,7 +684,8 @@ fn render_into_creates_no_pipelines_or_allocations_after_the_first_call() {
     assert_eq!(ctx.allocations_created(), a0, "no new texture or buffer");
 }
 
-/// Renders `view` through a copy of egui-wgpu 0.37's fragment logic (`egui.wgsl`: sample, multiply by a white
+/// Renders `view` through a typical UI fragment shader (a copy of egui-wgpu 0.37's `egui.wgsl`, kept as a
+/// reference renderer after the egui frontend was removed: sample, multiply by a white
 /// vertex colour, treat the texel as gamma values; for an sRGB framebuffer convert to linear at the end) into
 /// a 1:1 framebuffer and returns its bytes. `srgb_framebuffer` selects `fs_main_linear_framebuffer`
 /// (`Rgba8UnormSrgb` target) instead of `fs_main_gamma_framebuffer` (`Rgba8Unorm` target).

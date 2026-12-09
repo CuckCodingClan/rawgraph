@@ -23,5 +23,6 @@ webp-rust = "=0.3.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tiff", "exr", "webp"] }
 
 [target.'cfg(windows)'.dependencies]
-# Windows Imaging Component (HEIC through the operating system's HEVC encoder); same version as eframe's.
+# Windows Imaging Component (HEIC through the operating system's HEVC encoder); same version as
+# wgpu-hal, Slint and rawgraph-capture / rawgraph-vcam use, so the lock file holds one copy.
 windows = { version = "0.62.2", default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole"] }

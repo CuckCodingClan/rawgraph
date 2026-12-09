@@ -11,7 +11,8 @@ rawgraph-core.workspace = true
 rawgraph-fx = { path = "../rawgraph-fx" }
 # DisplayImage is the return type of display_samples.
 rawgraph-scopes = { path = "../rawgraph-scopes" }
-# Same wgpu as eframe 0.37 / egui-wgpu (see Cargo.lock). Only the backends that matter on desktop.
+# Pinned to the wgpu Slint 1.19 renders with (`unstable-wgpu-30` in rawgraph-slint): one wgpu in the lock
+# file, so the viewer hands its Device/Queue/Texture straight to Slint. Only the backends that matter on desktop.
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"

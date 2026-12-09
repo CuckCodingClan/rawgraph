@@ -212,7 +212,7 @@ export component SettingsWindow inherits Rectangle {
                         }
                         SettingRow {
                             label: "Thumbnail cache on disk";
-                            hint: "Thumbnails kept between sessions; the least recently used are removed above this size. Shared with the egui app.";
+                            hint: "Thumbnails kept between sessions; the least recently used are removed above this size.";
                             Stepper { minimum: 1; value: SettingsState.thumb-gib; edited(n) => { SettingsState.set-thumb-gib(n); } }
                         }
                         SettingRow {

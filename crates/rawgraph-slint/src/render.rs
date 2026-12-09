@@ -241,7 +241,7 @@ fn accept_stage(shown: (u64, u8), generation: u64, stage: u8, same_target: bool)
 }
 
 /// The mask on input `port` of the rendered node as red RGBA8 pixels `(width, height, rgba)` (the
-/// luminance of the control image, as the egui overlay does).
+/// luminance of the control image).
 fn mask_pixels(eval: &mut Evaluator, req: &Request, port: usize, provider: &dyn ImageProvider) -> Option<(u32, u32, Vec<u8>)> {
     let map = eval.eval_control_image(&req.graph, req.node, port, req.image, provider, &req.cancel).ok().flatten()?;
     let [r, g, b] = rawgraph_core::color::AP1_LUMA;
@@ -263,10 +263,10 @@ static CPU_ONLY: AtomicBool = AtomicBool::new(false);
 static GPU_PRESENT: AtomicBool = AtomicBool::new(false);
 static TONE: AtomicU8 = AtomicU8::new(TONE_ACES);
 
-/// View tone indices of the Settings window (egui `ViewTone::ALL` order).
+/// View tone indices of the Settings window (0 Clip, 1 Soft highlights, 2 ACES 2.0).
 pub const TONE_ACES: u8 = 2;
 
-/// Settings > Renderer: with true the viewer never uses the GPU path (egui `RendererMode::Cpu`).
+/// Settings > Renderer: with true the viewer never uses the GPU path.
 pub fn set_cpu_only(on: bool) {
     CPU_ONLY.store(on, Ordering::Relaxed);
 }
@@ -280,7 +280,7 @@ pub fn gpu_present() -> bool {
     GPU_PRESENT.load(Ordering::Relaxed)
 }
 
-/// Settings > View tone (session only, like egui): 0 Clip, 1 Soft highlights, 2 ACES 2.0.
+/// Settings > View tone (session only): 0 Clip, 1 Soft highlights, 2 ACES 2.0.
 pub fn set_tone(index: u8) {
     TONE.store(index.min(TONE_ACES), Ordering::Relaxed);
 }
@@ -338,7 +338,7 @@ pub struct ExportFrame {
 
 pub const XMP_NO_PREVIEW: &str = "XMP sidecar has no image preview";
 
-/// The picture of `node` when it is an Export node (egui `run_cpu`): `Ok(None)` for any other node
+/// The picture of `node` when it is an Export node: `Ok(None)` for any other node
 /// (show the plain picture), `Err` for XMP (no picture) or a codec that failed.
 pub fn export_frame(graph: &Graph, node: NodeId, image: ImageId, buf: &rawgraph_core::ImageBuf, transform: DisplayTransform) -> Result<Option<ExportFrame>, String> {
     let Some(n) = graph.node(node).filter(|n| n.kind == rawgraph_core::NodeKind::Export) else { return Ok(None) };
@@ -397,7 +397,7 @@ struct Worker {
 impl Worker {
     fn render(&mut self, req: &Request, provider: &dyn ImageProvider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<(Frame, Path), String> {
         let mut note = None;
-        // A viewed Export node is shown through its codec: CPU only (egui `Export codec preview`).
+        // A viewed Export node is shown through its codec: CPU only.
         let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
         if self.viewer.is_some() && self.gate.usable() && !cpu_only() && !export_view {
             match self.render_gpu(req, provider, profile, secondary) {
@@ -423,7 +423,7 @@ impl Worker {
     fn render_cpu(&mut self, req: &Request, provider: &dyn ImageProvider, note: Option<String>, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<Frame, String> {
         let img = self.eval.eval_image(&req.graph, req.node, req.image, provider, &req.cancel).map_err(|e| e.to_string())?;
         let transform = DisplayTransform { exposure_ev: 0.0, tone_map: tone() };
-        // A viewed Export node shows the picture through its export settings (egui parity).
+        // A viewed Export node shows the picture through its export settings.
         let (display, mut rgba, codec) = match export_frame(&req.graph, req.node, req.image, &img, transform)? {
             Some(f) => (f.display, f.rgba, f.note),
             None => {

@@ -1,5 +1,5 @@
 //! Gallery thumbnails. A small worker pool decodes them in the background and hands raw RGBA to the UI.
-//! The JPEG disk cache is shared with the egui app (same folder, key and codec settings): a hit is
+//! JPEG disk cache in `<data dir>/cache/thumbs` (files of the former egui frontend stay valid): a hit is
 //! decoded from the cache, a miss decodes the file's embedded preview (or a small proxy), then stores
 //! it. Waiting jobs are taken visible-first: the rows on screen, then the nearest ones.
 

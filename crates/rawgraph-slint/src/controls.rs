@@ -1,11 +1,11 @@
 //! Pure rules of the Controls column: which parameters a node shows in its current state, how
 //! values are written and read, and the type-ahead logic of the choice dropdown. No Slint types
-//! in here. Ported from `rawgraph-app/src/inspector.rs` and `dropdown.rs`.
+//! in here.
 
 use rawgraph_core::graph::ParamSpec;
 use rawgraph_core::{layer_of_param, CaptureInfo, ImageId, LensProfile, Measure, Node, NodeKind};
 
-/// The egui editors show at most this many decimals and drop trailing zeros.
+/// The editors show at most this many decimals and drop trailing zeros.
 const MAX_DECIMALS: usize = 3;
 
 /// Whether parameter `name` of a `kind` node is left out of the Controls in the node's current
@@ -84,7 +84,7 @@ pub fn has_editor(kind: NodeKind, generator_type: usize) -> bool {
     kind == NodeKind::PointCurve || (kind == NodeKind::Generator && generator_type == 0)
 }
 
-/// Line-1 label: name and unit, like the egui editors.
+/// Line-1 label: name and unit.
 pub fn label(kind: NodeKind, spec: &ParamSpec) -> String {
     if kind == NodeKind::Generator && spec.name == "solid_r" {
         "Colour".to_owned()
@@ -249,8 +249,8 @@ pub fn has_own_section(kind: NodeKind) -> bool {
     )
 }
 
-/// The line the Controls show for kinds that have nothing to adjust or whose egui editor is not
-/// ported yet, so the panel is never empty or silently incomplete. `None`: the rows are the story.
+/// The line the Controls show for kinds that have nothing to adjust or whose editor is not
+/// implemented yet, so the panel is never empty or silently incomplete. `None`: the rows are the story.
 pub fn note(kind: NodeKind) -> Option<&'static str> {
     Some(match kind {
         NodeKind::Output => "Nothing to adjust: this node shows the final result.",
@@ -349,7 +349,7 @@ pub fn wheel_state(n: &Node, image: ImageId, prefix: &str) -> WheelState {
     WheelState { rgb, range, changed }
 }
 
-// ---- texts of the node sections (egui node_ui.rs / inspector.rs / tool_panels.rs wording) ----
+// ---- texts of the node sections ----
 
 /// One line that says what the Merge option "Same file name" does.
 pub fn collision_note(option: usize) -> &'static str {

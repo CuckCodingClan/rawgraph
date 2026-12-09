@@ -4,7 +4,6 @@
 //! rename / reorder / remove published entries and switch the intensity-map input of a slider. Pure data: no Slint types. The flat row list is
 //! turned into `GroupItem`s in `main.rs`; the widgets are in `ui/controls.slint` (`GroupState`).
 //!
-//! Ported from `rawgraph-app/src/group_controls.rs`.
 //! Not done: dragging entries (the arrows move them one step), "Add node section", persisting open /
 //! closed sections and edit mode with the project (they live in memory only, in [`GroupUi`]).
 

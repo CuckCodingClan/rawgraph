@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use rawgraph_core::{CaptureInfo, Catalog, Graph, ImageId, NodeId, NodeKind};
 
-/// Mirrors `rawgraph-app/src/collection.rs` view_members and node_members.
+/// The images of `ids` that a Collection node `node` passes on (its view members and node members).
 pub fn collection_members(graph: &Graph, ids: &[ImageId], captures: &HashMap<ImageId, CaptureInfo>, node: NodeId) -> HashSet<ImageId> {
     let capture = |id| captures.get(&id).cloned();
     let catalog = Catalog { images: ids, capture: &capture, memo: None };

@@ -1,4 +1,4 @@
-//! Pure count -> pixel conversion (no egui types), so it is unit-testable.
+//! Pure count -> pixel conversion (no UI types), so it is unit-testable.
 //!
 //! Output is premultiplied RGBA8 where the colour channels equal the intended colour
 //! on a black background and alpha is the largest colour channel. Zero counts give

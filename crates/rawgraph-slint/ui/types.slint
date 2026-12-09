@@ -48,7 +48,7 @@ export struct GWire { commands: string, selected: bool, target: bool, active: bo
 // kind: 0 continuous, 1 choice, 2 toggle, 3 angle dial (full-turn angle), 4 colour (Generator solid colour; one picker for solid_r/g/b),
 // 5 Lift / Gamma / Gain heading, 6 jog wheel (endless value, Export sizes)
 export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string,
-    // Shown value text (decimals as in the egui editors), the Choice labels, log-scaled track.
+    // Shown value text (at most 3 decimals, trailing zeros dropped), the Choice labels, log-scaled track.
     text: string, choices: [string], logarithmic: bool,
     // Behind a Timelapse node: the shown value is interpolated between keyframes, not stored for this image.
     interpolated: bool }

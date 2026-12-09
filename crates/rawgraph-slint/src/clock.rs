@@ -1,5 +1,5 @@
 //! Wall-clock helpers for the library dialogs (History window, recovery copies): milliseconds since the
-//! Unix epoch and a local-time stamp, without a date/time dependency. Same rules as the egui app's `clock.rs`.
+//! Unix epoch and a local-time stamp, without a date/time dependency.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

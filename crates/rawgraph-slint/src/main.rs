@@ -925,7 +925,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The rename logs' home is known before the last project is reopened (its interrupted-run check needs it).
     rename::set_root(path.parent().map(PathBuf::from));
-    // Reopen the last project (same "last opened" the egui app keeps).
+    // Reopen the last project (the library's "last opened").
     {
         let mut c = ctx.borrow_mut();
         if let Ok(Some(id)) = c.app.library.last_opened() {

@@ -1,5 +1,5 @@
 //! Finding moved files again: "Locate file…" for one image and "Relink folder…" for a whole moved job folder
-//! (gallery tile context menu of a missing image). Port of the egui `relink.rs`. Only the project's own paths
+//! (gallery tile context menu of a missing image). Only the project's own paths
 //! change; the image files are never touched.
 //!
 //! The pure rules work on a `Project` and are tested below; the glue at the end drives `RelinkUi`

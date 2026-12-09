@@ -2,7 +2,7 @@
 //! instant placeholder; this service renders every gallery row through the graph up to the viewed
 //! node at thumbnail size, visible rows first, on low-priority workers, and keeps each result in the
 //! shared `ThumbCache` under a key made from a signature of the graph (so reopening a project shows
-//! the edited tiles at once). Port of the idea of egui's `live_thumbs.rs`, not 1:1: the cache holds
+//! the edited tiles at once). The cache holds
 //! the finished tile, not the linear base.
 //!
 //! Rules: nothing here touches the UI (results go out through `Deliver`; the glue in
@@ -26,7 +26,7 @@ use crate::thumbs::{self, Rgba};
 /// Bump when the way an edited tile is rendered or stored changes.
 const EDITED_VERSION: u32 = 1;
 /// Cache keys of edited tiles have the top bit set; camera previews (`thumbs::CACHE_KEY`) and the
-/// egui entries never do, so the two kinds of entry cannot meet.
+/// entries of the former egui frontend never do, so the two kinds of entry cannot meet.
 const EDITED_FLAG: u32 = 1 << 31;
 /// Images one worker takes at a time (one evaluator and query memo for the batch).
 const BATCH: usize = 8;

@@ -105,7 +105,7 @@ export component CommitEdit inherits Rectangle {
 
 // Heading of a Lift / Gamma / Gain group: a swatch with the direction of the tint (grey: no tint), the
 // title, and Reset while something differs from the default. r/g/b are the channel values; `span` is
-// the largest value a channel slider takes (same rule as egui groups::tint_rgb).
+// the largest value a channel slider takes.
 export component WheelHeading inherits HorizontalLayout {
     in property <string> label;
     in property <float> r;

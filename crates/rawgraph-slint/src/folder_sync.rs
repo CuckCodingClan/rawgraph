@@ -1,4 +1,4 @@
-//! Background source-folder sync, staged like the egui scan (`rawgraph_project::staged`): the
+//! Background source-folder sync, staged (`rawgraph_project::staged`): the
 //! user sees the files first, the slow work follows in the background.
 //! 1. `check`: the worker fingerprints the folders (names, sizes, mtimes; no file is opened) and
 //!    reports which ones changed since they were last scanned. The UI sends only folder paths,

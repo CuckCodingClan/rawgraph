@@ -10,7 +10,7 @@
 //! * [`GpuNode`] chains ([`run_chain`], [`render_chain_into`]) add NEIGHBOURHOOD passes to the
 //!   pointwise runs: the Develop local tone ([`LocalToneOp`]), Gaussian / Box filters and Sharpen.
 //!   They ping-pong between a few pooled scratch textures ([`ChainScratch`]).
-//! * [`DisplayTarget`] + [`render_into`] present the result in egui without a readback;
+//! * [`DisplayTarget`] + [`render_into`] present the result in the UI (a texture Slint imports) without a readback;
 //!   [`display_samples`] reads a decimated float copy back for the scopes.
 //! * [`display_rgba8`] / [`display_texture`] are the display transform (exposure, tone map,
 //!   sRGB encoding), identical in meaning to the CPU `DisplayTransform`.

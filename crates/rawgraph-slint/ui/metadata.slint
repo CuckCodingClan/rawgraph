@@ -162,7 +162,7 @@ export component MetadataPanel inherits Rectangle {
                         if !r.header: Text { text: r.label; color: Theme.dim; font-size: 11px; wrap: word-wrap; horizontal-stretch: 3; }
                         // Read-only TextInput: the value can be selected and copied with Ctrl+C.
                         if !r.header: TextInput { text: r.value; read-only: true; color: Theme.text; font-size: 11px; wrap: word-wrap; horizontal-stretch: 7; }
-                        // Copy value (egui: context menu entry): a small button at the end of the row.
+                        // Copy value: a small button at the end of the row.
                         if !r.header: Rectangle {
                             width: 16px;
                             border-radius: 3px;

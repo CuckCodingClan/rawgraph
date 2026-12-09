@@ -12,7 +12,7 @@ use rawgraph_project::ImageEntry;
 
 /// Long edge of the decoded proxy the viewer renders from.
 pub const PROXY: u32 = 2560;
-/// Memory budget of the decoded proxies (same idea as the egui app's byte-bounded LRU).
+/// Memory budget of the decoded proxies (byte-bounded LRU).
 const CACHE_BYTES: usize = 2 << 30;
 
 /// LRU of decoded proxies bounded by bytes. An entry that is still referenced elsewhere

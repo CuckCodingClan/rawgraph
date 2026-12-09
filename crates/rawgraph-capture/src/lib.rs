@@ -1,7 +1,7 @@
 //! Frontend-agnostic Live Capture: native webcam / monitor capture backends (Windows), the
 //! per-node Live Capture runtime that publishes the newest frame to an image provider, and the
 //! background re-read of capture metadata. No UI toolkit in here: frontends pass a [`Notify`]
-//! callback (egui `request_repaint`, Slint `invoke_from_event_loop`, ...) and implement
+//! callback (e.g. Slint `invoke_from_event_loop`) and implement
 //! [`LiveSink`] on their image provider.
 
 pub mod backend;

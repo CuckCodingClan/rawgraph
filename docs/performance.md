@@ -13,20 +13,17 @@ Gallery edits use a separate, lower-priority worker and 512-pixel linear image
 bases, not the viewer's large proxies. Visible rows are scheduled first, nearby
 rows next. Slider drags schedule at most ten updates per second, with a final pass
 on release. This is a scheduling cap, not a frame-rate guarantee. The gallery
-worker uses half the CPU cores (2 to 8) at below-normal priority. Run the synthetic
-CPU and available GPU benchmark with:
+worker uses half the CPU cores (2 to 8) at below-normal priority.
 
-```text
-cargo test -p rawgraph-app gallery_benchmark -- --ignored --nocapture
-```
+> **Not available at the moment.** The two benchmarks below (the synthetic gallery benchmark
+> `gallery_benchmark` and `--bench-first-frame`) were part of the egui frontend `rawgraph-app`,
+> which was removed in #112 (2026-12-09). `rawgraph-slint` has no port of them yet; the description
+> and the NAS figures below are kept as the reference for that port and were measured with the egui app.
 
-**Selection to first visible frame** is measured with the application itself (release build;
-it opens the folder like a user, selects the images one after another and exits):
-
-```text
-rawgraph-app --bench-first-frame <folder> --preview-size 2560 --data-dir <fresh folder> ^
-             [--runs N] [--uncached] [--bench-out first-frame.csv]
-```
+**Selection to first visible frame** was measured with the application itself (release build;
+it opened the folder like a user, selected the images one after another and exited), with
+`--bench-first-frame <folder> --preview-size 2560 --data-dir <fresh folder> [--runs N] [--uncached]
+[--bench-out first-frame.csv]`.
 
 Per image it records the time from the selection request until (a) the first picture of any
 kind is on screen (source in the CSV: edited thumbnail, proxy cache, thumbnail, thumbnail cache, embedded preview or final frame) and (b) the
@@ -126,7 +123,10 @@ preview until its decode finishes; a persistent on-disk preview cache would fix 
 
 ## Candidate optimisations
 
-Ranked by expected impact (from reading the code; none measured).
+Ranked by expected impact (from reading the code; none measured). Written against the removed egui
+frontend: file names such as `session.rs`, `live_thumbs.rs`, `library.rs` and `app/ext.rs` and the
+`request_repaint_after` loop were there; check the matching `rawgraph-slint` module (`render.rs`,
+`edited_thumbs.rs`, `idle_preview.rs`, `provider.rs`, `recovery.rs`) before acting on an item.
 
 1. **Persistent preview-size cache** (`provider.rs` `decode`, `thumbs.rs`/`ThumbCache`): the
    2560 px proxy is memory-only, so every start re-decodes RAWs. Store the proxy as a lossless

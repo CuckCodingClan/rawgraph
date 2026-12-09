@@ -1,4 +1,4 @@
-//! Pure rules of brush painting (ported from `rawgraph-app/src/brush_logic.rs`): the point-density rule of a
+//! Pure rules of brush painting: the point-density rule of a
 //! stroke and the edit helpers on the stroke list. Strokes live in normalised image coordinates (0..1); a
 //! stroke's `radius` is a fraction of the image's long edge, so distances are measured in that unit.
 

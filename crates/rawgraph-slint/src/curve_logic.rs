@@ -1,5 +1,4 @@
-//! Pure logic of the point-curve editor (Curves node). Ported from `rawgraph-app/src/curve_logic.rs`
-//! and `curve_editor.rs` (copied, not shared: the egui crate is going away; both copies are small).
+//! Pure logic of the point-curve editor (Curves node).
 //!
 //! Curve points are `[input, output]` pairs in 0..1 on the perceptual axis; x values stay strictly
 //! increasing and the curve keeps `MIN_POINTS..=MAX_POINTS` points (the limits of the core). The

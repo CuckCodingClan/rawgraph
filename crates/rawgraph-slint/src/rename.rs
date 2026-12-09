@@ -1,5 +1,4 @@
-//! File > Rename files… and File > Undo last rename (port of the egui `rename_ops.rs`, `rename_ui.rs` and
-//! `app/rename.rs`). The file work itself (plan, conflicts, two-phase rename, verification, rollback, undo log,
+//! File > Rename files… and File > Undo last rename. The file work itself (plan, conflicts, two-phase rename, verification, rollback, undo log,
 //! recovery) is the shared crate `rawgraph_rename`; the project side is here: every renamed file that is an image
 //! of the project keeps its id, hash, rating and edits, only its path changes.
 //!

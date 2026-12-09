@@ -14,11 +14,12 @@ one folder (name must match `RawGraph-*`, directly inside OutDir) is replaced.
 
 ## What it does and checks
 
-- Builds `rawgraph-app` in release with `RUSTFLAGS=-C target-feature=+crt-static` into
+- Builds `rawgraph-slint` (the Slint frontend, copied as `RawGraph.exe`) and the
+  `rawgraph-vcam-source` DLL in release with `RUSTFLAGS=-C target-feature=+crt-static` into
   `%LOCALAPPDATA%\rawgraph\target-dist` (set for this build only), `-j 8`.
 - `dumpbin /dependents`: fails if the exe imports VCRUNTIME*, MSVCP*, api-ms-win-crt-*,
   ucrtbase.dll. Warning only if dumpbin is not found.
-- `cargo metadata`: dependency closure of `rawgraph-app` over normal and build edges
+- `cargo metadata`: dependency closure of `rawgraph-slint` over normal and build edges
   (no dev); every non-workspace package gets its LICENSE/LICENCE/COPYING/NOTICE/UNLICENSE
   files copied to `LICENSES\<name>-<version>\`.
 - `THIRD-PARTY-NOTICES.txt`: name, version, licence expression, repository; plus the list of

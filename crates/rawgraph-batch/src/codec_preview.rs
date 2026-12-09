@@ -1,5 +1,5 @@
-//! What an Export node shows in a viewer: the picture after the export's codec (shared by the egui and
-//! the Slint frontend). Pure image code, no filesystem I/O.
+//! What an Export node shows in a viewer: the picture after the export's codec (used by the Slint
+//! viewer and the batch export). Pure image code, no filesystem I/O.
 
 use rawgraph_core::{ExportFileFormat, ExportSpec, ImageBuf, PREVIEW_MAX_PIXELS};
 use rawgraph_scopes::{DisplayImage, DisplayTransform};
