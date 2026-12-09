@@ -1626,6 +1626,8 @@ impl App {
             st.full_size = false;
             st.long_edge = n;
         }
+        st.size_rule = self.cli.export_size;
+        st.enlarge = self.cli.export_enlarge;
         st.scope = self.cli.export_scope.unwrap_or(export::Scope::Selected);
         st.embed_profile = !self.cli.export_no_profile;
         st.copy_metadata = !self.cli.export_no_metadata;
@@ -4522,7 +4524,7 @@ mod tests {
         let r = frame(&mut app, vec![]);
         assert!(r.is_positive(), "long edge editor not found");
         let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
-        for (input, expected) in [("16", Some(16.0)), ("15", Some(16.0)), ("32000", Some(32000.0)), ("999999", Some(32000.0)), ("garbage", None), ("NaN", None), ("inf", None), ("-inf", None), ("17", Some(17.0)), ("31", Some(31.0)), ("16", Some(16.0))] {
+        for (input, expected) in [("16", Some(16.0)), ("15", Some(16.0)), ("65535", Some(65535.0)), ("999999", Some(65535.0)), ("garbage", None), ("NaN", None), ("inf", None), ("-inf", None), ("17", Some(17.0)), ("31", Some(31.0)), ("16", Some(16.0))] {
             for _ in 0..2 {
                 frame(&mut app, vec![Event::PointerMoved(r.center())]);
                 for pressed in [true, false] {
@@ -4534,7 +4536,7 @@ mod tests {
             frame(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
             frame(&mut app, vec![]);
             let stored = app.session.project.graph.node(export).unwrap().param("long_edge", image);
-            assert!(stored.is_finite() && (16.0..=32000.0).contains(&stored), "{input}: {stored}");
+            assert!(stored.is_finite() && (16.0..=65535.0).contains(&stored), "{input}: {stored}");
             if let Some(expected) = expected { assert_eq!(stored, expected, "{input}"); }
         }
         let deadline = Instant::now() + Duration::from_secs(30);
