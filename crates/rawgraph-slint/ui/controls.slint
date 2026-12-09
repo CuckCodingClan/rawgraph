@@ -134,6 +134,25 @@ export global ControlsState {
     // Edit mode: add / remove the intensity-map input of the slider of group row `i`.
     callback group-input(int);
     callback group-rename-entry(int, string);
+    // Edit mode: drag of published entry `from` dropped on entry `to`.
+    callback group-drop(int, int);
+    // Edit mode: "Add node section" list (entry 0 is the heading; the others are member nodes).
+    in property <bool> group-add-shown;
+    in property <[string]> group-add-choices;
+    callback group-add-picked(int);
+    // Individual mode: the image the Controls show (`own-shown`) and whether it has own values.
+    in property <bool> own-shown;
+    in property <bool> own-has;
+    callback own-reset();
+    // White Balance: "As shot" line; for JPEG / PNG / TIFF the rendered-file note and the colour profile.
+    in property <string> wb-as-shot;
+    in property <string> wb-rendered;
+    in property <string> wb-profile;
+    in property <bool> wb-profile-warn;
+    // Lines under the parameters: values (ISO factor, Crop / Rotate sizes) and a note.
+    in property <[string]> info-lines;
+    in property <string> info-note;
+    in property <bool> info-warn;
 }
 
 // Folder icon drawn as a path (no asset for it).
@@ -299,11 +318,23 @@ export component Controls inherits Rectangle {
     callback group-rename(string);
     callback group-unpublish(int);
     property <bool> info-hover;
+    // Group edit mode: the entry being dragged by its handle, the entry under the pointer, and the
+    // pointer's window y while dragging (-1: no drag).
+    property <int> drag-from: -1;
+    property <int> drag-over: -1;
+    property <length> drag-y;
+    function finish-drag(commit: bool) {
+        if (commit && root.drag-from >= 0 && root.drag-over >= 0 && root.drag-over != root.drag-from) {
+            ControlsState.group-drop(root.drag-from, root.drag-over);
+        }
+        root.drag-from = -1;
+        root.drag-over = -1;
+    }
     // Height the panel would like without its header: padding, title, mode switch, the parameter list at its
     // preferred height and the save line. Read by the window to size the panel (it never depends on the
     // panel's own height, so there is no binding loop).
     out property <length> content-h: 1.8rem + 1.6rem + 0.6rem
-        + (root.mode-shown ? 0.6rem + 1.5rem + (root.mode-note != "" ? 1.2rem : 0rem) : 0rem)
+        + (root.mode-shown ? 0.6rem + 1.5rem + (root.mode-note != "" || (root.individual && ControlsState.own-shown) ? 1.6rem : 0rem) : 0rem)
         + inner.preferred-height + 0.6rem + 1rem;
     background: Theme.panel;
     VerticalLayout {
@@ -327,7 +358,16 @@ export component Controls inherits Rectangle {
         if root.mode-shown: VerticalLayout {
             spacing: 0.2rem;
             ModeSwitch { individual: root.individual; chosen(i) => { root.set-individual(i); } }
-            if root.mode-note != "": Text { text: root.mode-note; color: Theme.dim; font-size: 0.8rem; overflow: elide; }
+            if root.mode-note != "" || (root.individual && ControlsState.own-shown): HorizontalLayout {
+                spacing: 0.4rem;
+                Text { text: root.mode-note; color: Theme.dim; font-size: 0.8rem; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                // Individual mode: the image inherits the All values again.
+                if root.individual && ControlsState.own-shown: TextButton {
+                    text: "Reset this image";
+                    enabled: ControlsState.own-has;
+                    clicked => { ControlsState.own-reset(); }
+                }
+            }
         }
         ScrollView {
             vertical-stretch: 1;
@@ -397,6 +437,46 @@ export component Controls inherits Rectangle {
                     if g.kind == 2: CurveEditor { side: min(root.width - 2rem, 22rem); in-rows: true; row-gesture(gs) => { root.gesture(gs); } }
                     if g.kind == 3: HorizontalLayout {
                         spacing: 0.3rem;
+                        // Drag handle: drag it onto another entry to move this entry there. It is also
+                        // the drop zone of its row (`hot` while the dragged pointer is over it).
+                        Rectangle {
+                            width: 1.2rem;
+                            property <bool> hot: root.drag-from >= 0 && root.drag-y >= self.absolute-position.y && root.drag-y < self.absolute-position.y + self.height;
+                            changed hot => {
+                                if (self.hot) {
+                                    root.drag-over = g.published;
+                                }
+                            }
+                            border-radius: 0.2rem;
+                            background: root.drag-from >= 0 && root.drag-from != g.published && root.drag-over == g.published ? Theme.accent : drag-ta.has-hover ? Theme.bg : transparent;
+                            Image {
+                                source: @image-url("../../../assets/icons/drag.svg");
+                                colorize: root.drag-from == g.published || drag-ta.has-hover ? Theme.text : Theme.dim;
+                                width: 1rem;
+                                height: 1rem;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            drag-ta := TouchArea {
+                                mouse-cursor: root.drag-from == g.published ? MouseCursor.grabbing : MouseCursor.grab;
+                                pointer-event(e) => {
+                                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                        root.drag-from = g.published;
+                                        root.drag-over = g.published;
+                                        root.drag-y = self.absolute-position.y + self.mouse-y;
+                                    } else if (e.kind == PointerEventKind.up) {
+                                        root.finish-drag(true);
+                                    } else if (e.kind == PointerEventKind.cancel) {
+                                        root.finish-drag(false);
+                                    }
+                                }
+                                moved => {
+                                    if (self.pressed) {
+                                        root.drag-y = self.absolute-position.y + self.mouse-y;
+                                    }
+                                }
+                            }
+                        }
                         CommitEdit { horizontal-stretch: 1; text: g.label; committed(t) => { ControlsState.group-rename-entry(g.published, t); } }
                         if g.input >= 0: IconButton {
                             icon: @image-url("../../../assets/icons/input.svg");
@@ -417,12 +497,35 @@ export component Controls inherits Rectangle {
                         }
                     }
                 }
+                if root.group-shown && root.group-editing && ControlsState.group-add-shown: RgDropdown {
+                    choices: ControlsState.group-add-choices;
+                    current: 0;
+                    picked(c) => { ControlsState.group-add-picked(c); }
+                }
                 if ControlsState.wb-shown && !root.group-shown: WbCard {
                     slot: ControlsState.wb-slot;
                     relative: ControlsState.wb-relative;
                     relative-picked(v) => { ControlsState.wb-relative-picked(v); }
                     tips: ControlsState.wb-tips;
                     pick(i) => { ControlsState.wb-pick(i); }
+                }
+                if ControlsState.wb-shown && !root.group-shown && !ControlsState.wb-relative && ControlsState.wb-as-shot != "": Text {
+                    text: ControlsState.wb-as-shot;
+                    color: Theme.dim;
+                    font-size: 0.8rem;
+                    overflow: elide;
+                }
+                if ControlsState.wb-shown && !root.group-shown && ControlsState.wb-rendered != "": Text {
+                    text: ControlsState.wb-rendered;
+                    color: Theme.warn;
+                    font-size: 0.8rem;
+                    wrap: word-wrap;
+                }
+                if ControlsState.wb-shown && !root.group-shown && ControlsState.wb-profile != "": Text {
+                    text: ControlsState.wb-profile;
+                    color: ControlsState.wb-profile-warn ? Theme.warn : Theme.dim;
+                    font-size: 0.8rem;
+                    wrap: word-wrap;
                 }
                 if EditorState.kind == 1 && !root.group-shown: Rectangle {
                     height: 1.5rem;
@@ -442,6 +545,17 @@ export component Controls inherits Rectangle {
                     text-edited(t) => { root.set-param-text(i, t); }
                     gesture(g) => { root.gesture(g); }
                     reset => { ControlsState.wheel-reset(i); }
+                }
+                // ISO factor, Crop / Rotate sizes; then the node's note (Sharpen, Clarity, Filter, profile).
+                if !root.group-shown && ControlsState.info-lines.length > 0: VerticalLayout {
+                    spacing: 0.1rem;
+                    for l in ControlsState.info-lines: Text { text: l; color: Theme.text; font-size: 0.85rem; overflow: elide; }
+                }
+                if !root.group-shown && ControlsState.info-note != "": Text {
+                    text: ControlsState.info-note;
+                    color: ControlsState.info-warn ? Theme.warn : Theme.dim;
+                    font-size: 0.8rem;
+                    wrap: word-wrap;
                 }
                 if ControlsState.layers-shown: LayersSection {
                     layers: ControlsState.layers;

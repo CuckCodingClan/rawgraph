@@ -356,6 +356,90 @@ pub fn select_channel(node: &mut Node, image: ImageId, channel: u8) {
     node.set_param("channel", image, f32::from(channel));
 }
 
+// ---- numeric fields of the selected point ----
+
+/// In / out of point `idx` as the fields show them (3 decimals, trailing zeros dropped).
+pub fn point_fields(points: &[[f32; 2]], idx: Option<usize>) -> Option<(String, String)> {
+    let p = points.get(idx?)?;
+    Some((crate::controls::format_value(p[0]), crate::controls::format_value(p[1])))
+}
+
+/// A typed in (`field` 0) or out (1) value for point `idx`: x stays between the neighbours, y in
+/// 0..1, the Hue vs Hue ends follow each other. Whether the points changed.
+pub fn set_point_field(points: &mut [[f32; 2]], idx: usize, field: i32, text: &str, channel: u8) -> bool {
+    let (Some(v), Some(p)) = (crate::controls::parse_value(text), points.get(idx).copied()) else { return false };
+    let target = if field == 0 { [v, p[1]] } else { [p[0], v] };
+    let before = points.to_vec();
+    if move_point(points, idx, target).is_none() {
+        return false;
+    }
+    if channel == HUE_VS_HUE {
+        wrap_ends(points, idx);
+    }
+    before != points
+}
+
+// ---- luminance histogram behind the curve ----
+
+/// Number of histogram bins on the perceptual axis.
+pub const HIST_BINS: usize = 256;
+/// Mid grey of the perceptual axis `t = Y / (Y + 0.18)` (the curve's own axis).
+const HIST_GREY: f32 = 0.18;
+/// At most this many pixels are looked at (a stride over the picture keeps the cost small).
+const HIST_SAMPLES: usize = 1_500_000;
+
+/// Bin of a scene-linear luminance on the perceptual axis; NaN, negative and infinite values clamp.
+pub fn hist_bin(y: f32) -> usize {
+    let y = if y.is_nan() { 0.0 } else { y.max(0.0) };
+    let t = if y.is_infinite() { 1.0 } else { y / (y + HIST_GREY) };
+    ((t * HIST_BINS as f32) as usize).min(HIST_BINS - 1)
+}
+
+/// Counts of the luminance (ACEScg / AP1 weights) of an RGBA picture per bin of the perceptual axis.
+pub fn luminance_counts(rgba: &[f32], pixels: usize) -> Vec<u32> {
+    let mut counts = vec![0u32; HIST_BINS];
+    if pixels == 0 {
+        return counts;
+    }
+    let stride = pixels.div_ceil(HIST_SAMPLES).max(1);
+    let w = rawgraph_core::color::AP1_LUMA;
+    for px in rgba.as_chunks::<4>().0.iter().step_by(stride) {
+        counts[hist_bin(w[0] * px[0] + w[1] * px[1] + w[2] * px[2])] += 1;
+    }
+    counts
+}
+
+/// Heights 0..1: the counts over their 99th percentile, so one spike reaches the top instead of
+/// flattening the rest. An empty histogram stays flat.
+pub fn hist_heights(counts: &[u32]) -> Vec<f32> {
+    if counts.iter().all(|c| *c == 0) {
+        return vec![0.0; counts.len()];
+    }
+    let mut sorted = counts.to_vec();
+    sorted.sort_unstable();
+    let rank = ((0.99 * sorted.len() as f32).ceil() as usize).clamp(1, sorted.len()) - 1;
+    let p99 = sorted[rank].max(1) as f32;
+    counts.iter().map(|c| (*c as f32 / p99).min(1.0)).collect()
+}
+
+/// The histogram as one closed step shape for the Slint `Path` (viewbox 0..VIEWBOX, y down); the
+/// tallest bar fills 90 % of the plot. Empty for no bins or an all-zero histogram.
+pub fn hist_path(heights: &[f32]) -> String {
+    if !heights.iter().any(|h| h.is_finite() && *h > 0.0) {
+        return String::new();
+    }
+    let n = heights.len() as f32;
+    let mut s = format!("M 0 {VIEWBOX:.0}");
+    for (i, h) in heights.iter().enumerate() {
+        let h = if h.is_finite() { h.clamp(0.0, 1.0) } else { 0.0 };
+        let top = VIEWBOX * (1.0 - 0.9 * h);
+        let (x0, x1) = (VIEWBOX * i as f32 / n, VIEWBOX * (i + 1) as f32 / n);
+        s.push_str(&format!(" L {x0:.1} {top:.1} L {x1:.1} {top:.1}"));
+    }
+    s.push_str(&format!(" L {VIEWBOX:.0} {VIEWBOX:.0} Z"));
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,6 +456,59 @@ mod tests {
         assert_eq!(R.to_curve([110.0, 70.0]), [0.5, 0.5]);
         assert_eq!(R.to_curve([-50.0, 500.0]), [0.0, 0.0]);
         assert_eq!(PlotRect { w: 0.0, ..R }.to_curve([1.0, 1.0]), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn point_fields_show_and_move_the_selected_point_within_its_neighbours() {
+        let mut pts = vec![[0.0, 0.0], [0.4, 0.5], [1.0, 1.0]];
+        assert_eq!(point_fields(&pts, Some(1)), Some(("0.4".to_owned(), "0.5".to_owned())));
+        assert_eq!(point_fields(&pts, None), None);
+        assert_eq!(point_fields(&pts, Some(7)), None);
+        assert!(set_point_field(&mut pts, 1, 1, "0,75", 0));
+        assert_eq!(pts[1], [0.4, 0.75]);
+        // x cannot pass the next point; y stays in 0..1; junk changes nothing.
+        assert!(set_point_field(&mut pts, 1, 0, "5", 0));
+        assert!((pts[1][0] - (1.0 - MIN_GAP)).abs() < 1e-6);
+        assert!(set_point_field(&mut pts, 1, 1, "-3", 0));
+        assert_eq!(pts[1][1], 0.0);
+        assert!(!set_point_field(&mut pts, 1, 1, "x", 0));
+        assert!(!set_point_field(&mut pts, 1, 1, "0", 0), "same value: no change");
+        // Hue vs Hue: the other end follows an end point.
+        let mut hue = vec![[0.0, 0.5], [1.0, 0.5]];
+        assert!(set_point_field(&mut hue, 0, 1, "0.8", HUE_VS_HUE));
+        assert_eq!(hue[1][1], 0.8);
+    }
+
+    #[test]
+    fn histogram_bins_follow_the_perceptual_axis_and_scale_to_the_99th_percentile() {
+        assert_eq!(hist_bin(0.0), 0);
+        assert_eq!(hist_bin(0.18), HIST_BINS / 2, "mid grey sits in the middle");
+        assert_eq!(hist_bin(f32::INFINITY), HIST_BINS - 1);
+        assert_eq!(hist_bin(f32::NAN), 0);
+        assert_eq!(hist_bin(-1.0), 0);
+        // Two grey pixels at 0.5 and one black one.
+        let rgba = [0.5, 0.5, 0.5, 1.0, 0.5, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let counts = luminance_counts(&rgba, 3);
+        assert_eq!((counts[0], counts[hist_bin(0.5)], counts.iter().sum::<u32>()), (1, 2, 3));
+        assert!(luminance_counts(&[], 0).iter().all(|c| *c == 0));
+        // One spike does not flatten the others: heights over the 99th percentile, capped at 1.
+        let mut spiky = vec![10u32; HIST_BINS];
+        spiky[5] = 100_000;
+        let h = hist_heights(&spiky);
+        assert_eq!(h[5], 1.0);
+        assert!(h[0] > 0.5, "{}", h[0]);
+        assert!(hist_heights(&[0; HIST_BINS]).iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn histogram_path_is_one_closed_shape_or_nothing() {
+        assert_eq!(hist_path(&[]), "");
+        assert_eq!(hist_path(&[0.0, 0.0]), "");
+        let p = hist_path(&[1.0, 0.5]);
+        assert!(p.starts_with("M 0 1000") && p.ends_with("Z"), "{p}");
+        // The tallest bar reaches 90 % of the plot: y = 100 in the 0..1000 viewbox.
+        assert!(p.contains("L 0.0 100.0 L 500.0 100.0"), "{p}");
+        assert!(p.contains("L 500.0 550.0 L 1000.0 550.0"), "{p}");
     }
 
     #[test]

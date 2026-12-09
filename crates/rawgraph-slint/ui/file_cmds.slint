@@ -1,0 +1,101 @@
+// File and Library commands that need a window of their own: Library > Last scan report and
+// File > Clear thumbnail cache… (confirmation). Values and callbacks live in `FileCmdsState`;
+// src/file_cmds.rs owns them. `window-key` maps the window-level Ctrl shortcuts (src/shortcuts.rs).
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { ModalCard } from "modal.slint";
+
+export global FileCmdsState {
+    // Library > Last scan report
+    in-out property <bool> report-open;
+    in property <string> report-summary;
+    in property <[string]> report-failed;
+    // File > Clear thumbnail cache…
+    in-out property <bool> clear-open;
+    in property <string> clear-text;
+    callback clear-confirm();
+    // Ctrl / Ctrl+Shift shortcuts of the main window (text, ctrl, shift, alt) -> handled.
+    callback window-key(string, bool, bool, bool) -> bool;
+}
+
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    callback clicked;
+    height: 28px;
+    min-width: bl.preferred-width + 24px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.danger ? #e07070 : root.primary ? Theme.accent : Theme.line;
+    background: ba.has-hover ? Theme.hover : transparent;
+    bl := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.danger ? #e07070 : root.primary ? Theme.accent : Theme.text;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ba := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component ScanReportWindow inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Last scan report";
+        card-w: 560px;
+        card-h: FileCmdsState.report-failed.length > 0 ? 440px : 200px;
+        close => { FileCmdsState.report-open = false; }
+        Text { text: FileCmdsState.report-summary; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; }
+        Rectangle {
+            vertical-stretch: 1;
+            if FileCmdsState.report-failed.length > 0: ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: Theme.s2;
+                    padding-right: Theme.s4;
+                    Text { text: "FAILED FILES"; color: Theme.dim; font-size: Theme.font-xs; font-weight: 600; }
+                    for line in FileCmdsState.report-failed: Text { text: line; color: #ff9678; font-size: Theme.font-s; wrap: word-wrap; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Close"; primary: true; clicked => { FileCmdsState.report-open = false; } }
+        }
+    }
+}
+
+export component ClearThumbsDialog inherits Rectangle {
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "Clear thumbnail cache";
+        card-w: 460px;
+        card-h: 200px;
+        close => { FileCmdsState.clear-open = false; }
+        Text { text: FileCmdsState.clear-text; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; }
+        Text { text: "They are made again when the gallery needs them. Your photos are not touched."; color: Theme.dim; font-size: Theme.font-s; wrap: word-wrap; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Cancel"; clicked => { FileCmdsState.clear-open = false; } }
+            Button { text: "Clear"; danger: true; clicked => { FileCmdsState.clear-confirm(); } }
+        }
+    }
+}
