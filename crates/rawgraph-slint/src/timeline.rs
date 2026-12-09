@@ -232,10 +232,8 @@ fn z_number(z: ZAxis, k: &str) -> Option<f64> {
         ZAxis::Rating => {
             if k == "Unrated" {
                 Some(0.0)
-            } else if k.starts_with('★') {
-                Some(k.chars().count() as f64)
             } else {
-                None
+                k.strip_suffix(" stars").or_else(|| k.strip_suffix(" star"))?.parse().ok()
             }
         }
         _ => None,
@@ -346,9 +344,11 @@ impl ZAxis {
                 .map(|k| format!("{} K", (f64::from(k) / 100.0).round() as i64 * 100))
                 .unwrap_or_else(unknown),
             ZAxis::Tint => c.as_shot_tint.filter(|t| t.is_finite()).map(|t| format!("{}", t.round() as i64)).unwrap_or_else(unknown),
-            ZAxis::Rating => match s.rating {
+            // "3 stars" as text: the legend font has no U+2605 star glyph.
+            ZAxis::Rating => match s.rating.min(5) {
                 0 => "Unrated".to_owned(),
-                n => "★".repeat(usize::from(n.min(5))),
+                1 => "1 star".to_owned(),
+                n => format!("{n} stars"),
             },
             ZAxis::ColorLabel => match s.label {
                 Some(ColorLabel::Red) => "Red",
@@ -1790,7 +1790,7 @@ mod tests {
         let kws = vec!["zebra".to_owned(), "Apple".to_owned(), "mango".to_owned()];
         let path = std::path::PathBuf::from("/photos/2024/trip/a.nef");
         let s = ZSource { cap: &cap, rating: 3, label: Some(ColorLabel::Green), path: Some(&path), keywords: &kws };
-        assert_eq!(ZAxis::Rating.key(&s), "★★★");
+        assert_eq!(ZAxis::Rating.key(&s), "3 stars");
         assert_eq!(ZAxis::ColorLabel.key(&s), "Green");
         assert_eq!(ZAxis::Folder.key(&s), "trip");
         assert_eq!(ZAxis::Keyword.key(&s), "Apple");
@@ -1815,9 +1815,9 @@ mod tests {
         let mut shutters = vec!["1s".to_owned(), "1/250".to_owned(), "Unknown".to_owned(), "1/8000".to_owned()];
         ZAxis::Shutter.order_keys(&mut shutters);
         assert_eq!(shutters, vec!["1/8000", "1/250", "1s", "Unknown"]);
-        let mut stars = vec!["★★★".to_owned(), "Unrated".to_owned(), "★".to_owned()];
+        let mut stars = vec!["3 stars".to_owned(), "Unrated".to_owned(), "1 star".to_owned()];
         ZAxis::Rating.order_keys(&mut stars);
-        assert_eq!(stars, vec!["Unrated", "★", "★★★"]);
+        assert_eq!(stars, vec!["Unrated", "1 star", "3 stars"]);
         // Non-numeric breakdowns keep the frequency order.
         let mut cams = vec!["b".to_owned(), "a".to_owned()];
         ZAxis::Camera.order_keys(&mut cams);
@@ -1830,7 +1830,7 @@ mod tests {
         let it = items(&caps);
         let zs: Vec<ZSource> = caps.iter().enumerate().map(|(i, c)| ZSource { rating: if i == 0 { 5 } else { 0 }, ..ZSource::from_cap(c) }).collect();
         let tl = bins_z(&it, &zs, XAxis::Time, ZAxis::Rating, 3, None, None);
-        assert_eq!(tl.z_keys, vec!["Unrated", "★★★★★"]);
+        assert_eq!(tl.z_keys, vec!["Unrated", "5 stars"]);
         assert_eq!(tl.z_totals, vec![2, 1]);
     }
 

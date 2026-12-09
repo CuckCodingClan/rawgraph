@@ -731,6 +731,10 @@ impl Renderer {
         self.warm.retarget(&warm_key);
         let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
         let changed = wanted.as_ref().is_none_or(|(n, i, _)| *n != node || *i != image);
+        // Another node of the SAME image (e.g. Source -> White Balance): the picture on screen is still this
+        // photo, only less or more edited. Keep it until the new render arrives instead of swapping in the
+        // gallery thumbnail or a blank viewer for a moment (#124: the viewer flickered).
+        let same_image = wanted.as_ref().is_some_and(|(_, i, _)| *i == image);
         let resolution_changed = wanted.as_ref().is_some_and(|(n, i, d)| *n == node && *i == image && *d != detail);
         *wanted = Some((node, image, detail));
         drop(wanted);
@@ -740,14 +744,20 @@ impl Renderer {
         if changed {
             use slint::Model;
             if let Some(ui) = self.ui.upgrade() {
-                // Another picture: the size / path / time of the old one no longer describe it.
-                crate::statusbar::frame_cleared(&ui);
                 // The tint belongs to the picture it was computed for.
                 ui.set_mask_overlay(Image::default());
+                let warmed = if detail.is_none() { self.warm.get(&warm_key, image) } else { None };
+                if same_image && warmed.is_none() {
+                    // Keep the picture (and its size / path / time in the status bar): the render replaces it.
+                    *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 0);
+                    let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm });
+                    return;
+                }
+                // Another picture: the size / path / time of the old one no longer describe it.
+                crate::statusbar::frame_cleared(&ui);
                 crate::workspaces::mirror_viewer_now();
                 // A viewer-size picture made while idle: shown at once (the clean feed and a detached viewer get
                 // it too, as with the fast preview stage); the render below refines it.
-                let warmed = if detail.is_none() { self.warm.get(&warm_key, image) } else { None };
                 let gallery = ui.get_gallery();
                 let thumb = (0..gallery.row_count()).filter_map(|i| gallery.row_data(i)).find(|r| r.id as u64 == image.0 && r.has_thumb).map(|r| r.thumb);
                 if let Some(px) = warmed {

@@ -572,14 +572,24 @@ pub fn match_display(monitors: &[MonitorInfo], want: &DisplayRef, taken: &[usize
 /// match is never robbed by a looser match of another window. Slots follow: slot n starts at the n-th display other
 /// than the main one and moves on to the next free display when that one is used by another window. A looser match
 /// or a slot never takes the main display.
+#[cfg(test)]
 pub fn plan(windows: &[WindowSpec], monitors: &[MonitorInfo], main: Option<usize>) -> Vec<(WindowRole, Placement)> {
-    let mut out: Vec<(WindowRole, Placement)> = windows.iter().map(|w| (w.role, Placement::Fallback)).collect();
-    let mut taken: Vec<usize> = main.into_iter().collect();
+    plan_held(windows, monitors, main, &[])
+}
+
+/// `plan` with the placement of some windows decided already (`held`, from `reconcile_outputs`): they keep it and
+/// their displays are taken for the others. A held Scopes window still makes room for a new fullscreen output.
+/// Without held windows this is `plan`.
+fn plan_held(windows: &[WindowSpec], monitors: &[MonitorInfo], main: Option<usize>, held: &[(WindowRole, Placement)]) -> Vec<(WindowRole, Placement)> {
+    let held_of = |role: WindowRole| held.iter().find(|(r, _)| *r == role).map(|(_, p)| *p);
+    let mut out: Vec<(WindowRole, Placement)> = windows.iter().map(|w| (w.role, held_of(w.role).unwrap_or(Placement::Fallback))).collect();
+    let fixed: Vec<bool> = windows.iter().map(|w| held_of(w.role).is_some()).collect();
+    let mut taken: Vec<usize> = main.into_iter().chain(held.iter().filter_map(|(_, p)| p.monitor())).collect();
     // Exact and same-device matches are deliberate (they may sit on the main display).
     for pass in [MatchKind::Exact, MatchKind::SameDevice] {
         for (i, w) in windows.iter().enumerate() {
             let DisplayTarget::Display(want) = &w.target else { continue };
-            if out[i].1 != Placement::Fallback {
+            if fixed[i] || out[i].1 != Placement::Fallback {
                 continue;
             }
             let found = if pass == MatchKind::Exact { monitors.iter().position(|m| want.is_exactly(m)) } else { monitors.iter().position(|m| want.is_same_device(m)) };
@@ -592,7 +602,7 @@ pub fn plan(windows: &[WindowSpec], monitors: &[MonitorInfo], main: Option<usize
     for pass in [MatchKind::SameName, MatchKind::SameResolution] {
         for (i, w) in windows.iter().enumerate() {
             let DisplayTarget::Display(want) = &w.target else { continue };
-            if out[i].1 != Placement::Fallback {
+            if fixed[i] || out[i].1 != Placement::Fallback {
                 continue;
             }
             if let Some((m, how)) = match_display(monitors, want, &taken) {
@@ -607,6 +617,7 @@ pub fn plan(windows: &[WindowSpec], monitors: &[MonitorInfo], main: Option<usize
     let mut slots: Vec<(u8, usize)> = windows
         .iter()
         .enumerate()
+        .filter(|(i, _)| !fixed[*i])
         .filter_map(|(i, w)| if let DisplayTarget::Slot(n) = w.target { Some((n, i)) } else { None })
         .collect();
     slots.sort_unstable();
@@ -618,12 +629,23 @@ pub fn plan(windows: &[WindowSpec], monitors: &[MonitorInfo], main: Option<usize
         }
     }
     // Fullscreen outputs must not overlap. Scopes are normal windows and do not
-    // reserve a display; resolve them after the fullscreen outputs.
-    let mut blocked = Vec::new();
+    // reserve a display; resolve them after the fullscreen outputs. Held outputs were checked by
+    // `reconcile_outputs` already: they keep their display and block it.
+    let mut blocked: Vec<usize> = held.iter().filter(|(r, _)| is_fullscreen_output(*r)).filter_map(|(_, p)| p.monitor()).collect();
+    // A Scopes window that stays is not pushed away while another display is free (only its wanted display is).
+    let scopes_held: Option<usize> = held.iter().find(|(r, _)| *r == WindowRole::Scopes).and_then(|(_, p)| p.monitor());
     for role in [WindowRole::Viewer, WindowRole::CleanFeed] {
+        if held_of(role).is_some() {
+            continue;
+        }
         if let Some((_, placement)) = out.iter_mut().find(|(r, _)| *r == role) {
             let wanted = placement.monitor();
-            let chosen = choose_free(monitors, main, wanted, &blocked);
+            let chosen = if wanted.is_some() && choose_free(monitors, main, wanted, &blocked) == wanted {
+                wanted
+            } else {
+                let avoid: Vec<usize> = blocked.iter().copied().chain(scopes_held).collect();
+                choose_free(monitors, main, wanted, &avoid).or_else(|| choose_free(monitors, main, wanted, &blocked))
+            };
             // A window that may stay keeps its placement (and how it was matched): only a collision moves it.
             if chosen != wanted {
                 *placement = chosen.map_or(Placement::Fallback, |monitor| Placement::On { monitor, how: MatchKind::Slot });
@@ -638,6 +660,134 @@ pub fn plan(windows: &[WindowSpec], monitors: &[MonitorInfo], main: Option<usize
         }
     }
     out
+}
+
+// ------------------------------------------------------------- outputs on changed displays
+
+/// Viewer and clean feed are fullscreen outputs: no two share a display, and none sits on the main window's display.
+/// The Scopes window is a normal window and may share any display that no fullscreen output uses.
+pub fn is_fullscreen_output(role: WindowRole) -> bool {
+    matches!(role, WindowRole::Viewer | WindowRole::CleanFeed)
+}
+
+/// Why the clean feed is closed when it has to leave its display and no other one is free.
+pub const NO_FREE_DISPLAY: &str = "no free display";
+
+/// An output window: its role, the display it wants and the display it sits on (as it was when the window was put
+/// there; `None` while it is not placed yet or stands in on the primary display).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Output {
+    pub role: WindowRole,
+    pub target: DisplayTarget,
+    pub on: Option<DisplayRef>,
+}
+
+/// What `reconcile_outputs` decides for an output after the displays changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputAction {
+    /// Its display is still connected (perhaps renumbered, moved or at another resolution) and nothing else claims
+    /// it: the window stays and follows the display's new bounds. The index is the display's place in the new list.
+    Stay(usize),
+    /// Its display is gone or now collides (or it had none yet): it goes to this display.
+    MoveTo(usize),
+    /// No display is free: a window on the primary display until its display returns (Viewer, Scopes).
+    StandIn,
+    /// No display is free: the clean feed closes, with the reason.
+    Close(&'static str),
+}
+
+impl OutputAction {
+    pub fn placement(self) -> Placement {
+        match self {
+            OutputAction::Stay(monitor) => Placement::On { monitor, how: MatchKind::SameDevice },
+            OutputAction::MoveTo(monitor) => Placement::On { monitor, how: MatchKind::Slot },
+            OutputAction::StandIn | OutputAction::Close(_) => Placement::Fallback,
+        }
+    }
+}
+
+/// The display in `monitors` that `d` describes, by identity rather than by index: the device path when it is known
+/// (on both sides); otherwise the same name, resolution and position; otherwise the only display with that name, or
+/// with that name and the old position or the old resolution. `None`: the display is gone (or cannot be told apart
+/// from another one).
+pub fn locate(d: &DisplayRef, monitors: &[MonitorInfo]) -> Option<usize> {
+    if d.device.is_some() && monitors.iter().any(|m| m.device.is_some()) {
+        return monitors.iter().position(|m| d.is_same_device(m));
+    }
+    if let Some(i) = monitors.iter().position(|m| d.is_exactly(m)) {
+        return Some(i);
+    }
+    let named = |i: &usize| monitors[*i].name == d.name;
+    let n = monitors.len();
+    only_one((0..n).filter(named))
+        .or_else(|| only_one((0..n).filter(|i| named(i) && pos_of(&monitors[*i]) == d.pos)))
+        .or_else(|| only_one((0..n).filter(|i| named(i) && size_of(&monitors[*i]) == d.size)))
+}
+
+fn only_one(mut found: impl Iterator<Item = usize>) -> Option<usize> {
+    match (found.next(), found.next()) {
+        (Some(i), None) => Some(i),
+        _ => None,
+    }
+}
+
+/// The outputs that may stay where they are: their display is still connected and they do not collide. Fullscreen
+/// outputs are checked first (Viewer before clean feed), so the Scopes window yields to them.
+fn held_outputs(outputs: &[Output], monitors: &[MonitorInfo], main: Option<usize>) -> Vec<(WindowRole, Placement)> {
+    let mut stays: Vec<(WindowRole, Placement)> = Vec::new();
+    let mut claimed: Vec<usize> = Vec::new();
+    for role in [WindowRole::Viewer, WindowRole::CleanFeed, WindowRole::Scopes] {
+        let Some(o) = outputs.iter().find(|o| o.role == role) else { continue };
+        let Some(i) = o.on.as_ref().and_then(|d| locate(d, monitors)) else { continue };
+        if claimed.contains(&i) || (is_fullscreen_output(role) && Some(i) == main) {
+            continue;
+        }
+        if is_fullscreen_output(role) {
+            claimed.push(i);
+        }
+        stays.push((role, Placement::On { monitor: i, how: MatchKind::SameDevice }));
+    }
+    stays
+}
+
+/// Decides, after the set of displays changed (`monitors` is the new list, `main` the main window's display in it),
+/// what happens to every output. An output that sits on a display only moves when that display is gone, or when it
+/// now collides: a fullscreen output on the main window's display or on the display of another fullscreen output
+/// (Viewer before clean feed), the Scopes window on a fullscreen output's display. Everything else stays where it is,
+/// whatever index its display has now. The display list before the change is not needed: each output carries the
+/// identity of its display (`Output::on`). Outputs that move, and outputs without a display yet, are placed like
+/// `plan` places them (their target first, then the next free display).
+pub fn reconcile_outputs(outputs: &[Output], monitors: &[MonitorInfo], main: Option<usize>) -> Vec<(WindowRole, OutputAction)> {
+    let stays = held_outputs(outputs, monitors, main);
+    let windows: Vec<WindowSpec> = outputs.iter().map(|o| WindowSpec { role: o.role, target: o.target.clone() }).collect();
+    let planned = plan_held(&windows, monitors, main, &stays);
+    outputs
+        .iter()
+        .map(|o| {
+            let placement = planned.iter().find(|(r, _)| *r == o.role).map_or(Placement::Fallback, |(_, p)| *p);
+            let stay_at = stays.iter().find(|(r, _)| *r == o.role).and_then(|(_, p)| p.monitor());
+            let action = match placement.monitor() {
+                Some(i) if Some(i) == stay_at => OutputAction::Stay(i),
+                Some(i) => OutputAction::MoveTo(i),
+                None if o.role == WindowRole::CleanFeed => OutputAction::Close(NO_FREE_DISPLAY),
+                None => OutputAction::StandIn,
+            };
+            (o.role, action)
+        })
+        .collect()
+}
+
+/// Whether the clean feed was moved by the user (its own display menu) rather than by the system. `actual`: the
+/// display it sits on now; `placed`: the display the workspace put it on; `placed_id`: that display's id when it was
+/// placed. While the placed display is still connected, only another display counts as a choice (a renumbered
+/// display is not one). When the placed display is gone the system moved the window: the display change decides
+/// (`reconcile_outputs`), not this. Without a known placement the display id decides, as before.
+pub fn feed_moved_by_user(actual: Option<usize>, placed: Option<&DisplayRef>, placed_id: Option<&str>, monitors: &[MonitorInfo]) -> bool {
+    let Some(now) = actual.filter(|i| *i < monitors.len()) else { return false };
+    match placed {
+        Some(d) => locate(d, monitors).is_some_and(|was| was != now),
+        None => placed_id != Some(monitors[now].id.as_str()),
+    }
 }
 
 // ------------------------------------------------------------- disconnect / reconnect
@@ -664,6 +814,8 @@ pub struct Action {
     pub role: WindowRole,
     pub placement: Placement,
     pub change: Change,
+    /// The window is closed instead of placed (the clean feed without a free display), with the reason.
+    pub closed: Option<&'static str>,
 }
 
 /// The windows the application wants (`windows`, the intended layout - never changed by a fallback) and where each
@@ -714,6 +866,20 @@ impl Intent {
         self.placed.retain(|(r, _)| *r != role);
     }
 
+    /// The display a window was put on (`None`: not placed, or standing in on the primary display).
+    pub fn placed_on(&self, role: WindowRole) -> Option<&DisplayRef> {
+        self.placed.iter().find(|(r, _)| *r == role).and_then(|(_, d)| d.as_ref())
+    }
+
+    /// Takes over a window that already sits on a display (the user put it there): it wants that display now, and
+    /// the next `reconcile` leaves it there while the display stays connected.
+    pub fn adopt(&mut self, role: WindowRole, target: DisplayTarget, on: Option<DisplayRef>) {
+        self.set(role, target);
+        if let Some(d) = on {
+            self.placed.push((role, Some(d)));
+        }
+    }
+
     pub fn remove(&mut self, role: WindowRole) {
         self.windows.retain(|w| w.role != role);
         self.placed.retain(|(r, _)| *r != role);
@@ -734,20 +900,34 @@ impl Intent {
         self.placed.iter().any(|(r, d)| *r == role && d.is_none())
     }
 
-    /// Compares the plan for the current monitors with where the windows sit and returns what must move. An empty
-    /// monitor list means "unknown" (enumeration unavailable) and changes nothing.
+    /// Compares where the windows should be for the current monitors with where they sit and returns what must move.
+    /// A window whose display is still connected stays on it (`reconcile_outputs`), even when the display was
+    /// renumbered, moved or changed its resolution; only a lost display or a collision moves it. An empty monitor
+    /// list means "unknown" (enumeration unavailable) and changes nothing.
     pub fn reconcile(&mut self, monitors: &[MonitorInfo], main: Option<usize>) -> Vec<Action> {
         if monitors.is_empty() {
             return Vec::new();
         }
+        let outputs: Vec<Output> = self
+            .windows
+            .iter()
+            .map(|w| Output {
+                role: w.role,
+                target: w.target.clone(),
+                on: self.placed.iter().find(|(r, _)| *r == w.role).and_then(|(_, d)| d.clone()),
+            })
+            .collect();
         let mut actions = Vec::new();
-        for (role, placement) in plan(&self.windows, monitors, main) {
+        for (role, decision) in reconcile_outputs(&outputs, monitors, main) {
+            let placement = decision.placement();
             let now = placement.monitor().map(|m| DisplayRef::of(&monitors[m]));
             let before = self.placed.iter().find(|(r, _)| *r == role).map(|(_, d)| d.clone());
             let change = match (before, &now) {
                 (None, Some(_)) => Change::Placed,
                 (None, None) => Change::Missing,
                 (Some(old), new) if old == *new => continue,
+                // Its display is still there (renumbered, moved or at another resolution): follow it, no notice.
+                (Some(Some(_)), Some(_)) if matches!(decision, OutputAction::Stay(_)) => Change::Refreshed,
                 (Some(Some(_)), None) => Change::Lost,
                 (Some(None), Some(_)) => Change::Restored,
                 (Some(Some(old)), Some(new)) => {
@@ -761,7 +941,11 @@ impl Intent {
             };
             self.placed.retain(|(r, _)| *r != role);
             self.placed.push((role, now));
-            actions.push(Action { role, placement, change });
+            let closed = match decision {
+                OutputAction::Close(reason) => Some(reason),
+                _ => None,
+            };
+            actions.push(Action { role, placement, change, closed });
         }
         actions
     }
@@ -1373,6 +1557,176 @@ mod tests {
         assert!(!w.observe(&moved, Some(0), t0 + Duration::from_secs(20)));
         assert!(!w.observe(&moved, Some(1), t0 + Duration::from_millis(20_300)));
         assert!(!w.observe(&moved, Some(1), t0 + Duration::from_secs(30)));
+    }
+
+    // ------------------------------------------------------------- outputs on changed displays
+
+    fn dev(id: &str, name: &str, rect: [i32; 4], primary: bool) -> MonitorInfo {
+        MonitorInfo { device: Some(format!("dev-{id}")), ..mon(id, name, rect, primary) }
+    }
+
+    /// Main window on `d1`, viewer on `d2`, clean feed on `d3`, Scopes on `d4`, all with device identities.
+    fn four() -> Vec<MonitorInfo> {
+        vec![
+            dev("d1", "Main", [0, 0, 1920, 1080], true),
+            dev("d2", "Left", [1920, 0, 1920, 1080], false),
+            dev("d3", "Feed", [3840, 0, 1920, 1080], false),
+            dev("d4", "Side", [5760, 0, 1920, 1080], false),
+        ]
+    }
+
+    fn outputs_on(m: &[MonitorInfo]) -> Vec<Output> {
+        let on = |i: usize| Some(DisplayRef::of(&m[i]));
+        vec![
+            Output { role: WindowRole::Viewer, target: DisplayTarget::Slot(2), on: on(1) },
+            Output { role: WindowRole::CleanFeed, target: DisplayTarget::Display(DisplayRef::of(&m[2])), on: on(2) },
+            Output { role: WindowRole::Scopes, target: DisplayTarget::Slot(4), on: on(3) },
+        ]
+    }
+
+    fn action(a: &[(WindowRole, OutputAction)], role: WindowRole) -> OutputAction {
+        a.iter().find(|(r, _)| *r == role).map(|(_, x)| *x).expect("every output gets a decision")
+    }
+
+    #[test]
+    fn unplugging_an_unrelated_display_moves_nothing() {
+        let mut m = four();
+        let outputs = outputs_on(&m);
+        // A fifth display comes and goes again: the others keep their places.
+        m.push(dev("d5", "Extra", [7680, 0, 1920, 1080], false));
+        let a = reconcile_outputs(&outputs, &m, Some(0));
+        assert!(a.iter().all(|(_, x)| matches!(x, OutputAction::Stay(_))), "{a:?}");
+        m.pop();
+        let a = reconcile_outputs(&outputs, &m, Some(0));
+        assert_eq!(a, vec![(WindowRole::Viewer, OutputAction::Stay(1)), (WindowRole::CleanFeed, OutputAction::Stay(2)), (WindowRole::Scopes, OutputAction::Stay(3))]);
+        // Unplugging the Scopes display does not touch the fullscreen outputs.
+        let three = m[..3].to_vec();
+        let a = reconcile_outputs(&outputs, &three, Some(0));
+        assert_eq!(action(&a, WindowRole::Viewer), OutputAction::Stay(1));
+        assert_eq!(action(&a, WindowRole::CleanFeed), OutputAction::Stay(2));
+        assert_eq!(action(&a, WindowRole::Scopes), OutputAction::StandIn, "no free display for the Scopes window: it stands in");
+    }
+
+    #[test]
+    fn unplugging_the_feed_display_moves_it_to_a_free_one_or_closes_it() {
+        let m = four();
+        let outputs = outputs_on(&m);
+        // The feed's display goes: the Scopes display is the only free one (Scopes are no fullscreen output); the
+        // Scopes window makes room only when nothing else is free.
+        let without_feed = vec![m[0].clone(), m[1].clone(), m[3].clone()];
+        let a = reconcile_outputs(&outputs, &without_feed, Some(0));
+        assert_eq!(action(&a, WindowRole::Viewer), OutputAction::Stay(1));
+        assert_eq!(action(&a, WindowRole::CleanFeed), OutputAction::MoveTo(2));
+        assert_eq!(action(&a, WindowRole::Scopes), OutputAction::MoveTo(0), "the Scopes window goes next to the main window");
+        // With a spare display the Scopes window is left alone.
+        let mut spare = without_feed.clone();
+        spare.push(dev("d5", "Spare", [7680, 0, 1920, 1080], false));
+        let a = reconcile_outputs(&outputs, &spare, Some(0));
+        assert_eq!(action(&a, WindowRole::CleanFeed), OutputAction::MoveTo(3));
+        assert_eq!(action(&a, WindowRole::Scopes), OutputAction::Stay(2));
+        // Only the main window's and the viewer's displays are left: the feed closes and says why.
+        let a = reconcile_outputs(&outputs, &m[..2], Some(0));
+        assert_eq!(action(&a, WindowRole::Viewer), OutputAction::Stay(1));
+        assert_eq!(action(&a, WindowRole::CleanFeed), OutputAction::Close(NO_FREE_DISPLAY));
+    }
+
+    #[test]
+    fn renumbered_displays_keep_their_outputs() {
+        let m = four();
+        let outputs = outputs_on(&m);
+        // Docking: the same monitors come back in another order and under other GDI names (ids), positions unchanged.
+        let mut renumbered = vec![m[3].clone(), m[2].clone(), m[0].clone(), m[1].clone()];
+        for (n, d) in renumbered.iter_mut().enumerate() {
+            d.id = format!("\\\\.\\DISPLAY{}", n + 1);
+        }
+        let a = reconcile_outputs(&outputs, &renumbered, Some(2));
+        assert_eq!(a, vec![(WindowRole::Viewer, OutputAction::Stay(3)), (WindowRole::CleanFeed, OutputAction::Stay(1)), (WindowRole::Scopes, OutputAction::Stay(0))]);
+        // Through the intent: nothing to do, nothing to tell.
+        let spec = WorkspaceSpec { layout: PanelLayout::default(), windows: outputs.iter().map(|o| WindowSpec { role: o.role, target: o.target.clone() }).collect() };
+        let mut intent = Intent::from_spec(&spec);
+        let first = intent.reconcile(&m, Some(0));
+        assert_eq!(first.iter().map(|x| x.placement.monitor()).collect::<Vec<_>>(), vec![Some(1), Some(2), Some(3)]);
+        assert!(intent.reconcile(&renumbered, Some(2)).is_empty(), "the windows stay; the display refs are unchanged");
+    }
+
+    #[test]
+    fn a_new_resolution_of_the_feed_display_keeps_the_feed_there() {
+        let mut m = four();
+        let outputs = outputs_on(&m);
+        m[2].rect = [3840, 0, 3840, 2160];
+        let a = reconcile_outputs(&outputs, &m, Some(0));
+        assert_eq!(action(&a, WindowRole::CleanFeed), OutputAction::Stay(2));
+        // The intent reports a refresh (the window takes the new bounds), no notice.
+        let mut intent = Intent::default();
+        intent.adopt(WindowRole::CleanFeed, outputs[1].target.clone(), outputs[1].on.clone());
+        let r = intent.reconcile(&m, Some(0));
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].role, r[0].change, r[0].placement.monitor()), (WindowRole::CleanFeed, Change::Refreshed, Some(2)));
+        assert_eq!(describe(&r[0]), None);
+        assert!(intent.reconcile(&m, Some(0)).is_empty());
+        // Without device identities (macOS, Linux) the same: the only display of that name is the same one.
+        let mut plain = setup();
+        let feed = Output { role: WindowRole::CleanFeed, target: DisplayTarget::Slot(2), on: Some(DisplayRef::of(&plain[2])) };
+        plain[2].rect = [4480, 0, 1280, 720];
+        assert_eq!(reconcile_outputs(&[feed], &plain, Some(0)), vec![(WindowRole::CleanFeed, OutputAction::Stay(2))]);
+    }
+
+    #[test]
+    fn the_main_window_landing_on_the_feed_display_moves_the_feed_away() {
+        let m = four();
+        let outputs = outputs_on(&m);
+        // The main window's display vanished and the system put the main window onto the feed's display.
+        let rest = m[1..].to_vec();
+        let a = reconcile_outputs(&outputs, &rest, Some(1));
+        assert_eq!(action(&a, WindowRole::Viewer), OutputAction::Stay(0));
+        assert_eq!(action(&a, WindowRole::CleanFeed), OutputAction::MoveTo(2), "onto the Scopes display, the only free one");
+        assert_eq!(action(&a, WindowRole::Scopes), OutputAction::MoveTo(1), "the Scopes window makes room, next to the main window");
+        // No display left for it: it closes.
+        let a = reconcile_outputs(&outputs[..2], &m[1..3], Some(1));
+        assert_eq!(action(&a, WindowRole::CleanFeed), OutputAction::Close(NO_FREE_DISPLAY));
+        // Two fullscreen outputs on one display (renumbering mixed them up): the viewer keeps it, the feed moves.
+        let clash = vec![outputs[0].clone(), Output { on: outputs[0].on.clone(), ..outputs[1].clone() }];
+        let a = reconcile_outputs(&clash, &m, Some(0));
+        assert_eq!(action(&a, WindowRole::Viewer), OutputAction::Stay(1));
+        assert_eq!(action(&a, WindowRole::CleanFeed), OutputAction::MoveTo(2), "back to the display it wants");
+    }
+
+    #[test]
+    fn locating_a_display_uses_its_identity_not_its_index() {
+        let m = four();
+        let feed = DisplayRef::of(&m[2]);
+        assert_eq!(locate(&feed, &m), Some(2));
+        assert_eq!(locate(&feed, &[m[2].clone()]), Some(0));
+        // Another monitor took its place and name: a known device identity says it is not the same one.
+        let mut other = m[2].clone();
+        other.device = Some("dev-new".into());
+        assert_eq!(locate(&feed, &[m[0].clone(), other]), None);
+        // Without identities two monitors of the same name are told apart by position, else not at all.
+        let a = mon("a", "Same", [0, 0, 1920, 1080], true);
+        let b = mon("b", "Same", [1920, 0, 1920, 1080], false);
+        let want = DisplayRef { pos: [1920, 0], size: [2560, 1440], ..DisplayRef::of(&b) };
+        assert_eq!(locate(&want, &[a.clone(), b.clone()]), Some(1));
+        let lost = DisplayRef { pos: [9000, 0], size: [800, 600], ..DisplayRef::of(&b) };
+        assert_eq!(locate(&lost, &[a, b]), None);
+    }
+
+    #[test]
+    fn only_a_move_to_another_connected_display_is_the_users_choice() {
+        let m = four();
+        let placed = DisplayRef::of(&m[2]);
+        assert!(!feed_moved_by_user(Some(2), Some(&placed), Some("d3"), &m));
+        assert!(feed_moved_by_user(Some(3), Some(&placed), Some("d3"), &m), "picked in its own display menu");
+        // Renumbered: the same display under a new id is no choice.
+        let mut renamed = m.clone();
+        renamed[2].id = "d9".into();
+        assert!(!feed_moved_by_user(Some(2), Some(&placed), Some("d3"), &renamed));
+        // Its display vanished and the system moved it: the display change decides, not this.
+        let gone = vec![m[0].clone(), m[1].clone(), m[3].clone()];
+        assert!(!feed_moved_by_user(Some(2), Some(&placed), Some("d3"), &gone));
+        // Opened from its own menu, never placed by a workspace: the id decides.
+        assert!(feed_moved_by_user(Some(1), None, Some("d3"), &m));
+        assert!(!feed_moved_by_user(Some(2), None, Some("d3"), &m));
+        assert!(!feed_moved_by_user(None, Some(&placed), Some("d3"), &m));
     }
 
     // ------------------------------------------------------------- a window outside every display
