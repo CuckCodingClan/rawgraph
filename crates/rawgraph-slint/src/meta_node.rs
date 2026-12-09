@@ -218,14 +218,17 @@ pub fn write_edits(g: &mut Graph, id: NodeId, image: ImageId, f: impl FnOnce(&mu
     }
 }
 
+/// The metadata fields of one file (shared between the cache and the card).
+type Fields = Arc<Vec<(MetaKey, String)>>;
+
 /// Fields of the last few inspected files, so selecting an image again does not read it again.
 #[derive(Default)]
-pub struct Originals(Vec<(PathBuf, Arc<Vec<(MetaKey, String)>>)>);
+pub struct Originals(Vec<(PathBuf, Fields)>);
 
 impl Originals {
     const KEEP: usize = 8;
 
-    pub fn get(&self, path: &Path) -> Option<Arc<Vec<(MetaKey, String)>>> {
+    pub fn get(&self, path: &Path) -> Option<Fields> {
         self.0.iter().find(|(p, _)| p == path).map(|(_, v)| Arc::clone(v))
     }
 
@@ -584,11 +587,11 @@ mod tests {
         let own = edits_of(g.node(id).unwrap(), IMG);
         assert_eq!(own.fields.get(&model), Some(&FieldEdit::Set("Mine".to_owned())));
         assert_eq!(own.fields.get(&iso), Some(&FieldEdit::Exclude), "the All edits are the starting point");
-        assert!(edits_of(g.node(id).unwrap(), OTHER).fields.get(&model).is_none(), "another image keeps the All edits");
+        assert!(!edits_of(g.node(id).unwrap(), OTHER).fields.contains_key(&model), "another image keeps the All edits");
         assert_eq!(edits_of(g.node(id).unwrap(), OTHER).fields.get(&iso), Some(&FieldEdit::Exclude));
         // Reset in Individual mode removes the key of this image only.
         write_edits(&mut g, id, IMG, |e| apply_reset(e, &model)).unwrap();
-        assert!(edits_of(g.node(id).unwrap(), IMG).fields.get(&model).is_none());
+        assert!(!edits_of(g.node(id).unwrap(), IMG).fields.contains_key(&model));
         // Back in All mode the All values are untouched.
         g.node_mut(id).unwrap().mode = rawgraph_core::Mode::All;
         assert_eq!(edits_of(g.node(id).unwrap(), IMG).fields.len(), 1);
