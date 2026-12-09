@@ -97,9 +97,33 @@ pub fn label(kind: NodeKind, spec: &ParamSpec) -> String {
 
 /// Up to three decimals, trailing zeros dropped (`0.5`, `12`, `-1.25`).
 pub fn format_value(v: f32) -> String {
-    let s = format!("{v:.MAX_DECIMALS$}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format_decimals(v, MAX_DECIMALS)
+}
+
+/// Most decimals a value of `unit` shows: 2 for `%`, 1 for `px`, 3 for everything else.
+pub fn decimals_for(unit: &str) -> usize {
+    match unit.trim() {
+        "%" => 2,
+        "px" => 1,
+        _ => MAX_DECIMALS,
+    }
+}
+
+/// [`format_value`] with the decimals of the parameter's unit (`%` 2, `px` 1), trailing zeros dropped.
+pub fn format_value_for(v: f32, unit: &str) -> String {
+    format_decimals(v, decimals_for(unit))
+}
+
+fn format_decimals(v: f32, decimals: usize) -> String {
+    let s = format!("{v:.decimals$}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { s.as_str() };
     if s.is_empty() || s == "-" || s == "-0" { "0".to_owned() } else { s.to_owned() }
+}
+
+/// Parameters edited with the endless jog wheel instead of a slider: the Export node's size values,
+/// which have no natural maximum.
+pub fn uses_jog(kind: NodeKind, name: &str) -> bool {
+    kind == NodeKind::Export && matches!(name, "long_edge" | "short_edge" | "width" | "height" | "fit_width" | "fit_height" | "megapixels" | "percent")
 }
 
 /// What the user typed into the value field, as a shown value. `,` counts as the decimal point.
@@ -596,6 +620,23 @@ mod tests {
         assert_eq!(format_value(-1.2504), "-1.25");
         assert_eq!(format_value(-0.0001), "0");
         assert_eq!(format_value(0.3333), "0.333");
+        // Per unit: % 2 decimals, px 1, the rest 3; trailing zeros still dropped.
+        assert_eq!(format_value_for(33.3333, "%"), "33.33");
+        assert_eq!(format_value_for(50.0, "%"), "50");
+        assert_eq!(format_value_for(12.345, "px"), "12.3");
+        assert_eq!(format_value_for(2048.04, "px"), "2048");
+        assert_eq!(format_value_for(0.3333, "EV"), "0.333");
+        assert_eq!(format_value_for(0.3333, ""), "0.333");
+        assert_eq!(format_value_for(-0.001, "%"), "0");
+        assert_eq!(format_value_for(100.0, "px"), "100");
+    }
+
+    #[test]
+    fn export_size_values_use_the_jog_wheel() {
+        for name in ["long_edge", "short_edge", "width", "height", "fit_width", "fit_height", "megapixels", "percent"] {
+            assert!(uses_jog(NodeKind::Export, name), "{name}");
+        }
+        assert!(!uses_jog(NodeKind::Export, "quality") && !uses_jog(NodeKind::Blur, "radius") && !uses_jog(NodeKind::Export, "size"));
     }
 
     #[test]

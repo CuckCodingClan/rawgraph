@@ -45,7 +45,8 @@ export struct GNode { x: length, y: length, w: length, h: length, title-h: lengt
 export struct GStub { x: length, y: length, w: length, h: length, font: length, label: string, output: bool }
 export struct GPort { x: length, y: length, r: length, connected: bool, output: bool, label: string, font: length, label-w: length }
 export struct GWire { commands: string, selected: bool, target: bool, active: bool }
-// kind: 0 continuous, 1 choice, 2 toggle, 3 angle dial (full-turn angle), 4 colour (Generator solid colour; one picker for solid_r/g/b)
+// kind: 0 continuous, 1 choice, 2 toggle, 3 angle dial (full-turn angle), 4 colour (Generator solid colour; one picker for solid_r/g/b),
+// 5 Lift / Gamma / Gain heading, 6 jog wheel (endless value, Export sizes)
 export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string,
     // Shown value text (decimals as in the egui editors), the Choice labels, log-scaled track.
     text: string, choices: [string], logarithmic: bool,

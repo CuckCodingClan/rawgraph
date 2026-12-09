@@ -97,6 +97,11 @@ pub struct Cli {
     pub export: Option<PathBuf>,
     pub export_format: Option<crate::export::Fmt>,
     pub export_long_edge: Option<u32>,
+    /// Another size rule from `--export-short-edge/-width/-height/-fit/-megapixels/-percent`
+    /// (the last one given wins; replaces `--export-long-edge`).
+    pub export_size: Option<rawgraph_core::ExportSize>,
+    /// `--export-enlarge`: allow the exported pictures to be larger than the originals.
+    pub export_enlarge: bool,
     pub export_scope: Option<crate::export::Scope>,
     pub open_export_dialog: bool,
     /// Pre-fills the output folder of the export dialog (does not export).
@@ -197,6 +202,9 @@ Usage: rawgraph-app [options]
   --export-no-profile          do not embed the sRGB profile
   --export-no-metadata         do not copy capture metadata
   --export-long-edge <n>
+  --export-short-edge <n> | --export-width <n> | --export-height <n> | --export-fit <W>x<H>
+  --export-megapixels <mp> | --export-percent <p>   (the last size flag wins)
+  --export-enlarge             allow exports larger than the original
   --export-scope selected|filtered|all
   --data-dir <folder>          keep recovery files, thumbnail cache and recipes here
   --simulate-crash             write a recovery copy and exit without the clean-quit cleanup
@@ -689,6 +697,36 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
                     return Err("--export-long-edge: must be at least 1".to_owned());
                 }
                 cli.export_long_edge = Some(n);
+                cli.export_size = None;
+            }
+            "--export-enlarge" => cli.export_enlarge = true,
+            flag @ ("--export-short-edge" | "--export-width" | "--export-height") => {
+                let v = it.next().ok_or(format!("{flag} needs a value"))?;
+                let n = v.parse::<u32>().map_err(|_| format!("{flag}: \"{v}\" is not an integer"))?;
+                if n == 0 {
+                    return Err(format!("{flag}: must be at least 1"));
+                }
+                cli.export_size = Some(match flag {
+                    "--export-short-edge" => rawgraph_core::ExportSize::ShortEdge(n),
+                    "--export-width" => rawgraph_core::ExportSize::Width(n),
+                    _ => rawgraph_core::ExportSize::Height(n),
+                });
+            }
+            "--export-fit" => {
+                let v = it.next().ok_or("--export-fit needs WxH")?;
+                let bad = || format!("--export-fit: \"{v}\" is not WxH");
+                let (w, h) = v.split_once('x').ok_or_else(bad)?;
+                let (width, height) = (w.parse::<u32>().map_err(|_| bad())?, h.parse::<u32>().map_err(|_| bad())?);
+                if width == 0 || height == 0 {
+                    return Err("--export-fit: both sides must be at least 1".to_owned());
+                }
+                cli.export_size = Some(rawgraph_core::ExportSize::Fit { width, height });
+            }
+            "--export-megapixels" | "--export-percent" => {
+                let flag = if arg == "--export-megapixels" { "--export-megapixels" } else { "--export-percent" };
+                let v = it.next().ok_or(format!("{flag} needs a value"))?;
+                let x = v.parse::<f32>().ok().filter(|x| x.is_finite() && *x > 0.0).ok_or_else(|| format!("{flag}: \"{v}\" is not a positive number"))?;
+                cli.export_size = Some(if flag == "--export-megapixels" { rawgraph_core::ExportSize::Megapixels(x) } else { rawgraph_core::ExportSize::Percent(x) });
             }
             "--export-scope" => {
                 use crate::export::Scope;
@@ -894,9 +932,19 @@ mod tests {
         assert_eq!((cli.export_format, cli.export_long_edge, cli.export_scope), (Some(Fmt::Tiff), Some(1600), Some(Scope::Filtered)));
         assert!(cli.open_export_dialog);
         assert_eq!(cli.export_folder, Some(PathBuf::from("C:/e")));
-        for bad in ["--export-format bmp", "--export-scope some", "--export-long-edge 0", "--export-long-edge x", "--export"] {
+        for bad in ["--export-format bmp", "--export-scope some", "--export-long-edge 0", "--export-long-edge x", "--export", "--export-fit 100", "--export-fit 0x5", "--export-width 0", "--export-megapixels -1", "--export-percent nan"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+        use rawgraph_core::ExportSize;
+        let size = |a: &str| parse(a).unwrap().export_size;
+        assert_eq!(size("--export-short-edge 1080"), Some(ExportSize::ShortEdge(1080)));
+        assert_eq!(size("--export-width 1920"), Some(ExportSize::Width(1920)));
+        assert_eq!(size("--export-height 600"), Some(ExportSize::Height(600)));
+        assert_eq!(size("--export-fit 1920x1080"), Some(ExportSize::Fit { width: 1920, height: 1080 }));
+        assert_eq!(size("--export-megapixels 12.5"), Some(ExportSize::Megapixels(12.5)));
+        assert_eq!(size("--export-percent 50"), Some(ExportSize::Percent(50.0)));
+        assert_eq!(size("--export-width 10 --export-long-edge 20"), None, "the last size flag wins");
+        assert!(parse("--export-enlarge").unwrap().export_enlarge);
     }
 
     #[test]

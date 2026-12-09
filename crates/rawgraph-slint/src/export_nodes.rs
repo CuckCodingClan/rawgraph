@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rawgraph_batch::{export_node, ExportItem, ExportProgress, ExportReport, ItemStatus};
-use rawgraph_core::{export_spec, CaptureInfo, Catalog, ExportFileFormat, ExportSpec, ExportText, Graph, ImageId, NodeData, NodeId, NodeKind, OutputSpace};
+use rawgraph_core::{export_spec, CaptureInfo, Catalog, ExportFileFormat, ExportSize, ExportSpec, ExportText, Graph, ImageId, NodeData, NodeId, NodeKind, OutputSpace};
 use rawgraph_engine::CancelToken;
 use rawgraph_scopes::DisplayTransform;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -46,17 +46,53 @@ pub const EXR_SPACE_NOTE: &str = "EXR files are linear ACEScg: the colour space 
 pub const NAME_TEMPLATE_HELP: &str = "{name} source name, {index} / {index:04} position, {id} image id, {keywords} last level of each keyword joined with -";
 
 /// Whether parameter `name` of an Export node is left out of the generic rows in the node's current
-/// state (`choice(other)` reads another Choice parameter). Used by `controls::hidden`.
+/// state (`choice(other)` reads another Choice parameter). Used by `controls::hidden`. The size
+/// choice (`EXPORT_SIZES`): 0 Original, 1 Long edge, 2 Percent, 3 Short edge, 4 Width, 5 Height,
+/// 6 Fit inside (Max width + Max height), 7 Megapixels; Allow enlarging shows for all but Original.
 pub fn param_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
     let format = ExportFileFormat::from_index(choice("format"));
+    let size = choice("size");
     match name {
         "quality" => !quality_applies(format),
         "webp_lossless" => format != ExportFileFormat::Webp,
-        "long_edge" => choice("size") != 1,
-        "percent" => choice("size") != 2,
+        "long_edge" => size != 1,
+        "percent" => size != 2,
+        "short_edge" => size != 3,
+        "width" => size != 4,
+        "height" => size != 5,
+        "fit_width" | "fit_height" => size != 6,
+        "megapixels" => size != 7,
+        "enlarge" => size == 0,
         "color_space" | "profile" => !colour_space_applies(format),
         _ => false,
     }
+}
+
+/// The size rule as the node summary and the codec line show it: `2048 px long`, `short 1080 px`,
+/// `W 3000 px`, `H 2000 px`, `fit 3840 × 2160`, `12 MP`, `50 %`; `None` for the original size
+/// (and 100 %).
+pub fn size_label(size: ExportSize) -> Option<String> {
+    use crate::controls::format_value_for as f;
+    match size {
+        ExportSize::Original => None,
+        ExportSize::LongEdge(n) => Some(format!("{n} px long")),
+        ExportSize::ShortEdge(n) => Some(format!("short {n} px")),
+        ExportSize::Width(n) => Some(format!("W {n} px")),
+        ExportSize::Height(n) => Some(format!("H {n} px")),
+        ExportSize::Fit { width, height } => Some(format!("fit {width} \u{d7} {height}")),
+        ExportSize::Megapixels(mp) => Some(format!("{} MP", f(mp, "MP"))),
+        ExportSize::Percent(p) if (p - 100.0).abs() < 1e-3 => None,
+        ExportSize::Percent(p) => Some(format!("{} %", f(p, "%"))),
+    }
+}
+
+/// `Output: 6000 × 4000 px (24 MP)` for a picture of `full` size, or `None` while that is unknown.
+pub fn output_line(full: Option<(u32, u32)>, size: ExportSize, enlarge: bool) -> Option<String> {
+    let (w, h) = full.filter(|(w, h)| *w > 0 && *h > 0)?;
+    let (ow, oh) = rawgraph_batch::target_dims(w, h, size, enlarge);
+    let mp = ow as f64 * oh as f64 / 1e6;
+    let mp = if mp >= 10.0 { format!("{mp:.0}") } else { crate::controls::format_value(((mp * 10.0).round() / 10.0) as f32) };
+    Some(format!("Output: {ow} \u{d7} {oh} px ({mp} MP)"))
 }
 
 /// Why an Export node cannot run, if it cannot (egui `node_blocker` plus the checks of the list).
@@ -259,6 +295,8 @@ struct State {
 
 thread_local! {
     static ST: RefCell<State> = RefCell::new(State { scope: 1, ..State::default() });
+    /// The image provider, for the full size of the selected image (the live Output line of the card).
+    static PROVIDER: RefCell<Option<Arc<crate::provider::Provider>>> = const { RefCell::new(None) };
 }
 
 fn push_card(ui: &MainWindow, app: &App) {
@@ -281,6 +319,9 @@ fn push_card(ui: &MainWindow, app: &App) {
     s.set_card_note(note.into());
     s.set_card_note_warn(warn);
     s.set_card_blocker(blocker.unwrap_or_default().into());
+    // Output size of the selected image (needs its decoded full size; silent while unknown).
+    let full = PROVIDER.with(|p| p.borrow().as_ref().and_then(|p| rawgraph_engine::ImageProvider::full_size(&**p, image)));
+    s.set_card_output(output_line(full, spec.size, spec.enlarge).unwrap_or_default().into());
     s.set_card_shown(true);
 }
 
@@ -455,6 +496,9 @@ fn tick(ui: &MainWindow) {
 }
 
 pub fn wire(ui: &MainWindow, ctx: &Shared) {
+    if let Ok(c) = ctx.try_borrow() {
+        PROVIDER.with(|p| *p.borrow_mut() = Some(c.provider.clone()));
+    }
     let s = ui.global::<ExportNodesState>();
 
     // Controls card: text fields (one undoable graph edit per commit).
@@ -613,6 +657,49 @@ mod tests {
         assert!(!param_hidden("quality", &jpeg) && param_hidden("webp_lossless", &jpeg) && param_hidden("long_edge", &jpeg) && param_hidden("percent", &jpeg));
         let png_long = at(&[("format", 1), ("size", 1)]);
         assert!(param_hidden("quality", &png_long) && !param_hidden("long_edge", &png_long) && !param_hidden("color_space", &png_long));
+        // Each size choice shows exactly its own rows; Allow enlarging shows for every choice but Original.
+        let rows = ["long_edge", "percent", "short_edge", "width", "height", "fit_width", "fit_height", "megapixels"];
+        let shown = |size: usize| -> Vec<&str> {
+            let c = move |n: &str| if n == "size" { size } else { 0 };
+            rows.iter().copied().chain(["enlarge"]).filter(|r| !param_hidden(r, &c)).collect()
+        };
+        assert!(shown(0).is_empty(), "Original: no size rows, no enlarging");
+        assert_eq!(shown(1), ["long_edge", "enlarge"]);
+        assert_eq!(shown(2), ["percent", "enlarge"]);
+        assert_eq!(shown(3), ["short_edge", "enlarge"]);
+        assert_eq!(shown(4), ["width", "enlarge"]);
+        assert_eq!(shown(5), ["height", "enlarge"]);
+        assert_eq!(shown(6), ["fit_width", "fit_height", "enlarge"]);
+        assert_eq!(shown(7), ["megapixels", "enlarge"]);
+    }
+
+    #[test]
+    fn size_lines_name_every_variant() {
+        assert_eq!(size_label(ExportSize::Original), None);
+        assert_eq!(size_label(ExportSize::Percent(100.0)), None);
+        assert_eq!(size_label(ExportSize::LongEdge(2048)).as_deref(), Some("2048 px long"));
+        assert_eq!(size_label(ExportSize::ShortEdge(1080)).as_deref(), Some("short 1080 px"));
+        assert_eq!(size_label(ExportSize::Width(3000)).as_deref(), Some("W 3000 px"));
+        assert_eq!(size_label(ExportSize::Height(2000)).as_deref(), Some("H 2000 px"));
+        assert_eq!(size_label(ExportSize::Fit { width: 3840, height: 2160 }).as_deref(), Some("fit 3840 \u{d7} 2160"));
+        assert_eq!(size_label(ExportSize::Megapixels(12.0)).as_deref(), Some("12 MP"));
+        assert_eq!(size_label(ExportSize::Percent(50.0)).as_deref(), Some("50 %"));
+        assert_eq!(size_label(ExportSize::Percent(33.333)).as_deref(), Some("33.33 %"));
+    }
+
+    #[test]
+    fn the_output_line_uses_the_batch_size_rule() {
+        assert_eq!(output_line(Some((6000, 4000)), ExportSize::Original, false).as_deref(), Some("Output: 6000 \u{d7} 4000 px (24 MP)"));
+        assert_eq!(output_line(Some((6000, 4000)), ExportSize::LongEdge(3000), false).as_deref(), Some("Output: 3000 \u{d7} 2000 px (6 MP)"));
+        assert_eq!(output_line(Some((6000, 4000)), ExportSize::LongEdge(9000), false).as_deref(), Some("Output: 6000 \u{d7} 4000 px (24 MP)"), "never enlarged");
+        assert_eq!(output_line(Some((6000, 4000)), ExportSize::LongEdge(9000), true).as_deref(), Some("Output: 9000 \u{d7} 6000 px (54 MP)"));
+        assert_eq!(output_line(None, ExportSize::Original, false), None, "unknown size: no line");
+        assert_eq!(output_line(Some((0, 0)), ExportSize::Original, false), None);
+    }
+
+    #[test]
+    fn exr_and_webp_rows_follow_the_format() {
+        let at = |pairs: &'static [(&'static str, usize)]| move |n: &str| pairs.iter().find(|(k, _)| *k == n).map_or(0, |(_, v)| *v);
         let exr = at(&[("format", 5), ("size", 2)]);
         assert!(param_hidden("color_space", &exr) && param_hidden("profile", &exr) && !param_hidden("percent", &exr));
         let webp = at(&[("format", 9)]);

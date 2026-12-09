@@ -336,4 +336,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     let logic = ui.global::<EditorLogic>();
     logic.on_pointer_angle(el::pointer_angle);
     logic.on_key_angle(el::key_angle);
+    logic.on_jog_drag(|v, dx, mult, unit, min, max| el::jog_drag(v, dx, mult, &unit, min, max));
+    logic.on_jog_round(|v, unit, min, max| el::jog_round(v, &unit, min, max));
+    logic.on_jog_step(|v, up, unit, min, max| el::jog_step(v, up, &unit, min, max));
 }

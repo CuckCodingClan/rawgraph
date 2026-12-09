@@ -26,6 +26,8 @@ fn build_id() {
         watch_git(&dir);
     }
     let hash = git(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    let hash_full = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    let profile = std::env::var("PROFILE").unwrap_or_default();
     let date = git(&["show", "-s", "--format=%cs", "HEAD"]).unwrap_or_default();
     let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
     let version = month_version(&date).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
@@ -33,6 +35,8 @@ fn build_id() {
     println!("cargo:rustc-env=RAWGRAPH_BUILD_HASH={hash}");
     println!("cargo:rustc-env=RAWGRAPH_BUILD_BRANCH={branch}");
     println!("cargo:rustc-env=RAWGRAPH_BUILD_DATE={date}");
+    println!("cargo:rustc-env=RAWGRAPH_BUILD_HASH_FULL={hash_full}");
+    println!("cargo:rustc-env=RAWGRAPH_BUILD_PROFILE={profile}");
 }
 
 /// `2612.14` for the 14th commit of December 2026 on this branch (first-parent: a merged branch counts once).

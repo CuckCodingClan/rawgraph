@@ -1,0 +1,119 @@
+// About: the identity of this build (src/build_info.rs) as rows with a copy button each, "Copy all" and "Close".
+// Opened from the status bar's build text and from the app menu; src/about.rs fills the state and copies.
+import { Theme } from "types.slint";
+import { ModalCard } from "modal.slint";
+
+export struct AboutField { label: string, value: string }
+
+export global AboutState {
+    in-out property <bool> open;
+    in property <string> version;
+    in property <[AboutField]> fields;
+    // Feedback of the last copy: -1 none, -2 all rows, otherwise the row. `error` stays until the next copy.
+    in property <int> copied: -1;
+    in property <string> error;
+    callback copy(int);
+    callback copy-all();
+}
+
+// A text button that can be reached with Tab and pressed with Enter or Space.
+component AboutButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <length> pad: 24px;
+    callback clicked;
+    height: 28px;
+    min-width: bl.preferred-width + root.pad;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.accent : root.primary ? Theme.accent : Theme.line;
+    background: ba.has-hover ? Theme.hover : transparent;
+    public function focus-me() { fs.focus(); }
+    bl := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.primary || fs.has-focus ? Theme.accent : Theme.text;
+        font-size: Theme.font-m;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    fs := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: true;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    ba := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component AboutDialog inherits Rectangle {
+    // Focus lands on "Copy all" once the dialog exists (the modal card focuses itself in its own `init`, which
+    // runs after the children's, so a one-shot timer does it afterwards).
+    Timer {
+        interval: 30ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            copy-all-btn.focus-me();
+        }
+    }
+    ModalCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        title: "About";
+        card-w: 460px;
+        card-h: 420px;
+        close => { AboutState.open = false; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Text { text: "RawGraph"; color: Theme.text; font-size: 22px; font-weight: 700; vertical-alignment: bottom; }
+            Text { text: AboutState.version; color: Theme.accent; font-size: Theme.font-l; vertical-alignment: bottom; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        VerticalLayout {
+            vertical-stretch: 1;
+            alignment: start;
+            spacing: 2px;
+            for f[i] in AboutState.fields: HorizontalLayout {
+                height: 28px;
+                spacing: Theme.s3;
+                Text { text: f.label; color: Theme.dim; font-size: Theme.font-s; width: 84px; vertical-alignment: center; }
+                Text { text: f.value; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                if AboutState.copied == i || AboutState.copied == -2: Text { text: "Copied"; color: Theme.accent; font-size: Theme.font-xs; vertical-alignment: center; }
+                AboutButton {
+                    text: "⧉";
+                    pad: 12px;
+                    clicked => { AboutState.copy(i); }
+                }
+            }
+        }
+        if AboutState.error != "": Text { text: AboutState.error; color: Theme.warn; font-size: Theme.font-s; wrap: word-wrap; }
+        Rectangle { height: 1px; background: Theme.line; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            alignment: end;
+            copy-all-btn := AboutButton {
+                text: AboutState.copied == -2 ? "Copied" : "Copy all";
+                primary: true;
+                clicked => { AboutState.copy-all(); }
+            }
+            AboutButton {
+                text: "Close";
+                clicked => { AboutState.open = false; }
+            }
+        }
+    }
+}

@@ -112,6 +112,11 @@ pub struct ExportState {
     pub webp_lossless: bool,
     pub full_size: bool,
     pub long_edge: u32,
+    /// A size rule other than full size / long edge (set by the `--export-*` command-line flags);
+    /// wins over `full_size` and `long_edge` when set.
+    pub size_rule: Option<rawgraph_core::ExportSize>,
+    /// Allow the export to be larger than the picture.
+    pub enlarge: bool,
     /// Empty until the user picks one: the default is never a source folder.
     pub out_dir: String,
     pub template: String,
@@ -134,6 +139,8 @@ impl Default for ExportState {
             webp_lossless: false,
             full_size: true,
             long_edge: 2048,
+            size_rule: None,
+            enlarge: false,
             out_dir: String::new(),
             template: "{name}".to_owned(),
             on_conflict: OnConflict::Rename,
@@ -217,7 +224,8 @@ impl ExportState {
                 Fmt::Tiff16 => ExportFormat::Tiff16,
             },
             name_template: self.template.clone(),
-            long_edge: (!self.full_size).then_some(self.long_edge.max(1)),
+            size: self.size_rule.unwrap_or(if self.full_size { rawgraph_core::ExportSize::Original } else { rawgraph_core::ExportSize::LongEdge(self.long_edge.max(1)) }),
+            enlarge: self.enlarge,
             on_conflict: self.on_conflict,
             display: self.display(view),
             generator_view_tone: view.tone.tone_map(),
@@ -670,7 +678,8 @@ pub fn show_dialog(ctx: &egui::Context, area: egui::Rect, st: &mut ExportState, 
             ui.horizontal(|ui| {
                 ui.radio_value(&mut st.full_size, true, "Full");
                 ui.radio_value(&mut st.full_size, false, "Long edge");
-                ui.add_enabled(!st.full_size, egui::DragValue::new(&mut st.long_edge).range(16..=20000).suffix(" px"));
+                ui.add_enabled(!st.full_size, egui::DragValue::new(&mut st.long_edge).range(16..=65535).suffix(" px"));
+                ui.add_enabled(!st.full_size, egui::Checkbox::new(&mut st.enlarge, "Allow enlarging"));
             });
             ui.end_row();
 
@@ -929,12 +938,12 @@ mod tests {
         let mut st = ExportState { out_dir: "C:/out".into(), format: Fmt::Jpeg, quality: 80, full_size: false, long_edge: 1600, ..Default::default() };
         let s = st.settings(&ViewSettings::default()).unwrap();
         assert_eq!(s.format, ExportFormat::Jpeg { quality: 80 });
-        assert_eq!(s.long_edge, Some(1600));
+        assert_eq!(s.size, rawgraph_core::ExportSize::LongEdge(1600));
         assert_eq!(s.out_dir, PathBuf::from("C:/out"));
         st.full_size = true;
         st.format = Fmt::Exr;
         let s = st.settings(&ViewSettings::default()).unwrap();
-        assert_eq!((s.format, s.long_edge), (ExportFormat::Exr, None));
+        assert_eq!((s.format, s.size), (ExportFormat::Exr, rawgraph_core::ExportSize::Original));
     }
 
     #[test]

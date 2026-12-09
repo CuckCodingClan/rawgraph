@@ -15,6 +15,7 @@ import { StatusBar, StatusState } from "statusbar.slint";
 import { SettingsWindow, SettingsState } from "settings.slint";
 import { RunExportWindow, ExportNodesState, ExportRow } from "export_nodes.slint";
 import { ShortcutsWindow, ShortcutsState, ShortcutRow } from "shortcuts.slint";
+import { AboutDialog, AboutState, AboutField } from "about.slint";
 import { ExportWindow, ExportReportWindow, ExportUi, ReportLine } from "export.slint";
 import { WorkspaceState, WorkspaceRow, SaveWorkspaceDialog, ManageWorkspacesDialog, ScopesWindow, ViewerWindow } from "workspace_dialogs.slint";
 import { XmpWindow, XmpBanner, XmpUi, RelinkMismatchWindow, RelinkFolderWindow, RelinkUi, RecoveryWindow, RecoveryUi, UnfinishedWindow, UnfinishedUi, HistoryWindow, HistoryUi, LibRow, RecoveryRow, HistoryRow } from "library_dialogs.slint";
@@ -37,7 +38,7 @@ import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
 export { MetaNodeState, MetaEditRow }
-export { FeedMonitor, TitleState, WorkspaceState, MenuRow, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey, TimelineState, TmCell, TmGap, TmKey, TmTick }
+export { FeedMonitor, TitleState, WorkspaceState, MenuRow, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, AboutState, AboutField, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey, TimelineState, TmCell, TmGap, TmKey, TmTick }
 
 // Heights of the right column's panels (filled by `distribute-right`) and of the left column's (`split-left`);
 // both are implemented in src/layout.rs. (`FeedMonitor` lives in ui/titlebar.slint.)
@@ -530,6 +531,8 @@ export component MainWindow inherits Window {
     // View > Settings, Help > Shortcuts (ui/settings.slint, ui/shortcuts.slint)
     if SettingsState.open: SettingsWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     if ShortcutsState.open: ShortcutsWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    // Status bar build text, app menu > About RawGraph (ui/about.slint, src/about.rs)
+    if AboutState.open: AboutDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
     // File > Export… and its report (ui/export.slint, src/export.rs)
     if ExportUi.open: ExportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     if ExportUi.report-open: ExportReportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }

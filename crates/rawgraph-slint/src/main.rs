@@ -1,3 +1,4 @@
+mod about;
 mod app;
 mod aux_window;
 mod build_info;
@@ -22,6 +23,7 @@ mod editor_logic;
 mod editors;
 mod edited_thumbs;
 mod export_nodes;
+mod drop_ghost;
 mod file_drop;
 mod folder_sync;
 mod gallery;
@@ -1045,6 +1047,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     projects::install(&ui, &ctx, &path, app_thumb_cache.clone());
     settings::install(&ui, &ctx, &path, app_thumb_cache);
     shortcuts::install(&ui);
+    about::install(&ui);
     titlebar::install(&ui);
     compare::install(&ui);
     statusbar::install(&ui, &ctx);

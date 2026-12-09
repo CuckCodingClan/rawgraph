@@ -22,7 +22,8 @@ pub use crate::capture::path_in_folder;
 use crate::capture::{name_key, CaptureInfo, Measure};
 use crate::color::OUTPUT_SPACES;
 use crate::export::{
-    ExportText, EXPORT_COLLISIONS, EXPORT_FORMATS, EXPORT_LONG_EDGE_MAX, EXPORT_LONG_EDGE_MIN, EXPORT_SIZES,
+    ExportText, EXPORT_COLLISIONS, EXPORT_FORMATS, EXPORT_MP_MAX, EXPORT_MP_MIN, EXPORT_PERCENT_MAX, EXPORT_PX_MAX,
+    EXPORT_PX_MIN, EXPORT_SIZES,
     MAX_EXPORT_TEXT_CHARS,
 };
 use crate::layer::{layer_of_param, layer_param_spec, LayerId, DEFAULT_LAYERS, LAYER_MODES};
@@ -609,8 +610,8 @@ const EXPORT_PARAMS: &[ParamSpec] = &[
     p("quality", "Quality", "", 1.0, 100.0, 92.0),
     toggle("webp_lossless", "WebP lossless", false),
     choice("size", "Size", EXPORT_SIZE_OPTIONS, 0),
-    plog("long_edge", "Long edge", "px", EXPORT_LONG_EDGE_MIN as f32, EXPORT_LONG_EDGE_MAX as f32, 2048.0),
-    p("percent", "Percent", "%", 1.0, 100.0, 100.0),
+    plog("long_edge", "Long edge", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2048.0),
+    plog("percent", "Percent", "%", 1.0, EXPORT_PERCENT_MAX, 100.0),
     choice("color_space", "Colour space", OUTPUT_SPACE_OPTIONS, 0),
     toggle("profile", "Embed colour profile", true),
     choice("collision", "If the file exists", EXPORT_COLLISION_OPTIONS, 0),
@@ -621,6 +622,14 @@ const EXPORT_PARAMS: &[ParamSpec] = &[
     toggle("meta_author", "Author", true),
     toggle("meta_software", "Software", true),
     toggle("meta_keywords", "Keywords", true),
+    // Appended: the other size variants (choices 3..=7) and enlarging.
+    plog("short_edge", "Short edge", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2048.0),
+    plog("width", "Width", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 3000.0),
+    plog("height", "Height", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2000.0),
+    plog("fit_width", "Max width", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 3840.0),
+    plog("fit_height", "Max height", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2160.0),
+    plog("megapixels", "Megapixels", "MP", EXPORT_MP_MIN, EXPORT_MP_MAX, 12.0),
+    toggle("enlarge", "Allow enlarging", false),
 ];
 /// How the picture meets the camera frame when the aspect ratios differ.
 pub const VCAM_FIT_OPTIONS: &[&str] = &["Fit (bars)", "Fill (crop)"];

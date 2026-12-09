@@ -379,9 +379,9 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::titlebar::toggle_fullscreen(ui);
         return;
     }
-    // About shows the build; it needs no project.
+    // About opens the build dialog; it needs no project (nor the context).
     if action == Action::About {
-        ui.set_status(format!("{} · Slint frontend", crate::build_info::long()).into());
+        crate::about::open(ui);
         return;
     }
     // Quitting while a rename runs: it is stopped first, the application is quit by the next request.
@@ -573,6 +573,13 @@ mod tests {
         for m in MENUS.iter().skip(1) {
             assert!(m.items.iter().all(|i| !matches!(i.id, "help.about" | "help.shortcuts" | "view.settings" | "file.quit")), "{} still lists one", m.title);
         }
+    }
+
+    #[test]
+    fn about_is_an_enabled_app_menu_action_that_needs_no_project() {
+        let item = MENUS[0].items.iter().find(|i| i.id == "help.about").expect("About item");
+        assert_eq!(item.kind, Kind::Action);
+        assert_eq!(parse("help.about"), Some(Action::About));
     }
 
     #[test]

@@ -194,11 +194,7 @@ component SourceCard inherits Rectangle {
                 clicked => { ControlsState.source-open-folder(); }
             }
         }
-        if ControlsState.source-path != "" && path-touch.has-hover: Text {
-            text: "Click to open in " + ControlsState.file-manager;
-            color: Theme.dim;
-            font-size: 0.75rem;
-        }
+        // No hint line under the path: it pushed the rows below down on hover (board task t_fba716e3).
         Text { text: ControlsState.source-count; color: #82beaf; font-size: 0.85rem; }
         HorizontalLayout {
             spacing: 0.7rem;
@@ -496,6 +492,7 @@ export component Controls inherits Rectangle {
                     choices: ControlsState.publish-choices;
                     picked(i) => { ControlsState.publish-picked(i); }
                 }
+                if ExportNodesState.card-shown && ExportNodesState.card-output != "": Text { text: ExportNodesState.card-output; color: Theme.dim; font-size: 0.85rem; overflow: elide; }
                 if ExportNodesState.card-shown: ExportCard { }
                 if MetaNodeState.card-shown && !root.group-shown: MetaNodeCard { }
                 if TimelapseState.card-shown && !root.group-shown: TimelapseCard { }

@@ -185,6 +185,7 @@ fn node_summary(n: &rawgraph_core::Node) -> String {
                 ParamKind::Choice(opts) => format!("{} {}", s.label, opts.get(v.round().max(0.0) as usize).copied().unwrap_or("?")),
                 ParamKind::Toggle => format!("{} {}", s.label, if v >= 0.5 { "on" } else { "off" }),
                 ParamKind::Continuous if s.min < 0.0 => format!("{} {v:+.2}{}", s.label, unit),
+                ParamKind::Continuous if matches!(s.unit, "%" | "px") => format!("{} {}{}", s.label, crate::controls::format_value_for(v, s.unit), unit),
                 ParamKind::Continuous => format!("{} {}{}", s.label, compact(v), unit),
             }
         })
