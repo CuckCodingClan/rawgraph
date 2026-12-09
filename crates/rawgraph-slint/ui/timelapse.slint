@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, ParamItem } from "types.slint";
 import { RgDropdown } from "dropdown.slint";
 import { ParamView, RgSwitch, TextButton } from "node_sections.slint";
+import { DiamondMark } from "widgets.slint";
 
 // Timelapse UI: the exposure graph panel (View > Exposure graph), the Timelapse editor card of the
 // Controls column and the reference-area overlay of the viewer. Pure views: Rust (src/timelapse.rs,
@@ -178,8 +179,8 @@ export component TimelapseCard inherits Rectangle {
             spacing: 0.3rem;
             TextButton { text: TimelapseState.here-key ? "Keyframe set" : "Set (1)"; enabled: TimelapseState.can-key && !TimelapseState.here-key; clicked => { TimelapseState.key-set(); } }
             TextButton { text: "Remove (0)"; enabled: TimelapseState.can-key && TimelapseState.here-key; clicked => { TimelapseState.key-remove(); } }
-            TextButton { text: "\u{25c0}"; clicked => { TimelapseState.key-prev(); } }
-            TextButton { text: "\u{25b6}"; clicked => { TimelapseState.key-next(); } }
+            TextButton { text: "Previous"; clicked => { TimelapseState.key-prev(); } }
+            TextButton { text: "Next"; clicked => { TimelapseState.key-next(); } }
         }
         Text { text: "Keys 1 and 0 set and remove; Ctrl+Up / Down jump to the previous / next keyframe."; color: Theme.dim; font-size: 0.75rem; wrap: word-wrap; }
         if TimelapseState.keys.length > 0: Rectangle {
@@ -576,8 +577,27 @@ export component ExposureGraphPanel inherits Rectangle {
                 lt := TouchArea { enabled: l.available; clicked => { TimelapseState.toggle-curve(i); } }
             }
             Rectangle { height: 6px; }
-            Text { text: "\u{25c6} keyframe   \u{25c7} suggested"; color: Theme.dim; font-size: 11px; }
-            Text { text: "| exposure jump   \u{2588} gap"; color: Theme.dim; font-size: 11px; }
+            // Marker key, drawn like the plot draws them (the UI font has no diamond or block glyphs).
+            HorizontalLayout {
+                height: 14px;
+                spacing: 4px;
+                alignment: start;
+                Rectangle { width: 10px; DiamondMark { x: 0px; y: 2px; tint: #000000; fill-color: #ffffff; } }
+                Text { text: "keyframe"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                Rectangle { width: 8px; }
+                Rectangle { width: 10px; DiamondMark { x: 0px; y: 2px; tint: #f0d050; } }
+                Text { text: "suggested"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                height: 14px;
+                spacing: 4px;
+                alignment: start;
+                Rectangle { width: 10px; Rectangle { x: 4px; y: 1px; width: 1px; height: 12px; background: #e05050c0; } }
+                Text { text: "exposure jump"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                Rectangle { width: 8px; }
+                Rectangle { width: 10px; Rectangle { x: 0px; y: 2px; width: 10px; height: 10px; background: #e0b04060; } }
+                Text { text: "gap"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+            }
         }
         Text {
             x: root.gutter;

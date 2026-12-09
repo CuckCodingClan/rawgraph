@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "types.slint";
+import { CheckMark, Icons, RgIcon } from "widgets.slint";
 
 // depth: indent level; count: "3 of 5" (empty for one image); dim: only exists as a parent path.
 export struct KeywordRow { path: string, name: string, depth: int, count: string, dim: bool }
@@ -27,15 +28,29 @@ export global KeywordsState {
     callback rename(string, string);
 }
 
+// `icon` / `check`: drawn instead of the text (the UI font has no U+270E / U+2713 glyphs); give those a `tip`.
 component SmallButton inherits Rectangle {
     in property <string> text;
     in property <string> tip;
+    in property <image> icon;
+    in property <bool> check: false;
     callback clicked;
     height: 18px;
     min-width: 18px;
     border-radius: 4px;
     background: ta.has-hover ? Theme.line : transparent;
-    Text { text: root.text; color: Theme.dim; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+    accessible-role: button;
+    accessible-label: root.tip != "" ? root.tip : root.text;
+    if root.text != "": Text { text: root.text; color: Theme.dim; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+    if root.check: CheckMark { x: (parent.width - 10px) / 2; y: (parent.height - 10px) / 2; tint: ta.has-hover ? Theme.text : Theme.dim; }
+    if root.text == "" && !root.check: RgIcon {
+        x: (parent.width - 12px) / 2;
+        y: (parent.height - 12px) / 2;
+        width: 12px;
+        height: 12px;
+        source: root.icon;
+        tint: ta.has-hover ? Theme.text : Theme.dim;
+    }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -137,7 +152,7 @@ export component KeywordsSection inherits Rectangle {
                     Rectangle { width: r.depth * 14px; }
                     Text { text: r.name; color: r.dim ? Theme.dim : Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     if r.count != "": Text { text: r.count; color: Theme.dim; font-size: 10.5px; vertical-alignment: center; }
-                    SmallButton { text: "✎"; clicked => { KeywordsState.rename-from = r.path; KeywordsState.rename-to = r.path; } }
+                    SmallButton { icon: Icons.edit; tip: "Rename keyword"; clicked => { KeywordsState.rename-from = r.path; KeywordsState.rename-to = r.path; } }
                     if !r.dim: SmallButton { text: "−"; clicked => { KeywordsState.remove-exact(r.path); } }
                     SmallButton { text: "×"; clicked => { KeywordsState.remove(r.path); } }
                 }
@@ -170,7 +185,7 @@ export component KeywordsSection inherits Rectangle {
                     init => { self.focus(); self.select-all(); }
                 }
             }
-            SmallButton { text: "✓"; clicked => { KeywordsState.rename(KeywordsState.rename-from, KeywordsState.rename-to); KeywordsState.rename-from = ""; } }
+            SmallButton { check: true; tip: "Rename"; clicked => { KeywordsState.rename(KeywordsState.rename-from, KeywordsState.rename-to); KeywordsState.rename-from = ""; } }
             SmallButton { text: "×"; clicked => { KeywordsState.rename-from = ""; } }
         }
         if KeywordsState.note != "": Text { height: 16px; text: KeywordsState.note; color: Theme.dim; font-size: 11px; overflow: elide; vertical-alignment: center; }

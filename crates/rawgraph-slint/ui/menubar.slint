@@ -6,7 +6,9 @@
 // switch the menu.
 import { Theme } from "types.slint";
 
-export struct TopMenuItem { id: string, label: string, shortcut: string, enabled: bool, separator: bool, check: bool }
+// `marked`: a dynamic entry that is the current choice (active workspace, display in use); drawn with the
+// same dot as a checked panel toggle (never a check-mark glyph: the UI font has none).
+export struct TopMenuItem { id: string, label: string, shortcut: string, enabled: bool, separator: bool, check: bool, marked: bool }
 // `height`: dropdown height in px (src/menu.rs sums the rows).
 export struct TopMenu { title: string, entries: [TopMenuItem], height: length }
 
@@ -29,7 +31,7 @@ component MenuRow inherits Rectangle {
         height: 6px;
         border-radius: 3px;
         background: Theme.accent;
-        visible: root.entry.check && root.checked;
+        visible: (root.entry.check && root.checked) || root.entry.marked;
     }
     HorizontalLayout {
         padding-left: 24px;

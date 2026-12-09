@@ -1,4 +1,5 @@
 import { Theme } from "types.slint";
+import { Icons, RgIcon } from "widgets.slint";
 
 // State of the crop tool (src/crop.rs). Pointer events arrive in viewer points together with the
 // rectangle the photo is drawn in (`ix, iy, iw, ih`), so the Rust side never needs zoom, pan or fit.
@@ -273,14 +274,13 @@ export component CropOverlay inherits Rectangle {
                         vertical-alignment: center;
                         overflow: elide;
                     }
-                    Text {
+                    RgIcon {
                         x: parent.width - 16px;
+                        y: (parent.height - 12px) / 2;
                         width: 12px;
-                        text: "▾";
-                        color: Theme.dim;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                        horizontal-alignment: center;
+                        height: 12px;
+                        source: Icons.chevron-down;
+                        tint: Theme.dim;
                     }
                 }
                 aspect-ta := TouchArea { clicked => { aspect-pop.show(); } }
