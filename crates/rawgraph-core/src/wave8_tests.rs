@@ -559,7 +559,7 @@ fn layer_node_shape() {
             blend.kind,
             ParamKind::Choice(&[
                 "Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference",
-                "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion",
+                "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion", "Grain Merge",
             ])
         );
         let op = k.param_spec(&format!("l{i}_opacity")).unwrap();
@@ -1013,7 +1013,7 @@ fn lens_auto_usable_needs_an_uncropped_path_to_a_source() {
         vec![NodeKind::Develop],
         vec![NodeKind::Exposure, NodeKind::HueSaturation, NodeKind::Blur],
         vec![NodeKind::MetadataFilter, NodeKind::MetadataSplit, NodeKind::Merge],
-        vec![NodeKind::Vignette, NodeKind::Sharpen, NodeKind::Clarity, NodeKind::PointCurve],
+        vec![NodeKind::Sharpen, NodeKind::Clarity, NodeKind::PointCurve],
     ] {
         let (g, lens) = lens_chain(&chain);
         assert!(g.lens_auto_usable(lens), "{chain:?}");
@@ -1709,7 +1709,7 @@ fn new_kinds_are_in_every_list_and_round_trip() {
     for kind in [NodeKind::Layer, NodeKind::Export] {
         assert!(NodeKind::ALL.contains(&kind));
     }
-    assert_eq!(NodeKind::ALL.len(), 37);
+    assert_eq!(NodeKind::ALL.len(), 35);
     let mut seen = std::collections::HashSet::new();
     for kind in NodeKind::ALL {
         assert!(seen.insert(kind), "{kind:?} listed twice");

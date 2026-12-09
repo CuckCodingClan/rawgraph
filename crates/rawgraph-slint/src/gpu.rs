@@ -241,7 +241,6 @@ fn point_op(op: &TailOp) -> Option<PointOp> {
         }
         TailOp::PointCurve { points, channel } => PointOp::PointCurve { points: points.clone(), channel: *channel },
         TailOp::HueSaturation { bands } => PointOp::HueSaturation { bands: *bands },
-        TailOp::Vignette { amount, midpoint, feather } => PointOp::Vignette { amount: *amount, midpoint: *midpoint, feather: *feather },
         TailOp::WhitesBlacks { whites, blacks } => PointOp::WhitesBlacks { whites: *whites, blacks: *blacks },
         TailOp::Vibrance(a) => PointOp::Vibrance(*a),
         TailOp::Lut { lut, space, strength } => PointOp::Lut { lut: Arc::clone(lut), space: *space, strength: *strength },

@@ -72,7 +72,6 @@ fn point_op(op: &TailOp) -> Option<PointOp> {
         }
         TailOp::PointCurve { points, channel } => PointOp::PointCurve { points: points.clone(), channel: *channel },
         TailOp::HueSaturation { bands } => PointOp::HueSaturation { bands: *bands },
-        TailOp::Vignette { amount, midpoint, feather } => PointOp::Vignette { amount: *amount, midpoint: *midpoint, feather: *feather },
         TailOp::WhitesBlacks { whites, blacks } => PointOp::WhitesBlacks { whites: *whites, blacks: *blacks },
         TailOp::Vibrance(a) => PointOp::Vibrance(*a),
         TailOp::Lut { lut, space, strength } => PointOp::Lut { lut: Arc::clone(lut), space: *space, strength: *strength },
@@ -688,7 +687,6 @@ mod tests {
             TailOp::ToneCurve { shadows: 0.1, darks: -0.2, lights: 0.3, highlights: -0.4 },
             TailOp::PointCurve { points: pts.clone(), channel: 2 },
             TailOp::HueSaturation { bands },
-            TailOp::Vignette { amount: -0.5, midpoint: 0.4, feather: 0.6 },
         ];
         assert_eq!(
             point_ops(&ops),
@@ -702,7 +700,6 @@ mod tests {
                 PointOp::ToneCurve { shadows: 0.1, darks: -0.2, lights: 0.3, highlights: -0.4 },
                 PointOp::PointCurve { points: pts, channel: 2 },
                 PointOp::HueSaturation { bands },
-                PointOp::Vignette { amount: -0.5, midpoint: 0.4, feather: 0.6 },
             ]
         );
         // Every single variant on its own, so a wrong arm cannot hide behind a right neighbour.

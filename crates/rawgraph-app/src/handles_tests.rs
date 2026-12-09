@@ -6,7 +6,7 @@ use crate::render::Frame;
 use crate::tools::Tools;
 use crate::viewer::Viewer;
 use eframe::egui::Event;
-use rawgraph_core::{ImageBuf, Mode};
+use rawgraph_core::ImageBuf;
 use rawgraph_core::Graph;
 use std::sync::Arc;
 
@@ -320,7 +320,7 @@ fn a_gradient_feeding_two_controls_edits_on_a_node_pinned_further_down() {
     g.connect(src, develop, 0).unwrap();
     let unrelated = g.add_node(NodeKind::Exposure, [0.0; 2]);
     g.connect(src, unrelated, 0).unwrap();
-    let after = g.add_node(NodeKind::Vignette, [0.0; 2]);
+    let after = g.add_node(NodeKind::Contrast, [0.0; 2]);
     g.connect(develop, after, 0).unwrap();
     let a = g.expose_parameter(unrelated, "ev", rawgraph_core::PortType::Images).unwrap();
     g.connect(v.node, unrelated, a).unwrap();
@@ -335,49 +335,6 @@ fn a_gradient_feeding_two_controls_edits_on_a_node_pinned_further_down() {
     v.drag_screen(centre, centre + Vec2::new(60.0, 40.0));
     assert_ne!(gradient(&v).center, before.center, "the centre handle moved the gradient");
     assert_eq!(v.s.viewed_node, Some(after));
-}
-
-#[test]
-fn individual_mode_writes_every_selected_image_and_no_other() {
-    let mut v = View::new(NodeKind::Vignette);
-    v.s.set_mode(v.node, Mode::Individual);
-    v.s.refresh_visible();
-    let ids = v.s.visible().to_vec();
-    let (a, b, c, other) = (IMG, ids[1], ids[2], ids[3]);
-    assert_eq!(a, ids[0]);
-    v.s.click_image(c, false, false, &ids);
-    v.s.click_image(b, true, false, &ids);
-    v.s.click_image(a, true, false, &ids);
-    assert_eq!(v.s.selected, Some(a));
-    v.set("amount", -0.5);
-    v.history = History::new(&v.s.project.graph);
-    v.steps = 0;
-    let knob = v.at(logic::vignette_knob(0.5, [FRAME_W as f32, FRAME_H as f32], true));
-    v.drag_screen(knob, v.at(logic::vignette_knob(0.7, [FRAME_W as f32, FRAME_H as f32], true)));
-    let n = v.s.project.graph.node(v.node).unwrap();
-    let mid = n.param("midpoint", a);
-    assert!((mid - 0.7).abs() < 0.02, "midpoint follows the ring: {mid}");
-    assert_eq!(n.param("midpoint", b), mid, "a selected image follows");
-    assert_eq!(n.param("midpoint", c), mid, "a selected image follows");
-    assert_eq!(n.param("midpoint", other), 0.5, "an unselected image keeps its value");
-    assert_eq!(n.param("feather", a), 0.5, "the midpoint ring leaves the feather alone");
-    assert_eq!(v.steps, 1, "one undo step for the drag");
-    // A double-click on the ring resets it for the same images.
-    v.double_click(v.at(logic::vignette_knob(mid, [FRAME_W as f32, FRAME_H as f32], true)));
-    let n = v.s.project.graph.node(v.node).unwrap();
-    assert_eq!((n.param("midpoint", a), n.param("midpoint", b), n.param("midpoint", c)), (0.5, 0.5, 0.5));
-}
-
-#[test]
-fn feather_ring_sets_the_feather_and_double_click_resets_it() {
-    let mut v = View::new(NodeKind::Vignette);
-    let size = [FRAME_W as f32, FRAME_H as f32];
-    let outer = v.at(logic::vignette_knob(0.75, size, false));
-    v.drag_screen(outer, v.at(logic::vignette_knob(0.9, size, false)));
-    assert!((v.param("feather") - 0.8).abs() < 0.02, "{}", v.param("feather"));
-    assert_eq!(v.param("midpoint"), 0.5);
-    v.double_click(v.at(logic::vignette_knob(0.9, size, false)));
-    assert_eq!(v.param("feather"), 0.5);
 }
 
 #[test]

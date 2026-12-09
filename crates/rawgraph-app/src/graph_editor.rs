@@ -1123,6 +1123,16 @@ impl GraphEditor {
                         actions.push(Action::AddDevelopPreset(menu_pos));
                         ui.close();
                     }
+                    if group == "Effects" {
+                        if ui.button("Grain preset group").clicked() {
+                            actions.push(Action::AddGrainPreset(menu_pos));
+                            ui.close();
+                        }
+                        if ui.button("Vignette preset group").clicked() {
+                            actions.push(Action::AddVignettePreset(menu_pos));
+                            ui.close();
+                        }
+                    }
                     for kind in kinds {
                         if ui.button(kind.label()).clicked() {
                             actions.push(Action::Add(kind, menu_pos));
@@ -1482,6 +1492,21 @@ impl GraphEditor {
         #[cfg(test)] record_port_control(&_badge, id, "mode");
     }
 
+    /// Inserts a built-in preset group at `pos` (inside the open group), selected; nothing changes on error.
+    fn add_preset_group(&mut self, session: &mut Session, status: &mut Status, preset: Result<rawgraph_core::graph::MacroFile, rawgraph_core::GraphError>, pos: [f32; 2]) {
+        let mut graph = session.project.graph.clone();
+        match preset.and_then(|preset| graph.insert_macro(&preset, pos)) {
+            Ok(id) => {
+                let adopted = if let Some(open) = self.groups.level() { graph.adopt(open, &[id]) } else { Ok(()) };
+                match adopted {
+                    Ok(()) => { session.project.graph = graph; session.set_node_selection(NodeSelection::single(id)); }
+                    Err(e) => status.error(e.to_string()),
+                }
+            }
+            Err(e) => status.error(e.to_string()),
+        }
+    }
+
     fn apply(&mut self, actions: Vec<Action>, session: &mut Session, status: &mut Status) {
         for a in actions {
             match a {
@@ -1542,20 +1567,9 @@ impl GraphEditor {
                     }
                     session.set_node_selection(NodeSelection::single(id));
                 }
-                Action::AddDevelopPreset(pos) => {
-                    let mut graph = session.project.graph.clone();
-                    let result = rawgraph_core::graph::develop_preset().and_then(|preset| graph.insert_macro(&preset, pos));
-                    match result {
-                        Ok(id) => {
-                            let adopted = if let Some(open) = self.groups.level() { graph.adopt(open, &[id]) } else { Ok(()) };
-                            match adopted {
-                                Ok(()) => { session.project.graph = graph; session.set_node_selection(NodeSelection::single(id)); }
-                                Err(e) => status.error(e.to_string()),
-                            }
-                        }
-                        Err(e) => status.error(e.to_string()),
-                    }
-                }
+                Action::AddDevelopPreset(pos) => self.add_preset_group(session, status, rawgraph_core::graph::develop_preset(), pos),
+                Action::AddGrainPreset(pos) => self.add_preset_group(session, status, rawgraph_core::graph::grain_preset(), pos),
+                Action::AddVignettePreset(pos) => self.add_preset_group(session, status, rawgraph_core::graph::vignette_preset(), pos),
                 Action::AddHdrPanorama(pos) => {
                     let (hdr, pano) = insert_hdr_panorama(&mut session.project.graph, pos);
                     let mut sel = NodeSelection::single(hdr);
@@ -1699,6 +1713,8 @@ enum Action {
     GroupColor(NodeId, Option<[u8; 3]>),
     Add(NodeKind, [f32; 2]),
     AddDevelopPreset([f32; 2]),
+    AddGrainPreset([f32; 2]),
+    AddVignettePreset([f32; 2]),
     /// HDR Merge followed by Panorama, connected.
     AddHdrPanorama([f32; 2]),
     View(NodeId),
@@ -2747,7 +2763,7 @@ mod tests {
             assert_eq!(n, usize::from(kind != NodeKind::Output), "{kind:?}");
         }
         assert_eq!(group_of(NodeKind::Merge), "Collection");
-        assert!(groups.iter().any(|(g, ks)| *g == "Effects" && ks.contains(&NodeKind::Grain)));
+        assert!(groups.iter().any(|(g, ks)| *g == "Effects" && ks.contains(&NodeKind::PixelSort)));
     }
 
     #[test]

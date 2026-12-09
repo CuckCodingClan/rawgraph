@@ -46,6 +46,8 @@ pub fn show(ui: &mut egui::Ui, session: &mut Session, id: NodeId) {
                     edit_row(ui, session, id, i, &p.label, p.node, Some(param), def.published.len(), &mut action, |ui, _| {
                         ui.label(RichText::new(kind.label()).weak().small());
                     });
+                } else if p.is_mapped() {
+                    mapped_widget(ui, session, p, image);
                 } else {
                     inspector::param_widget_labeled(ui, session, p.node, spec, image, &p.label);
                 }
@@ -141,6 +143,22 @@ fn apply(session: &mut Session, group: NodeId, a: EditAction) -> Option<String> 
         EditAction::RemovePort(port) => g.remove_group_port(group, true, port),
     };
     result.err().map(|e| e.to_string())
+}
+
+/// A mapped published control (own range, fan-out): a slider over the control's range whose value
+/// is read back from the targets and written to all of them through their maps.
+fn mapped_widget(ui: &mut egui::Ui, session: &mut Session, p: &rawgraph_core::graph::Published, image: rawgraph_core::ImageId) {
+    let g = &session.project.graph;
+    let Some((lo, hi, _)) = g.published_range(p) else { return };
+    let current = g.published_value(p, image).unwrap_or(0.0);
+    let mut value = current;
+    ui.add(egui::Slider::new(&mut value, lo..=hi).text(&p.label));
+    if (value - current).abs() > f32::EPSILON {
+        let targets = session.edit_targets(p.node, image);
+        for t in targets {
+            session.project.graph.set_published_value(p, t, value);
+        }
+    }
 }
 
 /// One published node: a collapsible section with the node's own Controls. The header carries the
