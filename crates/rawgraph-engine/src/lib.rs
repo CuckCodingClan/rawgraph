@@ -1520,6 +1520,12 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
             hasher.write_u8(5);
             path.hash(hasher);
         }
+        Some(NodeData::SourceSet { folder, excluded, extra }) => {
+            hasher.write_u8(20);
+            folder.hash(hasher);
+            excluded.hash(hasher);
+            extra.hash(hasher);
+        }
         Some(NodeData::LutFile(path)) => {
             hasher.write_u8(8);
             path.hash(hasher);
