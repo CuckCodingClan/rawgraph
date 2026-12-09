@@ -25,6 +25,7 @@ mod lens;
 mod meta;
 mod full_exif;
 mod full_iptc;
+mod full_xmp;
 pub use full_exif::FullExif;
 mod webp_icc;
 mod orient;
@@ -41,7 +42,7 @@ pub fn decode_heic8(bytes: &[u8]) -> Result<HeicImage, IoError> {
     heic::decode(bytes)
 }
 pub use webp_icc::webp_icc_profile;
-pub use xmp::jpeg_embeddable_keywords;
+pub use xmp::{jpeg_dropped_xmp_properties, jpeg_embeddable_keywords};
 pub use meta::{read_export_metadata, read_full_export_metadata, read_xmp_packet, ExportMetadata, GpsInfo};
 mod inspect_metadata;
 pub use inspect_metadata::{inspect_metadata, read_all_metadata, InspectedMetadata, MetadataField};

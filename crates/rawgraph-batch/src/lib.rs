@@ -840,12 +840,18 @@ fn run_item(ctx: &Ctx, ev: &mut Evaluator, provider: &CatalogProvider, job: &Job
         build_metadata(&item.source, settings, &item.keywords, &edits, warnings)
     };
     if let (Some(m), ExportFormat::Jpeg { .. }) = (metadata.as_mut(), settings.format) {
-        // A JPEG XMP segment holds about 64 KB: the keywords that do not fit are left out and reported.
-        let total = rawgraph_core::keywords::normalize_keywords(&m.keywords).len();
-        let fit = rawgraph_io::jpeg_embeddable_keywords(&m.keywords);
-        if fit.len() < total {
-            warnings.push(format!("{} keywords not embedded (JPEG XMP limit)", total - fit.len()));
-            m.keywords = fit;
+        if let Some(dropped) = rawgraph_io::jpeg_dropped_xmp_properties(m) {
+            if dropped != 0 {
+                warnings.push(format!("{dropped} XMP properties not embedded (JPEG XMP limit)"));
+            }
+        } else {
+            // Legacy keyword-only packets keep the longest fitting prefix.
+            let total = rawgraph_core::keywords::normalize_keywords(&m.keywords).len();
+            let fit = rawgraph_io::jpeg_embeddable_keywords(&m.keywords);
+            if fit.len() < total {
+                warnings.push(format!("{} keywords not embedded (JPEG XMP limit)", total - fit.len()));
+                m.keywords = fit;
+            }
         }
     }
 

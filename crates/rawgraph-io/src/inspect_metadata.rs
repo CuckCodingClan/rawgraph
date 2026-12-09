@@ -6,7 +6,13 @@ mod raw_format;
 
 const MAX_FIELDS: usize = 4096;
 const MAX_VALUE: usize = 2048;
-const MAX_SIDECAR: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_SIDECAR: u64 = 4 * 1024 * 1024;
+
+pub(crate) fn xmp_sidecars(path: &Path) -> [std::path::PathBuf; 2] {
+    let mut appended = path.as_os_str().to_os_string();
+    appended.push(".xmp");
+    [path.with_extension("xmp"), std::path::PathBuf::from(appended)]
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MetadataField { pub group: String, pub name: String, pub value: String }
@@ -107,11 +113,7 @@ pub fn inspect_metadata(path: &Path) -> InspectedMetadata {
     }
     if let Some(packet) = crate::read_xmp_packet(path) { parse_xmp(&mut out, "Embedded XMP", &packet); }
     else { out.notices.push("Embedded XMP: absent or unsupported container".into()); }
-    let sidecar = path.with_extension("xmp");
-    let mut appended = path.as_os_str().to_os_string();
-    appended.push(".xmp");
-    let appended = std::path::PathBuf::from(appended);
-    for sidecar in [sidecar, appended] {
+    for sidecar in xmp_sidecars(path) {
     match File::open(&sidecar) {
         Ok(f) => {
             let mut bytes = Vec::new();

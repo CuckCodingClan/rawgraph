@@ -14,6 +14,7 @@ pub(crate) use edit::is_exif_key;
 pub struct FullExif {
     pub(crate) fields: Vec<ExifField>,
     pub(crate) iptc: crate::full_iptc::Iptc,
+    pub(crate) xmp: crate::full_xmp::Xmp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -61,7 +61,7 @@ pub struct ExportMetadata {
     /// Keywords, written as an XMP packet (`dc:subject` and `lr:hierarchicalSubject`) into JPEG, PNG,
     /// TIFF and WebP files. The EXIF block does not carry them.
     pub keywords: Vec<String>,
-    /// Typed EXIF from an upstream Metadata node. Takes precedence over the reduced EXIF fields.
+    /// Full Metadata-node passthrough payload (typed EXIF, IPTC and XMP).
     pub full: Option<Box<FullExif>>,
 }
 
@@ -437,8 +437,8 @@ fn build_entries(md: &ExportMetadata, srgb: bool) -> (Vec<Entry>, Vec<Entry>, Ve
     (ifd0, exif, gps)
 }
 
-/// Reads the full source EXIF used by Metadata nodes. If the container is unsupported, keep the
-/// same capture fields available from the RAW decoder, as typed fields that can still be edited.
+/// Reads source EXIF, IPTC and XMP for Metadata nodes. Unsupported EXIF containers fall back to
+/// the RAW decoder's capture fields, as typed fields that can still be edited.
 pub fn read_full_export_metadata(path: &Path) -> ExportMetadata {
     let full = FullExif::read(path).unwrap_or_else(|_| {
         let reduced = read_export_metadata(path);
@@ -452,7 +452,9 @@ pub fn read_full_export_metadata(path: &Path) -> ExportMetadata {
             })).collect();
         FullExif { fields, ..Default::default() }
     });
-    let full = FullExif { iptc: crate::full_iptc::Iptc::read(path), ..full };
+    let full = FullExif {
+        iptc: crate::full_iptc::Iptc::read(path), xmp: crate::full_xmp::Xmp::read(path), ..full
+    };
     ExportMetadata { full: Some(Box::new(full)), ..Default::default() }
 }
 
@@ -511,13 +513,13 @@ pub(crate) fn tiff_add_exif(path: &Path, md: &ExportMetadata, srgb: bool, size: 
     f.read_exact(&mut table).map_err(|e| io_err(path, e))?;
 
     let Ifds { ifd0: mut new_ifd0, exif, gps, interop } = export_ifds(md, srgb, size);
-    if let Some(packet) = crate::xmp::tiff_packet(&md.keywords) {
+    if let Some(packet) = crate::xmp::export_packet(md, "tiff") {
         new_ifd0.push(Entry::New { tag: 700, typ: T_BYTE, count: packet.len() as u32, data: packet });
     }
-    if let Some(full) = &md.full
-        && let Some(data) = full.iptc.encode()?
-    {
-        new_ifd0.push(Entry::New { tag: 33723, typ: T_UNDEFINED, count: data.len() as u32, data });
+    if let Some(full) = &md.full {
+        if let Some(data) = full.iptc.encode()? {
+            new_ifd0.push(Entry::New { tag: 33723, typ: T_UNDEFINED, count: data.len() as u32, data });
+        }
     }
     let replaced: Vec<u16> = new_ifd0.iter().map(Entry::tag).chain([34665, 34853]).collect();
     let mut entries: Vec<Entry> = table

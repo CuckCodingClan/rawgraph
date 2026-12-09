@@ -164,19 +164,17 @@ pub fn encode_rgb(
     let mut w = Cursor::new(Vec::new());
     encode_rgb_to(&mut w, width, height, bytes, color, ext, options)?;
     let mut data = w.into_inner();
-    if matches!(ext, "jpg" | "jpeg")
-        && let Some(full) = options.metadata.as_ref().and_then(|md| md.full.as_ref())
-        && let Some(iim) = full.iptc.encode()?
-    {
-        data = crate::full_iptc::embed_jpeg(data, &iim)?;
+    let Some(md) = options.metadata.as_ref() else { return Ok(data) };
+    if let Some(full) = md.full.as_ref().filter(|_| matches!(ext, "jpg" | "jpeg")) {
+        if let Some(iim) = full.iptc.encode()? {
+            data = crate::full_iptc::embed_jpeg(data, &iim)?;
+        }
     }
-    let keywords = options.metadata.as_ref().map(|m| m.keywords.as_slice()).unwrap_or_default();
-    if keywords.is_empty() {
-        return Ok(data);
-    }
-    match ext {
-        "jpg" | "jpeg" => crate::xmp::embed_jpeg(data, keywords),
-        "png" => crate::xmp::embed_png(data, keywords),
+    if !matches!(ext, "jpg" | "jpeg" | "png") { return Ok(data); }
+    let packet = crate::xmp::export_packet(md, ext);
+    match (ext, packet.as_deref()) {
+        ("jpg" | "jpeg", Some(packet)) => crate::xmp::embed_jpeg(data, packet),
+        ("png", Some(packet)) => crate::xmp::embed_png(data, packet),
         _ => Ok(data),
     }
 }
@@ -333,8 +331,11 @@ pub fn encode_webp8(width: u32, height: u32, rgba: &[u8], lossless: bool, option
         webp_rust::encode_lossy_with_config(&img, &config, exif.as_deref())
     }.map_err(|e| io_err(path, e))?;
     let bytes = if options.embed_profile { crate::webp_icc::with_icc(&bytes, icc_profile(options.space), width, height)? } else { bytes };
-    let keywords = options.metadata.as_ref().map(|m| m.keywords.as_slice()).unwrap_or_default();
-    if keywords.is_empty() { Ok(bytes) } else { crate::xmp::embed_webp(bytes, keywords, width, height) }
+    if let Some(packet) = options.metadata.as_ref().and_then(|md| crate::xmp::export_packet(md, "webp")) {
+        crate::xmp::embed_webp(bytes, &packet, width, height)
+    } else {
+        Ok(bytes)
+    }
 }
 
 /// Decodes a WebP file to `(width, height, RGBA8)` (Export preview, tests).

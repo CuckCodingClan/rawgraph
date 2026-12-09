@@ -1,18 +1,37 @@
-//! XMP packets with the keywords of an export and the code that embeds a packet into encoded
-//! JPEG, PNG and WebP files (TIFF is handled in `meta`, where its IFD is rebuilt).
-//!
-//! Only `dc:subject` and `lr:hierarchicalSubject` are written (see `rawgraph_core::keywords`).
-//! No function panics on file content: the input is the encoder's own output, and every length is
-//! checked.
+//! Keyword-only XMP packets for legacy exports, plus packet embedding for JPEG, PNG and WebP.
+//! TIFF is handled in `meta`, where its IFD is rebuilt. The full writer lives in `full_xmp`.
 
 use rawgraph_core::keywords::{normalize_keywords, xmp_keyword_elements, XMP_KEYWORD_NAMESPACES};
 
 use crate::IoError;
 
 /// A JPEG APP1 segment holds at most 65,533 bytes; the namespace header takes 29.
-const JPEG_MAX_PACKET: usize = 65_000;
+pub(crate) const JPEG_MAX_PACKET: usize = 65_000; // legacy keyword-only cap
+pub(crate) const JPEG_FULL_MAX_PACKET: usize = 65_502;
 /// Larger packets are not written into PNG, WebP and TIFF either.
-const MAX_PACKET: usize = 16 << 20;
+pub(crate) const MAX_PACKET: usize = 64 << 20;
+const LEGACY_MAX_PACKET: usize = 16 << 20;
+
+pub(crate) fn export_packet(md: &crate::ExportMetadata, ext: &str) -> Option<Vec<u8>> {
+    let jpeg = matches!(ext, "jpg" | "jpeg");
+    if let Some(full) = &md.full {
+        let map_iptc = matches!(ext, "png" | "webp" | "avif");
+        let packet = full.xmp.packet(&md.keywords, map_iptc.then_some(&full.iptc), if jpeg { JPEG_FULL_MAX_PACKET } else { MAX_PACKET });
+        if packet.dropped != 0 {
+            eprintln!("{} XMP properties not embedded ({ext} XMP limit)", packet.dropped);
+        }
+        packet.bytes
+    } else if ext == "avif" {
+        None // AVIF has never carried the legacy keyword-only packet.
+    } else {
+        keyword_packet(&md.keywords, if jpeg { JPEG_MAX_PACKET } else { LEGACY_MAX_PACKET }).map(|(p, _)| p)
+    }
+}
+
+/// The number of properties that the full Metadata-node JPEG XMP writer must omit.
+pub fn jpeg_dropped_xmp_properties(md: &crate::ExportMetadata) -> Option<usize> {
+    md.full.as_ref().map(|full| full.xmp.packet(&md.keywords, None, JPEG_FULL_MAX_PACKET).dropped)
+}
 
 fn packet_text(list: &[String]) -> String {
     let body = xmp_keyword_elements(list);
@@ -64,8 +83,7 @@ fn bad(what: &str) -> IoError {
 
 /// Inserts the packet as an APP1 segment after the leading APPn segments (JFIF, Exif, ICC), which
 /// keeps the Exif segment where readers expect it.
-pub(crate) fn embed_jpeg(bytes: Vec<u8>, keywords: &[String]) -> Result<Vec<u8>, IoError> {
-    let Some((packet, _)) = keyword_packet(keywords, JPEG_MAX_PACKET) else { return Ok(bytes) };
+pub(crate) fn embed_jpeg(bytes: Vec<u8>, packet: &[u8]) -> Result<Vec<u8>, IoError> {
     if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return Err(bad("not a JPEG stream"));
     }
@@ -84,7 +102,7 @@ pub(crate) fn embed_jpeg(bytes: Vec<u8>, keywords: &[String]) -> Result<Vec<u8>,
     out.extend_from_slice(&[0xFF, 0xE1]);
     out.extend_from_slice(&seg_len.to_be_bytes());
     out.extend_from_slice(NS);
-    out.extend_from_slice(&packet);
+    out.extend_from_slice(packet);
     out.extend_from_slice(&bytes[pos..]);
     Ok(out)
 }
@@ -101,8 +119,7 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 /// Inserts an uncompressed iTXt chunk `XML:com.adobe.xmp` before the first IDAT chunk.
-pub(crate) fn embed_png(bytes: Vec<u8>, keywords: &[String]) -> Result<Vec<u8>, IoError> {
-    let Some((packet, _)) = keyword_packet(keywords, MAX_PACKET) else { return Ok(bytes) };
+pub(crate) fn embed_png(bytes: Vec<u8>, packet: &[u8]) -> Result<Vec<u8>, IoError> {
     if bytes.len() < 8 || bytes[..8] != [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
         return Err(bad("not a PNG stream"));
     }
@@ -119,7 +136,7 @@ pub(crate) fn embed_png(bytes: Vec<u8>, keywords: &[String]) -> Result<Vec<u8>, 
     }
     // keyword NUL, compression flag 0, method 0, language "" NUL, translated keyword "" NUL, text
     let mut data = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
-    data.extend_from_slice(&packet);
+    data.extend_from_slice(packet);
     let mut chunk = Vec::with_capacity(data.len() + 12);
     chunk.extend_from_slice(&u32::try_from(data.len()).map_err(|_| bad("packet too large"))?.to_be_bytes());
     chunk.extend_from_slice(b"iTXt");
@@ -135,8 +152,7 @@ pub(crate) fn embed_png(bytes: Vec<u8>, keywords: &[String]) -> Result<Vec<u8>, 
 
 /// Appends an `XMP ` chunk to a WebP file and sets the XMP flag of its `VP8X` header (one is created
 /// in front of a simple-format file; `width` x `height` is the canvas).
-pub(crate) fn embed_webp(bytes: Vec<u8>, keywords: &[String], width: u32, height: u32) -> Result<Vec<u8>, IoError> {
-    let Some((packet, _)) = keyword_packet(keywords, MAX_PACKET) else { return Ok(bytes) };
+pub(crate) fn embed_webp(bytes: Vec<u8>, packet: &[u8], width: u32, height: u32) -> Result<Vec<u8>, IoError> {
     if bytes.len() < 20 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return Err(bad("not a WebP stream"));
     }
@@ -164,7 +180,7 @@ pub(crate) fn embed_webp(bytes: Vec<u8>, keywords: &[String], width: u32, height
     }
     body.extend_from_slice(b"XMP ");
     body.extend_from_slice(&u32::try_from(packet.len()).map_err(|_| bad("packet too large"))?.to_le_bytes());
-    body.extend_from_slice(&packet);
+    body.extend_from_slice(packet);
     if packet.len() % 2 == 1 {
         body.push(0);
     }
@@ -175,11 +191,6 @@ pub(crate) fn embed_webp(bytes: Vec<u8>, keywords: &[String], width: u32, height
     out.extend_from_slice(b"WEBP");
     out.extend_from_slice(&body);
     Ok(out)
-}
-
-/// The packet of an export for the TIFF tag 700, or `None` without keywords.
-pub(crate) fn tiff_packet(keywords: &[String]) -> Option<Vec<u8>> {
-    keyword_packet(keywords, MAX_PACKET).map(|(p, _)| p)
 }
 
 #[cfg(test)]
