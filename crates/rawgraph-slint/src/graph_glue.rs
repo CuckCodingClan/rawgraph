@@ -14,7 +14,7 @@ use crate::graph_input::{ctrl_letter, Action, Button, Drag, Mods};
 use crate::graph_view::{self, Conn, MenuTarget};
 use crate::{capture, refresh_params, request_render, Ctx, GNode, GPort, GStub, GWire, GraphState, MainWindow, MenuRow};
 
-pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: menu (canvas, node, group, port)\nCtrl+D bypass · Ctrl+G group\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nDelete: remove · Esc: leave group\nMarching wires feed the viewed node";
+pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nShift+drag a node: pull it out of its wire (drop on another wire to insert)\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: menu (canvas, node, group, port)\nCtrl+D bypass · Ctrl+G group\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nBackspace: remove, keep the chain connected · Delete: remove\nEsc: leave group\nMarching wires feed the viewed node";
 
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -374,6 +374,19 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
             c.graph.sel.clear();
             refresh_graph(ui, c);
         }
+        Action::ExtractStart(ids) => {
+            // Part of the drag gesture: `commit` is skipped until the release, so this edit, the
+            // moves and an insert on drop end up in ONE undo step.
+            c.graph.wire = None;
+            c.graph.drop_target = None;
+            match c.app.edit_graph(|g| graph_edit::extract(g, &ids)) {
+                Ok(_) => {
+                    rebuild_geometry(c);
+                    push_visuals(ui, c);
+                }
+                Err(e) => say(ui, c, e),
+            }
+        }
         Action::Move(list) => {
             for (id, pos) in &list {
                 c.app.set_node_pos(*id, *pos);
@@ -524,8 +537,10 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
         c.graph.inter.pan_key = true;
         return;
     }
-    if text == "\u{7f}" || text == "\u{8}" {
+    if text == "\u{7f}" {
         delete_selection(ui, c);
+    } else if text == "\u{8}" {
+        delete_selection_keep_chain(ui, c);
     } else if text == "\u{1b}" {
         if c.graph.wire.take().is_some() {
             push_visuals(ui, c);
@@ -609,6 +624,25 @@ pub fn delete_selection(ui: &MainWindow, c: &mut Ctx) {
     if any {
         c.graph.sel.clear();
         graph_edited(ui, c);
+    }
+}
+
+/// Backspace: like [`delete_selection`], but the wires around the removed boxes are joined (one undo
+/// step). A selected wire is disconnected as with Delete.
+pub fn delete_selection_keep_chain(ui: &MainWindow, c: &mut Ctx) {
+    if c.graph.wire.is_some() {
+        return delete_selection(ui, c);
+    }
+    let ids = c.graph.sel.ids().to_vec();
+    if ids.is_empty() {
+        return;
+    }
+    match c.app.delete_nodes_keep_chain(&ids) {
+        Ok(()) => {
+            c.graph.sel.clear();
+            graph_edited(ui, c);
+        }
+        Err(e) => say(ui, c, e),
     }
 }
 
@@ -732,6 +766,7 @@ pub fn menu_pick(ui: &MainWindow, c: &mut Ctx, id: &str) {
         (Cmd::Copy, _) => copy_selection(ui, c),
         (Cmd::Cut, _) => cut_selection(ui, c),
         (Cmd::Delete, _) => delete_selection(ui, c),
+        (Cmd::DeleteKeep, _) => delete_selection_keep_chain(ui, c),
         (Cmd::SaveRecipe, _) => crate::recipes::open_save(ui, c),
         (Cmd::SaveNode, _) => crate::recipes::open_save_node(ui, c),
         (cmd, MenuTarget::Node(node)) => node_command(ui, c, cmd, node, p),
