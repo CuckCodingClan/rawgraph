@@ -42,17 +42,19 @@ export component RgSwitch inherits Rectangle {
 export component TextButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
+    // The chosen one of a row of exclusive choices: accent border and text (instead of a check-mark glyph).
+    in property <bool> on: false;
     callback clicked;
     height: 1.5rem;
     preferred-width: lbl.preferred-width + 1rem;
     horizontal-stretch: 0;
     border-radius: 0.25rem;
     border-width: 1px;
-    border-color: Theme.line;
+    border-color: root.on ? Theme.accent : Theme.line;
     background: root.enabled && ta.has-hover ? Theme.line : transparent;
     lbl := Text {
         text: root.text;
-        color: root.enabled ? Theme.text : Theme.dim;
+        color: !root.enabled ? Theme.dim : root.on ? Theme.accent : Theme.text;
         font-size: 0.85rem;
         horizontal-alignment: center;
         vertical-alignment: center;
