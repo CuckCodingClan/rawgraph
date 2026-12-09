@@ -261,6 +261,8 @@ Drag a node with a free main image input and a single main output over a wire. T
 
 To insert a new node instead, click a wire and press **Ctrl+Space** to search for a compatible node. Escape cancels the search without changing the graph. Double-click a wire to disconnect it.
 
+**Take a node out of a chain.** Hold **Shift** and drag a node (or a selection) to pull it out of its wires: the nodes before and after it are joined at once, and you can drop it on another wire to insert it there (a plain Shift+click still toggles the selection). Only the main image input is bridged; mask and control inputs are just disconnected. **Backspace** deletes the selected nodes and joins their neighbours (right-click → *Delete, keep connection*, or Edit → *Delete, keep connections*); **Del** deletes them and leaves the wires open. Each gesture is one Undo step.
+
 ## RAW input exposure
 
 RAW decoding applies DNG BaselineExposure when present (otherwise +0.35 EV),
