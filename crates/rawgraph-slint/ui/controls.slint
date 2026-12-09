@@ -436,6 +436,7 @@ export component Controls inherits Rectangle {
                     choices: ControlsState.publish-choices;
                     picked(i) => { ControlsState.publish-picked(i); }
                 }
+                if ExportNodesState.card-shown && ExportNodesState.card-output != "": Text { text: ExportNodesState.card-output; color: Theme.dim; font-size: 0.85rem; overflow: elide; }
                 if ExportNodesState.card-shown: ExportCard { }
                 if TimelapseState.card-shown && !root.group-shown: TimelapseCard { }
                 if EditorState.kind == 1 && !root.group-shown: CurveEditor { side: min(root.width - 2rem, 22rem); }

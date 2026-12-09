@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use rawgraph_batch::{ExportItem, ExportReport, ExportSettings, ExportFormat, ItemStatus, OnConflict};
-use rawgraph_core::{ImageId, NodeId, NodeKind, OutputSpace, PortType};
+use rawgraph_core::{ExportSize, ImageId, NodeId, NodeKind, OutputSpace, PortType};
 use rawgraph_engine::CancelToken;
 use rawgraph_scopes::{DisplayTransform, ToneMap};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -183,7 +183,8 @@ impl Options {
                 Fmt::Tiff16 => ExportFormat::Tiff16,
             },
             name_template: self.template.clone(),
-            long_edge: SIZES.get(self.size).copied().flatten(),
+            size: SIZES.get(self.size).copied().flatten().map_or(ExportSize::Original, ExportSize::LongEdge),
+            enlarge: false,
             on_conflict: self.on_conflict,
             display: self.display(tone),
             generator_view_tone: tone,
@@ -733,14 +734,15 @@ mod tests {
         let s = o.settings(ToneMap::Aces2).unwrap();
         assert_eq!(s.out_dir, PathBuf::from("/out"));
         assert_eq!(s.format, ExportFormat::Webp { quality: 1, lossless: true }, "quality is clamped to 1..=100");
-        assert_eq!(s.long_edge, Some(2048));
+        assert_eq!(s.size, ExportSize::LongEdge(2048));
+        assert!(!s.enlarge);
         assert_eq!(s.on_conflict, OnConflict::Skip);
         assert_eq!(s.space, OutputSpace::DisplayP3);
         assert!(!s.embed_profile && s.copy_metadata);
         assert_eq!(s.display.exposure_ev, 0.0, "the viewing exposure is never exported");
         assert_eq!(s.display.tone_map, ToneMap::Clip);
         assert_eq!(with_dir().settings(ToneMap::Aces2).unwrap().display.tone_map, ToneMap::Aces2);
-        assert_eq!(with_dir().settings(ToneMap::Aces2).unwrap().long_edge, None, "Full size");
+        assert_eq!(with_dir().settings(ToneMap::Aces2).unwrap().size, ExportSize::Original, "Full size");
         assert_eq!(Options { format: Fmt::Exr, ..with_dir() }.settings(ToneMap::Clip).unwrap().format, ExportFormat::Exr);
     }
 

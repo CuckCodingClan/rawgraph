@@ -22,6 +22,8 @@ export global ExportNodesState {
     in property <string> card-note;
     in property <bool> card-note-warn;
     in property <string> card-blocker;
+    // "Output: 6000 × 4000 px (24 MP)" for the selected image; empty while its size is unknown.
+    in property <string> card-output;
     // field: 0 folder, 1 file name, 2 artist, 3 copyright, 4 description.
     callback card-commit(int, string);
     callback card-pick-folder();
