@@ -49,13 +49,17 @@ look different from a full viewer proxy or export.
 
 ## Metadata node
 
-Export metadata (artist, copyright, description, the camera / exposure / date / GPS / software choices) moved from the Export node to the **Metadata** node (Input/Output). Put it between your edits and the Export. Its Controls card lists every EXIF, IPTC and XMP field of the selected photo's file; untouched fields are copied as they are (GPS included, so exclude it if you do not want to publish a location). Per field you can:
+Export metadata (artist, copyright, description, the camera / exposure / date / GPS / software choices) moved from the Export node to the **Metadata** node (Input/Output). Put it between your edits and the Export. Its Controls card lists the selected photo’s EXIF, IPTC and XMP fields. Per field you can:
 
 - **Exclude** it (untick the include box),
 - **Edit** its value (the original stays visible; double-click the name to go back to it),
 - **Add** a custom field, and **Strip all** to drop everything except the values you set.
 
-Values may use `{Model}`, `{DateTimeOriginal}` or `{filename}`. In Individual mode the edits belong to the selected photo. Without a Metadata node an export writes camera, exposure, date, author, software and keywords of the source, no GPS. Only these fields can be written to the file: make, model, lens, ISO, exposure time, f-number, focal length, capture date, artist, copyright, software, description, GPS position and altitude, and keywords; other fields are left out of the export, and a value set on them is reported and ignored. Projects saved before this change get a Metadata node in front of an Export that had non-default metadata settings; defaults get none.
+Values may use `{Model}`, `{DateTimeOriginal}` or `{filename}`. In Individual mode the edits belong to the selected photo.
+
+With a Metadata node, JPEG, PNG, WebP, TIFF and AVIF exports carry the source’s readable EXIF fields, including GPS, unless you exclude or edit them. Source layout and offset tags, thumbnails, and proprietary MakerNotes are not copied. The export writes its own pixel dimensions, orientation and colour space. If an edited EXIF value cannot be parsed, the export warns and leaves the original unchanged. If EXIF exceeds JPEG’s segment limit, exclude large fields or choose another format.
+
+HEIC still uses its existing limited EXIF writer. Full IPTC and XMP passthrough is not supported yet; keyword export is unchanged. Without a Metadata node, an export uses its existing metadata settings (GPS off by default). Projects saved before the Metadata node was introduced get one in front of an Export that had non-default metadata settings; defaults get none.
 
 ## Export node preview
 
