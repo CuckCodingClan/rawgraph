@@ -19,6 +19,7 @@ mod idle_preview;
 mod crop_logic;
 mod curve_logic;
 pub mod display_profile;
+mod develop_text;
 mod editor_logic;
 mod editors;
 mod edited_thumbs;
