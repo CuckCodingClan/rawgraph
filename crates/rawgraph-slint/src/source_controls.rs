@@ -414,4 +414,48 @@ mod tests {
         let other = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         assert!(!write_folder(g.node_mut(other).unwrap(), Some("x".to_owned())));
     }
+
+    #[test]
+    fn choosing_a_folder_keeps_the_picks() {
+        let mut g = Graph::new();
+        let id = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        let n = g.node_mut(id).unwrap();
+        let mut p = Picks::of_files(vec!["D:/x/a.jpg".into()]);
+        p.excluded.insert(rawgraph_core::normalize_path("D:/y/b.jpg"));
+        assert!(p.write(n));
+        assert!(write_folder(n, Some("D:/y".into())));
+        let after = Picks::of(n).unwrap();
+        assert_eq!((after.folder.as_str(), after.extra.len(), after.excluded.len()), ("D:/y", 1, 1));
+        assert!(write_folder(n, None));
+        assert!(Picks::of(n).unwrap().is_file_list(), "clearing the folder leaves the file list");
+    }
+
+    #[test]
+    fn summary_text_of_a_source_box() {
+        let folder = |f: &str| NodeData::Folder(f.to_owned());
+        assert_eq!(source_summary(None), "All images");
+        assert_eq!(source_summary(Some(&folder(""))), "All images");
+        assert_eq!(source_summary(Some(&folder("D:\\Photos\\Wedding\\"))), "Wedding");
+        let set = |f: &str, ex: &[&str], extra: &[&str]| NodeData::source(f.to_owned(), ex.iter().map(|p| rawgraph_core::normalize_path(p)).collect(), extra.iter().map(|p| (*p).to_owned()).collect());
+        assert_eq!(source_summary(Some(&set("D:/Photos/Wedding", &["D:/Photos/Wedding/a.jpg", "D:/Photos/Wedding/b.jpg", "D:/Photos/Wedding/c.jpg"], &[]))), "Wedding \u{2212} 3");
+        assert_eq!(source_summary(Some(&set("D:/Photos/Wedding", &[], &["E:/x.jpg"]))), "Wedding + 1");
+        let files: Vec<String> = (0..12).map(|i| format!("D:/f/{i}.jpg")).collect();
+        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        assert_eq!(source_summary(Some(&set("", &[], &refs))), "12 files");
+        assert_eq!(source_summary(Some(&set("", &[], &refs[..1]))), "1 file");
+        assert_eq!(source_summary(Some(&set("", &["D:/f/0.jpg"], &refs[..3]))), "2 files", "excluded files are not counted");
+    }
+
+    #[test]
+    fn card_count_line_and_status_message() {
+        assert_eq!(count_line(true, false, 12, 0, 0), "12 images");
+        assert_eq!(count_line(true, false, 12, 3, 2), "12 images \u{b7} 3 excluded \u{b7} 2 added files");
+        assert_eq!(count_line(true, false, 1, 0, 1), "1 image \u{b7} 1 added file");
+        assert_eq!(count_line(false, false, 5, 0, 5), "5 images \u{b7} 5 added files", "a file list has no folder");
+        assert_eq!(count_line(false, true, 9, 0, 0), "All project images (legacy)");
+        assert_eq!(count_line(false, false, 0, 0, 0), "No folder selected");
+        let r = FileAdd { added: 3, reincluded: 1, skipped: 2, ids: vec![] };
+        assert_eq!(files_message(&r), "Added 3 files to the Source \u{b7} 1 file included again \u{b7} 2 files skipped (not images)");
+        assert_eq!(files_message(&FileAdd { skipped: 1, ..Default::default() }), "1 file skipped (not images)");
+    }
 }
