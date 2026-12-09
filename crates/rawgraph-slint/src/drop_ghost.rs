@@ -1,10 +1,16 @@
 //! Folder drop from the OS onto the node graph (port of the egui `folder_target` / ghost): where a
-//! dropped Source would connect, the ghost card under the cursor and the preview wire. Pure
-//! data, no Slint types; the ghost only READS the graph and never touches the project.
+//! dropped Source would connect, the ghost card under the cursor and the preview wire. The logic
+//! is plain data (unit tested); only `push` / `show` / `clear` touch Slint. The ghost only READS
+//! the graph and never touches the project.
+
+use std::cell::RefCell;
+use std::rc::Weak;
 
 use rawgraph_core::{Graph, NodeId, NodeKind, PortType};
+use slint::ComponentHandle;
 
 use crate::graph_view::{curve, node_size, port_pos, svg, View, LABEL_FONT, MIN_FONT, P, TITLE_H};
+use crate::{Ctx, GraphState, MainWindow};
 
 /// Reach of the drop autoconnect in graph units (about 0.6 of a card width), measured from the
 /// ghost's output port. Graph units scale with the zoom like the cards do, so the reach is the same
@@ -82,6 +88,34 @@ pub fn ghost(graph: &Graph, level: Option<NodeId>, view: &View, cursor: Option<P
         out.wire = svg(&c.map(|q| view.to_screen(q)));
     }
     out
+}
+
+/// Copies `g` into the canvas properties (`GraphState.ghost-*`).
+pub fn push(ui: &MainWindow, g: &Ghost) {
+    let gs = ui.global::<GraphState>();
+    gs.set_ghost_visible(g.visible);
+    gs.set_ghost_x(g.x);
+    gs.set_ghost_y(g.y);
+    gs.set_ghost_w(g.w);
+    gs.set_ghost_h(g.h);
+    gs.set_ghost_title_h(g.title_h);
+    gs.set_ghost_font(g.font);
+    gs.set_ghost_wire(g.wire.as_str().into());
+}
+
+/// Shows the ghost for the canvas-local `cursor` (`None`, or no project: hides it). Read-only for
+/// the app: no dirty flag, no undo entry. Skipped when the context is busy (the next tick retries).
+pub fn show(ui: &MainWindow, ctx: &Weak<RefCell<Ctx>>, cursor: Option<P>) {
+    let Some(rc) = ctx.upgrade() else { return };
+    let Ok(c) = rc.try_borrow() else { return };
+    let g = c.app.graph().map(|g| ghost(g, c.graph.nav.level(), &c.graph.inter.view, cursor)).unwrap_or_default();
+    drop(c);
+    push(ui, &g);
+}
+
+/// Hides the ghost and its wire.
+pub fn clear(ui: &MainWindow) {
+    push(ui, &Ghost::default());
 }
 
 #[cfg(test)]

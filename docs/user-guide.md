@@ -251,7 +251,7 @@ Choose a display under **View → Clean feed display**, before or while it is op
 (see Workspaces above for how a missing display is handled). Placement depends on the
 OS/window manager; verify it on your display setup, especially on Wayland.
 
-Drop a folder onto the graph to create a Source there and scan that folder. The ghost wire previews the nearest compatible input within about 0.6 of a card width of the ghost's output (the reach scales with zoom, like the cards). If the input accepts multiple Sources, dropping adds a wire alongside the existing ones. Occupied single-connection inputs are skipped. One Undo restores the previous graph. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
+Drop a folder onto the graph to create a Source there and scan that folder. The ghost wire previews the nearest compatible input within about 0.6 of a card width of the ghost's output (the reach scales with zoom, like the cards). If the input accepts multiple Sources, dropping adds a wire alongside the existing ones. Occupied single-connection inputs are skipped. One Undo restores the previous graph. In the Slint app, dragging folders or files from the file manager over the graph shows a ghost Source card under the cursor with a preview wire to the input it would connect to; dropping creates the Source and connects it (one Undo step), and a drop outside the graph creates it unconnected. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
 
 ## Multiple image inputs
 

@@ -6,6 +6,15 @@ import { ContextMenu, MenuRow } from "context_menu.slint";
 // Pointer coordinates are canvas-local; pan, zoom and hit testing live in Rust.
 export global GraphState {
     in-out property <bool> drop-hover;
+    // Ghost Source card under a dragged OS folder and its preview wire (canvas px, set from src/drop_ghost.rs).
+    in property <bool> ghost-visible;
+    in property <length> ghost-x;
+    in property <length> ghost-y;
+    in property <length> ghost-w;
+    in property <length> ghost-h;
+    in property <length> ghost-title-h;
+    in property <length> ghost-font;
+    in property <string> ghost-wire;
     in-out property <length> canvas-x;
     in-out property <length> canvas-y;
     in-out property <length> canvas-w;
@@ -73,14 +82,14 @@ export component GraphPanel inherits Rectangle {
         GraphState.canvas-w = root.width;
         GraphState.canvas-h = root.height;
     }
+    // Only a thin frame while files are dragged over the canvas; the ghost card below shows the result.
     if GraphState.drop-hover: Rectangle {
         x: 0px;
         y: 0px;
         width: root.width;
         height: root.height;
-        background: #4aab6640;
-        border-width: 2px;
-        border-color: #78e68c;
+        border-width: 1px;
+        border-color: #78e68c66;
     }
     changed absolute-position => { root.report-canvas(); }
     changed width => { root.report-canvas(); GraphState.resized(root.width, root.height); }
@@ -287,6 +296,41 @@ export component GraphPanel inherits Rectangle {
             background: #8fb4ff22;
             border-width: 1px;
             border-color: Theme.accent;
+        }
+
+        // Ghost Source card and its preview wire while an OS folder is dragged over the canvas (no input handling).
+        if GraphState.ghost-visible && GraphState.ghost-wire != "": Path {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: GraphState.ghost-wire;
+            stroke: #5ca5f0;
+            stroke-width: 2px;
+        }
+        if GraphState.ghost-visible: Rectangle {
+            x: GraphState.ghost-x;
+            y: GraphState.ghost-y;
+            width: GraphState.ghost-w;
+            height: GraphState.ghost-h;
+            background: #34684678;
+            border-radius: 6px;
+            border-width: 1.5px;
+            border-color: #5ca5f0;
+            Text {
+                x: 10px;
+                y: 0px;
+                width: parent.width - 16px;
+                height: GraphState.ghost-title-h;
+                text: "Source";
+                color: #ffffff;
+                font-size: GraphState.ghost-font;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
         }
 
         // Breadcrumb of the open groups: click an entry to go back there.
