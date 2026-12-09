@@ -1067,6 +1067,9 @@ pub enum DataKind {
     Timelapse,
 }
 
+/// Source data as (folder, excluded files, extra files); `None` excluded = plain folder data.
+pub type SourceParts<'a> = (&'a str, Option<&'a BTreeSet<String>>, &'a [String]);
+
 impl NodeData {
     pub fn kind(&self) -> DataKind {
         match self {
@@ -1095,7 +1098,7 @@ impl NodeData {
     }
 
     /// Source data read as (folder, excluded, extra); `Folder` is a set without picks.
-    pub fn source_parts(&self) -> Option<(&str, Option<&BTreeSet<String>>, &[String])> {
+    pub fn source_parts(&self) -> Option<SourceParts<'_>> {
         match self {
             NodeData::Folder(f) => Some((f.as_str(), None, &[])),
             NodeData::SourceSet { folder, excluded, extra } => Some((folder.as_str(), Some(excluded), extra.as_slice())),
