@@ -8,6 +8,7 @@
 //! write after the release (there is no undo history in the Slint frontend yet).
 
 use std::cell::RefCell;
+use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
 use rawgraph_core::{ImageId, Node, NodeId, NodeKind};
@@ -28,6 +29,11 @@ struct State {
     node: Option<NodeId>,
     message: Option<String>,
     start: Instant,
+    /// Histogram behind the curve: (curve node, image, path) of the newest finished one.
+    hist: Option<(NodeId, ImageId, String)>,
+    /// (curve node, image, project token) of the newest histogram request (one per state).
+    hist_asked: Option<(NodeId, ImageId, u64)>,
+    hist_tx: Option<mpsc::Sender<HistJob>>,
 }
 
 thread_local! {
@@ -38,7 +44,81 @@ thread_local! {
         node: None,
         message: None,
         start: Instant::now(),
+        hist: None,
+        hist_asked: None,
+        hist_tx: None,
     });
+}
+
+// ---- histogram of the picture entering the Curves node ----
+//
+// The scopes' histogram is of the viewed node's display-transformed output, not of the curve's
+// input, and it is binned on the display axis. So a small worker of its own evaluates the node's
+// input (at the 1600 px preview size, its evaluator cache kept between requests, so dragging the
+// curve re-uses it) and bins it on the curve's perceptual axis. The render worker is not involved.
+
+struct HistJob {
+    graph: rawgraph_core::Graph,
+    node: NodeId,
+    image: ImageId,
+}
+
+fn spawn_hist_worker(provider: Arc<crate::provider::Provider>, weak: slint::Weak<MainWindow>) -> Option<mpsc::Sender<HistJob>> {
+    let (tx, rx) = mpsc::channel::<HistJob>();
+    std::thread::Builder::new()
+        .name("rawgraph-curve-hist".into())
+        .spawn(move || {
+            let mut eval = rawgraph_engine::Evaluator::new();
+            let mut done: Option<(NodeId, ImageId, u64)> = None;
+            while let Ok(mut job) = rx.recv() {
+                // Latest wins.
+                while let Ok(newer) = rx.try_recv() {
+                    job = newer;
+                }
+                if crate::idle_preview::skipped(&job.graph) {
+                    continue;
+                }
+                let source = crate::provider::PreviewProvider(provider.as_ref());
+                let Some((up, port)) = job.graph.input_edge(job.node, 0) else { continue };
+                let Ok(fp) = eval.fingerprint(&job.graph, up, job.image, &source) else { continue };
+                let key = (job.node, job.image, fp ^ (port as u64).rotate_left(17));
+                if done == Some(key) {
+                    continue;
+                }
+                let cancel = rawgraph_engine::CancelToken::new();
+                let Ok(rawgraph_engine::Value::Images(img)) = eval.eval_output(&job.graph, up, port, job.image, &source, &cancel) else { continue };
+                let pixels = img.width() as usize * img.height() as usize;
+                let path = cl::hist_path(&cl::hist_heights(&cl::luminance_counts(img.data(), pixels)));
+                done = Some(key);
+                let (node, image) = (job.node, job.image);
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    let show = ST.with(|st| {
+                        let mut st = st.borrow_mut();
+                        st.hist = Some((node, image, path.clone()));
+                        st.node == Some(node)
+                    });
+                    if show && ui.global::<EditorState>().get_curve_channel() == 0 {
+                        ui.global::<EditorState>().set_curve_hist_path(path.into());
+                    }
+                });
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
+
+/// Asks for the histogram of the input of Curves node `node` for `image` (once per project state).
+fn request_hist(app: &App, st: &mut State, node: NodeId, image: ImageId) {
+    let key = (node, image, app.token);
+    if st.hist_asked == Some(key) {
+        return;
+    }
+    let Some(graph) = app.graph() else { return };
+    if let Some(tx) = &st.hist_tx {
+        if tx.send(HistJob { graph: graph.clone(), node, image }).is_ok() {
+            st.hist_asked = Some(key);
+        }
+    }
 }
 
 fn now_ms(st: &State) -> u64 {
@@ -79,7 +159,8 @@ fn color(rgb: [f32; 3]) -> slint::Color {
 
 fn picker_state(p: &el::Picker, rgb: [f32; 3]) -> crate::PickerState {
     let shown = rgb.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
-    crate::PickerState { color: color(shown), h: p.hsv[0], s: p.hsv[1], v: p.hsv[2], hex: el::hex(shown).into(), previous: color(p.previous) }
+    let [r, g, b, hh, ss, vv] = p.field_texts(shown).map(slint::SharedString::from);
+    crate::PickerState { color: color(shown), h: p.hsv[0], s: p.hsv[1], v: p.hsv[2], hex: el::hex(shown).into(), previous: color(p.previous), r, g, b, hh, ss, vv }
 }
 
 fn solid_rgb(n: &Node, image: ImageId) -> [f32; 3] {
@@ -105,6 +186,16 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         if let Some((n, image)) = tid.and_then(|id| app.controls_node(id)) {
             if kind == 1 {
                 push_curve(&es, &n, image, &st);
+                // The histogram of the picture entering the node (L channel). A curve drag changes the
+                // token but not the input: the worker sees the same fingerprint and skips the work.
+                let channel = cl::visible_channel(&n, image);
+                let shown = st.hist.as_ref().filter(|(node, img, _)| Some(*node) == tid && *img == image).map(|(_, _, p)| p.clone());
+                es.set_curve_hist_path(shown.filter(|_| channel == 0).unwrap_or_default().into());
+                if let (Some(id), Some(valid)) = (tid, tid.and_then(|id| app.controls_image(id))) {
+                    if channel == 0 {
+                        request_hist(app, &mut st, id, valid);
+                    }
+                }
             } else if kind == 2 {
                 push_gradient(&es, &n, image, &mut st);
             }
@@ -129,6 +220,11 @@ fn push_curve(es: &EditorState<'_>, n: &Node, image: ImageId, st: &State) {
     es.set_curve_hue_strip(matches!(channel, 5 | 6));
     let sel = st.curve.selected.filter(|i| *i < points.len());
     es.set_curve_readout(sel.and_then(|i| cl::y_readout(channel, points[i][1])).unwrap_or_default().into());
+    let fields = cl::point_fields(&points, sel);
+    es.set_curve_point_shown(fields.is_some());
+    let (x, y) = fields.unwrap_or_default();
+    es.set_curve_point_in(x.into());
+    es.set_curve_point_out(y.into());
     es.set_curve_message(st.message.clone().unwrap_or_default().into());
     let pts: Vec<crate::CurvePt> = points.iter().enumerate().map(|(i, p)| crate::CurvePt { x: p[0], y: p[1], selected: Some(i) == sel }).collect();
     es.set_curve_points(ModelRc::new(VecModel::from(pts)));
@@ -195,6 +291,26 @@ fn curve_event(ui: &MainWindow, c: &mut crate::Ctx, code: i32, x: f32, y: f32, w
         if let Some(Err(e)) = stored {
             ST.with(|st| st.borrow_mut().message = Some(e));
         }
+        crate::request_render(c);
+        crate::thumbs_stale(c);
+    }
+    refresh(ui, &c.app);
+}
+
+/// A typed in (`field` 0) or out (1) value of the selected point.
+fn curve_point_set(ui: &MainWindow, c: &mut crate::Ctx, field: i32, text: &str) {
+    let Some((n, image)) = target(&c.app).and_then(|id| c.app.controls_node(id)) else { return };
+    let channel = cl::visible_channel(&n, image);
+    let mut points = cl::curve_for(&n, image, channel);
+    drop(n);
+    let Some(i) = ST.with(|st| st.borrow().curve.selected).filter(|i| *i < points.len()) else { return };
+    if cl::set_point_field(&mut points, i, field, text, channel) {
+        let stored = edit(&mut c.app, |n, image| {
+            let r = cl::store_channel(n, image, channel, points);
+            let ok = r.is_ok();
+            (r, ok)
+        });
+        ST.with(|st| st.borrow_mut().message = stored.and_then(Result::err));
         crate::request_render(c);
         crate::thumbs_stale(c);
     }
@@ -281,6 +397,9 @@ fn picker_event(ui: &MainWindow, c: &mut crate::Ctx, target: i32, f: impl FnOnce
 /// Connects the editors' callbacks. Call once after the window and the shared context exist.
 pub fn wire(ui: &MainWindow, ctx: &Shared) {
     let es = ui.global::<EditorState>();
+    let provider = ctx.borrow().provider.clone();
+    let tx = spawn_hist_worker(provider, ui.as_weak());
+    ST.with(|st| st.borrow_mut().hist_tx = tx);
     macro_rules! on {
         ($setter:ident, |$c:ident, $ui:ident $(, $a:ident)*| $body:block) => {{
             let (ctx, weak) = (ctx.clone(), ui.as_weak());
@@ -323,6 +442,11 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     });
     on!(on_picker_hsv, |c, ui, target, h, s, v| { picker_event(&ui, c, target, |p| Some(p.set_hsv(h, s, v))) });
     on!(on_picker_hex, |c, ui, target, text| { picker_event(&ui, c, target, |p| el::parse_hex(&text).map(|rgb| p.set_rgb(rgb))) });
+    on!(on_picker_field, |c, ui, target, field, text| {
+        let current = current_rgb(&c.app, target).unwrap_or_default();
+        picker_event(&ui, c, target, |p| p.set_field(current, field, &text))
+    });
+    on!(on_curve_point_set, |c, ui, field, text| { curve_point_set(&ui, c, field, &text) });
     on!(on_picker_previous, |c, ui, target| {
         picker_event(&ui, c, target, |p| {
             let prev = p.previous;

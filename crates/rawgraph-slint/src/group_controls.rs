@@ -1,44 +1,120 @@
 //! Controls of a Group node. Normal mode looks like a node of its own: one collapsible section per
 //! published node (exactly that node's Controls, bypass switch in the header) and the single
 //! published sliders as plain rows under their group label. Edit mode (pencil): rename the group,
-//! rename / reorder / remove published entries and switch the intensity-map input of a slider. Pure data: no Slint types. The flat row list is
-//! turned into `GroupItem`s in `main.rs`; the widgets are in `ui/controls.slint` (`GroupState`).
+//! rename / reorder (drag handle or arrows) / remove published entries, add a member node as a
+//! section ("Add node section") and switch the intensity-map input of a slider. Pure data: no Slint
+//! types. The flat row list is turned into `GroupItem`s in `main.rs`; the widgets are in
+//! `ui/controls.slint`.
 //!
-//! Not done: dragging entries (the arrows move them one step), "Add node section", persisting open /
-//! closed sections and edit mode with the project (they live in memory only, in [`GroupUi`]).
+//! Open / closed sections and edit mode persist per project and group in `group-controls.json`
+//! next to the project library ([`GroupUi`]).
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use rawgraph_core::{Graph, ImageId, NodeId, NodeKind};
+use serde::{Deserialize, Serialize};
 
 use crate::app::{param_row, App, ParamRow};
 use crate::controls;
 
-/// Open/closed sections and edit mode, per group (in memory; sections are open by default).
-#[derive(Default)]
-pub struct GroupUi {
-    closed: HashSet<(NodeId, NodeId)>,
-    editing: HashSet<NodeId>,
+/// Open/closed sections and edit mode of the groups of one project (sections are open by default).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupState {
+    /// (group, published node) of the closed sections.
+    #[serde(default)]
+    closed: BTreeSet<(u64, u64)>,
+    /// Groups in edit mode.
+    #[serde(default)]
+    editing: BTreeSet<u64>,
 }
 
-impl GroupUi {
+impl GroupState {
     pub fn is_open(&self, group: NodeId, node: NodeId) -> bool {
-        !self.closed.contains(&(group, node))
+        !self.closed.contains(&(group.0, node.0))
     }
 
     pub fn toggle_open(&mut self, group: NodeId, node: NodeId) {
-        if !self.closed.remove(&(group, node)) {
-            self.closed.insert((group, node));
+        if !self.closed.remove(&(group.0, node.0)) {
+            self.closed.insert((group.0, node.0));
         }
     }
 
     pub fn editing(&self, group: NodeId) -> bool {
-        self.editing.contains(&group)
+        self.editing.contains(&group.0)
     }
 
     pub fn toggle_edit(&mut self, group: NodeId) {
-        if !self.editing.remove(&group) {
-            self.editing.insert(group);
+        if !self.editing.remove(&group.0) {
+            self.editing.insert(group.0);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.closed.is_empty() && self.editing.is_empty()
+    }
+}
+
+/// The group states of every project (key: project uuid), read from the file on first use and
+/// written after every change.
+#[derive(Default)]
+pub struct GroupUi {
+    projects: RefCell<Option<BTreeMap<String, GroupState>>>,
+}
+
+/// The JSON text of the stored states (projects without any state left out).
+pub fn states_to_json(states: &BTreeMap<String, GroupState>) -> String {
+    let kept: BTreeMap<&String, &GroupState> = states.iter().filter(|(_, s)| !s.is_empty()).collect();
+    serde_json::to_string_pretty(&kept).unwrap_or_default()
+}
+
+/// The stored states; anything unreadable is an empty store.
+pub fn states_from_json(text: &str) -> BTreeMap<String, GroupState> {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+/// `group-controls.json` next to the project library (the `--data-dir` of the command line or the
+/// default data folder). Tests keep the state in memory.
+fn store_file() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let mut args = std::env::args_os().skip(1);
+    let mut data_dir = None;
+    while let Some(a) = args.next() {
+        if a == "--data-dir" {
+            data_dir = args.next().map(PathBuf::from);
+        }
+    }
+    crate::app::library_path(data_dir).parent().map(|p| p.join("group-controls.json"))
+}
+
+impl GroupUi {
+    fn with<R>(&self, f: impl FnOnce(&mut BTreeMap<String, GroupState>) -> R) -> R {
+        let mut slot = self.projects.borrow_mut();
+        let map = slot.get_or_insert_with(|| store_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| states_from_json(&t)).unwrap_or_default());
+        f(map)
+    }
+
+    /// The state of `project` (a copy; the defaults when it has none).
+    pub fn state(&self, project: &str) -> GroupState {
+        self.with(|m| m.get(project).cloned().unwrap_or_default())
+    }
+
+    /// Changes the state of `project` and writes the file.
+    pub fn update(&self, project: &str, f: impl FnOnce(&mut GroupState)) {
+        let text = self.with(|m| {
+            f(m.entry(project.to_owned()).or_default());
+            states_to_json(m)
+        });
+        if let Some(path) = store_file() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = std::fs::write(&path, text) {
+                eprintln!("group controls state not saved ({}): {e}", path.display());
+            }
         }
     }
 }
@@ -80,13 +156,13 @@ pub struct GroupRow {
 
 /// The flat row list of group `group` for `image`. A closed section keeps only its header.
 #[cfg(test)]
-pub fn rows(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi) -> Vec<GroupRow> {
+pub fn rows(g: &Graph, group: NodeId, image: ImageId, ui: &GroupState) -> Vec<GroupRow> {
     rows_resolved(g, group, image, ui, &|_| None)
 }
 
 /// [`rows`] showing the values `resolve` gives for a child node (interpolated behind a Timelapse
 /// node; `None` = the stored node), like the Controls of the node itself.
-pub fn rows_resolved(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi, resolve: &dyn Fn(NodeId) -> Option<rawgraph_core::Node>) -> Vec<GroupRow> {
+pub fn rows_resolved(g: &Graph, group: NodeId, image: ImageId, ui: &GroupState, resolve: &dyn Fn(NodeId) -> Option<rawgraph_core::Node>) -> Vec<GroupRow> {
     let Some(def) = g.node(group).and_then(|n| n.group()) else { return Vec::new() };
     let edit = ui.editing(group);
     let mut out = Vec::new();
@@ -191,17 +267,45 @@ pub struct GroupView {
     pub rows: Vec<GroupRow>,
 }
 
+/// Member nodes of `group` (at any depth) that are not published as a whole section yet, in the
+/// group's order: what "Add node section" offers.
+pub fn addable_nodes(g: &Graph, group: NodeId) -> Vec<NodeId> {
+    let Some(def) = g.node(group).and_then(|n| n.group()) else { return Vec::new() };
+    g.leaves_of(group).into_iter().filter(|n| *n != group && !def.published.iter().any(|p| p.node == *n && p.param.is_none())).collect()
+}
+
+/// The name a node shows in the list: its own title, else its kind.
+pub fn node_label(n: &rawgraph_core::Node) -> String {
+    n.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(|| n.kind.label().to_owned(), str::to_owned)
+}
+
+/// Where a published entry dragged from `from` and dropped on entry `to` goes (`move_published`
+/// index), or `None` when nothing moves.
+pub fn drop_target(from: usize, to: usize, len: usize) -> Option<usize> {
+    (from < len).then(|| to.min(len - 1)).filter(|t| *t != from)
+}
+
 impl App {
     fn selected_group(&self) -> Option<NodeId> {
         let id = self.node?;
         self.graph()?.node(id)?.group().map(|_| id)
     }
 
+    /// Key of the open project in the group state store.
+    fn group_key(&self) -> String {
+        self.project.as_ref().map(|p| p.uuid().to_owned()).unwrap_or_default()
+    }
+
+    /// Open sections and edit mode of the groups of the open project.
+    fn group_state(&self) -> GroupState {
+        self.groups.state(&self.group_key())
+    }
+
     /// The Curves node whose editor the selected group shows in its Controls (the first published
     /// whole Curves node; none while the group is in edit mode). The curve editor edits this child.
     pub fn group_curve_node(&self) -> Option<NodeId> {
         let (id, g) = (self.selected_group()?, self.graph()?);
-        if self.groups.editing(id) {
+        if self.group_state().editing(id) {
             return None;
         }
         let def = g.node(id)?.group()?;
@@ -217,11 +321,40 @@ impl App {
         if let Some(origin) = &def.origin {
             info.push_str(&format!("\nInserted from the custom node \"{origin}\"; this copy is independent of the custom node file."));
         }
+        let state = self.group_state();
         let rows = self
             .image
-            .map(|image| rows_resolved(g, id, image, &self.groups, &|n| self.shown_node(n, image).and_then(|c| matches!(c, std::borrow::Cow::Owned(_)).then(|| c.into_owned()))))
+            .map(|image| rows_resolved(g, id, image, &state, &|n| self.shown_node(n, image).and_then(|c| matches!(c, std::borrow::Cow::Owned(_)).then(|| c.into_owned()))))
             .unwrap_or_default();
-        Some(GroupView { info, editing: self.groups.editing(id), rows })
+        Some(GroupView { info, editing: state.editing(id), rows })
+    }
+
+    /// The member nodes of the selected group that "Add node section" offers (edit mode shows the
+    /// list; it is filled for any selected group because the pencil only refreshes the group rows).
+    pub fn group_add_candidates(&self) -> Vec<(NodeId, String)> {
+        let (Some(id), Some(g)) = (self.selected_group(), self.graph()) else { return Vec::new() };
+        addable_nodes(g, id).into_iter().filter_map(|n| Some((n, node_label(g.node(n)?)))).collect()
+    }
+
+    /// Edit mode: publishes member node `node` of the selected group as a section. The error is the text to show.
+    pub fn add_group_section(&mut self, node: NodeId) -> Result<bool, String> {
+        let Some(group) = self.selected_group() else { return Ok(false) };
+        let Some(p) = self.project.as_mut() else { return Ok(false) };
+        p.graph.publish_node(group, node, None).map_err(|e| e.to_string())?;
+        self.touch();
+        Ok(true)
+    }
+
+    /// Edit mode: drag of published entry `from` dropped on entry `to` (it takes that place).
+    pub fn drop_group_entry(&mut self, from: usize, to: usize) -> bool {
+        let Some(group) = self.selected_group() else { return false };
+        let len = self.graph().and_then(|g| g.node(group)?.group().map(|d| d.published.len())).unwrap_or(0);
+        let Some(to) = drop_target(from, to, len) else { return false };
+        if self.project.as_mut().is_some_and(|p| p.graph.move_published(group, from, to).is_ok()) {
+            self.touch();
+            return true;
+        }
+        false
     }
 
     fn group_rows(&self) -> Vec<GroupRow> {
@@ -251,7 +384,7 @@ impl App {
     /// Opens or closes the section whose header is row `index`.
     pub fn toggle_group_section(&mut self, index: usize) -> bool {
         let (Some(group), Some(row)) = (self.selected_group(), self.group_rows().into_iter().nth(index)) else { return false };
-        self.groups.toggle_open(group, row.node);
+        self.groups.update(&self.group_key(), |s| s.toggle_open(group, row.node));
         true
     }
 
@@ -263,7 +396,7 @@ impl App {
 
     pub fn toggle_group_edit(&mut self) -> bool {
         let Some(group) = self.selected_group() else { return false };
-        self.groups.toggle_edit(group);
+        self.groups.update(&self.group_key(), |s| s.toggle_edit(group));
         true
     }
 
@@ -351,7 +484,7 @@ mod tests {
     #[test]
     fn develop_group_has_one_section_per_published_node() {
         let (g, group) = develop();
-        let rows = rows(&g, group, IMG, &GroupUi::default());
+        let rows = rows(&g, group, IMG, &GroupState::default());
         assert_eq!(headers(&rows), ["White Balance", "Exposure", "Contrast", "Tone", "Clarity / Texture", "Curves", "Colour", "Sharpen", "Noise Reduction", "Lens Correction"]);
         // The Exposure section carries exactly that node's own Controls.
         let exposure: Vec<_> = rows.iter().skip_while(|r| r.label != "Exposure").skip(1).take_while(|r| r.kind != Kind::Header).collect();
@@ -365,7 +498,7 @@ mod tests {
     #[test]
     fn closed_sections_keep_only_their_header_and_open_by_default() {
         let (g, group) = develop();
-        let mut ui = GroupUi::default();
+        let mut ui = GroupState::default();
         let open = rows(&g, group, IMG, &ui);
         assert!(open.iter().filter(|r| r.kind == Kind::Header).all(|r| r.open));
         let exposure = open.iter().find(|r| r.label == "Exposure").unwrap().node;
@@ -382,7 +515,7 @@ mod tests {
     #[test]
     fn editing_a_row_changes_the_child_nodes_param() {
         let (mut g, group) = develop();
-        let ui = GroupUi::default();
+        let ui = GroupState::default();
         let all = rows(&g, group, IMG, &ui);
         let row = all.iter().find(|r| r.param.as_ref().is_some_and(|p| p.name == "ev")).unwrap();
         let node = row.node;
@@ -402,7 +535,7 @@ mod tests {
         let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         let group = g.group_nodes(&[exp], "Mine").unwrap();
         g.publish_param(group, exp, "ev", Some("Brightness")).unwrap();
-        let rows = rows(&g, group, IMG, &GroupUi::default());
+        let rows = rows(&g, group, IMG, &GroupState::default());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].kind, Kind::Param);
         assert_eq!(rows[0].param.as_ref().unwrap().label, "Brightness");
@@ -411,7 +544,7 @@ mod tests {
     #[test]
     fn edit_mode_lists_the_published_entries_only() {
         let (g, group) = develop();
-        let mut ui = GroupUi::default();
+        let mut ui = GroupState::default();
         ui.toggle_edit(group);
         let rows = rows(&g, group, IMG, &ui);
         assert_eq!(rows.iter().filter(|r| r.kind == Kind::Edit).count(), 10);
@@ -427,7 +560,7 @@ mod tests {
         let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         let group = g.group_nodes(&[exp], "Mine").unwrap();
         g.publish_param(group, exp, "ev", Some("Brightness")).unwrap();
-        let mut ui = GroupUi::default();
+        let mut ui = GroupState::default();
         ui.toggle_edit(group);
         let row = rows(&g, group, IMG, &ui).remove(0);
         assert_eq!((row.kind, row.input, row.slider.as_deref()), (Kind::Edit, 0, Some("ev")));
@@ -435,5 +568,64 @@ mod tests {
         assert_eq!(rows(&g, group, IMG, &ui)[0].input, 1);
         // A slider without an image input is marked -1.
         assert_eq!(input_state(&g, group, exp, "nope"), -1);
+    }
+
+    #[test]
+    fn add_node_section_offers_the_members_not_published_whole() {
+        let mut g = Graph::new();
+        let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let con = g.add_node(NodeKind::Contrast, [0.0, 0.0]);
+        let group = g.group_nodes(&[exp, con], "Look").unwrap();
+        g.publish_param(group, exp, "ev", None).unwrap();
+        // A single published slider does not count as the whole node.
+        let mut offered = addable_nodes(&g, group);
+        offered.sort();
+        let mut both = vec![exp, con];
+        both.sort();
+        assert_eq!(offered, both);
+        g.publish_node(group, con, None).unwrap();
+        assert_eq!(addable_nodes(&g, group), [exp]);
+        assert_eq!(node_label(g.node(exp).unwrap()), NodeKind::Exposure.label());
+        assert!(addable_nodes(&g, exp).is_empty(), "not a group");
+    }
+
+    #[test]
+    fn a_drop_moves_the_entry_onto_the_target_place() {
+        assert_eq!(drop_target(0, 2, 3), Some(2));
+        assert_eq!(drop_target(2, 0, 3), Some(0));
+        assert_eq!(drop_target(1, 1, 3), None, "dropped on itself");
+        assert_eq!(drop_target(0, 9, 3), Some(2), "past the end: last place");
+        assert_eq!(drop_target(5, 0, 3), None, "no such entry");
+        // Applied with move_published: the order the list then shows.
+        let mut g = Graph::new();
+        let ids: Vec<NodeId> = (0..3).map(|_| g.add_node(NodeKind::Exposure, [0.0, 0.0])).collect();
+        let group = g.group_nodes(&ids, "Three").unwrap();
+        for (i, id) in ids.iter().enumerate() {
+            g.publish_node(group, *id, Some(format!("S{i}").as_str())).unwrap();
+        }
+        let to = drop_target(0, 2, 3).unwrap();
+        g.move_published(group, 0, to).unwrap();
+        let labels: Vec<String> = g.node(group).unwrap().group().unwrap().published.iter().map(|p| p.label.clone()).collect();
+        assert_eq!(labels, ["S1", "S2", "S0"]);
+    }
+
+    #[test]
+    fn group_state_round_trips_through_json_per_project() {
+        let mut s = GroupState::default();
+        s.toggle_open(NodeId(4), NodeId(7));
+        s.toggle_edit(NodeId(4));
+        let mut all = BTreeMap::new();
+        all.insert("p1".to_owned(), s.clone());
+        all.insert("empty".to_owned(), GroupState::default());
+        let text = states_to_json(&all);
+        let back = states_from_json(&text);
+        assert_eq!(back.get("p1"), Some(&s));
+        assert!(!back.contains_key("empty"), "projects without state are left out");
+        assert!(!back["p1"].is_open(NodeId(4), NodeId(7)) && back["p1"].editing(NodeId(4)));
+        assert!(states_from_json("not json").is_empty());
+        // The in-memory store (tests write no file) keeps the state per project.
+        let ui = GroupUi::default();
+        ui.update("a", |s| s.toggle_edit(NodeId(1)));
+        assert!(ui.state("a").editing(NodeId(1)) && !ui.state("b").editing(NodeId(1)));
     }
 }

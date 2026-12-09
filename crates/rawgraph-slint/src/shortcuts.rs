@@ -28,15 +28,16 @@ pub static GROUPS: &[Group] = &[
             ("Mouse wheel", "Previous / next image"),
             ("Ctrl + wheel", "Zoom around the pointer"),
             ("Drag", "Pan (also from Fit)"),
-            ("Ctrl+0", "Fit"),
+            ("Ctrl+0", "Fit (also View > Fit)"),
             ("Ctrl+1", "100 %"),
             ("Ctrl++ / Ctrl+-", "Zoom in / out"),
+            ("K", "Type a keyword: the add field of the Keywords section takes the focus (an image is selected)"),
         ],
     },
     Group {
         title: "Timelapse node selected (picture or gallery has focus)",
         rows: &[
-            ("K", "Set the keyframe of this image (again: remove it)"),
+            ("K", "Set the keyframe of this image (again: remove it); takes the place of the keyword K"),
             ("Shift+K", "Remove the keyframe of this image"),
             ("Ctrl+Up / Ctrl+Down", "Previous / next keyframe"),
         ],
@@ -53,6 +54,8 @@ pub static GROUPS: &[Group] = &[
             ("Double-click a wire", "Delete the connection"),
             ("Double-click a group", "Open the group"),
             ("Enter", "Open the selected group"),
+            ("V", "View the selected node (viewer and Controls follow it)"),
+            ("F", "Frame all nodes"),
             ("Esc", "Drop the wire selection, then leave the open group"),
             ("Shift/Ctrl+click, drag on empty space", "Add to the selection, rubber band"),
             ("Ctrl+A", "Select all nodes"),
@@ -80,6 +83,13 @@ pub static GROUPS: &[Group] = &[
             ("Top bar", "Drag the empty bar to move the window, double-click it to maximise; the buttons at the right minimise, maximise and close"),
             ("F11, Esc", "Full screen on / off (the pointer at the top edge shows the bar; Esc leaves)"),
             ("Ctrl+Q", "Quit"),
+            ("Ctrl+N", "New project"),
+            ("Ctrl+S", "Save"),
+            ("Ctrl+Shift+O", "Open folder: the selected (or a new) Source reads it, the folder is scanned"),
+            ("Ctrl+Shift+D", "Detached viewer (dual) on / off"),
+            ("Ctrl+Shift+C", "Clean feed on / off"),
+            ("Ctrl+Shift+K", "Scopes window on / off"),
+            ("Ctrl+Alt+1 ... 5", "Workspace presets: Single, Dual, Dual + Scopes, + Clean Feed, Clean Feed only"),
             ("Esc", "Close Settings, Shortcuts or the project library"),
             ("Top bar buttons", "Show or hide Gallery, Controls, Metadata, Scopes and Timeline; the last one opens the clean feed"),
             ("F, double-click, Esc (clean feed)", "Fullscreen on / off, close the clean feed"),
@@ -167,5 +177,37 @@ mod tests {
         assert_eq!(step(KEY_RIGHT, Some(2), 5), Some(3));
         assert_eq!(step(KEY_HOME, Some(2), 5), Some(0));
         assert_eq!(step(KEY_END, Some(2), 5), Some(4));
+    }
+
+    #[test]
+    fn listed_window_keys_are_the_real_ones() {
+        use crate::file_cmds::{window_key, KEYWORDS_KEY};
+        let listed = |keys: &str| GROUPS.iter().flat_map(|g| g.rows).any(|(k, _)| *k == keys);
+        let cases = [
+            ("Ctrl+N", "n", true, false, "file.new-project"),
+            ("Ctrl+S", "s", true, false, "file.save"),
+            ("Ctrl+Shift+O", "O", true, true, "file.open-folder"),
+            ("Ctrl+Shift+D", "D", true, true, "view.viewer-window"),
+            ("Ctrl+Shift+C", "C", true, true, "view.clean-feed"),
+            ("Ctrl+Shift+K", "K", true, true, "view.scopes-window"),
+            ("K", "k", false, false, KEYWORDS_KEY),
+        ];
+        for (keys, text, ctrl, shift, id) in cases {
+            assert!(listed(keys), "{keys} is not listed");
+            assert_eq!(window_key(text, ctrl, shift, false), Some(id), "{keys}");
+        }
+        // Ctrl+Alt+digits are listed and are the viewer's workspace keys, not window keys.
+        assert!(listed("Ctrl+Alt+1 ... 5"));
+        assert_eq!(window_key("2", true, false, true), None);
+    }
+
+    #[test]
+    fn graph_v_and_f_are_listed_with_the_menu_entries_that_show_them() {
+        let graph = GROUPS.iter().find(|g| g.title.starts_with("Node graph")).expect("graph group");
+        assert!(graph.rows.iter().any(|(k, _)| *k == "V"));
+        assert!(graph.rows.iter().any(|(k, _)| *k == "F"));
+        let shortcut = |id: &str| crate::menu::MENUS.iter().flat_map(|m| m.items).find(|i| i.id == id).map(|i| i.shortcut);
+        assert_eq!(shortcut("graph.view-selected"), Some("V"));
+        assert_eq!(shortcut("graph.frame-all"), Some("F"));
     }
 }

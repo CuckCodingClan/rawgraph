@@ -336,6 +336,25 @@ fn add_preset_group<E: std::fmt::Display>(graph: &mut Graph, preset: Result<rawg
     result
 }
 
+/// Add Input: exposes `parameter` of `id` as an intensity-map input (an Images port on its parameter
+/// row). Returns the new port. Only the parameters of `Graph::supported_parameter_inputs` qualify.
+pub fn expose_input(graph: &mut Graph, id: NodeId, parameter: &str) -> Result<usize, String> {
+    graph.expose_parameter(id, parameter, rawgraph_core::PortType::Images).map_err(|e| format!("Cannot add input: {e}"))
+}
+
+/// Add Output: a channel alias (`Luma`, `R`, `G`, `B`, `A`) of the node's Images output. Returns the new port.
+pub fn expose_channel(graph: &mut Graph, id: NodeId, label: &str) -> Result<usize, String> {
+    let node = graph.node(id).ok_or("Node not found")?;
+    if !crate::graph_view::OUTPUT_ALIASES.contains(&label) {
+        return Err(format!("Cannot add output: unknown channel {label}"));
+    }
+    if node.exposed_outputs().iter().flatten().any(|o| o.label == label) {
+        return Err(format!("Cannot add output: {label} is already there"));
+    }
+    let source = crate::graph_view::alias_source(node.kind).ok_or("Cannot add output: this node has no image output")?;
+    graph.expose_output(id, source, label).map_err(|e| format!("Cannot add output: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,5 +538,31 @@ mod tests {
         assert_eq!(g.parent_of(d), Some(grp));
         assert!(wired(&g, b, d), "the chain inside the group is closed");
         assert!(wired(&g, a, b));
+    }
+
+    #[test]
+    fn add_input_and_add_output_expose_ports_once() {
+        let (mut g, [_, b, c]) = chain();
+        let port = expose_input(&mut g, b, "ev").unwrap();
+        assert_eq!(port, g.node(b).unwrap().builtin_input_len());
+        assert!(expose_input(&mut g, b, "ev").is_err(), "already exposed");
+        assert!(expose_input(&mut g, b, "ev_mode").is_err(), "not an intensity-map parameter");
+        assert!(expose_input(&mut g, c, "amount").is_ok());
+        let out = expose_channel(&mut g, b, "Luma").unwrap();
+        assert_eq!(out, g.node(b).unwrap().kind.outputs().len());
+        assert!(expose_channel(&mut g, b, "Luma").is_err(), "one alias per channel");
+        assert!(expose_channel(&mut g, b, "Q").is_err());
+        let exp = g.add_node(NodeKind::Export, [0.0, 400.0]);
+        assert!(expose_channel(&mut g, exp, "R").is_err(), "no image output");
+    }
+
+    #[test]
+    fn an_added_input_is_one_undo_step() {
+        let (mut g, [_, b, _]) = chain();
+        let mut hist = crate::history::History::new(&g);
+        expose_input(&mut g, b, "ev").unwrap();
+        assert!(hist.commit(&g));
+        let back = hist.undo().unwrap();
+        assert!(back.node(b).unwrap().exposed_inputs().iter().flatten().next().is_none());
     }
 }
