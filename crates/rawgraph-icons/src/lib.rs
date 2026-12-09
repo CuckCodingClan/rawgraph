@@ -36,7 +36,7 @@ icons! {
     Hide => "hide", Fit => "fit", Reload => "reload", CleanFeed => "clean-feed",
     LayoutSingle => "layout-single", LayoutSideBySide => "layout-side-by-side",
     Layout2x2 => "layout-2x2", LayoutFourStacked => "layout-four-stacked", Layout3x3 => "layout-3x3",
-    ChevronDown => "chevron-down", ChevronUp => "chevron-up", ChevronRight => "chevron-right", More => "more",
+    ChevronDown => "chevron-down", ChevronUp => "chevron-up", ChevronRight => "chevron-right", More => "more", Copy => "copy",
     WbAsShot => "wb-as-shot", WbDaylight => "wb-daylight", WbCloudy => "wb-cloudy", WbShade => "wb-shade",
     WbTungsten => "wb-tungsten", WbFluorescent => "wb-fluorescent", WbFlash => "wb-flash", WbCustom => "wb-custom",
     Minimize => "minimize", Maximize => "maximize", Restore => "restore", Close => "close",
