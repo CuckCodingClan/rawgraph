@@ -28,6 +28,7 @@ mod drop_ghost;
 mod file_drop;
 mod file_cmds;
 mod folder_sync;
+mod frames;
 mod gallery;
 mod gallery_glue;
 mod gpu;

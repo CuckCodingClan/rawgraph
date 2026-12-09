@@ -3,6 +3,12 @@
 //! Units: `scale` is logical px per photo pixel; `dpr` is the window scale factor, so
 //! `scale * dpr` is physical px per photo pixel and 100 % is `scale * dpr == 1`.
 //! Pan is the offset of the photo centre from the viewport centre, in logical px.
+//!
+//! Also the viewer bar state: Pin viewer (`Pin`, kept in `App::pin`), the display exposure (preview and
+//! scopes only, `render::set_display_exposure`) and the badges (Preview / Rendering… pill, centred notice).
+
+use rawgraph_core::{ImageId, NodeId};
+use slint::ComponentHandle;
 
 /// Physical long-edge coverage of the drawn image.
 pub fn detail_coverage(shown: f32, scale: f32, dpr: f32) -> f32 {
@@ -87,6 +93,191 @@ pub fn clamp_scale(scale: f32, fit: f32, dpr: f32) -> f32 {
 /// touchpads send small deltas and get proportionally small steps.
 pub fn wheel_factor(delta: f32) -> f32 {
     (delta / 300.0).clamp(-1.0, 1.0).exp()
+}
+
+// ---- Pin viewer ----
+
+/// What the viewer (or the Current pane of Compare) keeps while the selection changes. Each dimension
+/// that is `None` follows the selection; Pin viewer pins both, Compare can pin them one by one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pin {
+    pub node: Option<NodeId>,
+    pub image: Option<ImageId>,
+}
+
+impl Pin {
+    pub fn is_pinned(&self) -> bool {
+        self.node.is_some() || self.image.is_some()
+    }
+
+    /// Pin viewer / Unpin: pins the selected node and image, or follows the selection again. Nothing to pin
+    /// without a selected node.
+    pub fn toggle(self, node: Option<NodeId>, image: Option<ImageId>) -> Pin {
+        if self.is_pinned() || node.is_none() {
+            Pin::default()
+        } else {
+            Pin { node, image }
+        }
+    }
+
+    /// Compare "Pin image": pins the selected image or follows it again.
+    pub fn toggle_image(self, image: Option<ImageId>) -> Pin {
+        Pin { image: if self.image.is_some() { None } else { image }, ..self }
+    }
+
+    /// Compare "Pin node".
+    pub fn toggle_node(self, node: Option<NodeId>) -> Pin {
+        Pin { node: if self.node.is_some() { None } else { node }, ..self }
+    }
+
+    /// The node and image shown for the selected `node` / `image`. A pinned node that no longer exists
+    /// (`exists` false) is followed by the selection again.
+    pub fn target(self, node: NodeId, image: ImageId, exists: impl Fn(NodeId) -> bool) -> (NodeId, ImageId) {
+        (self.node.filter(|n| exists(*n)).unwrap_or(node), self.image.unwrap_or(image))
+    }
+}
+
+thread_local! {
+    /// The App's pin as the renderer sees it (`publish` after every change of `App::pin`).
+    static PIN: std::cell::Cell<Pin> = const { std::cell::Cell::new(Pin { node: None, image: None }) };
+}
+
+/// Makes `pin` the one the renderer follows (UI thread).
+pub fn publish(pin: Pin) {
+    PIN.with(|p| p.set(pin));
+}
+
+pub fn pin() -> Pin {
+    PIN.with(std::cell::Cell::get)
+}
+
+/// The viewed node and image when the viewer is pinned to something other than the selection.
+pub fn pinned_target(graph: &rawgraph_core::Graph, node: NodeId, image: ImageId) -> Option<(NodeId, ImageId)> {
+    let p = pin();
+    let target = p.target(node, image, |n| graph.node(n).is_some());
+    (p.is_pinned() && target != (node, image)).then_some(target)
+}
+
+/// The node and image the viewer shows for the App's selection (pin applied).
+pub fn viewed(app: &crate::app::App) -> Option<(NodeId, ImageId)> {
+    let (node, image) = (app.node?, app.image?);
+    let g = app.graph()?;
+    Some(app.pin.target(node, image, |n| g.node(n).is_some()))
+}
+
+// ---- Display exposure ----
+
+/// Range of the viewer's display exposure (EV); preview and scopes only, never exports.
+pub const EXPOSURE_RANGE: f32 = 6.0;
+
+/// Clamps a display exposure to -6..+6 EV (anything not finite is 0).
+pub fn clamp_exposure(ev: f32) -> f32 {
+    if ev.is_finite() { ev.clamp(-EXPOSURE_RANGE, EXPOSURE_RANGE) } else { 0.0 }
+}
+
+/// Exposure for a position `frac` (0..1) along the slider track, in steps of 0.1 EV; the middle snaps to 0.
+pub fn exposure_from_track(frac: f32) -> f32 {
+    let ev = clamp_exposure((frac.clamp(0.0, 1.0) * 2.0 - 1.0) * EXPOSURE_RANGE);
+    let stepped = (ev * 10.0).round() / 10.0;
+    if stepped.abs() < 0.15 { 0.0 } else { stepped }
+}
+
+/// "+1.3 EV", "0 EV".
+pub fn exposure_label(ev: f32) -> String {
+    let ev = clamp_exposure(ev);
+    if ev.abs() < 0.05 { "0 EV".to_owned() } else { format!("{ev:+.1} EV") }
+}
+
+// ---- Badges ----
+
+pub const BADGE_PREVIEW: &str = "Preview";
+pub const BADGE_RENDERING: &str = "Rendering\u{2026}";
+
+/// A render of another picture started: progress pill on, any notice off.
+pub fn new_target(ui: &crate::MainWindow) {
+    let s = ui.global::<crate::ViewerState>();
+    s.set_badge(BADGE_RENDERING.into());
+    s.set_notice(slint::SharedString::default());
+}
+
+/// The fast preview stage of the wanted picture is shown.
+pub fn preview_shown(ui: &crate::MainWindow) {
+    ui.global::<crate::ViewerState>().set_badge(BADGE_PREVIEW.into());
+}
+
+/// The full picture is shown (or the viewer was cleared): no pill, no notice.
+pub fn frame_shown(ui: &crate::MainWindow) {
+    let s = ui.global::<crate::ViewerState>();
+    s.set_badge(slint::SharedString::default());
+    s.set_notice(slint::SharedString::default());
+}
+
+/// A centred notice instead of the picture: an error (red) or an image left out of the node's collection.
+pub fn show_notice(ui: &crate::MainWindow, text: &str, error: bool) {
+    let s = ui.global::<crate::ViewerState>();
+    s.set_badge(slint::SharedString::default());
+    s.set_notice(text.into());
+    s.set_notice_error(error);
+}
+
+/// Pushes the pin state to the viewer bar (and the Current pane's pins of Compare).
+pub fn push(ui: &crate::MainWindow, app: &crate::app::App) {
+    let s = ui.global::<crate::ViewerState>();
+    s.set_bar(true);
+    s.set_pinned(app.pin.is_pinned());
+    s.set_can_pin(app.pin.is_pinned() || app.node.is_some());
+    s.set_cur_pin_image(app.pin.image.is_some());
+    s.set_cur_pin_node(app.pin.node.is_some());
+}
+
+/// Sets the App's pin, tells the renderer and renders the new view.
+pub fn set_pin(ui: &crate::MainWindow, c: &mut crate::Ctx, pin: Pin) {
+    if c.app.pin == pin {
+        return;
+    }
+    c.app.pin = pin;
+    publish(pin);
+    push(ui, &c.app);
+    crate::request_render(c);
+    crate::source_controls::refresh(ui, &c.app);
+    crate::handles::refresh(ui, &c.app);
+}
+
+/// Pin button, display exposure slider and Compare pins (called from `handles::wire`, which has the context).
+pub fn wire_state(ui: &crate::MainWindow, ctx: &crate::Shared) {
+    let s = ui.global::<crate::ViewerState>();
+    s.set_bar(true);
+    s.on_toggle_pin({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
+            let pin = c.app.pin.toggle(c.app.node, c.app.image);
+            set_pin(&ui, &mut c, pin);
+        }
+    });
+    s.on_exposure_changed({
+        let weak = ui.as_weak();
+        move |ev| {
+            let ev = clamp_exposure(ev);
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<crate::ViewerState>().set_exposure_text(exposure_label(ev).into());
+            }
+            crate::render::set_display_exposure(ev);
+        }
+    });
+    s.set_exposure_text(exposure_label(0.0).into());
+    s.on_compare_pin({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |pane, what| {
+            let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
+            if pane == 0 {
+                crate::compare::toggle_reference_pin(&ui, &c, what == 1);
+            } else {
+                let pin = if what == 1 { c.app.pin.toggle_node(c.app.node) } else { c.app.pin.toggle_image(c.app.image) };
+                set_pin(&ui, &mut c, pin);
+            }
+        }
+    });
 }
 
 /// Hooks the pure maths into the Slint `ViewerLogic` global and keeps its display scale current.
@@ -237,6 +428,52 @@ mod tests {
         let back = wheel_scale(up, -120.0, 0.1, 1.0);
         assert!((back - 1.0).abs() < 1e-4);
         assert_eq!(wheel_scale(0.1, -500.0, 0.1, 1.0), 0.1, "never below Fit");
+    }
+
+    #[test]
+    fn pin_viewer_pins_both_and_unpins_to_follow_the_selection() {
+        let (a, b) = (NodeId(1), NodeId(2));
+        let (x, y) = (ImageId(10), ImageId(11));
+        let exists = |_: NodeId| true;
+        let none = Pin::default();
+        assert!(!none.is_pinned());
+        assert_eq!(none.target(a, x, exists), (a, x), "following the selection");
+        assert_eq!(none.toggle(None, Some(x)), none, "nothing to pin without a node");
+        let pinned = none.toggle(Some(a), Some(x));
+        assert_eq!(pinned, Pin { node: Some(a), image: Some(x) });
+        assert_eq!(pinned.target(b, y, exists), (a, x), "selection changes, the viewer stays");
+        assert_eq!(pinned.target(b, y, |n| n != a), (b, x), "a deleted pinned node follows the selection");
+        assert_eq!(pinned.toggle(Some(b), Some(y)), none, "Unpin");
+    }
+
+    #[test]
+    fn compare_pins_are_independent_per_dimension() {
+        let (a, b) = (NodeId(1), NodeId(2));
+        let (x, y) = (ImageId(10), ImageId(11));
+        let p = Pin::default().toggle_image(Some(x));
+        assert_eq!(p.target(b, y, |_| true), (b, x), "image pinned, node follows");
+        let p = p.toggle_node(Some(a));
+        assert_eq!(p.target(b, y, |_| true), (a, x));
+        let p = p.toggle_image(Some(y));
+        assert_eq!(p.target(b, y, |_| true), (a, y), "image unpinned, node stays");
+        assert_eq!(Pin::default().toggle_image(None), Pin::default(), "no selection pins nothing");
+    }
+
+    #[test]
+    fn display_exposure_is_clamped_stepped_and_labelled() {
+        assert_eq!(clamp_exposure(9.0), 6.0);
+        assert_eq!(clamp_exposure(-9.0), -6.0);
+        assert_eq!(clamp_exposure(f32::NAN), 0.0);
+        assert_eq!(clamp_exposure(1.25), 1.25);
+        assert_eq!(exposure_from_track(0.0), -6.0);
+        assert_eq!(exposure_from_track(1.0), 6.0);
+        assert_eq!(exposure_from_track(0.505), 0.0, "the middle snaps to 0");
+        assert!((exposure_from_track(0.75) - 3.0).abs() < 1e-4);
+        assert!((exposure_from_track(2.0) - 6.0).abs() < 1e-6, "beyond the track stays at the end");
+        assert_eq!(exposure_label(0.0), "0 EV");
+        assert_eq!(exposure_label(1.26), "+1.3 EV");
+        assert_eq!(exposure_label(-2.0), "-2.0 EV");
+        assert_eq!(exposure_label(40.0), "+6.0 EV");
     }
 
     #[test]
