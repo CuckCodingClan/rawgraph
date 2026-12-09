@@ -170,6 +170,9 @@ fn node_summary(n: &rawgraph_core::Node) -> String {
             None => "No folder".to_owned(),
         };
     }
+    if n.kind == NodeKind::Metadata {
+        return crate::meta_node::summary_text(&crate::meta_node::edits_of(n, image));
+    }
     n.kind
         .params()
         .iter()
