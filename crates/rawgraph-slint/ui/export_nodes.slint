@@ -14,15 +14,12 @@ export global ExportNodesState {
     in property <bool> card-shown;
     in property <string> card-folder;
     in property <string> card-template;
-    in property <string> card-artist;
-    in property <string> card-copyright;
-    in property <string> card-description;
     in property <string> card-help;
     // Colour space / format conflict or EXR note (grey), and why the node cannot run (warning).
     in property <string> card-note;
     in property <bool> card-note-warn;
     in property <string> card-blocker;
-    // field: 0 folder, 1 file name, 2 artist, 3 copyright, 4 description.
+    // field: 0 folder, 1 file name.
     callback card-commit(int, string);
     callback card-pick-folder();
     callback card-open-folder();
@@ -51,8 +48,8 @@ component FieldLabel inherits Text {
     font-size: 0.95rem;
 }
 
-// Destination, file name and metadata text of an Export node. Format, quality, size, colour space and
-// the other settings are the generic parameter rows above.
+// Destination and file name of an Export node (metadata is the Metadata node's). Format, quality,
+// size, colour space and the other settings are the generic parameter rows above.
 export component ExportCard inherits Rectangle {
     background: Theme.bg;
     border-radius: 0.3rem;
@@ -103,24 +100,6 @@ export component ExportCard inherits Rectangle {
             committed(t) => { ExportNodesState.card-commit(1, t); }
         }
         Text { text: ExportNodesState.card-help; color: Theme.dim; font-size: 0.75rem; wrap: word-wrap; }
-        FieldLabel { text: "Artist"; }
-        CommitEdit {
-            text: ExportNodesState.card-artist;
-            placeholder: "empty: keep the artist of the file";
-            committed(t) => { ExportNodesState.card-commit(2, t); }
-        }
-        FieldLabel { text: "Copyright"; }
-        CommitEdit {
-            text: ExportNodesState.card-copyright;
-            placeholder: "empty: keep the copyright of the file";
-            committed(t) => { ExportNodesState.card-commit(3, t); }
-        }
-        FieldLabel { text: "Description"; }
-        CommitEdit {
-            text: ExportNodesState.card-description;
-            placeholder: "empty: none";
-            committed(t) => { ExportNodesState.card-commit(4, t); }
-        }
         if ExportNodesState.card-note != "": Text {
             text: ExportNodesState.card-note;
             color: ExportNodesState.card-note-warn ? Theme.warn : Theme.dim;

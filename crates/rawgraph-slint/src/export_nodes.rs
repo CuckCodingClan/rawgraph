@@ -1,5 +1,5 @@
-//! Export nodes in the Slint app: the destination card of the Controls column (folder, file name,
-//! artist / copyright / description; the other settings are the generic parameter rows, so every
+//! Export nodes in the Slint app: the destination card of the Controls column (folder, file name;
+//! metadata is edited on the Metadata node; the other settings are the generic parameter rows, so every
 //! edit is an ordinary undoable graph edit) and File > Run Export nodes. Ported from
 //! `rawgraph-app/src/export.rs` (`export_nodes`, `node_blocker`, `node_settings`, the node dialog).
 //!
@@ -125,22 +125,16 @@ pub fn selection(members: &[ImageId], scope: Scope, selected: Option<ImageId>, v
     }
 }
 
-/// Replaces one text field of the Export node's text (0 folder, 1 file name, 2 artist, 3 copyright,
-/// 4 description).
+/// Replaces one text field of the Export node's text (0 folder, 1 file name). Artist, copyright and
+/// description live on the Metadata node.
 pub fn with_field(mut t: ExportText, field: i32, value: &str) -> ExportText {
-    let slot = match field {
-        0 => &mut t.out_dir,
-        1 => &mut t.name_template,
-        2 => &mut t.artist,
-        3 => &mut t.copyright,
-        _ => &mut t.description,
-    };
+    let slot = if field == 0 { &mut t.out_dir } else { &mut t.name_template };
     *slot = value.to_owned();
     t
 }
 
 fn field_label(field: i32) -> &'static str {
-    ["Output folder", "File name", "Artist", "Copyright", "Description"].get(field.max(0) as usize).copied().unwrap_or("Text")
+    ["Output folder", "File name"].get(field.max(0) as usize).copied().unwrap_or("Text")
 }
 
 /// Writes one text field of an Export node for `image` (every image in All mode). Refused text (too
@@ -280,9 +274,6 @@ fn push_card(ui: &MainWindow, app: &App) {
     };
     s.set_card_folder(spec.text.out_dir.clone().into());
     s.set_card_template(spec.text.name_template.clone().into());
-    s.set_card_artist(spec.text.artist.clone().into());
-    s.set_card_copyright(spec.text.copyright.clone().into());
-    s.set_card_description(spec.text.description.clone().into());
     s.set_card_help(NAME_TEMPLATE_HELP.into());
     s.set_card_note(note.into());
     s.set_card_note_warn(warn);
@@ -629,11 +620,11 @@ mod tests {
     fn text_fields_are_written_per_field_and_refused_when_invalid() {
         let (mut g, a, _) = export_graph();
         set_text(&mut g, a, IMG, 1, "{index:04}_{name}").unwrap();
-        set_text(&mut g, a, IMG, 2, "Ann").unwrap();
+        set_text(&mut g, a, IMG, 0, "/out").unwrap();
         let t = export_spec(g.node(a).unwrap(), IMG).text;
-        assert_eq!((t.name_template.as_str(), t.artist.as_str(), t.out_dir.as_str()), ("{index:04}_{name}", "Ann", ""));
-        assert!(set_text(&mut g, a, IMG, 3, &"x".repeat(2000)).is_err());
-        assert_eq!(export_spec(g.node(a).unwrap(), IMG).text.copyright, "");
+        assert_eq!((t.name_template.as_str(), t.out_dir.as_str()), ("{index:04}_{name}", "/out"));
+        assert!(set_text(&mut g, a, IMG, 1, &"x".repeat(2000)).is_err());
+        assert_eq!(export_spec(g.node(a).unwrap(), IMG).text.name_template, "{index:04}_{name}");
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         assert!(set_text(&mut g, src, IMG, 0, "x").is_err());
     }
