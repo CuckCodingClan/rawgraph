@@ -1013,7 +1013,7 @@ fn lens_auto_usable_needs_an_uncropped_path_to_a_source() {
         vec![NodeKind::Develop],
         vec![NodeKind::Exposure, NodeKind::HueSaturation, NodeKind::Blur],
         vec![NodeKind::MetadataFilter, NodeKind::MetadataSplit, NodeKind::Merge],
-        vec![NodeKind::Vignette, NodeKind::Sharpen, NodeKind::Clarity, NodeKind::PointCurve],
+        vec![NodeKind::Sharpen, NodeKind::Clarity, NodeKind::PointCurve],
     ] {
         let (g, lens) = lens_chain(&chain);
         assert!(g.lens_auto_usable(lens), "{chain:?}");

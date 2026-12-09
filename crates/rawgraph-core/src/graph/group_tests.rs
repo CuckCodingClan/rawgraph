@@ -1056,13 +1056,17 @@ fn vignette_preset_structure_and_signed_amount() {
     assert_eq!(g.published_range(&mid), Some((0.0, 1.0, 0.5)));
     g.set_published_value(&mid, A, 0.7);
     for r in &ramps {
-        assert!((g.node(*r).unwrap().param("ramp_color_position", A) - 45.0).abs() < 1e-4);
+        assert!((g.node(*r).unwrap().param("ramp_color_position", A) - 60.0).abs() < 1e-3, "(100 * 0.7 - 25) / 0.75");
     }
+    assert!((g.published_value(&mid, A).unwrap() - 0.7).abs() < 1e-4);
     let feather = def.published[2].clone();
     g.set_published_value(&feather, A, 1.0);
     for r in &ramps {
-        assert!((g.node(*r).unwrap().param("ramp_color_midpoint_2", A) - 99.0).abs() < 1e-4);
+        for name in ["gradient_scale", "gradient_scale_y"] {
+            assert!((g.node(*r).unwrap().param(name, A) - 141.422).abs() < 1e-3, "{name}");
+        }
     }
+    assert!((g.published_value(&feather, A).unwrap() - 1.0).abs() < 1e-4);
     let (back, _) = Graph::from_json_with_notes(&g.to_json()).unwrap();
     assert_eq!(back.to_json(), g.to_json());
 }

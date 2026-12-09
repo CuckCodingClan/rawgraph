@@ -915,7 +915,7 @@ mod tests {
         assert_eq!(parse_kind("Depth Map"), Some(NodeKind::DepthMap));
         assert_eq!(parse_kind("NormalMap"), Some(NodeKind::NormalMap));
         assert_eq!(parse_kind("sharpen"), Some(NodeKind::Sharpen));
-        assert_eq!(parse_kind("vignette"), Some(NodeKind::Vignette));
+        assert_eq!(parse_kind("vignette"), None, "Vignette is a preset group, not a node kind");
         assert_eq!(parse_kind("blackwhite"), Some(NodeKind::BlackWhite));
         assert_eq!(parse_kind("saturation"), Some(NodeKind::HueSaturation));
         let cli = parse("--add-node Merge@100,200 --add-node blur --connect 0:7:1").unwrap();

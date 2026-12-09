@@ -298,7 +298,6 @@ mod tests {
             ("point curve (luminance)", TailOp::PointCurve { points: vec![[0.0, 0.0], [0.3, 0.2], [0.65, 0.8], [1.0, 1.0]], channel: 0 }),
             ("point curve (green)", TailOp::PointCurve { points: vec![[0.0, 0.05], [0.5, 0.6], [1.0, 1.0]], channel: 2 }),
             ("hue / saturation", TailOp::HueSaturation { bands }),
-            ("vignette", TailOp::Vignette { amount: -0.6, midpoint: 0.45, feather: 0.55 }),
         ]
     }
 

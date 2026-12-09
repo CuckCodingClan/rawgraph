@@ -83,7 +83,6 @@ pub enum NodeKind {
     DevelopTone,
     HueSaturation,
     Sharpen,
-    Vignette,
     BlackWhite,
     LensManual,
     /// Crop, straighten, rotate and flip.
@@ -134,8 +133,6 @@ pub enum NodeKind {
     VirtualWebcam,
     /// Removes (or adds) atmospheric haze: dark channel prior with a guided-filter transmission.
     Dehaze,
-    /// Deterministic film grain (see `rawgraph_fx::grain`).
-    Grain,
     /// Aligns every image of the incoming collection (a timelapse) to a reference or to a smoothed
     /// camera path (see `rawgraph_fx::stabilize`); tracking points and lines are node data.
     Stabilize,
@@ -477,13 +474,6 @@ const STABILIZE_PARAMS: &[ParamSpec] = &[
     toggle("use_angles", "Use camera roll", true),
     p("auto_points", "Automatic points", "count", 0.0, 200.0, 0.0),
 ];
-const GRAIN_PARAMS: &[ParamSpec] = &[
-    p("amount", "Amount", "", 0.0, 100.0, 25.0),
-    p("size", "Size", "px", 0.5, 4.0, 1.0),
-    p("roughness", "Roughness", "", 0.0, 100.0, 50.0),
-    toggle("colour", "Colour", false),
-    p("seed", "Seed", "", 0.0, 65535.0, 0.0),
-];
 const HUE_SATURATION_PARAMS: &[ParamSpec] = &[
     p("vibrance", "Vibrance", "", -1.0, 1.0, 0.0),
     p("saturation", "Saturation", "x", 0.0, 2.0, 1.0),
@@ -510,11 +500,6 @@ const SHARPEN_PARAMS: &[ParamSpec] = &[
     p("amount", "Amount", "", 0.0, 3.0, 0.0),
     p("radius", "Radius", "\u{2030} of long edge", 0.05, 2.0, 0.15),
     p("threshold", "Threshold", "", 0.0, 1.0, 0.0),
-];
-const VIGNETTE_PARAMS: &[ParamSpec] = &[
-    p("amount", "Amount", "", -1.0, 1.0, 0.0),
-    p("midpoint", "Midpoint", "", 0.0, 1.0, 0.5),
-    p("feather", "Feather", "", 0.0, 1.0, 0.5),
 ];
 const BLACK_WHITE_PARAMS: &[ParamSpec] = &[
     p("red", "Red", "", -1.0, 2.0, 0.30),
@@ -749,7 +734,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 37] = [
+    pub const ALL: [NodeKind; 35] = [
         NodeKind::Source,
         NodeKind::Exposure,
 
@@ -763,7 +748,6 @@ impl NodeKind {
         NodeKind::DevelopTone,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
-        NodeKind::Vignette,
         NodeKind::BlackWhite,
         NodeKind::LensManual,
         NodeKind::Transform,
@@ -786,7 +770,6 @@ impl NodeKind {
         NodeKind::LiveCapture,
         NodeKind::VirtualWebcam,
         NodeKind::Dehaze,
-        NodeKind::Grain,
         NodeKind::Stabilize,
         NodeKind::Timelapse,
     ];
@@ -809,7 +792,7 @@ impl NodeKind {
             NodeKind::ColorWheels | NodeKind::Lut => "Colour",
             NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity | NodeKind::Dehaze => "Detail",
             NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize => "Geometry",
-            NodeKind::Vignette | NodeKind::PixelSort | NodeKind::Grain => "Effects",
+            NodeKind::PixelSort => "Effects",
             NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Timelapse => "Collection",
             NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange => "Generators",
             NodeKind::Group => "Structure",
@@ -831,7 +814,6 @@ impl NodeKind {
             NodeKind::DevelopTone => "Tone",
             NodeKind::HueSaturation => "Colour",
             NodeKind::Sharpen => "Sharpen",
-            NodeKind::Vignette => "Vignette",
             NodeKind::BlackWhite => "Black & White",
             NodeKind::LensManual => "Lens Correction",
             NodeKind::Transform => "Crop / Rotate",
@@ -855,7 +837,6 @@ impl NodeKind {
             NodeKind::LiveCapture => "Live Capture",
             NodeKind::VirtualWebcam => "Virtual Webcam",
             NodeKind::Dehaze => "Dehaze",
-            NodeKind::Grain => "Grain",
             NodeKind::Stabilize => "Stabilize",
             NodeKind::Timelapse => "Timelapse",
         }
@@ -879,7 +860,6 @@ impl NodeKind {
             NodeKind::DevelopTone => DEVELOP_TONE_PARAMS,
             NodeKind::HueSaturation => HUE_SATURATION_PARAMS,
             NodeKind::Sharpen => SHARPEN_PARAMS,
-            NodeKind::Vignette => VIGNETTE_PARAMS,
             NodeKind::BlackWhite => BLACK_WHITE_PARAMS,
             NodeKind::LensManual => LENS_MANUAL_PARAMS,
             NodeKind::Transform => TRANSFORM_PARAMS,
@@ -891,7 +871,6 @@ impl NodeKind {
             NodeKind::Clarity => CLARITY_PARAMS,
             NodeKind::Dehaze => DEHAZE_PARAMS,
             NodeKind::PixelSort => PIXEL_SORT_PARAMS,
-            NodeKind::Grain => GRAIN_PARAMS,
             NodeKind::Stabilize => STABILIZE_PARAMS,
             NodeKind::NormalMap => NORMALS_PARAMS,
             NodeKind::DepthMap | NodeKind::Group | NodeKind::LiveCapture | NodeKind::Timelapse => &[],
@@ -3719,11 +3698,10 @@ mod tests {
 
     // ---- wave 4 kinds ---------------------------------------------------
 
-    const NEW_KINDS: [NodeKind; 8] = [
+    const NEW_KINDS: [NodeKind; 7] = [
         NodeKind::Develop,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
-        NodeKind::Vignette,
         NodeKind::BlackWhite,
         NodeKind::LensManual,
         NodeKind::Transform,
@@ -3777,10 +3755,6 @@ mod tests {
         );
         assert_eq!(NodeKind::Sharpen.param_spec("radius").unwrap().unit, "\u{2030} of long edge");
         assert_eq!(
-            table(NodeKind::Vignette),
-            vec![("amount", -1.0, 1.0, 0.0), ("midpoint", 0.0, 1.0, 0.5), ("feather", 0.0, 1.0, 0.5)]
-        );
-        assert_eq!(
             table(NodeKind::BlackWhite),
             vec![("red", -1.0, 2.0, 0.30), ("green", -1.0, 2.0, 0.59), ("blue", -1.0, 2.0, 0.11)]
         );
@@ -3822,7 +3796,6 @@ mod tests {
             (NodeKind::Develop, "White Balance", "Develop"),
             (NodeKind::HueSaturation, "Colour", "Colour"),
             (NodeKind::Sharpen, "Sharpen", "Detail"),
-            (NodeKind::Vignette, "Vignette", "Effects"),
             (NodeKind::BlackWhite, "Black & White", "Colour"),
             (NodeKind::LensManual, "Lens Correction", "Geometry"),
             (NodeKind::Transform, "Crop / Rotate", "Geometry"),
@@ -3851,7 +3824,6 @@ mod tests {
             (NodeKind::ColourRange, "Colour Range", "Generators"),
             (NodeKind::LiveCapture, "Live Capture", "Input/Output"),
             (NodeKind::VirtualWebcam, "Virtual Webcam", "Input/Output"),
-            (NodeKind::Grain, "Grain", "Effects"),
             (NodeKind::Stabilize, "Stabilize", "Geometry"),
             (NodeKind::DevelopTone, "Tone", "Tone"),
             (NodeKind::Dehaze, "Dehaze", "Detail"),
@@ -3930,37 +3902,12 @@ mod tests {
     }
 
     #[test]
-    fn grain_parameter_table_and_round_trip() {
-        let k = NodeKind::Grain;
-        assert_eq!((k.label(), k.category(), k.inputs().len(), k.outputs().len()), ("Grain", "Effects", 1, 1));
-        assert_eq!(
-            table(k),
-            vec![
-                ("amount", 0.0, 100.0, 25.0),
-                ("size", 0.5, 4.0, 1.0),
-                ("roughness", 0.0, 100.0, 50.0),
-                ("colour", 0.0, 1.0, 0.0),
-                ("seed", 0.0, 65535.0, 0.0)
-            ]
-        );
-        assert_eq!(k.param_spec("colour").unwrap().kind, ParamKind::Toggle);
-        assert_eq!(serde_json::to_string(&k).unwrap(), "\"Grain\"");
-        let mut g = Graph::new();
-        let src = g.add_node(NodeKind::Source, [0.0; 2]);
-        let id = g.add_node(k, [1.0; 2]);
-        g.connect(src, id, 0).unwrap();
-        for (name, v) in [("amount", 61.0), ("size", 2.5), ("roughness", 10.0), ("colour", 1.0), ("seed", 4242.0)] {
-            assert!(g.node_mut(id).unwrap().set_param(name, A, v));
+    fn retired_grain_and_vignette_kinds_are_not_node_kinds_any_more() {
+        // The names live on as presets (groups); a file that still has the kinds is migrated on load.
+        for name in ["Grain", "Vignette"] {
+            assert!(serde_json::from_str::<NodeKind>(&format!("\"{name}\"")).is_err(), "{name}");
         }
-        // Out-of-range values are clamped like everywhere else.
-        g.node_mut(id).unwrap().set_param("size", A, 99.0);
-        assert_eq!(g.node(id).unwrap().param("size", A), 4.0);
-        g.node_mut(id).unwrap().set_param("size", A, 2.5);
-        let back = Graph::from_json(&g.to_json()).unwrap();
-        let n = back.node(id).unwrap();
-        assert_eq!(n.kind, k);
-        assert_eq!((n.param("amount", A), n.param("size", A), n.param("roughness", A), n.toggle("colour", A), n.param("seed", A)), (61.0, 2.5, 10.0, true, 4242.0));
-        assert_eq!(back.to_json(), g.to_json());
+        assert!(NodeKind::ALL.iter().all(|k| !matches!(k.label(), "Grain" | "Vignette")));
     }
 
     #[test]
@@ -4010,7 +3957,6 @@ mod tests {
         assert_rejected(load(NodeKind::HueSaturation, "magenta_l", json!(1.01)), "outside -1..1");
         assert_rejected(load(NodeKind::Sharpen, "radius", json!(0.01)), "outside 0.05..2");
         assert_rejected(load(NodeKind::Sharpen, "amount", json!(3.1)), "outside 0..3");
-        assert_rejected(load(NodeKind::Vignette, "midpoint", json!(-0.1)), "outside 0..1");
         assert_rejected(load(NodeKind::BlackWhite, "blue", json!(2.5)), "outside -1..2");
         assert_rejected(load(NodeKind::LensManual, "ca_blue", json!(5.5)), "outside -5..5");
         assert_rejected(load(NodeKind::Transform, "angle", json!(46.0)), "outside -45..45");

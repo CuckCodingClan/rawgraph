@@ -1621,9 +1621,12 @@ const BLEND_GRAIN_MERGE: f32 = 14.0;
 const BLEND_MULTIPLY: f32 = 3.0;
 /// Layer 2 of a preset Layer node: stretched (same size anyway), nearest (exact values).
 const LAYER2_EXACT: [(&str, f32); 2] = [("l2_fit", 3.0), ("l2_filter", 2.0)];
-/// Frame-axes radial gradient: distance 1 at the corner is `sqrt(2)` of the unit, so 141.42 % puts
-/// the corner at ramp position 1 (like `rawgraph_fx::vignette`, whose distance is 1 at the corner).
-const VIGNETTE_CORNER_SCALE: f32 = 141.42;
+/// Frame-axes radial gradient: the distance 1 of `rawgraph_fx::vignette` (the corner) is 141.42 % of
+/// the unit, so a scale of `141.42 * e1` puts the end of the ramp at distance `e1` (0.75 at the
+/// default feather).
+const VIGNETTE_DEFAULT_SCALE: f32 = 106.066;
+/// Ramp start as a fraction of the scale at the defaults: 0.25 / 0.75.
+const VIGNETTE_DEFAULT_START: f32 = 100.0 / 3.0;
 
 /// The built-in Grain group: an input-sized Generator (Noise, style Grain: the exact field of
 /// `rawgraph_fx::grain_noise`) merged over the picture with the Layer blend mode "Grain Merge"
@@ -1657,16 +1660,18 @@ pub fn grain_preset() -> Result<MacroFile, GraphError> {
 }
 
 /// The built-in Vignette group: two input-sized radial Generators (Data output; gain 1 up to the
-/// Midpoint ramp start, then a smooth ramp to the gain at the corner) multiplied over the picture by
-/// two Layer nodes, one for the darkening half of the signed Amount and one for the brightening
-/// half. The corner gain is `2^(2 a)` (a = Amount, -1..1: 0.25 .. 4, exactly the old node's
-/// `2 * amount` stops there). Published: Amount (-1..1, split with `neg_only` / `pos_only` over
-/// the two Generators), Midpoint (the ramp starts at `midpoint - 0.25` of the corner distance) and
-/// Feather (skew of the ramp).
+/// start of the ramp, then a smooth ramp to the gain at the end radius) multiplied over the picture
+/// by two Layer nodes, one for the darkening half of the signed Amount and one for the brightening
+/// half. The end gain is `2^(2 a)` (a = Amount, -1..1: 0.25 .. 4, the old node's `2 * amount`
+/// stops). Published: Amount (-1..1, split with `neg_only` / `pos_only` over the two Generators),
+/// Midpoint (moves the ramp start: `e0 = (midpoint - 0.25)` of the corner distance at the default
+/// feather) and Feather (the radius where the ramp ends: `e1 = 0.5 + feather / 2`).
 ///
 /// Differs from `rawgraph_fx::vignette` (see `docs/node_structure.md`): the frame-axes radial
-/// follows the frame (an ellipse; identical on a square image), the ramp always ends at the corner
-/// and interpolates the gain linearly instead of the stops. Centre and corners are exact.
+/// follows the frame (an ellipse; identical on a square image), the gain is interpolated linearly
+/// between 1 and `2^(2 a)` instead of in stops, and Midpoint / Feather move the two ends of the ramp
+/// separately (exact at the defaults, approximate when only one of them moves, because two controls
+/// cannot drive one parameter). Centre and the outer end of the ramp are exact.
 pub fn vignette_preset() -> Result<MacroFile, GraphError> {
     let mut graph = Graph::new();
     let entry = graph.add_node(NodeKind::Exposure, [0.0, 0.0]);
@@ -1683,9 +1688,9 @@ pub fn vignette_preset() -> Result<MacroFile, GraphError> {
     for ramp in [dark_ramp, light_ramp] {
         set_all(&mut graph, ramp, &[
             ("type", 0.0), ("gradient_style", 1.0), ("gradient_frame_axes", 1.0),
-            ("gradient_scale", VIGNETTE_CORNER_SCALE), ("gradient_scale_y", VIGNETTE_CORNER_SCALE),
+            ("gradient_scale", VIGNETTE_DEFAULT_SCALE), ("gradient_scale_y", VIGNETTE_DEFAULT_SCALE),
             ("start_r", 1.0), ("start_g", 1.0), ("start_b", 1.0), ("end_r", 1.0), ("end_g", 1.0), ("end_b", 1.0),
-            ("ramp_middle_color", 1.0), ("ramp_color_position", 25.0),
+            ("ramp_middle_color", 1.0), ("ramp_color_position", VIGNETTE_DEFAULT_START),
             ("ramp_color_r", 1.0), ("ramp_color_g", 1.0), ("ramp_color_b", 1.0),
             ("ramp_color_midpoint_1", 50.0), ("ramp_color_midpoint_2", 50.0),
             ("ramp_interpolation", 1.0), ("ramp_smoothness", 100.0), ("output", 1.0),
@@ -1708,7 +1713,8 @@ pub fn vignette_preset() -> Result<MacroFile, GraphError> {
         ..Published::new("Amount".into(), dark_ramp, Some("end_r".into()))
     };
     graph.publish_mapped(group, amount)?;
-    let start = ValueMap { scale: 100.0, offset: -25.0, clamp_min: Some(0.0), clamp_max: Some(100.0), ..ValueMap::default() };
+    // Ramp start (percent of the scale): (100 m - 25) / 0.75, so e0 = m - 0.25 while the scale is the default.
+    let start = ValueMap { scale: 400.0 / 3.0, offset: -100.0 / 3.0, clamp_min: Some(0.0), clamp_max: Some(100.0), ..ValueMap::default() };
     let midpoint = Published {
         range: Some((0.0, 1.0, 0.5)),
         map: start,
@@ -1716,12 +1722,17 @@ pub fn vignette_preset() -> Result<MacroFile, GraphError> {
         ..Published::new("Midpoint".into(), dark_ramp, Some("ramp_color_position".into()))
     };
     graph.publish_mapped(group, midpoint)?;
-    let skew = ValueMap::linear(98.0, 1.0);
+    // End radius e1 = 0.5 + f / 2 of the corner distance, as the radial scale in percent (x and y).
+    let end = ValueMap::linear(70.711, 70.711);
     let feather = Published {
         range: Some((0.0, 1.0, 0.5)),
-        map: skew,
-        fan: vec![target(light_ramp, "ramp_color_midpoint_2", skew)],
-        ..Published::new("Feather".into(), dark_ramp, Some("ramp_color_midpoint_2".into()))
+        map: end,
+        fan: vec![
+            target(dark_ramp, "gradient_scale_y", end),
+            target(light_ramp, "gradient_scale", end),
+            target(light_ramp, "gradient_scale_y", end),
+        ],
+        ..Published::new("Feather".into(), dark_ramp, Some("gradient_scale".into()))
     };
     graph.publish_mapped(group, feather)?;
     graph.extract_macro(group, "Vignette", "Radial darkening or brightening from two Generator ramps")
