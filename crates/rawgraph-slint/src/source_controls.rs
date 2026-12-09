@@ -28,7 +28,6 @@ pub struct SourceView {
     /// The Source has data, so single images can be left out and files added.
     pub picks: bool,
     pub excluded: usize,
-    pub added: usize,
 }
 
 /// The folder of a Source (All values, whatever its mode) and whether the data is a legacy
@@ -130,7 +129,6 @@ impl App {
             has_folder: folder.is_some(),
             picks: picks.is_some(),
             excluded,
-            added,
         })
     }
 
