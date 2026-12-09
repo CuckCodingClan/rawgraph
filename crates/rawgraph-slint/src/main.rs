@@ -22,6 +22,7 @@ mod editor_logic;
 mod editors;
 mod edited_thumbs;
 mod export_nodes;
+mod drop_ghost;
 mod file_drop;
 mod folder_sync;
 mod gallery;
