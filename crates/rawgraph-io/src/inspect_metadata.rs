@@ -285,67 +285,14 @@ fn add_gps(out: &mut InspectedMetadata, gps: crate::meta::GpsInfo) {
 }
 
 fn inspect_iptc(path: &Path, out: &mut InspectedMetadata) {
-    let Ok(mut file) = File::open(path) else { return };
-    let mut soi = [0; 2];
-    if file.read_exact(&mut soi).is_err() || soi != [0xff, 0xd8] { return; }
-    let mut reader = BufReader::new(file);
-    // JPEG metadata segments are each limited to 65533 bytes; stop before image data.
-    for _ in 0..1024 {
-        let mut marker = [0; 2];
-        if reader.read_exact(&mut marker).is_err() || marker[0] != 0xff { break; }
-        if marker[1] == 0xda || marker[1] == 0xd9 { break; }
-        if marker[1] == 0xff { continue; }
-        let mut length = [0; 2];
-        if reader.read_exact(&mut length).is_err() { break; }
-        let len = u16::from_be_bytes(length) as usize;
-        if len < 2 { break; }
-        let mut segment = vec![0; len - 2];
-        if reader.read_exact(&mut segment).is_err() { break; }
-        if marker[1] == 0xed { parse_app13(&segment, out); }
-    }
-}
-
-fn parse_app13(data: &[u8], out: &mut InspectedMetadata) {
-    let Some(mut rest) = data.strip_prefix(b"Photoshop 3.0\0") else { return };
-    while rest.len() >= 12 && &rest[..4] == b"8BIM" {
-        let id = u16::from_be_bytes([rest[4], rest[5]]);
-        let name_len = rest[6] as usize;
-        let name_total = (1 + name_len + 1) & !1;
-        let pos = 6 + name_total;
-        if rest.len() < pos + 4 { break; }
-        let len = u32::from_be_bytes(rest[pos..pos+4].try_into().unwrap_or([0; 4])) as usize;
-        let start = pos + 4;
-        let Some(end) = start.checked_add(len).filter(|&end| end <= rest.len()) else { break };
-        if id == 0x0404 { parse_iim(&rest[start..end], out); }
-        let Some(next) = end.checked_add(len & 1).filter(|&next| next <= rest.len()) else { break };
-        rest = &rest[next..];
-    }
-}
-
-fn parse_iim(data: &[u8], out: &mut InspectedMetadata) {
-    let mut entries = Vec::new();
-    let mut p = 0;
-    let mut utf8 = false;
-    while p + 5 <= data.len() && data[p] == 0x1c {
-        let record = data[p + 1];
-        let dataset = data[p + 2];
-        let len = u16::from_be_bytes([data[p + 3], data[p + 4]]) as usize;
-        p += 5;
-        if len & 0x8000 != 0 || p + len > data.len() { break; }
-        let value = &data[p..p + len];
-        if record == 1 && dataset == 90 && value == b"\x1b%G" { utf8 = true; }
-        if record == 2 { entries.push((dataset, value)); }
-        p += len;
-    }
-    for (dataset, bytes) in entries {
-        let name = match dataset {
-            5 => "Object name", 25 => "Keywords", 55 => "Date created", 80 => "By-line",
-            90 => "City", 95 => "State", 101 => "Country", 105 => "Headline",
-            110 => "Credit", 115 => "Source", 116 => "Copyright", 120 => "Caption", _ => continue,
-        };
-        let value = if utf8 { String::from_utf8_lossy(bytes).into_owned() } else { bytes.iter().map(|&b| char::from(b)).collect() };
-        add(out, "IPTC", name, &value);
-        add(out, "Description", name, &value);
+    for field in crate::full_iptc::Iptc::read(path).0.into_iter().take(MAX_FIELDS) {
+        if (field.record, field.number) == (1, 90) { continue; } // output encoding, not an editable field
+        let name = field.name();
+        let value = field.display();
+        add(out, "IPTC", &name, &value);
+        if field.record == 2 && matches!(field.number, 5 | 25 | 55 | 80 | 90 | 95 | 101 | 105 | 110 | 115 | 116 | 120) {
+            add(out, "Description", &name, &value);
+        }
     }
 }
 
@@ -455,14 +402,14 @@ mod tests {
         assert!(bounded(&"x".repeat(3000)).contains("truncated"));
     }
     #[test] fn iptc_encodings_and_broken_records() {
-        let mut out = InspectedMetadata::default();
-        parse_iim(b"\x1c\x02\x19\x00\x04caf\xe9", &mut out);
-        assert!(out.fields.iter().any(|f| f.group == "IPTC" && f.value == "café"));
-        let mut out = InspectedMetadata::default();
-        parse_iim(b"\x1c\x01\x5a\x00\x03\x1b%G\x1c\x02\x19\x00\x05caf\xc3\xa9", &mut out);
-        assert!(out.fields.iter().any(|f| f.group == "IPTC" && f.value == "café"));
-        parse_iim(b"\x1c\x02\x19\xff\xff", &mut out);
-        parse_app13(b"Photoshop 3.0\0" , &mut out);
+        use crate::full_iptc::Iptc;
+        let latin = Iptc::parse(b"\x1c\x02\x19\x00\x04caf\xe9");
+        assert_eq!(latin.0[0].display(), "café");
+        assert!(latin.0[0].repeatable);
+        let utf8 = Iptc::parse(b"\x1c\x01\x5a\x00\x03\x1b%G\x1c\x02\x19\x00\x05caf\xc3\xa9");
+        assert_eq!(utf8.0[1].display(), "café");
+        assert!(Iptc::parse(b"\x1c\x02\x19\xff\xff").0.is_empty());
+        assert!(Iptc::parse_app13(b"Photoshop 3.0\0").0.is_empty());
     }
     #[test] fn xmp_keyword_bag() {
         let mut out = InspectedMetadata::default();

@@ -24,6 +24,7 @@ mod icc;
 mod lens;
 mod meta;
 mod full_exif;
+mod full_iptc;
 pub use full_exif::FullExif;
 mod webp_icc;
 mod orient;
