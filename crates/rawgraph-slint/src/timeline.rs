@@ -678,6 +678,19 @@ pub fn zoom_range(range: (f64, f64), anchor: f64, factor: f64) -> (f64, f64) {
     (center - anchor * span, center + (1.0 - anchor) * span)
 }
 
+/// Keeps a zoomed / panned view inside the data extent: a view never shows empty time before the first or after
+/// the last image. A view as wide as the extent (or wider) is no zoom at all (`None` = fit).
+pub fn clamp_view(extent: (f64, f64), view: (f64, f64)) -> Option<(f64, f64)> {
+    let (lo, hi) = extent;
+    let full = hi - lo;
+    let span = view.1 - view.0;
+    if !(full > 0.0) || !(span > 0.0) || span >= full * 0.999 {
+        return None;
+    }
+    let start = view.0.clamp(lo, hi - span);
+    Some((start, start + span))
+}
+
 /// Clamp a navigator window to its extent, preserving its span for a pan.
 pub fn navigator_range(extent: (f64, f64), range: (f64, f64), delta: f64, mode: i32, min_span: f64) -> (f64, f64) {
     let (lo, hi) = extent;
@@ -1661,5 +1674,21 @@ mod tests {
         let tl = bins_z(&it, &zs, XAxis::Time, ZAxis::Rating, 3, None, None);
         assert_eq!(tl.z_keys, vec!["Unrated", "★★★★★"]);
         assert_eq!(tl.z_totals, vec![2, 1]);
+    }
+
+    #[test]
+    fn zoom_and_pan_never_leave_the_data() {
+        let extent = (1000.0, 2000.0);
+        // Zooming out past the data is a fit, not empty time around it.
+        assert_eq!(clamp_view(extent, (500.0, 2500.0)), None);
+        assert_eq!(clamp_view(extent, (1000.0, 2000.0)), None);
+        // A zoomed view dragged before the first image stops at it, keeping its width.
+        assert_eq!(clamp_view(extent, (700.0, 900.0)), Some((1000.0, 1200.0)));
+        assert_eq!(clamp_view(extent, (1900.0, 2300.0)), Some((1600.0, 2000.0)));
+        // Zooming at the left edge keeps the first image at the left edge.
+        let v = clamp_view(extent, zoom_range(extent, 0.0, 0.8)).unwrap();
+        assert_eq!(v.0, 1000.0);
+        assert!(v.1 < 2000.0);
+        assert_eq!(clamp_view(extent, (1200.0, 1300.0)), Some((1200.0, 1300.0)));
     }
 }

@@ -507,9 +507,11 @@ export component TimelinePanel inherits Rectangle {
         }
         for c in TimelineState.cells: Rectangle {
             x: c.x * parent.width;
-            y: c.y * parent.height;
+            // A bin with only one or two images in a tall chart would be a 1 px sliver: at least 3 px, so a stray
+            // image far from the rest is visible and explains where the axis starts.
+            y: min(c.y * parent.height, (c.y + c.h) * parent.height - 3px);
             width: max(1px, c.w * parent.width - 1px);
-            height: max(1px, c.h * parent.height);
+            height: max(3px, c.h * parent.height);
             background: TimelineState.palette(c.z).with-alpha(c.intensity);
             border-width: root.hover-bin >= 0 && c.x >= TimelineState.edges[root.hover-bin] && c.x < TimelineState.edges[root.hover-bin + 1] ? 1px : 0px;
             border-color: Theme.text;
@@ -634,8 +636,8 @@ export component TimelinePanel inherits Rectangle {
         x: root.side; y: plot.y + plot.height + root.axis-h;
         width: root.plot-w; height: 28px; background: Theme.viewer; clip: true;
         for c in TimelineState.overview-cells: Rectangle {
-            x: c.x * parent.width; y: c.y * parent.height;
-            width: max(1px, c.w * parent.width); height: c.h * parent.height;
+            x: c.x * parent.width; y: min(c.y * parent.height, (c.y + c.h) * parent.height - 2px);
+            width: max(1px, c.w * parent.width); height: max(2px, c.h * parent.height);
             background: Theme.dim.with-alpha(0.5);
         }
         Rectangle {

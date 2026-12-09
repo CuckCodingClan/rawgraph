@@ -78,6 +78,11 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     let fixed = if x == XAxis::Time { steps.get(aggregation).copied().filter(|s| *s > 0.0) } else { None };
     let adjusted = if x != XAxis::Time { match aggregation { 1 => n_bins * 2, 2 => n_bins, 3 => (n_bins / 2).max(1), _ => n_bins } } else { n_bins };
     let zs = z_sources(c, &ids);
+    // The overview spans the whole collection; a zoom left over from an earlier collection or zoom step must stay
+    // inside it, so the chart never shows empty time before the first or after the last image (#94).
+    let overview = timeline::bins(&list, x, ZAxis::None, n_bins);
+    let view = view.and_then(|v| timeline::clamp_view((overview.t0, overview.t1), v));
+    LOCAL.with(|l| l.borrow_mut().view = view);
     let tl = timeline::bins_z(&list, &zs, x, z, adjusted, view, fixed);
     let mut names: Vec<String> = if x == XAxis::Time { ["Auto", "1 s", "10 s", "1 min", "5 min", "15 min", "30 min", "1 h", "3 h", "1 d", "1 w", "1 month"].iter().map(|s| s.to_string()).collect() } else { ["Auto", "Fine", "Medium", "Coarse"].iter().map(|s| s.to_string()).collect() };
     if let (Some(requested), Some(bin)) = (fixed, tl.bins.first()) {
@@ -85,7 +90,6 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
         if actual > requested * 1.001 { names[aggregation] = format!("{} (limited to {})", names[aggregation], timeline::gap_duration(actual)); }
     }
     g.set_bin_names(ModelRc::new(VecModel::from(names.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())));
-    let overview = timeline::bins(&list, x, ZAxis::None, n_bins);
     let overview_map = timeline::GapMap::new(&overview, threshold(&g), width);
     let overview_cells: Vec<TmCell> = timeline::cells(&overview, Style::Stacked).into_iter().map(|cell| TmCell {
         x: overview_map.x(cell.bin as f64) as f32, y: cell.y,
@@ -215,7 +219,9 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 let Some(tl) = l.tl.as_ref() else { return };
                 let map = timeline::GapMap::new(tl, threshold(&ui.global::<TimelineState>()), l.width);
                 let anchor = (tl.value_at(map.position(f64::from(x))) - tl.t0) / (tl.t1 - tl.t0);
-                l.view = Some(timeline::zoom_range((tl.t0, tl.t1), anchor, if delta < 0.0 { 0.8 } else { 1.25 }));
+                let view = timeline::zoom_range((tl.t0, tl.t1), anchor, if delta < 0.0 { 0.8 } else { 1.25 });
+                let extent = l.overview.as_ref().map(|o| (o.t0, o.t1)).unwrap_or(view);
+                l.view = timeline::clamp_view(extent, view);
             });
             ui.global::<TimelineState>().set_sel_a(-1);
             ui.global::<TimelineState>().set_sel_b(-1);
@@ -230,7 +236,9 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 let mut l = l.borrow_mut();
                 let Some(tl) = l.tl.as_ref() else { return };
                 let shift = f64::from(delta) * (tl.t1 - tl.t0);
-                l.view = Some((tl.t0 - shift, tl.t1 - shift));
+                let view = (tl.t0 - shift, tl.t1 - shift);
+                let extent = l.overview.as_ref().map(|o| (o.t0, o.t1)).unwrap_or(view);
+                l.view = timeline::clamp_view(extent, view);
             });
             ui.global::<TimelineState>().set_sel_a(-1);
             ui.global::<TimelineState>().set_sel_b(-1);
