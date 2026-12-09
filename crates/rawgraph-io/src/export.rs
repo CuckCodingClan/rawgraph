@@ -134,7 +134,7 @@ fn write_rgb(
     ext: &str,
     options: &SaveOptions,
 ) -> Result<(), IoError> {
-    let in_memory = matches!(ext, "jpg" | "jpeg" | "png") && options.metadata.as_ref().is_some_and(|m| !m.keywords.is_empty());
+    let in_memory = matches!(ext, "jpg" | "jpeg" | "png") && options.metadata.as_ref().is_some_and(|m| m.full.is_some() || !m.keywords.is_empty());
     write_atomic(path, options.overwrite, |tmp| {
         if in_memory {
             // The XMP packet is inserted into the finished stream.
@@ -147,7 +147,7 @@ fn write_rgb(
         drop(writer);
         if matches!(ext, "tif" | "tiff") {
             if let Some(md) = &options.metadata {
-                tiff_add_exif(tmp, md, options.space == OutputSpace::Srgb)?;
+                tiff_add_exif(tmp, md, options.space == OutputSpace::Srgb, (width, height))?;
             }
         }
         Ok(())
@@ -163,14 +163,18 @@ pub fn encode_rgb(
 ) -> Result<Vec<u8>, IoError> {
     let mut w = Cursor::new(Vec::new());
     encode_rgb_to(&mut w, width, height, bytes, color, ext, options)?;
-    let data = w.into_inner();
-    let keywords = options.metadata.as_ref().map(|m| m.keywords.as_slice()).unwrap_or_default();
-    if keywords.is_empty() {
-        return Ok(data);
+    let mut data = w.into_inner();
+    let Some(md) = options.metadata.as_ref() else { return Ok(data) };
+    if let Some(full) = md.full.as_ref().filter(|_| matches!(ext, "jpg" | "jpeg")) {
+        if let Some(iim) = full.iptc.encode()? {
+            data = crate::full_iptc::embed_jpeg(data, &iim)?;
+        }
     }
-    match ext {
-        "jpg" | "jpeg" => crate::xmp::embed_jpeg(data, keywords),
-        "png" => crate::xmp::embed_png(data, keywords),
+    if !matches!(ext, "jpg" | "jpeg" | "png") { return Ok(data); }
+    let packet = crate::xmp::export_packet(md, ext);
+    match (ext, packet.as_deref()) {
+        ("jpg" | "jpeg", Some(packet)) => crate::xmp::embed_jpeg(data, packet),
+        ("png", Some(packet)) => crate::xmp::embed_png(data, packet),
         _ => Ok(data),
     }
 }
@@ -194,7 +198,12 @@ fn encode_rgb_to<W: Write + Seek>(mut w: W, width: u32, height: u32, bytes: &[u8
             }
             if $exif {
                 if let Some(md) = &options.metadata {
-                    enc.set_exif_metadata(exif_blob(md, srgb)).map_err(|e| IoError::Io(format!("encoding {ext}: {e}")))?;
+                    let exif = exif_blob(md, srgb, (width, height));
+                    // JPEG APP1 can hold only one EXIF segment, including the 6-byte signature.
+                    if matches!(ext, "jpg" | "jpeg") && exif.len() > usize::from(u16::MAX) - 8 {
+                        return Err(IoError::Io("EXIF exceeds the JPEG APP1 limit; exclude large fields or choose another format".into()));
+                    }
+                    enc.set_exif_metadata(exif).map_err(|e| IoError::Io(format!("encoding {ext}: {e}")))?;
                 }
             }
             enc.write_image(bytes, width, height, color).map_err(|e| IoError::Io(format!("encoding {ext}: {e}")))?;
@@ -314,7 +323,7 @@ pub fn encode_webp8(width: u32, height: u32, rgba: &[u8], lossless: bool, option
         return Err(IoError::Io("invalid WebP RGBA buffer length".into()));
     }
     let img = webp_rust::ImageBuffer { width: width as usize, height: height as usize, rgba: rgba.to_vec() };
-    let exif = options.metadata.as_ref().map(|m| exif_blob(m, options.space == OutputSpace::Srgb));
+    let exif = options.metadata.as_ref().map(|m| exif_blob(m, options.space == OutputSpace::Srgb, (width, height)));
     let bytes = if lossless {
         webp_rust::encode_lossless_with_config(&img, &Default::default(), exif.as_deref())
     } else {
@@ -322,8 +331,11 @@ pub fn encode_webp8(width: u32, height: u32, rgba: &[u8], lossless: bool, option
         webp_rust::encode_lossy_with_config(&img, &config, exif.as_deref())
     }.map_err(|e| io_err(path, e))?;
     let bytes = if options.embed_profile { crate::webp_icc::with_icc(&bytes, icc_profile(options.space), width, height)? } else { bytes };
-    let keywords = options.metadata.as_ref().map(|m| m.keywords.as_slice()).unwrap_or_default();
-    if keywords.is_empty() { Ok(bytes) } else { crate::xmp::embed_webp(bytes, keywords, width, height) }
+    if let Some(packet) = options.metadata.as_ref().and_then(|md| crate::xmp::export_packet(md, "webp")) {
+        crate::xmp::embed_webp(bytes, &packet, width, height)
+    } else {
+        Ok(bytes)
+    }
 }
 
 /// Decodes a WebP file to `(width, height, RGBA8)` (Export preview, tests).

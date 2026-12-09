@@ -340,6 +340,9 @@ pub fn box_rows(graph: &Graph, n: &rawgraph_core::Node, image: ImageId) -> Vec<B
         };
         return vec![BoxRow::new("", text, false)];
     }
+    if n.kind == NodeKind::Metadata {
+        return vec![BoxRow::new("", crate::meta_node::summary_text(&crate::meta_node::edits_of(n, image)), false)];
+    }
     param_rows(n, image)
 }
 

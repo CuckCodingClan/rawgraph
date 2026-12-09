@@ -13,6 +13,7 @@ import { IconButton, RgIcon, Icons } from "widgets.slint";
 import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, FilterCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, WbCard, LayerItem, RangeItem, InfoRow } from "node_sections.slint";
 import { ExportCard, ExportNodesState } from "export_nodes.slint";
 import { TimelapseCard, TimelapseState } from "timelapse.slint";
+import { MetaNodeCard, MetaNodeState } from "meta_node.slint";
 
 // Controls state that is not a parameter row: the Source folder card and the note of kinds whose
 // editor is not ported yet. Filled by src/source_controls.rs.
@@ -618,6 +619,7 @@ export component Controls inherits Rectangle {
                 }
                 if ExportNodesState.card-shown && ExportNodesState.card-output != "": Text { text: ExportNodesState.card-output; color: Theme.dim; font-size: 0.85rem; overflow: elide; }
                 if ExportNodesState.card-shown: ExportCard { }
+                if MetaNodeState.card-shown && !root.group-shown: MetaNodeCard { }
                 if TimelapseState.card-shown && !root.group-shown: TimelapseCard { }
                 if EditorState.kind == 1 && EditorState.curve-mode == 0 && !root.group-shown: CurveEditor { side: min(root.width - 2rem, 22rem); }
                 if EditorState.kind == 2: GradientEditor { }

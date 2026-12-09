@@ -59,6 +59,22 @@ size. Zooming in past the preview still loads more detail.
 
 In **Lanes** style, dragging in the plot selects a box, a time (or value) range across a range of lanes, and filters the gallery to the images inside it; a click selects one bin in one lane, and in **Stacked** style a drag still selects only the range.
 
+## Metadata node
+
+Export metadata (artist, copyright, description, the camera / exposure / date / GPS / software choices) moved from the Export node to the **Metadata** node (Input/Output). Put it between your edits and the Export. Its Controls card lists the selected photo’s EXIF, IPTC and XMP fields. Per field you can:
+
+- **Exclude** it (untick the include box),
+- **Edit** its value (the original stays visible; double-click the name to go back to it),
+- **Add** a custom field, and **Strip all** to drop everything except the values you set.
+
+Values may use `{Model}`, `{DateTimeOriginal}` or `{filename}`. In Individual mode the edits belong to the selected photo.
+
+With a Metadata node, JPEG, PNG, WebP, TIFF and AVIF exports carry the source’s readable EXIF fields, including GPS, unless you exclude or edit them. Source layout and offset tags, thumbnails, and proprietary MakerNotes are not copied. The export writes its own pixel dimensions, orientation and colour space. If an edited EXIF value cannot be parsed, the export warns and leaves the original unchanged. If EXIF exceeds JPEG’s segment limit, exclude large fields or choose another format.
+
+JPEG and TIFF carry the source’s IPTC datasets as well as XMP. PNG, WebP and AVIF carry IPTC in XMP, using standard properties where available. Embedded XMP takes precedence over a neighbouring `.xmp` sidecar. Unedited fields are retained; Camera Raw develop settings and XMP copies of source dimensions and orientation are dropped because they no longer describe the exported pixels. If an XMP packet exceeds JPEG’s single-segment limit, the export warns and drops the largest non-essential properties first.
+
+HEIC still uses its existing limited EXIF writer. Without a Metadata node, exports keep their previous metadata and keyword behaviour (GPS off by default). Projects saved before the Metadata node was introduced get one in front of an Export that had non-default metadata settings; defaults get none.
+
 ## Export node preview
 
 Viewing an Export node automatically shows the result of the node's codec, using the node's settings, on the render worker. It writes no files. The preview can use a reduced-resolution image, so compression artifacts may differ from a full-resolution export.
@@ -182,7 +198,7 @@ image and keyword, see [project file format](project-format.md)) and never writt
   images only: their keywords are merged all the same).
   **Adobe XMP sidecar** export writes the keywords too (`dc:subject` with the last levels and
   `lr:hierarchicalSubject` with the paths); it still skips existing sidecars and refuses source folders.
-- **Export.** The Export node has a *Keywords* metadata switch (on by default) that writes the keywords as an
+- **Export.** Which metadata an export writes is decided by a **Metadata** node in front of the Export (see below); without one the Export keeps the keywords, as an
   XMP packet into JPEG, PNG, TIFF and WebP files (not AVIF or EXR; details in [node reference](node_structure.md)), and the
   file name token `{keywords}` (`untagged` when an image has no keywords or they leave no usable name, so a
   keyword never stops a batch). A JPEG holds about 64 KB of XMP: if a huge list does not fit, the keywords

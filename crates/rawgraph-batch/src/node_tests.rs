@@ -523,6 +523,7 @@ fn full_meta() -> rawgraph_io::ExportMetadata {
         gps: Some(rawgraph_io::GpsInfo { latitude: 47.07, longitude: 15.44, altitude_m: Some(353.0) }),
         description: None,
         keywords: Vec::new(),
+        full: None,
     }
 }
 
@@ -1309,3 +1310,40 @@ fn hdr_members_are_reported_as_merged_into_their_reference_not_as_excluded() {
     let sel: Vec<ExportItem> = r.catalog.clone();
     assert!(rep.retry_items(&sel).len() <= 1, "merged images are not retried");
 }
+
+// ------------------------------------------------------------------------------ Metadata node edits
+
+fn meta_node_between(r: &mut Rig, edits: rawgraph_core::MetaEdits) {
+    let m = r.g.add_node(NodeKind::Metadata, [0.0; 2]);
+    let edge = r.g.edges().iter().find(|e| e.from == r.src && e.to == r.exp).cloned().expect("edge");
+    r.g.splice_edge(edge, m, 0, 0).expect("splice");
+    assert!(r.g.node_mut(m).expect("node").set_data(A, Some(NodeData::MetaEdits(edits))));
+}
+
+#[test]
+fn metadata_node_edits_decide_the_written_fields() {
+    // No Metadata node: unchanged behaviour (GPS off by default, source artist kept).
+    let mut r = meta_rig();
+    r.p("collision", 1.0);
+    let ex = exif_of(&r.first_path()).expect("exif");
+    assert!(!has(&ex, exif::Tag::GPSLatitude));
+    assert_eq!(text_of(&ex, exif::Tag::Artist).as_deref(), Some("Source Artist"));
+
+    // A Metadata node: untouched fields pass (GPS too, the Export switches no longer apply), Exclude drops, Set overrides.
+    let mut r = meta_rig();
+    r.p("collision", 1.0);
+    let mut e = rawgraph_core::MetaEdits::default();
+    e.exclude(rawgraph_core::MetaKey::exif("Model"));
+    e.set(rawgraph_core::MetaKey::exif("Artist"), "Node Artist");
+    e.set(rawgraph_core::MetaKey::exif("ImageDescription"), "A description");
+    e.set(rawgraph_core::MetaKey::exif("BodySerialNumber"), "TEST123");
+    meta_node_between(&mut r, e);
+    let ex = exif_of(&r.first_path()).expect("exif");
+    assert!(has(&ex, exif::Tag::GPSLatitude), "an untouched field passes through");
+    assert!(!has(&ex, exif::Tag::Model));
+    assert_eq!(text_of(&ex, exif::Tag::Make).as_deref(), Some("SONY"));
+    assert_eq!(text_of(&ex, exif::Tag::Artist).as_deref(), Some("Node Artist"));
+    assert_eq!(text_of(&ex, exif::Tag::ImageDescription).as_deref(), Some("A description"));
+    assert_eq!(text_of(&ex, exif::Tag::BodySerialNumber).as_deref(), Some("TEST123"));
+}
+
