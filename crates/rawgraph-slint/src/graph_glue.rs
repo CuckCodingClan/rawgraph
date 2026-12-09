@@ -504,7 +504,8 @@ pub fn key_released(c: &mut Ctx, text: &str) {
     }
 }
 
-/// Keyboard on the canvas. Unmodified keys are tools (Space pans); commands need Ctrl: D bypass,
+/// Keyboard on the canvas. Unmodified keys are tools (Space pans), except V (view the selected
+/// node) and F (frame all); commands need Ctrl: D bypass,
 /// Z undo, Shift+Z / Y redo, C/V copy/paste, G group, A select all. Delete removes the selected
 /// wire or boxes; Escape drops the wire selection, then leaves the open group.
 pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
@@ -548,6 +549,15 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
         }
     } else if text == "\n" || text == "\r" {
         open_selected_group(ui, c);
+    } else if !ctrl && !shift && text.eq_ignore_ascii_case("v") {
+        // V: view the selected node (viewer and Controls follow it).
+        match c.graph.sel.primary() {
+            Some(id) => view_node(ui, c, id),
+            None => say(ui, c, "Select a node to view".into()),
+        }
+    } else if !ctrl && !shift && text.eq_ignore_ascii_case("f") {
+        // F: frame all nodes of the open level.
+        fit_now(ui, c);
     } else if ctrl {
         match ctrl_letter(text) {
             Some('d') => bypass_selection(ui, c),

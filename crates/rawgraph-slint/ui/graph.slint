@@ -118,7 +118,7 @@ export component GraphPanel inherits Rectangle {
                 GraphState.key("rename-node", false, false);
                 return accept;
             }
-            if e.text == Key.Delete || e.text == Key.Backspace || e.text == Key.Escape || e.text == Key.Tab || e.text == " " || e.modifiers.control {
+            if e.text == Key.Delete || e.text == Key.Backspace || e.text == Key.Escape || e.text == Key.Tab || e.text == " " || e.modifiers.control || (!e.modifiers.alt && !e.modifiers.meta && !e.modifiers.shift && (e.text == "v" || e.text == "V" || e.text == "f" || e.text == "F")) {
                 GraphState.key(e.text, e.modifiers.control, e.modifiers.shift);
                 return accept;
             }
