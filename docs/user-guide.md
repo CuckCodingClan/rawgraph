@@ -185,16 +185,16 @@ image and keyword, see [project file format](project-format.md)) and never writt
 
 ## Per-node timing
 
-Enable **Debug → Per-node CPU timing** to profile the previews. Each node then shows a
+Right-click empty graph canvas and choose **Debug → Show per-node CPU timing** to profile the previews. Each node then shows a
 small label just under its bottom-right corner with its exclusive CPU wall time for the
 last preview (upstream node evaluation excluded), or **cached** when its result came from
-the cache. The node taking at least half of the preview's time is red, one taking at least
+the cache; a group box shows the sum of the nodes inside it. The node taking at least half of the preview's time is red, one taking at least
 a fifth is amber. Hover a label for the exact time, its share, and the number of
 computations and result-cache hits. Cache hits are reported separately,
 not as operation timings. Times include evaluation overhead and are diagnostic, not a
 benchmark. The GPU tail (pointwise and neighbourhood operations) has no per-node GPU timings; a GPU-resident
-base or Develop pre-tone base may not appear. Turning the option off disables the
-per-node timing clocks. Overlay, histogram, and scope work is not included.
+base or Develop pre-tone base may not appear. **Hide per-node CPU timing** turns the
+per-node timing clocks off again. Overlay, histogram, and scope work is not included.
 
 ## Build number and About
 
@@ -206,6 +206,16 @@ The right end of the menu bar has four toggle buttons: **Gallery**, **Scopes**, 
 
 - Gallery, Metadata and Controls are the same switches as View → Workspace → Panels and are saved with workspaces. Metadata docks at the top of the left column, above the Gallery (alone, either one fills the column).
 - Scopes follow View → Scopes position: turning them off hides them, turning them on puts them back where they were (bottom right, right column or separate window).
+
+## Menu commands and keyboard shortcuts
+
+Help → Keyboard shortcuts lists every key the app handles. Window-wide: **Ctrl+N** new project, **Ctrl+S** save, **Ctrl+Shift+O** open folder, **Ctrl+Shift+D / C / K** detached viewer, clean feed, scopes window, **Ctrl+Q** quit, **K** puts the cursor in the keyword field (with an image selected; with a Timelapse node selected K stays its keyframe key). In the node graph: **V** views the selected node, **F** frames all nodes.
+
+- **File → Open folder…** gives the folder to the selected Source (otherwise to a Source without a folder, otherwise to a new Source) with subfolders included; the folder is scanned in the background. **Library → Last scan report** shows the counts of the last finished scan and the files that could not be read.
+- **File → Import graph… / Export graph…** read and write the graph alone as `*.rawgraph.json`. An import replaces the graph of the open project (one undo step); a damaged group structure is repaired and the status bar says so.
+- **File → Open demo images** opens the project "Demo images" with three synthetic test pictures (linear, with values above 1.0), written once as float TIFF into the `demo` folder next to the library.
+- **File → Clear thumbnail cache…** asks first and then deletes the thumbnails kept on disk; they are made again when needed.
+- **View → Fit** is the viewer's Ctrl+0.
 
 ## Workspaces and display layouts
 
@@ -219,7 +229,7 @@ A **workspace** is the layout of the main window (which panels are visible and h
 | Dual + Scopes + Clean Feed | Ctrl+Alt+4 | Dual, scopes on display 3, clean feed fullscreen on display 4 |
 | Clean Feed only | Ctrl+Alt+5 | Single, clean feed fullscreen on display 2 |
 
-Display 1 is the display of the main window; displays 2, 3 and 4 are the other displays from left to right. Ctrl+Alt+digit is checked before viewer zoom shortcuts; Ctrl+Shift+D (dual), Ctrl+Shift+K (scopes window) and Ctrl+Shift+C (clean feed) still toggle single windows. Ctrl+Alt+1..5 work on German and Austrian layouts as well: the right Alt key (AltGr) does not trigger them, and the left Ctrl+Alt+digit types nothing.
+Display 1 is the display of the main window; displays 2, 3 and 4 are the other displays from left to right. Ctrl+Alt+digit is checked before viewer zoom shortcuts; Ctrl+Shift+D (detached viewer), Ctrl+Shift+K (scopes window) and Ctrl+Shift+C (clean feed) toggle single windows (the same as the View menu entries). Ctrl+Alt+1..5 work on German and Austrian layouts as well: the right Alt key (AltGr) does not trigger them, and the left Ctrl+Alt+digit types nothing.
 
 - **Save workspace as...** stores the current panel sizes, panel visibility (View → Workspace → Panels: Gallery, Metadata, Controls, node graph; the top-right buttons change the same flags) and the open windows with their displays under a name. **Manage workspaces...** renames and deletes saved workspaces and picks the **default** workspace used at start. Without a default, RawGraph starts with the workspace of the last session, including windows opened or closed by hand. Saved workspaces live with the application settings.
 - **View → Workspace → Window displays** sends a window to a specific display or back to "Automatic" (its slot). The same choice is under **View → Clean feed display**; it is remembered for the next time the window opens.
@@ -294,7 +304,11 @@ individual-image overrides. Projects using non-default values or multiple
 Develop nodes can therefore render differently; use visible Develop exposure
 adjustments to recreate any desired compensation.
 
-The inset blue **+** tab at the left of the title bar adds supported input maps. Each added input appears on the left edge beside its parameter name and value, even when the value is at its default. The inset red **+** tab at the far right, beyond the A/I badge, adds output channel aliases as labelled rows on the right edge. Right-click an added port to remove it. These edits support undo.
+The inset blue **+** tab at the left of the title bar adds supported input maps (the same list is under **Add Input** in the node's right-click menu). Each added input appears on the left edge beside its parameter name and value, even when the value is at its default. The inset red **+** tab at the far right, beyond the A/I badge, adds output channel aliases (Luma, R, G, B, A; also **Add Output** in the right-click menu) as labelled rows on the right edge. Right-click an added port to remove it. Each addition and removal is one undo step.
+
+**Node boxes.** Under its ports a box shows up to four parameter rows: its added inputs first, then the settings that differ from their defaults, with "… +n" when more are changed (values in orange are the shown photo's own values in Individual mode). A Source shows its folder or file count, an Export node its output folder, a group box its published parameters. The title bar shows **A** (All) or **I** (Individual) for the node's mode and, in Individual mode, how many photos have their own values; hover them for an explanation. An amber warning triangle marks a node that cannot evaluate (for example an Export without an output folder or an unconnected input); hover it for the reason. A problem inside a closed group shows on the group box as "Inside the group, …". The badges are left out when the graph is zoomed far out.
+
+**Copy and paste.** Ctrl+C copies the selected nodes (with the wires between them, without per-photo values) as text to the system clipboard, so Ctrl+V pastes them into another project or another RawGraph window; nodes copied by the earlier RawGraph versions paste too. Without a usable system clipboard the copy stays inside this window. A paste is one undo step.
 
 ## Source nodes
 
@@ -311,6 +325,17 @@ original identity.
 **Picking single images.** Select a Source and the gallery shows its images. Hover a tile to get a tick box at its top left; click it (or right-click and choose **Exclude from this Source**) to leave that image out. With several tiles selected, the menu entry and the box act on all of them. **Space** toggles the selected images (when one of them is excluded, Space takes them back in). An excluded image stays in the gallery while the Source is selected, dimmed with an empty box, so you can take it back in with a click on the box, Space or **Include in this Source**; nodes downstream no longer get it. The card reads "12 images · 3 excluded · 2 added files"; **Include all again** takes every excluded image back in. The node box shows the folder name followed by " − 3" for 3 excluded images. Each action is one undo step.
 
 **Adding files.** **Add files…** in the Source card picks image files (RAW and rendered formats) and adds them to the Source, whatever folder they are in. You can also drag image files from the file manager: onto empty canvas they make a new Source of exactly those files (its box says "12 files"); onto a Source, or onto the gallery while a Source is selected, they join that Source. A dropped file that lies in the Source's folder and was excluded is included again instead. Files that are not images are skipped, and the status bar says "N files skipped (not images)". Dropping folders works as before; in a mixed drop the folders are handled as before and the files as above. Added files are listed at once and hashed and read in the background, like the files of a folder. The Source remembers files and exclusions by path, so they survive a re-import or relink; a Source with no folder and some files holds exactly those files (not every image).
+
+## Controls panel details
+
+- **Reset this image.** In Individual mode the line under the All | Individual switch has **Reset this image**: the image drops its own values (and curves, strokes and other data) and inherits the All values again. It is greyed out while the image has none. One undo step.
+- **White Balance.** Under the mode icons, "As shot: 5250 K, tint +8" shows the camera's values ("As shot: unknown — using 6500 K" without them). For JPEG / PNG / TIFF the card also says that the white balance is already baked in and shows the file's colour profile ("Colour profile: sRGB", "untagged — treated as sRGB", or a warning when an embedded profile cannot be used). A Source shows the same profile line for a rendered file.
+- **Notes.** Noise Reduction with ISO adaptive on shows "ISO 3200 -> strength x 1.13" for the image. Sharpen warns that sharpening looks weaker in a reduced preview; Clarity / Texture says it runs on the CPU; Filter explains High pass and the Add Input maps.
+- **Crop / Rotate sizes.** "Resulting size: W x H px (preview; source W x H px)" and "Full size: W x H px", both through every Crop / Rotate node upstream. They appear once the picture is decoded.
+- **Curves.** The L tab shows the luminance histogram of the picture entering the node behind the curve (on the curve's own axis; it is worked out on a background thread at preview size, the viewer render is not involved). A selected point gets **In** and **Out** fields (0..1; Enter or leaving the field applies, Esc restores).
+- **Colour picker.** Below the hex field: **R G B** (0..255) and **H S V** (H 0..360, S and V 0..100) fields. Enter or leaving the field applies; out-of-range values are clamped.
+- **Group edit mode.** Drag an entry by its handle onto another entry to move it there (the arrows still move one step). **Add node section…** lists the nodes inside the group that are not published as a whole section yet. Open / closed sections and edit mode are remembered per project and group (`group-controls.json` in the data folder).
+- **Export node HEIC.** With format HEIC the card says while the encoder check runs and, when this computer cannot write HEIC, why; **Check HEIC again** probes the encoder at once (a failed check is also repeated after 30 seconds).
 
 ## Groups and custom nodes
 

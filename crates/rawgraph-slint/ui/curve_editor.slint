@@ -1,5 +1,6 @@
 import { Theme } from "types.slint";
 import { EditorState } from "editor_types.slint";
+import { NumField } from "color_picker.slint";
 
 // One channel tab: short label, a dot when that channel's curve is not neutral.
 component CurveTab inherits Rectangle {
@@ -58,6 +59,17 @@ export component CurveEditor inherits VerticalLayout {
         background: #1e1f24;
         border-radius: 0.25rem;
         clip: true;
+        // Luminance histogram of the picture entering the node (L channel only), behind everything.
+        if EditorState.curve-hist-path != "": Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: EditorState.curve-hist-path;
+            fill: #82aae646;
+            stroke: transparent;
+            stroke-width: 0px;
+        }
         Path {
             width: parent.width;
             height: parent.height;
@@ -124,6 +136,13 @@ export component CurveEditor inherits VerticalLayout {
         height: 0.5rem;
         border-radius: 0.1rem;
         background: @linear-gradient(90deg, #e64d4d 0%, #e6e64d 16.7%, #4de64d 33.3%, #4de6e6 50%, #4d4de6 66.7%, #e64de6 83.3%, #e64d4d 100%);
+    }
+    // In / out of the selected point (0..1); Rust keeps x between the neighbours.
+    if EditorState.curve-point-shown: HorizontalLayout {
+        spacing: 0.3rem;
+        width: root.side;
+        NumField { label: "In"; text: EditorState.curve-point-in; committed(t) => { EditorState.curve-point-set(0, t); } }
+        NumField { label: "Out"; text: EditorState.curve-point-out; committed(t) => { EditorState.curve-point-set(1, t); } }
     }
     Text {
         text: EditorState.curve-message != "" ? EditorState.curve-message : EditorState.curve-readout;
