@@ -413,14 +413,13 @@ impl ZAxis {
 pub enum Style {
     Stacked,
     Lanes,
-    Heatmap,
 }
 
 impl Style {
+    /// Index of the Stacked / Lanes switch (a stored 2, the retired Heatmap, shows Stacked).
     pub fn from_index(i: usize) -> Style {
         match i {
             1 => Style::Lanes,
-            2 => Style::Heatmap,
             _ => Style::Stacked,
         }
     }
@@ -934,8 +933,6 @@ pub struct Cell {
     /// Index into `Timeline::z_keys`.
     pub z: usize,
     pub bin: usize,
-    /// 1.0 for bars, 0.15..=1.0 for heatmap cells.
-    pub intensity: f32,
 }
 
 /// Rectangles of the chart in `style` (only bins with images).
@@ -957,33 +954,23 @@ pub fn cells(tl: &Timeline, style: Style) -> Vec<Cell> {
                         continue;
                     }
                     cum += c;
-                    out.push(Cell { x: i as f32 / nf, y: 1.0 - cum as f32 / max, w, h: c as f32 / max, z: k, bin: i, intensity: 1.0 });
+                    out.push(Cell { x: i as f32 / nf, y: 1.0 - cum as f32 / max, w, h: c as f32 / max, z: k, bin: i });
                 }
             }
         }
         Style::Lanes => {
+            // One lane per key, all on the SAME scale (the largest count of any key in any bin): a lane
+            // with fewer images must look smaller, not be stretched to full height (#114).
             let lane = 1.0 / kz as f32;
+            let max = tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap_or(0).max(1) as f32;
             for k in 0..kz {
-                let max = tl.bins.iter().map(|b| b.counts[k]).max().unwrap_or(0).max(1) as f32;
                 for (i, b) in tl.bins.iter().enumerate() {
                     let c = b.counts[k];
                     if c == 0 {
                         continue;
                     }
                     let h = c as f32 / max * lane;
-                    out.push(Cell { x: i as f32 / nf, y: (k + 1) as f32 * lane - h, w, h, z: k, bin: i, intensity: 1.0 });
-                }
-            }
-        }
-        Style::Heatmap => {
-            let lane = 1.0 / kz as f32;
-            let max = tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap_or(0).max(1) as f32;
-            for (i, b) in tl.bins.iter().enumerate() {
-                for (k, &c) in b.counts.iter().enumerate() {
-                    if c == 0 {
-                        continue;
-                    }
-                    out.push(Cell { x: i as f32 / nf, y: k as f32 * lane, w, h: lane, z: k, bin: i, intensity: (0.15 + 0.85 * c as f32 / max).min(1.0) });
+                    out.push(Cell { x: i as f32 / nf, y: (k + 1) as f32 * lane - h, w, h, z: k, bin: i });
                 }
             }
         }
@@ -1561,9 +1548,32 @@ mod tests {
         assert!(stacked.iter().map(|c| c.h).fold(0.0f32, f32::max) <= 1.0);
         let lanes = cells(&tl, Style::Lanes);
         assert!(lanes.iter().all(|c| c.y + c.h <= 1.0 + 1e-6));
-        let heat = cells(&tl, Style::Heatmap);
-        assert!(heat.iter().all(|c| c.intensity >= 0.15 && c.intensity <= 1.0));
         assert!(cells(&bins(&[], XAxis::Time, ZAxis::None, 5), Style::Stacked).is_empty());
+    }
+
+    /// Lanes share one scale: a key with half the images in a bin draws half as tall as the busiest one,
+    /// instead of every lane being stretched to its own maximum (#114).
+    #[test]
+    fn lanes_use_one_scale_for_every_key() {
+        // ISO 100: 4 RAW + 1 JPEG, ISO 200: 2 RAW + 1 JPEG (two bins, key 0 = RAW, key 1 = JPEG or reverse).
+        let mut caps = Vec::new();
+        for (iso, raws, jpgs) in [(100.0, 4, 1), (200.0, 2, 1)] {
+            caps.extend((0..raws).map(|_| CaptureInfo { raw: Some(true), iso: Some(iso), ..CaptureInfo::default() }));
+            caps.extend((0..jpgs).map(|_| CaptureInfo { raw: Some(false), iso: Some(iso), ..CaptureInfo::default() }));
+        }
+        let tl = bins(&items(&caps), XAxis::Iso, ZAxis::FileType, 2);
+        let lanes = cells(&tl, Style::Lanes);
+        let lane = 1.0 / tl.z_keys.len() as f32;
+        let tallest = lanes.iter().map(|c| c.h).fold(0.0f32, f32::max);
+        assert!((tallest - lane).abs() < 1e-6, "the busiest cell fills its lane");
+        let max = tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap() as f32;
+        for c in &lanes {
+            let count = tl.bins[c.bin].counts[c.z] as f32;
+            assert!((c.h - count / max * lane).abs() < 1e-6, "cell {c:?}: height follows the shared scale");
+        }
+        // The JPEG lane (1 image per bin) is a quarter of the RAW maximum (4), not full height.
+        let jpeg_max = lanes.iter().filter(|c| tl.bins[c.bin].counts[c.z] == 1).map(|c| c.h).fold(0.0f32, f32::max);
+        assert!((jpeg_max - lane / 4.0).abs() < 1e-6);
     }
 
     #[test]

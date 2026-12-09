@@ -94,7 +94,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     let overview_cells: Vec<TmCell> = timeline::cells(&overview, Style::Stacked).into_iter().map(|cell| TmCell {
         x: overview_map.x(cell.bin as f64) as f32, y: cell.y,
         w: (overview_map.x((cell.bin + 1) as f64) - overview_map.x(cell.bin as f64)) as f32,
-        h: cell.h, z: 0, intensity: 1.0,
+        h: cell.h, z: 0,
     }).collect();
     g.set_overview_cells(ModelRc::new(VecModel::from(overview_cells)));
     let position = |value: f64| overview_map.x(overview.position_of(value)) as f32;
@@ -129,7 +129,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     visible_tl.max_total = visible_tl.bins.iter().map(|b| b.total).max().unwrap_or(0);
     let cells: Vec<TmCell> = timeline::cells(&visible_tl, style)
         .into_iter()
-        .map(|cell| TmCell { x: map.x(cell.bin as f64) as f32, y: cell.y, w: (map.x((cell.bin + 1) as f64) - map.x(cell.bin as f64)) as f32, h: cell.h, z: cell.z as i32, intensity: cell.intensity })
+        .map(|cell| TmCell { x: map.x(cell.bin as f64) as f32, y: cell.y, w: (map.x((cell.bin + 1) as f64) - map.x(cell.bin as f64)) as f32, h: cell.h, z: cell.z as i32 })
         .collect();
     g.set_cells(ModelRc::new(VecModel::from(cells)));
     let keys: Vec<TmKey> = tl.z_keys.iter().enumerate().map(|(i, k)| TmKey { label: k.as_str().into(), z: i as i32, count: tl.z_totals[i] as i32, visible: !hidden.contains(k) }).collect();
@@ -142,8 +142,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     g.set_y_ticks(ModelRc::new(VecModel::from(yt)));
     let scale = match style {
         Style::Stacked => format!("max {} / bin{}", visible_tl.max_total, if x.is_log() { " · log axis" } else { "" }),
-        Style::Lanes => format!("one lane per key, own scale{}", if x.is_log() { " · log axis" } else { "" }),
-        Style::Heatmap => format!("brightness = images per cell{}", if x.is_log() { " · log axis" } else { "" }),
+        Style::Lanes => format!("one lane per key, max {} / bin{}", visible_tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap_or(0), if x.is_log() { " · log axis" } else { "" }),
     };
     g.set_scale_text(if tl.used == 0 { "".into() } else { scale.into() });
     let note = if tl.used == 0 && tl.missing == 0 {
