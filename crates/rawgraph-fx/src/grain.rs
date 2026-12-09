@@ -590,6 +590,11 @@ mod tests {
             for (o, n) in layer.data_mut().iter_mut().zip(&noise) {
                 *o = encode_noise(*n);
             }
+            // The Generator writes the field into RGB with alpha 1 (alpha is the layer's own
+            // coverage, not noise); `grain_noise` returns alpha 1 as a raw value, not encoded.
+            for px in layer.data_mut().chunks_exact_mut(4) {
+                px[3] = 1.0;
+            }
             let mut got = base.clone();
             grain_merge(&mut got, &layer, 0.6);
             // The only difference is the variance of the mean-preserving term (whole image instead
