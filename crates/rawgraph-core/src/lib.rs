@@ -19,6 +19,7 @@ pub mod keywords;
 mod migrate;
 pub mod lut;
 pub mod ops;
+pub mod source_picks;
 pub mod stack;
 pub mod tracking;
 
