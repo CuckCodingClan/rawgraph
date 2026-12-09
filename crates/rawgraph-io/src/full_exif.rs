@@ -38,7 +38,13 @@ impl FullExif {
         Self {
             fields: exif.fields()
                 .filter(|f| f.ifd_num == In::PRIMARY && copyable(f.tag))
-                .filter_map(|f| ExifField::from_value(f.tag, &f.value))
+                .filter_map(|f| {
+                    let mut field = ExifField::from_value(f.tag, &f.value)?;
+                    if !exif.little_endian() && field.typ == 7 {
+                        field.normalize_undefined_order();
+                    }
+                    Some(field)
+                })
                 .collect(),
         }
     }
@@ -64,6 +70,26 @@ pub(crate) fn copyable(tag: Tag) -> bool {
 }
 
 impl ExifField {
+    fn normalize_undefined_order(&mut self) {
+        // Unlike other opaque payloads, these EXIF-defined structures contain values whose
+        // endianness inherits from the containing TIFF header.
+        match self.tag {
+            Tag::CFAPattern if self.data.len() >= 4 => {
+                self.data.swap(0, 1);
+                self.data.swap(2, 3);
+            }
+            Tag::UserComment | Tag::GPSProcessingMethod | Tag::GPSAreaInformation
+                if self.data.starts_with(b"UNICODE\0") && !self.data[8..].starts_with(&[0xfe, 0xff])
+                    && !self.data[8..].starts_with(&[0xff, 0xfe]) =>
+            {
+                for pair in self.data[8..].as_chunks_mut::<2>().0 {
+                    pair.swap(0, 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn from_value(tag: Tag, value: &Value) -> Option<Self> {
         macro_rules! numbers {
             ($typ:expr, $v:expr) => {

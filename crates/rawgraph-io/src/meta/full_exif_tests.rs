@@ -75,9 +75,23 @@ fn full_exif_edits_arbitrary_tags_and_warn_without_losing_bad_sets() {
     assert!(full.fields.iter().all(|f| f.tag != Tag::LensMake));
     let data = |tag| full.fields.iter().find(|f| f.tag == tag).unwrap().data.as_slice();
     assert_eq!(data(unknown), (-2.25_f64).to_le_bytes());
-    assert_eq!(data(Tag::FNumber), [14_u32.to_le_bytes(), 5_u32.to_le_bytes()].concat());
-    assert_eq!(data(Tag::ExposureTime), [1_u32.to_le_bytes(), 250_u32.to_le_bytes()].concat());
+    assert_eq!(data(Tag::FNumber), [14_u32.to_le_bytes(), 5_u32.to_le_bytes()].concat().as_slice());
+    assert_eq!(data(Tag::ExposureTime), [1_u32.to_le_bytes(), 250_u32.to_le_bytes()].concat().as_slice());
     assert_eq!(data(Tag::FocalLengthIn35mmFilm), 35_u16.to_le_bytes());
+}
+
+#[test]
+fn full_exif_accepts_displayed_gps_values() {
+    let mut full = FullExif::default();
+    let mut edits = MetaEdits::default();
+    edits.set(MetaKey::exif("GPSLatitude"), "47 deg 4 min 12.5 sec N");
+    edits.set(MetaKey::exif("GPSLatitudeRef"), "N");
+    edits.set(MetaKey::exif("GPSTimeStamp"), "01:02:03.5");
+    assert!(full.apply_edits(&[edits], Path::new("a.jpg")).is_empty());
+    let exif = rewrite(full, true);
+    let data = |tag| &exif.get_field(tag, In::PRIMARY).unwrap().value;
+    assert!(matches!(data(Tag::GPSLatitude), exif::Value::Rational(r) if r[2].num == 25 && r[2].denom == 2));
+    assert!(matches!(data(Tag::GPSTimeStamp), exif::Value::Rational(r) if r[2].num == 7 && r[2].denom == 2));
 }
 
 #[test]
@@ -117,7 +131,7 @@ fn full_exif_reads_big_endian_numeric_values_into_little_endian_bytes() {
                   \0\0\0\0\0\0\x01\x2c\0\0\0\x01";
     let full = FullExif::from_exif(&Reader::new().read_raw(input.to_vec()).unwrap());
     let data = |tag| full.fields.iter().find(|f| f.tag == tag).unwrap().data.as_slice();
-    assert_eq!(data(Tag::XResolution), [300_u32.to_le_bytes(), 1_u32.to_le_bytes()].concat());
+    assert_eq!(data(Tag::XResolution), [300_u32.to_le_bytes(), 1_u32.to_le_bytes()].concat().as_slice());
     assert_eq!(data(Tag::ResolutionUnit), 2_u16.to_le_bytes());
 }
 

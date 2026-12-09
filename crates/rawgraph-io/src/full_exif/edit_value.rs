@@ -17,8 +17,20 @@ pub(super) fn parse(tag: Tag, typ: u16, text: &str) -> Option<ExifField> {
         count = u32::try_from(data.len()).ok()?;
     } else {
         let t = without_unit(tag, text);
+        let dms = matches!(tag, Tag::GPSLatitude | Tag::GPSLongitude | Tag::GPSDestLatitude | Tag::GPSDestLongitude);
         let parts: Vec<&str> = match tag {
             Tag::GPSVersionID => t.split(['.', ',']).map(str::trim).collect(),
+            Tag::GPSTimeStamp if t.contains(':') => t.split(':').map(str::trim).collect(),
+            _ if dms && t.contains(" deg ") => {
+                let (deg, rest) = t.split_once(" deg ")?;
+                let (min, rest) = rest.split_once(" min ")?;
+                let (sec, reference) = rest.split_once(" sec")?;
+                if !matches!(reference, "" | " N" | " S" | " E" | " W") {
+                    return None;
+                }
+                // The hemisphere is stored and edited separately in GPSLatitudeRef/LongitudeRef.
+                vec![deg, min, sec]
+            }
             _ => t.split(',').map(str::trim).collect(),
         };
         for part in parts {
