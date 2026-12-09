@@ -3,7 +3,7 @@
 //! tested. Positions are `[x, y]` in logical pixels: *graph* units are the stored `Node::pos`
 //! space, *screen* units are canvas-local pixels (`screen = graph * zoom + pan`).
 
-use rawgraph_core::{export_spec, Edge, End, Graph, ImageId, NodeData, NodeId, NodeKind, ParamKind, Subgraph};
+use rawgraph_core::{export_spec, Edge, End, Graph, ImageId, NodeId, NodeKind, ParamKind, Subgraph};
 
 use crate::graph_input::{Interaction, Selection};
 use crate::graph_nav::Nav;
@@ -156,13 +156,7 @@ fn node_summary(n: &rawgraph_core::Node) -> String {
         return String::new();
     }
     if n.kind.is_source() {
-        return match n.data(image) {
-            Some(NodeData::Folder(f)) if !f.is_empty() => {
-                let t = f.trim_end_matches(['/', '\\']);
-                t.rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).unwrap_or(t).to_owned()
-            }
-            _ => "All images".to_owned(),
-        };
+        return crate::source_controls::source_summary(n.data(image));
     }
     if n.kind == NodeKind::Export {
         return match node_folder(n) {
@@ -698,11 +692,41 @@ pub fn search_kinds(graph: &Graph, query: &str, conn: Option<Conn>, splice: Opti
 pub enum Choice {
     Kind(NodeKind),
     DevelopGroup,
+    /// A built-in Effects group (Grain, Vignette).
+    Preset(Preset),
     /// A saved custom node (`stem` is the file stem, `name` what the list shows).
     Custom { stem: String, name: String },
     /// A saved recipe (several nodes inserted as loose nodes); `stem` is the file stem and the label.
     Recipe { stem: String },
 }
+
+/// The built-in effect groups that replaced the Grain and Vignette node kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    Grain,
+    Vignette,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 2] = [Preset::Grain, Preset::Vignette];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::Grain => "Grain (group)",
+            Preset::Vignette => "Vignette (group)",
+        }
+    }
+
+    fn keywords(self) -> &'static [&'static str] {
+        match self {
+            Preset::Grain => &["grain", "film", "noise"],
+            Preset::Vignette => &["vignette", "vignetting", "darken", "edges"],
+        }
+    }
+}
+
+/// Category of the built-in effect groups (the Effects menu of the canvas).
+pub const PRESET_CATEGORY: &str = "Effects";
 
 /// Category of saved recipes (sorting and matching; the list shows [`Choice::tag`]).
 pub const RECIPE_CATEGORY: &str = "Recipes";
@@ -723,6 +747,7 @@ impl Choice {
         match self {
             Choice::Kind(k) => k.label().to_owned(),
             Choice::DevelopGroup => DEVELOP_GROUP_LABEL.to_owned(),
+            Choice::Preset(p) => p.label().to_owned(),
             Choice::Custom { name, .. } => name.clone(),
             Choice::Recipe { stem } => stem.clone(),
         }
@@ -732,6 +757,7 @@ impl Choice {
         match self {
             Choice::Kind(k) => k.category(),
             Choice::DevelopGroup => DEVELOP_GROUP_CATEGORY,
+            Choice::Preset(_) => PRESET_CATEGORY,
             Choice::Custom { .. } => CUSTOM_CATEGORY,
             Choice::Recipe { .. } => RECIPE_CATEGORY,
         }
@@ -775,6 +801,11 @@ pub fn search_choices_with(graph: &Graph, query: &str, conn: Option<Conn>, splic
     let mut ranked: Vec<(u8, Choice)> = search_kinds(graph, query, conn, splice, level).into_iter().map(|k| (kind_rank(&q, k), Choice::Kind(k))).collect();
     if let Some(r) = group_rank(&q, DEVELOP_GROUP_LABEL, DEVELOP_GROUP_CATEGORY, &DEVELOP_GROUP_KEYWORDS) {
         ranked.push((r, Choice::DevelopGroup));
+    }
+    for p in Preset::ALL {
+        if let Some(r) = group_rank(&q, p.label(), PRESET_CATEGORY, p.keywords()) {
+            ranked.push((r, Choice::Preset(p)));
+        }
     }
     for (stem, name) in custom {
         if let Some(r) = group_rank(&q, name, CUSTOM_CATEGORY, &[]) {

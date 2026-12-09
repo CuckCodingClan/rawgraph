@@ -43,7 +43,9 @@ fn generator_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
         return true;
     }
     (ty != 0 && (name.starts_with("gradient_") || name.starts_with("ramp_")))
-        || (ty != 1 && name == "seed")
+        || (ty != 1 && (name == "seed" || name == "noise_style" || name.starts_with("noise_")))
+        || (ty == 1 && choice("noise_style") == 0 && name.starts_with("noise_") && name != "noise_style")
+        || (ty == 1 && choice("noise_style") != 0 && name == "seed")
         || (ty != 2 && matches!(name, "cell_size" | "invert"))
         || (ty != 4 && name == "chart")
         || (ty == 0 && choice("gradient_style") != 1 && matches!(name, "gradient_scale_y" | "gradient_frame_axes"))

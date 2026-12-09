@@ -142,6 +142,63 @@ fn legacy_source_without_folder_contains_every_image() {
 }
 
 #[test]
+fn source_set_excludes_and_adds_files_in_folder_then_extra_order() {
+    let lib = folder_lib();
+    let mut g = Graph::new();
+    let s = source_in(&mut g, Some("C:/Photos/Day1"), true);
+    let set = |g: &mut Graph, folder: &str, ex: &[&str], extra: &[&str]| {
+        let d = NodeData::source(folder.to_owned(), ex.iter().map(|p| normalize_path(p)).collect(), extra.iter().map(|p| (*p).to_owned()).collect());
+        assert!(g.node_mut(s).unwrap().set_data(id(0), Some(d)));
+    };
+    // Excluded (path written with other case and separators) disappears.
+    set(&mut g, "C:/Photos/Day1", &["c:\\photos\\day1\\B.cr3"], &[]);
+    assert_eq!(lib.members(&g, s, 0), vec![1, 3]);
+    assert!(!lib.contains(&g, s, 2));
+    assert!(lib.contains(&g, s, 1));
+    // Extra files come after the folder part, in their own order; duplicates and unknown paths are ignored.
+    set(&mut g, "C:/Photos/Day1", &["C:/Photos/Day1/b.cr3"], &["D:/Other/e.cr3", "C:/Photos/Day2/d.cr3", "D:/Other/e.cr3", "Z:/nowhere.cr3"]);
+    assert_eq!(lib.members(&g, s, 0), vec![1, 3, 6, 4]);
+    assert!(lib.contains(&g, s, 6) && lib.contains(&g, s, 4) && !lib.contains(&g, s, 5));
+    // An extra file already inside the folder is not listed twice.
+    set(&mut g, "C:/Photos/Day1", &[], &["C:/Photos/Day1/a.cr3"]);
+    assert_eq!(lib.members(&g, s, 0), vec![1, 2, 3]);
+}
+
+#[test]
+fn source_set_with_empty_folder_is_exactly_its_extra_files() {
+    let lib = folder_lib();
+    let mut g = Graph::new();
+    let s = source_in(&mut g, Some(""), true);
+    assert!(lib.members(&g, s, 0).is_empty(), "empty folder alone is nothing");
+    let d = NodeData::source(String::new(), Default::default(), vec!["C:/Photos/Day2/d.cr3".into(), "C:/Photos/Day1/a.cr3".into()]);
+    assert!(g.node_mut(s).unwrap().set_data(id(0), Some(d)));
+    assert_eq!(lib.members(&g, s, 0), vec![4, 1], "not every image");
+    assert!(lib.contains(&g, s, 1) && lib.contains(&g, s, 4) && !lib.contains(&g, s, 2));
+}
+
+#[test]
+fn source_data_stays_old_form_without_picks_and_old_files_load() {
+    assert_eq!(NodeData::source("x".into(), Default::default(), vec![]), NodeData::Folder("x".into()));
+    let json = serde_json::to_string(&NodeData::Folder("x".into())).unwrap();
+    assert_eq!(json, "{\"Folder\":\"x\"}");
+    let back: NodeData = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.source_parts().map(|p| (p.0, p.2.len())), Some(("x", 0)));
+    let set = NodeData::source("x".into(), [normalize_path("A/b.jpg")].into(), vec!["C:/e.jpg".into()]);
+    assert!(matches!(set, NodeData::SourceSet { .. }));
+    let again: NodeData = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+    assert_eq!(again, set);
+    // Missing optional fields read as empty.
+    let sparse: NodeData = serde_json::from_str("{\"SourceSet\":{\"folder\":\"y\"}}").unwrap();
+    assert_eq!(sparse, NodeData::SourceSet { folder: "y".into(), excluded: Default::default(), extra: vec![] });
+    // Too many picks are rejected; the folder keeps its picks when replaced.
+    assert_eq!(set.with_source_folder("z".into()).source_folder_str(), Some("z"));
+    let mut g = Graph::new();
+    let s = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let many = NodeData::SourceSet { folder: String::new(), excluded: Default::default(), extra: (0..=crate::graph::MAX_SOURCE_PICKS).map(|i| format!("/f{i}")).collect() };
+    assert!(!g.node_mut(s).unwrap().set_data(id(0), Some(many)));
+}
+
+#[test]
 fn source_folder_recursive_and_flat() {
     let lib = folder_lib();
     let mut g = Graph::new();
@@ -559,7 +616,7 @@ fn layer_node_shape() {
             blend.kind,
             ParamKind::Choice(&[
                 "Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference",
-                "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion",
+                "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion", "Grain Merge",
             ])
         );
         let op = k.param_spec(&format!("l{i}_opacity")).unwrap();
@@ -1013,7 +1070,7 @@ fn lens_auto_usable_needs_an_uncropped_path_to_a_source() {
         vec![NodeKind::Develop],
         vec![NodeKind::Exposure, NodeKind::HueSaturation, NodeKind::Blur],
         vec![NodeKind::MetadataFilter, NodeKind::MetadataSplit, NodeKind::Merge],
-        vec![NodeKind::Vignette, NodeKind::Sharpen, NodeKind::Clarity, NodeKind::PointCurve],
+        vec![NodeKind::Sharpen, NodeKind::Clarity, NodeKind::PointCurve],
     ] {
         let (g, lens) = lens_chain(&chain);
         assert!(g.lens_auto_usable(lens), "{chain:?}");
@@ -1709,7 +1766,7 @@ fn new_kinds_are_in_every_list_and_round_trip() {
     for kind in [NodeKind::Layer, NodeKind::Export] {
         assert!(NodeKind::ALL.contains(&kind));
     }
-    assert_eq!(NodeKind::ALL.len(), 37);
+    assert_eq!(NodeKind::ALL.len(), 36);
     let mut seen = std::collections::HashSet::new();
     for kind in NodeKind::ALL {
         assert!(seen.insert(kind), "{kind:?} listed twice");

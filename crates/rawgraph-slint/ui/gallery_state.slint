@@ -33,6 +33,9 @@ export global GalleryState {
     callback toggle-missing-only();
     // A click on tile `index` with Ctrl / Shift held.
     callback tile-click(int, bool, bool);
+    // The include box of tile `index` was clicked (Source only): flips that tile, or the whole
+    // selection when the tile is part of it.
+    callback toggle-include(int);
     // Context menu entry (codes as in gallery.rs `menu_action`); it acts on the selection, a right click
     // on a tile outside the selection selects that tile first (tile-click).
     callback menu-action(int);

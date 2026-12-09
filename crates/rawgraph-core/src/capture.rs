@@ -99,7 +99,7 @@ pub struct CaptureInfo {
 
 /// Normalised form used for path comparisons: backslash read as `/`, repeated
 /// separators collapsed, lower case.
-fn normalize_path(s: &str) -> String {
+pub fn normalize_path(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut last_sep = false;
     for c in s.chars() {

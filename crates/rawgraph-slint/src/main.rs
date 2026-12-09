@@ -354,6 +354,8 @@ fn gallery_row(app: &App, id: ImageId) -> Option<GalleryItem> {
         flag: gallery::flag_index(e.flag),
         label: gallery::label_index(e.color_label),
         missing: e.missing,
+        pickable: app.source_has_picks(),
+        excluded: app.shown_excluded(id),
     })
 }
 
@@ -373,8 +375,10 @@ fn refresh_overlays(ui: &MainWindow, c: &Ctx) {
     let gallery = ui.get_gallery();
     for (index, id) in c.rows.iter().enumerate() {
         if let (Some(mut row), Some(fresh)) = (gallery.row_data(index), gallery_row(&c.app, *id)) {
-            if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name || row.missing != fresh.missing {
+            if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name || row.missing != fresh.missing || row.pickable != fresh.pickable || row.excluded != fresh.excluded {
                 row.selected = fresh.selected;
+                row.pickable = fresh.pickable;
+                row.excluded = fresh.excluded;
                 row.rating = fresh.rating;
                 row.flag = fresh.flag;
                 row.label = fresh.label;
@@ -713,6 +717,11 @@ fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
         return;
     }
     let Some(p) = c.app.project.as_ref() else { return };
+    // Files added by hand (dropped or chosen) are hashed and read in the background like folder files.
+    if !c.folder_sync.queued.is_empty() {
+        c.folder_sync.start_queued(p);
+        return;
+    }
     let folders = source_folders(p);
     if folders != c.folder_sync.last || c.folder_check.elapsed() >= Duration::from_secs(3) {
         c.folder_check = std::time::Instant::now();

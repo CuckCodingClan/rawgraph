@@ -213,6 +213,7 @@ pub fn flatten(entries: &[Entry]) -> Flat {
 pub enum Cmd {
     Add(NodeKind),
     AddDevelop,
+    AddPreset(crate::graph_view::Preset),
     Custom(String),
     Recipe(String),
     Paste,
@@ -265,6 +266,8 @@ pub fn parse(id: &str) -> Option<Cmd> {
     }
     Some(match id {
         "add-develop" => Cmd::AddDevelop,
+        "add-grain" => Cmd::AddPreset(crate::graph_view::Preset::Grain),
+        "add-vignette" => Cmd::AddPreset(crate::graph_view::Preset::Vignette),
         "paste" => Cmd::Paste,
         "select-all" => Cmd::SelectAll,
         "group" => Cmd::GroupSelection,
@@ -337,6 +340,10 @@ pub fn canvas_menu(ctx: &CanvasCtx) -> Vec<Entry> {
             let mut list = Vec::new();
             if cat == "Develop" {
                 list.push(Entry::item("Develop (group)", "", "add-develop"));
+            }
+            if cat == crate::graph_view::PRESET_CATEGORY {
+                list.push(Entry::item("Grain (group)", "", "add-grain"));
+                list.push(Entry::item("Vignette (group)", "", "add-vignette"));
             }
             list.extend(kinds.into_iter().map(|k| Entry::item(k.label(), "", add_id(k))));
             Entry::sub(cat, list)
@@ -652,6 +659,18 @@ mod tests {
         let f = flatten(&[Entry::sep(), Entry::item("a", "", "copy"), Entry::sep(), Entry::sep(), Entry::item("b", "", "cut"), Entry::sep()]);
         let kinds: Vec<Kind> = f.rows.iter().map(|r| r.kind).collect();
         assert_eq!(kinds, [Kind::Item, Kind::Separator, Kind::Item]);
+    }
+
+    #[test]
+    fn the_canvas_menu_lists_the_grain_and_vignette_groups_under_effects() {
+        let menu = canvas_menu(&CanvasCtx::default());
+        let add = find(&menu, "Add node");
+        let effects = find(&add.children, "Effects");
+        for (label, id) in [("Grain (group)", "add-grain"), ("Vignette (group)", "add-vignette")] {
+            assert_eq!(find(&effects.children, label).id, id);
+        }
+        assert_eq!(parse("add-grain"), Some(Cmd::AddPreset(crate::graph_view::Preset::Grain)));
+        assert_eq!(parse("add-vignette"), Some(Cmd::AddPreset(crate::graph_view::Preset::Vignette)));
     }
 
     #[test]

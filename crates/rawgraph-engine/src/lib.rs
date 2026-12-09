@@ -345,11 +345,10 @@ impl Evaluator {
     /// and for a Merge the input the image comes from). Output, Export, Metadata Filter,
     /// Metadata Split and Merge are transparent. Unmasked Exposure, Develop,
     /// White Balance, unmasked Saturation and Contrast, Highlights/Shadows, Color Wheels,
-    /// Tone Curve, Curves (one operation per curve), Hue/Saturation and Vignette contribute
+    /// Tone Curve, Curves (one operation per curve) and Hue/Saturation contribute
     /// operations (none when neutral, exactly where the evaluator returns its input). Black
     /// & White is always one `Matrix` with three identical rows (bit-identical to
-    /// `fx::black_white`). Every tail operation keeps the image size, which is what makes
-    /// the position-dependent Vignette valid in a tail. Any other node (Clarity, Blur, Noise
+    /// `fx::black_white`). Every tail operation keeps the image size. Any other node (Clarity, Blur, Noise
     /// Reduction, Sharpen, Transform, Lens Correction, Layer), and
     /// Exposure/Contrast/Saturation with a connected mask, is the base. (This is the pointwise
     /// planner, used by the live thumbnails; [`Evaluator::plan_tail_gpu`] also takes Filter,
@@ -1522,6 +1521,12 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
             hasher.write_u8(5);
             path.hash(hasher);
         }
+        Some(NodeData::SourceSet { folder, excluded, extra }) => {
+            hasher.write_u8(20);
+            folder.hash(hasher);
+            excluded.hash(hasher);
+            extra.hash(hasher);
+        }
         Some(NodeData::LutFile(path)) => {
             hasher.write_u8(8);
             path.hash(hasher);
@@ -1719,7 +1724,7 @@ fn node_fingerprint_inner(
         // The strengths are scaled by the capture ISO, so it is part of the result.
         provider.capture(image).and_then(|c| c.iso).map(f32::to_bits).hash(&mut hasher);
     }
-    if node.kind == NodeKind::Grain {
+    if is_grain_noise(node, image) {
         // The grain is laid out in full-resolution pixels: the ratio of the file to the proxy is part of the result.
         provider.revision(image).hash(&mut hasher);
         provider_full_size(provider, image).hash(&mut hasher);
@@ -1871,10 +1876,6 @@ pub enum TailOp {
     Vibrance(f32),
     /// `fx::hue_saturation`: hue, saturation, luminance per band (red, yellow, green, cyan, blue, magenta).
     HueSaturation { bands: [[f32; 3]; 6] },
-    /// `fx::vignette`. Depends on the pixel position in the frame. That is valid in a tail
-    /// because every tail operation keeps the image size, so the base has the same frame as
-    /// the image the Vignette node would see.
-    Vignette { amount: f32, midpoint: f32, feather: f32 },
     /// `fx::lut_apply` in `space` (never Display mode: that wraps the view transform, which needs the
     /// CPU, so such a LUT node is the base of the plan instead).
     Lut { lut: Arc<rawgraph_core::Lut>, space: rawgraph_core::LutSpace, strength: f32 },
@@ -2071,14 +2072,6 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
         }
         NodeKind::PointCurve if node.choice("curve_mode", image) == 1 => TailStep::Base,
         NodeKind::PointCurve => TailStep::Through(curve_ops(node, image)),
-        NodeKind::Vignette => {
-            let amount = param("amount");
-            TailStep::Through(if amount == 0.0 {
-                Vec::new()
-            } else {
-                vec![TailOp::Vignette { amount, midpoint: param("midpoint"), feather: param("feather") }]
-            })
-        }
         NodeKind::Lut => match lut_setup(node, image) {
             None => TailStep::Through(Vec::new()),
             Some((lut, choice, strength)) => match lut_space(choice) {
@@ -2164,7 +2157,6 @@ fn apply_op(img: &mut ImageBuf, op: &TailOp) {
             fx::point_curve(img, points, channel);
         }
         TailOp::HueSaturation { ref bands } => fx::hue_saturation(img, bands),
-        TailOp::Vignette { amount, midpoint, feather } => fx::vignette(img, amount, midpoint, feather),
         TailOp::WhitesBlacks { whites, blacks } => fx::whites_blacks(img, whites, blacks),
         TailOp::Vibrance(amount) => fx::vibrance(img, amount),
         TailOp::Lut { ref lut, space, strength } => fx::lut_apply(img, lut, space, strength),
@@ -2333,9 +2325,47 @@ fn depth_map(image: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError>
 
 /// Render a Generator independently of any source image or provider. Callers are
 /// responsible for assigning the generated image an identity and choosing dimensions.
+#[cfg(test)]
 fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, height: u32) -> Result<Arc<ImageBuf>, EvalError> {
+    render_generator_scaled(node, image, width, height, 1.0)
+}
+
+/// Pixel limit of the grain noise field (the old Grain node had none; the field is f32 RGBA).
+const GRAIN_NOISE_MAX_PIXELS: u64 = 100_000_000;
+
+/// True for a Generator that makes the film-grain field (type Noise, style Grain).
+fn is_grain_noise(node: &rawgraph_core::Node, image: ImageId) -> bool {
+    node.kind == NodeKind::Generator && node.choice("type", image) == 1 && node.choice("noise_style", image) == 1
+}
+
+/// [`render_generator`] with the full-resolution pixels per image pixel (`grain_scale`, only used by
+/// the Grain noise style; 1 = full size). The Grain style fills the image with the encoded field of
+/// `fx::grain_noise` (`fx::encode_noise`), exactly the field the old Grain node used.
+fn render_generator_scaled(node: &rawgraph_core::Node, image: ImageId, width: u32, height: u32, grain_scale: f32) -> Result<Arc<ImageBuf>, EvalError> {
     use rawgraph_core::generator::{generate_with_ramp, Pattern};
     let param = |name: &str| node.param(name, image);
+    if is_grain_noise(node, image) {
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > GRAIN_NOISE_MAX_PIXELS {
+            return Err(EvalError::Provider("Generator: generator dimensions exceed limits".into()));
+        }
+        let params = fx::GrainParams {
+            amount: 100.0,
+            size: param("noise_size"),
+            roughness: param("noise_roughness"),
+            colour: node.toggle("noise_colour", image),
+            seed: param("noise_seed").round().clamp(0.0, fx::GRAIN_SEED_MAX as f32) as u32,
+            scale: grain_scale,
+        };
+        let noise = fx::grain_noise(width, height, &params);
+        let mut out = ImageBuf::new(width, height);
+        for (o, n) in out.data_mut().iter_mut().zip(noise) {
+            *o = fx::encode_noise(n);
+        }
+        for px in out.data_mut().as_chunks_mut::<4>().0 {
+            px[3] = 1.0;
+        }
+        return Ok(Arc::new(out));
+    }
     let pattern = match node.choice("type", image) {
         1 => Pattern::Noise { seed: param("seed").round() as u32 },
         2 => Pattern::Checker { cell_size: (param("cell_size").round() as u32).max(1), invert: node.toggle("invert", image) },
@@ -2425,8 +2455,14 @@ fn compute(
                 };
                 return Ok(grayscale_rgba(fx::stroke_mask(width, height, strokes, false)));
             }
-            let generated = render_generator(node, image, width, height)?;
-            if node.choice("output", image) != 0 || env.control { return Ok(Value::Images(generated)); }
+            let grain_noise = is_grain_noise(node, image);
+            let scale = match (grain_noise, inputs.first().and_then(|v| v.as_ref())) {
+                (true, Some(Value::Images(src))) => grain_scale(provider, image, src),
+                _ => 1.0,
+            };
+            let generated = render_generator_scaled(node, image, width, height, scale)?;
+            // The grain field is data (an encoded noise layer), never a display picture.
+            if grain_noise || node.choice("output", image) != 0 || env.control { return Ok(Value::Images(generated)); }
             let inverse = InverseDisplayTransform::new(env.view_tone);
             Ok(modified(&generated, |out| {
                 for px in out.data_mut().as_chunks_mut::<4>().0.iter_mut() {
@@ -2591,31 +2627,6 @@ fn compute(
             if amount == 0.0 { return Ok(Value::Images(src)); }
             let radius_px = param("radius") / 1000.0 * long_edge(&src);
             Ok(Value::Images(Arc::new(fx::sharpen(&src, amount, radius_px, param("threshold"), map.as_ref()))))
-        }
-        NodeKind::Vignette => {
-            let src = input_image(inputs, 0, id)?;
-            let amount = param("amount");
-            if amount == 0.0 {
-                return Ok(Value::Images(src));
-            }
-            let (mid, feather) = (param("midpoint"), param("feather"));
-            Ok(modified(&src, |img| fx::vignette(img, amount, mid, feather)))
-        }
-        NodeKind::Grain => {
-            let src = input_image(inputs, 0, id)?;
-            let amount = param("amount");
-            if amount.is_nan() || amount <= 0.0 {
-                return Ok(Value::Images(src));
-            }
-            let params = fx::GrainParams {
-                amount,
-                size: param("size"),
-                roughness: param("roughness"),
-                colour: node.toggle("colour", image),
-                seed: param("seed").round().clamp(0.0, fx::GRAIN_SEED_MAX as f32) as u32,
-                scale: grain_scale(provider, image, &src),
-            };
-            Ok(modified(&src, |img| fx::grain(img, &params)))
         }
         NodeKind::BlackWhite => {
             let src = input_image(inputs, 0, id)?;
@@ -2865,6 +2876,31 @@ mod tests {
         for (actual, expected) in normals.pixel(2, 1).into_iter().zip(expected) {
             assert!((actual - expected).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn generator_grain_noise_is_exactly_the_old_grain_field() {
+        let mut graph = Graph::default();
+        let node = graph.add_node(NodeKind::Generator, [0.0; 2]);
+        for (name, v) in [("type", 1.0), ("noise_style", 1.0), ("noise_size", 2.0), ("noise_roughness", 30.0), ("noise_colour", 1.0), ("noise_seed", 9.0)] {
+            graph.node_mut(node).unwrap().set_param(name, ImageId(1), v);
+        }
+        let image = render_generator(graph.node(node).unwrap(), ImageId(1), 40, 30).unwrap();
+        let params = fx::GrainParams { amount: 100.0, size: 2.0, roughness: 30.0, colour: true, seed: 9, scale: 1.0 };
+        let field = fx::grain_noise(40, 30, &params);
+        for (px, n) in image.data().as_chunks::<4>().0.iter().zip(field.as_chunks::<4>().0) {
+            for c in 0..3 {
+                assert_eq!(px[c], fx::encode_noise(n[c]));
+            }
+            assert_eq!(px[3], 1.0);
+        }
+        // The white noise of older files is untouched (style 0).
+        graph.node_mut(node).unwrap().set_param("noise_style", ImageId(1), 0.0);
+        let white = render_generator(graph.node(node).unwrap(), ImageId(1), 4, 4).unwrap();
+        assert!(white.pixel(0, 0)[0] >= 0.0 && white.pixel(0, 0)[0] <= 1.0);
+        // Too large a field is refused instead of allocated.
+        graph.node_mut(node).unwrap().set_param("noise_style", ImageId(1), 1.0);
+        assert!(render_generator(graph.node(node).unwrap(), ImageId(1), 20_000, 20_000).is_err());
     }
 
     #[test]
@@ -4108,7 +4144,6 @@ mod tests {
             NodeKind::PointCurve,
             NodeKind::HueSaturation,
             NodeKind::Sharpen,
-            NodeKind::Vignette,
             NodeKind::LensManual,
             NodeKind::Transform,
         ] {
@@ -4122,48 +4157,74 @@ mod tests {
         assert!(*run(&g, src, A, &p, &mut ev) != *run(&g, n, A, &p, &mut ev));
     }
 
+    /// A Grain preset group on top of the test source; returns (graph, group).
+    fn grain_group() -> (Graph, NodeId) {
+        let (mut g, src, _) = one(NodeKind::Exposure);
+        let group = g.insert_macro(&rawgraph_core::graph::grain_preset().unwrap(), [0.0; 2]).unwrap();
+        g.connect(src, group, 0).unwrap();
+        (g, group)
+    }
+
+    fn set_published(g: &mut Graph, group: NodeId, label: &str, value: f32) {
+        let p = g.node(group).unwrap().group().unwrap().published.iter().find(|p| p.label == label).unwrap().clone();
+        assert!(g.set_published_value(&p, A, value), "{label}");
+    }
+
+    /// Largest absolute difference of two pictures.
+    fn max_diff(a: &ImageBuf, b: &ImageBuf) -> f32 {
+        assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+        a.data().iter().zip(b.data()).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    }
+
+    /// Tolerance of the Grain group against the old Grain node: the only difference is the variance
+    /// of the mean-preserving term (measured on the whole image here, on a fixed grid there).
+    const GRAIN_GROUP_TOLERANCE: f32 = 3e-3;
+
     #[test]
-    fn grain_node_matches_fx_follows_seed_scale_and_amount() {
+    fn grain_group_matches_the_old_grain_node_follows_seed_scale_and_amount() {
         let p = TestProvider::default();
         let mut ev = Evaluator::new();
+        // A Layer node resolves its layers through the catalog (an empty one has no collection).
+        *p.catalog.lock().unwrap() = vec![A, B];
         let base = p.image(A).unwrap();
-        let (mut g, _, n) = one(NodeKind::Grain);
-        // Amount 0: the input itself.
-        set(&mut g, n, "amount", A, 0.0);
-        assert_eq!(*base, *run(&g, n, A, &p, &mut ev));
-        set(&mut g, n, "amount", A, 40.0);
-        set(&mut g, n, "size", A, 1.5);
-        set(&mut g, n, "seed", A, 9.0);
+        let (mut g, group) = grain_group();
+        // Amount 0: the picture itself, within rounding of the neutral Exposure in front.
+        set_published(&mut g, group, "Amount", 0.0);
+        assert!(max_diff(&base, &run(&g, group, A, &p, &mut ev)) == 0.0);
+        set_published(&mut g, group, "Amount", 40.0);
+        set_published(&mut g, group, "Size", 1.5);
+        set_published(&mut g, group, "Seed", 9.0);
         let params = |scale: f32, colour: bool, seed: u32| fx::GrainParams { amount: 40.0, size: 1.5, roughness: 50.0, colour, seed, scale };
         let mut expect = (*base).clone();
         fx::grain(&mut expect, &params(1.0, false, 9));
-        let out = run(&g, n, A, &p, &mut ev);
-        assert_eq!(*out, expect);
-        assert!(*out != *base);
+        let out = run(&g, group, A, &p, &mut ev);
+        let d = max_diff(&out, &expect);
+        assert!(d < GRAIN_GROUP_TOLERANCE, "group vs old node: {d}");
+        assert!(max_diff(&out, &base) > 10.0 * d.max(1e-4), "the grain is really there");
         // The picture is a half-size proxy of a 128 px file: grain is laid out in file pixels.
-        let fp_full_unknown = fingerprint_of(&g, n, A, &p);
+        let fp_full_unknown = Evaluator::new().fingerprint(&g, group, A, &p).unwrap();
         p.full.lock().unwrap().insert(A.0, (128, 128));
         let mut expect2 = (*base).clone();
         fx::grain(&mut expect2, &params(2.0, false, 9));
-        assert_eq!(*run(&g, n, A, &p, &mut ev), expect2);
-        assert!(expect2 != expect);
-        assert_ne!(fingerprint_of(&g, n, A, &p), fp_full_unknown);
-        // Seed and colour change the picture and the cache key; the same settings give the same picture.
-        let fp = fingerprint_of(&g, n, A, &p);
-        set(&mut g, n, "seed", A, 10.0);
-        assert_ne!(fingerprint_of(&g, n, A, &p), fp);
-        let other = run(&g, n, A, &p, &mut ev);
-        assert!(*other != expect2);
-        set(&mut g, n, "seed", A, 9.0);
-        assert_eq!(*run(&g, n, A, &p, &mut ev), expect2);
-        set(&mut g, n, "colour", A, 1.0);
+        let d2 = max_diff(&run(&g, group, A, &p, &mut ev), &expect2);
+        assert!(d2 < GRAIN_GROUP_TOLERANCE, "scale 2: {d2}");
+        assert!(max_diff(&expect2, &expect) > 0.01);
+        assert_ne!(Evaluator::new().fingerprint(&g, group, A, &p).unwrap(), fp_full_unknown);
+        // Seed and colour change the picture and the cache key.
+        let fp = Evaluator::new().fingerprint(&g, group, A, &p).unwrap();
+        set_published(&mut g, group, "Seed", 10.0);
+        assert_ne!(Evaluator::new().fingerprint(&g, group, A, &p).unwrap(), fp);
+        assert!(max_diff(&run(&g, group, A, &p, &mut ev), &expect2) > 0.01);
+        set_published(&mut g, group, "Seed", 9.0);
+        set_published(&mut g, group, "Colour", 1.0);
         let mut coloured = (*base).clone();
         fx::grain(&mut coloured, &params(2.0, true, 9));
-        assert_eq!(*run(&g, n, A, &p, &mut ev), coloured);
+        let d3 = max_diff(&run(&g, group, A, &p, &mut ev), &coloured);
+        assert!(d3 < GRAIN_GROUP_TOLERANCE, "colour: {d3}");
         // Colour off keeps a grey picture grey.
         p.flat.lock().unwrap().insert(B.0, [0.2; 3]);
-        set(&mut g, n, "colour", A, 0.0);
-        let grey = run(&g, n, B, &p, &mut ev);
+        set_published(&mut g, group, "Colour", 0.0);
+        let grey = run(&g, group, B, &p, &mut ev);
         assert!(grey.data().as_chunks::<4>().0.iter().all(|px| px[0] == px[1] && px[1] == px[2]));
         assert!(grey.data().as_chunks::<4>().0.iter().any(|px| px[0] != 0.2));
     }
@@ -4203,12 +4264,6 @@ mod tests {
         let radius_px = pv(&g, n, "radius") / 1000.0 * 64.0;
         let expect = fx::sharpen(&base, 1.5, radius_px, pv(&g, n, "threshold"), None);
         assert_eq!(*run(&g, n, A, &p, &mut ev), expect);
-
-        let (mut g, _, n) = one(NodeKind::Vignette);
-        set(&mut g, n, "amount", A, -0.6);
-        let mut m = (*base).clone();
-        fx::vignette(&mut m, pv(&g, n, "amount"), pv(&g, n, "midpoint"), pv(&g, n, "feather"));
-        assert_eq!(*run(&g, n, A, &p, &mut ev), m);
 
         let (g, _, n) = one(NodeKind::BlackWhite);
         let mut m = (*base).clone();
@@ -5528,10 +5583,6 @@ mod tests {
         assert_eq!(*eval(&[(NodeKind::HueSaturation, &combined)]), expect);
 
         let mut expect = (*base).clone();
-        fx::vignette(&mut expect, -0.6, 0.4, 0.3);
-        assert_eq!(*eval(&[(NodeKind::Vignette, &[("amount", -0.6), ("midpoint", 0.4), ("feather", 0.3)])]), expect);
-
-        let mut expect = (*base).clone();
         fx::black_white(&mut expect, [0.5, 0.3, 0.2]);
         assert_eq!(*eval(&[(NodeKind::BlackWhite, &[("red", 0.5), ("green", 0.3), ("blue", 0.2)])]), expect);
 
@@ -5550,7 +5601,7 @@ mod tests {
     fn new_kinds_identity_short_circuits() {
         let p = TestProvider::default();
         let (mut ev, c) = (Evaluator::new(), CancelToken::new());
-        for kind in [NodeKind::ColorWheels, NodeKind::Clarity, NodeKind::PointCurve, NodeKind::HueSaturation, NodeKind::Vignette, NodeKind::PointCurve] {
+        for kind in [NodeKind::ColorWheels, NodeKind::Clarity, NodeKind::PointCurve, NodeKind::HueSaturation, NodeKind::PointCurve] {
             let (g, src, n) = one(kind);
             let (s, r) = (ev.eval_image(&g, src, A, &p, &c).unwrap(), ev.eval_image(&g, n, A, &p, &c).unwrap());
             assert!(Arc::ptr_eq(&s, &r), "{kind:?}");
@@ -5567,7 +5618,7 @@ mod tests {
     fn plan_shapes_of_the_new_tail_kinds() {
         let p = TestProvider::default();
         // Neutral defaults contribute nothing (BlackWhite has no neutral case).
-        for kind in [NodeKind::ColorWheels, NodeKind::PointCurve, NodeKind::PointCurve, NodeKind::HueSaturation, NodeKind::Vignette] {
+        for kind in [NodeKind::ColorWheels, NodeKind::PointCurve, NodeKind::PointCurve, NodeKind::HueSaturation] {
             let (g, ids, out) = build(&[(kind, &[])]);
             let tp = check_invariant(&g, out, A, &p);
             assert_eq!((tp.base, tp.ops.len()), (ids[0], 0), "{kind:?}");
@@ -5596,10 +5647,6 @@ mod tests {
         bands[2][1] = 0.5;
         bands[4][0] = -0.25;
         assert_eq!(tp.ops, vec![TailOp::HueSaturation { bands }]);
-        // Vignette.
-        let (g, _, out) = build(&[(NodeKind::Vignette, &[("amount", -0.5), ("midpoint", 0.3), ("feather", 0.6)])]);
-        let tp = check_invariant(&g, out, A, &p);
-        assert_eq!(tp.ops, vec![TailOp::Vignette { amount: -0.5, midpoint: 0.3, feather: 0.6 }]);
         // BlackWhite -> Matrix with three identical rows, even with the default weights.
         let (g, ids, out) = build(&[(NodeKind::BlackWhite, &[("red", 0.4), ("green", 0.4), ("blue", 0.2)])]);
         let tp = check_invariant(&g, out, A, &p);
@@ -5619,7 +5666,7 @@ mod tests {
         let p = TestProvider::default();
         let all_bands: Vec<(&str, f32)> = vec![("red_s", 0.4), ("yellow_h", 0.2), ("green_l", -0.3), ("cyan_s", -0.5), ("blue_h", -0.4), ("magenta_l", 0.3)];
         let curve_graph = |channel: f32| {
-            let (mut g, ids, out) = build(&[(NodeKind::Exposure, &[("ev", 0.5)]), (NodeKind::PointCurve, &[("channel", channel)]), (NodeKind::Vignette, &[("amount", 0.5)])]);
+            let (mut g, ids, out) = build(&[(NodeKind::Exposure, &[("ev", 0.5)]), (NodeKind::PointCurve, &[("channel", channel)]), (NodeKind::Contrast, &[("amount", 0.5)])]);
             set_data(&mut g, ids[2], A, Some(curve3()));
             (g, out)
         };
@@ -5629,12 +5676,12 @@ mod tests {
             vec![(NodeKind::ColorWheels, WHEELS)],
             // 2: old and new mixed
             vec![(NodeKind::Exposure, &[("ev", 1.0)][..]), (NodeKind::ColorWheels, WHEELS), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.4), ("darks", -0.3), ("lights", 0.2), ("highlights", -0.5)]), (NodeKind::HueSaturation, &[("saturation", 0.6)])],
-            // 3: develop + hue/sat + vignette
-            vec![(NodeKind::Develop, &[]), (NodeKind::HueSaturation, &all_bands), (NodeKind::Vignette, &[("amount", -0.7), ("midpoint", 0.35), ("feather", 0.45)])],
+            // 3: develop + hue/sat + contrast
+            vec![(NodeKind::Develop, &[]), (NodeKind::HueSaturation, &all_bands), (NodeKind::Contrast, &[("amount", -0.7)])],
             // 4: base in the middle
-            vec![(NodeKind::Blur, &[("radius", 6.0)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.5), ("highlights", -0.2)]), (NodeKind::Vignette, &[("amount", 0.6), ("midpoint", 0.5), ("feather", 0.5)])],
-            // 5: black and white then vignette and cdl
-            vec![(NodeKind::Blur, &[("radius", 3.0)]), (NodeKind::BlackWhite, &[("red", 0.3), ("green", 0.59), ("blue", 0.11)]), (NodeKind::Vignette, &[("amount", -0.4)]), (NodeKind::ColorWheels, &[("gamma", -0.3), ("gain_b", 0.5)])],
+            vec![(NodeKind::Blur, &[("radius", 6.0)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.5), ("highlights", -0.2)]), (NodeKind::Contrast, &[("amount", 0.6)])],
+            // 5: black and white then contrast and cdl
+            vec![(NodeKind::Blur, &[("radius", 3.0)]), (NodeKind::BlackWhite, &[("red", 0.3), ("green", 0.59), ("blue", 0.11)]), (NodeKind::Contrast, &[("amount", -0.4)]), (NodeKind::ColorWheels, &[("gamma", -0.3), ("gain_b", 0.5)])],
             // 6: everything
             vec![
                 (NodeKind::Develop, &[("wb_relative", 1.0), ("shift_temp", 0.3), ("shift_tint", -0.2)]),
@@ -5646,11 +5693,11 @@ mod tests {
                 (NodeKind::BlackWhite, &[("red", 0.2), ("green", 0.7), ("blue", 0.1)]),
             ],
             // 7: clarity as base, then tail
-            vec![(NodeKind::Clarity, &[("clarity", 0.5), ("texture", 0.3)]), (NodeKind::ColorWheels, WHEELS), (NodeKind::Vignette, &[("amount", 0.5)])],
+            vec![(NodeKind::Clarity, &[("clarity", 0.5), ("texture", 0.3)]), (NodeKind::ColorWheels, WHEELS), (NodeKind::Contrast, &[("amount", 0.5)])],
             // 8: iso adaptive noise reduction as base
-            vec![(NodeKind::NoiseReduction, &[("luma", 0.4), ("chroma", 0.3), ("iso_adaptive", 1.0)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("darks", 0.4)]), (NodeKind::Vignette, &[("amount", -0.3)])],
-            // 9: sharpen, transform (crop changes the frame) then vignette
-            vec![(NodeKind::Transform, &[("left", 0.1), ("right", 0.8), ("top", 0.2), ("bottom", 0.9)]), (NodeKind::Vignette, &[("amount", -0.8)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("lights", -0.4)])],
+            vec![(NodeKind::NoiseReduction, &[("luma", 0.4), ("chroma", 0.3), ("iso_adaptive", 1.0)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("darks", 0.4)]), (NodeKind::Contrast, &[("amount", -0.3)])],
+            // 9: transform (crop changes the frame) then contrast
+            vec![(NodeKind::Transform, &[("left", 0.1), ("right", 0.8), ("top", 0.2), ("bottom", 0.9)]), (NodeKind::Contrast, &[("amount", -0.8)]), (NodeKind::PointCurve, &[("curve_mode", 1.0), ("lights", -0.4)])],
         ] {
             let (g, _, out) = build(&specs);
             graphs.push((g, out));
@@ -5675,7 +5722,7 @@ mod tests {
             (NodeKind::PointCurve, &[("curve_mode", 1.0), ("shadows", 0.4)]),
             (NodeKind::ColorWheels, &[("gain", 0.3)]),
             (NodeKind::HueSaturation, &[]),
-            (NodeKind::Vignette, &[("amount", 0.4)]),
+            (NodeKind::Contrast, &[("amount", 0.4)]),
             (NodeKind::PointCurve, &[("channel", 1.0)]),
         ]);
         for &n in &ids[1..] {
@@ -5702,7 +5749,7 @@ mod tests {
             (NodeKind::PointCurve, &[("curve_mode", 1.0)]),
             (NodeKind::PointCurve, &[]),
             (NodeKind::HueSaturation, &[]),
-            (NodeKind::Vignette, &[]),
+            (NodeKind::Contrast, &[]),
             (NodeKind::BlackWhite, &[]),
         ]);
         let fp0 = plan(&g, out, A, &p).base_fingerprint;
@@ -6403,7 +6450,7 @@ mod tests {
             CurveEntry { channel: 5, points: vec![[0.0, 0.5], [0.3, 0.62], [1.0, 0.5]] },
             CurveEntry { channel: 1, points: neutral_diagonal },
         ];
-        let (mut g, ids, out) = build(&[(NodeKind::Exposure, &[("ev", 0.5)]), (NodeKind::PointCurve, &[]), (NodeKind::Vignette, &[("amount", 0.5)])]);
+        let (mut g, ids, out) = build(&[(NodeKind::Exposure, &[("ev", 0.5)]), (NodeKind::PointCurve, &[]), (NodeKind::Contrast, &[("amount", 0.5)])]);
         set_data(&mut g, ids[2], A, Some(NodeData::CurveSet(entries)));
         for dims in [None, Some((33, 71))] {
             *p.dims.lock().unwrap() = dims;

@@ -751,6 +751,7 @@ pub fn menu_pick(ui: &MainWindow, c: &mut Ctx, id: &str) {
     match (cmd, target) {
         (Cmd::Add(kind), MenuTarget::Canvas(at)) => add_kind_at(ui, c, kind, at),
         (Cmd::AddDevelop, MenuTarget::Canvas(at)) => add_develop_at(ui, c, at),
+        (Cmd::AddPreset(p), MenuTarget::Canvas(at)) => add_preset_linked(ui, c, p, at, None, None),
         (Cmd::Custom(stem), MenuTarget::Canvas(at)) => {
             crate::recipes::insert_node_at(ui, c, &stem, [at[0].round(), at[1].round()]);
             sync_primary(ui, c);
@@ -907,10 +908,25 @@ fn add_develop_at(ui: &MainWindow, c: &mut Ctx, at: [f32; 2]) {
 }
 
 fn add_develop_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>) {
+    add_group_linked(ui, c, at, conn, splice, graph_edit::add_develop_group);
+}
+
+/// Adds a built-in Grain or Vignette group like the Develop group.
+fn add_preset_linked(ui: &MainWindow, c: &mut Ctx, preset: graph_view::Preset, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>) {
+    match preset {
+        graph_view::Preset::Grain => add_group_linked(ui, c, at, conn, splice, graph_edit::add_grain_group),
+        graph_view::Preset::Vignette => add_group_linked(ui, c, at, conn, splice, graph_edit::add_vignette_group),
+    }
+}
+
+/// Adds a built-in group (Grain, Vignette) to a graph at a position and level.
+type AddGroup = fn(&mut rawgraph_core::Graph, [f32; 2], Option<NodeId>) -> Result<NodeId, String>;
+
+fn add_group_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>, add: AddGroup) {
     let level = c.graph.nav.level();
     let pos = [at[0].round(), at[1].round()];
     match c.app.edit_graph(|g| {
-        let id = graph_edit::add_develop_group(g, pos, level)?;
+        let id = add(g, pos, level)?;
         let linked = graph_edit::link_group(g, id, conn, splice);
         Ok((id, linked))
     }) {
@@ -959,6 +975,7 @@ pub fn choose(ui: &MainWindow, c: &mut Ctx, index: usize) {
     match choice {
         graph_view::Choice::Kind(k) => add_kind_linked(ui, c, k, at, conn, splice),
         graph_view::Choice::DevelopGroup => add_develop_linked(ui, c, at, conn, splice),
+        graph_view::Choice::Preset(p) => add_preset_linked(ui, c, p, at, conn, splice),
         graph_view::Choice::Custom { stem, .. } => {
             crate::recipes::insert_node_linked(ui, c, &stem, [at[0].round(), at[1].round()], conn, splice);
             sync_primary(ui, c);
@@ -974,19 +991,91 @@ pub fn choose(ui: &MainWindow, c: &mut Ctx, index: usize) {
 enum DropAction {
     SetSourceFolder,
     NewSource,
+    /// An image file onto a Source: it joins that Source's file list.
+    AddFiles,
+    /// An image file onto empty canvas: a new Source of exactly the dropped files.
+    NewFileSource,
     Ignore,
 }
 
-fn drop_action(hit: Option<NodeKind>, is_dir: bool) -> DropAction {
-    if !is_dir {
-        return DropAction::Ignore;
-    }
-    match hit {
-        Some(NodeKind::Source) => DropAction::SetSourceFolder,
+/// What a dropped path does, from the kind of node under it (`None` = empty canvas), whether it
+/// is a folder, and whether it is a file of a supported image type.
+fn drop_action(hit: Option<NodeKind>, is_dir: bool, image: bool) -> DropAction {
+    let on_source = hit.is_some_and(|k| k.is_source());
+    match (is_dir, image) {
+        (true, _) if on_source => DropAction::SetSourceFolder,
         // On any other node (or a drop placed at the canvas centre over one): a new Source, never
         // a silently ignored drop.
-        _ => DropAction::NewSource,
+        (true, _) => DropAction::NewSource,
+        (false, true) if on_source => DropAction::AddFiles,
+        (false, true) => DropAction::NewFileSource,
+        (false, false) => DropAction::Ignore,
     }
+}
+
+/// Dropped paths: folders as before, image files as a Source of exactly those files (empty canvas)
+/// or added to the Source under the cursor. `on_canvas` is false when the drop landed elsewhere
+/// (gallery, viewer, panels): files then join the selected Source, if there is one. On the canvas
+/// every NEW Source (folder or file list) is autoconnected like the ghost previewed; adding files
+/// to an existing Source or setting its folder creates no wire.
+pub fn drop_paths(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], position: [f32; 2], on_canvas: bool) {
+    let (dirs, files): (Vec<_>, Vec<_>) = paths.iter().cloned().partition(|p| p.is_dir());
+    if !dirs.is_empty() {
+        drop_folders(ui, c, &dirs, position, on_canvas);
+    }
+    if !files.is_empty() {
+        drop_files(ui, c, &files, position, on_canvas);
+    }
+}
+
+fn drop_files(ui: &MainWindow, c: &mut Ctx, files: &[std::path::PathBuf], position: [f32; 2], on_canvas: bool) {
+    use graph_view::Hit;
+    let hit = if on_canvas {
+        match c.graph.geo.hit(&c.graph.inter.view, position) {
+            Hit::Node(id) | Hit::Port { node: id, .. } => Some(id),
+            _ => None,
+        }
+    } else {
+        c.app.node.filter(|id| c.app.graph().and_then(|g| g.node(*id)).is_some_and(|n| n.kind.is_source()))
+    };
+    let kind = hit.and_then(|id| c.app.graph()?.node(id).map(|node| node.kind));
+    let images = files.iter().filter(|f| rawgraph_io::is_supported(f)).count();
+    if images == 0 {
+        let text = crate::source_controls::files_message(&crate::source_controls::FileAdd { skipped: files.len(), ..Default::default() });
+        say(ui, c, text);
+        return;
+    }
+    match drop_action(kind, false, true) {
+        DropAction::AddFiles => {
+            let Some(id) = hit else { return };
+            if !crate::source_controls::add_files(ui, c, id, files) {
+                return;
+            }
+            c.graph.sel.replace(id);
+        }
+        DropAction::NewFileSource => {
+            let at = c.graph.inter.view.to_graph(position);
+            let Some(id) = c.app.add_node(NodeKind::Source, at) else { return };
+            if let Some(group) = c.graph.nav.level() {
+                if let Err(e) = c.app.edit_graph(|g| g.adopt(group, &[id]).map_err(|e| e.to_string())) {
+                    say(ui, c, e);
+                }
+            }
+            // A new Source lists every image until it has data: make it an (empty) file list first.
+            c.app.set_source_folder_for(id, None);
+            c.graph.sel.replace(id);
+            crate::source_controls::add_files(ui, c, id, files);
+            if on_canvas {
+                autoconnect_first_source(ui, c, Some(id));
+            }
+        }
+        _ => return,
+    }
+    graph_edited(ui, c);
+    sync_primary(ui, c);
+    crate::refresh_gallery(ui, c);
+    crate::refresh_params(ui, &c.app);
+    request_render(c);
 }
 
 /// Wires the first new Source of a drop to the input the ghost previewed (same rule, same undo
@@ -1015,7 +1104,7 @@ pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], 
     let mut first_new = None;
     for path in paths {
         let folder = Some(path.to_string_lossy().into_owned());
-        match drop_action(kind, path.is_dir()) {
+        match drop_action(kind, path.is_dir(), false) {
             DropAction::SetSourceFolder => {
                 if let Some(id) = hit {
                     changed |= c.app.set_source_folder_for(id, folder);
@@ -1034,7 +1123,7 @@ pub fn drop_folders(ui: &MainWindow, c: &mut Ctx, paths: &[std::path::PathBuf], 
                 created += 1;
                 changed = true;
             }
-            DropAction::Ignore => {}
+            DropAction::Ignore | DropAction::AddFiles | DropAction::NewFileSource => {}
         }
     }
     if on_canvas {
@@ -1074,11 +1163,27 @@ mod drop_tests {
     use super::*;
 
     #[test]
-    fn folder_action_respects_node_kind_and_file_type() {
-        assert_eq!(drop_action(Some(NodeKind::Source), true), DropAction::SetSourceFolder);
-        assert_eq!(drop_action(None, true), DropAction::NewSource);
-        assert_eq!(drop_action(Some(NodeKind::Exposure), true), DropAction::NewSource);
-        assert_eq!(drop_action(None, false), DropAction::Ignore);
+    fn drop_action_by_node_kind_folder_and_image_file() {
+        let src = Some(NodeKind::Source);
+        // Folders: as before.
+        assert_eq!(drop_action(src, true, false), DropAction::SetSourceFolder);
+        assert_eq!(drop_action(None, true, false), DropAction::NewSource);
+        assert_eq!(drop_action(Some(NodeKind::Exposure), true, false), DropAction::NewSource);
+        // Image files: onto a Source they join it, anywhere else they make a new file-list Source.
+        assert_eq!(drop_action(src, false, true), DropAction::AddFiles);
+        assert_eq!(drop_action(None, false, true), DropAction::NewFileSource);
+        assert_eq!(drop_action(Some(NodeKind::Exposure), false, true), DropAction::NewFileSource);
+        // Anything else that is not a folder is ignored (and counted as skipped).
+        assert_eq!(drop_action(None, false, false), DropAction::Ignore);
+        assert_eq!(drop_action(src, false, false), DropAction::Ignore);
+    }
+
+    /// A mixed drop is split by `is_dir` alone; each part then takes its own action.
+    #[test]
+    fn mixed_drop_folders_and_files_take_their_own_actions() {
+        let drop = [("folder", true, false), ("a.jpg", false, true), ("notes.txt", false, false)];
+        let actions: Vec<_> = drop.iter().map(|(_, dir, img)| drop_action(None, *dir, *img)).collect();
+        assert_eq!(actions, vec![DropAction::NewSource, DropAction::NewFileSource, DropAction::Ignore]);
     }
 
     #[test]

@@ -24,6 +24,13 @@ export global ControlsState {
     in property <string> source-count;
     in property <bool> source-has-folder;
     in property <bool> source-recursive;
+    // Single-image picks: the Source has data, so images can be excluded and files added.
+    in property <bool> source-picks;
+    in property <bool> source-has-excluded;
+    in property <bool> source-show-excluded;
+    callback source-add-files();
+    callback source-include-all();
+    callback source-set-show-excluded(bool);
     in property <int> source-order;
     in property <string> note;
     // Line above the parameters (Merge rule, Lens status).
@@ -204,6 +211,21 @@ component SourceCard inherits Rectangle {
                 checked: ControlsState.source-recursive;
                 toggled(on) => { ControlsState.source-set-recursive(on); }
             }
+        }
+        HorizontalLayout {
+            spacing: 0.7rem;
+            alignment: start;
+            Text { text: "Show excluded"; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; }
+            RgSwitch {
+                checked: ControlsState.source-show-excluded;
+                toggled(on) => { ControlsState.source-set-show-excluded(on); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.4rem;
+            alignment: start;
+            TextButton { text: "Add files…"; clicked => { ControlsState.source-add-files(); } }
+            TextButton { text: "Include all again"; enabled: ControlsState.source-has-excluded; clicked => { ControlsState.source-include-all(); } }
         }
         HorizontalLayout {
             spacing: 0.7rem;

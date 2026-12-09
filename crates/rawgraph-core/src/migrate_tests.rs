@@ -1073,3 +1073,132 @@ fn a_grouped_export_brings_its_metadata_node_into_the_group() {
     let group = back.nodes().find(|x| x.group().is_some()).and_then(|x| x.group()).expect("group stays");
     assert!(group.members.contains(&meta[0]) && group.members.contains(&e));
 }
+
+// ---------------------------------------------------------------- Vignette and Grain groups
+
+/// Source(1) -> effect(2) -> Output(9) in a format-7 file written while the effect was a node kind.
+fn effect_doc(kind: &str, all: Value, individual: Value) -> String {
+    let mut effect = node(2, kind, all);
+    effect["individual"] = individual;
+    effect["mode"] = json!("Individual");
+    doc_v(7, vec![node(1, "Source", json!({})), effect, node(9, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 9, 0)])
+}
+
+fn group_of(g: &Graph, id: u64) -> &crate::GroupDef {
+    n(g, id).group().unwrap_or_else(|| panic!("node {id} is not a group"))
+}
+
+fn published<'a>(g: &'a Graph, group: u64, label: &str) -> &'a crate::graph::Published {
+    group_of(g, group).published.iter().find(|p| p.label == label).unwrap_or_else(|| panic!("no control {label}"))
+}
+
+#[test]
+fn an_old_grain_node_becomes_the_grain_group_with_its_wires_and_values() {
+    let all = json!({"amount": 60.0, "size": 2.0, "roughness": 20.0, "colour": 1.0, "seed": 7.0});
+    let text = effect_doc("Grain", all, json!({}));
+    let (g, notes) = load(&text);
+    assert_eq!(n(&g, 2).kind, NodeKind::Group, "same id as the old node");
+    let def = group_of(&g, 2);
+    assert_eq!(def.label, "Grain");
+    assert_eq!((def.inputs.len(), def.outputs.len()), (1, 1));
+    // Source -> group input, group output -> Output: the wires keep their outer ends.
+    let (entry, exit) = (def.inputs[0].node, def.outputs[0].node);
+    assert!(has_edge(&g, 1, entry.0, def.inputs[0].port), "{:?}", g.edges());
+    assert!(g.edges().iter().any(|e| e.from == exit && e.to == NodeId(9)), "{:?}", g.edges());
+    // The controls show the old values.
+    for (label, want) in [("Amount", 60.0), ("Size", 2.0), ("Roughness", 20.0), ("Colour", 1.0), ("Seed", 7.0)] {
+        let p = published(&g, 2, label).clone();
+        let got = g.published_value(&p, A).unwrap();
+        assert!((got - want).abs() < 1e-3, "{label}: {got} != {want}");
+    }
+    assert_eq!(notes.iter().filter(|t| t.contains("Node 2 \"Grain\" became a Grain group")).count(), 1, "{notes:?}");
+    assert!(notes[0].contains("looks slightly different"), "{notes:?}");
+    // A second load of the saved file changes nothing (the group is now ordinary data).
+    let (again, again_notes) = load(&g.to_json());
+    assert_eq!(again, g);
+    assert!(again_notes.is_empty(), "{again_notes:?}");
+}
+
+#[test]
+fn an_old_grain_node_keeps_its_individual_values_and_defaults() {
+    let all = json!({"amount": 10.0});
+    let individual = json!({"1": {"amount": 80.0, "seed": 3.0}, "2": {"size": 3.5}});
+    let (g, _) = load(&effect_doc("Grain", all, individual));
+    let (amount, seed, size) = (published(&g, 2, "Amount").clone(), published(&g, 2, "Seed").clone(), published(&g, 2, "Size").clone());
+    let b = ImageId(2);
+    assert!((g.published_value(&amount, A).unwrap() - 80.0).abs() < 1e-3, "image 1 has its own amount");
+    assert!((g.published_value(&amount, b).unwrap() - 10.0).abs() < 1e-3, "image 2 inherits All");
+    assert!((g.published_value(&seed, A).unwrap() - 3.0).abs() < 1e-3);
+    assert_eq!(g.published_value(&seed, b), Some(0.0), "an untouched control keeps the old default");
+    assert!((g.published_value(&size, b).unwrap() - 3.5).abs() < 1e-3);
+    assert!((g.published_value(&size, A).unwrap() - 1.0).abs() < 1e-3, "default size");
+}
+
+#[test]
+fn an_old_vignette_node_becomes_the_vignette_group_and_keeps_a_signed_amount() {
+    for amount in [-0.6f32, 0.4, 0.0] {
+        let all = json!({"amount": amount, "midpoint": 0.5, "feather": 0.5});
+        let (g, notes) = load(&effect_doc("Vignette", all, json!({})));
+        assert_eq!(group_of(&g, 2).label, "Vignette");
+        let p = published(&g, 2, "Amount").clone();
+        let got = g.published_value(&p, A).unwrap();
+        assert!((got - amount).abs() < 1e-3, "{amount}: {got}");
+        let mid = published(&g, 2, "Midpoint").clone();
+        assert!((g.published_value(&mid, A).unwrap() - 0.5).abs() < 1e-3);
+        assert!(notes.iter().any(|t| t.contains("Node 2 \"Vignette\" became a Vignette group")), "{notes:?}");
+    }
+    // A per-image amount of the other sign works through the split maps.
+    let individual = json!({"1": {"amount": 0.7}});
+    let (g, _) = load(&effect_doc("Vignette", json!({"amount": -0.3}), individual));
+    let p = published(&g, 2, "Amount").clone();
+    assert!((g.published_value(&p, A).unwrap() - 0.7).abs() < 1e-3);
+    assert!((g.published_value(&p, ImageId(2)).unwrap() + 0.3).abs() < 1e-3);
+}
+
+#[test]
+fn retired_effects_inside_a_group_and_a_subgraph_are_converted_too() {
+    // Old Grain inside a group of a graph: the group's port and its published entry follow.
+    let grain = node(2, "Grain", json!({"amount": 33.0}));
+    let mut outer = node(3, "Group", json!({}));
+    outer["group"] = json!({
+        "label": "Look", "members": [2],
+        "inputs": [{"label": "In", "node": 2, "port": 0}],
+        "outputs": [{"label": "Out", "node": 2, "port": 0}],
+        "published": [{"label": "Film amount", "node": 2, "param": "amount"}]
+    });
+    let text = doc_v(7, vec![node(1, "Source", json!({})), grain, outer, node(9, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 9, 0)]);
+    let (g, _) = load(&text);
+    let look = group_of(&g, 3);
+    let amount = look.published.iter().find(|p| p.label == "Film amount").expect("the entry keeps its label");
+    assert!((g.published_value(amount, A).unwrap() - 33.0).abs() < 1e-3);
+    let inner = group_of(&g, 2);
+    assert_eq!(look.inputs[0].node, inner.inputs[0].node);
+    assert_eq!(look.outputs[0].node, inner.outputs[0].node);
+    // A sub-graph (recipe, clipboard) of the same format.
+    let sub = json!({
+        "format_version": crate::graph::SUBGRAPH_FORMAT_VERSION,
+        "nodes": [
+            {"kind": "Source", "mode": "All", "all": {}, "pos": [0.0, 0.0]},
+            {"kind": "Vignette", "mode": "All", "all": {"amount": -0.5}, "pos": [100.0, 0.0]}
+        ],
+        "edges": [{"from": 0, "to": 1, "to_port": 0}]
+    })
+    .to_string();
+    let (sub, notes) = Subgraph::from_json_with_notes(&sub).unwrap();
+    assert!(notes.iter().any(|t| t.contains("\"Vignette\" became a Vignette group")), "{notes:?}");
+    let mut target = Graph::new();
+    let ids = target.insert_subgraph(&sub, [0.0, 0.0]);
+    assert!(ids.iter().any(|id| target.node(*id).is_some_and(|n| n.kind == NodeKind::Group)));
+    assert!(!sub.kinds().iter().any(|k| format!("{k:?}") == "Vignette"));
+}
+
+#[test]
+fn a_bypassed_old_effect_stays_bypassed() {
+    let mut effect = node(2, "Grain", json!({"amount": 50.0}));
+    effect["bypassed"] = json!(true);
+    let text = doc_v(7, vec![node(1, "Source", json!({})), effect, node(9, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 9, 0)]);
+    let (g, _) = load(&text);
+    let layers: Vec<_> = g.nodes().filter(|n| n.kind == NodeKind::Layer).collect();
+    assert_eq!(layers.len(), 1);
+    assert!(layers[0].is_bypassed(), "the Layer that blends the grain is bypassed, so the picture passes");
+}

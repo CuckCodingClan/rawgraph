@@ -17,9 +17,9 @@ mod timelapse;
 
 use timelapse::time_sorted;
 pub use timelapse::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
-pub use group::{develop_preset, GroupDef, GroupPort, MacroFile, Published, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
+pub use group::{develop_preset, grain_preset, vignette_preset, GroupDef, GroupPort, MacroFile, Published, PublishedTarget, ValueMap, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
 pub use crate::capture::path_in_folder;
-use crate::capture::{name_key, CaptureInfo, Measure};
+use crate::capture::{name_key, normalize_path, CaptureInfo, Measure};
 use crate::color::OUTPUT_SPACES;
 use crate::export::{
     ExportText, EXPORT_COLLISIONS, EXPORT_FORMATS, EXPORT_MP_MAX, EXPORT_MP_MIN, EXPORT_PERCENT_MAX, EXPORT_PX_MAX,
@@ -83,7 +83,6 @@ pub enum NodeKind {
     DevelopTone,
     HueSaturation,
     Sharpen,
-    Vignette,
     BlackWhite,
     LensManual,
     /// Crop, straighten, rotate and flip.
@@ -134,8 +133,6 @@ pub enum NodeKind {
     VirtualWebcam,
     /// Removes (or adds) atmospheric haze: dark channel prior with a guided-filter transmission.
     Dehaze,
-    /// Deterministic film grain (see `rawgraph_fx::grain`).
-    Grain,
     /// Aligns every image of the incoming collection (a timelapse) to a reference or to a smoothed
     /// camera path (see `rawgraph_fx::stabilize`); tracking points and lines are node data.
     Stabilize,
@@ -330,6 +327,13 @@ const GENERATOR_PARAMS: &[ParamSpec] = &[
     p("ramp_smoothness", "Ramp smoothness", "%", 0.0, 100.0, 100.0),
     toggle("ramp_dither", "Ramp dither", false),
     p("seed", "Noise seed", "", 0.0, 65535.0, 0.0),
+    // Noise type, style Grain (appended; "White" keeps every older Generator exactly as it was): the
+    // film-grain field of `rawgraph_fx::grain_noise`, laid out in full-resolution pixels.
+    choice("noise_style", "Noise style", &["White", "Grain"], 0),
+    p("noise_size", "Noise size", "px", 0.5, 8.0, 1.0),
+    p("noise_roughness", "Noise roughness", "", 0.0, 100.0, 50.0),
+    toggle("noise_colour", "Noise colour", false),
+    p("noise_seed", "Noise seed (grain)", "", 0.0, 65535.0, 0.0),
     p("cell_size", "Pattern cell size", "px", 1.0, 1024.0, 32.0),
     toggle("invert", "Invert pattern", false),
     choice("output", "Output", &["Display", "Data"], 0),
@@ -473,13 +477,6 @@ const STABILIZE_PARAMS: &[ParamSpec] = &[
     toggle("use_angles", "Use camera roll", true),
     p("auto_points", "Automatic points", "count", 0.0, 200.0, 0.0),
 ];
-const GRAIN_PARAMS: &[ParamSpec] = &[
-    p("amount", "Amount", "", 0.0, 100.0, 25.0),
-    p("size", "Size", "px", 0.5, 4.0, 1.0),
-    p("roughness", "Roughness", "", 0.0, 100.0, 50.0),
-    toggle("colour", "Colour", false),
-    p("seed", "Seed", "", 0.0, 65535.0, 0.0),
-];
 const HUE_SATURATION_PARAMS: &[ParamSpec] = &[
     p("vibrance", "Vibrance", "", -1.0, 1.0, 0.0),
     p("saturation", "Saturation", "x", 0.0, 2.0, 1.0),
@@ -506,11 +503,6 @@ const SHARPEN_PARAMS: &[ParamSpec] = &[
     p("amount", "Amount", "", 0.0, 3.0, 0.0),
     p("radius", "Radius", "\u{2030} of long edge", 0.05, 2.0, 0.15),
     p("threshold", "Threshold", "", 0.0, 1.0, 0.0),
-];
-const VIGNETTE_PARAMS: &[ParamSpec] = &[
-    p("amount", "Amount", "", -1.0, 1.0, 0.0),
-    p("midpoint", "Midpoint", "", 0.0, 1.0, 0.5),
-    p("feather", "Feather", "", 0.0, 1.0, 0.5),
 ];
 const BLACK_WHITE_PARAMS: &[ParamSpec] = &[
     p("red", "Red", "", -1.0, 2.0, 0.30),
@@ -745,7 +737,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 38] = [
+    pub const ALL: [NodeKind; 36] = [
         NodeKind::Source,
         NodeKind::Exposure,
 
@@ -759,7 +751,6 @@ impl NodeKind {
         NodeKind::DevelopTone,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
-        NodeKind::Vignette,
         NodeKind::BlackWhite,
         NodeKind::LensManual,
         NodeKind::Transform,
@@ -782,7 +773,6 @@ impl NodeKind {
         NodeKind::LiveCapture,
         NodeKind::VirtualWebcam,
         NodeKind::Dehaze,
-        NodeKind::Grain,
         NodeKind::Stabilize,
         NodeKind::Timelapse,
         NodeKind::Metadata,
@@ -806,7 +796,7 @@ impl NodeKind {
             NodeKind::ColorWheels | NodeKind::Lut => "Colour",
             NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity | NodeKind::Dehaze => "Detail",
             NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize => "Geometry",
-            NodeKind::Vignette | NodeKind::PixelSort | NodeKind::Grain => "Effects",
+            NodeKind::PixelSort => "Effects",
             NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Timelapse => "Collection",
             NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange => "Generators",
             NodeKind::Group => "Structure",
@@ -828,7 +818,6 @@ impl NodeKind {
             NodeKind::DevelopTone => "Tone",
             NodeKind::HueSaturation => "Colour",
             NodeKind::Sharpen => "Sharpen",
-            NodeKind::Vignette => "Vignette",
             NodeKind::BlackWhite => "Black & White",
             NodeKind::LensManual => "Lens Correction",
             NodeKind::Transform => "Crop / Rotate",
@@ -852,7 +841,6 @@ impl NodeKind {
             NodeKind::LiveCapture => "Live Capture",
             NodeKind::VirtualWebcam => "Virtual Webcam",
             NodeKind::Dehaze => "Dehaze",
-            NodeKind::Grain => "Grain",
             NodeKind::Stabilize => "Stabilize",
             NodeKind::Timelapse => "Timelapse",
             NodeKind::Metadata => "Metadata",
@@ -877,7 +865,6 @@ impl NodeKind {
             NodeKind::DevelopTone => DEVELOP_TONE_PARAMS,
             NodeKind::HueSaturation => HUE_SATURATION_PARAMS,
             NodeKind::Sharpen => SHARPEN_PARAMS,
-            NodeKind::Vignette => VIGNETTE_PARAMS,
             NodeKind::BlackWhite => BLACK_WHITE_PARAMS,
             NodeKind::LensManual => LENS_MANUAL_PARAMS,
             NodeKind::Transform => TRANSFORM_PARAMS,
@@ -889,7 +876,6 @@ impl NodeKind {
             NodeKind::Clarity => CLARITY_PARAMS,
             NodeKind::Dehaze => DEHAZE_PARAMS,
             NodeKind::PixelSort => PIXEL_SORT_PARAMS,
-            NodeKind::Grain => GRAIN_PARAMS,
             NodeKind::Stabilize => STABILIZE_PARAMS,
             NodeKind::NormalMap => NORMALS_PARAMS,
             NodeKind::DepthMap | NodeKind::Group | NodeKind::LiveCapture | NodeKind::Timelapse | NodeKind::Metadata => &[],
@@ -1046,6 +1032,18 @@ pub enum NodeData {
     Ranges(Vec<NamedRange>),
     /// Source: absolute directory the images must lie in; "" = every image.
     Folder(String),
+    /// Source with single-image picks: the folder (as `Folder`), the images of it left out
+    /// (normalised paths, see `capture::normalize_path`) and extra files added by path. Written
+    /// only when `excluded` or `extra` is non-empty; a plain `Folder` stays `Folder`, so projects
+    /// that never use picks are byte-identical and older builds still read them. With
+    /// `folder == ""` and a non-empty `extra` the Source is exactly those files.
+    SourceSet {
+        folder: String,
+        #[serde(default)]
+        excluded: BTreeSet<String>,
+        #[serde(default)]
+        extra: Vec<String>,
+    },
     /// Curves: several curves, one per channel.
     CurveSet(Vec<CurveEntry>),
     /// Export: folder, file name template and text metadata.
@@ -1078,6 +1076,9 @@ pub enum DataKind {
     Timelapse,
 }
 
+/// Source data as (folder, excluded files, extra files); `None` excluded = plain folder data.
+pub type SourceParts<'a> = (&'a str, Option<&'a BTreeSet<String>>, &'a [String]);
+
 impl NodeData {
     pub fn kind(&self) -> DataKind {
         match self {
@@ -1085,7 +1086,7 @@ impl NodeData {
             NodeData::Curve(_) => DataKind::Curve,
             NodeData::Strokes(_) => DataKind::Strokes,
             NodeData::Ranges(_) => DataKind::Ranges,
-            NodeData::Folder(_) => DataKind::Folder,
+            NodeData::Folder(_) | NodeData::SourceSet { .. } => DataKind::Folder,
             NodeData::CurveSet(_) => DataKind::CurveSet,
             NodeData::Export(_) => DataKind::Export,
             NodeData::LutFile(_) => DataKind::LutFile,
@@ -1095,7 +1096,42 @@ impl NodeData {
             NodeData::MetaEdits(_) => DataKind::MetaEdits,
         }
     }
+
+    /// Builds Source data: a plain `Folder` when nothing is excluded or added (the old form,
+    /// byte-identical in files), otherwise a `SourceSet`.
+    pub fn source(folder: String, excluded: BTreeSet<String>, extra: Vec<String>) -> NodeData {
+        if excluded.is_empty() && extra.is_empty() {
+            NodeData::Folder(folder)
+        } else {
+            NodeData::SourceSet { folder, excluded, extra }
+        }
+    }
+
+    /// Source data read as (folder, excluded, extra); `Folder` is a set without picks.
+    pub fn source_parts(&self) -> Option<SourceParts<'_>> {
+        match self {
+            NodeData::Folder(f) => Some((f.as_str(), None, &[])),
+            NodeData::SourceSet { folder, excluded, extra } => Some((folder.as_str(), Some(excluded), extra.as_slice())),
+            _ => None,
+        }
+    }
+
+    /// The folder of Source data (`""` = none), whichever form it has.
+    pub fn source_folder_str(&self) -> Option<&str> {
+        self.source_parts().map(|p| p.0)
+    }
+
+    /// Source data with its folder replaced; excluded and extra stay.
+    pub fn with_source_folder(&self, folder: String) -> NodeData {
+        match self.source_parts() {
+            Some((_, ex, extra)) => NodeData::source(folder, ex.cloned().unwrap_or_default(), extra.to_vec()),
+            None => NodeData::Folder(folder),
+        }
+    }
 }
+
+/// Most extra files / exclusions one Source holds.
+pub const MAX_SOURCE_PICKS: usize = 100_000;
 
 /// Clamps brush parameters into their ranges (non-finite values stay and fail validation).
 fn clamp_data(data: &mut NodeData) {
@@ -1138,6 +1174,15 @@ fn validate_data(kind: NodeKind, data: &NodeData) -> Result<(), String> {
             }
         }
         NodeData::Folder(path) => validate_text("folder", path)?,
+        NodeData::SourceSet { folder, excluded, extra } => {
+            validate_text("folder", folder)?;
+            if excluded.len() > MAX_SOURCE_PICKS || extra.len() > MAX_SOURCE_PICKS {
+                return Err("too many picks in one Source".to_owned());
+            }
+            for p in excluded.iter().chain(extra.iter()) {
+                validate_text("file path", p)?;
+            }
+        }
         NodeData::LutFile(path) => validate_text("LUT file", path)?,
         NodeData::Keyword(text) => validate_text("keyword", text)?,
         NodeData::Tracking(t) => t.validate()?,
@@ -1436,7 +1481,7 @@ impl Node {
     }
 
     /// The structured data of the All scope, whatever the mode.
-    pub(crate) fn all_data(&self) -> Option<&NodeData> {
+    pub fn all_data(&self) -> Option<&NodeData> {
         self.data.as_ref()
     }
 
@@ -1506,7 +1551,7 @@ impl Node {
         self.all.clear();
         self.individual.clear();
         self.individual_data.clear();
-        if !matches!(self.data, Some(NodeData::Folder(_) | NodeData::Export(_) | NodeData::LutFile(_))) {
+        if !matches!(self.data, Some(NodeData::Folder(_) | NodeData::SourceSet { .. } | NodeData::Export(_) | NodeData::LutFile(_))) {
             self.data = None;
         }
     }
@@ -1603,12 +1648,27 @@ pub fn lut_file(node: &Node, image: ImageId) -> Option<&str> {
     }
 }
 
-/// The folder a Source restricts its images to and whether subfolders count.
-fn source_folder(n: &Node) -> Option<(&str, bool)> {
-    match n.all_data() {
-        Some(NodeData::Folder(f)) => Some((f.as_str(), n.all_toggle("subfolders"))),
-        _ => None,
+/// Source data resolved for membership tests.
+struct SourceSpec<'a> {
+    folder: &'a str,
+    recursive: bool,
+    excluded: Option<&'a BTreeSet<String>>,
+    extra: &'a [String],
+}
+
+impl SourceSpec<'_> {
+    /// True if a file of this path is in the folder part (and not excluded).
+    fn in_folder(&self, path: &str) -> bool {
+        !self.folder.is_empty()
+            && path_in_folder(path, self.folder, self.recursive)
+            && !self.excluded.is_some_and(|e| e.contains(&normalize_path(path)))
     }
+}
+
+/// The folder a Source restricts its images to, whether subfolders count, and its picks.
+fn source_folder(n: &Node) -> Option<SourceSpec<'_>> {
+    let (folder, excluded, extra) = n.all_data()?.source_parts()?;
+    Some(SourceSpec { folder, recursive: n.all_toggle("subfolders"), excluded, extra })
 }
 
 /// The output port a Split by Metadata sends an image through, given the
@@ -2425,9 +2485,11 @@ impl Graph {
             NodeKind::LiveCapture => image == generated_image(node) && !ctx.catalog.images.contains(&image),
             NodeKind::Source => match source_folder(n) {
                 None => true,
-                Some((folder, recursive)) => !folder.is_empty() && ctx
-                    .cap(image)
-                    .is_some_and(|c| c.path.as_deref().is_some_and(|p| path_in_folder(p, folder, recursive))),
+                Some(spec) => ctx.cap(image).is_some_and(|c| {
+                    c.path.as_deref().is_some_and(|p| {
+                        spec.in_folder(p) || (!spec.extra.is_empty() && { let k = normalize_path(p); spec.extra.iter().any(|e| normalize_path(e) == k) })
+                    })
+                }),
             },
             NodeKind::Merge => {
                 if ctx.merge_is_plain(n) {
@@ -2486,20 +2548,31 @@ impl Graph {
         list
     }
 
-    /// The catalog images a Source lists, in catalog order.
+    /// The catalog images a Source lists: the folder part in catalog order minus the excluded
+    /// ones, then the extra files present in the catalog in their own order. The Source's sort
+    /// order ("Capture time") is applied by the caller in `compute_members`.
     fn source_members(&self, ctx: &Ctx, n: &Node) -> Rc<Vec<ImageId>> {
-        match source_folder(n) {
-            None => Rc::new(ctx.catalog.images.to_vec()),
-            Some(("", _)) => Rc::new(Vec::new()),
-            Some((folder, recursive)) => Rc::new(
-                ctx.catalog
-                    .images
-                    .iter()
-                    .copied()
-                    .filter(|&i| ctx.cap(i).is_some_and(|c| c.path.as_deref().is_some_and(|p| path_in_folder(p, folder, recursive))))
-                    .collect(),
-            ),
+        let Some(spec) = source_folder(n) else { return Rc::new(ctx.catalog.images.to_vec()) };
+        let path_of = |i: ImageId| ctx.cap(i).and_then(|c| c.path.clone());
+        let mut out: Vec<ImageId> = Vec::new();
+        let mut by_path: HashMap<String, ImageId> = HashMap::new();
+        for &i in ctx.catalog.images {
+            let Some(p) = path_of(i) else { continue };
+            if spec.in_folder(&p) {
+                out.push(i);
+            } else if !spec.extra.is_empty() {
+                by_path.entry(normalize_path(&p)).or_insert(i);
+            }
         }
+        let mut seen: HashSet<ImageId> = out.iter().copied().collect();
+        for e in spec.extra {
+            if let Some(&i) = by_path.get(&normalize_path(e)) {
+                if seen.insert(i) {
+                    out.push(i);
+                }
+            }
+        }
+        Rc::new(out)
     }
 
     fn compute_members(&self, ctx: &Ctx, node: NodeId, port: usize) -> Rc<Vec<ImageId>> {
@@ -3011,6 +3084,20 @@ struct SubPublished {
     node: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     param: Option<String>,
+    #[serde(default, skip_serializing_if = "ValueMap::is_identity")]
+    map: ValueMap,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fan: Vec<SubTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range: Option<(f32, f32, f32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct SubTarget {
+    node: usize,
+    param: String,
+    #[serde(default, skip_serializing_if = "ValueMap::is_identity")]
+    map: ValueMap,
 }
 
 /// [`GroupDef`] of a sub-graph: node references are indices into the sub-graph's node list.
@@ -3044,7 +3131,16 @@ impl SubGroup {
             published: self
                 .published
                 .iter()
-                .map(|p| Some(Published { label: p.label.clone(), node: map(p.node)?, param: p.param.clone() }))
+                .map(|p| {
+                    Some(Published {
+                        label: p.label.clone(),
+                        node: map(p.node)?,
+                        param: p.param.clone(),
+                        map: p.map,
+                        fan: p.fan.iter().map(|t| Some(PublishedTarget { node: map(t.node)?, param: t.param.clone(), map: t.map })).collect::<Option<Vec<_>>>()?,
+                        range: p.range,
+                    })
+                })
                 .collect::<Option<Vec<_>>>()?,
         })
     }
@@ -3063,7 +3159,16 @@ impl SubGroup {
             published: def
                 .published
                 .iter()
-                .map(|p| Some(SubPublished { label: p.label.clone(), node: index(p.node)?, param: p.param.clone() }))
+                .map(|p| {
+                    Some(SubPublished {
+                        label: p.label.clone(),
+                        node: index(p.node)?,
+                        param: p.param.clone(),
+                        map: p.map,
+                        fan: p.fan.iter().map(|t| Some(SubTarget { node: index(t.node)?, param: t.param.clone(), map: t.map })).collect::<Option<Vec<_>>>()?,
+                        range: p.range,
+                    })
+                })
                 .collect::<Option<Vec<_>>>()?,
         })
     }
@@ -3725,11 +3830,10 @@ mod tests {
 
     // ---- wave 4 kinds ---------------------------------------------------
 
-    const NEW_KINDS: [NodeKind; 8] = [
+    const NEW_KINDS: [NodeKind; 7] = [
         NodeKind::Develop,
         NodeKind::HueSaturation,
         NodeKind::Sharpen,
-        NodeKind::Vignette,
         NodeKind::BlackWhite,
         NodeKind::LensManual,
         NodeKind::Transform,
@@ -3783,10 +3887,6 @@ mod tests {
         );
         assert_eq!(NodeKind::Sharpen.param_spec("radius").unwrap().unit, "\u{2030} of long edge");
         assert_eq!(
-            table(NodeKind::Vignette),
-            vec![("amount", -1.0, 1.0, 0.0), ("midpoint", 0.0, 1.0, 0.5), ("feather", 0.0, 1.0, 0.5)]
-        );
-        assert_eq!(
             table(NodeKind::BlackWhite),
             vec![("red", -1.0, 2.0, 0.30), ("green", -1.0, 2.0, 0.59), ("blue", -1.0, 2.0, 0.11)]
         );
@@ -3828,7 +3928,6 @@ mod tests {
             (NodeKind::Develop, "White Balance", "Develop"),
             (NodeKind::HueSaturation, "Colour", "Colour"),
             (NodeKind::Sharpen, "Sharpen", "Detail"),
-            (NodeKind::Vignette, "Vignette", "Effects"),
             (NodeKind::BlackWhite, "Black & White", "Colour"),
             (NodeKind::LensManual, "Lens Correction", "Geometry"),
             (NodeKind::Transform, "Crop / Rotate", "Geometry"),
@@ -3857,7 +3956,6 @@ mod tests {
             (NodeKind::ColourRange, "Colour Range", "Generators"),
             (NodeKind::LiveCapture, "Live Capture", "Input/Output"),
             (NodeKind::VirtualWebcam, "Virtual Webcam", "Input/Output"),
-            (NodeKind::Grain, "Grain", "Effects"),
             (NodeKind::Stabilize, "Stabilize", "Geometry"),
             (NodeKind::DevelopTone, "Tone", "Tone"),
             (NodeKind::Dehaze, "Dehaze", "Detail"),
@@ -3937,37 +4035,12 @@ mod tests {
     }
 
     #[test]
-    fn grain_parameter_table_and_round_trip() {
-        let k = NodeKind::Grain;
-        assert_eq!((k.label(), k.category(), k.inputs().len(), k.outputs().len()), ("Grain", "Effects", 1, 1));
-        assert_eq!(
-            table(k),
-            vec![
-                ("amount", 0.0, 100.0, 25.0),
-                ("size", 0.5, 4.0, 1.0),
-                ("roughness", 0.0, 100.0, 50.0),
-                ("colour", 0.0, 1.0, 0.0),
-                ("seed", 0.0, 65535.0, 0.0)
-            ]
-        );
-        assert_eq!(k.param_spec("colour").unwrap().kind, ParamKind::Toggle);
-        assert_eq!(serde_json::to_string(&k).unwrap(), "\"Grain\"");
-        let mut g = Graph::new();
-        let src = g.add_node(NodeKind::Source, [0.0; 2]);
-        let id = g.add_node(k, [1.0; 2]);
-        g.connect(src, id, 0).unwrap();
-        for (name, v) in [("amount", 61.0), ("size", 2.5), ("roughness", 10.0), ("colour", 1.0), ("seed", 4242.0)] {
-            assert!(g.node_mut(id).unwrap().set_param(name, A, v));
+    fn retired_grain_and_vignette_kinds_are_not_node_kinds_any_more() {
+        // The names live on as presets (groups); a file that still has the kinds is migrated on load.
+        for name in ["Grain", "Vignette"] {
+            assert!(serde_json::from_str::<NodeKind>(&format!("\"{name}\"")).is_err(), "{name}");
         }
-        // Out-of-range values are clamped like everywhere else.
-        g.node_mut(id).unwrap().set_param("size", A, 99.0);
-        assert_eq!(g.node(id).unwrap().param("size", A), 4.0);
-        g.node_mut(id).unwrap().set_param("size", A, 2.5);
-        let back = Graph::from_json(&g.to_json()).unwrap();
-        let n = back.node(id).unwrap();
-        assert_eq!(n.kind, k);
-        assert_eq!((n.param("amount", A), n.param("size", A), n.param("roughness", A), n.toggle("colour", A), n.param("seed", A)), (61.0, 2.5, 10.0, true, 4242.0));
-        assert_eq!(back.to_json(), g.to_json());
+        assert!(NodeKind::ALL.iter().all(|k| !matches!(k.label(), "Grain" | "Vignette")));
     }
 
     #[test]
@@ -4017,7 +4090,6 @@ mod tests {
         assert_rejected(load(NodeKind::HueSaturation, "magenta_l", json!(1.01)), "outside -1..1");
         assert_rejected(load(NodeKind::Sharpen, "radius", json!(0.01)), "outside 0.05..2");
         assert_rejected(load(NodeKind::Sharpen, "amount", json!(3.1)), "outside 0..3");
-        assert_rejected(load(NodeKind::Vignette, "midpoint", json!(-0.1)), "outside 0..1");
         assert_rejected(load(NodeKind::BlackWhite, "blue", json!(2.5)), "outside -1..2");
         assert_rejected(load(NodeKind::LensManual, "ca_blue", json!(5.5)), "outside -5..5");
         assert_rejected(load(NodeKind::Transform, "angle", json!(46.0)), "outside -45..45");
@@ -4487,7 +4559,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 37);
+        assert_eq!(NodeKind::ALL.len(), 36);
     }
 
     #[test]

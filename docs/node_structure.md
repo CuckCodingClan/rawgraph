@@ -27,6 +27,7 @@ A structural node, not part of the add-node menu: Ctrl+G turns selected nodes in
 - **Stored in the node:** `label`, optional `color` (RGB), optional `origin` (the custom node it was inserted from; a note only, the group is a copy), `members` (direct children, nodes and nested groups), `inputs`, `outputs` (`label`, inner `node`, `port`), `published` (`label`, inner `node`, parameter key).
 - **Group Controls:** a group publishes whole nodes (shown as a collapsible section with exactly the node's own Controls and a bypass switch) and single parameters (a slider with its own label), in the group's order. Sections are open by default; open/closed and edit mode are remembered. The pencil switches to edit mode: rename, drag to reorder, remove, add node sections, port names, and the input icon per slider that can take an image.
 - **Published parameters:** read and write the inner node's own parameter. A published parameter with an implemented image input can be turned into a group input ("Expose intensity input"): the wire goes to the inner node's control port, black = neutral, white = the slider value.
+- **Mapped published controls:** an entry may carry a `map` (value map for its primary target), a `fan` (more targets, each with its own map) and a `range` (min, max, default of the control itself). A value map is `scale * v + offset` with optional `clamp_min` / `clamp_max`, `abs`, `neg_only` / `pos_only` (a signed control splits into two halves) and `exp2` (`2^(scale * v + offset)`, a gain from stops). The control value itself is not stored: it is read back from the first target that is not at its rest value (inverse of its map), so per-image (Individual) values keep living in the inner nodes, and a plain entry (no map, no fan, no range) is exactly the 1:1 control of older files. New fields are skipped when neutral, so old files load and files without mapped controls save as before. The Vignette and Grain groups use them.
 - **All / Individual:** set on the outermost group only and applied to every node inside it; nodes inside a group show no A/I badge and cannot be switched on their own.
 - **Rules checked on load:** every group has members; a node is in at most one group; groups never contain themselves and nest at most 16 deep; ports and published entries are unique and point at real ports and parameters of nodes inside the group; every wire across a group boundary has a port on each group it crosses; wires never end at a group node.
 
@@ -342,31 +343,30 @@ GPU preview: the grid is estimated on the CPU (cached) and the per-pixel part ru
 
 ## Effects
 
-### Vignette (`Vignette`)
+### Vignette (preset group)
 
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
+Vignette is not a node kind any more: Add Node → Effects → Vignette (group), or the search, inserts a group built from ordinary nodes: an entry Exposure (neutral), two Generators (radial gradient, Data output, input-sized, frame axes) and two Layer nodes (blend Multiply). The first Generator holds the darkening half, the second the brightening half of the signed Amount, so the control is a mapped published control (see Group: `neg_only` / `pos_only` with a `2^(2 a)` gain per half). Published: Amount, Midpoint, Feather.
 
-| Setting | Key | Default | Range or choices |
+| Control | Range | Default | Drives |
 | --- | --- | --- | --- |
-| Amount | `amount` | 0 | -1 to 1 |
-| Midpoint | `midpoint` | 0.5 | 0 to 1 |
-| Feather | `feather` | 0.5 | 0 to 1 |
+| Amount | -1 to 1 | 0 | end gain `2^(2 a)` of the ramp: negative values darken (dark Generator), positive brighten (light Generator) |
+| Midpoint | 0 to 1 | 0.5 | ramp start `m - 0.25` of the corner distance (both Generators) |
+| Feather | 0 to 1 | 0.5 | ramp end `0.5 + f / 2` of the corner distance (radial scale of both Generators) |
 
-### Grain (`Grain`)
+Old files: a Vignette node is converted on load to this group at the same id and position, wires and per-image values kept (see the migration note below). Measured difference to the removed node (`rawgraph_fx::vignette`): centre and the outer end of the ramp match; the gain between them is linear between 1 and `2^(2 a)` instead of in stops, and on a non-square frame the ramp is an ellipse following the frame instead of a circle in pixels. Midpoint and Feather match exactly only at the defaults, because each moves one end of the ramp. The old on-picture ring handles are gone with the node kind.
 
-Film grain. The noise depends only on the full-resolution image position and the seed (no random state), so the same photo always gets the same grain and a reduced preview shows the same grain structure as the export: a preview pixel averages the noise of the full-resolution pixels it covers, exactly like box-downscaling the exported grain. Size is in pixels of the full-resolution file; Roughness mixes in a second octave at half that size. The grain is added in the logarithmic domain of scene-linear light, weighted by luminance (strongest in the midtones, weaker in deep shadows and highlights) and without changing the mean brightness; zero and negative values stay unchanged and the result is never NaN or negative for non-negative input. Colour off applies the same noise to red, green and blue (a grey photo stays grey); Colour on gives each channel its own. Amount 0 passes the input through. Runs on the CPU (no GPU kernel); it is a base node of the GPU chain.
+### Grain (preset group)
 
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
+Grain is not a node kind any more: Add Node → Effects → Grain (group) inserts an entry Exposure (neutral), a Generator (Noise, style Grain, input-sized, Data output) and a Layer (layer 2 = the noise, blend **Grain Merge**, opacity = Amount / 100). Published: Amount (0 to 100, default 25), Size (0.5 to 8 px), Roughness, Colour, Seed.
 
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
-| Amount | `amount` | 25 | 0 to 100 |
-| Size | `size` | 1 | 0.5 to 4 px (full resolution) |
-| Roughness | `roughness` | 50 | 0 to 100 |
-| Colour | `colour` | Off | Off / On |
-| Seed | `seed` | 0 | 0 to 65535 (integer) |
+- **Generator Noise, style Grain** (`noise_style` 1): the field of `rawgraph_fx::grain_noise` (multi-scale noise from the full-resolution pixel position and the seed; the preview averages the full-resolution pixels it covers; size in pixels of the full-resolution file; Roughness mixes in a second octave at half that size; Colour off gives all channels the same noise). The old white noise stays style 0.
+- **Layer blend Grain Merge**: `rawgraph_fx::grain_merge`, the pixel rule of the removed node (log-domain, luminance weighted, mean preserving, zero and negative values unchanged), with the layer opacity as the amount. Opacity 0 passes the picture.
+
+Old files: a Grain node is converted to this group on load. Difference to the removed node: the noise field is the same function; the merge reproduces the old pixel rule within 2e-3 of full scale in the unit tests (`grain_noise_is_the_field_grain_uses_and_grain_merge_reproduces_grain`, `grain_group_matches_the_old_grain_node_follows_seed_scale_and_amount`). The group runs on the CPU like the node did.
+
+### Vignette and Grain migration
+
+`catalog_vignette_grain` (migrate.rs, one call in `catalog_step`; also run for current-format files that still contain the kinds): each old Vignette or Grain node becomes the preset group with the same id and position. A wire into input 0 ends at the group's entry node, a wire out of output 0 starts at the exit node, a group that contained the node keeps its ports and its published entries (label kept, now the mapped control). The old values (All and each image's own) are written into the inner nodes through the maps of the controls; an old default stays a default. A bypassed node bypasses the Layer nodes of the group. Wires into exposed control inputs are dropped (the note says so). Note text: `Node {id} "Grain" became a Grain group (looks slightly different: ...)`.
 
 ### Pixel Sort (`PixelSort`)
 
@@ -485,6 +485,11 @@ Image input is optional: it supplies dimensions and collection membership when c
 | Ramp smoothness | `ramp_smoothness` | 100 | 0 to 100 % |
 | Ramp dither | `ramp_dither` | Off | Off / On |
 | Noise seed | `seed` | 0 | 0 to 65535 |
+| Noise style | `noise_style` | White | White / Grain (the film-grain field of the Grain group) |
+| Noise size | `noise_size` | 1 | 0.5 to 8 px (full-resolution pixels; style Grain) |
+| Noise roughness | `noise_roughness` | 50 | 0 to 100 (style Grain) |
+| Noise colour | `noise_colour` | Off | Off / On (style Grain) |
+| Noise seed (grain) | `noise_seed` | 0 | 0 to 65535 (style Grain) |
 | Pattern cell size | `cell_size` | 32 | 1 to 1024 px |
 | Invert pattern | `invert` | Off | Off / On |
 | Output | `output` | Display | Display / Data |

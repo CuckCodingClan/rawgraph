@@ -19,12 +19,6 @@ pub enum Part {
     RadialRotate,
     /// Angle-style gradient direction (angle only).
     Direction,
-    /// Vignette midpoint ring.
-    Midpoint,
-    /// Vignette inner feather ring (effect starts).
-    FeatherInner,
-    /// Vignette outer feather ring (full effect).
-    FeatherOuter,
     /// Motion blur direction arrow.
     Motion,
 }
@@ -145,45 +139,6 @@ impl Gradient {
     }
 }
 
-/// Vignette distance of a normalised point: the metric of `rawgraph_fx::vignette` (pixel distance from the
-/// frame centre over the half diagonal).
-pub fn vignette_distance(p: [f32; 2], size: [f32; 2]) -> f32 {
-    let (hw, hh) = (size[0] * 0.5, size[1] * 0.5);
-    let d = hw.hypot(hh);
-    if d <= 0.0 {
-        return 0.0;
-    }
-    ((p[0] - 0.5) * size[0]).hypot((p[1] - 0.5) * size[1]) / d
-}
-
-/// Radii (vignette distances) of the inner feather, midpoint and outer feather rings.
-pub fn vignette_rings(midpoint: f32, feather: f32) -> [f32; 3] {
-    let feather = feather.max(0.0);
-    let e0 = (midpoint - feather * 0.5).max(0.0);
-    let e1 = (midpoint + feather * 0.5).max(e0);
-    [e0, midpoint, e1]
-}
-
-/// Where the knob of a ring sits: on the diagonal towards the top-right corner (`upper`) or the bottom-right
-/// corner, so the midpoint and feather knobs stay apart when the rings meet.
-pub fn vignette_knob(d: f32, size: [f32; 2], upper: bool) -> [f32; 2] {
-    let (hw, hh) = (size[0] * 0.5, size[1] * 0.5);
-    if hw.hypot(hh) <= 0.0 || size[0] <= 0.0 || size[1] <= 0.0 {
-        return [0.5, 0.5];
-    }
-    let dy = d * hh / size[1];
-    [0.5 + d * hw / size[0], if upper { 0.5 - dy } else { 0.5 + dy }]
-}
-
-/// (midpoint, feather) after dragging a ring to vignette distance `d`.
-pub fn vignette_drag(part: Part, d: f32, midpoint: f32, feather: f32) -> (f32, f32) {
-    match part {
-        Part::Midpoint => (d.clamp(0.0, 1.0), feather),
-        Part::FeatherInner | Part::FeatherOuter => (midpoint, (2.0 * (d - midpoint).abs()).clamp(0.0, 1.0)),
-        _ => (midpoint, feather),
-    }
-}
-
 /// Direction of the motion blur in normalised frame units for `angle_deg` (pixel space, y down) scaled to
 /// `len_px` pixels.
 pub fn motion_vector(angle_deg: f32, len_px: f32, size: [f32; 2]) -> [f32; 2] {
@@ -216,9 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn vignette_rings_and_motion_angle() {
-        let [e0, m, e1] = vignette_rings(0.5, 0.4);
-        assert!((e0 - 0.3).abs() < 1e-6 && (m - 0.5).abs() < 1e-6 && (e1 - 0.7).abs() < 1e-6);
+    fn the_motion_angle_points_from_the_centre() {
         assert!((motion_angle([1.0, 0.5], [100.0, 100.0], 7.0)).abs() < 1e-4);
         assert_eq!(motion_angle([0.5, 0.5], [100.0, 100.0], 7.0), 7.0);
     }
