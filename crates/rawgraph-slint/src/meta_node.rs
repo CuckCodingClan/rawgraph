@@ -299,7 +299,9 @@ fn done(ui: &MainWindow, path: PathBuf, fields: Vec<(MetaKey, String)>) {
         st.originals.put(path, fields);
     });
     let Some(ctx) = ENV.with(|e| e.borrow().as_ref().map(|e| e.ctx.clone())) else { return };
-    if let Ok(c) = ctx.try_borrow() {
+    // Bind the borrow result so the `Ref` is dropped before `ctx` (E0597 with the temporary in `if let`).
+    let borrowed = ctx.try_borrow();
+    if let Ok(c) = borrowed {
         refresh(ui, &c.app);
     }
 }

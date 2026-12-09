@@ -19,7 +19,7 @@ fn lists_exif_fields_with_the_names_of_the_metadata_panel() {
         ..Default::default()
     };
     let o = SaveOptions { jpeg_quality: 90, overwrite: true, embed_profile: false, metadata: Some(md), ..Default::default() };
-    save_srgb8_with(&p, 8, 8, &vec![90u8; 8 * 8 * 3], &o).expect("write");
+    save_srgb8_with(&p, 8, 8, &[90u8; 8 * 8 * 3], &o).expect("write");
 
     let fields = read_all_metadata(&p);
     let get = |name: &str| fields.iter().find(|(k, _)| *k == MetaKey::exif(name)).map(|(_, v)| v.as_str());
