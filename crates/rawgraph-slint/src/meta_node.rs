@@ -219,7 +219,7 @@ pub fn write_edits(g: &mut Graph, id: NodeId, image: ImageId, f: impl FnOnce(&mu
 }
 
 /// The metadata fields of one file (shared between the cache and the card).
-type Fields = Arc<Vec<(MetaKey, String)>>;
+pub type Fields = Arc<Vec<(MetaKey, String)>>;
 
 /// Fields of the last few inspected files, so selecting an image again does not read it again.
 #[derive(Default)]
