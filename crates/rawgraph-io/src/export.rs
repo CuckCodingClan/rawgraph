@@ -134,7 +134,7 @@ fn write_rgb(
     ext: &str,
     options: &SaveOptions,
 ) -> Result<(), IoError> {
-    let in_memory = matches!(ext, "jpg" | "jpeg" | "png") && options.metadata.as_ref().is_some_and(|m| !m.keywords.is_empty());
+    let in_memory = matches!(ext, "jpg" | "jpeg" | "png") && options.metadata.as_ref().is_some_and(|m| m.full.is_some() || !m.keywords.is_empty());
     write_atomic(path, options.overwrite, |tmp| {
         if in_memory {
             // The XMP packet is inserted into the finished stream.
@@ -163,7 +163,13 @@ pub fn encode_rgb(
 ) -> Result<Vec<u8>, IoError> {
     let mut w = Cursor::new(Vec::new());
     encode_rgb_to(&mut w, width, height, bytes, color, ext, options)?;
-    let data = w.into_inner();
+    let mut data = w.into_inner();
+    if matches!(ext, "jpg" | "jpeg")
+        && let Some(full) = options.metadata.as_ref().and_then(|md| md.full.as_ref())
+        && let Some(iim) = full.iptc.encode()?
+    {
+        data = crate::full_iptc::embed_jpeg(data, &iim)?;
+    }
     let keywords = options.metadata.as_ref().map(|m| m.keywords.as_slice()).unwrap_or_default();
     if keywords.is_empty() {
         return Ok(data);

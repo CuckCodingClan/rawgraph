@@ -13,6 +13,7 @@ pub(crate) use edit::is_exif_key;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FullExif {
     pub(crate) fields: Vec<ExifField>,
+    pub(crate) iptc: crate::full_iptc::Iptc,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +47,7 @@ impl FullExif {
                     Some(field)
                 })
                 .collect(),
+            ..Default::default()
         }
     }
 }

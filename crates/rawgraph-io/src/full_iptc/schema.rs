@@ -27,6 +27,19 @@ pub(super) fn name(record: u8, number: u8) -> Option<&'static str> {
     }
 }
 
+pub(super) fn id(name: &str) -> Option<(u8, u8)> {
+    if let Some((record, number)) = name.split_once(':') {
+        return Some((record.parse().ok()?, number.parse().ok()?));
+    }
+    match name {
+        "Envelope record version" => return Some((1, 0)),
+        "Application record version" => return Some((2, 0)),
+        "Iptc.Keywords" => return Some((2, 25)),
+        _ => {}
+    }
+    APPLICATION.iter().find(|&&(_, label)| name.eq_ignore_ascii_case(label)).map(|&(n, _)| (2, n))
+}
+
 pub(super) fn is_text(record: u8, number: u8) -> bool {
     match record {
         1 => matches!(number, 5 | 20 | 30 | 40 | 50 | 60 | 70 | 80),

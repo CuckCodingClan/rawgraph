@@ -151,7 +151,7 @@ fn parse_meters(t: &str) -> Option<f64> {
     number.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-fn parse_keywords(t: &str) -> Vec<String> {
+pub(crate) fn parse_keywords(t: &str) -> Vec<String> {
     t.split([',', ';', '\n']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
 }
 
@@ -174,11 +174,27 @@ pub fn apply_meta_edits(md: ExportMetadata, edits: &[MetaEdits], source: &Path) 
         ("filename".to_owned(), source.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
         ("name".to_owned(), source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
     ];
+    let mut iptc_keywords_excluded = false;
     for e in edits {
+        if let Some(full) = md.full.as_mut() {
+            full.iptc.apply(e, &mut |t| {
+                if t.contains('{') {
+                    let o = originals.get_or_insert_with(|| crate::read_all_metadata(source));
+                    resolve_tokens_with(t, o, &extra)
+                } else {
+                    t.to_owned()
+                }
+            }, &mut warnings);
+            for (key, action) in &e.fields {
+                if crate::full_iptc::is_keywords(key) {
+                    iptc_keywords_excluded = matches!(action, FieldEdit::Exclude);
+                }
+            }
+        }
         let mut decisions: BTreeMap<Field, Decision> = BTreeMap::new();
         let mut ignored: Vec<String> = Vec::new();
         for (key, edit) in &e.fields {
-            if md.full.is_some() && crate::full_exif::is_exif_key(key) {
+            if md.full.is_some() && (crate::full_exif::is_exif_key(key) || key.group == "IPTC") {
                 continue;
             }
             match (classify(key), edit) {
@@ -287,6 +303,11 @@ pub fn apply_meta_edits(md: ExportMetadata, edits: &[MetaEdits], source: &Path) 
                 _ => warnings.push("GPS needs both latitude and longitude; the position was left out".to_owned()),
             }
         }
+    }
+    if let Some(full) = md.full.as_mut()
+        && !iptc_keywords_excluded
+    {
+        full.iptc.set_keywords(&rawgraph_core::keywords::normalize_keywords(&md.keywords));
     }
     (md, warnings)
 }

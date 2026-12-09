@@ -450,8 +450,9 @@ pub fn read_full_export_metadata(path: &Path) -> ExportMetadata {
                 (crate::full_exif::copyable(tag) && !matches!(tag, exif::Tag::Software | exif::Tag::ExifVersion))
                     .then_some(crate::full_exif::ExifField { tag, typ, count, data })
             })).collect();
-        FullExif { fields }
+        FullExif { fields, ..Default::default() }
     });
+    let full = FullExif { iptc: crate::full_iptc::Iptc::read(path), ..full };
     ExportMetadata { full: Some(Box::new(full)), ..Default::default() }
 }
 
@@ -512,6 +513,11 @@ pub(crate) fn tiff_add_exif(path: &Path, md: &ExportMetadata, srgb: bool, size: 
     let Ifds { ifd0: mut new_ifd0, exif, gps, interop } = export_ifds(md, srgb, size);
     if let Some(packet) = crate::xmp::tiff_packet(&md.keywords) {
         new_ifd0.push(Entry::New { tag: 700, typ: T_BYTE, count: packet.len() as u32, data: packet });
+    }
+    if let Some(full) = &md.full
+        && let Some(data) = full.iptc.encode()?
+    {
+        new_ifd0.push(Entry::New { tag: 33723, typ: T_UNDEFINED, count: data.len() as u32, data });
     }
     let replaced: Vec<u16> = new_ifd0.iter().map(Entry::tag).chain([34665, 34853]).collect();
     let mut entries: Vec<Entry> = table

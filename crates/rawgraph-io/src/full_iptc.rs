@@ -2,7 +2,14 @@
 use std::path::Path;
 
 mod container;
+mod edit;
 mod schema;
+mod write;
+pub(crate) use write::embed_jpeg;
+
+pub(crate) fn is_keywords(key: &rawgraph_core::MetaKey) -> bool {
+    key.group == "IPTC" && schema::id(&key.name) == Some(edit::KEYWORDS)
+}
 
 const UTF8: &[u8] = b"\x1b%G";
 const CHARSET: (u8, u8) = (1, 90);
