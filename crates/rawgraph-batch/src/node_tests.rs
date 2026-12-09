@@ -1336,6 +1336,7 @@ fn metadata_node_edits_decide_the_written_fields() {
     e.exclude(rawgraph_core::MetaKey::exif("Model"));
     e.set(rawgraph_core::MetaKey::exif("Artist"), "Node Artist");
     e.set(rawgraph_core::MetaKey::exif("ImageDescription"), "A description");
+    e.set(rawgraph_core::MetaKey::exif("BodySerialNumber"), "TEST123");
     meta_node_between(&mut r, e);
     let ex = exif_of(&r.first_path()).expect("exif");
     assert!(has(&ex, exif::Tag::GPSLatitude), "an untouched field passes through");
@@ -1343,5 +1344,6 @@ fn metadata_node_edits_decide_the_written_fields() {
     assert_eq!(text_of(&ex, exif::Tag::Make).as_deref(), Some("SONY"));
     assert_eq!(text_of(&ex, exif::Tag::Artist).as_deref(), Some("Node Artist"));
     assert_eq!(text_of(&ex, exif::Tag::ImageDescription).as_deref(), Some("A description"));
+    assert_eq!(text_of(&ex, exif::Tag::BodySerialNumber).as_deref(), Some("TEST123"));
 }
 

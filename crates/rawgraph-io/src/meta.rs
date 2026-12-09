@@ -12,6 +12,8 @@ use rawgraph_core::MetaSelection;
 use crate::{FullExif, IoError};
 
 mod full_writer;
+#[cfg(test)]
+mod full_exif_tests;
 use full_writer::{children, Ifds};
 
 /// A GPS position as stored in EXIF.
@@ -516,7 +518,11 @@ pub(crate) fn tiff_add_exif(path: &Path, md: &ExportMetadata, srgb: bool, size: 
         .as_chunks::<12>()
         .0
         .iter()
-        .filter(|e| !replaced.contains(&u16::from_le_bytes([e[0], e[1]])))
+        .filter(|e| {
+            let tag = u16::from_le_bytes([e[0], e[1]]);
+            // In full mode the model owns these optional tags, not the encoder's dummy DPI.
+            !(replaced.contains(&tag) || (md.full.is_some() && matches!(tag, 0x011a | 0x011b | 0x0128)))
+        })
         .map(|e| Entry::Raw(*e))
         .collect();
     entries.extend(new_ifd0);

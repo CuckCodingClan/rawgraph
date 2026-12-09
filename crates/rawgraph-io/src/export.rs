@@ -194,7 +194,12 @@ fn encode_rgb_to<W: Write + Seek>(mut w: W, width: u32, height: u32, bytes: &[u8
             }
             if $exif {
                 if let Some(md) = &options.metadata {
-                    enc.set_exif_metadata(exif_blob(md, srgb, (width, height))).map_err(|e| IoError::Io(format!("encoding {ext}: {e}")))?;
+                    let exif = exif_blob(md, srgb, (width, height));
+                    // JPEG APP1 can hold only one EXIF segment, including the 6-byte signature.
+                    if matches!(ext, "jpg" | "jpeg") && exif.len() > usize::from(u16::MAX) - 8 {
+                        return Err(IoError::Io("EXIF exceeds the JPEG APP1 limit; exclude large fields or choose another format".into()));
+                    }
+                    enc.set_exif_metadata(exif).map_err(|e| IoError::Io(format!("encoding {ext}: {e}")))?;
                 }
             }
             enc.write_image(bytes, width, height, color).map_err(|e| IoError::Io(format!("encoding {ext}: {e}")))?;
