@@ -128,8 +128,11 @@ pub fn selection(members: &[ImageId], scope: Scope, selected: Option<ImageId>, v
 /// Replaces one text field of the Export node's text (0 folder, 1 file name). Artist, copyright and
 /// description live on the Metadata node.
 pub fn with_field(mut t: ExportText, field: i32, value: &str) -> ExportText {
-    let slot = if field == 0 { &mut t.out_dir } else { &mut t.name_template };
-    *slot = value.to_owned();
+    match field {
+        0 => t.out_dir = value.to_owned(),
+        1 => t.name_template = value.to_owned(),
+        _ => {}
+    }
     t
 }
 
@@ -627,6 +630,25 @@ mod tests {
         assert_eq!(export_spec(g.node(a).unwrap(), IMG).text.name_template, "{index:04}_{name}");
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         assert!(set_text(&mut g, src, IMG, 0, "x").is_err());
+    }
+
+    #[test]
+    fn the_card_has_only_folder_and_file_name_and_metadata_text_is_left_alone() {
+        let before = ExportText { name_template: "{name}".to_owned(), out_dir: "/keep".to_owned(), ..ExportText::default() };
+        for field in [2, 3, 4, 99, -1] {
+            let after = with_field(before.clone(), field, "x");
+            assert_eq!((after.name_template.as_str(), after.out_dir.as_str()), ("{name}", "/keep"), "field {field} is no longer an Export field");
+        }
+        assert_eq!(with_field(before.clone(), 0, "/o").out_dir, "/o");
+        assert_eq!(with_field(before.clone(), 1, "{index}").name_template, "{index}");
+        assert_eq!(field_label(0), "Output folder");
+        assert_eq!(field_label(1), "File name");
+        assert_eq!(field_label(2), "Text");
+        // The destination card pushes no metadata state: the globals have no artist / copyright rows.
+        let slint = include_str!("../ui/export_nodes.slint");
+        for gone in ["card-artist", "card-copyright", "card-description", "Artist", "Copyright"] {
+            assert!(!slint.contains(gone), "{gone} moved to the Metadata node");
+        }
     }
 
     #[test]

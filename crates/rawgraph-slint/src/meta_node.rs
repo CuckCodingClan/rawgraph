@@ -443,3 +443,219 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IMG: ImageId = ImageId(1);
+    const OTHER: ImageId = ImageId(2);
+
+    fn key(group: &str, name: &str) -> MetaKey {
+        MetaKey { group: group.to_owned(), name: name.to_owned() }
+    }
+
+    fn originals() -> Vec<(MetaKey, String)> {
+        vec![
+            (key("EXIF: Image", "Model"), "EOS R5".to_owned()),
+            (key("EXIF: Photo", "ISOSpeedRatings"), "400".to_owned()),
+            (key("EXIF: GPS", "GPSLatitude"), "47.1".to_owned()),
+            (key("IPTC", "Keywords"), "alps".to_owned()),
+            (key("Embedded XMP", "Rating"), "3".to_owned()),
+        ]
+    }
+
+    fn none() -> MetaEdits {
+        MetaEdits { fields: BTreeMap::new(), strip_all: false }
+    }
+
+    fn names(rows: &[Line]) -> Vec<String> {
+        rows.iter().map(|l| if l.header { format!("[{} {}]", l.group, l.count) } else { l.name.clone() }).collect()
+    }
+
+    fn graph() -> (Graph, NodeId) {
+        let mut g = Graph::new();
+        let id = g.add_node(NodeKind::Metadata, [0.0, 0.0]);
+        (g, id)
+    }
+
+    #[test]
+    fn rows_are_grouped_with_counts_and_every_field_shows_by_default() {
+        let rows = build_rows(&originals(), &none(), "", Filter::All, [false; 4]);
+        assert_eq!(names(&rows), ["[EXIF 3]", "Model", "ISOSpeedRatings", "GPSLatitude", "[IPTC 1]", "Keywords", "[XMP 1]", "Rating"]);
+        assert!(rows.iter().filter(|l| !l.header).all(|l| !l.edited && !l.excluded && l.has_original));
+        // Collapsed group: header only, count kept.
+        let rows = build_rows(&originals(), &none(), "", Filter::All, [true, false, false, false]);
+        assert_eq!(names(&rows), ["[EXIF 3]", "[IPTC 1]", "Keywords", "[XMP 1]", "Rating"]);
+        assert!(!rows[0].open && rows[1].open);
+    }
+
+    #[test]
+    fn rows_merge_edits_and_additions_with_the_originals() {
+        let mut e = none();
+        e.fields.insert(key("EXIF: Image", "Model"), FieldEdit::Set("My camera".to_owned()));
+        e.fields.insert(key("EXIF: GPS", "GPSLatitude"), FieldEdit::Exclude);
+        e.fields.insert(key("Custom", "Project"), FieldEdit::Set("Alps".to_owned()));
+        let rows = build_rows(&originals(), &e, "", Filter::All, [false; 4]);
+        let by = |n: &str| rows.iter().find(|l| l.name == n).unwrap();
+        let model = by("Model");
+        assert!(model.edited && !model.excluded);
+        assert_eq!((model.value.as_str(), model.original.as_str()), ("My camera", "EOS R5"));
+        let gps = by("GPSLatitude");
+        assert!(gps.excluded && !gps.edited);
+        assert_eq!(gps.value, "47.1", "an excluded field still shows its original");
+        let project = by("Project");
+        assert!(project.edited && !project.has_original && project.value == "Alps");
+        assert_eq!(names(&rows).last().map(String::as_str), Some("Project"));
+        assert!(names(&rows).contains(&"[Custom 1]".to_owned()));
+        // A Set equal to the original is not an edit.
+        let mut same = none();
+        same.fields.insert(key("EXIF: Image", "Model"), FieldEdit::Set("EOS R5".to_owned()));
+        assert!(!build_rows(&originals(), &same, "", Filter::All, [false; 4]).iter().any(|l| l.edited));
+        // An Exclude of a field the file does not have shows nothing.
+        let mut ghost = none();
+        ghost.fields.insert(key("Custom", "Nope"), FieldEdit::Exclude);
+        assert!(!names(&build_rows(&originals(), &ghost, "", Filter::All, [false; 4])).contains(&"Nope".to_owned()));
+    }
+
+    #[test]
+    fn filter_and_search_narrow_the_list() {
+        let mut e = none();
+        e.fields.insert(key("EXIF: Image", "Model"), FieldEdit::Set("My camera".to_owned()));
+        e.fields.insert(key("EXIF: GPS", "GPSLatitude"), FieldEdit::Exclude);
+        e.fields.insert(key("Custom", "Project"), FieldEdit::Set("Alps".to_owned()));
+        let list = |q: &str, f| names(&build_rows(&originals(), &e, q, f, [false; 4]));
+        assert_eq!(list("", Filter::Edited), ["[EXIF 1]", "Model", "[Custom 1]", "Project"]);
+        assert_eq!(list("", Filter::Excluded), ["[EXIF 1]", "GPSLatitude"]);
+        // Search: name, effective value and group, case-insensitive.
+        assert_eq!(list("  ISO ", Filter::All), ["[EXIF 1]", "ISOSpeedRatings"]);
+        assert_eq!(list("my cam", Filter::All), ["[EXIF 1]", "Model"], "the edited value is searched, not the original");
+        assert_eq!(list("iptc", Filter::All), ["[IPTC 1]", "Keywords"]);
+        assert_eq!(list("zzz", Filter::All), Vec::<String>::new());
+        assert_eq!(list("alps", Filter::Edited), ["[Custom 1]", "Project"], "Keywords matches 'alps' but is not edited");
+        assert_eq!(Filter::from_index(1), Filter::Edited);
+        assert_eq!(Filter::from_index(2), Filter::Excluded);
+        assert_eq!(Filter::from_index(9), Filter::All);
+    }
+
+    #[test]
+    fn groups_map_to_the_four_headings() {
+        for (g, slot) in [("EXIF: Photo", 0), ("EXIF (RAW decoder)", 0), ("IPTC", 1), ("Embedded XMP", 2), ("Sidecar XMP", 2), ("Custom", 3), ("GPS", 3)] {
+            assert_eq!(group_slot(g), slot, "{g}");
+        }
+    }
+
+    #[test]
+    fn include_edit_and_reset_write_the_right_edits_in_all_mode() {
+        let (mut g, id) = graph();
+        let model = key("EXIF: Image", "Model");
+        assert_eq!(write_edits(&mut g, id, IMG, |e| apply_include(e, &model, false)), Ok(true));
+        assert_eq!(edits_of(g.node(id).unwrap(), OTHER).fields.get(&model), Some(&FieldEdit::Exclude), "All mode: every image");
+        // Including again drops the exclusion.
+        assert_eq!(write_edits(&mut g, id, IMG, |e| apply_include(e, &model, true)), Ok(true));
+        assert!(edits_of(g.node(id).unwrap(), IMG).fields.is_empty());
+        // Including an untouched field changes nothing.
+        assert_eq!(write_edits(&mut g, id, IMG, |e| apply_include(e, &model, true)), Ok(false));
+        // A typed value is a Set; the original text is no edit; reset removes the key.
+        assert_eq!(write_edits(&mut g, id, IMG, |e| apply_value(e, &model, Some("EOS R5"), "Mine")), Ok(true));
+        assert_eq!(edits_of(g.node(id).unwrap(), IMG).fields.get(&model), Some(&FieldEdit::Set("Mine".to_owned())));
+        assert_eq!(write_edits(&mut g, id, IMG, |e| apply_value(e, &model, Some("EOS R5"), "EOS R5")), Ok(true));
+        assert!(edits_of(g.node(id).unwrap(), IMG).fields.is_empty(), "typing the original back is a reset");
+        write_edits(&mut g, id, IMG, |e| apply_value(e, &model, Some("EOS R5"), "Mine")).unwrap();
+        assert_eq!(write_edits(&mut g, id, IMG, |e| apply_reset(e, &model)), Ok(true));
+        assert!(edits_of(g.node(id).unwrap(), IMG).fields.is_empty());
+        // Strip all.
+        assert_eq!(write_edits(&mut g, id, IMG, |e| e.strip_all = true), Ok(true));
+        assert!(edits_of(g.node(id).unwrap(), OTHER).strip_all);
+    }
+
+    #[test]
+    fn individual_mode_edits_only_the_selected_image_and_others_inherit_all() {
+        let (mut g, id) = graph();
+        let model = key("EXIF: Image", "Model");
+        let iso = key("EXIF: Photo", "ISOSpeedRatings");
+        write_edits(&mut g, id, IMG, |e| apply_include(e, &iso, false)).unwrap();
+        g.node_mut(id).unwrap().mode = rawgraph_core::Mode::Individual;
+        // The image first inherits the All edits, then diverges.
+        assert_eq!(edits_of(g.node(id).unwrap(), IMG).fields.get(&iso), Some(&FieldEdit::Exclude));
+        write_edits(&mut g, id, IMG, |e| apply_value(e, &model, Some("EOS R5"), "Mine")).unwrap();
+        let own = edits_of(g.node(id).unwrap(), IMG);
+        assert_eq!(own.fields.get(&model), Some(&FieldEdit::Set("Mine".to_owned())));
+        assert_eq!(own.fields.get(&iso), Some(&FieldEdit::Exclude), "the All edits are the starting point");
+        assert!(edits_of(g.node(id).unwrap(), OTHER).fields.get(&model).is_none(), "another image keeps the All edits");
+        assert_eq!(edits_of(g.node(id).unwrap(), OTHER).fields.get(&iso), Some(&FieldEdit::Exclude));
+        // Reset in Individual mode removes the key of this image only.
+        write_edits(&mut g, id, IMG, |e| apply_reset(e, &model)).unwrap();
+        assert!(edits_of(g.node(id).unwrap(), IMG).fields.get(&model).is_none());
+        // Back in All mode the All values are untouched.
+        g.node_mut(id).unwrap().mode = rawgraph_core::Mode::All;
+        assert_eq!(edits_of(g.node(id).unwrap(), IMG).fields.len(), 1);
+    }
+
+    #[test]
+    fn custom_fields_are_added_to_the_chosen_group_and_refused_without_a_name() {
+        let mut e = none();
+        assert_eq!(apply_add(&mut e, 3, "  Project ", "Alps"), Some(key("Custom", "Project")));
+        assert_eq!(apply_add(&mut e, 1, "Caption", "x"), Some(key("IPTC", "Caption")));
+        assert_eq!(apply_add(&mut e, 99, "Last", "y"), Some(key("Custom", "Last")), "an index outside the list is the last group");
+        assert_eq!(apply_add(&mut e, 0, "   ", "z"), None);
+        assert_eq!(e.fields.len(), 3);
+        let (mut g, id) = graph();
+        assert_eq!(write_edits(&mut g, id, IMG, |e| { apply_add(e, 2, "Rights", "me"); }), Ok(true));
+        let rows = build_rows(&[], &edits_of(g.node(id).unwrap(), IMG), "", Filter::All, [false; 4]);
+        assert_eq!(names(&rows), ["[XMP 1]", "Rights"]);
+        // Not a Metadata node.
+        let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        assert!(write_edits(&mut g, src, IMG, |_| {}).is_err());
+    }
+
+    #[test]
+    fn summary_counts_edited_and_excluded_fields() {
+        assert_eq!(summary_text(&none()), "Unchanged");
+        let mut e = none();
+        e.fields.insert(key("EXIF: Image", "Model"), FieldEdit::Set("a".to_owned()));
+        e.fields.insert(key("EXIF: Image", "Make"), FieldEdit::Set("b".to_owned()));
+        e.fields.insert(key("EXIF: Image", "Software"), FieldEdit::Set("c".to_owned()));
+        e.fields.insert(key("EXIF: GPS", "GPSLatitude"), FieldEdit::Exclude);
+        e.fields.insert(key("EXIF: GPS", "GPSLongitude"), FieldEdit::Exclude);
+        assert_eq!(counts(&e), (3, 2));
+        assert_eq!(summary_text(&e), "3 edited \u{b7} 2 excluded");
+        let mut only = none();
+        only.fields.insert(key("IPTC", "Keywords"), FieldEdit::Exclude);
+        assert_eq!(summary_text(&only), "1 excluded");
+        only.strip_all = true;
+        assert_eq!(summary_text(&only), "All stripped");
+    }
+
+    #[test]
+    fn the_metadata_node_summary_in_the_graph_box_and_the_add_search() {
+        let (mut g, id) = graph();
+        let geo = crate::graph_view::Geometry::from_graph(&g, None, &[]);
+        assert_eq!(geo.node(id).unwrap().summary, "Unchanged");
+        let k = key("EXIF: Image", "Model");
+        write_edits(&mut g, id, ImageId(0), |e| {
+            apply_value(e, &k, None, "x");
+            apply_include(e, &key("EXIF: GPS", "GPSLatitude"), false);
+        })
+        .unwrap();
+        let geo = crate::graph_view::Geometry::from_graph(&g, None, &[]);
+        assert_eq!(geo.node(id).unwrap().summary, "1 edited \u{b7} 1 excluded");
+        // The add-node search lists it by name and by category.
+        assert!(crate::graph_view::search_kinds(&g, "metadata", None, None, None).contains(&NodeKind::Metadata));
+        assert_eq!(NodeKind::Metadata.label(), "Metadata");
+        assert_eq!(NodeKind::Metadata.category(), "Output");
+        assert!(crate::graph_view::search_kinds(&g, "Output", None, None, None).contains(&NodeKind::Metadata));
+    }
+
+    #[test]
+    fn the_originals_cache_keeps_the_last_eight_files() {
+        let mut c = Originals::default();
+        for i in 0..10 {
+            c.put(PathBuf::from(format!("f{i}")), vec![(key("IPTC", "K"), i.to_string())]);
+        }
+        assert!(c.get(Path::new("f0")).is_none() && c.get(Path::new("f1")).is_none());
+        assert_eq!(c.get(Path::new("f9")).unwrap()[0].1, "9");
+        c.put(PathBuf::from("f9"), Vec::new());
+        assert!(c.get(Path::new("f9")).unwrap().is_empty(), "a new read replaces the old one");
+    }
+}
