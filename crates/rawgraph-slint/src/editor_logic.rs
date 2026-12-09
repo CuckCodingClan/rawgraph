@@ -29,6 +29,67 @@ pub fn key_angle(value: f32, forward: bool, shift: bool, min: f32, max: f32) -> 
     wrap(value + if forward { step } else { -step }, min, max)
 }
 
+// ---- jog wheel ----
+
+/// Natural-log change of the value per dragged pixel (about 0.4 %).
+pub const JOG_PER_PX: f32 = 0.004;
+
+/// The "nice" values the mouse wheel steps through for a parameter of `unit` (ascending).
+fn jog_stops(unit: &str) -> &'static [f32] {
+    match unit.trim() {
+        "px" => &[
+            16.0, 32.0, 64.0, 100.0, 128.0, 256.0, 512.0, 720.0, 1024.0, 1080.0, 1280.0, 1600.0, 1920.0, 2048.0, 2160.0, 2560.0, 3000.0, 3840.0, 4096.0,
+            5000.0, 6000.0, 7680.0, 8192.0, 10000.0, 12000.0, 16384.0, 20000.0, 24000.0, 32768.0, 40000.0, 50000.0, 65535.0,
+        ],
+        "%" => &[1.0, 5.0, 10.0, 25.0, 33.33, 50.0, 66.67, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0, 600.0, 800.0, 1000.0],
+        "MP" => &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 16.0, 20.0, 24.0, 33.0, 40.0, 50.0, 61.0, 100.0, 150.0, 200.0, 300.0, 500.0],
+        _ => &[],
+    }
+}
+
+/// The value after the pointer moved `dx` pixels with the speed factor `mult` (1, Shift 0.1, Ctrl 10):
+/// multiplicative (about 0.4 % per pixel), and for `px` at least `mult` units per pixel. Not rounded:
+/// the caller keeps this as its live value and shows [`jog_round`] of it. Clamped to `min..=max`.
+pub fn jog_drag(value: f32, dx: f32, mult: f32, unit: &str, min: f32, max: f32) -> f32 {
+    if !value.is_finite() || !dx.is_finite() || !mult.is_finite() || dx == 0.0 {
+        return value;
+    }
+    let steps = dx * mult;
+    let v = value.max(min).max(1e-6);
+    let mut n = v * (JOG_PER_PX * steps).exp();
+    if unit.trim() == "px" && (n - v).abs() < steps.abs() {
+        n = v + steps;
+    }
+    n.clamp(min.min(max), max)
+}
+
+/// `value` as the parameter stores it: clamped, whole pixels for `px`, two decimals otherwise.
+pub fn jog_round(value: f32, unit: &str, min: f32, max: f32) -> f32 {
+    if !value.is_finite() {
+        return min;
+    }
+    let v = value.clamp(min.min(max), max);
+    let r = if unit.trim() == "px" { v.round() } else { (v * 100.0).round() / 100.0 };
+    r.clamp(min.min(max), max)
+}
+
+/// The next (`up`) or previous nice value for a mouse-wheel notch; units without a list scale by 10 %.
+pub fn jog_step(value: f32, up: bool, unit: &str, min: f32, max: f32) -> f32 {
+    if !value.is_finite() {
+        return value;
+    }
+    let stops = jog_stops(unit);
+    let eps = value.abs() * 1e-4 + 1e-4;
+    let next = if stops.is_empty() {
+        Some(if up { value * 1.1 } else { value / 1.1 })
+    } else if up {
+        stops.iter().copied().find(|s| *s > value + eps)
+    } else {
+        stops.iter().rev().copied().find(|s| *s < value - eps)
+    };
+    jog_round(next.unwrap_or(if up { max } else { min }), unit, min, max)
+}
+
 // ---- colour ----
 
 /// HSV (all 0..1, hue 0 red … 1/6 yellow … back to red) to display RGB.
@@ -345,6 +406,34 @@ mod tests {
         assert_eq!(pointer_angle(f32::NAN, 1.0, 0.0, 360.0, 42.0), 42.0);
         assert_eq!(key_angle(359.0, true, false, 0.0, 360.0), 0.0);
         assert_eq!(key_angle(5.0, false, true, 0.0, 360.0), 355.0);
+    }
+
+    #[test]
+    fn the_jog_wheel_scales_by_a_fraction_and_steps_through_nice_values() {
+        // 0.4 % per pixel, at least one unit per pixel for px, Shift 1/10, Ctrl x10.
+        assert!((jog_drag(100.0, 10.0, 1.0, "%", 1.0, 1000.0) - 104.08).abs() < 0.01);
+        assert!((jog_drag(100.0, -10.0, 1.0, "%", 1.0, 1000.0) - 96.08).abs() < 0.01);
+        assert_eq!(jog_round(jog_drag(100.0, 10.0, 1.0, "px", 16.0, 65535.0), "px", 16.0, 65535.0), 110.0, "1 unit per pixel at small values");
+        assert_eq!(jog_round(jog_drag(2000.0, 10.0, 1.0, "px", 16.0, 65535.0), "px", 16.0, 65535.0), 2082.0, "0.4 % per pixel at large values");
+        assert!(jog_drag(2000.0, 10.0, 10.0, "px", 16.0, 65535.0) > jog_drag(2000.0, 10.0, 1.0, "px", 16.0, 65535.0));
+        assert!(jog_drag(2000.0, 10.0, 0.1, "px", 16.0, 65535.0) < jog_drag(2000.0, 10.0, 1.0, "px", 16.0, 65535.0));
+        // Endless in practice, but never past the contract limits.
+        assert_eq!(jog_drag(60000.0, 5000.0, 10.0, "px", 16.0, 65535.0), 65535.0);
+        assert_eq!(jog_drag(20.0, -5000.0, 1.0, "px", 16.0, 65535.0), 16.0);
+        assert_eq!(jog_drag(20.0, f32::NAN, 1.0, "px", 16.0, 65535.0), 20.0);
+        // Mouse wheel: next / previous nice value.
+        assert_eq!(jog_step(2048.0, true, "px", 16.0, 65535.0), 2160.0);
+        assert_eq!(jog_step(2048.0, false, "px", 16.0, 65535.0), 1920.0);
+        assert_eq!(jog_step(2000.0, true, "px", 16.0, 65535.0), 2048.0);
+        assert_eq!(jog_step(16.0, false, "px", 16.0, 65535.0), 16.0);
+        assert_eq!(jog_step(65535.0, true, "px", 16.0, 65535.0), 65535.0);
+        assert_eq!(jog_step(100.0, true, "%", 1.0, 1000.0), 150.0);
+        assert_eq!(jog_step(50.0, false, "%", 1.0, 1000.0), 33.33);
+        assert_eq!(jog_step(12.0, true, "MP", 0.01, 500.0), 16.0);
+        assert_eq!(jog_step(0.5, false, "MP", 0.01, 500.0), 0.25);
+        assert_eq!(jog_round(33.333, "%", 1.0, 1000.0), 33.33);
+        assert_eq!(jog_round(2047.6, "px", 16.0, 65535.0), 2048.0);
+        assert_eq!(jog_round(5.0, "px", 16.0, 65535.0), 16.0);
     }
 
     #[test]

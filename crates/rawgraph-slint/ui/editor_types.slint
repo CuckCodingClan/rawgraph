@@ -57,4 +57,10 @@ export global EditorLogic {
     pure callback pointer-angle(float, float, float, float, float) -> float;
     // value, forward, shift, minimum, maximum -> value
     pure callback key-angle(float, bool, bool, float, float) -> float;
+    // Jog wheel (editor_logic.rs): value, pixels dragged, speed factor, unit, minimum, maximum -> unrounded value
+    pure callback jog-drag(float, float, float, string, float, float) -> float;
+    // value, unit, minimum, maximum -> the value as it is stored (whole px, 2 decimals otherwise)
+    pure callback jog-round(float, string, float, float) -> float;
+    // value, up, unit, minimum, maximum -> the next / previous nice value
+    pure callback jog-step(float, bool, string, float, float) -> float;
 }
