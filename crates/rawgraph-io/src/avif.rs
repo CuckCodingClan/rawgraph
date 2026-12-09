@@ -88,7 +88,7 @@ pub(crate) fn encode(width: u32, height: u32, rgb8: &[u8], options: &SaveOptions
         .set_transfer_characteristics(if transfer == 14 { TransferCharacteristics::Bt2020_10 } else { TransferCharacteristics::Srgb })
         .set_matrix_coefficients(MatrixCoefficients::Bt601);
     if let Some(md) = &options.metadata {
-        serializer.set_exif(exif_blob(md, options.space == OutputSpace::Srgb));
+        serializer.set_exif(exif_blob(md, options.space == OutputSpace::Srgb, (width, height)));
     }
     Ok(serializer.to_vec(&av1, None, width, height, AV1_DEPTH))
 }

@@ -523,6 +523,7 @@ fn full_meta() -> rawgraph_io::ExportMetadata {
         gps: Some(rawgraph_io::GpsInfo { latitude: 47.07, longitude: 15.44, altitude_m: Some(353.0) }),
         description: None,
         keywords: Vec::new(),
+        full: None,
     }
 }
 

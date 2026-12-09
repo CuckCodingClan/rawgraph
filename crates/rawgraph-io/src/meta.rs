@@ -9,7 +9,10 @@ use std::path::Path;
 
 use rawgraph_core::MetaSelection;
 
-use crate::IoError;
+use crate::{FullExif, IoError};
+
+mod full_writer;
+use full_writer::{children, Ifds};
 
 /// A GPS position as stored in EXIF.
 ///
@@ -56,6 +59,8 @@ pub struct ExportMetadata {
     /// Keywords, written as an XMP packet (`dc:subject` and `lr:hierarchicalSubject`) into JPEG, PNG,
     /// TIFF and WebP files. The EXIF block does not carry them.
     pub keywords: Vec<String>,
+    /// Typed EXIF from an upstream Metadata node. Takes precedence over the reduced EXIF fields.
+    pub full: Option<Box<FullExif>>,
 }
 
 impl ExportMetadata {
@@ -152,7 +157,7 @@ fn from_exif(ex: &exif::Exif) -> ExportMetadata {
         software: None,
         gps: gps_from_exif(ex),
         description: get(exif::Tag::ImageDescription).and_then(ascii),
-        keywords: Vec::new(),
+        keywords: Vec::new(), full: None,
     }
 }
 
@@ -235,7 +240,7 @@ pub fn read_export_metadata(path: &Path) -> ExportMetadata {
             software: None,
             gps: md.gps.or(r.gps),
             description: md.description.or(r.description),
-            keywords: Vec::new(),
+            keywords: Vec::new(), full: None,
         };
     }
     md
@@ -303,6 +308,13 @@ fn rational_entry(tag: u16, v: (u32, u32)) -> Entry {
 
 fn long_entry(tag: u16, v: u32) -> Entry {
     Entry::New { tag, typ: T_LONG, count: 1, data: v.to_le_bytes().to_vec() }
+}
+
+fn ifd_size(entries: &[Entry]) -> usize {
+    6 + 12 * entries.len() + entries.iter().map(|entry| match entry {
+        Entry::New { data, .. } if data.len() > 4 => data.len() + data.len() % 2,
+        _ => 0,
+    }).sum::<usize>()
 }
 
 /// Serialises an IFD (little endian) that will start at byte `base` of the TIFF stream, followed by
@@ -423,41 +435,27 @@ fn build_entries(md: &ExportMetadata, srgb: bool) -> (Vec<Entry>, Vec<Entry>, Ve
     (ifd0, exif, gps)
 }
 
-/// A complete little-endian TIFF stream holding the EXIF data (what JPEG APP1 and PNG eXIf carry,
-/// without the "Exif\0\0" prefix): IFD0, the Exif IFD and, when there is a position, the GPS IFD.
-pub(crate) fn exif_blob(md: &ExportMetadata, srgb: bool) -> Vec<u8> {
-    let (ifd0, exif, gps) = build_entries(md, srgb);
-    let has_gps = !gps.is_empty();
-    // IFD0 has a fixed size independent of the pointer values, so measure it first.
-    let probe = serialize_ifd(with_pointers(ifd0_clone(&ifd0), 0, has_gps.then_some(0)), 8);
-    let exif_off = 8 + probe.len() as u32;
-    let exif_bytes = serialize_ifd(exif, exif_off);
-    let gps_off = exif_off + exif_bytes.len() as u32;
+fn export_ifds(md: &ExportMetadata, srgb: bool, size: (u32, u32)) -> Ifds {
+    if let Some(full) = &md.full {
+        Ifds::from_full(full, srgb, size)
+    } else {
+        let (ifd0, exif, gps) = build_entries(md, srgb);
+        Ifds { ifd0, exif, gps, interop: Vec::new() }
+    }
+}
+
+/// A complete little-endian TIFF stream holding the EXIF data (without an "Exif\0\0" prefix).
+pub(crate) fn exif_blob(md: &ExportMetadata, srgb: bool, size: (u32, u32)) -> Vec<u8> {
+    let Ifds { mut ifd0, exif, gps, interop } = export_ifds(md, srgb, size);
+    // The SHORT/LONG value and IFD pointers all fit inline; account for the pointer entries.
+    let exif_off = 8 + ifd_size(&ifd0) as u32 + 12 * (1 + u32::from(!gps.is_empty()));
+    let (child_bytes, pointers) = children(exif, gps, interop, exif_off);
+    ifd0.extend(pointers);
     let mut out = b"II*\0".to_vec();
     out.extend_from_slice(&8u32.to_le_bytes());
-    out.extend_from_slice(&serialize_ifd(with_pointers(ifd0, exif_off, has_gps.then_some(gps_off)), 8));
-    out.extend_from_slice(&exif_bytes);
-    if has_gps {
-        out.extend_from_slice(&serialize_ifd(gps, gps_off));
-    }
+    out.extend(serialize_ifd(ifd0, 8));
+    out.extend(child_bytes);
     out
-}
-
-fn ifd0_clone(v: &[Entry]) -> Vec<Entry> {
-    v.iter()
-        .map(|e| match e {
-            Entry::Raw(r) => Entry::Raw(*r),
-            Entry::New { tag, typ, count, data } => Entry::New { tag: *tag, typ: *typ, count: *count, data: data.clone() },
-        })
-        .collect()
-}
-
-fn with_pointers(mut ifd0: Vec<Entry>, exif_off: u32, gps_off: Option<u32>) -> Vec<Entry> {
-    ifd0.push(long_entry(34665, exif_off));
-    if let Some(off) = gps_off {
-        ifd0.push(long_entry(34853, off));
-    }
-    ifd0
 }
 
 fn io_err(path: &Path, e: impl std::fmt::Display) -> IoError {
@@ -468,7 +466,7 @@ fn io_err(path: &Path, e: impl std::fmt::Display) -> IoError {
 /// support for TIFF): a new IFD0 (the old entries plus the new ones), the Exif IFD and the GPS IFD
 /// are appended to the file and the header is pointed to the new IFD0. Pixel data and the ICC
 /// profile stay as they are; the old IFD0 is left behind as unreferenced bytes (a few hundred).
-pub(crate) fn tiff_add_exif(path: &Path, md: &ExportMetadata, srgb: bool) -> Result<(), IoError> {
+pub(crate) fn tiff_add_exif(path: &Path, md: &ExportMetadata, srgb: bool, size: (u32, u32)) -> Result<(), IoError> {
     let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| io_err(path, e))?;
     let len = f.metadata().map_err(|e| io_err(path, e))?.len();
     if len >= u32::MAX as u64 - (1 << 20) {
@@ -491,7 +489,7 @@ pub(crate) fn tiff_add_exif(path: &Path, md: &ExportMetadata, srgb: bool) -> Res
     let mut table = vec![0u8; n * 12];
     f.read_exact(&mut table).map_err(|e| io_err(path, e))?;
 
-    let (mut new_ifd0, exif, gps) = build_entries(md, srgb);
+    let Ifds { ifd0: mut new_ifd0, exif, gps, interop } = export_ifds(md, srgb, size);
     if let Some(packet) = crate::xmp::tiff_packet(&md.keywords) {
         new_ifd0.push(Entry::New { tag: 700, typ: T_BYTE, count: packet.len() as u32, data: packet });
     }
@@ -506,22 +504,20 @@ pub(crate) fn tiff_add_exif(path: &Path, md: &ExportMetadata, srgb: bool) -> Res
     entries.extend(new_ifd0);
 
     let start = len + (len % 2); // keep IFDs word aligned
-    let exif_off = start as u32;
-    let exif_bytes = serialize_ifd(exif, exif_off);
-    let gps_off = exif_off + exif_bytes.len() as u32;
-    let gps_bytes = if gps.is_empty() { Vec::new() } else { serialize_ifd(gps, gps_off) };
-    let ifd0_off = gps_off + gps_bytes.len() as u32;
-    entries.push(long_entry(34665, exif_off));
-    if !gps_bytes.is_empty() {
-        entries.push(long_entry(34853, gps_off));
+    let entry_count = entries.len() + 1 + usize::from(!gps.is_empty());
+    let total = start + (ifd_size(&entries) + ifd_size(&exif) + ifd_size(&gps) + ifd_size(&interop)) as u64 + 36;
+    if entry_count > u16::MAX as usize || total > u32::MAX as u64 {
+        return Err(bad());
     }
+    let (child_bytes, pointers) = children(exif, gps, interop, start as u32);
+    let ifd0_off = start as u32 + child_bytes.len() as u32;
+    entries.extend(pointers);
     let ifd0_bytes = serialize_ifd(entries, ifd0_off);
 
     f.seek(SeekFrom::Start(len)).map_err(|e| io_err(path, e))?;
     let mut tail = vec![0u8; (start - len) as usize];
-    tail.extend_from_slice(&exif_bytes);
-    tail.extend_from_slice(&gps_bytes);
-    tail.extend_from_slice(&ifd0_bytes);
+    tail.extend(child_bytes);
+    tail.extend(ifd0_bytes);
     f.write_all(&tail).map_err(|e| io_err(path, e))?;
     f.seek(SeekFrom::Start(4)).map_err(|e| io_err(path, e))?;
     f.write_all(&ifd0_off.to_le_bytes()).map_err(|e| io_err(path, e))?;
@@ -687,13 +683,13 @@ mod tests {
             software: None,
             gps: None,
             description: None,
-            keywords: Vec::new(),
+            keywords: Vec::new(), full: None,
         }
     }
 
     #[test]
     fn exif_blob_parses_with_kamadak() {
-        let blob = exif_blob(&sample(), true);
+        let blob = exif_blob(&sample(), true, (8, 8));
         let (fields, _) = exif::parse_exif(&blob).expect("valid exif");
         let get = |t: exif::Tag| fields.iter().find(|f| f.tag == t);
         assert_eq!(get(exif::Tag::Make).and_then(ascii).as_deref(), Some("SONY"));
@@ -712,7 +708,7 @@ mod tests {
 
     #[test]
     fn empty_metadata_still_has_orientation_and_software() {
-        let blob = exif_blob(&ExportMetadata::default(), true);
+        let blob = exif_blob(&ExportMetadata::default(), true, (8, 8));
         let (fields, _) = exif::parse_exif(&blob).expect("valid exif");
         assert!(fields.iter().any(|f| f.tag == exif::Tag::Orientation));
         assert!(fields.iter().any(|f| f.tag == exif::Tag::Software));

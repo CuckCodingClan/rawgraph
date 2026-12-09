@@ -63,6 +63,7 @@ fn meta() -> ExportMetadata {
         gps: None,
         description: None,
         keywords: Vec::new(),
+        full: None,
     }
 }
 

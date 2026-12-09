@@ -311,6 +311,7 @@ mod tests {
             gps: Some(GpsInfo { latitude: 47.07, longitude: 15.44, altitude_m: Some(353.0) }),
             description: Some("old".into()),
             keywords: vec!["a".into(), "b".into()],
+            full: None,
         }
     }
 

@@ -147,7 +147,7 @@ fn write_rgb(
         drop(writer);
         if matches!(ext, "tif" | "tiff") {
             if let Some(md) = &options.metadata {
-                tiff_add_exif(tmp, md, options.space == OutputSpace::Srgb)?;
+                tiff_add_exif(tmp, md, options.space == OutputSpace::Srgb, (width, height))?;
             }
         }
         Ok(())
@@ -194,7 +194,7 @@ fn encode_rgb_to<W: Write + Seek>(mut w: W, width: u32, height: u32, bytes: &[u8
             }
             if $exif {
                 if let Some(md) = &options.metadata {
-                    enc.set_exif_metadata(exif_blob(md, srgb)).map_err(|e| IoError::Io(format!("encoding {ext}: {e}")))?;
+                    enc.set_exif_metadata(exif_blob(md, srgb, (width, height))).map_err(|e| IoError::Io(format!("encoding {ext}: {e}")))?;
                 }
             }
             enc.write_image(bytes, width, height, color).map_err(|e| IoError::Io(format!("encoding {ext}: {e}")))?;
@@ -314,7 +314,7 @@ pub fn encode_webp8(width: u32, height: u32, rgba: &[u8], lossless: bool, option
         return Err(IoError::Io("invalid WebP RGBA buffer length".into()));
     }
     let img = webp_rust::ImageBuffer { width: width as usize, height: height as usize, rgba: rgba.to_vec() };
-    let exif = options.metadata.as_ref().map(|m| exif_blob(m, options.space == OutputSpace::Srgb));
+    let exif = options.metadata.as_ref().map(|m| exif_blob(m, options.space == OutputSpace::Srgb, (width, height)));
     let bytes = if lossless {
         webp_rust::encode_lossless_with_config(&img, &Default::default(), exif.as_deref())
     } else {
