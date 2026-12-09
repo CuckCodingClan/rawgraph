@@ -579,7 +579,9 @@ export component Viewer inherits Rectangle {
         property <length> pane-w: root.compare-mode == 2 ? root.view-w : root.width * root.divider;
         x: max(4px, (self.pane-w - self.width) / 2);
         y: (root.height - self.height) / 2;
-        width: min(self.pane-w - 8px, ref-note-text.preferred-width + 24px);
+        // Unwrapped width of the note (a hidden copy without a width, so the box never sizes itself from its own text).
+        ref-note-measure := Text { visible: false; text: ViewerState.ref-note; font-size: 13px; }
+        width: max(40px, min(self.pane-w - 8px, ref-note-measure.preferred-width + 24px));
         height: ref-note-text.preferred-height + 14px;
         border-radius: Theme.radius-m;
         background: #141c28eb;
@@ -727,7 +729,8 @@ export component Viewer inherits Rectangle {
     if ViewerState.notice != "": Rectangle {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        width: min(root.width - 40px, notice-text.preferred-width + 36px);
+        notice-measure := Text { visible: false; text: ViewerState.notice; font-size: 14px; }
+        width: max(80px, min(root.width - 40px, notice-measure.preferred-width + 36px));
         height: notice-text.preferred-height + 24px;
         border-radius: 6px;
         border-width: 1px;
