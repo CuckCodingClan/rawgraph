@@ -1092,6 +1092,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return true;
             }
             let mut c = ctx.borrow_mut();
+            if text.as_str() == " " && gallery_glue::toggle_inclusion(&ui, &mut c) {
+                return true;
+            }
             if let Some(cmd) = gallery::key_command(&text) {
                 // Always handled (the key is ours), even when nothing changes.
                 if c.app.image.is_none() {

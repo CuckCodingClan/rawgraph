@@ -156,9 +156,6 @@ pub struct App {
     pub view: View,
     /// Cached collection for the viewer's node, absent while the first query runs.
     pub collection: Option<(NodeId, std::collections::HashSet<ImageId>)>,
-    /// "Show excluded" of the Source card: images left out of the selected Source stay in the
-    /// gallery, dimmed (not saved).
-    pub show_excluded: bool,
     /// Group Controls: open sections and edit mode (not saved).
     pub groups: crate::group_controls::GroupUi,
     /// Live Save on/off (Settings window); off: only File > Save, switching projects and closing write.
@@ -176,7 +173,7 @@ pub struct App {
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, show_excluded: false, groups: Default::default(), live_enabled: true, last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None }
+        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), live_enabled: true, last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None }
     }
 
     /// True while the members of the viewer's node are not known yet (a node was just selected and
@@ -189,7 +186,9 @@ impl App {
     pub fn visible(&self) -> Vec<ImageId> {
         let Some(p) = self.project.as_ref() else { return Vec::new() };
         let Some(members) = self.collection.as_ref().filter(|(node, _)| Some(*node) == self.node).map(|(_, members)| members) else { return Vec::new() };
-        if self.show_excluded && self.source_has_picks() {
+        // With a Source selected, the images left out of it stay listed (dimmed, empty tick box) so they
+        // can be taken back in; nodes downstream don't get them (#125).
+        if self.source_has_picks() {
             let mut all = members.clone();
             all.extend(self.excluded_ids());
             return self.view.select(p, &all);
