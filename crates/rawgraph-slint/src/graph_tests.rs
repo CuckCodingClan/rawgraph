@@ -279,7 +279,7 @@ fn clicking_selects_ctrl_click_toggles_and_double_click_opens() {
     // Double click on the same box within the time; a slow second click is just a click.
     i.press(&geo, &none, on_a, Button::Left, Mods::default(), 1000);
     i.release(&geo, on_a);
-    assert_eq!(i.press(&geo, &none, on_a, Button::Left, Mods::default(), 1200), Action::Rename(a, on_a));
+    assert_eq!(i.press(&geo, &none, on_a, Button::Left, Mods::default(), 1200), Action::Open(a), "a double-click on the title never renames (#105)");
     i.press(&geo, &none, on_a, Button::Left, Mods::default(), 5000);
     i.release(&geo, on_a);
     assert_eq!(i.press(&geo, &none, on_a, Button::Left, Mods::default(), 6000), Action::Select(a));
