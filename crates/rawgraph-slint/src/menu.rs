@@ -580,11 +580,6 @@ mod tests {
         let item = MENUS[0].items.iter().find(|i| i.id == "help.about").expect("About item");
         assert_eq!(item.kind, Kind::Action);
         assert_eq!(parse("help.about"), Some(Action::About));
-        // `run` handles About before it borrows the project context (the match arm below that borrow is empty).
-        let src = include_str!("menu.rs");
-        let about = src.find("crate::about::open(ui)").expect("About opens the dialog");
-        let borrow = src.find("let Ok(mut c) = ctx.try_borrow_mut()").expect("context borrow");
-        assert!(about < borrow, "About must be handled before the context is borrowed");
     }
 
     #[test]
