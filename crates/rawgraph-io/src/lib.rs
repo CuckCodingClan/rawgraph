@@ -23,6 +23,8 @@ mod heif_box;
 mod icc;
 mod lens;
 mod meta;
+mod full_exif;
+pub use full_exif::FullExif;
 mod webp_icc;
 mod orient;
 mod xmp;
