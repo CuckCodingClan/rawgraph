@@ -500,8 +500,10 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
         c.graph.inter.pan_key = true;
         return;
     }
-    if text == "\u{7f}" || text == "\u{8}" {
+    if text == "\u{7f}" {
         delete_selection(ui, c);
+    } else if text == "\u{8}" {
+        delete_selection_keep_chain(ui, c);
     } else if text == "\u{1b}" {
         if c.graph.wire.take().is_some() {
             push_visuals(ui, c);
@@ -585,6 +587,25 @@ pub fn delete_selection(ui: &MainWindow, c: &mut Ctx) {
     if any {
         c.graph.sel.clear();
         graph_edited(ui, c);
+    }
+}
+
+/// Backspace: like [`delete_selection`], but the wires around the removed boxes are joined (one undo
+/// step). A selected wire is disconnected as with Delete.
+pub fn delete_selection_keep_chain(ui: &MainWindow, c: &mut Ctx) {
+    if c.graph.wire.is_some() {
+        return delete_selection(ui, c);
+    }
+    let ids = c.graph.sel.ids().to_vec();
+    if ids.is_empty() {
+        return;
+    }
+    match c.app.delete_nodes_keep_chain(&ids) {
+        Ok(()) => {
+            c.graph.sel.clear();
+            graph_edited(ui, c);
+        }
+        Err(e) => say(ui, c, e),
     }
 }
 
@@ -708,6 +729,7 @@ pub fn menu_pick(ui: &MainWindow, c: &mut Ctx, id: &str) {
         (Cmd::Copy, _) => copy_selection(ui, c),
         (Cmd::Cut, _) => cut_selection(ui, c),
         (Cmd::Delete, _) => delete_selection(ui, c),
+        (Cmd::DeleteKeep, _) => delete_selection_keep_chain(ui, c),
         (Cmd::SaveRecipe, _) => crate::recipes::open_save(ui, c),
         (Cmd::SaveNode, _) => crate::recipes::open_save_node(ui, c),
         (cmd, MenuTarget::Node(node)) => node_command(ui, c, cmd, node, p),

@@ -232,6 +232,7 @@ pub enum Cmd {
     Reset,
     View,
     Delete,
+    DeleteKeep,
     RemoveExposed { output: bool, port: usize },
     PortRemoveGroup,
     PortRemoveExposed,
@@ -280,6 +281,7 @@ pub fn parse(id: &str) -> Option<Cmd> {
         "reset" => Cmd::Reset,
         "view" => Cmd::View,
         "delete" => Cmd::Delete,
+        "delete-keep" => Cmd::DeleteKeep,
         "port-remove-group" => Cmd::PortRemoveGroup,
         "port-remove" => Cmd::PortRemoveExposed,
         "port-expose" => Cmd::PortExpose,
@@ -401,6 +403,7 @@ pub fn node_menu(graph: &Graph, id: NodeId, selected: usize) -> Vec<Entry> {
     out.push(Entry::sep());
     out.push(Entry::item("View this node", "", "view"));
     out.push(Entry::item(if is_group { "Delete group" } else { "Delete node" }, "Del", "delete"));
+    out.push(Entry::item("Delete, keep connection", "Backspace", "delete-keep"));
     out
 }
 
@@ -554,11 +557,12 @@ mod tests {
         let b = g.add_node(NodeKind::Exposure, [300.0, 0.0]);
         g.connect(a, b, 0).unwrap();
         let plain = node_menu(&g, b, 1);
-        assert_eq!(labels(&plain), ["Rename…", "Bypass", "Group selection", "Copy", "Cut", "Save selection as recipe…", "Reset settings", "View this node", "Delete node"]);
+        assert_eq!(labels(&plain), ["Rename…", "Bypass", "Group selection", "Copy", "Cut", "Save selection as recipe…", "Reset settings", "View this node", "Delete node", "Delete, keep connection"]);
         assert_eq!(find(&plain, "Bypass").shortcut, "Ctrl+D");
         assert_eq!(find(&plain, "Copy").shortcut, "Ctrl+C");
         assert_eq!(find(&plain, "Cut").shortcut, "Ctrl+X");
         assert_eq!(find(&plain, "Delete node").shortcut, "Del");
+        assert_eq!(find(&plain, "Delete, keep connection").shortcut, "Backspace");
         g.set_bypassed(b, true);
         assert_eq!(find(&node_menu(&g, b, 1), "Enable").label, "Enable");
 
