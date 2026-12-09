@@ -101,6 +101,21 @@ pub fn apply_rescue(r: crate::workspace_model::Rescue) {
     });
 }
 
+/// Its display changed position or resolution but is still the same one: a fullscreen feed is fitted to the new
+/// bounds (fullscreen off, onto the display, fullscreen on); a windowed feed stays where it is.
+pub fn follow_display(m: &MonitorInfo) {
+    with_state(|s| {
+        if let Some(f) = &s.feed {
+            let w = f.window.window();
+            if w.is_fullscreen() {
+                w.set_fullscreen(false);
+                w.set_position(PhysicalPosition::new(m.rect[0], m.rect[1]));
+                w.set_fullscreen(true);
+            }
+        }
+    });
+}
+
 fn close(state: &State, persist: bool) {
     let mut s = state.borrow_mut();
     let was_open = s.feed.is_some();
