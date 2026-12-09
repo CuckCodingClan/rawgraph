@@ -684,7 +684,7 @@ pub fn clamp_view(extent: (f64, f64), view: (f64, f64)) -> Option<(f64, f64)> {
     let (lo, hi) = extent;
     let full = hi - lo;
     let span = view.1 - view.0;
-    if !(full > 0.0) || !(span > 0.0) || span >= full * 0.999 {
+    if !full.is_finite() || !span.is_finite() || full <= 0.0 || span <= 0.0 || span >= full * 0.999 {
         return None;
     }
     let start = view.0.clamp(lo, hi - span);
