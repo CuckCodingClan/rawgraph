@@ -216,7 +216,8 @@ export component RunExportWindow inherits Rectangle {
                                 spacing: 0.3rem;
                                 alignment: start;
                                 for name[i] in ["Selected image", "Filtered list", "All images"]: TextButton {
-                                    text: (ExportNodesState.scope == i ? "\u{2713} " : "") + name;
+                                    text: name;
+                                    on: ExportNodesState.scope == i;
                                     clicked => { ExportNodesState.scope-picked(i); }
                                 }
                             }

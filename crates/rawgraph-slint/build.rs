@@ -6,6 +6,34 @@ fn main() {
     let config = slint_build::CompilerConfiguration::new().embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
     slint_build::compile_with_config("ui/main.slint", config).unwrap();
     build_id();
+    windows_icon();
+}
+
+/// Application icon of the Windows executable (Explorer, shortcuts, pinned taskbar entry). The running
+/// window's icon is set in ui/main.slint. The `.rc` file is written to OUT_DIR with an absolute path to
+/// the ICO, so rc.exe (MSVC), windres (GNU) and llvm-rc all find it regardless of their working
+/// directory. The icon is cosmetic: without a resource compiler the build continues with a warning.
+fn windows_icon() {
+    // Built from components rather than "../.." so the path has no `..` and one separator style;
+    // not canonicalised, which on Windows yields `\\?\` paths resource compilers may reject.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent).expect("workspace root");
+    let ico = root.join("assets").join("branding").join("rawgraph.ico");
+    println!("cargo:rerun-if-changed={}", ico.display());
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    assert!(ico.is_file(), "{} is missing", ico.display());
+    // Resource scripts use C string escapes: double every backslash of the Windows path.
+    let ico = ico.to_str().expect("icon path is not UTF-8").replace('\\', "\\\\");
+    let rc = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("rawgraph-slint.rc");
+    std::fs::write(&rc, format!("1 ICON \"{ico}\"\n")).expect("cannot write rawgraph-slint.rc");
+    match embed_resource::compile_for(&rc, ["rawgraph-slint"], embed_resource::NONE) {
+        embed_resource::CompilationResult::Failed(why) => panic!("Windows icon resource: {why}"),
+        embed_resource::CompilationResult::NotAttempted(why) => {
+            println!("cargo:warning=rawgraph-slint.exe gets no file icon: {why}");
+        }
+        embed_resource::CompilationResult::Ok | embed_resource::CompilationResult::NotWindows => {}
+    }
 }
 
 /// Runs git in the crate folder. `safe.directory=*`: the checkout often lives on a network share owned by

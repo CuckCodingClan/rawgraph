@@ -53,3 +53,5 @@ tempfile = "3.27.0"
 
 [build-dependencies]
 slint-build = "=1.19.1"
+# Windows .exe file icon (build.rs): rc.exe on MSVC, windres / llvm-rc on GNU and cross builds.
+embed-resource = "3.0.12"

@@ -402,7 +402,7 @@ fn publish_view(g: &Graph, id: NodeId, image: ImageId) -> Option<(Vec<String>, V
     let mut actions = vec![Publish::Nothing];
     match def.published.iter().position(|p| p.node == id && p.param.is_none()) {
         Some(i) => {
-            labels.push("\u{2713} Whole node: unpublish".to_owned());
+            labels.push("Unpublish the whole node".to_owned());
             actions.push(Publish::Unpublish(i));
         }
         None => {
@@ -414,7 +414,7 @@ fn publish_view(g: &Graph, id: NodeId, image: ImageId) -> Option<(Vec<String>, V
     for s in n.param_specs().into_iter().filter(|s| !controls::hidden(n.kind, s.name, &choice)) {
         match g.published_index(group, id, s.name) {
             Some(i) => {
-                labels.push(format!("\u{2713} {}: unpublish", s.label));
+                labels.push(format!("Unpublish {}", s.label));
                 actions.push(Publish::Unpublish(i));
             }
             None => {
@@ -1239,7 +1239,8 @@ mod tests {
         g.publish_param(group, exp, "ev", None).unwrap();
         let (labels, actions) = publish_view(&g, exp, IMG).unwrap();
         let i = actions.iter().position(|a| matches!(a, Publish::Unpublish(_))).expect("ev is published");
-        assert!(labels[i].starts_with('\u{2713}'));
+        assert!(labels[i].starts_with("Unpublish "), "a published entry offers to unpublish it: {}", labels[i]);
+        assert!(labels.iter().all(|l| !l.contains('\u{2713}')), "no check-mark glyph (the UI font has none)");
         assert_eq!(labels.len(), actions.len());
         // A node outside every group has no publish list.
         let free = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
