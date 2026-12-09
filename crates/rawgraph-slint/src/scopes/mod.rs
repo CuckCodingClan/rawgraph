@@ -53,9 +53,6 @@ pub fn step_label(step: usize) -> String {
 /// Tooltip of the sampling label.
 pub const STEP_TIP: &str = "The scopes analyse the picture at the working resolution set in the scopes menu (Full = every pixel, Half = every 2nd, Quarter = every 4th). A visible Frequency scope always measures every pixel.";
 
-/// Text over dimmed scopes that belong to an image the viewer no longer shows.
-#[cfg(test)]
-pub const STALE_TEXT: &str = "Scopes of the last image shown";
 
 /// The scopes show another image than the viewer: `scoped` is the image of the last frame the
 /// scopes analysed, `shown` the one the viewer wants now. Nothing analysed yet, or no image in the
