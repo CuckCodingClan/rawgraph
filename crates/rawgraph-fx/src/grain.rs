@@ -221,7 +221,18 @@ pub fn grain(img: &mut ImageBuf, p: &GrainParams) {
     if w == 0 || h == 0 {
         return;
     }
-    let size = finite_or(p.size, 1.0).clamp(0.5, 4.0);
+    let ctx = context(p, w, amount);
+    if p.colour {
+        apply::<3>(img, &ctx);
+    } else {
+        apply::<1>(img, &ctx);
+    }
+}
+
+/// The sampling set-up shared by [`grain`] and [`grain_noise`] (`amount` only sets `k`).
+fn context(p: &GrainParams, w: usize, amount: f32) -> Ctx {
+    // 0.5..8 px (the old Grain node stopped at 4; the Generator's noise size goes to 8).
+    let size = finite_or(p.size, 1.0).clamp(0.5, 8.0);
     let rough = finite_or(p.roughness, 0.0).clamp(0.0, 100.0) / 100.0;
     let scale = finite_or(p.scale, 1.0).clamp(0.05, 1.0e4);
     let k = STRENGTH * amount / 100.0;
@@ -237,13 +248,93 @@ pub fn grain(img: &mut ImageBuf, p: &GrainParams) {
         inv_n *= comp;
         var *= comp * comp;
     }
+    Ctx { w, size, rough, scale, k, sub, step, inv_n, var, key: base_key }
+}
 
-    let ctx = Ctx { w, size, rough, scale, k, sub, step, inv_n, var, key: base_key };
-    if p.colour {
-        apply::<3>(img, &ctx);
-    } else {
-        apply::<1>(img, &ctx);
+/// The per-pixel noise of the grain: the exact field [`grain`] multiplies in (unit standard
+/// deviation, before `amount` and the tone weight), as RGBA f32 (`w * h * 4` values, alpha 1).
+/// With colour off the three channels hold the same noise, with colour on each has its own.
+/// `p.amount` is not used; `p.scale` is the full-resolution pixels per pixel, like in [`grain`].
+pub fn grain_noise(w: u32, h: u32, p: &GrainParams) -> Vec<f32> {
+    let (wu, hu) = (w as usize, h as usize);
+    if wu == 0 || hu == 0 {
+        return Vec::new();
     }
+    let Ctx { size, rough, scale, sub, step, inv_n, key, .. } = context(p, wu, 100.0);
+    let mut out = vec![1.0f32; wu * hu * 4];
+    out.par_chunks_exact_mut(wu * 4).enumerate().for_each(|(y, row)| {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let (fx, fy) = (x as f32 * scale, y as f32 * scale);
+            if p.colour {
+                let n = averaged::<3>(fx, fy, step, sub, size, rough, key);
+                for c in 0..3 {
+                    px[c] = n[c] * inv_n;
+                }
+            } else {
+                px[..3].fill(averaged::<1>(fx, fy, step, sub, size, rough, key)[0] * inv_n);
+            }
+        }
+    });
+    out
+}
+
+/// A noise field is stored in an image as `0.5 + n / NOISE_ENCODE` (`n` has unit deviation), so
+/// that "no noise" is mid grey and the values stay in a displayable range.
+pub const NOISE_ENCODE: f32 = 8.0;
+
+/// [`grain_noise`] encoded for an image channel (see [`NOISE_ENCODE`]).
+pub fn encode_noise(n: f32) -> f32 {
+    0.5 + n / NOISE_ENCODE
+}
+
+/// Film grain from an encoded noise layer (the Layer blend mode "Grain"): `placed` holds
+/// [`encode_noise`] values, `opacity` 0..1 is the grain amount (1 = amount 100). Same pixel rule as
+/// [`grain`]; the only difference is the variance used for the mean-preserving term, which is
+/// measured on the whole noise image here instead of on the fixed grid. Sizes must match.
+pub fn grain_merge(canvas: &mut ImageBuf, placed: &ImageBuf, opacity: f32) {
+    if canvas.width() != placed.width() || canvas.height() != placed.height() {
+        return;
+    }
+    let amount = finite_or(opacity, 1.0).clamp(0.0, 1.0);
+    if amount == 0.0 || canvas.width() == 0 || canvas.height() == 0 {
+        return;
+    }
+    let k = STRENGTH * amount;
+    let n_px = (canvas.width() as usize * canvas.height() as usize) as f64;
+    let (sum, sum2) = placed
+        .data()
+        .par_chunks_exact(4)
+        .map(|lp| {
+            let n = ((lp[0] - 0.5) * NOISE_ENCODE) as f64;
+            (n, n * n)
+        })
+        .reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let var = ((sum2 - sum * sum / n_px) / n_px).max(0.0) as f32;
+    let w = canvas.width() as usize;
+    canvas.data_mut().par_chunks_exact_mut(w * 4).zip(placed.data().par_chunks_exact(w * 4)).for_each(|(row, lrow)| {
+        for (px, lp) in row.chunks_exact_mut(4).zip(lrow.chunks_exact(4)) {
+            let (r, g, b) = (px[0], px[1], px[2]);
+            if !(r.is_finite() && g.is_finite() && b.is_finite()) || (r <= 0.0 && g <= 0.0 && b <= 0.0) {
+                continue;
+            }
+            let t = {
+                let yv = luma(r.max(0.0), g.max(0.0), b.max(0.0));
+                yv / (yv + 0.18)
+            };
+            let kw = k * lp[3].clamp(0.0, 1.0) * (0.2 + 0.8 * 4.0 * t * (1.0 - t));
+            let correction = 0.5 * kw * kw * var;
+            for (c, v) in px[..3].iter_mut().enumerate() {
+                if *v <= 0.0 {
+                    continue;
+                }
+                let n = (lp[c] - 0.5) * NOISE_ENCODE;
+                let out = ((*v + EPS) * (kw * n - correction).exp() - EPS).max(0.0);
+                if out.is_finite() {
+                    *v = out;
+                }
+            }
+        }
+    });
 }
 
 struct Ctx {
@@ -483,6 +574,50 @@ mod tests {
             }
             println!("grain {name}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0 / runs as f64);
         }
+    }
+
+    #[test]
+    fn grain_noise_is_the_field_grain_uses_and_grain_merge_reproduces_grain() {
+        let (w, h) = (96u32, 80u32);
+        for colour in [false, true] {
+            let p = GrainParams { amount: 60.0, size: 1.5, roughness: 40.0, colour, seed: 11, scale: 1.0 };
+            let base = flat(w, h, [0.3, 0.18, 0.05]);
+            let expected = with(p, base.clone());
+            // The noise field as a layer (encoded), merged with opacity = amount / 100.
+            let noise = grain_noise(w, h, &p);
+            assert_eq!(noise.len(), (w * h * 4) as usize);
+            let mut layer = ImageBuf::new(w, h);
+            for (o, n) in layer.data_mut().iter_mut().zip(&noise) {
+                *o = encode_noise(*n);
+            }
+            let mut got = base.clone();
+            grain_merge(&mut got, &layer, 0.6);
+            // The only difference is the variance of the mean-preserving term (whole image instead
+            // of a fixed grid); the field and the tone weight are the same.
+            let worst = got.data().iter().zip(expected.data()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 2e-3, "colour {colour}: worst difference {worst}");
+            if colour {
+                // Colour off would give the same noise in all channels; on it does not.
+                assert!(noise.chunks_exact(4).any(|n| n[0] != n[1]));
+            } else {
+                assert!(noise.chunks_exact(4).all(|n| n[0] == n[1] && n[1] == n[2]));
+            }
+        }
+        // Unit-ish deviation, zero mean, deterministic, other seed differs.
+        let p = GrainParams { amount: 1.0, ..GrainParams::default() };
+        let a = grain_noise(64, 64, &p);
+        assert_eq!(a, grain_noise(64, 64, &p));
+        assert_ne!(a, grain_noise(64, 64, &GrainParams { seed: 3, ..p }));
+        let v: Vec<f32> = a.chunks_exact(4).map(|n| n[0]).collect();
+        let (m, var) = mean_var(&v);
+        assert!(m.abs() < 0.15 && (0.6..1.4).contains(&var), "mean {m}, variance {var}");
+        assert!(grain_noise(0, 5, &p).is_empty());
+        // Opacity 0 and mismatched sizes change nothing.
+        let mut img = flat(8, 8, [0.2; 3]);
+        let same = img.clone();
+        grain_merge(&mut img, &flat(8, 8, [0.9; 3]), 0.0);
+        grain_merge(&mut img, &flat(4, 4, [0.9; 3]), 1.0);
+        assert_eq!(img.data(), same.data());
     }
 
     #[test]

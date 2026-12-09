@@ -559,7 +559,7 @@ fn layer_node_shape() {
             blend.kind,
             ParamKind::Choice(&[
                 "Normal", "Add", "Subtract", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "Difference",
-                "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion",
+                "Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Exclusion", "Grain Merge",
             ])
         );
         let op = k.param_spec(&format!("l{i}_opacity")).unwrap();

@@ -305,6 +305,8 @@ fn blend_channel(mode: BlendMode, b: f32, l: f32) -> f32 {
             let (b, l) = (m(b), m(l));
             b + l - 2.0 * b * l
         }
+        // Handled by `blend_layer` before the per-channel loop (needs the luminance of the base).
+        BlendMode::GrainMerge => b,
     }
 }
 
@@ -324,6 +326,10 @@ pub fn blend_layer(canvas: &mut ImageBuf, placed: &ImageBuf, blend: BlendMode, o
     }
     let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
     if opacity == 0.0 {
+        return;
+    }
+    if blend == BlendMode::GrainMerge {
+        crate::grain::grain_merge(canvas, placed, opacity);
         return;
     }
     let src = placed.data();

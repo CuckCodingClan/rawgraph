@@ -327,6 +327,13 @@ const GENERATOR_PARAMS: &[ParamSpec] = &[
     p("ramp_smoothness", "Ramp smoothness", "%", 0.0, 100.0, 100.0),
     toggle("ramp_dither", "Ramp dither", false),
     p("seed", "Noise seed", "", 0.0, 65535.0, 0.0),
+    // Noise type, style Grain (appended; "White" keeps every older Generator exactly as it was): the
+    // film-grain field of `rawgraph_fx::grain_noise`, laid out in full-resolution pixels.
+    choice("noise_style", "Noise style", &["White", "Grain"], 0),
+    p("noise_size", "Noise size", "px", 0.5, 8.0, 1.0),
+    p("noise_roughness", "Noise roughness", "", 0.0, 100.0, 50.0),
+    toggle("noise_colour", "Noise colour", false),
+    p("noise_seed", "Noise seed (grain)", "", 0.0, 65535.0, 0.0),
     p("cell_size", "Pattern cell size", "px", 1.0, 1024.0, 32.0),
     toggle("invert", "Invert pattern", false),
     choice("output", "Output", &["Display", "Data"], 0),

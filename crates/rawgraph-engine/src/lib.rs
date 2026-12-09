@@ -1717,7 +1717,7 @@ fn node_fingerprint_inner(
         // The strengths are scaled by the capture ISO, so it is part of the result.
         provider.capture(image).and_then(|c| c.iso).map(f32::to_bits).hash(&mut hasher);
     }
-    if node.kind == NodeKind::Grain {
+    if node.kind == NodeKind::Grain || is_grain_noise(node, image) {
         // The grain is laid out in full-resolution pixels: the ratio of the file to the proxy is part of the result.
         provider.revision(image).hash(&mut hasher);
         provider_full_size(provider, image).hash(&mut hasher);
@@ -2332,8 +2332,45 @@ fn depth_map(image: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError>
 /// Render a Generator independently of any source image or provider. Callers are
 /// responsible for assigning the generated image an identity and choosing dimensions.
 fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, height: u32) -> Result<Arc<ImageBuf>, EvalError> {
+    render_generator_scaled(node, image, width, height, 1.0)
+}
+
+/// Pixel limit of the grain noise field (the old Grain node had none; the field is f32 RGBA).
+const GRAIN_NOISE_MAX_PIXELS: u64 = 100_000_000;
+
+/// True for a Generator that makes the film-grain field (type Noise, style Grain).
+fn is_grain_noise(node: &rawgraph_core::Node, image: ImageId) -> bool {
+    node.kind == NodeKind::Generator && node.choice("type", image) == 1 && node.choice("noise_style", image) == 1
+}
+
+/// [`render_generator`] with the full-resolution pixels per image pixel (`grain_scale`, only used by
+/// the Grain noise style; 1 = full size). The Grain style fills the image with the encoded field of
+/// `fx::grain_noise` (`fx::encode_noise`), exactly the field the old Grain node used.
+fn render_generator_scaled(node: &rawgraph_core::Node, image: ImageId, width: u32, height: u32, grain_scale: f32) -> Result<Arc<ImageBuf>, EvalError> {
     use rawgraph_core::generator::{generate_with_ramp, Pattern};
     let param = |name: &str| node.param(name, image);
+    if is_grain_noise(node, image) {
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > GRAIN_NOISE_MAX_PIXELS {
+            return Err(EvalError::Provider("Generator: generator dimensions exceed limits".into()));
+        }
+        let params = fx::GrainParams {
+            amount: 100.0,
+            size: param("noise_size"),
+            roughness: param("noise_roughness"),
+            colour: node.toggle("noise_colour", image),
+            seed: param("noise_seed").round().clamp(0.0, fx::GRAIN_SEED_MAX as f32) as u32,
+            scale: grain_scale,
+        };
+        let noise = fx::grain_noise(width, height, &params);
+        let mut out = ImageBuf::new(width, height);
+        for (o, n) in out.data_mut().iter_mut().zip(noise) {
+            *o = fx::encode_noise(n);
+        }
+        for px in out.data_mut().chunks_exact_mut(4) {
+            px[3] = 1.0;
+        }
+        return Ok(Arc::new(out));
+    }
     let pattern = match node.choice("type", image) {
         1 => Pattern::Noise { seed: param("seed").round() as u32 },
         2 => Pattern::Checker { cell_size: (param("cell_size").round() as u32).max(1), invert: node.toggle("invert", image) },
@@ -2423,8 +2460,14 @@ fn compute(
                 };
                 return Ok(grayscale_rgba(fx::stroke_mask(width, height, strokes, false)));
             }
-            let generated = render_generator(node, image, width, height)?;
-            if node.choice("output", image) != 0 || env.control { return Ok(Value::Images(generated)); }
+            let grain_noise = is_grain_noise(node, image);
+            let scale = match (grain_noise, inputs.first().and_then(|v| v.as_ref())) {
+                (true, Some(Value::Images(src))) => grain_scale(provider, image, src),
+                _ => 1.0,
+            };
+            let generated = render_generator_scaled(node, image, width, height, scale)?;
+            // The grain field is data (an encoded noise layer), never a display picture.
+            if grain_noise || node.choice("output", image) != 0 || env.control { return Ok(Value::Images(generated)); }
             let inverse = InverseDisplayTransform::new(env.view_tone);
             Ok(modified(&generated, |out| {
                 for px in out.data_mut().as_chunks_mut::<4>().0.iter_mut() {
@@ -2863,6 +2906,31 @@ mod tests {
         for (actual, expected) in normals.pixel(2, 1).into_iter().zip(expected) {
             assert!((actual - expected).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn generator_grain_noise_is_exactly_the_old_grain_field() {
+        let mut graph = Graph::default();
+        let node = graph.add_node(NodeKind::Generator, [0.0; 2]);
+        for (name, v) in [("type", 1.0), ("noise_style", 1.0), ("noise_size", 2.0), ("noise_roughness", 30.0), ("noise_colour", 1.0), ("noise_seed", 9.0)] {
+            graph.node_mut(node).unwrap().set_param(name, ImageId(1), v);
+        }
+        let image = render_generator(graph.node(node).unwrap(), ImageId(1), 40, 30).unwrap();
+        let params = fx::GrainParams { amount: 100.0, size: 2.0, roughness: 30.0, colour: true, seed: 9, scale: 1.0 };
+        let field = fx::grain_noise(40, 30, &params);
+        for (px, n) in image.data().chunks_exact(4).zip(field.chunks_exact(4)) {
+            for c in 0..3 {
+                assert_eq!(px[c], fx::encode_noise(n[c]));
+            }
+            assert_eq!(px[3], 1.0);
+        }
+        // The white noise of older files is untouched (style 0).
+        graph.node_mut(node).unwrap().set_param("noise_style", ImageId(1), 0.0);
+        let white = render_generator(graph.node(node).unwrap(), ImageId(1), 4, 4).unwrap();
+        assert!(white.pixel(0, 0)[0] >= 0.0 && white.pixel(0, 0)[0] <= 1.0);
+        // Too large a field is refused instead of allocated.
+        graph.node_mut(node).unwrap().set_param("noise_style", ImageId(1), 1.0);
+        assert!(render_generator(graph.node(node).unwrap(), ImageId(1), 20_000, 20_000).is_err());
     }
 
     #[test]
