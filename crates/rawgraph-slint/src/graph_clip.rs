@@ -60,21 +60,34 @@ pub fn choose(system: Option<&str>, last_copy: Option<&str>, internal: Option<&S
     }
 }
 
+thread_local! {
+    /// One clipboard handle per (UI) thread, kept alive: on X11 / Wayland the copied text is served by
+    /// this process and would vanish with a dropped handle unless a clipboard manager takes it over.
+    static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> = const { std::cell::RefCell::new(None) };
+}
+
+fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> Option<R>) -> Option<R> {
+    if std::env::var_os("RAWGRAPH_NO_SYSTEM_CLIPBOARD").is_some() {
+        return None;
+    }
+    CLIPBOARD.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = arboard::Clipboard::new().ok();
+        }
+        f(slot.as_mut()?)
+    })
+}
+
 /// Puts `text` on the system clipboard; `false` when there is no clipboard (headless, Wayland without
 /// a data device): the caller then keeps the internal clip only.
 pub fn write(text: &str) -> bool {
-    if std::env::var_os("RAWGRAPH_NO_SYSTEM_CLIPBOARD").is_some() {
-        return false;
-    }
-    arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_owned())).is_ok()
+    with_clipboard(|c| c.set_text(text.to_owned()).ok()).is_some()
 }
 
 /// The system clipboard text, `None` when it cannot be read or holds no text.
 pub fn read() -> Option<String> {
-    if std::env::var_os("RAWGRAPH_NO_SYSTEM_CLIPBOARD").is_some() {
-        return None;
-    }
-    arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok())
+    with_clipboard(|c| c.get_text().ok())
 }
 
 #[cfg(test)]
