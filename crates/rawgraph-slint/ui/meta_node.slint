@@ -2,7 +2,7 @@ import { ListView, LineEdit } from "std-widgets.slint";
 import { Theme } from "types.slint";
 import { RgDropdown } from "dropdown.slint";
 import { RgSwitch, TextButton, CommitEdit } from "node_sections.slint";
-import { RgIcon, Icons } from "widgets.slint";
+import { RgIcon, Icons, CheckMark } from "widgets.slint";
 
 // Metadata node: every metadata field of the selected image's source file with include / exclude and
 // an editable value. Pure view; the rows and all rules come from src/meta_node.rs, every edit leaves
@@ -68,7 +68,8 @@ export component MetaNodeCard inherits Rectangle {
             alignment: start;
             Text { text: "Show:"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
             for name[i] in ["All", "Edited", "Excluded"]: TextButton {
-                text: (MetaNodeState.filter == i ? "\u{2713} " : "") + name;
+                text: name;
+                on: MetaNodeState.filter == i;
                 clicked => { MetaNodeState.set-filter(i); }
             }
         }
@@ -139,7 +140,7 @@ export component MetaNodeCard inherits Rectangle {
                             border-width: 1px;
                             border-color: Theme.dim;
                             background: r.excluded ? transparent : Theme.accent;
-                            Text { text: r.excluded ? "" : "\u{2713}"; color: Theme.bg; font-size: 0.8rem; horizontal-alignment: center; vertical-alignment: center; }
+                            if !r.excluded: CheckMark { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; tint: Theme.bg; stroke-width: 2px; }
                         }
                         TouchArea { clicked => { MetaNodeState.include-field(i, r.excluded); } }
                     }
