@@ -787,14 +787,16 @@ fn layer_all_combinations_behaves_like_match_and_is_reported() {
 fn capture_ev_delta_follows_layers_and_exports() {
     let mut g = Graph::new();
     let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-    let low = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
-    let high = g.add_node(NodeKind::CaptureEv, [0.0, 0.0]);
+    let low = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    let high = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
     let layer = g.add_node(NodeKind::Layer, [0.0, 0.0]);
     let export = g.add_node(NodeKind::Export, [0.0, 0.0]);
     g.connect(src, low, 0).unwrap();
     g.connect(src, high, 0).unwrap();
-    g.node_mut(low).unwrap().set_param("delta", id(1), 1.5);
-    g.node_mut(high).unwrap().set_param("delta", id(1), -2.0);
+    g.node_mut(low).unwrap().set_param("ev_mode", id(1), 1.0);
+    g.node_mut(high).unwrap().set_param("ev_mode", id(1), 1.0);
+    g.node_mut(low).unwrap().set_param("ev", id(1), 1.5);
+    g.node_mut(high).unwrap().set_param("ev", id(1), -2.0);
     assert_eq!(g.capture_ev_delta(layer, id(1)), 0.0, "nothing connected");
     g.add_layer(layer).unwrap();
     g.add_layer(layer).unwrap();
@@ -814,10 +816,10 @@ fn capture_ev_delta_follows_layers_and_exports() {
 fn develop_is_raw_stage_only() {
     let d = NodeKind::Develop;
     let names: Vec<&str> = d.params().iter().map(|s| s.name).collect();
-    assert_eq!(names, ["wb", "temperature", "tint"]);
-    let presence: Vec<&str> = NodeKind::Saturation.params().iter().map(|s| s.name).collect();
-    assert_eq!(presence, ["vibrance", "amount"]);
-    assert_eq!(NodeKind::Saturation.label(), "Presence");
+    assert_eq!(names, ["wb", "temperature", "tint", "wb_relative", "shift_temp", "shift_tint"]);
+    let presence: Vec<&str> = NodeKind::HueSaturation.params().iter().map(|s| s.name).collect();
+    assert_eq!(&presence[..2], ["vibrance", "saturation"]);
+    assert_eq!(NodeKind::HueSaturation.label(), "Colour");
 }
 
 // ---------------------------------------------------------------------------
@@ -1009,7 +1011,7 @@ fn lens_auto_usable_needs_an_uncropped_path_to_a_source() {
     for chain in [
         vec![],
         vec![NodeKind::Develop],
-        vec![NodeKind::Exposure, NodeKind::Saturation, NodeKind::Blur],
+        vec![NodeKind::Exposure, NodeKind::HueSaturation, NodeKind::Blur],
         vec![NodeKind::MetadataFilter, NodeKind::MetadataSplit, NodeKind::Merge],
         vec![NodeKind::Vignette, NodeKind::Sharpen, NodeKind::Clarity, NodeKind::PointCurve],
     ] {
@@ -1019,7 +1021,7 @@ fn lens_auto_usable_needs_an_uncropped_path_to_a_source() {
     // A crop or rotation anywhere upstream breaks it, so does another lens correction or a layer.
     for chain in [
         vec![NodeKind::Transform],
-        vec![NodeKind::Exposure, NodeKind::Transform, NodeKind::Saturation],
+        vec![NodeKind::Exposure, NodeKind::Transform, NodeKind::HueSaturation],
         vec![NodeKind::LensManual],
         vec![NodeKind::Develop, NodeKind::LensManual, NodeKind::Exposure],
         vec![NodeKind::Layer],
@@ -1707,7 +1709,7 @@ fn new_kinds_are_in_every_list_and_round_trip() {
     for kind in [NodeKind::Layer, NodeKind::Export] {
         assert!(NodeKind::ALL.contains(&kind));
     }
-    assert_eq!(NodeKind::ALL.len(), 42);
+    assert_eq!(NodeKind::ALL.len(), 37);
     let mut seen = std::collections::HashSet::new();
     for kind in NodeKind::ALL {
         assert!(seen.insert(kind), "{kind:?} listed twice");

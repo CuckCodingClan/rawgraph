@@ -23,6 +23,7 @@ export global ControlsState {
     in property <string> source-count;
     in property <bool> source-has-folder;
     in property <bool> source-recursive;
+    in property <int> source-order;
     in property <string> note;
     // Line above the parameters (Merge rule, Lens status).
     in property <string> extra-note;
@@ -33,6 +34,7 @@ export global ControlsState {
     in property <string> file-manager: "file manager";
     callback source-clear();
     callback source-set-recursive(bool);
+    callback source-set-order(int);
     // LUT node.
     in property <bool> lut-shown;
     in property <string> lut-file;
@@ -111,6 +113,8 @@ export global ControlsState {
     callback capture-ev-text(string);
     // White Balance node: the mode icon row (slot = position in the row, see controls::WB_SLOTS).
     in property <bool> wb-shown;
+    in property <bool> wb-relative;
+    callback wb-relative-picked(bool);
     in property <int> wb-slot;
     in property <[string]> wb-tips;
     callback wb-pick(int);
@@ -198,6 +202,16 @@ component SourceCard inherits Rectangle {
             RgSwitch {
                 checked: ControlsState.source-recursive;
                 toggled(on) => { ControlsState.source-set-recursive(on); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.7rem;
+            Text { text: "Order"; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; }
+            RgDropdown {
+                horizontal-stretch: 1;
+                choices: ["File name", "Capture time"];
+                current: ControlsState.source-order;
+                picked(index) => { ControlsState.source-set-order(index); }
             }
         }
     }
@@ -394,8 +408,21 @@ export component Controls inherits Rectangle {
                 }
                 if ControlsState.wb-shown && !root.group-shown: WbCard {
                     slot: ControlsState.wb-slot;
+                    relative: ControlsState.wb-relative;
+                    relative-picked(v) => { ControlsState.wb-relative-picked(v); }
                     tips: ControlsState.wb-tips;
                     pick(i) => { ControlsState.wb-pick(i); }
+                }
+                if EditorState.kind == 1 && !root.group-shown: Rectangle {
+                    height: 1.5rem;
+                    background: Theme.bg;
+                    HorizontalLayout {
+                        for name[i] in ["Points", "Parametric"]: Rectangle {
+                            background: EditorState.curve-mode == i ? Theme.line : transparent;
+                            Text { text: name; color: EditorState.curve-mode == i ? Theme.text : Theme.dim; horizontal-alignment: center; vertical-alignment: center; }
+                            TouchArea { clicked => { EditorState.curve-mode-picked(i); } }
+                        }
+                    }
                 }
                 for p[i] in root.params: ParamView {
                     p: p;
@@ -467,7 +494,7 @@ export component Controls inherits Rectangle {
                 if ExportNodesState.card-shown && ExportNodesState.card-output != "": Text { text: ExportNodesState.card-output; color: Theme.dim; font-size: 0.85rem; overflow: elide; }
                 if ExportNodesState.card-shown: ExportCard { }
                 if TimelapseState.card-shown && !root.group-shown: TimelapseCard { }
-                if EditorState.kind == 1 && !root.group-shown: CurveEditor { side: min(root.width - 2rem, 22rem); }
+                if EditorState.kind == 1 && EditorState.curve-mode == 0 && !root.group-shown: CurveEditor { side: min(root.width - 2rem, 22rem); }
                 if EditorState.kind == 2: GradientEditor { }
                 if ControlsState.note != "": Text { text: ControlsState.note; color: Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
             }

@@ -440,6 +440,10 @@ impl App {
         let mut rows = Vec::new();
         let mut wheel = None;
         for s in n.param_specs().into_iter().filter(|s| !controls::hidden(kind, s.name, &choice) && !controls::section_param(kind, s.name)) {
+            if kind == NodeKind::Develop {
+                let relative = shown.toggle("wb_relative", image);
+                if (relative && matches!(s.name, "temperature" | "tint")) || (!relative && matches!(s.name, "shift_temp" | "shift_tint")) { continue; }
+            }
             // Lift / Gamma / Gain: a heading (tint swatch, Reset) in front of each group.
             if kind == NodeKind::ColorWheels {
                 if let Some((title, prefix)) = controls::wheel_of(s.name).filter(|(_, p)| wheel != Some(*p)) {

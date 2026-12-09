@@ -239,7 +239,31 @@ fn write_all(
 /// Writes the project's current state (its own revision and history). An
 /// existing file of the same project and the current schema is updated in
 /// place (only what differs); anything else is written as a whole new file.
+pub(crate) fn backup_graph_upgrade(project: &Project, path: &Path) -> Result<(), ProjectError> {
+    if !project.needs_upgrade() || !path.is_file() { return Ok(()); }
+    let disk = load(path)?;
+    if disk.uuid != project.uuid || disk.saved_format != project.saved_format { return Ok(()); }
+    let mut index = 1u32;
+    loop {
+        let mut name = path.as_os_str().to_owned();
+        if index == 1 { name.push(format!(".v{}.backup", project.saved_format)); }
+        else { name.push(format!(".v{}.{}.backup", project.saved_format, index)); }
+        let target = PathBuf::from(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+            Ok(mut out) => {
+                let mut input = std::fs::File::open(path).map_err(|e| ProjectError::Io(e.to_string()))?;
+                std::io::copy(&mut input, &mut out).map_err(|e| ProjectError::Io(e.to_string()))?;
+                out.sync_all().map_err(|e| ProjectError::Io(e.to_string()))?;
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => index = index.checked_add(1).ok_or_else(|| ProjectError::Io("too many backups".into()))?,
+            Err(e) => return Err(ProjectError::Io(e.to_string())),
+        }
+    }
+}
+
 pub(crate) fn save(project: &Project, path: &Path) -> Result<(), ProjectError> {
+    backup_graph_upgrade(project, path)?;
     if path.is_file() && crate::writemode::write_mode(path).mode == crate::writemode::WriteMode::InPlace {
         let own = (project.revision, project.history.clone());
         if let InPlace::Written { .. } = update_in_place(project, path, &mut |_| Ok(own.clone()))? {
@@ -548,7 +572,8 @@ fn read_current(conn: &Connection) -> Result<Project, ProjectError> {
         .optional()
         .map_err(db_err)?
         .ok_or_else(|| ProjectError::Corrupt("missing graph".into()))?;
-    let (graph, migration_notes) = Graph::from_json_repaired(&graph_json).map_err(|e| ProjectError::Corrupt(e.to_string()))?;
+    let saved_format = crate::graph_format(&graph_json);
+    let (graph, migration_notes) = Graph::from_json_repaired(&graph_json).map_err(crate::graph_error)?;
 
     let mut stmt = conn
         .prepare(
@@ -685,6 +710,7 @@ fn read_current(conn: &Connection) -> Result<Project, ProjectError> {
         folders,
         migrated_from: None,
         migration_notes,
+        saved_format,
         scan_threads: crate::DEFAULT_SCAN_THREADS,
         last_write: None,
     })

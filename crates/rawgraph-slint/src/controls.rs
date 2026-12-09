@@ -25,7 +25,7 @@ pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> boo
         // Only the Motion kernel has a direction.
         NodeKind::Blur => name == "angle" && choice("kernel") != 3,
         // The tabs of the curves editor choose the channel.
-        NodeKind::PointCurve => name == "channel",
+        NodeKind::PointCurve => matches!(name, "channel" | "curve_mode") || (choice("curve_mode") == 0 && matches!(name, "shadows" | "darks" | "lights" | "highlights")),
         // Quality, WebP lossless, long edge / percent and the colour space follow the format and size.
         NodeKind::Export => crate::export_nodes::param_hidden(name, choice),
         _ => false,
@@ -54,7 +54,7 @@ fn generator_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
 /// individual as a whole), and not for a Source, Merge or Live Capture, whose settings are
 /// collection-level.
 pub fn mode_switch_shown(kind: NodeKind, in_group: bool) -> bool {
-    !in_group && !matches!(kind, NodeKind::Source | NodeKind::TimelapseSource | NodeKind::Timelapse | NodeKind::Merge | NodeKind::LiveCapture | NodeKind::VirtualWebcam)
+    !in_group && !matches!(kind, NodeKind::Source | NodeKind::Timelapse | NodeKind::Merge | NodeKind::LiveCapture | NodeKind::VirtualWebcam)
 }
 
 /// The line under the mode switch while a node is Individual; empty in All mode.
@@ -243,7 +243,7 @@ impl Gestures {
 pub fn has_own_section(kind: NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::Source | NodeKind::TimelapseSource | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::CaptureEv | NodeKind::Export | NodeKind::Timelapse
+        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::Exposure | NodeKind::Export | NodeKind::Timelapse
     )
 }
 
@@ -264,10 +264,10 @@ pub fn note(kind: NodeKind) -> Option<&'static str> {
 /// stack. (Group Controls keep the generic rows of a published node.)
 pub fn section_param(kind: NodeKind, name: &str) -> bool {
     match kind {
-        NodeKind::Source | NodeKind::TimelapseSource => name == "subfolders",
+        NodeKind::Source => name == "subfolders" || name == "order",
         NodeKind::Layer => name == "mode" || layer_of_param(name).is_some(),
         // The White Balance mode is the icon row of the node's card; Temperature and Tint stay rows.
-        NodeKind::Develop => name == "wb",
+        NodeKind::Develop => matches!(name, "wb" | "wb_relative"),
         _ => false,
     }
 }
@@ -706,6 +706,7 @@ mod tests {
     #[test]
     fn section_params_are_left_out_of_the_generic_rows() {
         assert!(section_param(NodeKind::Source, "subfolders"));
+        assert!(section_param(NodeKind::Source, "order"));
         assert!(section_param(NodeKind::Layer, "mode"));
         assert!(section_param(NodeKind::Layer, "l3_blend"));
         assert!(!section_param(NodeKind::Exposure, "ev"));

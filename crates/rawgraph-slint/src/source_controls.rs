@@ -113,6 +113,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
             s.set_source_count(v.count.into());
             s.set_source_has_folder(v.has_folder);
             s.set_source_recursive(app.graph().zip(app.node).and_then(|(g, id)| g.node(id)).is_some_and(folder_of_recursive));
+            s.set_source_order(app.graph().zip(app.node).and_then(|(g, id)| g.node(id)).map_or(0, |n| { let mut n = n.clone(); n.mode = rawgraph_core::Mode::All; n.choice("order", rawgraph_core::ImageId(0)) as i32 }));
         }
         None => s.set_source_shown(false),
     }

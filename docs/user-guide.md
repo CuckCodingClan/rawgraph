@@ -113,7 +113,7 @@ the CPU for that frame; the status bar then says why.
 
 | Node | On the GPU | Notes |
 | --- | --- | --- |
-| Capture EV, Exposure, White Balance, Saturation, Contrast, Highlights / Shadows, Color Wheels, Tone Curve, Curves (all channels), Hue / Saturation, Vignette, Black & White | pointwise tail, fused into **one pass** | without a connected control map |
+| Exposure, White Balance, Saturation, Contrast, Highlights / Shadows, Color Wheels, Tone Curve, Curves (all channels), Hue / Saturation, Vignette, Black & White | pointwise tail, fused into **one pass** | without a connected control map |
 | Develop (exposure, contrast, vibrance, saturation, Legacy tone, white/black, dynamic) | pointwise tail | the base part (white balance) is the cached CPU base |
 | Develop **Lights / Shadows / White / Black** (non-Legacy local tone) | neighbourhood node | the 512 px guided-filter grid is estimated on the CPU from the base with the exposure gain applied, cached by an id (16 grids, kept across images and also estimated for the neighbours that are preloaded) and uploaded once; the per-pixel part runs on the GPU. Dragging Lights, Shadows, White, Black, Contrast or Saturation re-runs the GPU chain but not the CPU estimate; changing Exposure or the base re-estimates the grid |
 | Filter: Gaussian and Box, low and high pass | neighbourhood node | separable passes; radii from 16 px on use the same box-downscaled approximation as the CPU |
@@ -567,10 +567,9 @@ The viewer's "ACES 2.0" tone is the ACES 2.0 SDR Output Transform (100 nit, Rec.
 Two nodes turn a folder of interval shots into a timelapse sequence. They only prepare the sequence and
 the edits; there is no video export yet.
 
-**Timelapse Source** works like Source (same folder choice, same "Include subfolders" option) but lists
-its images in capture-time order. **Timelapse** takes one input, which must come from a Timelapse Source
-(directly or through other nodes); anything else is reported as a problem on the node. Put the edit
-nodes (Exposure, White Balance, ...) behind it.
+**Source** offers an Order choice: File name (default) or Capture time. **Timelapse** accepts any
+image collection and always sorts it by capture time, with missing times last and image IDs breaking ties.
+Put the edit nodes (Exposure, White Balance, ...) behind it.
 
 What the Timelapse node does:
 

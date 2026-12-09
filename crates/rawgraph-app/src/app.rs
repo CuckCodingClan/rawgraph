@@ -2522,7 +2522,7 @@ impl App {
                 let image = self.session.current_image();
                 let g = &mut self.session.project.graph;
                 let exp = g.nodes().find(|n| n.kind == NodeKind::Exposure).map(|n| n.id);
-                let sat = g.nodes().find(|n| n.kind == NodeKind::Saturation).map(|n| n.id);
+                let sat = g.nodes().find(|n| n.kind == NodeKind::HueSaturation).map(|n| n.id);
                 let out = g.nodes().find(|n| n.kind == NodeKind::Output).map(|n| n.id);
                 if let (Some(exp), Some(sat), Some(out)) = (exp, sat, out) {
                     let brush = g.add_node(NodeKind::Draw, [0.0, 300.0]);
@@ -2675,7 +2675,7 @@ impl App {
             }
             let kind = match phase {
                 BenchPhase::Develop | BenchPhase::DevelopExposure | BenchPhase::DevelopContrast | BenchPhase::DevelopLights => Some(NodeKind::Develop),
-                BenchPhase::ToneCurve => Some(NodeKind::ToneCurve),
+                BenchPhase::ToneCurve => Some(NodeKind::PointCurve),
                 BenchPhase::CurveDrag => Some(NodeKind::PointCurve),
                 BenchPhase::HueSat => Some(NodeKind::HueSaturation),
                 BenchPhase::FilterRadius => Some(NodeKind::Blur),
@@ -2760,10 +2760,12 @@ impl App {
                 n.set_param("contrast", image, -0.3 + 0.6 * t);
             }
             BenchPhase::ToneCurve => {
+                n.set_param("curve_mode", image, 1.0);
                 n.set_param("shadows", image, -0.4 + 0.8 * t);
                 n.set_param("highlights", image, 0.4 - 0.8 * t);
             }
             BenchPhase::CurveDrag => {
+                n.set_param("curve_mode", image, 0.0);
                 let pts = vec![[0.0, 0.0], [0.25, 0.2 + 0.1 * t], [0.6, 0.55 + 0.3 * t], [1.0, 1.0]];
                 n.set_data(image, Some(rawgraph_core::NodeData::Curve(pts)));
             }
@@ -4077,7 +4079,7 @@ pub fn apply_cli_state(session: &mut Session, cli: &Cli) {
         let up = crate::develop::upstream_delta(&session.project.graph, id, image);
         let delta = crate::develop::delta_for_absolute(ev, up, target);
         if let Some(n) = session.project.graph.node_mut(id) {
-            n.set_param("delta", image, delta);
+            if n.kind == rawgraph_core::NodeKind::Exposure && n.choice("ev_mode", image) == 1 { n.set_param("ev", image, delta); }
         }
     }
     if let Some(n) = cli.select_node {
@@ -5088,7 +5090,7 @@ mod tests {
         let id = s.node_by_index(3).unwrap();
         s.project.graph.node_mut(id).unwrap().pos = [999.0, 999.0];
         assert!(a == key(&s, out, None, None), "moving a node must not trigger a render");
-        s.project.graph.node_mut(id).unwrap().set_param("temp", ImageId(1), 20.0);
+        s.project.graph.node_mut(id).unwrap().set_param("shift_temp", ImageId(1), 20.0);
         assert!(a != key(&s, out, None, None), "a parameter change must");
         let b = key(&s, out, None, None);
         s.provider.set_preview_size(1280);

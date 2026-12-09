@@ -242,7 +242,7 @@ fn handles_need_the_node_selected_and_in_the_viewed_chain() {
     assert!(!v.painted_handles());
     // Selected, but the viewer is pinned to a node outside its chain.
     v.s.selected_node = Some(v.node);
-    let other = v.s.project.graph.nodes().find(|n| n.kind == NodeKind::Saturation).unwrap().id;
+    let other = v.s.project.graph.nodes().find(|n| n.kind == NodeKind::HueSaturation).unwrap().id;
     v.s.viewed_node = Some(other);
     v.set_frame(other);
     v.frame(vec![]);
@@ -250,7 +250,7 @@ fn handles_need_the_node_selected_and_in_the_viewed_chain() {
     assert_eq!(v.s.project.graph, before, "a pinned unrelated stage shows no handles");
     assert!(node_frame(&v.s, v.node, [FRAME_W, FRAME_H], Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0))).is_none());
     // Downstream through a non-geometry node: handles work on the viewed picture.
-    let sat = v.s.project.graph.add_node(NodeKind::Saturation, [0.0, 0.0]);
+    let sat = v.s.project.graph.add_node(NodeKind::HueSaturation, [0.0, 0.0]);
     v.s.project.graph.connect(v.node, sat, 0).unwrap();
     v.s.viewed_node = Some(sat);
     v.set_frame(sat);
@@ -425,11 +425,12 @@ fn handles_map_through_a_downstream_crop() {
 /// Source -> tinting White Balance -> `kind`; the picked node sees a warm, green grey wedge.
 fn tinted_input(g: &mut Graph, kind: NodeKind) -> NodeId {
     let src = g.nodes().find(|n| n.kind == NodeKind::Source).unwrap().id;
-    let tint = g.add_node(NodeKind::WhiteBalance, [0.0, 0.0]);
+    let tint = g.add_node(NodeKind::Develop, [0.0, 0.0]);
     g.connect(src, tint, 0).unwrap();
     let n = g.node_mut(tint).unwrap();
-    n.set_param("temp", IMG, 40.0);
-    n.set_param("tint", IMG, -30.0);
+    n.set_param("wb_relative", IMG, 1.0);
+    n.set_param("shift_temp", IMG, 40.0);
+    n.set_param("shift_tint", IMG, -30.0);
     let node = g.add_node(kind, [0.0, 0.0]);
     g.connect(tint, node, 0).unwrap();
     node
@@ -446,14 +447,16 @@ fn neutral(c: [f32; 3], tol: f32) -> bool {
 fn white_balance_picker_neutralises_the_node_input() {
     let s = crate::session::tests::demo_session();
     let mut ev = Evaluator::new();
-    for (kind, tol) in [(NodeKind::WhiteBalance, 0.01), (NodeKind::Develop, 0.02)] {
+    for (relative, tol) in [(true, 0.01), (false, 0.02)] {
+        let kind = NodeKind::Develop;
         let mut g = s.project.graph.clone();
         let node = tinted_input(&mut g, kind);
+        g.node_mut(node).unwrap().set_param("wb_relative", IMG, if relative { 1.0 } else { 0.0 });
         let Value::Images(before) = ev.eval(&g, node, IMG, s.provider.as_ref(), &CancelToken::new()).unwrap();
         assert!(!neutral(sample_patch(&before, GREY), 0.03), "the input is tinted");
         let (values, note) = pick_values(&g, s.provider.as_ref(), rawgraph_scopes::ToneMap::Aces2, node, IMG, GREY, &CancelToken::new()).unwrap();
         assert!(note.is_none(), "{note:?}");
-        if kind == NodeKind::Develop {
+        if !relative {
             assert_eq!(values[0], ("wb", 1.0), "Develop switches to Custom");
         }
         for (name, v) in &values {
@@ -464,15 +467,16 @@ fn white_balance_picker_neutralises_the_node_input() {
         assert!(neutral(c, tol), "{kind:?}: picked area is neutral: {c:?} ({values:?})");
     }
     // A colour without one of the channels cannot be balanced: an error, nothing set.
-    let wb = s.project.graph.nodes().find(|n| n.kind == NodeKind::WhiteBalance).unwrap().id;
+    let wb = s.project.graph.nodes().find(|n| n.kind == NodeKind::Develop).unwrap().id;
     assert!(pick_values(&s.project.graph, s.provider.as_ref(), rawgraph_scopes::ToneMap::Aces2, wb, IMG, [0.3, 0.3], &CancelToken::new()).is_err(), "pure cyan bar");
 }
 
 #[test]
 fn the_picker_click_applies_one_undo_step_and_disarms() {
-    let mut v = View::new(NodeKind::WhiteBalance);
+    let mut v = View::new(NodeKind::Develop);
     v.s.project.graph.remove_node(v.node);
-    v.node = tinted_input(&mut v.s.project.graph, NodeKind::WhiteBalance);
+    v.node = tinted_input(&mut v.s.project.graph, NodeKind::Develop);
+    v.s.project.graph.node_mut(v.node).unwrap().set_param("wb_relative", IMG, 1.0);
     v.s.selected_node = Some(v.node);
     v.history = History::new(&v.s.project.graph);
     v.set_frame(v.node);
@@ -503,7 +507,7 @@ fn the_picker_click_applies_one_undo_step_and_disarms() {
     v.frame(vec![]);
     assert!(!v.tools.handles.pick_pending());
     assert!(v.s.wb_pick.is_none(), "one pick, then the picker is off");
-    assert!((v.param("temp") + 40.0).abs() < 8.0, "undoes the warm shift: {}", v.param("temp"));
+    assert!((v.param("shift_temp") + 40.0).abs() < 8.0, "undoes the warm shift: {}", v.param("shift_temp"));
     assert_eq!(v.steps, 1);
     let Value::Images(committed) = Evaluator::new().eval(&v.s.project.graph, v.node, IMG, v.s.provider.as_ref(), &CancelToken::new()).unwrap();
     assert_eq!(hover_colour, sample_patch(&committed, GREY));

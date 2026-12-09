@@ -893,6 +893,28 @@ fn a_project_with_an_old_mask_graph_opens_migrated_and_saves_format_3() {
 }
 
 #[test]
+fn old_graph_file_is_backed_up_before_commit() {
+    let t = Tmp::new();
+    let file = t.path("upgrade.rawgraph");
+    Project::new().save(&file).unwrap();
+    let old = rawgraph_core::GRAPH_FORMAT_VERSION - 1;
+    {
+        let conn = rusqlite::Connection::open(&file).unwrap();
+        let json: String = conn.query_row("SELECT json FROM graph WHERE id=1", [], |r| r.get(0)).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value["format_version"] = old.into();
+        conn.execute("UPDATE graph SET json=?1 WHERE id=1", [value.to_string()]).unwrap();
+    }
+    let original = std::fs::read(&file).unwrap();
+    let mut p = Project::load(&file).unwrap();
+    assert!(p.needs_upgrade());
+    p.commit(&file, "upgrade").unwrap();
+    assert!(!p.needs_upgrade());
+    let backup = t.path(&format!("upgrade.rawgraph.v{old}.backup"));
+    assert_eq!(std::fs::read(backup).unwrap(), original);
+}
+
+#[test]
 fn migration_notes_of_an_old_graph_reach_the_project_and_its_history() {
     let t = Tmp::new();
     let file = t.path("notes.rawgraph");

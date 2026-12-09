@@ -982,7 +982,7 @@ fn drop_action(hit: Option<NodeKind>, is_dir: bool) -> DropAction {
         return DropAction::Ignore;
     }
     match hit {
-        Some(NodeKind::Source | NodeKind::TimelapseSource) => DropAction::SetSourceFolder,
+        Some(NodeKind::Source) => DropAction::SetSourceFolder,
         // On any other node (or a drop placed at the canvas centre over one): a new Source, never
         // a silently ignored drop.
         _ => DropAction::NewSource,
