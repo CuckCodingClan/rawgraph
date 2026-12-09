@@ -179,7 +179,7 @@ fn settings_from_spec_maps_every_field() {
     let node = r.g.node(r.exp).expect("node");
     let s = settings_from_spec(&export_spec(node, A), DisplayTransform::default());
     assert_eq!(s.format, ExportFormat::Avif { quality: 55 });
-    assert_eq!((s.long_edge, s.percent), (None, Some(25.0)));
+    assert_eq!((s.size, s.enlarge), (ExportSize::Percent(25.0), false));
     assert_eq!((s.space, s.embed_profile, s.on_conflict), (OutputSpace::DisplayP3, false, OnConflict::Rename));
     assert!(s.meta.gps && !s.meta.software && s.meta.camera && s.meta.exposure && s.meta.date && s.meta.author);
     assert_eq!(s.name_template, "{name}_x");
@@ -199,7 +199,7 @@ fn settings_from_spec_maps_every_field() {
     let node = r.g.node(r.exp).expect("node");
     let s = settings_from_spec(&export_spec(node, A), DisplayTransform::default());
     assert_eq!(s.format, ExportFormat::Tiff16);
-    assert_eq!((s.long_edge, s.percent), (Some(640), None));
+    assert_eq!(s.size, ExportSize::LongEdge(640));
     assert_eq!((s.artist, s.copyright, s.description), (None, None, None));
 
     // Everything switched off means no metadata block at all.
@@ -297,8 +297,32 @@ fn sizes_long_edge_percent_and_original() {
     assert_eq!(dims(&r), (40, 30));
     r.p("percent", 1.0);
     assert_eq!(dims(&r), (1, 1));
+    r.p("percent", 200.0);
+    assert_eq!(dims(&r), (40, 30), "percent above 100 does not enlarge by default");
+    r.p("enlarge", 1.0);
+    assert_eq!(dims(&r), (80, 60));
+    r.p("size", 1.0);
+    r.p("long_edge", 400.0);
+    assert_eq!(dims(&r), (400, 300), "enlarging on");
+    r.p("enlarge", 0.0);
+    r.p("size", 3.0);
+    r.p("short_edge", 16.0);
+    assert_eq!(dims(&r), (21, 16));
+    r.p("size", 4.0);
+    r.p("width", 20.0);
+    assert_eq!(dims(&r), (20, 15));
+    r.p("size", 5.0);
+    r.p("height", 18.0);
+    assert_eq!(dims(&r), (24, 18));
+    r.p("size", 6.0);
+    r.p("fit_width", 20.0);
+    r.p("fit_height", 100.0);
+    assert_eq!(dims(&r), (20, 15));
+    r.p("size", 7.0);
+    r.p("megapixels", 0.01);
+    assert_eq!(dims(&r), (40, 30), "0.01 MP is 10000 px, above the 1200 px picture: not enlarged");
 
-    // `long_edge` wins over `percent` when both are set in the settings.
+    // A size rule is applied as given in the settings.
     let t = TempDir::new();
     let src = t.path("src/a.png");
     write_rgb(&src, 40, 30, [90, 90, 90]);
@@ -309,12 +333,14 @@ fn sizes_long_edge_percent_and_original() {
     let st = ExportSettings {
         out_dir: t.path("out"),
         format: ExportFormat::Png,
-        long_edge: Some(10),
-        percent: Some(50.0),
+        size: ExportSize::LongEdge(10),
         ..Default::default()
     };
-    let rep = export(&g, o, &[item(1, src)], &st, &CancelToken::new(), &mut |_| {}).expect("export");
+    let rep = export(&g, o, &[item(1, src.clone())], &st, &CancelToken::new(), &mut |_| {}).expect("export");
     assert!(matches!(rep.items[0].1, ItemStatus::Written { width: 10, height: 8, .. }), "{:?}", rep.items[0].1);
+    let st = ExportSettings { out_dir: t.path("out2"), size: ExportSize::Width(80), enlarge: true, ..st };
+    let rep = export(&g, o, &[item(1, src)], &st, &CancelToken::new(), &mut |_| {}).expect("export");
+    assert!(matches!(rep.items[0].1, ItemStatus::Written { width: 80, height: 60, .. }), "{:?}", rep.items[0].1);
 }
 
 // ------------------------------------------------------------------------------ colour
