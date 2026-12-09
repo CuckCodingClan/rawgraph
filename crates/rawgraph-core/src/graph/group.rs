@@ -1576,6 +1576,12 @@ impl MacroFile {
     pub fn node_count(&self) -> usize {
         self.group.node_count()
     }
+
+    /// The macro's sub-graph as JSON (node 0 is the group box), for the file migration that
+    /// splices a preset into an old document.
+    pub(crate) fn subgraph_value(&self) -> serde_json::Value {
+        serde_json::to_value(&self.group).unwrap_or(serde_json::Value::Null)
+    }
 }
 
 /// Construct the built-in Develop macro from the same reusable nodes users can add themselves.

@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde_json::{json, Map, Value};
 
 use crate::color::AP1_LUMA;
-use crate::graph::{GraphError, GRAPH_FORMAT_VERSION, SUBGRAPH_FORMAT_VERSION};
+use crate::graph::{grain_preset, vignette_preset, GraphError, NodeKind, ValueMap, GRAPH_FORMAT_VERSION, SUBGRAPH_FORMAT_VERSION};
 
 /// First graph / sub-graph format without the old mask nodes and ports.
 const MASK_FREE_GRAPH_FORMAT: u64 = 3;
@@ -76,9 +76,354 @@ fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
     notes.extend(catalog_colour(obj));
     notes.extend(catalog_white_balance(obj));
     notes.extend(catalog_source(obj));
+    notes.extend(catalog_vignette_grain(obj));
     obj.insert("format_version".into(), json!(current));
     notes
 }
+
+// ===== Vignette and Grain become preset groups ================================================
+// `NodeKind::Vignette` and `NodeKind::Grain` no longer exist. Each old node becomes the built-in
+// preset group (`vignette_preset` / `grain_preset`) with the same id and position, so the wires
+// of the old node keep their ends: a wire into port 0 now ends at the inner entry node, a wire out
+// of port 0 starts at the inner exit node. The old parameter values (All and per image) are written
+// into the inner nodes through the maps of the preset's published controls, so the controls of the
+// new group show exactly the old values.
+
+const GRAIN_DEFAULTS: [(&str, f32); 5] = [("amount", 25.0), ("size", 1.0), ("roughness", 50.0), ("colour", 0.0), ("seed", 0.0)];
+const VIGNETTE_DEFAULTS: [(&str, f32); 3] = [("amount", 0.0), ("midpoint", 0.5), ("feather", 0.5)];
+
+fn retired_effect(node: &Value) -> Option<&'static str> {
+    match node.get("kind")?.as_str()? {
+        "Vignette" => Some("Vignette"),
+        "Grain" => Some("Grain"),
+        _ => None,
+    }
+}
+
+fn node_ref(obj: &Obj, id: u64) -> Option<&Value> {
+    match obj.get("nodes")? {
+        Value::Object(nodes) => nodes.get(&id.to_string()),
+        Value::Array(nodes) => nodes.get(usize::try_from(id).ok()?),
+        _ => None,
+    }
+}
+
+/// Works on graph documents (nodes keyed by id) and sub-graph documents (nodes by index).
+fn catalog_vignette_grain(obj: &mut Obj) -> Vec<String> {
+    let found: Vec<(u64, &'static str)> = match obj.get("nodes") {
+        Some(Value::Object(nodes)) => nodes
+            .iter()
+            .filter_map(|(key, node)| {
+                let kind = retired_effect(node)?;
+                let id = node.get("id").and_then(Value::as_u64).or_else(|| key.parse().ok())?;
+                Some((id, kind))
+            })
+            .collect(),
+        Some(Value::Array(nodes)) => nodes.iter().enumerate().filter_map(|(i, node)| Some((i as u64, retired_effect(node)?))).collect(),
+        _ => Vec::new(),
+    };
+    let mut notes = Vec::new();
+    for (id, kind) in found {
+        notes.extend(replace_effect(obj, id, kind));
+    }
+    notes
+}
+
+/// Index of a sub-graph node to its new id.
+fn remap_group_indices(group: &mut Value, ids: &[u64]) {
+    fn to_id(v: &mut Value, ids: &[u64]) {
+        if let Some(id) = v.as_u64().and_then(|i| ids.get(usize::try_from(i).ok()?)) {
+            *v = json!(id);
+        }
+    }
+    if let Some(list) = group.get_mut("members").and_then(Value::as_array_mut) {
+        for m in list {
+            to_id(m, ids);
+        }
+    }
+    for key in ["inputs", "outputs"] {
+        if let Some(list) = group.get_mut(key).and_then(Value::as_array_mut) {
+            for p in list {
+                if let Some(n) = p.get_mut("node") {
+                    to_id(n, ids);
+                }
+            }
+        }
+    }
+    if let Some(list) = group.get_mut("published").and_then(Value::as_array_mut) {
+        for e in list {
+            if let Some(n) = e.get_mut("node") {
+                to_id(n, ids);
+            }
+            if let Some(fan) = e.get_mut("fan").and_then(Value::as_array_mut) {
+                for t in fan {
+                    if let Some(n) = t.get_mut("node") {
+                        to_id(n, ids);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every (node, parameter, map) a published entry drives, the primary target first.
+fn json_targets(entry: &Value) -> Vec<(u64, String, ValueMap)> {
+    let map = |v: Option<&Value>| v.and_then(|m| serde_json::from_value::<ValueMap>(m.clone()).ok()).unwrap_or_default();
+    let mut out = Vec::new();
+    if let (Some(node), Some(param)) = (entry.get("node").and_then(Value::as_u64), entry.get("param").and_then(Value::as_str)) {
+        out.push((node, param.to_owned(), map(entry.get("map"))));
+    }
+    for t in entry.get("fan").and_then(Value::as_array).into_iter().flatten() {
+        if let (Some(node), Some(param)) = (t.get("node").and_then(Value::as_u64), t.get("param").and_then(Value::as_str)) {
+            out.push((node, param.to_owned(), map(t.get("map"))));
+        }
+    }
+    out
+}
+
+/// Writes the old parameter values through the controls' maps into the inner nodes: `image` `None`
+/// is the All values (missing ones take the old default), `Some(key)` the values of one image
+/// (only those the image had).
+fn write_controls(built: &mut [Value], ids: &[u64], published: &[Value], defaults: &[(&str, f32)], params: &Obj, image: Option<&str>) {
+    for entry in published {
+        let name = entry.get("label").and_then(Value::as_str).map(str::to_lowercase).unwrap_or_default();
+        let value = match (params.get(&name).and_then(Value::as_f64), image) {
+            (Some(v), _) => v as f32,
+            (None, None) => match defaults.iter().find(|(n, _)| *n == name) {
+                Some((_, d)) => *d,
+                None => continue,
+            },
+            (None, Some(_)) => continue,
+        };
+        for (node, param, map) in json_targets(entry) {
+            let Some(i) = ids.iter().position(|x| *x == node) else { continue };
+            let kind: Option<NodeKind> = serde_json::from_value(built[i]["kind"].clone()).ok();
+            let Some(spec) = kind.and_then(|k| k.param_spec(&param)) else { continue };
+            let v = map.apply(value);
+            if !v.is_finite() {
+                continue;
+            }
+            let v = json!(f64::from(v.clamp(spec.min, spec.max)));
+            let Some(o) = built[i].as_object_mut() else { continue };
+            let slot = match image {
+                None => o.entry("all").or_insert_with(|| json!({})),
+                Some(key) => {
+                    let individual = o.entry("individual").or_insert_with(|| json!({}));
+                    let Some(map) = individual.as_object_mut() else { continue };
+                    map.entry(key.to_owned()).or_insert_with(|| json!({}))
+                }
+            };
+            if let Some(m) = slot.as_object_mut() {
+                m.insert(param, v);
+            }
+        }
+    }
+}
+
+/// A group of the document that contained the old node: its ports and published entries that
+/// named the old node now name the inner node (ports) or the preset's mapped control (entries).
+fn remap_enclosing(node: &mut Value, old: u64, entry: (u64, u64), exit: (u64, u64), by_name: &HashMap<String, Value>) {
+    let Some(group) = node.get_mut("group") else { return };
+    for (list, to) in [("inputs", entry), ("outputs", exit)] {
+        for p in group.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+            if p.get("node").and_then(Value::as_u64) == Some(old) && p.get("port").and_then(Value::as_u64) == Some(0) {
+                p["node"] = json!(to.0);
+                p["port"] = json!(to.1);
+            }
+        }
+    }
+    if let Some(list) = group.get_mut("published").and_then(Value::as_array_mut) {
+        let mut out = Vec::with_capacity(list.len());
+        for e in list.drain(..) {
+            if e.get("node").and_then(Value::as_u64) != Some(old) {
+                out.push(e);
+                continue;
+            }
+            let param = e.get("param").and_then(Value::as_str).map(str::to_lowercase);
+            match param {
+                // The whole node: the group box of the same id is published instead.
+                None => out.push(e),
+                Some(name) => {
+                    if let Some(mut mapped) = by_name.get(&name).cloned() {
+                        if let Some(label) = e.get("label") {
+                            mapped["label"] = label.clone();
+                        }
+                        out.push(mapped);
+                    }
+                }
+            }
+        }
+        *list = out;
+    }
+}
+
+fn replace_effect(obj: &mut Obj, id: u64, kind: &'static str) -> Vec<String> {
+    let failed = || vec![format!("Node {id} \"{kind}\" could not be converted to a group")];
+    let graph_mode = matches!(obj.get("nodes"), Some(Value::Object(_)));
+    let Ok(preset) = (if kind == "Grain" { grain_preset() } else { vignette_preset() }) else { return failed() };
+    let sub = preset.subgraph_value();
+    let (Some(sub_nodes), Some(sub_edges)) = (sub.get("nodes").and_then(Value::as_array), sub.get("edges").and_then(Value::as_array)) else { return failed() };
+    let Some(old) = node_ref(obj, id).cloned() else { return failed() };
+    let first_new = match obj.get("nodes") {
+        Some(Value::Object(nodes)) => {
+            let top = nodes.keys().filter_map(|k| k.parse::<u64>().ok()).max().map_or(1, |m| m + 1);
+            obj.get("next_id").and_then(Value::as_u64).unwrap_or(1).max(top)
+        }
+        Some(Value::Array(nodes)) => nodes.len() as u64,
+        _ => return failed(),
+    };
+    let ids: Vec<u64> = (0..sub_nodes.len() as u64).map(|i| if i == 0 { id } else { first_new + i - 1 }).collect();
+
+    let mode = old.get("mode").cloned().unwrap_or_else(|| json!("All"));
+    let bypassed = old.get("bypassed").and_then(Value::as_bool).unwrap_or(false);
+    let at = |v: Option<&Value>| -> [f64; 2] {
+        let list = v.and_then(Value::as_array);
+        [list.and_then(|l| l.first()).and_then(Value::as_f64).unwrap_or(0.0), list.and_then(|l| l.get(1)).and_then(Value::as_f64).unwrap_or(0.0)]
+    };
+    let pos = at(old.get("pos"));
+    let all = old.get("all").and_then(Value::as_object).cloned().unwrap_or_default();
+    let individual = old.get("individual").and_then(Value::as_object).cloned().unwrap_or_default();
+    let defaults: &[(&str, f32)] = if kind == "Grain" { &GRAIN_DEFAULTS } else { &VIGNETTE_DEFAULTS };
+
+    let mut built: Vec<Value> = Vec::with_capacity(sub_nodes.len());
+    for (i, template) in sub_nodes.iter().enumerate() {
+        let mut node = template.clone();
+        let Some(o) = node.as_object_mut() else { return failed() };
+        let inner = at(o.get("pos"));
+        o.insert("pos".into(), json!([inner[0] + pos[0], inner[1] + pos[1]]));
+        if graph_mode {
+            o.insert("id".into(), json!(ids[i]));
+            o.insert("individual".into(), json!({}));
+        }
+        if i == 0 {
+            if let Some(group) = o.get_mut("group") {
+                remap_group_indices(group, &ids);
+                if let Some(name) = old.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()) {
+                    group["label"] = json!(name);
+                }
+            }
+        } else {
+            o.insert("mode".into(), mode.clone());
+            // A bypassed effect passes the picture: bypass every Layer, the nodes that blend it.
+            if bypassed && o.get("kind").and_then(Value::as_str) == Some("Layer") {
+                o.insert("bypassed".into(), json!(true));
+            }
+        }
+        built.push(node);
+    }
+    let published: Vec<Value> = built[0].pointer("/group/published").and_then(Value::as_array).cloned().unwrap_or_default();
+    let port_of = |list: &str| -> Option<(u64, u64)> {
+        let p = built[0].pointer(&format!("/group/{list}/0"))?;
+        Some((p.get("node").and_then(Value::as_u64)?, p.get("port").and_then(Value::as_u64).unwrap_or(0)))
+    };
+    let (Some(entry), Some(exit)) = (port_of("inputs"), port_of("outputs")) else { return failed() };
+
+    write_controls(&mut built, &ids, &published, defaults, &all, None);
+    if graph_mode {
+        for (key, params) in &individual {
+            if let Some(params) = params.as_object() {
+                write_controls(&mut built, &ids, &published, defaults, params, Some(key.as_str()));
+            }
+        }
+    }
+
+    // Groups that contained the old node point at the inner nodes now.
+    let by_name: HashMap<String, Value> = published.iter().filter_map(|e| Some((e.get("label")?.as_str()?.to_lowercase(), e.clone()))).collect();
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => {
+            for (key, node) in nodes.iter_mut() {
+                if key.parse::<u64>().ok() != Some(id) {
+                    remap_enclosing(node, id, entry, exit, &by_name);
+                }
+            }
+        }
+        Some(Value::Array(nodes)) => {
+            for (i, node) in nodes.iter_mut().enumerate() {
+                if i as u64 != id {
+                    remap_enclosing(node, id, entry, exit, &by_name);
+                }
+            }
+        }
+        _ => {}
+    }
+
+    // Wires: into port 0 -> entry, out of port 0 -> exit; wires on exposed control ports are dropped.
+    let mut dropped = false;
+    if let Some(edges) = obj.get_mut("edges").and_then(Value::as_array_mut) {
+        edges.retain_mut(|e| {
+            let from = e.get("from").and_then(Value::as_u64);
+            let to = e.get("to").and_then(Value::as_u64);
+            let from_port = e.get("from_port").and_then(Value::as_u64).unwrap_or(0);
+            let to_port = e.get("to_port").and_then(Value::as_u64).unwrap_or(0);
+            if to == Some(id) {
+                if to_port != 0 {
+                    dropped = true;
+                    return false;
+                }
+                e["to"] = json!(entry.0);
+                e["to_port"] = json!(entry.1);
+            }
+            if from == Some(id) {
+                if from_port != 0 {
+                    dropped = true;
+                    return false;
+                }
+                e["from"] = json!(exit.0);
+                if let Some(o) = e.as_object_mut() {
+                    if exit.1 == 0 {
+                        o.remove("from_port");
+                    } else {
+                        o.insert("from_port".into(), json!(exit.1));
+                    }
+                }
+            }
+            true
+        });
+        for se in sub_edges {
+            let index = |k: &str| se.get(k).and_then(Value::as_u64).and_then(|i| ids.get(usize::try_from(i).ok()?).copied());
+            let (Some(from), Some(to)) = (index("from"), index("to")) else { continue };
+            let mut e = json!({"from": from, "to": to, "to_port": se.get("to_port").cloned().unwrap_or_else(|| json!(0))});
+            if let Some(fp) = se.get("from_port").filter(|v| v.as_u64() != Some(0)) {
+                e["from_port"] = fp.clone();
+            }
+            edges.push(e);
+        }
+    }
+
+    let count = built.len() as u64;
+    let mut built = built.into_iter();
+    let top = built.next().unwrap_or(Value::Null);
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => {
+            nodes.insert(id.to_string(), top);
+            for (node, new_id) in built.zip(ids.iter().skip(1)) {
+                nodes.insert(new_id.to_string(), node);
+            }
+        }
+        Some(Value::Array(nodes)) => {
+            if let Some(slot) = usize::try_from(id).ok().and_then(|i| nodes.get_mut(i)) {
+                *slot = top;
+            }
+            nodes.extend(built);
+        }
+        _ => {}
+    }
+    if graph_mode {
+        obj.insert("next_id".into(), json!(first_new + count - 1));
+    }
+
+    let how = if kind == "Grain" {
+        "the same noise field, now made by a Generator and laid over the picture with the Grain Merge blend; within about 0.3 % of full scale"
+    } else {
+        "the falloff is a linear gain ramp that follows the frame shape (an ellipse on a non-square picture); Midpoint and Feather move the two ends of the ramp, so they match exactly only at the defaults"
+    };
+    let mut notes = vec![format!("Node {id} \"{kind}\" became a {kind} group (looks slightly different: {how})")];
+    if dropped {
+        notes.push(format!("Node {id} \"{kind}\": wires into its exposed control inputs were dropped"));
+    }
+    notes
+}
+// ===========================================================================================
 
 fn catalog_exposure(obj: &mut Obj) -> Vec<String> {
     fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
@@ -1483,6 +1828,9 @@ pub(crate) fn migrate_graph(root: &mut Value) -> Result<Vec<String>, GraphError>
         groups_step(obj, version, GROUPS_GRAPH_FORMAT, GROUPS_GRAPH_FORMAT as u32);
         if version < u64::from(GRAPH_FORMAT_VERSION) {
             tone_notes.extend(catalog_step(obj, GRAPH_FORMAT_VERSION));
+        } else {
+            // Format 7 files written while Vignette and Grain were still node kinds.
+            tone_notes.extend(catalog_vignette_grain(obj));
         }
         return Ok(tone_notes);
     }
@@ -1528,6 +1876,8 @@ pub(crate) fn migrate_subgraph(root: &mut Value) -> Result<Vec<String>, GraphErr
         groups_step(obj, version, GROUPS_SUBGRAPH_FORMAT, GROUPS_SUBGRAPH_FORMAT as u32);
         if version < u64::from(SUBGRAPH_FORMAT_VERSION) {
             tone_notes.extend(catalog_step(obj, SUBGRAPH_FORMAT_VERSION));
+        } else {
+            tone_notes.extend(catalog_vignette_grain(obj));
         }
         return Ok(tone_notes);
     }
