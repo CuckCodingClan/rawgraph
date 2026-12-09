@@ -2317,6 +2317,7 @@ fn depth_map(image: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError>
 
 /// Render a Generator independently of any source image or provider. Callers are
 /// responsible for assigning the generated image an identity and choosing dimensions.
+#[cfg(test)]
 fn render_generator(node: &rawgraph_core::Node, image: ImageId, width: u32, height: u32) -> Result<Arc<ImageBuf>, EvalError> {
     render_generator_scaled(node, image, width, height, 1.0)
 }
@@ -2352,7 +2353,7 @@ fn render_generator_scaled(node: &rawgraph_core::Node, image: ImageId, width: u3
         for (o, n) in out.data_mut().iter_mut().zip(noise) {
             *o = fx::encode_noise(n);
         }
-        for px in out.data_mut().chunks_exact_mut(4) {
+        for px in out.data_mut().as_chunks_mut::<4>().0 {
             px[3] = 1.0;
         }
         return Ok(Arc::new(out));
@@ -2879,7 +2880,7 @@ mod tests {
         let image = render_generator(graph.node(node).unwrap(), ImageId(1), 40, 30).unwrap();
         let params = fx::GrainParams { amount: 100.0, size: 2.0, roughness: 30.0, colour: true, seed: 9, scale: 1.0 };
         let field = fx::grain_noise(40, 30, &params);
-        for (px, n) in image.data().chunks_exact(4).zip(field.chunks_exact(4)) {
+        for (px, n) in image.data().as_chunks::<4>().0.iter().zip(field.as_chunks::<4>().0) {
             for c in 0..3 {
                 assert_eq!(px[c], fx::encode_noise(n[c]));
             }
