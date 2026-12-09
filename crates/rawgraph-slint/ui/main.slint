@@ -26,6 +26,7 @@ import { ExposureGraphPanel, TimelapseState, TlLegend, TlTick, TlBand, TlKey } f
 import { GalleryState, KwItem } from "gallery_state.slint";
 import { TimelinePanel, TimelineState, TmCell, TmGap, TmKey, TmTick } from "timeline.slint";
 import { MetadataPanel } from "metadata.slint";
+import { MetaNodeState, MetaEditRow } from "meta_node.slint";
 import { GraphPanel, GraphState } from "graph.slint";
 import { MenuRow } from "context_menu.slint";
 import { CaptureState } from "capture.slint";
@@ -35,6 +36,7 @@ import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
 
+export { MetaNodeState, MetaEditRow }
 export { FeedMonitor, TitleState, WorkspaceState, MenuRow, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey, TimelineState, TmCell, TmGap, TmKey, TmTick }
 
 // Heights of the right column's panels (filled by `distribute-right`) and of the left column's (`split-left`);

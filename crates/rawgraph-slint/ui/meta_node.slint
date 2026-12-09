@@ -1,0 +1,213 @@
+import { ListView, LineEdit } from "std-widgets.slint";
+import { Theme } from "types.slint";
+import { RgDropdown } from "dropdown.slint";
+import { RgSwitch, TextButton, CommitEdit } from "node_sections.slint";
+import { RgIcon, Icons } from "widgets.slint";
+
+// Metadata node: every metadata field of the selected image's source file with include / exclude and
+// an editable value. Pure view; the rows and all rules come from src/meta_node.rs, every edit leaves
+// as a callback. Row ids are indexes into `rows`.
+
+// One line of the list. header: group title (group, count, open); otherwise a field.
+// `value` is the effective value, `original` the one in the file (empty when has-original is false).
+export struct MetaEditRow {
+    header: bool,
+    group: string,
+    count: int,
+    open: bool,
+    name: string,
+    value: string,
+    original: string,
+    has-original: bool,
+    edited: bool,
+    excluded: bool,
+}
+
+export global MetaNodeState {
+    in property <bool> card-shown;
+    in property <[MetaEditRow]> rows;
+    in property <string> status;
+    // "3 edited · 2 excluded" or "Unchanged".
+    in property <string> summary;
+    in property <string> hint;
+    in property <string> reset-tip;
+    // 0 All, 1 Edited, 2 Excluded.
+    in property <int> filter;
+    in property <bool> strip-all;
+    // EXIF, IPTC, XMP, Custom: the group choice of "Add custom field".
+    in property <[string]> groups;
+    callback search(string);
+    callback set-filter(int);
+    callback set-strip-all(bool);
+    callback toggle-group(int);
+    callback include-field(int, bool);
+    callback set-value(int, string);
+    callback reset(int);
+    callback add-custom(int, string, string);
+}
+
+export component MetaNodeCard inherits Rectangle {
+    property <bool> adding;
+    property <int> add-group: 3;
+    // Row whose name the pointer is over (shows the reset tip below the list), -1 for none.
+    property <int> hover-row: -1;
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.35rem;
+        Text { text: "Metadata"; color: Theme.text; font-size: 1rem; font-weight: 700; }
+        Text { text: MetaNodeState.summary; color: Theme.dim; font-size: 0.85rem; }
+        LineEdit {
+            placeholder-text: "Search fields";
+            edited(t) => { MetaNodeState.search(t); }
+        }
+        Text { text: MetaNodeState.hint; color: Theme.dim; font-size: 0.75rem; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            alignment: start;
+            Text { text: "Show:"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
+            for name[i] in ["All", "Edited", "Excluded"]: TextButton {
+                text: (MetaNodeState.filter == i ? "\u{2713} " : "") + name;
+                clicked => { MetaNodeState.set-filter(i); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.5rem;
+            alignment: start;
+            Text { text: "Strip all"; color: Theme.text; font-size: 0.9rem; vertical-alignment: center; }
+            RgSwitch {
+                checked: MetaNodeState.strip-all;
+                toggled(on) => { MetaNodeState.set-strip-all(on); }
+            }
+            TextButton { text: "Add custom field\u{2026}"; clicked => { root.adding = !root.adding; } }
+        }
+        if root.adding: VerticalLayout {
+            spacing: 0.25rem;
+            RgDropdown {
+                choices: MetaNodeState.groups;
+                current: root.add-group;
+                picked(i) => { root.add-group = i; }
+            }
+            new-name := LineEdit { placeholder-text: "Field name"; }
+            new-value := LineEdit { placeholder-text: "Value"; }
+            HorizontalLayout {
+                spacing: 0.3rem;
+                alignment: start;
+                TextButton {
+                    text: "Add";
+                    enabled: new-name.text != "";
+                    clicked => {
+                        MetaNodeState.add-custom(root.add-group, new-name.text, new-value.text);
+                        new-name.text = "";
+                        new-value.text = "";
+                        root.adding = false;
+                    }
+                }
+                TextButton { text: "Cancel"; clicked => { root.adding = false; } }
+            }
+        }
+        if MetaNodeState.status != "": Text { text: MetaNodeState.status; color: Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
+        // Fixed height inside the Controls scroll area; rows are all the same height so the list can
+        // virtualise (long lists scroll smoothly).
+        ListView {
+            height: 24rem;
+            for r[i] in MetaNodeState.rows: Rectangle {
+                height: 1.9rem;
+                if r.header: Rectangle {
+                    background: header-ta.has-hover ? Theme.line : transparent;
+                    border-radius: 0.2rem;
+                    HorizontalLayout {
+                        spacing: 0.3rem;
+                        padding-left: 0.2rem;
+                        RgIcon { source: r.open ? Icons.chevron-down : Icons.chevron-right; tint: Theme.dim; width: 0.8rem; height: 0.8rem; }
+                        Text { text: r.group + " (" + r.count + ")"; color: Theme.accent; font-size: 0.9rem; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
+                    header-ta := TouchArea { clicked => { MetaNodeState.toggle-group(i); } }
+                }
+                if !r.header: HorizontalLayout {
+                    spacing: 0.3rem;
+                    // Include / exclude.
+                    Rectangle {
+                        width: 1.3rem;
+                        Rectangle {
+                            x: 0.1rem;
+                            y: (parent.height - self.height) / 2;
+                            width: 1.1rem;
+                            height: 1.1rem;
+                            border-radius: 0.2rem;
+                            border-width: 1px;
+                            border-color: Theme.dim;
+                            background: r.excluded ? transparent : Theme.accent;
+                            Text { text: r.excluded ? "" : "\u{2713}"; color: Theme.bg; font-size: 0.8rem; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        TouchArea { clicked => { MetaNodeState.include-field(i, r.excluded); } }
+                    }
+                    // Accent dot: the field is edited.
+                    Rectangle {
+                        width: 0.5rem;
+                        Rectangle {
+                            width: 0.4rem;
+                            height: 0.4rem;
+                            x: 0.05rem;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 0.2rem;
+                            background: Theme.accent;
+                            visible: r.edited;
+                        }
+                    }
+                    // Name: dim; struck through and fainter when excluded; double-click = back to the original.
+                    Rectangle {
+                        horizontal-stretch: 2;
+                        opacity: r.excluded ? 0.5 : 1.0;
+                        name-text := Text {
+                            x: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            text: r.name;
+                            color: Theme.dim;
+                            font-size: 0.85rem;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if r.excluded: Rectangle {
+                            x: 0px;
+                            y: parent.height / 2;
+                            width: min(parent.width, name-text.preferred-width);
+                            height: 1px;
+                            background: Theme.dim;
+                        }
+                        name-ta := TouchArea {
+                            double-clicked => { MetaNodeState.reset(i); }
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    root.hover-row = i;
+                                } else if (root.hover-row == i) {
+                                    root.hover-row = -1;
+                                }
+                            }
+                        }
+                    }
+                    // Effective value; the original is the placeholder of an edited row.
+                    Rectangle {
+                        horizontal-stretch: 3;
+                        opacity: r.excluded ? 0.45 : 1.0;
+                        CommitEdit {
+                            x: 0px;
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width;
+                            text: r.value;
+                            placeholder: r.has-original ? r.original : "";
+                            committed(t) => { MetaNodeState.set-value(i, t); }
+                        }
+                    }
+                }
+            }
+        }
+        if root.hover-row >= 0: Text {
+            text: MetaNodeState.reset-tip;
+            color: Theme.dim;
+            font-size: 0.75rem;
+        }
+    }
+}
