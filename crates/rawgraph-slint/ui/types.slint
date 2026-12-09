@@ -40,15 +40,25 @@ export struct ProjectRow { id: string, name: string, meta: string, active: bool,
 // id: ImageId (project images are numbered from 1, so it fits an int). rating 0..5, flag -1 reject / 0 / 1 pick,
 // label 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
 export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool, id: int, rating: int, flag: int, label: int, missing: bool, pickable: bool, excluded: bool }
-// Node graph canvas (screen-space, built by graph_view.rs). role: 0 normal, 1 source, 2 sink
-export struct GNode { x: length, y: length, w: length, h: length, title-h: length, font: length, label: string, accent: color, selected: bool, bypassed: bool, role: int, summary: string, summary-y: length, summary-h: length, summary-font: length, link: bool }
+// Node graph canvas (screen-space, built by graph_view.rs). role: 0 normal, 1 source, 2 sink, 3 group.
+// A parameter row of a box: label left, value right (`own`: the shown image's own value, warm colour).
+export struct GRow { label: string, value: string, own: bool }
+// rows start at rows-y inside the box, each row-h high; the first row is a folder link when `link`.
+// Title bar (x inside the box, < 0: absent; every item `tab` square, centred in the title bar): Add Input tab
+// (in-tab-x), Add Output tab (out-tab-x), mode badge (mode -1 none, 0 All, 1 Individual), own-values count,
+// warning badge. text-x / text-w: the title text span. pill: per-node timing under the box (empty: none),
+// pill-level 0 cached, 1 normal, 2 amber, 3 red.
+export struct GNode { x: length, y: length, w: length, h: length, title-h: length, font: length, label: string, accent: color, selected: bool, bypassed: bool, role: int,
+    rows: [GRow], rows-y: length, row-h: length, row-font: length, link: bool,
+    tab: length, in-tab-x: length, out-tab-x: length, mode: int, mode-x: length, count: string, count-x: length, count-w: length, warn-x: length, badge-font: length,
+    text-x: length, text-w: length, pill: string, pill-level: int, pill-w: length, pill-h: length }
 export struct GStub { x: length, y: length, w: length, h: length, font: length, label: string, output: bool }
 export struct GPort { x: length, y: length, r: length, connected: bool, output: bool, label: string, font: length, label-w: length }
 export struct GWire { commands: string, selected: bool, target: bool, active: bool }
 // kind: 0 continuous, 1 choice, 2 toggle, 3 angle dial (full-turn angle), 4 colour (Generator solid colour; one picker for solid_r/g/b),
 // 5 Lift / Gamma / Gain heading, 6 jog wheel (endless value, Export sizes)
 export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string,
-    // Shown value text (decimals as in the egui editors), the Choice labels, log-scaled track.
+    // Shown value text (at most 3 decimals, trailing zeros dropped), the Choice labels, log-scaled track.
     text: string, choices: [string], logarithmic: bool,
     // Behind a Timelapse node: the shown value is interpolated between keyframes, not stored for this image.
     interpolated: bool }

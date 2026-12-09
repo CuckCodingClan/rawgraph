@@ -404,8 +404,8 @@ fn reconcile(state: &State) {
     let mut notes = Vec::new();
     for a in &actions {
         place(state, &monitors, a, primary);
-        if a.role == WindowRole::CleanFeed && a.placement.monitor().is_none() {
-            notes.push("Clean feed: no free display".to_owned());
+        if let (WindowRole::CleanFeed, Some(reason)) = (a.role, a.closed) {
+            notes.push(format!("Clean feed: {reason}"));
         } else {
             notes.extend(model::describe(a));
         }
@@ -417,9 +417,9 @@ fn reconcile(state: &State) {
 }
 
 fn place(state: &State, monitors: &[MonitorInfo], a: &model::Action, primary: usize) {
-    if a.role == WindowRole::CleanFeed && a.placement.monitor().is_none() {
+    if let Some(reason) = a.closed.filter(|_| a.role == WindowRole::CleanFeed) {
         crate::clean_feed::close_feed();
-        if let Some(ui) = ui_of(state) { say(&ui, "Clean feed: no free display"); }
+        if let Some(ui) = ui_of(state) { say(&ui, format!("Clean feed: {reason}")); }
         return;
     }
     let (fullscreen, own, spare) = match a.role {
@@ -442,6 +442,13 @@ fn place(state: &State, monitors: &[MonitorInfo], a: &model::Action, primary: us
     match a.role {
         WindowRole::CleanFeed => {
             if !stand_in && crate::clean_feed::current_monitor().as_deref() == Some(m.id.as_str()) {
+                // Already on that display (it stayed, or the system moved it there): only fit it to the bounds.
+                if matches!(a.change, model::Change::Refreshed | model::Change::Moved) {
+                    crate::clean_feed::follow_display(m);
+                }
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    s.placed_clean = Some(m.id.clone());
+                }
                 return;
             }
             // Never fullscreen over the main window: on the main window's display the feed opens as a window.
@@ -510,6 +517,9 @@ fn mirror_scopes(main: &MainWindow, win: &ScopesWin, full: bool) {
     b.set_show_readout(a.get_show_readout());
     b.set_readout(a.get_readout());
     b.set_spans(a.get_spans());
+    b.set_stale(a.get_stale());
+    b.set_step_text(a.get_step_text());
+    b.set_step_tip(a.get_step_tip());
     // Repeat what the window measured (the docked panel is hidden and reports an empty area).
     if let Some((w, h)) = win.area.get() {
         a.invoke_set_area(w, h);
@@ -1005,16 +1015,26 @@ fn sync_clean_feed(state: &State, monitors: &[MonitorInfo]) {
         return;
     }
     // The display it really sits on (also when it was opened on the "default display").
-    let found = actual.and_then(|id| monitors.iter().find(|m| m.id == id));
-    let user_choice = found.is_some_and(|m| s.placed_clean.as_deref() != Some(m.id.as_str()));
+    let index = actual.and_then(|id| monitors.iter().position(|m| m.id == id));
+    let found = index.map(|i| &monitors[i]);
+    // Only a move to another display that is still connected is the user's choice. A renumbered display (new id,
+    // same monitor) is not, and neither is a move by the system because the feed's display vanished: the display
+    // change decides that (`reconcile`, through `model::reconcile_outputs`).
+    let user_choice = model::feed_moved_by_user(index, s.intent.placed_on(WindowRole::CleanFeed), s.placed_clean.as_deref(), monitors);
+    // The display it was put on, under the id it has now (a renumbered display gets a new id).
+    let placed_now: Option<String> = s.intent.placed_on(WindowRole::CleanFeed).and_then(|d| model::locate(d, monitors)).map(|i| monitors[i].id.clone());
     if !s.intent.has(WindowRole::CleanFeed) || user_choice {
         let target = match found {
             Some(m) => DisplayTarget::Display(DisplayRef::of(m)),
             None => s.intent.default_target(WindowRole::CleanFeed),
         };
-        s.intent.set(WindowRole::CleanFeed, target.clone());
+        // It sits there already: the next reconcile keeps it there instead of placing it again.
+        s.intent.adopt(WindowRole::CleanFeed, target.clone(), found.map(DisplayRef::of));
         s.placed_clean = found.map(|m| m.id.clone());
         s.store.prefer(WindowRole::CleanFeed, Some(target));
+    } else if found.is_some_and(|m| placed_now.as_deref() == Some(m.id.as_str())) {
+        // The same display under a new id (renumbered): remember the id it has now.
+        s.placed_clean = placed_now;
     }
 }
 
@@ -1298,6 +1318,16 @@ fn wire_dialogs(state: &State, ui: &MainWindow) {
 
 fn active_state() -> Option<State> {
     ACTIVE.with(|a| a.borrow().as_ref().and_then(RcWeak::upgrade))
+}
+
+/// Labels of the open windows that sit on the primary display because their display is missing
+/// (status bar "display missing"). Empty when there is none or the state is busy.
+pub fn missing_display_windows() -> Vec<&'static str> {
+    let Some(state) = active_state() else { return Vec::new() };
+    let Ok(s) = state.try_borrow() else { return Vec::new() };
+    // Bound first: an iterator borrowing `s` in the tail expression would outlive it (E0597).
+    let names: Vec<&'static str> = WindowRole::ALL.into_iter().filter(|r| is_open(&s, *r) && s.intent.in_fallback(*r)).map(WindowRole::label).collect();
+    names
 }
 
 /// Display occupied by the fullscreen detached viewer, if any.

@@ -15,7 +15,7 @@ use crate::controls;
 use crate::gallery::{Command, View};
 use crate::live_save::LiveSave;
 
-/// Same location as the egui app's `DataDirs::library()`: `<root>/projects.sqlite3` where root is
+/// Location of the project library: `<root>/projects.sqlite3` where root is
 /// `--data-dir` or `%LOCALAPPDATA%\rawgraph` (system temp dir if the variable is missing).
 pub fn library_path(data_dir: Option<PathBuf>) -> PathBuf {
     let root = data_dir.unwrap_or_else(|| {
@@ -24,7 +24,7 @@ pub fn library_path(data_dir: Option<PathBuf>) -> PathBuf {
     root.join("projects.sqlite3")
 }
 
-/// The egui app's thumbnail cache folder (`DataDirs::thumbs()`): `<data dir>/cache/thumbs`, next to
+/// The thumbnail cache folder: `<data dir>/cache/thumbs`, next to
 /// the library file.
 pub fn thumbs_dir(library_path: &std::path::Path) -> PathBuf {
     library_path.parent().map(PathBuf::from).unwrap_or_default().join("cache").join("thumbs")
@@ -156,9 +156,6 @@ pub struct App {
     pub view: View,
     /// Cached collection for the viewer's node, absent while the first query runs.
     pub collection: Option<(NodeId, std::collections::HashSet<ImageId>)>,
-    /// "Show excluded" of the Source card: images left out of the selected Source stay in the
-    /// gallery, dimmed (not saved).
-    pub show_excluded: bool,
     /// Group Controls: open sections and edit mode (not saved).
     pub groups: crate::group_controls::GroupUi,
     /// Live Save on/off (Settings window); off: only File > Save, switching projects and closing write.
@@ -172,11 +169,14 @@ pub struct App {
     auto_keyframe: Option<NodeId>,
     /// The saved state the next revision's summary is compared against (History window).
     pub baseline: Option<crate::revisions::Baseline>,
+    /// Pin viewer (`viewed_node` of the egui app): the node / image the viewer keeps while the selection
+    /// changes; the renderer follows `viewer::publish`ed copies of it (session only).
+    pub pin: crate::viewer::Pin,
 }
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, show_excluded: false, groups: Default::default(), live_enabled: true, last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None }
+        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), live_enabled: true, last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None, pin: Default::default() }
     }
 
     /// True while the members of the viewer's node are not known yet (a node was just selected and
@@ -189,7 +189,9 @@ impl App {
     pub fn visible(&self) -> Vec<ImageId> {
         let Some(p) = self.project.as_ref() else { return Vec::new() };
         let Some(members) = self.collection.as_ref().filter(|(node, _)| Some(*node) == self.node).map(|(_, members)| members) else { return Vec::new() };
-        if self.show_excluded && self.source_has_picks() {
+        // With a Source selected, the images left out of it stay listed (dimmed, empty tick box) so they
+        // can be taken back in; nodes downstream don't get them (#125).
+        if self.source_has_picks() {
             let mut all = members.clone();
             all.extend(self.excluded_ids());
             return self.view.select(p, &all);
@@ -292,6 +294,9 @@ impl App {
         *self.queries.get_mut() = None;
         self.baseline = Some(crate::revisions::Baseline::of(&project));
         self.project = Some(project);
+        // The pin names a node and an image of the old project.
+        self.pin = Default::default();
+        crate::viewer::publish(self.pin);
         self.dirty = false;
         self.resume_dirty = false;
         self.live = LiveSave::default();
@@ -304,7 +309,7 @@ impl App {
     }
 
     /// Selection changes are remembered per project (`resume_*`) without being a graph edit:
-    /// no revision, no history entry (egui's `write_resume_only`).
+    /// no revision, no history entry.
     pub fn select(&mut self, image: Option<ImageId>, node: Option<NodeId>) {
         let before = (self.image, self.node);
         if image.is_some() {
@@ -365,8 +370,8 @@ impl App {
         done
     }
 
-    /// Removes a node (a group takes its inside with it). Source and Output can be deleted like in
-    /// the egui editor. When the selected node goes, another one is selected.
+    /// Removes a node (a group takes its inside with it). Source and Output can be deleted like any
+    /// other node. When the selected node goes, another one is selected.
     pub fn delete_node(&mut self, id: NodeId) -> bool {
         let Some(p) = self.project.as_mut().filter(|p| p.graph.node(id).is_some()) else { return false };
         p.graph.remove_node(id);
@@ -419,7 +424,7 @@ impl App {
     }
 
     /// Adds a node at a graph position and selects it. A new Source has no folder chosen yet
-    /// (egui's `set_source_folder` helper is not shared).
+    /// (the user picks it in the Source Controls).
     pub fn add_node(&mut self, kind: NodeKind, pos: [f32; 2]) -> Option<NodeId> {
         let id = self.project.as_mut()?.graph.add_node(kind, pos);
         self.node = Some(id);
@@ -757,7 +762,7 @@ impl App {
     }
 
     /// One library write (a revision), only when something changed. A changed selection alone is
-    /// stored without a revision (`Library::set_resume`). Mirrors the egui app.
+    /// stored without a revision (`Library::set_resume`).
     pub fn flush(&mut self) -> Result<(), String> {
         if !self.dirty {
             return self.flush_resume();
@@ -863,7 +868,7 @@ mod tests {
         // Source -> Exposure -> Output, so there is a node with a slider to edit.
         let ids = p.graph.children(None);
         let (source, output) = (ids[0], ids[1]);
-        // Spaced for the 196-unit node width (egui and Slint): Source at 0, Exposure, Output.
+        // Spaced for the 196-unit node width: Source at 0, Exposure, Output.
         let exposure = p.graph.add_node(rawgraph_core::NodeKind::Exposure, [260.0, 0.0]);
         if let Some(n) = p.graph.node_mut(output) {
             n.pos = [520.0, 0.0];

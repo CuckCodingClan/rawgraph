@@ -1,5 +1,5 @@
 //! Bounded, cancellable viewer-resolution previews of the images the user is likely to open next,
-//! made on a background thread only while the foreground renderer is idle (egui `idle_preview.rs`).
+//! made on a background thread only while the foreground renderer is idle.
 //!
 //! The pictures are made on the CPU at the proxy size (the GPU context belongs to the render
 //! worker and is not shared): they are placeholders that `Renderer::request` shows at once when
@@ -324,7 +324,7 @@ fn run(job: &Job, provider: &Arc<Provider>, busy: &Busy, store: &Mutex<Store>) {
     }
 }
 
-/// Below-normal priority: the render and UI threads always win (same as egui `live_thumbs`).
+/// Below-normal priority: the render and UI threads always win (also used by `edited_thumbs`).
 pub(crate) fn lower_priority() {
     #[cfg(windows)]
     // The pseudo-handle identifies only this background thread.

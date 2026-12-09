@@ -1,8 +1,8 @@
 //! Controls extras that are not parameter rows: the Source folder card (folder, picker, image
-//! count, include subfolders) and the one-line note of kinds whose egui editor is not ported yet
+//! count, include subfolders) and the one-line note of kinds whose editor is not implemented yet
 //! (`controls::note`). The other node sections (LUT, Layer, Metadata Filter / Split, Draw, Capture
 //! EV, Lens / Merge notes, publish to group) are in `sections.rs`; the range table rules in
-//! `ranges_logic.rs`. Ported from `rawgraph-app/src/node_ui.rs::source_section`. UI state is
+//! `ranges_logic.rs`. UI state is
 //! `ControlsState`.
 
 mod ranges_logic;
@@ -148,9 +148,9 @@ impl App {
         p.image(id).is_some_and(|e| picks.is_excluded(&e.path.to_string_lossy()))
     }
 
-    /// An excluded image the gallery shows (dimmed) because "Show excluded" is on.
+    /// An excluded image the gallery lists dimmed: the selected Source leaves it out.
     pub fn shown_excluded(&self, id: ImageId) -> bool {
-        self.show_excluded && self.is_excluded(id)
+        self.is_excluded(id)
     }
 
     /// Catalog images of the selected Source that are excluded from it (listed by its folder or
@@ -302,7 +302,6 @@ pub fn refresh(ui: &MainWindow, app: &App) {
             s.set_source_recursive(app.graph().zip(app.node).and_then(|(g, id)| g.node(id)).is_some_and(folder_of_recursive));
             s.set_source_picks(v.picks);
             s.set_source_has_excluded(v.excluded > 0);
-            s.set_source_show_excluded(app.show_excluded);
             s.set_source_order(app.graph().zip(app.node).and_then(|(g, id)| g.node(id)).map_or(0, |n| { let mut n = n.clone(); n.mode = rawgraph_core::Mode::All; n.choice("order", rawgraph_core::ImageId(0)) as i32 }));
         }
         None => s.set_source_shown(false),
@@ -373,15 +372,6 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
             if c.app.include_all_again() {
                 after_change(&ui, &mut c);
             }
-        }
-    });
-    s.on_source_set_show_excluded({
-        let (ctx, weak) = (ctx.clone(), ui.as_weak());
-        move |on| {
-            let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
-            c.app.show_excluded = on;
-            crate::refresh_gallery(&ui, &mut c);
-            refresh(&ui, &c.app);
         }
     });
     s.on_source_clear({

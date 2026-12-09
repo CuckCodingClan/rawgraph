@@ -1,5 +1,5 @@
-//! Pure logic of the colour picker, the angle dial and the gradient editor (Generator). Ported from
-//! `rawgraph-app/src/{color_picker,angle_dial,gradient_editor}.rs` without egui. No Slint types.
+//! Pure logic of the colour picker, the angle dial and the gradient editor (Generator). No Slint
+//! types.
 
 use rawgraph_core::{ColorStop, GradientRamp, ImageId, Node, NodeData, OpacityStop};
 
@@ -255,7 +255,7 @@ pub fn lane_at(y: f32) -> usize {
 }
 
 /// The bar as RGBA8 (`w` x `h`): ramp over a grey checkerboard (cells of `h / 2` px), straight
-/// alpha blended like the egui editor does.
+/// alpha blended.
 pub fn ramp_pixels(r: &GradientRamp, smooth: f32, w: usize, h: usize) -> Vec<u8> {
     let cell = (h / 2).max(1);
     let mut out = Vec::with_capacity(w * h * 4);
@@ -320,6 +320,30 @@ impl Picker {
         let f = rgb_to_hsv(rgb);
         self.hsv = [if f[1] == 0.0 { self.hsv[0] } else { f[0].min(0.9999) }, f[1], f[2]];
         rgb
+    }
+
+    /// A number field was committed: `field` 0..2 R G B (0..255), 3..5 H (0..360), S, V (0..100);
+    /// `current` is the colour shown. The new colour, or `None` for text that is no number.
+    pub fn set_field(&mut self, current: [f32; 3], field: i32, text: &str) -> Option<[f32; 3]> {
+        let v = crate::controls::parse_value(text)?;
+        match field {
+            0..=2 => {
+                let mut rgb = clamp3(current);
+                rgb[field as usize] = (v.round().clamp(0.0, 255.0)) / 255.0;
+                Some(self.set_rgb(rgb))
+            }
+            3 => Some(self.set_hsv((v / 360.0).clamp(0.0, 0.9999), self.hsv[1], self.hsv[2])),
+            4 => Some(self.set_hsv(self.hsv[0], v / 100.0, self.hsv[2])),
+            5 => Some(self.set_hsv(self.hsv[0], self.hsv[1], v / 100.0)),
+            _ => None,
+        }
+    }
+
+    /// Texts of the number fields for the shown colour `rgb`: R G B (0..255), H (0..360), S V (0..100).
+    pub fn field_texts(&self, rgb: [f32; 3]) -> [String; 6] {
+        let [r, g, b] = clamp3(rgb).map(to_u8);
+        let [h, s, v] = self.hsv;
+        [r.to_string(), g.to_string(), b.to_string(), format!("{:.0}", h * 360.0), format!("{:.0}", s * 100.0), format!("{:.0}", v * 100.0)]
     }
 }
 
@@ -487,6 +511,37 @@ mod tests {
         assert_eq!(p.set_rgb([2.0, 0.0, 0.0]), [1.0, 0.0, 0.0], "values outside 0..1 are clamped when edited");
         assert!(p.set_hsv(5.0, 5.0, -1.0)[0].is_finite() && p.hsv == [0.9999, 1.0, 0.0]);
         assert_eq!(p.previous, [0.2, 0.4, 0.6]);
+    }
+
+    #[test]
+    fn picker_number_fields_set_rgb_and_hsv_and_show_both() {
+        let mut p = Picker::default();
+        let start = [1.0, 0.0, 0.0];
+        p.open(start);
+        assert_eq!(p.field_texts(start), ["255", "0", "0", "0", "100", "100"]);
+        // G = 128 of 255: orange; the hue follows.
+        let orange = p.set_field(start, 1, "128").unwrap();
+        assert_eq!(orange, [1.0, 128.0 / 255.0, 0.0]);
+        assert_eq!(p.field_texts(orange)[..3], ["255", "128", "0"]);
+        assert_eq!(p.field_texts(orange)[3], "30");
+        // Out of range values are clamped; a decimal comma is a point; text that is no number does nothing.
+        assert_eq!(p.set_field(orange, 2, "999").unwrap()[2], 1.0);
+        assert_eq!(p.set_field(orange, 0, "-5").unwrap()[0], 0.0);
+        assert_eq!(p.set_field(orange, 0, "abc"), None);
+        // H = 120 degrees at full S and V: green.
+        p.open([1.0, 0.0, 0.0]);
+        let green = p.set_field([1.0, 0.0, 0.0], 3, "120").unwrap();
+        assert!(green.iter().zip([0.0, 1.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{green:?}");
+        // S = 0 makes a grey but keeps the hue for the next edit; V = 50,0 halves the value.
+        let grey = p.set_field(green, 4, "0").unwrap();
+        assert_eq!(grey, [1.0; 3]);
+        let half = p.set_field(grey, 5, "50,0").unwrap();
+        assert_eq!(half, [0.5; 3]);
+        assert_eq!(p.field_texts(half)[3..], ["120", "0", "50"]);
+        // H = 360 wraps to just under one turn (the strip's bottom end), never back to 0.
+        p.set_field(half, 3, "360");
+        assert!(p.hsv[0] < 1.0 && p.hsv[0] > 0.99);
+        assert_eq!(p.set_field(half, 9, "1"), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! CPU-side preparation of scope pixels. Pure and thread-safe: run [`prepare`] on any
-//! thread (for example the render worker) and hand the result to
-//! `ScopePanel::set_prepared` (egui) or into images (Slint) on the UI thread.
+//! thread (for example the render worker) and turn the result into
+//! images on the UI thread.
 
 use crate::readout::mean_saturation;
 use crate::render::{
@@ -176,7 +176,7 @@ pub fn prepare_frequency(image: &rawgraph_scopes::DisplayImage, with_2d: bool) -
     Some(PreparedFrequency { analysis, spectrum })
 }
 
-/// Result of [`prepare`]; contains no egui types and is `Send`.
+/// Result of [`prepare`]; contains no UI types and is `Send`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedScopes {
     /// Shared prepared results for the visible panes, in slot order.

@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use rawgraph_core::ImageId;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -30,6 +31,26 @@ fn rows_model(rows: Vec<meta::Row>) -> ModelRc<MetaRow> {
     ModelRc::new(VecModel::from(rows.into_iter().map(meta_row).collect::<Vec<_>>()))
 }
 
+/// How long "Copied" stays next to a clicked metadata value.
+const COPIED_FEEDBACK: Duration = Duration::from_millis(1500);
+
+thread_local! {
+    static COPIED_CLEAR: slint::Timer = slint::Timer::default();
+}
+
+/// Shows "Copied" next to row `index` of the visible list for `COPIED_FEEDBACK`.
+fn show_copied(ui: &MainWindow, index: i32) {
+    ui.global::<MetadataState>().set_copied(index);
+    let weak = ui.as_weak();
+    COPIED_CLEAR.with(|t| {
+        t.start(slint::TimerMode::SingleShot, COPIED_FEEDBACK, move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<MetadataState>().set_copied(-1);
+            }
+        });
+    });
+}
+
 /// Everything that follows the current image: summary, full list, capture info, keywords.
 pub fn refresh(ui: &MainWindow, app: &App, st: &mut PanelState) {
     refresh_metadata(ui, app, st);
@@ -38,6 +59,8 @@ pub fn refresh(ui: &MainWindow, app: &App, st: &mut PanelState) {
 
 pub fn refresh_metadata(ui: &MainWindow, app: &App, st: &mut PanelState) {
     let g = ui.global::<MetadataState>();
+    // New rows: a "Copied" index would point at another value.
+    g.set_copied(-1);
     let entry = app.image.and_then(|id| app.project.as_ref()?.image(id));
     let Some(entry) = entry else {
         g.set_has_image(false);
@@ -195,14 +218,17 @@ pub fn wire(ui: &MainWindow, ctx: &Rc<RefCell<Ctx>>) {
     });
     m.on_copy_value({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
-        move |value| {
+        move |index, value| {
             let Some(ui) = weak.upgrade() else { return };
-            let note = match meta::copy_to_clipboard(&value) {
-                Ok(()) => "Copied value".to_owned(),
-                Err(e) => e,
-            };
-            ctx.borrow_mut().app.status = note.clone();
-            ui.set_status(note.into());
+            match meta::copy_to_clipboard(&value) {
+                // "Copied" next to the value, cleared after COPIED_FEEDBACK (like the About dialog).
+                Ok(()) => show_copied(&ui, index),
+                Err(e) => {
+                    ui.global::<MetadataState>().set_copied(-1);
+                    ctx.borrow_mut().app.status = e.clone();
+                    ui.set_status(e.into());
+                }
+            }
         }
     });
 

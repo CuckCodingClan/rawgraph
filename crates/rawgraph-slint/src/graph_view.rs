@@ -3,7 +3,9 @@
 //! tested. Positions are `[x, y]` in logical pixels: *graph* units are the stored `Node::pos`
 //! space, *screen* units are canvas-local pixels (`screen = graph * zoom + pan`).
 
-use rawgraph_core::{export_spec, Edge, End, Graph, ImageId, NodeId, NodeKind, ParamKind, Subgraph};
+use std::collections::HashMap;
+
+use rawgraph_core::{export_spec, Edge, End, Graph, GroupDef, ImageId, Mode, NodeId, NodeKind, ParamKind, ParamSpec, PortType, Subgraph};
 
 use crate::graph_input::{Interaction, Selection};
 use crate::graph_nav::Nav;
@@ -11,15 +13,15 @@ use crate::history::History;
 
 pub type P = [f32; 2];
 
-// Same units and proportions as the egui editor (`graph_editor.rs`), so stored positions look alike.
+// Units and proportions of the node cards (graph units). Kept from the former egui editor, so stored positions look alike.
 pub const NODE_W: f32 = 196.0;
 pub const TITLE_H: f32 = 26.0;
 pub const ROW_H: f32 = 21.0;
-/// Gap between the title bar and the first port row (egui `TITLE_H + 6.0`).
+/// Gap between the title bar and the first port row.
 pub const BODY_GAP: f32 = 6.0;
 pub const PAD: f32 = 8.0;
-/// Height of the one-line parameter summary under the port rows (egui `PARAM_H`).
-pub const SUMMARY_H: f32 = 16.0;
+/// Height of the first parameter row (the summary / folder line) under the port rows.
+pub const SUMMARY_H: f32 = PARAM_H;
 pub const PORT_R: f32 = 5.0;
 /// Lowest zoom the wheel reaches.
 pub const MIN_ZOOM: f32 = 0.4;
@@ -46,6 +48,23 @@ pub const WIRE_HIT: f32 = 6.0;
 pub const DRAG_SLOP: f32 = 3.0;
 pub const FIT_MARGIN: f32 = 24.0;
 const CURVE_STEPS: usize = 32;
+/// Height of one parameter row under the port rows (graph units), as in the egui editor.
+pub const PARAM_H: f32 = 16.0;
+/// Most parameter rows a node box shows; more changed parameters end in a "… +n" row.
+pub const MAX_BOX_ROWS: usize = 4;
+/// Title bar tabs and badges (graph units): square side, inset from the box edge, gap between them.
+pub const TAB_SIZE: f32 = 16.0;
+pub const TAB_INSET: f32 = 6.0;
+pub const TITLE_GAP: f32 = 4.0;
+/// Below this zoom the mode, count and warning badges are left out (the tabs stay).
+pub const BADGE_MIN_ZOOM: f32 = 0.5;
+/// Below this zoom the timing pills are left out.
+pub const PILL_MIN_ZOOM: f32 = 0.35;
+/// Height of a timing pill and its gap under the box (graph units).
+pub const PILL_H: f32 = 15.0;
+pub const PILL_GAP: f32 = 4.0;
+/// The channel aliases the Add Output tab offers.
+pub const OUTPUT_ALIASES: [&str; 5] = ["Luma", "R", "G", "B", "A"];
 
 fn sub(a: P, b: P) -> P {
     [a[0] - b[0], a[1] - b[1]]
@@ -113,13 +132,19 @@ impl View {
 
 // ------------------------------------------------------------------ node layout
 
-/// Size of a node box (graph units) with the given port counts.
+/// Size of a node box (graph units) with the given port counts and one summary line or none.
 pub fn node_size(inputs: usize, outputs: usize, summary: bool) -> P {
-    let rows = inputs.max(outputs).max(1);
-    [NODE_W, TITLE_H + BODY_GAP + rows as f32 * ROW_H + if summary { SUMMARY_H } else { 0.0 } + PAD]
+    node_size_rows(inputs, outputs, usize::from(summary))
 }
 
-/// Top of the parameter summary line, relative to the node top (graph units).
+/// Size of a node box (graph units) with the given port counts and `rows` parameter rows.
+pub fn node_size_rows(inputs: usize, outputs: usize, rows: usize) -> P {
+    let ports = inputs.max(outputs).max(1);
+    [NODE_W, TITLE_H + BODY_GAP + ports as f32 * ROW_H + rows as f32 * PARAM_H + PAD]
+}
+
+/// Top of the parameter rows of a plain box (the first one is the summary line), relative to the node top (graph units).
+#[cfg(test)]
 pub fn summary_top(inputs: usize, outputs: usize) -> f32 {
     TITLE_H + BODY_GAP + inputs.max(outputs).max(1) as f32 * ROW_H
 }
@@ -130,6 +155,369 @@ fn compact(v: f32) -> String {
     } else {
         format!("{v:.2}")
     }
+}
+
+// ------------------------------------------------------------------ box rows, tabs and badges
+
+/// One parameter row of a node box: label on the left, value on the right. `own`: the value is the
+/// shown image's own (Individual mode), drawn in the warm colour.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoxRow {
+    pub label: String,
+    pub value: String,
+    pub own: bool,
+}
+
+impl BoxRow {
+    fn new(label: impl Into<String>, value: impl Into<String>, own: bool) -> BoxRow {
+        BoxRow { label: label.into(), value: value.into(), own }
+    }
+}
+
+/// The unit as a box row shows it (short forms of long unit names).
+fn short_unit(unit: &str) -> &str {
+    match unit {
+        "\u{2030} of long edge" => "\u{2030}",
+        "stops" => "EV",
+        other => other,
+    }
+}
+
+/// A parameter value as a box row shows it: a choice by its label, a toggle as on/off, a number with
+/// the decimals of its unit (trailing zeros dropped) and a sign when the range is signed.
+pub fn param_text(spec: &ParamSpec, v: f32) -> String {
+    match spec.kind {
+        ParamKind::Choice(opts) => opts.get(v.round().max(0.0) as usize).copied().unwrap_or("?").to_owned(),
+        ParamKind::Toggle => if v >= 0.5 { "on" } else { "off" }.to_owned(),
+        ParamKind::Continuous => {
+            let unit = short_unit(spec.unit);
+            let sign = if spec.min < 0.0 && v > 0.0 { "+" } else { "" };
+            let number = crate::controls::format_value_for(v, spec.unit);
+            match unit {
+                "" => format!("{sign}{number}"),
+                "%" | "\u{b0}" | "\u{2030}" => format!("{sign}{number}{unit}"),
+                _ => format!("{sign}{number} {unit}"),
+            }
+        }
+    }
+}
+
+fn is_changed(n: &rawgraph_core::Node, image: ImageId, spec: &ParamSpec) -> bool {
+    (n.param(spec.name, image) - spec.default).abs() > 1e-4
+}
+
+/// Whether `image` has its own values on node `n` (the row values are then drawn in the warm colour).
+fn own_values(n: &rawgraph_core::Node, image: ImageId) -> bool {
+    n.mode == Mode::Individual && n.has_individual(image)
+}
+
+/// At most [`MAX_BOX_ROWS`] rows: `fixed` rows first (exposed inputs, always shown), then `other`; when
+/// rows are left out the last row reads "… +n".
+fn limit_rows(mut fixed: Vec<BoxRow>, other: Vec<BoxRow>) -> Vec<BoxRow> {
+    let room = MAX_BOX_ROWS.saturating_sub(fixed.len());
+    if other.len() <= room {
+        fixed.extend(other);
+        return fixed;
+    }
+    let keep = room.saturating_sub(1);
+    let hidden = other.len() - keep;
+    fixed.extend(other.into_iter().take(keep));
+    fixed.push(BoxRow::new(format!("\u{2026} +{hidden}"), "", false));
+    fixed
+}
+
+/// Rows of a Metadata Filter: the measure with its range (or the keyword test) and a note line.
+fn metadata_rows(n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
+    let own = own_values(n, image);
+    let measure = n.choice("measure", image);
+    if measure == rawgraph_core::Measure::Keyword as usize {
+        let text = match n.data(image) {
+            Some(rawgraph_core::NodeData::Keyword(t)) if !t.is_empty() => format!("\"{t}\""),
+            _ => "any keyword".to_owned(),
+        };
+        let op = ["contains", "does not contain"].get(n.choice("keyword_op", image)).copied().unwrap_or("contains");
+        let mut rows = vec![BoxRow::new("Keyword", format!("{op} {text}"), own)];
+        if n.toggle("invert", image) {
+            rows.push(BoxRow::new("", "inverted", own));
+        }
+        return rows;
+    }
+    let name = ["ISO", "Shutter", "Aperture", "EV100", "Flash"].get(measure).copied().unwrap_or("Value");
+    let (lo, hi) = (n.param("min", image), n.param("max", image));
+    let lo_t = if lo <= 0.0 { "0".to_owned() } else { compact(lo) };
+    let hi_t = if hi >= 1_000_000.0 { "max".to_owned() } else { compact(hi) };
+    let mut note = Vec::new();
+    if n.toggle("invert", image) {
+        note.push("inverted");
+    }
+    note.push(if n.choice("missing", image) == 1 { "missing: include" } else { "missing: exclude" });
+    vec![BoxRow::new(name, format!("{lo_t} \u{2026} {hi_t}"), own), BoxRow::new("", note.join(", "), own)]
+}
+
+/// Rows of Lift / Gamma / Gain: one per group that is not neutral ("m+0.20 r+0.10").
+fn wheels_rows(n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
+    let own = own_values(n, image);
+    [("Lift", "lift"), ("Gamma", "gamma"), ("Gain", "gain")]
+        .iter()
+        .filter_map(|(title, prefix)| {
+            let mut parts = Vec::new();
+            let master = n.param(prefix, image);
+            if master.abs() > 1e-4 {
+                parts.push(format!("m{master:+.2}"));
+            }
+            for c in ["r", "g", "b"] {
+                let v = n.param(&format!("{prefix}_{c}"), image);
+                if v.abs() > 1e-4 {
+                    parts.push(format!("{c}{v:+.2}"));
+                }
+            }
+            (!parts.is_empty()).then(|| BoxRow::new(*title, parts.join(" "), own))
+        })
+        .collect()
+}
+
+/// Rows of a plain node for `image`: its exposed inputs first (always, in port order, also at the
+/// default value), then the settings that differ from their defaults, at most [`MAX_BOX_ROWS`] in all.
+pub fn param_rows(n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
+    match n.kind {
+        NodeKind::MetadataFilter => return metadata_rows(n, image),
+        NodeKind::ColorWheels => return limit_rows(Vec::new(), wheels_rows(n, image)),
+        _ => {}
+    }
+    let own = own_values(n, image);
+    let exposed: Vec<&str> = n.exposed_inputs().iter().flatten().map(|p| p.parameter.as_str()).collect();
+    let fixed: Vec<BoxRow> = exposed
+        .iter()
+        .map(|name| match n.kind.param_spec(name) {
+            Some(spec) => BoxRow::new(spec.label, param_text(spec, n.param(spec.name, image)), own),
+            // Vector inputs (Filter direction) have no slider: the port's own label and "image".
+            None => BoxRow::new(Graph::parameter_input_label(n.kind, name).unwrap_or(*name), "image", own),
+        })
+        .collect();
+    let other = n
+        .kind
+        .params()
+        .iter()
+        .filter(|s| is_changed(n, image, s) && !exposed.contains(&s.name))
+        .map(|s| BoxRow::new(s.label, param_text(s, n.param(s.name, image)), own))
+        .collect();
+    limit_rows(fixed, other)
+}
+
+/// Rows of a group box: each published parameter (label, value read back through its map) and, for a
+/// published whole node, that node's changed settings; at most [`MAX_BOX_ROWS`].
+pub fn group_rows(graph: &Graph, def: &GroupDef, image: ImageId) -> Vec<BoxRow> {
+    let mut rows = Vec::new();
+    for p in &def.published {
+        let Some(inner) = graph.node(p.node) else { continue };
+        let own = own_values(inner, image);
+        match &p.param {
+            Some(param) => {
+                let Some(spec) = inner.param_spec(param) else { continue };
+                let v = graph.published_value(p, image).unwrap_or_else(|| inner.param(spec.name, image));
+                rows.push(BoxRow::new(p.label.clone(), param_text(spec, v), own));
+            }
+            None => rows.extend(inner.kind.params().iter().filter(|s| is_changed(inner, image, s)).map(|s| BoxRow::new(s.label, param_text(s, inner.param(s.name, image)), own))),
+        }
+    }
+    limit_rows(Vec::new(), rows)
+}
+
+/// The rows of a box: a Source its folder or file list, an Export node its folder, a group its
+/// published parameters, any other node its exposed inputs and changed settings.
+pub fn box_rows(graph: &Graph, n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
+    if let Some(def) = n.group() {
+        return group_rows(graph, def, image);
+    }
+    if n.kind.is_source() {
+        let s = crate::source_controls::source_summary(n.data(image));
+        return if s.is_empty() { Vec::new() } else { vec![BoxRow::new("", s, false)] };
+    }
+    if n.kind == NodeKind::Export {
+        let text = match node_folder(n) {
+            Some(f) => format!("\u{2192} {}", crate::source_controls::folder_name(&f)),
+            None => "No folder".to_owned(),
+        };
+        return vec![BoxRow::new("", text, false)];
+    }
+    if n.kind == NodeKind::Metadata {
+        return vec![BoxRow::new("", crate::meta_node::summary_text(&crate::meta_node::edits_of(n, image)), false)];
+    }
+    param_rows(n, image)
+}
+
+/// Parameters of `node` that the Add Input tab can still expose, as (parameter, label).
+pub fn addable_inputs(node: &rawgraph_core::Node) -> Vec<(&'static str, &'static str)> {
+    if node.group().is_some() {
+        return Vec::new();
+    }
+    Graph::supported_parameter_inputs(node.kind)
+        .iter()
+        .filter(|p| !node.exposed_inputs().iter().flatten().any(|e| e.parameter == **p))
+        .filter_map(|p| Graph::parameter_input_label(node.kind, p).map(|l| (*p, l)))
+        .collect()
+}
+
+/// Whether a box of this kind has the Add Input tab (some parameter can become an intensity-map input).
+pub fn has_input_tab(kind: NodeKind) -> bool {
+    kind != NodeKind::Group && !Graph::supported_parameter_inputs(kind).is_empty()
+}
+
+/// The built-in Images output channel aliases are routed to, when the kind has one (Add Output tab).
+pub fn alias_source(kind: NodeKind) -> Option<usize> {
+    kind.outputs().iter().position(|p| p.ty == PortType::Images)
+}
+
+/// Channel aliases the Add Output tab can still add.
+pub fn addable_outputs(node: &rawgraph_core::Node) -> Vec<&'static str> {
+    if node.group().is_some() || alias_source(node.kind).is_none() {
+        return Vec::new();
+    }
+    OUTPUT_ALIASES.iter().copied().filter(|l| !node.exposed_outputs().iter().flatten().any(|e| e.label == *l)).collect()
+}
+
+/// Validation issues of the graph by the box that shows them at `level`: an issue inside a closed group
+/// is shown on the group box ("Inside the group, Export: …"); issues outside the open level are left out.
+/// Several issues of one box are joined with line breaks.
+pub fn issue_map(graph: &Graph, level: Option<NodeId>) -> HashMap<NodeId, String> {
+    let mut m: HashMap<NodeId, String> = HashMap::new();
+    for issue in graph.validate() {
+        let Some(shown) = graph.visible_at(level, issue.node) else { continue };
+        let message = if shown == issue.node {
+            issue.message
+        } else {
+            let inner = graph.node(issue.node).map_or("node", |n| n.kind.label());
+            format!("Inside the group, {inner}: {}", issue.message)
+        };
+        m.entry(shown)
+            .and_modify(|t| {
+                t.push('\n');
+                t.push_str(&message);
+            })
+            .or_insert(message);
+    }
+    m
+}
+
+/// Where the tabs and badges of a title bar sit (graph units, x from the box's left edge; every item is
+/// [`TAB_SIZE`] high and centred in the title bar). Badges are left out below [`BADGE_MIN_ZOOM`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TitleLayout {
+    pub input: Option<f32>,
+    pub output: Option<f32>,
+    pub mode: Option<f32>,
+    /// Left edge and width of the own-values count badge.
+    pub count: Option<(f32, f32)>,
+    pub warning: Option<f32>,
+    /// Left and right edge of the title text.
+    pub text: (f32, f32),
+}
+
+/// Width of the own-values count badge for `n` images (graph units).
+pub fn count_width(n: usize) -> f32 {
+    10.0 + 6.5 * n.to_string().len() as f32
+}
+
+/// The title bar of `n` at `zoom`: input tab at the left, then from the right the output tab, the mode
+/// badge, the own-values count and the warning (as in the egui editor).
+pub fn title_layout(n: &NodeGeom, zoom: f32) -> TitleLayout {
+    let left = TAB_INSET;
+    let mut right = NODE_W - TAB_INSET;
+    let mut reserve = |w: f32| {
+        let x = right - w;
+        right = x - TITLE_GAP;
+        x
+    };
+    let input = n.input_tab.then_some(left);
+    let output = n.output_tab.then(|| reserve(TAB_SIZE));
+    let badges = zoom >= BADGE_MIN_ZOOM;
+    let mode = n.mode.filter(|_| badges).map(|_| reserve(TAB_SIZE));
+    let count = (badges && n.mode == Some(Mode::Individual)).then(|| {
+        let w = count_width(n.own_count);
+        (reserve(w), w)
+    });
+    let warning = (badges && !n.warning.is_empty()).then(|| reserve(TAB_SIZE));
+    let text_left = input.map_or(10.0, |x| x + TAB_SIZE + TITLE_GAP);
+    TitleLayout { input, output, mode, count, warning, text: (text_left, right.max(text_left)) }
+}
+
+/// Hover text of the mode badge.
+pub fn mode_tip(mode: Mode) -> &'static str {
+    match mode {
+        Mode::All => "Mode All: the same values for every image",
+        Mode::Individual => "Mode Individual: values per image",
+    }
+}
+
+/// Hover text of the own-values count badge.
+pub fn count_tip(n: usize) -> String {
+    format!("{n} image(s) have their own values on this node")
+}
+
+// ------------------------------------------------------------------ per-node timing
+
+/// Per-node CPU timing of the last profiled preview (the canvas context menu turns it on).
+#[derive(Clone, Debug, Default)]
+pub struct NodeTimings {
+    pub rows: HashMap<NodeId, rawgraph_engine::NodeTiming>,
+    pub total: std::time::Duration,
+    /// The tail ran on the GPU, so those nodes have no CPU time.
+    pub gpu_tail: bool,
+}
+
+/// What a timing pill shows. `level`: 0 cached / not computed (dim), 1 normal, 2 at least a fifth of
+/// the preview (amber), 3 at least half (red).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pill {
+    pub text: String,
+    pub level: i32,
+    pub tip: String,
+}
+
+impl NodeTimings {
+    pub fn new(rows: &[rawgraph_engine::NodeTiming], gpu_tail: bool) -> Self {
+        Self { total: rows.iter().map(|r| r.cpu).sum(), rows: rows.iter().map(|r| (r.node, r.clone())).collect(), gpu_tail }
+    }
+
+    /// The pill of a box made of `ids` (a node, or the members of a group: their times add up);
+    /// `None` when none of them was evaluated.
+    pub fn pill(&self, ids: &[NodeId]) -> Option<Pill> {
+        let rows: Vec<&rawgraph_engine::NodeTiming> = ids.iter().filter_map(|id| self.rows.get(id)).collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let cpu: std::time::Duration = rows.iter().map(|r| r.cpu).sum();
+        let computed: u64 = rows.iter().map(|r| r.computed).sum();
+        let hits: u64 = rows.iter().map(|r| r.cache_hits).sum();
+        let ms = cpu.as_secs_f64() * 1000.0;
+        let share = if self.total.is_zero() { 0.0 } else { cpu.as_secs_f64() / self.total.as_secs_f64() };
+        let text = if computed == 0 && hits > 0 {
+            "cached".to_owned()
+        } else if ms < 10.0 {
+            format!("{ms:.1} ms")
+        } else {
+            format!("{ms:.0} ms")
+        };
+        let level = if computed == 0 {
+            0
+        } else if share >= 0.5 {
+            3
+        } else if share >= 0.2 {
+            2
+        } else {
+            1
+        };
+        let mut tip = format!("{ms:.3} ms exclusive CPU time ({:.0} % of this preview), {computed} computed, {hits} cache hits", share * 100.0);
+        if self.gpu_tail {
+            tip.push_str("\nThe tail (pointwise and neighbourhood operations) ran on the GPU; those nodes have no CPU time here.");
+        }
+        Some(Pill { text, level, tip })
+    }
+}
+
+/// Width of a timing pill with `text` (graph units; monospace-ish estimate, the pill is right-aligned).
+pub fn pill_width(text: &str) -> f32 {
+    10.0 + 6.6 * text.chars().count() as f32
 }
 
 /// The folder a Source reads or an Export node writes to (its summary line opens it); `None` when
@@ -148,63 +536,60 @@ pub fn node_folder(n: &rawgraph_core::Node) -> Option<String> {
     None
 }
 
-/// One-line parameter summary of a box (like the egui box rows, on one line): a Source shows its
-/// folder, other nodes the first settings that differ from their defaults. Empty when none.
-fn node_summary(n: &rawgraph_core::Node) -> String {
-    let image = ImageId(0);
-    if n.group().is_some() {
-        return String::new();
-    }
-    if n.kind.is_source() {
-        return crate::source_controls::source_summary(n.data(image));
-    }
-    if n.kind == NodeKind::Export {
-        return match node_folder(n) {
-            Some(f) => format!("\u{2192} {}", crate::source_controls::folder_name(&f)),
-            None => "No folder".to_owned(),
-        };
-    }
-    if n.kind == NodeKind::Metadata {
-        return crate::meta_node::summary_text(&crate::meta_node::edits_of(n, image));
-    }
-    n.kind
-        .params()
-        .iter()
-        .filter(|s| (n.param(s.name, image) - s.default).abs() > 1e-6)
-        .take(2)
-        .map(|s| {
-            let v = n.param(s.name, image);
-            let unit = if s.unit.is_empty() { String::new() } else if s.unit == "%" || s.unit == "°" { s.unit.to_owned() } else { format!(" {}", s.unit) };
-            match s.kind {
-                ParamKind::Choice(opts) => format!("{} {}", s.label, opts.get(v.round().max(0.0) as usize).copied().unwrap_or("?")),
-                ParamKind::Toggle => format!("{} {}", s.label, if v >= 0.5 { "on" } else { "off" }),
-                ParamKind::Continuous if s.min < 0.0 => format!("{} {v:+.2}{}", s.label, unit),
-                ParamKind::Continuous if matches!(s.unit, "%" | "px") => format!("{} {}{}", s.label, crate::controls::format_value_for(v, s.unit), unit),
-                ParamKind::Continuous => format!("{} {}{}", s.label, compact(v), unit),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("  ·  ")
-}
-
-/// Centre of port `index` of a node at `pos` (graph units). All inputs sit on the left edge, all
-/// outputs on the right edge, one row each (as in egui).
+/// Centre of port `index` of a node at `pos` (graph units) with the plain layout: all inputs on the
+/// left edge, all outputs on the right edge, one row each. Exposed inputs of a node box sit on their
+/// parameter rows instead (see [`NodeGeom::port`]).
 pub fn port_pos(pos: P, output: bool, index: usize) -> P {
-    [pos[0] + if output { NODE_W } else { 0.0 }, pos[1] + TITLE_H + BODY_GAP + (index as f32 + 0.5) * ROW_H]
+    [pos[0] + if output { NODE_W } else { 0.0 }, pos[1] + port_row_y(index)]
 }
 
-/// Port labels of a box, inputs then outputs (empty string for a removed exposed port).
+/// Centre of port row `row`, relative to the node top.
+fn port_row_y(row: usize) -> f32 {
+    TITLE_H + BODY_GAP + (row as f32 + 0.5) * ROW_H
+}
+
+/// Port labels of a box, inputs then outputs (empty string for a removed exposed port or for an
+/// exposed input, whose parameter row names it).
 fn port_labels(n: &rawgraph_core::Node) -> (Vec<String>, Vec<String>) {
     if let Some(g) = n.group() {
         return (g.inputs.iter().map(|p| p.label.clone()).collect(), g.outputs.iter().map(|p| p.label.clone()).collect());
     }
     let mut ins: Vec<String> = (0..n.builtin_input_len()).map(|i| n.builtin_input_label(i).unwrap_or_default()).collect();
-    ins.extend(n.exposed_inputs().iter().map(|e| {
-        e.as_ref().map_or_else(String::new, |p| Graph::parameter_input_label(n.kind, &p.parameter).map_or_else(|| p.parameter.clone(), str::to_owned))
-    }));
+    ins.extend(n.exposed_inputs().iter().map(|_| String::new()));
     let mut outs: Vec<String> = n.kind.outputs().iter().map(|s| s.label.to_owned()).collect();
     outs.extend(n.exposed_outputs().iter().map(|e| e.as_ref().map_or_else(String::new, |o| o.label.clone())));
     (ins, outs)
+}
+
+/// Port centres relative to the node top (`None`: a removed exposed port, not drawn and not hit) and
+/// the number of port rows. Built-in inputs take the port rows from the top; exposed inputs sit on the
+/// parameter rows (they are the first rows, see [`param_rows`]); outputs, built-in then aliases, take
+/// the port rows (a removed alias leaves no gap).
+fn port_layout(n: &rawgraph_core::Node) -> (Vec<Option<f32>>, Vec<Option<f32>>, usize) {
+    if let Some(g) = n.group() {
+        let rows = g.inputs.len().max(g.outputs.len()).max(1);
+        return ((0..g.inputs.len()).map(|i| Some(port_row_y(i))).collect(), (0..g.outputs.len()).map(|i| Some(port_row_y(i))).collect(), rows);
+    }
+    let builtin_in = n.builtin_input_len();
+    let mut outs: Vec<Option<f32>> = (0..n.kind.outputs().len()).map(|i| Some(port_row_y(i))).collect();
+    let mut row = outs.len();
+    for e in n.exposed_outputs() {
+        outs.push(e.as_ref().map(|_| {
+            row += 1;
+            port_row_y(row - 1)
+        }));
+    }
+    let rows = builtin_in.max(row).max(1);
+    let top = TITLE_H + BODY_GAP + rows as f32 * ROW_H;
+    let mut ins: Vec<Option<f32>> = (0..builtin_in).map(|i| Some(port_row_y(i))).collect();
+    let mut k = 0;
+    for e in n.exposed_inputs() {
+        ins.push(e.as_ref().map(|_| {
+            k += 1;
+            top + (k as f32 - 0.5) * PARAM_H
+        }));
+    }
+    (ins, outs, rows)
 }
 
 /// Stored wires that carry data to `viewed` (it and everything upstream of it): the active path.
@@ -237,7 +622,7 @@ pub enum Role {
     Group,
 }
 
-/// Colour of a node kind's title bar: the egui editor's per-category colours.
+/// Colour of a node kind's title bar: one colour per category.
 pub fn kind_accent(kind: NodeKind) -> [u8; 3] {
     match kind {
         NodeKind::Source | NodeKind::LiveCapture => return [52, 104, 70],
@@ -260,7 +645,7 @@ pub fn kind_accent(kind: NodeKind) -> [u8; 3] {
     }
 }
 
-/// Default colour of a group box (egui `GROUP_COLOR`).
+/// Default colour of a group box.
 pub const GROUP_COLOR: [u8; 3] = [88, 92, 132];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -276,30 +661,94 @@ pub struct NodeGeom {
     /// Input port labels (one per input) and output port labels.
     pub in_labels: Vec<String>,
     pub out_labels: Vec<String>,
-    /// One-line parameter summary (empty: none, no extra height).
-    pub summary: String,
-    /// The summary line names a folder (Source / Export) and opens it when clicked on a selected box.
+    /// Port centres relative to the node top (`None`: a removed exposed port) and the port row count.
+    pub in_y: Vec<Option<f32>>,
+    pub out_y: Vec<Option<f32>>,
+    pub port_rows: usize,
+    /// Parameter rows under the port rows (exposed inputs first, then changed settings; a Source or
+    /// Export its folder; a group its published parameters).
+    pub rows: Vec<BoxRow>,
+    /// The first row names a folder (Source / Export) and opens it when clicked on a selected box.
     pub link: bool,
+    /// The title bar has the Add Input / Add Output tab.
+    pub input_tab: bool,
+    pub output_tab: bool,
+    /// Mode of the box's own values when the badge is shown (a top-level node with parameters).
+    pub mode: Option<Mode>,
+    /// Images with their own values on this node (the count badge in Individual mode).
+    pub own_count: usize,
+    /// Validation problems shown on this box (empty: no warning badge); one per line.
+    pub warning: String,
+    /// The node and, for a group, every node inside it (its timing pill adds them up).
+    pub members: Vec<NodeId>,
 }
 
 impl NodeGeom {
-    /// Whether graph point `g` is on the summary line of this box.
+    /// Whether graph point `g` is on the first parameter row (the folder line) of this box.
     pub fn on_summary(&self, g: P) -> bool {
-        let top = self.pos[1] + summary_top(self.inputs, self.outputs);
+        let top = self.pos[1] + TITLE_H + BODY_GAP + self.port_rows as f32 * ROW_H;
         g[0] >= self.pos[0] && g[0] <= self.pos[0] + NODE_W && g[1] >= top && g[1] <= top + SUMMARY_H
     }
 
     pub fn size(&self) -> P {
-        node_size(self.inputs, self.outputs, !self.summary.is_empty())
+        [NODE_W, TITLE_H + BODY_GAP + self.port_rows as f32 * ROW_H + self.rows.len() as f32 * PARAM_H + PAD]
+    }
+
+    /// Centre of a port (graph units); `None` for a removed exposed port.
+    pub fn port_opt(&self, output: bool, index: usize) -> Option<P> {
+        let ys = if output { &self.out_y } else { &self.in_y };
+        let y = (*ys.get(index)?)?;
+        Some([self.pos[0] + if output { NODE_W } else { 0.0 }, self.pos[1] + y])
     }
 
     pub fn port(&self, output: bool, index: usize) -> P {
-        port_pos(self.pos, output, index)
+        self.port_opt(output, index).unwrap_or_else(|| port_pos(self.pos, output, index))
     }
 
     pub fn contains(&self, g: P) -> bool {
         let s = self.size();
         g[0] >= self.pos[0] && g[0] <= self.pos[0] + s[0] && g[1] >= self.pos[1] && g[1] <= self.pos[1] + s[1]
+    }
+
+    /// The title bar tab under graph point `g`: `Some(false)` Add Input, `Some(true)` Add Output.
+    pub fn tab_at(&self, g: P, zoom: f32) -> Option<bool> {
+        let t = title_layout(self, zoom);
+        let cy = self.pos[1] + TITLE_H / 2.0;
+        if (g[1] - cy).abs() > TAB_SIZE / 2.0 + 1.0 {
+            return None;
+        }
+        let on = |x: Option<f32>| x.is_some_and(|x| g[0] >= self.pos[0] + x - 1.0 && g[0] <= self.pos[0] + x + TAB_SIZE + 1.0);
+        if on(t.input) {
+            Some(false)
+        } else if on(t.output) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    /// Hover text of the badge or tab under graph point `g` (empty: none).
+    pub fn tip_at(&self, g: P, zoom: f32) -> String {
+        let t = title_layout(self, zoom);
+        let cy = self.pos[1] + TITLE_H / 2.0;
+        if (g[1] - cy).abs() > TAB_SIZE / 2.0 {
+            return String::new();
+        }
+        let x = g[0] - self.pos[0];
+        let on = |left: Option<f32>, w: f32| left.is_some_and(|l| x >= l && x <= l + w);
+        if on(t.warning, TAB_SIZE) {
+            self.warning.clone()
+        } else if t.count.is_some_and(|(l, w)| x >= l && x <= l + w) {
+            count_tip(self.own_count)
+        } else if on(t.mode, TAB_SIZE) {
+            self.mode.map(mode_tip).unwrap_or_default().to_owned()
+        } else if on(t.input, TAB_SIZE) {
+            "Add Input: drive a parameter per pixel from an image".to_owned()
+        } else if on(t.output, TAB_SIZE) {
+            "Add Output: a channel of the picture as an extra output".to_owned()
+        } else {
+            String::new()
+        }
     }
 }
 
@@ -360,7 +809,7 @@ pub struct Geometry {
     pub wires: Vec<WireGeom>,
 }
 
-fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
+fn node_geom(graph: &Graph, id: NodeId, image: ImageId, issues: &HashMap<NodeId, String>) -> Option<NodeGeom> {
     let n = graph.node(id)?;
     let role = match n.kind {
         NodeKind::Source | NodeKind::LiveCapture => Role::Source,
@@ -370,6 +819,14 @@ fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
     };
     let accent = n.group().and_then(|d| d.color).unwrap_or_else(|| kind_accent(n.kind));
     let (in_labels, out_labels) = port_labels(n);
+    let (in_y, out_y, port_rows) = port_layout(n);
+    let plain = n.group().is_none();
+    // Inside a group the inner node's mode is edited through the group: no badge (as in egui).
+    let mode = (plain && graph.parent_of(id).is_none() && !n.kind.params().is_empty()).then_some(n.mode);
+    let mut members = vec![id];
+    if !plain {
+        members.extend(graph.descendants(id));
+    }
     Some(NodeGeom {
         id,
         pos: n.pos,
@@ -381,17 +838,33 @@ fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
         accent,
         in_labels,
         out_labels,
-        summary: node_summary(n),
+        in_y,
+        out_y,
+        port_rows,
+        rows: box_rows(graph, n, image),
         link: node_folder(n).is_some(),
+        input_tab: plain && has_input_tab(n.kind),
+        output_tab: plain && alias_source(n.kind).is_some(),
+        mode,
+        own_count: if plain { n.individual_count() } else { 0 },
+        warning: issues.get(&id).cloned().unwrap_or_default(),
+        members,
     })
 }
 
 impl Geometry {
+    /// [`Geometry::from_graph_at`] for image 0 (the All values).
+    #[cfg(test)]
+    pub fn from_graph(graph: &Graph, level: Option<NodeId>, selected: &[NodeId]) -> Geometry {
+        Self::from_graph_at(graph, level, selected, ImageId(0))
+    }
+
     /// The boxes of graph level `level` (`None` = top level; a closed group is one box, an open
     /// group shows its members) with their wires and, inside an open group, its port stubs.
-    /// `selected` nodes are drawn last.
-    pub fn from_graph(graph: &Graph, level: Option<NodeId>, selected: &[NodeId]) -> Geometry {
-        let mut nodes: Vec<NodeGeom> = graph.children(level).into_iter().filter_map(|id| node_geom(graph, id)).collect();
+    /// `selected` nodes are drawn last; the parameter rows show the values of `image`.
+    pub fn from_graph_at(graph: &Graph, level: Option<NodeId>, selected: &[NodeId], image: ImageId) -> Geometry {
+        let issues = issue_map(graph, level);
+        let mut nodes: Vec<NodeGeom> = graph.children(level).into_iter().filter_map(|id| node_geom(graph, id, image, &issues)).collect();
         nodes.sort_by_key(|n| selected.contains(&n.id));
         let mut geo = Geometry { nodes, stubs: Vec::new(), wires: Vec::new() };
         if let Some(def) = level.and_then(|l| graph.node(l)).and_then(|n| n.group()) {
@@ -425,6 +898,19 @@ impl Geometry {
         let g = view.to_graph(p);
         let i = self.nodes.iter().rposition(|n| n.contains(g))?;
         (self.nodes[i].link && self.nodes[i].on_summary(g)).then_some(i)
+    }
+
+    /// The Add Input (`false`) / Add Output (`true`) tab of the front-most box under screen point `p`.
+    pub fn tab_at(&self, view: &View, p: P) -> Option<(NodeId, bool)> {
+        let g = view.to_graph(p);
+        let n = self.nodes.iter().rev().find(|n| n.contains(g))?;
+        n.tab_at(g, view.zoom).map(|output| (n.id, output))
+    }
+
+    /// Hover text of the title bar badge or tab under screen point `p` (empty: none).
+    pub fn tip_at(&self, view: &View, p: P) -> String {
+        let g = view.to_graph(p);
+        self.nodes.iter().rev().find(|n| n.contains(g)).map_or_else(String::new, |n| n.tip_at(g, view.zoom))
     }
 
     pub fn node(&self, id: NodeId) -> Option<&NodeGeom> {
@@ -504,7 +990,8 @@ impl Geometry {
         for n in self.nodes.iter().rev() {
             for (output, count) in [(true, n.outputs), (false, n.inputs)] {
                 for i in 0..count {
-                    if dist(view.to_screen(n.port(output, i)), p) <= radius {
+                    let Some(q) = n.port_opt(output, i) else { continue };
+                    if dist(view.to_screen(q), p) <= radius {
                         return Hit::Port { node: n.id, port: i, output };
                     }
                 }
@@ -609,7 +1096,7 @@ pub fn dash_path(c: &[P; 4], phase: f32) -> String {
 
 // ------------------------------------------------------------------ add-node search
 
-/// Kinds the add-node list offers: every kind except Output (Export is the sink, as in egui).
+/// Kinds the add-node list offers: every kind except Output (Export is the sink).
 pub fn filter_kinds(query: &str) -> Vec<NodeKind> {
     let q = query.trim().to_lowercase();
     let mut ranked: Vec<(u8, NodeKind)> = NodeKind::ALL
@@ -735,7 +1222,7 @@ const RECIPE_KEYWORDS: [&str; 1] = ["recipe"];
 
 /// Label of the Develop group entry.
 pub const DEVELOP_GROUP_LABEL: &str = "Develop (group)";
-/// Category shown for the Develop group (the egui add menu files it under Develop).
+/// Category shown for the Develop group (filed under Develop in the add menu).
 pub const DEVELOP_GROUP_CATEGORY: &str = "Develop";
 /// Category shown for saved custom nodes.
 pub const CUSTOM_CATEGORY: &str = "Custom nodes";
@@ -897,6 +1384,15 @@ pub struct GraphUi {
     pub active: Vec<Edge>,
     /// Box whose folder summary line was pressed while it was already selected (a click on it opens the folder).
     pub link_press: Option<NodeId>,
+    /// The image whose values the parameter rows show (set from the app before `rebuild`; `None`: image 0).
+    pub image: Option<ImageId>,
+    /// Canvas context menu > Per-node CPU timing: profile previews and show timing pills.
+    pub timing_on: bool,
+    /// The last profiled preview (`None`: none yet or timing off).
+    pub timings: Option<NodeTimings>,
+    /// Text copied by Ctrl+C, so a paste from the system clipboard of our own copy is recognised
+    /// (and the internal clip is used when the system clipboard cannot be read).
+    pub last_copy: Option<String>,
 }
 
 impl GraphUi {
@@ -944,11 +1440,21 @@ pub enum MenuTarget {
 
 /// Title font at zoom 1 (readable) and the smallest font drawn.
 pub const LABEL_FONT: f32 = 14.0;
-/// Port label font at zoom 1 (egui 11.5).
+/// Port label font at zoom 1.
 pub const PORT_FONT: f32 = 12.0;
 pub const MIN_FONT: f32 = 8.0;
-/// Parameter summary font at zoom 1.
+/// Parameter row font at zoom 1.
 pub const SUMMARY_FONT: f32 = 11.0;
+/// Badge and pill font at zoom 1.
+pub const BADGE_FONT: f32 = 10.5;
+
+/// One parameter row of a box as drawn: label left, value right (empty label: the value fills the row).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VisRow {
+    pub label: String,
+    pub value: String,
+    pub own: bool,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisNode {
@@ -964,13 +1470,33 @@ pub struct VisNode {
     pub bypassed: bool,
     /// 0 normal, 1 source, 2 sink, 3 group.
     pub role: i32,
-    pub summary: String,
-    /// Top and height of the summary line inside the node (screen px).
-    pub summary_y: f32,
-    pub summary_h: f32,
-    pub summary_font: f32,
-    /// The summary line is a folder link (shown as one while the node is selected).
+    /// Parameter rows; the first starts at `rows_y` inside the node (screen px), each `row_h` high.
+    pub rows: Vec<VisRow>,
+    pub rows_y: f32,
+    pub row_h: f32,
+    pub row_font: f32,
+    /// The first row is a folder link (shown as one while the node is selected).
     pub link: bool,
+    /// Title bar items, x inside the node (screen px), negative when absent; all `tab` square and
+    /// vertically centred in the title bar. `mode`: -1 no badge, 0 All, 1 Individual.
+    pub tab: f32,
+    pub in_tab_x: f32,
+    pub out_tab_x: f32,
+    pub mode: i32,
+    pub mode_x: f32,
+    pub count: String,
+    pub count_x: f32,
+    pub count_w: f32,
+    pub warn_x: f32,
+    pub badge_font: f32,
+    /// Title text span inside the node (screen px).
+    pub text_x: f32,
+    pub text_w: f32,
+    /// Timing pill under the box's bottom-right corner (empty text: none); `pill_level` as [`Pill::level`].
+    pub pill: String,
+    pub pill_level: i32,
+    pub pill_w: f32,
+    pub pill_h: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1040,6 +1566,10 @@ impl GraphUi {
         for n in &self.geo.nodes {
             let s = view.to_screen(n.pos);
             let size = n.size();
+            let t = title_layout(n, z);
+            let px = |x: Option<f32>| x.map_or(-1.0, |x| x * z);
+            let pill = self.pill(n);
+            let (pill_text, pill_level) = pill.map_or((String::new(), 0), |p| (p.text, p.level));
             out.nodes.push(VisNode {
                 x: s[0],
                 y: s[1],
@@ -1057,15 +1587,36 @@ impl GraphUi {
                     Role::Sink => 2,
                     Role::Group => 3,
                 },
-                summary: n.summary.clone(),
-                summary_y: summary_top(n.inputs, n.outputs) * z,
-                summary_h: SUMMARY_H * z,
-                summary_font: (SUMMARY_FONT * z).max(MIN_FONT),
+                rows: n.rows.iter().map(|r| VisRow { label: r.label.clone(), value: r.value.clone(), own: r.own }).collect(),
+                rows_y: (TITLE_H + BODY_GAP + n.port_rows as f32 * ROW_H) * z,
+                row_h: PARAM_H * z,
+                row_font: (SUMMARY_FONT * z).max(MIN_FONT),
                 link: n.link,
+                tab: TAB_SIZE * z,
+                in_tab_x: px(t.input),
+                out_tab_x: px(t.output),
+                mode: match n.mode.filter(|_| t.mode.is_some()) {
+                    None => -1,
+                    Some(Mode::All) => 0,
+                    Some(Mode::Individual) => 1,
+                },
+                mode_x: px(t.mode),
+                count: if t.count.is_some() { n.own_count.to_string() } else { String::new() },
+                count_x: px(t.count.map(|c| c.0)),
+                count_w: t.count.map_or(0.0, |c| c.1 * z),
+                warn_x: px(t.warning),
+                badge_font: (BADGE_FONT * z).max(MIN_FONT),
+                text_x: t.text.0 * z,
+                text_w: (t.text.1 - t.text.0) * z,
+                pill_w: pill_width(&pill_text) * z,
+                pill_h: PILL_H * z,
+                pill: pill_text,
+                pill_level,
             });
             for (output, labels) in [(false, &n.in_labels), (true, &n.out_labels)] {
                 for (i, label) in labels.iter().enumerate() {
-                    let p = view.to_screen(n.port(output, i));
+                    let Some(q) = n.port_opt(output, i) else { continue };
+                    let p = view.to_screen(q);
                     out.ports.push(VisPort {
                         x: p[0],
                         y: p[1],
@@ -1109,6 +1660,33 @@ impl GraphUi {
         self.geo.wires.iter().any(|w| self.active.contains(&w.edge))
     }
 
+    /// The timing pill of box `n` (timing on, zoom large enough, the box was evaluated).
+    pub fn pill(&self, n: &NodeGeom) -> Option<Pill> {
+        if !self.timing_on || self.inter.view.zoom < PILL_MIN_ZOOM {
+            return None;
+        }
+        self.timings.as_ref()?.pill(&n.members)
+    }
+
+    /// Hover text under screen point `p`: a title bar badge or tab, or a timing pill (empty: none).
+    pub fn tip_at(&self, p: P) -> String {
+        let view = &self.inter.view;
+        let tip = self.geo.tip_at(view, p);
+        if !tip.is_empty() {
+            return tip;
+        }
+        let g = view.to_graph(p);
+        for n in self.geo.nodes.iter().rev() {
+            let Some(pill) = self.pill(n) else { continue };
+            let s = n.size();
+            let (right, top) = (n.pos[0] + s[0], n.pos[1] + s[1] + PILL_GAP);
+            if g[0] >= right - pill_width(&pill.text) && g[0] <= right && g[1] >= top && g[1] <= top + PILL_H {
+                return pill.tip;
+            }
+        }
+        String::new()
+    }
+
     /// Rebuilds the geometry from `graph` for the open level and drops selection entries that
     /// are gone. Returns the nodes that were deselected.
     pub fn rebuild(&mut self, graph: &Graph) {
@@ -1116,7 +1694,7 @@ impl GraphUi {
         self.nav.sync(graph);
         let level = self.nav.level();
         self.sel.retain(|id| graph.node(id).is_some() && graph.parent_of(id) == level);
-        self.geo = Geometry::from_graph(graph, level, self.sel.ids());
+        self.geo = Geometry::from_graph_at(graph, level, self.sel.ids(), self.image.unwrap_or(ImageId(0)));
         if self.wire.is_some_and(|e| !graph.edges().contains(&e)) {
             self.wire = None;
         }

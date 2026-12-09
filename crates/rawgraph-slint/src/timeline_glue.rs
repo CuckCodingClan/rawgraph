@@ -63,8 +63,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     }
     // The filter was cleared elsewhere (Clear filters, Esc): drop the drag marker too.
     if c.app.view.ids.is_none() && (g.get_sel_a() >= 0 || !g.get_filter_text().is_empty()) {
-        g.set_sel_a(-1);
-        g.set_sel_b(-1);
+        clear_marker(&g);
         g.set_filter_text("".into());
     }
     let ids = collection_ids(c);
@@ -94,7 +93,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     let overview_cells: Vec<TmCell> = timeline::cells(&overview, Style::Stacked).into_iter().map(|cell| TmCell {
         x: overview_map.x(cell.bin as f64) as f32, y: cell.y,
         w: (overview_map.x((cell.bin + 1) as f64) - overview_map.x(cell.bin as f64)) as f32,
-        h: cell.h, z: 0, intensity: 1.0,
+        h: cell.h, z: 0,
     }).collect();
     g.set_overview_cells(ModelRc::new(VecModel::from(overview_cells)));
     let position = |value: f64| overview_map.x(overview.position_of(value)) as f32;
@@ -129,7 +128,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     visible_tl.max_total = visible_tl.bins.iter().map(|b| b.total).max().unwrap_or(0);
     let cells: Vec<TmCell> = timeline::cells(&visible_tl, style)
         .into_iter()
-        .map(|cell| TmCell { x: map.x(cell.bin as f64) as f32, y: cell.y, w: (map.x((cell.bin + 1) as f64) - map.x(cell.bin as f64)) as f32, h: cell.h, z: cell.z as i32, intensity: cell.intensity })
+        .map(|cell| TmCell { x: map.x(cell.bin as f64) as f32, y: cell.y, w: (map.x((cell.bin + 1) as f64) - map.x(cell.bin as f64)) as f32, h: cell.h, z: cell.z as i32 })
         .collect();
     g.set_cells(ModelRc::new(VecModel::from(cells)));
     let keys: Vec<TmKey> = tl.z_keys.iter().enumerate().map(|(i, k)| TmKey { label: k.as_str().into(), z: i as i32, count: tl.z_totals[i] as i32, visible: !hidden.contains(k) }).collect();
@@ -142,8 +141,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     g.set_y_ticks(ModelRc::new(VecModel::from(yt)));
     let scale = match style {
         Style::Stacked => format!("max {} / bin{}", visible_tl.max_total, if x.is_log() { " · log axis" } else { "" }),
-        Style::Lanes => format!("one lane per key, own scale{}", if x.is_log() { " · log axis" } else { "" }),
-        Style::Heatmap => format!("brightness = images per cell{}", if x.is_log() { " · log axis" } else { "" }),
+        Style::Lanes => format!("one lane per key, max {} / bin{}", visible_tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap_or(0), if x.is_log() { " · log axis" } else { "" }),
     };
     g.set_scale_text(if tl.used == 0 { "".into() } else { scale.into() });
     let note = if tl.used == 0 && tl.missing == 0 {
@@ -178,11 +176,18 @@ fn hover_text(bin: i32) -> String {
     })
 }
 
+/// Drops the drag marker (bins and, in Lanes, the lane range).
+fn clear_marker(g: &TimelineState<'_>) {
+    g.set_sel_a(-1);
+    g.set_sel_b(-1);
+    g.set_sel_lane_a(-1);
+    g.set_sel_lane_b(-1);
+}
+
 /// Clears the range filter and the drag marker.
 fn clear_filter(ui: &MainWindow, c: &mut Ctx) {
     let g = ui.global::<TimelineState>();
-    g.set_sel_a(-1);
-    g.set_sel_b(-1);
+    clear_marker(&g);
     g.set_filter_text("".into());
     if c.app.view.ids.take().is_some() {
         crate::refresh_gallery(ui, c);
@@ -223,8 +228,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 let extent = l.overview.as_ref().map(|o| (o.t0, o.t1)).unwrap_or(view);
                 l.view = timeline::clamp_view(extent, view);
             });
-            ui.global::<TimelineState>().set_sel_a(-1);
-            ui.global::<TimelineState>().set_sel_b(-1);
+            clear_marker(&ui.global::<TimelineState>());
             if let Ok(c) = ctx.try_borrow() { recompute(&ui, &c); }
         }
     });
@@ -240,8 +244,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 let extent = l.overview.as_ref().map(|o| (o.t0, o.t1)).unwrap_or(view);
                 l.view = timeline::clamp_view(extent, view);
             });
-            ui.global::<TimelineState>().set_sel_a(-1);
-            ui.global::<TimelineState>().set_sel_b(-1);
+            clear_marker(&ui.global::<TimelineState>());
             if let Ok(c) = ctx.try_borrow() { recompute(&ui, &c); }
         }
     });
@@ -350,7 +353,10 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             // Rows are looked up in the menu list (headers are not selectable); a stale index changes nothing.
             let Some(z) = timeline::z_from_menu(i.max(0) as usize) else { return };
             LOCAL.with(|l| { let mut l = l.borrow_mut(); l.z = z; l.hidden.clear(); });
-            recompute(&ui, &ctx.borrow());
+            // A lane box of the old breakdown means nothing on the new one (a plain bin range still does).
+            let mut c = ctx.borrow_mut();
+            if ui.global::<TimelineState>().get_sel_lane_a() >= 0 { clear_filter(&ui, &mut c); }
+            recompute(&ui, &c);
         }
     });
     g.on_set_style({
@@ -358,7 +364,10 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         move |i| {
             let Some(ui) = weak.upgrade() else { return };
             LOCAL.with(|l| l.borrow_mut().style = Style::from_index(i.max(0) as usize));
-            recompute(&ui, &ctx.borrow());
+            // Stacked has no lanes to show a box on: drop it.
+            let mut c = ctx.borrow_mut();
+            if Style::from_index(i.max(0) as usize) != Style::Lanes && ui.global::<TimelineState>().get_sel_lane_a() >= 0 { clear_filter(&ui, &mut c); }
+            recompute(&ui, &c);
         }
     });
     g.on_hover({
@@ -380,6 +389,32 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 let ids = collection_ids(&c);
                 let list = items(&c, &ids);
                 Some((timeline::ids_in_bins(&list, tl, a, b), timeline::range_label(tl, a, b)))
+            });
+            let Some((ids, label)) = picked else { return };
+            if ids.is_empty() {
+                clear_filter(&ui, &mut c);
+                return;
+            }
+            let text = format!("{} images, {label}", ids.len());
+            c.app.view.ids = Some(ids.into_iter().collect());
+            ui.global::<TimelineState>().set_filter_text(text.into());
+            crate::refresh_gallery(&ui, &mut c);
+        }
+    });
+    // Lanes box: bins a..=b and keys ka..=kb (indices into the legend keys); hidden keys are not drawn, so not picked.
+    g.on_box_select({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |a, b, ka, kb| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let (bins, keys) = ((a.max(0) as usize, b.max(0) as usize), (ka.max(0) as usize, kb.max(0) as usize));
+            let picked = LOCAL.with(|l| {
+                let l = l.borrow();
+                let tl = l.tl.as_ref()?;
+                let ids = collection_ids(&c);
+                let list = items(&c, &ids);
+                let zs = z_sources(&c, &ids);
+                Some((timeline::ids_in_box(&list, &zs, tl, bins, keys, &l.hidden), timeline::box_label(tl, bins, keys)))
             });
             let Some((ids, label)) = picked else { return };
             if ids.is_empty() {

@@ -3,7 +3,8 @@
 // pointer events (pixels relative to the editor's top-left corner, plus its size).
 export struct CurvePt { x: float, y: float, selected: bool }
 // Colour picker: `color` is what is stored (clamped to 0..1), h/s/v the marker (kept when the colour loses its hue).
-export struct PickerState { color: color, h: float, s: float, v: float, hex: string, previous: color }
+// r/g/b (0..255) and hh/ss/vv (H 0..360, S and V 0..100) are the texts of the number fields.
+export struct PickerState { color: color, h: float, s: float, v: float, hex: string, previous: color, r: string, g: string, b: string, hh: string, ss: string, vv: string }
 // Gradient stop marker: pos 0..1 along the bar, lane 0 colour (below the bar) / 1 opacity (above).
 export struct GradStop { pos: float, lane: int, selected: bool, color: color }
 
@@ -24,6 +25,14 @@ export global EditorState {
     in property <string> curve-message;
     // Hue vs Hue / Hue vs Sat: a hue strip under the plot.
     in property <bool> curve-hue-strip;
+    // Luminance histogram of the picture entering the node, behind the L curve (Path commands in the
+    // 0..1000 viewbox; empty: none). From the scopes' luma histogram of the node's input.
+    in property <string> curve-hist-path;
+    // Numeric fields of the selected point (shown text); field 0 in, 1 out.
+    in property <bool> curve-point-shown;
+    in property <string> curve-point-in;
+    in property <string> curve-point-out;
+    callback curve-point-set(int, string);
     // event: 0 down, 1 move, 2 up, 3 double-click, 4 right-click; x, y, width, height in px of the plot
     callback curve-event(int, float, float, float, float);
     callback curve-channel-picked(int);
@@ -48,6 +57,8 @@ export global EditorState {
     callback picker-open(int);
     callback picker-hsv(int, float, float, float);
     callback picker-hex(int, string);
+    // A number field: field 0..2 R G B (0..255), 3..5 H S V (0..360, 0..100, 0..100); the typed text.
+    callback picker-field(int, int, string);
     callback picker-previous(int);
     // Edits (drags) keep Live Save from writing mid-gesture.
     callback gesture(bool);

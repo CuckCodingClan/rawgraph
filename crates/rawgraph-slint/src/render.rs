@@ -26,10 +26,37 @@ use crate::MainWindow;
 
 type ImageSink = Box<dyn Fn(Image)>;
 type RenderHook = Rc<dyn Fn()>;
+/// Receives the per-node timings of a profiled render on the UI thread (rows, the tail ran on the GPU).
+type TimingSink = Rc<dyn Fn(Vec<rawgraph_engine::NodeTiming>, bool)>;
 thread_local! {
     static SECONDARY_SINK: RefCell<Option<ImageSink>> = const { RefCell::new(None) };
     static RENDER_HOOK: RefCell<Option<RenderHook>> = const { RefCell::new(None) };
     static FRAME_HOOK: RefCell<Option<RenderHook>> = const { RefCell::new(None) };
+    static TIMING_SINK: RefCell<Option<TimingSink>> = const { RefCell::new(None) };
+}
+
+/// Per-node CPU timing (graph canvas menu > Debug): the worker profiles each render while it is on.
+static NODE_TIMING: AtomicBool = AtomicBool::new(false);
+
+/// Turns per-node profiling on or off; the next render delivers its timings to the timing sink.
+pub fn set_node_timing(on: bool) {
+    NODE_TIMING.store(on, Ordering::Relaxed);
+}
+
+/// Called on the UI thread with the per-node timings of every profiled render (see [`set_node_timing`]):
+/// the preview stage when it ran (all CPU), else the full stage (`gpu_tail`: its tail ran on the GPU).
+pub fn set_timing_sink(f: impl Fn(Vec<rawgraph_engine::NodeTiming>, bool) + 'static) {
+    TIMING_SINK.with(|sink| *sink.borrow_mut() = Some(Rc::new(f)));
+}
+
+fn deliver_timings(ui: &slint::Weak<MainWindow>, rows: Option<Vec<rawgraph_engine::NodeTiming>>, gpu_tail: bool) {
+    let Some(rows) = rows else { return };
+    let _ = ui.upgrade_in_event_loop(move |_| {
+        let sink = TIMING_SINK.with(|sink| sink.borrow().clone());
+        if let Some(sink) = sink {
+            sink(rows, gpu_tail);
+        }
+    });
 }
 
 /// Called on the UI thread after the full picture of the wanted image was shown (not after a zoom-detail
@@ -119,6 +146,36 @@ pub struct Request {
     /// The viewer already shows a warmed picture of this image: the small preview stage is skipped
     /// (it would replace a proxy-size picture with a smaller one).
     warm: bool,
+    /// Viewer display exposure (EV): preview and scopes only.
+    exposure: f32,
+    /// The viewer already shows a full-quality frame of this node and image (only parameters or the
+    /// zoom detail changed, e.g. a slider drag): no preview stage either, see `run_preview_stage`.
+    full_on_screen: bool,
+}
+
+/// Stage numbers of `accept_stage`: 0 a kept / thumbnail picture, 1 the fast preview, 2 the full render.
+const STAGE_FULL: u8 = 2;
+
+/// True when the picture on screen is a full-quality frame of the requested node and image: the
+/// request did not switch node or image and the last accepted stage was a full render.
+fn full_frame_on_screen(target_changed: bool, shown_stage: u8) -> bool {
+    !target_changed && shown_stage >= STAGE_FULL
+}
+
+/// Whether the worker makes the small CPU preview (`provider::PreviewProvider`, 1600 px) before the full
+/// render. Only for a picture that is not on screen at full quality yet (another image or node, the first
+/// frame). A parameter edit of the shown picture (a slider drag) goes straight to the full render: with a
+/// preview on every tick the viewer alternated between the soft small preview and the full frame (other
+/// pixel size, so the fit scale and zoom-detail logic moved too) and every tick paid for two
+/// evaluations (#126). Live Capture frames, Export codec views and zoom-detail renders never get one.
+fn run_preview_stage(full_on_screen: bool, warm: bool, live: bool, export_view: bool, detail: Option<u32>) -> bool {
+    !full_on_screen && !warm && !live && !export_view && detail.is_none()
+}
+
+/// A newer request was made while this one waited or ran its preview stage: its full render would
+/// only be replaced, so the worker skips it and takes the newer one from the channel.
+fn superseded(latest: u64, generation: u64) -> bool {
+    latest != generation
 }
 
 /// Everything a finished frame depends on. A request equal to the previous one is dropped: timers
@@ -145,6 +202,8 @@ struct RequestKey {
     /// Mask overlay port: switching the overlay on or off must render (the mask is a part of the frame).
     overlay: Option<usize>,
     detail: Option<u32>,
+    /// Viewer display exposure (EV).
+    exposure: f32,
 }
 
 impl RequestKey {
@@ -226,7 +285,7 @@ fn drop_after_render<T, E>(cancelled: bool, result: &Result<T, E>) -> bool {
 
 /// Status text of a failed render: engine jargon becomes a plain sentence. The provider's
 /// "File not found: <path>" (wrapped by the engine as "could not load image: ...") is shown as is.
-fn render_error_text(e: String, viewed: &str) -> String {
+pub(crate) fn render_error_text(e: String, viewed: &str) -> String {
     if let Some(at) = e.find("File not found: ") {
         return e[at..].to_owned();
     }
@@ -236,12 +295,17 @@ fn render_error_text(e: String, viewed: &str) -> String {
     e
 }
 
+/// The image is left out of the viewed node's collection (an information, not an error).
+pub(crate) fn is_excluded_text(text: &str) -> bool {
+    text.starts_with("This image is not in the collection")
+}
+
 fn accept_stage(shown: (u64, u8), generation: u64, stage: u8, same_target: bool) -> bool {
     same_target && (generation, stage) >= shown
 }
 
 /// The mask on input `port` of the rendered node as red RGBA8 pixels `(width, height, rgba)` (the
-/// luminance of the control image, as the egui overlay does).
+/// luminance of the control image).
 fn mask_pixels(eval: &mut Evaluator, req: &Request, port: usize, provider: &dyn ImageProvider) -> Option<(u32, u32, Vec<u8>)> {
     let map = eval.eval_control_image(&req.graph, req.node, port, req.image, provider, &req.cancel).ok().flatten()?;
     let [r, g, b] = rawgraph_core::color::AP1_LUMA;
@@ -262,11 +326,38 @@ pub enum Path {
 static CPU_ONLY: AtomicBool = AtomicBool::new(false);
 static GPU_PRESENT: AtomicBool = AtomicBool::new(false);
 static TONE: AtomicU8 = AtomicU8::new(TONE_ACES);
+/// Viewer display exposure in EV as f32 bits (preview and scopes only; exports never read it).
+static EXPOSURE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// View tone indices of the Settings window (egui `ViewTone::ALL` order).
+/// The viewer bar's display exposure changed: the picture is made again (`viewer::clamp_exposure` applied).
+pub fn set_display_exposure(ev: f32) {
+    let bits = crate::viewer::clamp_exposure(ev).to_bits();
+    if EXPOSURE.swap(bits, Ordering::Relaxed) != bits {
+        rerender();
+    }
+}
+
+pub fn display_exposure() -> f32 {
+    f32::from_bits(EXPOSURE.load(Ordering::Relaxed))
+}
+
+/// Asks the app for the current view again (the render hook; later on the UI thread, so callers may hold the context).
+pub fn rerender() {
+    slint::Timer::single_shot(std::time::Duration::ZERO, || {
+        let hook = RENDER_HOOK.with(|hook| hook.borrow().clone());
+        if let Some(hook) = hook { hook(); }
+    });
+}
+
+/// The display profile the viewer renders for (the compare reference uses it too).
+pub fn current_profile() -> DisplayProfile {
+    viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// View tone indices of the Settings window (0 Clip, 1 Soft highlights, 2 ACES 2.0).
 pub const TONE_ACES: u8 = 2;
 
-/// Settings > Renderer: with true the viewer never uses the GPU path (egui `RendererMode::Cpu`).
+/// Settings > Renderer: with true the viewer never uses the GPU path.
 pub fn set_cpu_only(on: bool) {
     CPU_ONLY.store(on, Ordering::Relaxed);
 }
@@ -280,7 +371,7 @@ pub fn gpu_present() -> bool {
     GPU_PRESENT.load(Ordering::Relaxed)
 }
 
-/// Settings > View tone (session only, like egui): 0 Clip, 1 Soft highlights, 2 ACES 2.0.
+/// Settings > View tone (session only): 0 Clip, 1 Soft highlights, 2 ACES 2.0.
 pub fn set_tone(index: u8) {
     TONE.store(index.min(TONE_ACES), Ordering::Relaxed);
 }
@@ -338,7 +429,7 @@ pub struct ExportFrame {
 
 pub const XMP_NO_PREVIEW: &str = "XMP sidecar has no image preview";
 
-/// The picture of `node` when it is an Export node (egui `run_cpu`): `Ok(None)` for any other node
+/// The picture of `node` when it is an Export node: `Ok(None)` for any other node
 /// (show the plain picture), `Err` for XMP (no picture) or a codec that failed.
 pub fn export_frame(graph: &Graph, node: NodeId, image: ImageId, buf: &rawgraph_core::ImageBuf, transform: DisplayTransform) -> Result<Option<ExportFrame>, String> {
     let Some(n) = graph.node(node).filter(|n| n.kind == rawgraph_core::NodeKind::Export) else { return Ok(None) };
@@ -397,7 +488,7 @@ struct Worker {
 impl Worker {
     fn render(&mut self, req: &Request, provider: &dyn ImageProvider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<(Frame, Path), String> {
         let mut note = None;
-        // A viewed Export node is shown through its codec: CPU only (egui `Export codec preview`).
+        // A viewed Export node is shown through its codec: CPU only.
         let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
         if self.viewer.is_some() && self.gate.usable() && !cpu_only() && !export_view {
             match self.render_gpu(req, provider, profile, secondary) {
@@ -422,8 +513,10 @@ impl Worker {
 
     fn render_cpu(&mut self, req: &Request, provider: &dyn ImageProvider, note: Option<String>, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> Result<Frame, String> {
         let img = self.eval.eval_image(&req.graph, req.node, req.image, provider, &req.cancel).map_err(|e| e.to_string())?;
-        let transform = DisplayTransform { exposure_ev: 0.0, tone_map: tone() };
-        // A viewed Export node shows the picture through its export settings (egui parity).
+        // A viewed Export node shows the file as written: no display exposure there.
+        let exposure = if req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export) { 0.0 } else { req.exposure };
+        let transform = DisplayTransform { exposure_ev: exposure, tone_map: tone() };
+        // A viewed Export node shows the picture through its export settings.
         let (display, mut rgba, codec) = match export_frame(&req.graph, req.node, req.image, &img, transform)? {
             Some(f) => (f.display, f.rgba, f.note),
             None => {
@@ -481,17 +574,9 @@ impl Worker {
             Ok(n) => n,
             Err(e) => return GpuOutcome::Fallback(e.to_string()),
         };
-        match viewer.render(&nodes, 0.0, gpu_tone(tone())) {
+        match viewer.render(&nodes, req.exposure, gpu_tone(tone())) {
             Ok(texture) => {
-                // SCOPES HOOK (GPU frames): the texture has no CPU copy, so the scopes get the
-                // display-encoded picture read back at the working resolution (every 1st / 2nd /
-                // 4th pixel), or at every pixel while a frequency scope is visible (it measures
-                // the real picture; the other panes then sub-sample to the working resolution).
-                let step = crate::scopes::sample_step();
-                match viewer.scope_samples(0.0, gpu_tone(tone()), step as u32) {
-                    Ok(display) => crate::scopes::submit(display, step),
-                    Err(e) => eprintln!("GPU scope readback failed (scopes not updated for this frame): {e}"),
-                }
+                // The scopes get their readback after the frame was handed to the UI (`Worker::gpu_scopes`).
                 let secondary = if let Some((_, p)) = self.secondary_profile.as_ref() {
                     match viewer.render_secondary(p) {
                         Ok(texture) => Some(texture),
@@ -503,6 +588,30 @@ impl Worker {
             Err(e) => GpuOutcome::Fallback(e.to_string()),
         }
     }
+
+    /// SCOPES HOOK (GPU frames): the texture has no CPU copy, so the scopes get the display-encoded
+    /// picture of the last `render_gpu` read back at the working resolution (every 1st / 2nd / 4th
+    /// pixel), or at every pixel while a frequency scope is visible (it measures the real picture; the
+    /// other panes then sub-sample to the working resolution). Called after the frame was posted to the
+    /// UI thread, so the readback (a GPU sync) does not delay the picture.
+    fn gpu_scopes(&self, exposure: f32) {
+        let Some(viewer) = self.viewer.as_ref() else { return };
+        let step = crate::scopes::sample_step();
+        match viewer.scope_samples(exposure, gpu_tone(tone()), step as u32) {
+            Ok(display) => crate::scopes::submit(display, step),
+            Err(e) => eprintln!("GPU scope readback failed (scopes not updated for this frame): {e}"),
+        }
+    }
+}
+
+/// Least time between two GPU scope readbacks of frames that a newer request already replaces.
+const SCOPE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Whether a GPU frame gets its scope readback: always the newest one (the picture the drag ends on),
+/// a superseded one (slider drag) only every `SCOPE_INTERVAL`, so the scopes still move while dragging
+/// but the next frame does not wait for a readback per tick.
+fn scopes_due(superseded: bool, since_last: std::time::Duration) -> bool {
+    !superseded || since_last >= SCOPE_INTERVAL
 }
 
 impl Renderer {
@@ -537,11 +646,12 @@ impl Renderer {
                 let mut worker = Worker { eval: Evaluator::new(), viewer: gpu.map(GpuViewer::new), gate: GpuGate::default(), secondary_profile: None };
                 let mut preview_eval = Evaluator::new();
                 let debug = std::env::var_os("RAWGRAPH_DEBUG_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
+                let mut last_scope: Option<Instant> = None;
                 while let Ok(mut req) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
                         req = newer;
                     }
-                    if latest.load(Ordering::SeqCst) != req.generation {
+                    if superseded(latest.load(Ordering::SeqCst), req.generation) {
                         continue;
                     }
                     let start = Instant::now();
@@ -551,15 +661,19 @@ impl Renderer {
                     let live = provider.revision(req.image) & (1 << 63) != 0;
                     // A viewed Export node is only shown through its codec: no plain preview stage.
                     let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
-                    let run_preview = !live && !export_view && req.detail.is_none() && !req.warm;
-                    preview_eval.set_timing_enabled(debug);
+                    let run_preview = run_preview_stage(req.full_on_screen, req.warm, live, export_view, req.detail);
+                    let timed = NODE_TIMING.load(Ordering::Relaxed);
+                    preview_eval.set_timing_enabled(debug || (timed && run_preview));
                     let preview_start = Instant::now();
                     let preview = run_preview.then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten();
                     if debug && run_preview {
                         print_timings("preview", preview_start.elapsed(), preview_eval.timings().as_deref());
                     }
+                    if timed && run_preview && !req.cancel.is_cancelled() {
+                        deliver_timings(&ui, preview_eval.timings(), false);
+                    }
                     if let Some(img) = preview.filter(|_| !req.cancel.is_cancelled()) {
-                            let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: tone() }.apply_with_rgba8(&img);
+                            let (_, mut rgba) = DisplayTransform { exposure_ev: req.exposure, tone_map: tone() }.apply_with_rgba8(&img);
                             // The clean feed / detached windows get the fast picture too (their own profile), not
                             // only the full stage: otherwise they lag behind the viewer by a whole render.
                             let feed = secondary_pixels(secondary.as_ref(), &rgba);
@@ -577,17 +691,25 @@ impl Renderer {
                                     }
                                     ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)));
                                     crate::workspaces::mirror_viewer_now();
+                                    crate::viewer::preview_shown(&ui);
                                 }
                             });
                     }
+                    // A newer request of the same picture is NOT a reason to skip the full render here: right after a
+                    // node switch every slider tick would run the preview again and the full frame would never come.
                     if req.cancel.is_cancelled() { continue; }
-                    worker.eval.set_timing_enabled(debug);
+                    let full_timed = timed && !run_preview;
+                    worker.eval.set_timing_enabled(debug || full_timed);
                     let full_start = Instant::now();
                     let sized = req.detail.map(|size| crate::provider::SizedProvider::new(provider.as_ref(), size));
                     let source: &dyn ImageProvider = sized.as_ref().map_or(provider.as_ref() as &dyn ImageProvider, |s| s);
                     let result = worker.render(&req, source, &profile, secondary.as_ref());
                     if debug {
                         print_timings("full", full_start.elapsed(), worker.eval.timings().as_deref());
+                    }
+                    if full_timed && !req.cancel.is_cancelled() {
+                        let gpu_tail = matches!(result, Ok((_, Path::Gpu)));
+                        deliver_timings(&ui, worker.eval.timings(), gpu_tail);
                     }
                     if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
                     // The mask overlay is best effort: a mask that cannot be computed shows nothing.
@@ -600,6 +722,7 @@ impl Renderer {
                     let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image, req.detail));
                     let viewed = req.graph.node(req.node).map_or("this", |n| n.kind.label());
                     let stages = stage_shown.clone();
+                    let gpu_frame = matches!(result, Ok((Frame::Gpu { .. }, _)));
                     let _ = ui.upgrade_in_event_loop(move |ui| {
                         let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
                         if !should_deliver(&shown, gate.load(Ordering::SeqCst), generation, same) {
@@ -610,6 +733,7 @@ impl Renderer {
                             let mut shown = stages.lock().unwrap_or_else(PoisonError::into_inner);
                             if !accept_stage(*shown, generation, 2, same) { return; }
                             *shown = (generation, 2);
+                            crate::viewer::frame_shown(&ui);
                             ui.set_mask_overlay(overlay.map_or_else(Image::default, |(w, h, px)| Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h))));
                             crate::workspaces::mirror_viewer_now();
                         }
@@ -649,6 +773,7 @@ impl Renderer {
                             Err(e) => {
                                 // Engine wording ("not part of the collection at node N") is jargon: say what it means.
                                 let text = render_error_text(e, viewed);
+                                crate::viewer::show_notice(&ui, &text, !is_excluded_text(&text));
                                 ui.set_status_warn(true);
                                 ui.set_status(text.into());
                             }
@@ -658,6 +783,11 @@ impl Renderer {
                             run_frame_hook();
                         }
                     });
+                    // The frame is on its way to the UI thread: now the scope readback (throttled while dragging).
+                    if gpu_frame && scopes_due(superseded(latest.load(Ordering::SeqCst), req.generation), last_scope.map_or(std::time::Duration::MAX, |t| t.elapsed())) {
+                        worker.gpu_scopes(req.exposure);
+                        last_scope = Some(Instant::now());
+                    }
                 }
             })
             .expect("spawn render thread");
@@ -694,12 +824,21 @@ impl Renderer {
             ui.set_photo(Image::default());
             crate::workspaces::mirror_viewer_now();
             crate::statusbar::frame_cleared(&ui);
+            crate::viewer::frame_shown(&ui);
         }
     }
 
     /// Latest request wins: older queued or running ones are discarded. `overlay`: the input port of
     /// `node` whose mask is tinted red over the picture, if any.
     pub fn request(&self, graph: Graph, node: NodeId, image: ImageId, overlay: Option<usize>) {
+        // Compare: the reference pane follows (or pins) the same selection with its own live render.
+        crate::compare::follow(&self.provider, &self.ui, &graph, node, image);
+        // Pin viewer: the pinned node / image replace the selection (the mask overlay names a port of the
+        // selected node, so it is off while another node is shown).
+        let (node, image, overlay) = match crate::viewer::pinned_target(&graph, node, image) {
+            Some((n, i)) => (n, i, overlay.filter(|_| n == node)),
+            None => (node, image, overlay),
+        };
         if self.wanted.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|(n, i, _)| *n != node || *i != image) {
             self.detail.set(None);
         }
@@ -713,6 +852,7 @@ impl Renderer {
             tone: tone(),
             overlay,
             detail: self.detail.get(),
+            exposure: display_exposure(),
             graph,
             node,
             image,
@@ -725,29 +865,44 @@ impl Renderer {
             *last = Some(key.clone());
         }
         let detail = key.detail;
+        let exposure = key.exposure;
         let warm_key = key.warm_key();
         let graph = key.graph;
         // Another view (edit, LUT, tone, profile, node): the pictures warmed for the old one are stale.
         self.warm.retarget(&warm_key);
         let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
         let changed = wanted.as_ref().is_none_or(|(n, i, _)| *n != node || *i != image);
+        // Another node of the SAME image (e.g. Source -> White Balance): the picture on screen is still this
+        // photo, only less or more edited. Keep it until the new render arrives instead of swapping in the
+        // gallery thumbnail or a blank viewer for a moment (#124: the viewer flickered).
+        let same_image = wanted.as_ref().is_some_and(|(_, i, _)| *i == image);
         let resolution_changed = wanted.as_ref().is_some_and(|(n, i, d)| *n == node && *i == image && *d != detail);
         *wanted = Some((node, image, detail));
         drop(wanted);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let cancel = target_token(&self.cancel, changed || resolution_changed);
+        // Read before this request touches the stage: a slider tick of the picture on screen skips the preview.
+        let full_on_screen = full_frame_on_screen(changed, self.stages.lock().unwrap_or_else(PoisonError::into_inner).1);
         let mut warm = false;
         if changed {
             use slint::Model;
             if let Some(ui) = self.ui.upgrade() {
-                // Another picture: the size / path / time of the old one no longer describe it.
-                crate::statusbar::frame_cleared(&ui);
+                crate::viewer::new_target(&ui);
                 // The tint belongs to the picture it was computed for.
                 ui.set_mask_overlay(Image::default());
+                // Warmed pictures are made at 0 EV: not shown while a display exposure is set.
+                let warmed = if detail.is_none() && exposure == 0.0 { self.warm.get(&warm_key, image) } else { None };
+                if same_image && warmed.is_none() {
+                    // Keep the picture (and its size / path / time in the status bar): the render replaces it.
+                    *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 0);
+                    let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm, exposure, full_on_screen });
+                    return;
+                }
+                // Another picture: the size / path / time of the old one no longer describe it.
+                crate::statusbar::frame_cleared(&ui);
                 crate::workspaces::mirror_viewer_now();
                 // A viewer-size picture made while idle: shown at once (the clean feed and a detached viewer get
                 // it too, as with the fast preview stage); the render below refines it.
-                let warmed = if detail.is_none() { self.warm.get(&warm_key, image) } else { None };
                 let gallery = ui.get_gallery();
                 let thumb = (0..gallery.row_count()).filter_map(|i| gallery.row_data(i)).find(|r| r.id as u64 == image.0 && r.has_thumb).map(|r| r.thumb);
                 if let Some(px) = warmed {
@@ -775,7 +930,16 @@ impl Renderer {
                 }
             }
         }
-        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm });
+        // A render of the same picture that takes longer than 150 ms shows the Rendering… pill.
+        if !changed {
+            let (weak, delivered) = (self.ui.clone(), self.delivered.clone());
+            slint::Timer::single_shot(std::time::Duration::from_millis(150), move || {
+                if delivered.load(Ordering::SeqCst) < generation {
+                    if let Some(ui) = weak.upgrade() { crate::viewer::new_target(&ui); }
+                }
+            });
+        }
+        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm, exposure, full_on_screen });
     }
 
     /// The picture of the wanted image is on screen and the renderer is idle: decode the neighbours
@@ -790,7 +954,8 @@ impl Renderer {
         }
         let neighbours = prefetch::neighbours(rows, image, prefetch::RADIUS);
         self.prefetch.request(self.provider.file_revision(), neighbours);
-        if !previews || idle_preview::skipped(graph) || self.provider.revision(image) & (1 << 63) != 0 {
+        // Pinned viewer: `graph` / `node` / `image` are the selection's, not what is shown; nothing to warm.
+        if !previews || display_exposure() != 0.0 || crate::viewer::pin().is_pinned() || idle_preview::skipped(graph) || self.provider.revision(image) & (1 << 63) != 0 {
             return;
         }
         let key = idle_preview::Key {
@@ -827,6 +992,8 @@ mod tests {
         let text = render_error_text("this image is not part of the collection at node 3".to_owned(), "Source");
         assert!(text.starts_with("This image is not in the collection of the Source node"));
         assert_eq!(render_error_text("boom".to_owned(), "Source"), "boom");
+        assert!(is_excluded_text(&text), "an excluded image is a notice, not an error");
+        assert!(!is_excluded_text("File not found: /pics/a.nef"));
     }
 
     #[test]
@@ -859,7 +1026,7 @@ mod tests {
     fn a_repeated_request_is_dropped_but_any_change_renders() {
         let mut graph = Graph::default();
         let node = graph.add_node(rawgraph_core::NodeKind::Exposure, [0.0, 0.0]);
-        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2, lut: 0, cpu_only: false, tone: ToneMap::Aces2, overlay: None, detail: None };
+        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2, lut: 0, cpu_only: false, tone: ToneMap::Aces2, overlay: None, detail: None, exposure: 0.0 };
         assert!(is_new_request(None, &key));
         assert!(!is_new_request(Some(&key), &key.clone()), "same picture again: keep the running render");
         assert!(is_new_request(Some(&key), &RequestKey { detail: Some(5120), ..key.clone() }), "detail has a distinct request key");
@@ -870,6 +1037,7 @@ mod tests {
         assert!(is_new_request(Some(&key), &RequestKey { cpu_only: true, ..key.clone() }), "Settings > Renderer changed");
         assert!(is_new_request(Some(&key), &RequestKey { tone: ToneMap::Clip, ..key.clone() }), "Settings > View tone changed");
         assert!(is_new_request(Some(&key), &RequestKey { overlay: Some(2), ..key.clone() }), "the mask overlay switched on");
+        assert!(is_new_request(Some(&key), &RequestKey { exposure: 1.5, ..key.clone() }), "the display exposure changed");
         let mut p3 = DisplayProfile::srgb();
         p3.name = "P3".into();
         p3.matrix[0][1] = 0.1;
@@ -916,6 +1084,54 @@ mod tests {
         assert!(drop_after_render(true, &Err::<(), _>("cancelled")));
         assert!(!drop_after_render(true, &Ok::<_, ()>(1)), "a finished superseded frame is delivered");
         assert!(!drop_after_render(false, &Err::<(), _>("real error")), "a real error is shown");
+    }
+
+    #[test]
+    fn a_slider_drag_on_the_shown_picture_skips_the_preview_stage() {
+        // First frame of a node/image: preview, then full.
+        assert!(run_preview_stage(full_frame_on_screen(true, STAGE_FULL), false, false, false, None), "another picture gets the fast preview");
+        // Same node and image, full frame on screen: every slider tick goes straight to the full render.
+        assert!(!run_preview_stage(full_frame_on_screen(false, STAGE_FULL), false, false, false, None), "no alternating preview / full frames while dragging");
+        // Same target but only the preview (or a kept picture) is on screen yet: the preview may still come.
+        assert!(run_preview_stage(full_frame_on_screen(false, 1), false, false, false, None));
+        assert!(run_preview_stage(full_frame_on_screen(false, 0), false, false, false, None));
+        // The old exclusions still hold.
+        assert!(!run_preview_stage(false, true, false, false, None), "a warmed picture is on screen");
+        assert!(!run_preview_stage(false, false, true, false, None), "Live Capture");
+        assert!(!run_preview_stage(false, false, false, true, None), "Export codec view");
+        assert!(!run_preview_stage(false, false, false, false, Some(5120)), "zoom-detail render");
+    }
+
+    #[test]
+    fn a_drag_shows_one_picture_size() {
+        // Simulates the stages of a drag: after the first full frame only full frames are accepted, so
+        // the picture never drops back to the (smaller) preview and the fit scale stays put.
+        let mut shown = (0u64, 0u8);
+        let preview = |g: u64| (g, 1u8);
+        let full = |g: u64| (g, STAGE_FULL);
+        // Selecting the node: preview then full.
+        assert!(accept_stage(shown, preview(1).0, preview(1).1, true));
+        shown = preview(1);
+        assert!(accept_stage(shown, full(1).0, full(1).1, true));
+        shown = full(1);
+        // Drag ticks 2..=6: no preview stage runs, each full frame is accepted in order.
+        for g in 2..=6u64 {
+            assert!(!run_preview_stage(full_frame_on_screen(false, shown.1), false, false, false, None));
+            assert!(accept_stage(shown, g, STAGE_FULL, true));
+            shown = full(g);
+        }
+        // A late preview of an older tick never replaces a newer full frame.
+        assert!(!accept_stage(shown, 5, 1, true));
+    }
+
+    #[test]
+    fn superseded_requests_and_scope_readbacks() {
+        assert!(!superseded(4, 4));
+        assert!(superseded(5, 4));
+        assert!(scopes_due(false, std::time::Duration::ZERO), "the newest frame always gets scopes");
+        assert!(!scopes_due(true, std::time::Duration::from_millis(10)), "a drag tick right after a readback does not wait for another");
+        assert!(scopes_due(true, SCOPE_INTERVAL), "the scopes still move while dragging");
+        assert!(scopes_due(true, std::time::Duration::MAX), "first frame ever");
     }
 
     #[test]

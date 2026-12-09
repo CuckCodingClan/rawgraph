@@ -6,7 +6,7 @@ import { ProjectManager, ProjectsState } from "projects.slint";
 import { Controls, ControlsState } from "controls.slint";
 import { DropdownLogic } from "dropdown.slint";
 import { Viewer, ViewerLogic } from "viewer.slint";
-import { CropState, BrushState, HandlesState, HandlePoint } from "viewer_overlay.slint";
+import { CropState, BrushState, HandlesState, HandlePoint, ViewerState } from "viewer_overlay.slint";
 import { ScopesPanel, ScopesState } from "scopes.slint";
 import { ScopeSlot, ReadoutSpan } from "scope_parts.slint";
 import { MenuDropdown, TopMenu, TopMenuItem } from "menubar.slint";
@@ -36,9 +36,11 @@ import { Icons, RgIcon, IconButton, PanelHeader, Splitter } from "widgets.slint"
 import { MetadataState, MetaRow } from "metadata.slint";
 import { KeywordsState, KeywordRow } from "keywords.slint";
 import { EditorState, EditorLogic, CurvePt, PickerState, GradStop } from "editor_types.slint";
+import { FileCmdsState, ScanReportWindow, ClearThumbsDialog } from "file_cmds.slint";
+export { FileCmdsState }
 
 export { MetaNodeState, MetaEditRow }
-export { FeedMonitor, TitleState, WorkspaceState, MenuRow, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, AboutState, AboutField, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey, TimelineState, TmCell, TmGap, TmKey, TmTick }
+export { ViewerState, FeedMonitor, TitleState, WorkspaceState, MenuRow, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, AboutState, AboutField, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey, TimelineState, TmCell, TmGap, TmKey, TmTick }
 
 // Heights of the right column's panels (filled by `distribute-right`) and of the left column's (`split-left`);
 // both are implemented in src/layout.rs. (`FeedMonitor` lives in ui/titlebar.slint.)
@@ -51,6 +53,9 @@ export component MainWindow inherits Window {
     // Frameless main window: our top bar is the caption (ui/titlebar.slint, src/titlebar.rs).
     no-frame: true;
     title: root.window-title;
+    // Taskbar / Alt+Tab / window-manager icon (assets/branding/README.md). The .exe file icon in
+    // Explorer comes from the Windows resource that build.rs links in.
+    icon: @image-url("../../../assets/branding/rawgraph.svg");
     preferred-width: 1400px;
     preferred-height: 860px;
     background: Theme.bg;
@@ -206,6 +211,8 @@ export component MainWindow inherits Window {
         kbd.focus();
     }
     function pick(id: string) {
+        // View > Fit sends Ctrl+0 to the viewer (src/file_cmds.rs `fit_viewer`): it needs the focus.
+        if (id == "view.fit") { view.focus-view(); }
         // Act first, then close: closing destroys the row (and `id` with it).
         root.menu-action(id);
         root.close-menu();
@@ -239,6 +246,11 @@ export component MainWindow inherits Window {
             // Esc leaves full screen (captured: the graph would otherwise take it for "up one level").
             if (e.text == Key.Escape && TitleState.fullscreen) { TitleState.toggle-fullscreen(); return accept; }
             if (e.modifiers.control && !e.modifiers.alt && (e.text == "q" || e.text == "Q")) { root.menu-action("file.quit"); return accept; }
+            // Ctrl+N / Ctrl+S, Ctrl+Shift+O / D / C / K and K (keyword field): src/file_cmds.rs `window_key`.
+            // Unmodified K only while no text field has the focus (it is typed there).
+            if (!GraphState.menu-open && (e.modifiers.control || !TextInputInterface.text-input-focused)) {
+                if (FileCmdsState.window-key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt || e.modifiers.meta)) { return accept; }
+            }
             return reject;
         }
 
@@ -552,4 +564,7 @@ export component MainWindow inherits Window {
     if RelinkUi.mismatch-open: RelinkMismatchWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     if RecoveryUi.open: RecoveryWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
     if UnfinishedUi.open: UnfinishedWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    // Library > Last scan report, File > Clear thumbnail cache… (ui/file_cmds.slint, src/file_cmds.rs)
+    if FileCmdsState.report-open: ScanReportWindow { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if FileCmdsState.clear-open: ClearThumbsDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
 }

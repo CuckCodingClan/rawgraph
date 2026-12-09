@@ -6,6 +6,7 @@ import { EditorState } from "editor_types.slint";
 import { RgColorPicker } from "color_picker.slint";
 import { RgAngleDial } from "angle_dial.slint";
 import { Icons, RgIcon } from "widgets.slint";
+import { ViewerState } from "viewer_overlay.slint";
 
 // Node-specific Controls sections (LUT, Layer, Metadata Filter / Split, Draw, capture info, publish).
 // Pure views: every value comes in as a property and every edit leaves as a callback; the wiring
@@ -42,17 +43,19 @@ export component RgSwitch inherits Rectangle {
 export component TextButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
+    // The chosen one of a row of exclusive choices: accent border and text (instead of a check-mark glyph).
+    in property <bool> on: false;
     callback clicked;
     height: 1.5rem;
     preferred-width: lbl.preferred-width + 1rem;
     horizontal-stretch: 0;
     border-radius: 0.25rem;
     border-width: 1px;
-    border-color: Theme.line;
+    border-color: root.on ? Theme.accent : Theme.line;
     background: root.enabled && ta.has-hover ? Theme.line : transparent;
     lbl := Text {
         text: root.text;
-        color: root.enabled ? Theme.text : Theme.dim;
+        color: !root.enabled ? Theme.dim : root.on ? Theme.accent : Theme.text;
         font-size: 0.85rem;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -105,7 +108,7 @@ export component CommitEdit inherits Rectangle {
 
 // Heading of a Lift / Gamma / Gain group: a swatch with the direction of the tint (grey: no tint), the
 // title, and Reset while something differs from the default. r/g/b are the channel values; `span` is
-// the largest value a channel slider takes (same rule as egui groups::tint_rgb).
+// the largest value a channel slider takes.
 export component WheelHeading inherits HorizontalLayout {
     in property <string> label;
     in property <float> r;
@@ -251,7 +254,14 @@ export component WbCard inherits VerticalLayout {
         Icons.wb-tungsten, Icons.wb-fluorescent, Icons.wb-flash, Icons.wb-custom,
     ];
     spacing: 0.25rem;
-    Text { text: "White balance"; color: Theme.text; font-size: 0.95rem; }
+    HorizontalLayout {
+        Text { text: "White balance"; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; horizontal-stretch: 1; }
+        // Eyedropper (src/handles.rs): click a grey or white area in the viewer; Esc cancels.
+        TextButton {
+            text: ViewerState.wb-armed ? "Picking\u{2026}" : "Pick neutral";
+            clicked => { ViewerState.wb-arm(); }
+        }
+    }
     Rectangle {
         height: 1.8rem;
         background: Theme.bg;

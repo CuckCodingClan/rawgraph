@@ -30,7 +30,7 @@ The model file is not part of the installer. The first time a Depth Map is evalu
 
 RawGraph depends on [`ort`](https://crates.io/crates/ort) `=2.0.0-rc.15` (MIT OR Apache-2.0; ONNX Runtime 1.31 is MIT) with `download-binaries`. Its build script downloads a prebuilt, statically linked ONNX Runtime for the target from `cdn.pyke.io`, checks it against the hash table inside the crate, and caches it in the user cache directory. So `cargo run` on Windows x64 MSVC needs no manual DLL install, but the **first build needs internet access** to `cdn.pyke.io`. For offline builds or your own ONNX Runtime see the `ort` linking documentation (`ORT_LIB_PATH`, `ORT_SKIP_DOWNLOAD`). The model download uses rustls, not OpenSSL or the system TLS stack. RawGraph uses the CPU execution provider only.
 
-Cargo feature `depth-model` (default on) gates `ort`, the model download (`ureq`/rustls) and the SHA-256 check. Without it (`--no-default-features` on `rawgraph-app`, `rawgraph-slint` or `rawgraph-batch`) the nodes stay in the graph, but evaluating them returns "Depth model not available in this build". Cross build: `cargo build --target x86_64-pc-windows-gnullvm -p rawgraph-slint --no-default-features`.
+Cargo feature `depth-model` (default on) gates `ort`, the model download (`ureq`/rustls) and the SHA-256 check. Without it (`--no-default-features` on `rawgraph-slint` or `rawgraph-batch`) the nodes stay in the graph, but evaluating them returns "Depth model not available in this build". Cross build: `cargo build --target x86_64-pc-windows-gnullvm -p rawgraph-slint --no-default-features`.
 
 ## Model provenance
 

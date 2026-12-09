@@ -1,4 +1,5 @@
 import { Theme } from "types.slint";
+import { Icons, RgIcon } from "widgets.slint";
 
 // State of the crop tool (src/crop.rs). Pointer events arrive in viewer points together with the
 // rectangle the photo is drawn in (`ix, iy, iw, ih`), so the Rust side never needs zoom, pan or fit.
@@ -83,11 +84,48 @@ export struct HandlePoint {
     center: bool,
 }
 
+// Viewer bar, badges, compare pins and the white-balance picker (src/viewer.rs, src/compare.rs, src/handles.rs).
+// `bar` is false in a window whose viewer is not wired (the detached viewer): the bar is hidden there.
+export global ViewerState {
+    in property <bool> bar: false;
+    // Pin viewer / Unpin ("Following selection").
+    in property <bool> pinned;
+    in property <bool> can-pin;
+    callback toggle-pin();
+    // Display exposure (EV, -6..+6): preview and scopes only.
+    in-out property <float> exposure: 0;
+    in property <string> exposure-text: "0 EV";
+    callback exposure-changed(float);
+    // Slider position 0..1 -> EV (stepped, middle snaps to 0).
+    pure callback exposure-from-track(float) -> float;
+    // "Preview" / "Rendering…" pill (empty: none) and the centred notice (error or excluded image).
+    in property <string> badge;
+    in property <string> notice;
+    in property <bool> notice-error;
+    // Compare pins: pane 0 reference / 1 current, what 0 image / 1 node.
+    in property <bool> ref-pin-image;
+    in property <bool> ref-pin-node;
+    in property <bool> cur-pin-image;
+    in property <bool> cur-pin-node;
+    in property <string> ref-note;
+    callback compare-pin(int, int);
+    // White-balance "Pick neutral": armed by the Develop card; a click (or a dragged box) in the viewer samples.
+    in property <bool> wb-armed;
+    callback wb-arm();
+    callback wb-cancel();
+    // press x, y, release x, y, photo rectangle
+    callback wb-pick(float, float, float, float, float, float, float, float);
+}
+
 // State of the on-image handles (src/handles.rs): Gradient / Vignette / Motion Blur nodes.
 export global HandlesState {
     in property <[HandlePoint]> points;
+    // Outline dots (contour of a radial / diamond gradient, the lines between knobs), fractions of the picture.
+    in property <[HandlePoint]> outline;
     // Knob under the pointer / being dragged; -1 none.
     in property <int> hot: -1;
+    // Double-click on knob `i`: resets what it controls.
+    callback reset(int);
     // x, y, photo rectangle. true: a knob was grabbed (the viewer does not pan).
     callback grab(float, float, float, float, float, float) -> bool;
     // kind 1 move, 2 release, 3 hover; x, y, photo rectangle.
@@ -102,6 +140,23 @@ export component HandlesOverlay inherits Rectangle {
     in property <length> iw;
     in property <length> ih;
     visible: HandlesState.points.length > 0 && root.iw > 0px;
+    // Outlines first (under the knobs): a dark dot with a light core reads on any picture.
+    for o in HandlesState.outline: Rectangle {
+        width: 4px;
+        height: 4px;
+        x: root.ix + o.fx * root.iw - 2px;
+        y: root.iy + o.fy * root.ih - 2px;
+        border-radius: 2px;
+        background: #000000a0;
+        Rectangle {
+            x: 1px;
+            y: 1px;
+            width: 2px;
+            height: 2px;
+            border-radius: 1px;
+            background: o.center ? #ffffffe6 : #ffffff99;
+        }
+    }
     for p[i] in HandlesState.points: Rectangle {
         width: p.center ? 14px : 12px;
         height: self.width;
@@ -219,14 +274,13 @@ export component CropOverlay inherits Rectangle {
                         vertical-alignment: center;
                         overflow: elide;
                     }
-                    Text {
+                    RgIcon {
                         x: parent.width - 16px;
+                        y: (parent.height - 12px) / 2;
                         width: 12px;
-                        text: "▾";
-                        color: Theme.dim;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                        horizontal-alignment: center;
+                        height: 12px;
+                        source: Icons.chevron-down;
+                        tint: Theme.dim;
                     }
                 }
                 aspect-ta := TouchArea { clicked => { aspect-pop.show(); } }

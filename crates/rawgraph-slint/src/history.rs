@@ -1,5 +1,4 @@
-//! Undo/redo of the graph as a bounded stack of snapshots (same model as the egui app's
-//! `history.rs`; `Graph` clones share their nodes, so a snapshot is cheap).
+//! Undo/redo of the graph as a bounded stack of snapshots (`Graph` clones share their nodes, so a snapshot is cheap).
 //!
 //! The history tracks a *baseline*: the last committed graph. Call [`History::commit`] after an
 //! edit (the graph canvas does it after every discrete edit and on drag release) and from a timer

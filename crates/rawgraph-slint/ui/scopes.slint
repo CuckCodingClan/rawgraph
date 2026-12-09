@@ -368,6 +368,8 @@ export component ScopesPanel inherits Rectangle {
     background: transparent;
     property <length> gap: 4px;
     property <int> hovered-layout: -1;
+    // The pointer is over the sampling label (shows its tooltip).
+    property <bool> step-hover;
 
     panel-popup := PopupWindow {
         close-policy: close-on-click-outside;
@@ -378,7 +380,7 @@ export component ScopesPanel inherits Rectangle {
                 padding: 4px;
                 spacing: 4px;
                 Pill {
-                    label: (ScopesState.show-readout ? "✓ " : "  ") + "Clip + saturation readout";
+                    label: "Clip + saturation readout";
                     active: ScopesState.show-readout;
                     clicked => { ScopesState.set-readout(!ScopesState.show-readout); panel-popup.close(); }
                 }
@@ -432,13 +434,25 @@ export component ScopesPanel inherits Rectangle {
             }
             // Name of the layout under the pointer (stands in for a tooltip).
             Rectangle { width: 6px; }
-            Text {
-                text: root.hovered-layout >= 0 ? ["Single", "Side by side", "2 × 2 grid", "Four stacked", "3 × 3 grid", "Row of four", "Auto"][root.hovered-layout] : "";
-                color: Theme.dim;
-                font-size: 10px;
-                vertical-alignment: center;
+            // Name of the layout under the pointer; otherwise the sampling of the shown scopes (tooltip on hover).
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.hovered-layout >= 0 ? ["Single", "Side by side", "2 × 2 grid", "Four stacked", "3 × 3 grid", "Row of four", "Auto"][root.hovered-layout] : ScopesState.step-text;
+                    color: Theme.dim;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                TouchArea {
+                    changed has-hover => { root.step-hover = self.has-hover; }
+                }
             }
-            Rectangle { }
             Rectangle {
                 width: 22px;
                 background: menu-touch.has-hover ? #ffffff20 : transparent;
@@ -459,6 +473,32 @@ export component ScopesPanel inherits Rectangle {
                 x: mod(i, ScopesState.cols) * (self.width + root.gap);
                 y: floor(i / ScopesState.cols) * (self.height + root.gap);
             }
+            // The scopes belong to an image the viewer no longer shows: dimmed with a note (no input taken).
+            if ScopesState.stale: Rectangle {
+                x: 0px;
+                y: 0px;
+                width: area.width;
+                height: area.height;
+                background: #0000008c;
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: min(parent.width - 8px, 240px);
+                    height: stale-label.preferred-height + 14px;
+                    border-radius: 5px;
+                    background: #101216e1;
+                    stale-label := Text {
+                        x: 12px;
+                        y: 7px;
+                        width: parent.width - 24px;
+                        text: "Scopes of the last image shown";
+                        color: #e1e1e1;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
         }
         // Clipping / saturation readout: coloured pieces; hidden when the panel is short.
         // Shown from the panel height (not the grid area: that would be a layout loop).
@@ -476,5 +516,26 @@ export component ScopesPanel inherits Rectangle {
         }
         // 4 px above the status bar.
         if root.height >= 160px && ScopesState.show-readout: Rectangle { height: 4px; }
+    }
+
+    // Tooltip of the sampling label (drawn last of the panel, below the selector row).
+    if root.step-hover && root.hovered-layout < 0 && ScopesState.step-tip != "": Rectangle {
+        x: 4px;
+        y: 26px;
+        width: min(root.width - 8px, 300px);
+        height: step-tip-text.preferred-height + 12px;
+        background: Theme.panel-header;
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: Theme.line;
+        step-tip-text := Text {
+            x: 7px;
+            y: 6px;
+            width: parent.width - 14px;
+            text: ScopesState.step-tip;
+            wrap: word-wrap;
+            color: Theme.text;
+            font-size: 10px;
+        }
     }
 }

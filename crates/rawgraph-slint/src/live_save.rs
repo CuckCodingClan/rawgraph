@@ -1,7 +1,5 @@
-//! Live Save scheduler: same semantics as the egui app's `live_save.rs` (a write follows
-//! `DEBOUNCE` after the last edit, at the latest `MAX_WAIT` after the first unsaved edit,
+//! Live Save scheduler (a write follows `DEBOUNCE` after the last edit, at the latest `MAX_WAIT` after the first unsaved edit,
 //! never during a slider drag; a failed write is not retried until the next edit).
-//! To be extracted into a shared crate with the egui copy (see docs/slint-migration.md).
 
 use std::time::{Duration, Instant};
 

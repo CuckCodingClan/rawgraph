@@ -1,4 +1,4 @@
-// About: the identity of this build (src/build_info.rs) as rows with a copy button each, "Copy all" and "Close".
+// About: the identity of this build (src/build_info.rs) as rows (a click copies the value), "Copy all" and "Close".
 // Opened from the status bar's build text and from the app menu; src/about.rs fills the state and copies.
 import { Theme } from "types.slint";
 import { ModalCard } from "modal.slint";
@@ -28,6 +28,8 @@ component AboutButton inherits Rectangle {
     border-width: 1px;
     border-color: fs.has-focus ? Theme.accent : root.primary ? Theme.accent : Theme.line;
     background: ba.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
     public function focus-me() { fs.focus(); }
     bl := Text {
         x: 0px;
@@ -87,15 +89,23 @@ export component AboutDialog inherits Rectangle {
             vertical-stretch: 1;
             alignment: start;
             spacing: 2px;
-            for f[i] in AboutState.fields: HorizontalLayout {
+            // A click on a row copies its value (no per-row buttons); hover highlights the row.
+            for f[i] in AboutState.fields: Rectangle {
                 height: 28px;
-                spacing: Theme.s3;
-                Text { text: f.label; color: Theme.dim; font-size: Theme.font-s; width: 84px; vertical-alignment: center; }
-                Text { text: f.value; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                if AboutState.copied == i || AboutState.copied == -2: Text { text: "Copied"; color: Theme.accent; font-size: Theme.font-xs; vertical-alignment: center; }
-                AboutButton {
-                    text: "⧉";
-                    pad: 12px;
+                border-radius: Theme.radius-s;
+                background: row-ta.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: "Copy " + f.label;
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: Theme.s3;
+                    Text { text: f.label; color: Theme.dim; font-size: Theme.font-s; width: 84px; vertical-alignment: center; }
+                    Text { text: f.value; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    if AboutState.copied == i || AboutState.copied == -2: Text { text: "Copied"; color: Theme.accent; font-size: Theme.font-xs; vertical-alignment: center; }
+                }
+                row-ta := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
                     clicked => { AboutState.copy(i); }
                 }
             }

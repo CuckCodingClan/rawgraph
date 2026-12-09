@@ -1,4 +1,4 @@
-//! Folder drop from the OS onto the node graph (port of the egui `folder_target` / ghost): where a
+//! Folder drop from the OS onto the node graph: where a
 //! dropped Source would connect, the ghost card under the cursor and the preview wire. The logic
 //! is plain data (unit tested); only `push` / `show` / `clear` touch Slint. The ghost only READS
 //! the graph and never touches the project.

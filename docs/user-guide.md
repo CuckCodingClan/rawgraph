@@ -8,21 +8,21 @@ The Windows GUI starts without creating a console and shows a small startup spla
 
 ## Graph workspace
 
-Click a node to preview its result. Pin the viewer to keep that stage visible while editing another node. With no selected or pinned node, there is no preview. New graphs no longer include an Output node; old graphs can still be opened. Use an Export node to save files or Quick Export to write from the stage you are viewing.
+Click a node to preview its result. Pin the viewer (pin button bottom left in the viewer, "Following selection" / "Pinned") to keep that node and photo visible while you select and edit another node; click it again to unpin. The same bar has **Display exposure** (−6 to +6 EV): it brightens or darkens only the viewer picture and the scopes, never exports or thumbnails; drag along it, double-click to reset to 0 EV. A pill bottom right says **Preview** while the fast low-resolution stage is shown and **Rendering…** while the full picture is being made; a render error, or a photo that is not part of the viewed node's collection, is shown as a notice in the middle of the viewer. With no selected or pinned node, there is no preview. New graphs no longer include an Output node; old graphs can still be opened. Use an Export node to save files or Quick Export to write from the stage you are viewing.
 
-The gallery, scopes, and Clean Feed follow the single viewer or the right **Primary** pane in Split Viewer, not the selected node of the Controls panel. The gallery lists the primary node’s collection and highlights the primary image. Each node’s gallery remembers the photo last selected in it, so switching to another node or collection and back returns to that photo instead of the first one (for the current session). Both split panes have independent image and node pins; unpinned dimensions follow selection (an image-only pin can retain its last compatible node). The left **Reference** pane does not drive the gallery, scopes, or Clean Feed. Wheel and arrow navigation and gallery clicks stay in the primary collection; unpin the primary image to step through it. In both single and Split View, click toggles between Fit and 2× or 3× Fit. Ctrl+scroll zooms continuously around the pointer; Ctrl+0 returns to Fit. Plain scroll or swipe navigates between images. In Single View, zooming past the preview’s detail asks for a sharper render, up to source resolution where texture limits allow. The preview stays visible while detail renders. Split View still magnifies its rendered previews. Drag a connection from a port to blank canvas to add and wire a compatible node. You can delete any node, including the last Source, and undo the deletion. An empty graph has a blank viewer and an empty gallery. A new project starts with Source → Develop → Export; the Export node asks for an output folder until one is set.
+The gallery, scopes, and Clean Feed follow the single viewer or the right **Primary** pane in Split Viewer, not the selected node of the Controls panel. The gallery lists the primary node’s collection and highlights the primary image. Each node’s gallery remembers the photo last selected in it, so switching to another node or collection and back returns to that photo instead of the first one (for the current session). Compare (key C: split, side by side, off; View > Set as reference) shows a **Reference** pane next to the **Current** one. Both panes have independent **Pin image** and **Pin node** buttons; an unpinned dimension follows the selection, and Set as reference pins the reference image. The reference is rendered live, so it follows edits, the display exposure and the view tone (it is made at preview size). The Current pane's pins are the viewer pin. The left **Reference** pane does not drive the gallery, scopes, or Clean Feed. Wheel and arrow navigation and gallery clicks stay in the primary collection; unpin the primary image to step through it. In both single and Split View, click toggles between Fit and 2× or 3× Fit. Ctrl+scroll zooms continuously around the pointer; Ctrl+0 returns to Fit. Plain scroll or swipe navigates between images. In Single View, zooming past the preview’s detail asks for a sharper render, up to source resolution where texture limits allow. The preview stays visible while detail renders. Split View still magnifies its rendered previews. Drag a connection from a port to blank canvas to add and wire a compatible node. You can delete any node, including the last Source, and undo the deletion. An empty graph has a blank viewer and an empty gallery. A new project starts with Source → Develop → Export; the Export node asks for an output folder until one is set.
 
 ## Metadata panel
 
 When Gallery is open, drag the Metadata panel's lower edge to resize it; the size stays put while moving between photos. Metadata uses the full column width and long values wrap.
 
-The **Metadata** panel (top of the left column, above the Gallery) inspects the Primary photo without changing it or decoding its pixels. Search matches section, name, or value; Copy copies matching rows, and right-click a value to copy it. Capture, camera, lens, file, GPS and description summaries precede the collapsible raw lists. The panel reads available EXIF from supported containers, embedded XMP in JPEG, PNG and TIFF, both `.xmp` sidecar naming conventions, and traditional IPTC in JPEG Photoshop APP13 resources. When EXIF cannot be read, supported RAW metadata is used as a fallback. Data differs between files; missing fields are not proof they were absent from an unsupported container.
+The **Metadata** panel (top of the left column, above the Gallery) inspects the Primary photo without changing it or decoding its pixels. Search matches section, name, or value; Copy copies matching rows. Click a value (in the summary or in **All fields**) to copy that whole value; "Copied" appears next to it for a moment. Selecting part of a value is not possible. Capture, camera, lens, file, GPS and description summaries precede the collapsible raw lists. The panel reads available EXIF from supported containers, embedded XMP in JPEG, PNG and TIFF, both `.xmp` sidecar naming conventions, and traditional IPTC in JPEG Photoshop APP13 resources. When EXIF cannot be read, supported RAW metadata is used as a fallback. Data differs between files; missing fields are not proof they were absent from an unsupported container.
 
 MakerNotes and other undefined binary blobs are reported as present but not decoded. Extended JPEG XMP, embedded XMP in CR3/ISO-BMFF and IPTC outside JPEG APP13 are not decoded. Sidecars are limited to 4 MiB, the panel to 4096 fields and each value to 2048 characters. Reload refreshes the current result.
 
 ## Gallery thumbnails
 
-The gallery keeps filenames, ratings and flag badges visible. Capture details such as ISO, shutter and aperture are in the **Metadata** panel. In the gallery filter row, the arrow changes sort direction and the circular arrow clears filters without changing the sort; hover either icon for its action.
+The gallery keeps filenames, ratings and flag badges visible. Capture details such as ISO, shutter and aperture are in the **Metadata** panel. In the gallery filter row, the arrow changes sort direction and the circular arrow clears filters without changing the sort; hover either icon for its action. **Filter by name** keeps the images whose file name contains the typed text (any case). **ISO min** / **ISO max** keep the images whose ISO lies in that range (bounds included); an image without a recorded ISO is hidden while a bound is set, and a field that is empty or not a number sets no bound. Clear filters empties these fields too.
 
 Each tile uses the Primary viewer's stage and display settings, but renders its
 own photo even when the Primary viewer pins a different photo. Group edits update
@@ -41,11 +41,23 @@ decode. Thumbnails stored in the disk cache before this change are not read any 
 (the cache key carries a colour version) and are regenerated. The tile retains its last picture while rendering. Depth Map, Pixel Sort and stages measured as slow defer
 updates during a drag; a small amber dot means the picture is stale.
 
-**View → Editable thumbnail cache** controls the persistent disk budget (default
-**8 GiB**, oldest access evicted first). Set it to zero to keep editable bases in
-memory only. These small scene-linear bases are separate from embedded JPEGs and
-are reused when you change nodes or settings. Reduced-resolution effects can
-look different from a full viewer proxy or export.
+**View → Settings → Editable thumbnail cache** sets the disk budget of the edited
+gallery tiles (default **8 GiB**, least recently used removed first; stored in
+`cache/thumbs/edited` next to the library). Set it to 0 to keep them in memory
+only: the stored tiles are removed and edited tiles are rendered again after every
+start. This cache is separate from the camera-preview thumbnail cache (**Thumbnail
+cache on disk**). Reduced-resolution effects can look different from a full
+viewer proxy or export.
+
+**View → Settings → Preview size** (1280, 1920, 2560 or 3840 px on the long edge,
+default 2560) is the size of the picture the viewer, the scopes and the neighbour
+prefetch work on. A change takes effect at once: the decoded pictures are dropped,
+the shown image is rendered again and the neighbours are decoded again at the new
+size. Zooming in past the preview still loads more detail.
+
+## Timeline
+
+In **Lanes** style, dragging in the plot selects a box, a time (or value) range across a range of lanes, and filters the gallery to the images inside it; a click selects one bin in one lane, and in **Stacked** style a drag still selects only the range.
 
 ## Metadata node
 
@@ -139,11 +151,11 @@ the CPU for that frame; the status bar then says why.
 
 Measured on an RTX 3070 with the headless `slider_to_frame_cpu_against_gpu` test (1280 px
 picture, median of nine slider moves, evaluator time for the CPU, plan + chain + display for the
-GPU, no window; `cargo test -p rawgraph-app slider_to_frame -- --ignored --nocapture`,
-`RG_BENCH_EDGE` sets the size). Dragging Lights re-runs the whole GPU chain every frame; only the
+GPU, no window; it was part of the egui frontend `rawgraph-app`, removed in #112, and has no
+Slint port yet). Dragging Lights re-runs the whole GPU chain every frame; only the
 CPU estimate of the 512 px grid is skipped: Develop Lights CPU 23.7 ms, GPU 2.5 ms; Filter radius CPU 7.5 ms, GPU 4.9 ms;
 Sharpen amount CPU 8.2 ms, GPU 3.0 ms. CPU and GPU pictures of a generated 2560 px test image
-(`cargo run -p rawgraph-app --example gentest`, `--dump-frame`, `--example pngdiff`) differ by at
+(measured with the egui app's `gentest` / `--dump-frame` / `pngdiff` tools, removed in #112) differed by at
 most one code value in under 0.07 % of the pixels.
 
 Intermediate textures: the base is never written. Passes ping-pong between a few scratch
@@ -197,20 +209,20 @@ image and keyword, see [project file format](project-format.md)) and never writt
 
 ## Per-node timing
 
-Enable **Debug → Per-node CPU timing** to profile the previews. Each node then shows a
+Right-click empty graph canvas and choose **Debug → Show per-node CPU timing** to profile the previews. Each node then shows a
 small label just under its bottom-right corner with its exclusive CPU wall time for the
 last preview (upstream node evaluation excluded), or **cached** when its result came from
-the cache. The node taking at least half of the preview's time is red, one taking at least
+the cache; a group box shows the sum of the nodes inside it. The node taking at least half of the preview's time is red, one taking at least
 a fifth is amber. Hover a label for the exact time, its share, and the number of
 computations and result-cache hits. Cache hits are reported separately,
 not as operation timings. Times include evaluation overhead and are diagnostic, not a
 benchmark. The GPU tail (pointwise and neighbourhood operations) has no per-node GPU timings; a GPU-resident
-base or Develop pre-tone base may not appear. Turning the option off disables the
-per-node timing clocks. Overlay, histogram, and scope work is not included.
+base or Develop pre-tone base may not appear. **Hide per-node CPU timing** turns the
+per-node timing clocks off again. Overlay, histogram, and scope work is not included.
 
 ## Build number and About
 
-The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, short commit). Click it, or choose **About RawGraph** in the app menu, to open the About dialog with the full commit, branch, commit date, build type and platform. Each row has a copy button, **Copy all** copies every line, and Esc closes the dialog. Quote it when reporting a problem.
+The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, short commit). Click it, or choose **About RawGraph** in the app menu, to open the About dialog with the full commit, branch, commit date, build type and platform. Click a row to copy its value, **Copy all** copies every line, and Esc closes the dialog. Quote it when reporting a problem.
 
 ## Panel buttons
 
@@ -218,6 +230,16 @@ The right end of the menu bar has four toggle buttons: **Gallery**, **Scopes**, 
 
 - Gallery, Metadata and Controls are the same switches as View → Workspace → Panels and are saved with workspaces. Metadata docks at the top of the left column, above the Gallery (alone, either one fills the column).
 - Scopes follow View → Scopes position: turning them off hides them, turning them on puts them back where they were (bottom right, right column or separate window).
+
+## Menu commands and keyboard shortcuts
+
+Help → Keyboard shortcuts lists every key the app handles. Window-wide: **Ctrl+N** new project, **Ctrl+S** save, **Ctrl+Shift+O** open folder, **Ctrl+Shift+D / C / K** detached viewer, clean feed, scopes window, **Ctrl+Q** quit, **K** puts the cursor in the keyword field (with an image selected; with a Timelapse node selected K stays its keyframe key). In the node graph: **V** views the selected node, **F** frames all nodes.
+
+- **File → Open folder…** gives the folder to the selected Source (otherwise to a Source without a folder, otherwise to a new Source) with subfolders included; the folder is scanned in the background. **Library → Last scan report** shows the counts of the last finished scan and the files that could not be read.
+- **File → Import graph… / Export graph…** read and write the graph alone as `*.rawgraph.json`. An import replaces the graph of the open project (one undo step); a damaged group structure is repaired and the status bar says so.
+- **File → Open demo images** opens the project "Demo images" with three synthetic test pictures (linear, with values above 1.0), written once as float TIFF into the `demo` folder next to the library.
+- **File → Clear thumbnail cache…** asks first and then deletes the thumbnails kept on disk; they are made again when needed.
+- **View → Fit** is the viewer's Ctrl+0.
 
 ## Workspaces and display layouts
 
@@ -231,7 +253,7 @@ A **workspace** is the layout of the main window (which panels are visible and h
 | Dual + Scopes + Clean Feed | Ctrl+Alt+4 | Dual, scopes on display 3, clean feed fullscreen on display 4 |
 | Clean Feed only | Ctrl+Alt+5 | Single, clean feed fullscreen on display 2 |
 
-Display 1 is the display of the main window; displays 2, 3 and 4 are the other displays from left to right. Ctrl+Alt+digit is checked before viewer zoom shortcuts; Ctrl+Shift+D (dual), Ctrl+Shift+K (scopes window) and Ctrl+Shift+C (clean feed) still toggle single windows. Ctrl+Alt+1..5 work on German and Austrian layouts as well: the right Alt key (AltGr) does not trigger them, and the left Ctrl+Alt+digit types nothing.
+Display 1 is the display of the main window; displays 2, 3 and 4 are the other displays from left to right. Ctrl+Alt+digit is checked before viewer zoom shortcuts; Ctrl+Shift+D (detached viewer), Ctrl+Shift+K (scopes window) and Ctrl+Shift+C (clean feed) toggle single windows (the same as the View menu entries). Ctrl+Alt+1..5 work on German and Austrian layouts as well: the right Alt key (AltGr) does not trigger them, and the left Ctrl+Alt+digit types nothing.
 
 - **Save workspace as...** stores the current panel sizes, panel visibility (View → Workspace → Panels: Gallery, Metadata, Controls, node graph; the top-right buttons change the same flags) and the open windows with their displays under a name. **Manage workspaces...** renames and deletes saved workspaces and picks the **default** workspace used at start. Without a default, RawGraph starts with the workspace of the last session, including windows opened or closed by hand. Saved workspaces live with the application settings.
 - **View → Workspace → Window displays** sends a window to a specific display or back to "Automatic" (its slot). The same choice is under **View → Clean feed display**; it is remembered for the next time the window opens.
@@ -244,7 +266,18 @@ Display 1 is the display of the main window; displays 2, 3 and 4 are the other d
 - **macOS and Linux:** there is no device identity. Identical monitors (same model, same resolution) can only be told apart by their position. If you swap two identical monitors in the display settings, a remembered display therefore matches the monitor now sitting at the old position: the windows swap displays with it. Different models are never confused. A display that only changes its position or resolution is recognised as the same one when no other connected monitor has its name; otherwise it counts as a move.
 - Names are as the window system reports them (on Linux the output name such as `DP-1`, which can also change between ports).
 
-**Display loss.** While a workspace has secondary windows RawGraph looks at the display list every 2 seconds (without secondary windows every second, only when the interface is updated anyway). The windows are placed again when the list of displays or the primary display changes, or when the editor has stayed on another display for a second (the slots count from the editor's display). If a window's display is missing at start or disappears, the window moves to the primary display (without a primary display, as on Wayland, to the display of the editor) as an ordinary movable window (a fullscreen viewer or feed does not cover the editor), keeps its contents and state, and a status message plus a "display missing" note in the status bar says so. The intended layout is kept: when the display returns, or a matching display appears, the window moves back and becomes fullscreen again. A clean feed in this state is not raised over the editor. Closing a window removes it from the workspace. Workspaces are stored as their own JSON entry in the settings; an entry that cannot be read (for example written by a newer version) is dropped without touching the others or any other setting.
+**Display loss.** While a workspace has secondary windows RawGraph looks at the display list every 2 seconds (without secondary windows every second, only when the interface is updated anyway). The windows are placed again when the list of displays or the primary display changes, or when the editor has stayed on another display for a second (the slots count from the editor's display). If a window's display is missing at start or disappears, the window moves to another free display (the one its slot or remembered display asks for first). When no display is free, the Viewer and the Scopes window move to the primary display (without a primary display, as on Wayland, to the display of the editor) as ordinary movable windows (a fullscreen viewer does not cover the editor), keep their contents and state, and a status message plus a "display missing" note in the status bar says so; the clean feed closes instead with the status "Clean feed: no free display". The intended layout is kept: when the display returns, or a matching display appears, the window moves back and becomes fullscreen again. A clean feed in this state is not raised over the editor. Closing a window removes it from the workspace. Workspaces are stored as their own JSON entry in the settings; an entry that cannot be read (for example written by a newer version) is dropped without touching the others or any other setting.
+
+**Display changes.** Plugging or unplugging a monitor, docking, or changing a resolution or scale moves an output window (Viewer, Scopes window, clean feed) only when it has to:
+
+| Situation | Viewer / clean feed (fullscreen) | Scopes window |
+|---|---|---|
+| Its display is still connected, also renumbered, moved or at another resolution | stays; a fullscreen window takes the display's new bounds | stays |
+| Its display is gone | moves to a free display; none free: Viewer on the primary display, clean feed closes | moves to a free display, else to the primary display |
+| Its display is now the editor's (the system moved the editor there) | moves to a free display; none free: as above | stays |
+| Another fullscreen output sits on the same display | the Viewer stays, the clean feed moves | moves away from a fullscreen output, next to the editor when nothing else is free |
+
+A display is recognised by its device identity on Windows (so renumbering after docking does not count as a change), elsewhere by name, then name plus position or resolution. A clean feed moved by the system is not taken as your display choice; only picking another display in its menu is.
 
 Platform notes: placement uses the monitor list of winit, so it depends on what the window system exposes. Windows, macOS and X11 give names, sizes and positions; the window positions are converted with the scale of the window at the time of the move, so mixed scale factors (for example 150 % and 100 %) and a changed zoom place windows correctly. On Wayland compositors applications cannot set window positions, so windows may open where the compositor decides; fullscreen on a chosen display usually works. Only Windows has been tried on a real multi-monitor machine (identity lookup, display list); moving windows between displays and unplugging displays has not been tried on real hardware on any system; the matching and fallback rules are unit-tested with simulated monitor lists on every platform.
 
@@ -258,7 +291,11 @@ The **Frequency** scope (pane selector: *Freq*) measures how much fine detail an
 - **Over-sharpening:** a bump in the curve just before the resolution marker, higher than the trend towards it, is sharpening halos; a curve that rises towards the right is noise or aliasing.
 - **2D spectrum** (*View: 2D*): the same analysis as a greyscale picture with zero frequency in the centre, brightness = log amplitude between the 2nd and 99.8th percentile. Bright stripes through the centre mean motion or directional blur (perpendicular to the blur); a regular grid of dots at 8 or 16 pixel spacing means JPEG blocks; isolated bright spikes mean pattern noise or moiré.
 
-The measure is relative to the analysed picture, which is the preview (2560 px on the long side by default), not the full-resolution file: "measured at 2560×1707" is shown under the curve. A larger preview size resolves finer detail, and a 2× smaller picture reads twice the resolution percentage for the same real detail.
+**Sampling and stale scopes.** Next to the layout buttons the scopes say how many pixels they analysed ("scopes: all pixels", "scopes: every 2nd pixel", "every 4th": the working resolution Full / Half / Quarter of the scopes menu; hover for details). While the viewer moves to another image and its picture is not ready yet, the scopes are dimmed with "Scopes of the last image shown" until the new picture's scopes arrive.
+
+**Status bar.** After each frame the status bar shows "cache N hits / M misses": how many decoded pictures the frame took from memory and how many it decoded from the file (shown when the frame needed any). While a workspace window sits on the primary display because its display is gone, an amber "display missing" note stays in the status bar; hover it for the windows concerned.
+
+The measure is relative to the analysed picture, which is the preview (2560 px on the long side by default, see Settings → Preview size), not the full-resolution file: "measured at 2560×1707" is shown under the curve. A larger preview size resolves finer detail, and a 2× smaller picture reads twice the resolution percentage for the same real detail.
 
 ## Clean feed
 
@@ -295,7 +332,11 @@ individual-image overrides. Projects using non-default values or multiple
 Develop nodes can therefore render differently; use visible Develop exposure
 adjustments to recreate any desired compensation.
 
-The inset blue **+** tab at the left of the title bar adds supported input maps. Each added input appears on the left edge beside its parameter name and value, even when the value is at its default. The inset red **+** tab at the far right, beyond the A/I badge, adds output channel aliases as labelled rows on the right edge. Right-click an added port to remove it. These edits support undo.
+The inset blue **+** tab at the left of the title bar adds supported input maps (the same list is under **Add Input** in the node's right-click menu). Each added input appears on the left edge beside its parameter name and value, even when the value is at its default. The inset red **+** tab at the far right, beyond the A/I badge, adds output channel aliases (Luma, R, G, B, A; also **Add Output** in the right-click menu) as labelled rows on the right edge. Right-click an added port to remove it. Each addition and removal is one undo step.
+
+**Node boxes.** Under its ports a box shows up to four parameter rows: its added inputs first, then the settings that differ from their defaults, with "… +n" when more are changed (values in orange are the shown photo's own values in Individual mode). A Source shows its folder or file count, an Export node its output folder, a group box its published parameters. The title bar shows **A** (All) or **I** (Individual) for the node's mode and, in Individual mode, how many photos have their own values; hover them for an explanation. An amber warning triangle marks a node that cannot evaluate (for example an Export without an output folder or an unconnected input); hover it for the reason. A problem inside a closed group shows on the group box as "Inside the group, …". The badges are left out when the graph is zoomed far out.
+
+**Copy and paste.** Ctrl+C copies the selected nodes (with the wires between them, without per-photo values) as text to the system clipboard, so Ctrl+V pastes them into another project or another RawGraph window; nodes copied by the earlier RawGraph versions paste too. Without a usable system clipboard the copy stays inside this window. A paste is one undo step.
 
 ## Source nodes
 
@@ -309,9 +350,20 @@ pending work. A file that might be a renamed catalog image only joins the
 gallery after its hash is checked, so edits and graph references keep the
 original identity.
 
-**Picking single images.** Select a Source and the gallery shows its images. Hover a tile to get a tick box at its top left; click it (or right-click and choose **Exclude from this Source**) to leave that image out. With several tiles selected, the menu entry and the box act on all of them. An excluded image disappears from the Source's collection and from everything downstream. Turn **Show excluded** on in the Source card to see excluded images dimmed with an empty box; click the box or choose **Include in this Source** to bring one back. The card reads "12 images · 3 excluded · 2 added files"; **Include all again** takes every excluded image back in. The node box shows the folder name followed by " − 3" for 3 excluded images. Each action is one undo step.
+**Picking single images.** Select a Source and the gallery shows its images. Hover a tile to get a tick box at its top left; click it (or right-click and choose **Exclude from this Source**) to leave that image out. With several tiles selected, the menu entry and the box act on all of them. **Space** toggles the selected images (when one of them is excluded, Space takes them back in). An excluded image stays in the gallery while the Source is selected, dimmed with an empty box, so you can take it back in with a click on the box, Space or **Include in this Source**; nodes downstream no longer get it. The card reads "12 images · 3 excluded · 2 added files"; **Include all again** takes every excluded image back in. The node box shows the folder name followed by " − 3" for 3 excluded images. Each action is one undo step.
 
 **Adding files.** **Add files…** in the Source card picks image files (RAW and rendered formats) and adds them to the Source, whatever folder they are in. You can also drag image files from the file manager: onto empty canvas they make a new Source of exactly those files (its box says "12 files"); onto a Source, or onto the gallery while a Source is selected, they join that Source. A dropped file that lies in the Source's folder and was excluded is included again instead. Files that are not images are skipped, and the status bar says "N files skipped (not images)". Dropping folders works as before; in a mixed drop the folders are handled as before and the files as above. Added files are listed at once and hashed and read in the background, like the files of a folder. The Source remembers files and exclusions by path, so they survive a re-import or relink; a Source with no folder and some files holds exactly those files (not every image).
+
+## Controls panel details
+
+- **Reset this image.** In Individual mode the line under the All | Individual switch has **Reset this image**: the image drops its own values (and curves, strokes and other data) and inherits the All values again. It is greyed out while the image has none. One undo step.
+- **White Balance.** Under the mode icons, "As shot: 5250 K, tint +8" shows the camera's values ("As shot: unknown — using 6500 K" without them). For JPEG / PNG / TIFF the card also says that the white balance is already baked in and shows the file's colour profile ("Colour profile: sRGB", "untagged — treated as sRGB", or a warning when an embedded profile cannot be used). A Source shows the same profile line for a rendered file.
+- **Notes.** Noise Reduction with ISO adaptive on shows "ISO 3200 -> strength x 1.13" for the image. Sharpen warns that sharpening looks weaker in a reduced preview; Clarity / Texture says it runs on the CPU; Filter explains High pass and the Add Input maps.
+- **Crop / Rotate sizes.** "Resulting size: W x H px (preview; source W x H px)" and "Full size: W x H px", both through every Crop / Rotate node upstream. They appear once the picture is decoded.
+- **Curves.** The L tab shows the luminance histogram of the picture entering the node behind the curve (on the curve's own axis; it is worked out on a background thread at preview size, the viewer render is not involved). A selected point gets **In** and **Out** fields (0..1; Enter or leaving the field applies, Esc restores).
+- **Colour picker.** Below the hex field: **R G B** (0..255) and **H S V** (H 0..360, S and V 0..100) fields. Enter or leaving the field applies; out-of-range values are clamped.
+- **Group edit mode.** Drag an entry by its handle onto another entry to move it there (the arrows still move one step). **Add node section…** lists the nodes inside the group that are not published as a whole section yet. Open / closed sections and edit mode are remembered per project and group (`group-controls.json` in the data folder).
+- **Export node HEIC.** With format HEIC the card says while the encoder check runs and, when this computer cannot write HEIC, why; **Check HEIC again** probes the encoder at once (a failed check is also repeated after 30 seconds).
 
 ## Groups and custom nodes
 
@@ -371,7 +423,7 @@ Generated maps take the frame (and so the photos) of the nodes they feed, like t
 
 Click the blue title-bar **+** tab on a Filter node and choose **Radius** to drive radius per pixel from image luminance. Black gives no blur and white gives the slider radius, so the slider still sets the maximum radius. Gaussian and Box use the existing multi-level radius approximation; other kernels use the existing bounded spatial sampler. Unsupported controls are not listed.
 
-The **Filter** node offers low pass and high pass with Gaussian (the original three-box approximation), Box (average), Lens Disk, Motion, Radial Zoom, Radial Spin, Diamond, Median, and Bilateral. High pass shows the signed detail around a neutral midpoint; it is not a sharpening operation. Older Blur nodes load as Gaussian low pass. **Preview Exposure** lives in the viewer toolbar and affects only the preview and display scopes, not exports.
+The **Filter** node offers low pass and high pass with Gaussian (the original three-box approximation), Box (average), Lens Disk, Motion, Radial Zoom, Radial Spin, Diamond, Median, and Bilateral. High pass shows the signed detail around a neutral midpoint; it is not a sharpening operation. Older Blur nodes load as Gaussian low pass. **Display exposure** lives in the viewer bar and affects only the preview and display scopes, not exports.
 
 ## Filter motion direction
 
@@ -451,8 +503,8 @@ undo step. Double-click a handle to reset what it controls. In Individual mode a
 - **Filter (Motion kernel):** an arrow from the image centre points along the blur; the
   faint line through the centre shows the streak length (the radius). Drag the arrow head
   to set Direction, even when a Direction (hue) map is connected. Hidden for other kernels.
-- **White balance picker:** White Balance and Develop have a **Pick neutral** button. Then
-  click a grey or white area in the viewer: RawGraph averages a small patch of the node's
+- **White balance picker:** the white-balance card of Develop has a **Pick neutral** button. Then
+  click a grey or white area in the viewer (or drag a box over it): RawGraph averages a small patch of the node's
   input (not its output) and sets temperature and tint so that patch becomes neutral.
   Develop switches to Custom white balance. The picker turns itself off after one click;
   Escape cancels. A colour beyond the slider ranges gets the closest setting and a note.

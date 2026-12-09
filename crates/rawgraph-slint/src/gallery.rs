@@ -1,5 +1,5 @@
 //! Gallery logic without Slint types: view (filter/sort) state and its mapping to the project
-//! crate's `Filter`/`SortKey`, keyboard shortcuts (same keys as the egui app), navigation, the
+//! crate's `Filter`/`SortKey`, keyboard shortcuts, navigation, the
 //! multi-selection rules (Ctrl/Shift click, Ctrl+A) and the keyword filter list.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -18,7 +18,7 @@ pub const KEY_END: &str = "\u{F72B}";
 /// Index 1..=5 of `GalleryItem.label` -> label.
 pub const LABELS: [ColorLabel; 5] = [ColorLabel::Red, ColorLabel::Yellow, ColorLabel::Green, ColorLabel::Blue, ColorLabel::Purple];
 
-/// Sort index of the UI -> key (same list and order as the egui `SORT_KEYS`; the names are in gallery.slint).
+/// Sort index of the UI -> key (the names are in gallery.slint).
 pub const SORT_KEYS: [SortKey; 6] = [SortKey::FileName, SortKey::ModifiedDate, SortKey::CaptureDate, SortKey::Iso, SortKey::Ev100, SortKey::Rating];
 /// Index of `SortKey::Rating` in [`SORT_KEYS`] (a rating edit reorders the list then).
 pub const SORT_RATING: i32 = 5;
@@ -54,6 +54,16 @@ pub struct View {
     pub missing_only: bool,
     /// Timeline range filter: only these images (set by dragging a range on the Timeline panel).
     pub ids: Option<HashSet<ImageId>>,
+    /// "Filter by name": case-insensitive part of the file name; blank = no name filter.
+    pub text: String,
+    /// ISO bounds as typed; empty or not a number = no bound.
+    pub iso_min: String,
+    pub iso_max: String,
+}
+
+/// A typed ISO bound: a finite number >= 0, else no bound.
+pub fn parse_iso_bound(s: &str) -> Option<f32> {
+    s.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 impl View {
@@ -69,7 +79,11 @@ impl View {
             2 => Some(false),
             _ => None,
         };
+        let text = self.text.trim();
         Filter {
+            iso_min: parse_iso_bound(&self.iso_min),
+            iso_max: parse_iso_bound(&self.iso_max),
+            text: (!text.is_empty()).then(|| text.to_owned()),
             min_rating: (self.min_rating > 0).then(|| self.min_rating.clamp(1, 5) as u8),
             flag,
             flash_fired,
@@ -78,7 +92,6 @@ impl View {
             no_keywords: self.no_keywords,
             // Missing files stay listed (with a badge) so they can be relinked; `missing_only` narrows below.
             include_missing: true,
-            ..Filter::default()
         }
     }
 
@@ -108,7 +121,19 @@ impl View {
 
     /// A filter other than the sort is set (enables "Clear filters").
     pub fn is_active(&self) -> bool {
-        self.min_rating > 0 || self.flag != 0 || self.label != 0 || self.flash != 0 || self.missing_only || self.ids.is_some() || self.keyword_filter_active()
+        self.min_rating > 0
+            || self.flag != 0
+            || self.label != 0
+            || self.flash != 0
+            || self.missing_only
+            || self.ids.is_some()
+            || self.keyword_filter_active()
+            || self.text_filter_active()
+    }
+
+    /// Name or ISO filter typed (whitespace-only text does not count).
+    pub fn text_filter_active(&self) -> bool {
+        !self.text.trim().is_empty() || !self.iso_min.trim().is_empty() || !self.iso_max.trim().is_empty()
     }
 
     /// True when an edit of rating/flag/label/keywords can change which images are listed or their order.
@@ -147,7 +172,7 @@ impl View {
         }
     }
 
-    /// "Clear filters": everything off except the sort (as in egui; the missing-only mode is a filter too).
+    /// "Clear filters": everything off except the sort (the missing-only mode is a filter too).
     pub fn cleared(&self) -> View {
         View { sort: self.sort, descending: self.descending, ..View::default() }
     }
@@ -218,7 +243,7 @@ pub fn initial_visible(len: usize) -> std::ops::Range<usize> {
 
 // ------------------------------------------------------------------ multi-selection
 // `primary` is the viewed image (App.image); `set` holds the Ctrl/Shift selection, including the
-// primary one while it applies. Port of the egui `Session::click_image` rules.
+// primary one while it applies.
 
 /// A click on image `id` of the list `ids`: plain = only this one, Ctrl = toggle it in the
 /// selection, Shift = everything between the primary image and this one.
@@ -520,6 +545,26 @@ mod tests {
     }
 
     #[test]
+    fn name_and_iso_filters() {
+        let mut p = project_with(4);
+        p.image_mut(ImageId(1)).unwrap().capture.iso = Some(100.0);
+        p.image_mut(ImageId(2)).unwrap().capture.iso = Some(800.0);
+        p.image_mut(ImageId(3)).unwrap().capture.iso = Some(3200.0);
+        let members = all(&p);
+        let sel = |v: View| v.select(&p, &members);
+        assert_eq!(sel(View { text: "IMG2".into(), ..View::default() }), ids(&[2]), "name filter is case-insensitive");
+        assert_eq!(sel(View { text: "  ".into(), ..View::default() }), ids(&[1, 2, 3, 4]), "blank text is no filter");
+        assert_eq!(sel(View { iso_min: "800".into(), ..View::default() }), ids(&[2, 3]), "bounds are inclusive; unknown ISO never matches");
+        assert_eq!(sel(View { iso_max: "800".into(), ..View::default() }), ids(&[1, 2]));
+        assert_eq!(sel(View { iso_min: "200".into(), iso_max: "1600".into(), ..View::default() }), ids(&[2]));
+        assert_eq!(sel(View { iso_min: "abc".into(), ..View::default() }), ids(&[1, 2, 3, 4]), "not a number = no bound");
+        assert_eq!((parse_iso_bound(" 400 "), parse_iso_bound("-1"), parse_iso_bound("inf"), parse_iso_bound("")), (Some(400.0), None, None, None));
+        assert!(View { text: "a".into(), ..View::default() }.is_active());
+        assert!(View { iso_max: "6400".into(), ..View::default() }.is_active());
+        assert!(!View { text: " ".into(), ..View::default() }.is_active());
+    }
+
+    #[test]
     fn sorting_by_rating_and_direction() {
         let mut p = project_with(3);
         p.image_mut(ImageId(2)).unwrap().rating = 5;
@@ -551,7 +596,7 @@ mod tests {
 
     #[test]
     fn clear_filters_keeps_only_the_sort() {
-        let v = View { min_rating: 2, flag: 1, label: 3, flash: 2, sort: 3, descending: true, keywords: vec!["a".into()], keyword_all: true, no_keywords: false, missing_only: true, ids: None };
+        let v = View { min_rating: 2, flag: 1, label: 3, flash: 2, sort: 3, descending: true, keywords: vec!["a".into()], keyword_all: true, no_keywords: false, missing_only: true, ids: None, text: "img".into(), iso_min: "100".into(), iso_max: "800".into() };
         assert!(v.is_active());
         let c = v.cleared();
         assert_eq!(c, View { sort: 3, descending: true, ..View::default() });

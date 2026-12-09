@@ -1,5 +1,11 @@
 # Migration from egui to Slint
 
+> **Finished: the egui frontend was removed in #112 (2026-12-09).** `rawgraph-slint` is the only frontend;
+> `rawgraph-app`, `rawgraph-scope-views` and `rawgraph-icons` are gone. This page is the historical record of the
+> migration: "egui stays the default", "both frontends", "copies of `rawgraph-app` functions" and file paths under
+> `rawgraph-app/src/` below describe the state at the time they were written. The Slint ports are now the only copy
+> of that logic. Current build and run instructions are in the [README](../README.md).
+
 Goal: replace the egui frontend (`rawgraph-app`) by a Slint frontend (`rawgraph-slint`). egui stays the default
 until Slint reaches parity; both open the **same project library** (`projects.sqlite3` in the data dir,
 `--data-dir` supported), so projects, last-opened project and per-project resume selection are shared.

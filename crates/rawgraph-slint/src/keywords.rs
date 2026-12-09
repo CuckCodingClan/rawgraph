@@ -1,6 +1,5 @@
 //! Keywords panel logic (no Slint types): rows of the selection, input parsing, suggestions from
-//! the project's keyword set and the edits on a [`Project`]. Ported from the egui app's
-//! `keyword_panel.rs`; the Slint frontend has no multi-selection yet, so callers pass the ids
+//! the project's keyword set and the edits on a [`Project`]. The frontend has no multi-selection yet, so callers pass the ids
 //! (today: the current image) and the counts ("3 of 5") appear as soon as several are passed.
 
 use std::collections::{HashMap, HashSet};

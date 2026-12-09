@@ -1,6 +1,6 @@
 //! Pure logic of the range table of a Split by Metadata node: validation with readable messages
 //! (the core only answers yes or no), adding and removing rows, and reading typed numbers. No Slint
-//! types. Ported from `rawgraph-app/src/ranges_logic.rs`.
+//! types.
 
 use rawgraph_core::graph::{MAX_RANGES, MAX_RANGE_NAME_CHARS};
 use rawgraph_core::NamedRange;
@@ -112,7 +112,7 @@ impl TextRow {
 }
 
 /// The editing buffer of the range table. The graph only receives valid tables; an invalid one
-/// stays here, with its message, until it is fixed (egui `RangeBuf`).
+/// stays here, with its message, until it is fixed.
 #[derive(Clone, Debug, Default)]
 pub struct RangeBuf {
     key: Option<(u64, u64, bool)>,

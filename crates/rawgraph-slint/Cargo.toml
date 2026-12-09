@@ -14,7 +14,7 @@ default = ["depth-model"]
 depth-model = ["rawgraph-engine/depth-model", "rawgraph-batch/depth-model"]
 
 [dependencies]
-# Export pipeline (File > Export, Export nodes), same crate the egui app uses.
+# Export pipeline (File > Export, Export nodes), shared with the `rawgraph-batch` CLI.
 rawgraph-batch = { path = "../rawgraph-batch", default-features = false }
 rawgraph-capture = { path = "../rawgraph-capture" }
 rawgraph-core.workspace = true
@@ -23,7 +23,7 @@ rawgraph-engine = { path = "../rawgraph-engine", default-features = false }
 rawgraph-gpu = { path = "../rawgraph-gpu" }
 rawgraph-io = { path = "../rawgraph-io" }
 rawgraph-project = { path = "../rawgraph-project" }
-# File > Rename files: plan, safe two-phase rename, undo log (same crate the egui app uses).
+# File > Rename files: plan, safe two-phase rename, undo log (toolkit-free crate).
 rawgraph-rename = { path = "../rawgraph-rename" }
 rawgraph-scope-prep = { path = "../rawgraph-scope-prep" }
 rawgraph-scopes = { path = "../rawgraph-scopes" }
@@ -41,7 +41,7 @@ wgpu = { version = "=30.0.2", default-features = false, features = ["std", "park
 pollster = "1"
 serde.workspace = true
 serde_json.workspace = true
-# Folder picker of the Source Controls (same crate and version as rawgraph-app).
+# Native file and folder dialogs (Source folder picker, open / save / export dialogs).
 rfd = "0.18.0"
 
 [target.'cfg(windows)'.dependencies]
@@ -53,3 +53,5 @@ tempfile = "3.27.0"
 
 [build-dependencies]
 slint-build = "=1.19.1"
+# Windows .exe file icon (build.rs): rc.exe on MSVC, windres / llvm-rc on GNU and cross builds.
+embed-resource = "3.0.12"

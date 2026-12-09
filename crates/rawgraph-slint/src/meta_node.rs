@@ -636,7 +636,7 @@ mod tests {
     fn the_metadata_node_summary_in_the_graph_box_and_the_add_search() {
         let (mut g, id) = graph();
         let geo = crate::graph_view::Geometry::from_graph(&g, None, &[]);
-        assert_eq!(geo.node(id).unwrap().summary, "Unchanged");
+        assert_eq!(geo.node(id).unwrap().rows[0].value, "Unchanged");
         let k = key("EXIF: Image", "Model");
         write_edits(&mut g, id, ImageId(0), |e| {
             apply_value(e, &k, None, "x");
@@ -644,7 +644,7 @@ mod tests {
         })
         .unwrap();
         let geo = crate::graph_view::Geometry::from_graph(&g, None, &[]);
-        assert_eq!(geo.node(id).unwrap().summary, "1 edited \u{b7} 1 excluded");
+        assert_eq!(geo.node(id).unwrap().rows[0].value, "1 edited \u{b7} 1 excluded");
         // The add-node search lists it by name and by category.
         assert!(crate::graph_view::search_kinds(&g, "metadata", None, None, None).contains(&NodeKind::Metadata));
         assert_eq!(NodeKind::Metadata.label(), "Metadata");

@@ -276,7 +276,7 @@ pub fn detail_rows(data: &InspectedMetadata, search: &str, include_raw: bool) ->
     out
 }
 
-/// Plain text of the rows for the clipboard, like the egui Copy: "group<TAB>name<TAB>value" per field
+/// Plain text of the rows for the clipboard: "group<TAB>name<TAB>value" per field
 /// (header rows set the group; summary rows have none and give "name<TAB>value").
 pub fn copy_text(rows: &[Row]) -> String {
     let mut group = "";

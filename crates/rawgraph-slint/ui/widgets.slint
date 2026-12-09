@@ -18,6 +18,9 @@ export global Icons {
     out property <image> chevron-up: @image-url("../../../assets/icons/chevron-up.svg");
     out property <image> chevron-right: @image-url("../../../assets/icons/chevron-right.svg");
     out property <image> more: @image-url("../../../assets/icons/more.svg");
+    out property <image> edit: @image-url("../../../assets/icons/edit.svg");
+    // Copy to the clipboard (About, Metadata panel). Never a text glyph: the UI font has no copy symbol.
+    out property <image> copy: @image-url("../../../assets/icons/copy.svg");
     out property <image> sort-descending: @image-url("../../../assets/icons/sort-descending.svg");
     // Window caption buttons (ui/titlebar.slint).
     out property <image> minimize: @image-url("../../../assets/icons/minimize.svg");
@@ -40,6 +43,47 @@ export component RgIcon inherits Image {
     in property <color> tint: Theme.dim;
     colorize: root.tint;
     image-fit: contain;
+}
+
+// Drawn check mark: the UI font has no U+2713 (it renders as an empty box). Size it with width/height.
+export component CheckMark inherits Path {
+    in property <color> tint: Theme.accent;
+    width: 10px;
+    height: 10px;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    commands: "M 1.5 5.2 L 4 7.7 L 8.5 2.5";
+    stroke: root.tint;
+    stroke-width: 1.5px;
+    fill: transparent;
+}
+
+// Drawn five-point rating star: the UI font has no U+2605 / U+2606. `filled: false` draws the outline only.
+export component StarMark inherits Path {
+    in property <color> tint: #e0b030;
+    in property <bool> filled: true;
+    width: 9px;
+    height: 9px;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    commands: "M 5 0.6 L 6.3 3.6 L 9.6 3.9 L 7.1 6.1 L 7.9 9.4 L 5 7.7 L 2.1 9.4 L 2.9 6.1 L 0.4 3.9 L 3.7 3.6 Z";
+    fill: root.filled ? root.tint : transparent;
+    stroke: root.tint;
+    stroke-width: 1px;
+}
+
+// Drawn diamond (timelapse graph legend): the UI font has no U+25C6 / U+25C7.
+export component DiamondMark inherits Path {
+    in property <color> tint: Theme.text;
+    in property <color> fill-color: transparent;
+    width: 10px;
+    height: 10px;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    commands: "M 5 0.8 L 9.2 5 L 5 9.2 L 0.8 5 Z";
+    fill: root.fill-color;
+    stroke: root.tint;
+    stroke-width: 1px;
 }
 
 // Small square button showing an icon; `on` highlights it.

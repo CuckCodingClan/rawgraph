@@ -47,7 +47,7 @@ thread_local! {
     static MASK: Cell<bool> = const { Cell::new(false) };
 }
 
-/// View > Show mask overlay (UI thread only; not saved, like the egui toggle).
+/// View > Show mask overlay (UI thread only; not saved).
 pub fn mask_enabled() -> bool {
     MASK.with(Cell::get)
 }
@@ -87,7 +87,7 @@ pub fn wire(ui: &crate::MainWindow, ctx: &crate::Shared) {
 }
 
 /// The input port of `node` that carries a mask: the first connected control input that is not a
-/// direction (same rule as the egui `groups::overlay_request`). `None`: nothing to overlay.
+/// direction. `None`: nothing to overlay.
 pub fn mask_port(graph: &Graph, node: NodeId) -> Option<usize> {
     let n = graph.node(node)?;
     n.exposed_inputs().iter().enumerate().find_map(|(i, input)| {
@@ -97,8 +97,7 @@ pub fn mask_port(graph: &Graph, node: NodeId) -> Option<usize> {
     })
 }
 
-/// Red where the mask is above 0, stronger where it is higher (rubylith): unmultiplied RGBA8, the
-/// same tint as the egui overlay.
+/// Red where the mask is above 0, stronger where it is higher (rubylith): unmultiplied RGBA8.
 pub fn mask_rgba(mask: &[f32]) -> Vec<u8> {
     let mut rgba8 = Vec::with_capacity(mask.len() * 4);
     for v in mask {

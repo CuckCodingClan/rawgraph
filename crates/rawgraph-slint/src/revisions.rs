@@ -1,4 +1,4 @@
-//! Edit > History… : the revisions of the open project (port of the egui `revisions.rs` and `revs.rs`). Every
+//! Edit > History… : the revisions of the open project. Every
 //! write of the library adds a revision with a generated summary of what changed; the window lists them newest
 //! first, compares one with the current graph and restores its graph as one undoable step. Ratings, flags,
 //! labels and the image list are not touched by a restore.

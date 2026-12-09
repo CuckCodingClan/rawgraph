@@ -1,7 +1,6 @@
 //! Export nodes in the Slint app: the destination card of the Controls column (folder, file name;
 //! metadata is edited on the Metadata node; the other settings are the generic parameter rows, so every
-//! edit is an ordinary undoable graph edit) and File > Run Export nodes. Ported from
-//! `rawgraph-app/src/export.rs` (`export_nodes`, `node_blocker`, `node_settings`, the node dialog).
+//! edit is an ordinary undoable graph edit) and File > Run Export nodes.
 //!
 //! The run happens on a worker thread (`rawgraph_batch::export_node`) with progress and cancel; the UI
 //! thread only drains messages from a timer. The plan the worker gets is a snapshot taken when
@@ -27,7 +26,7 @@ use crate::{Ctx, ExportNodesState, ExportRow, MainWindow, Shared};
 
 // ------------------------------------------------------------------------------ pure rules
 
-/// Why a combination of the Export node cannot work, if it cannot (egui `node_ui::export_conflict`).
+/// Why a combination of the Export node cannot work, if it cannot.
 pub fn conflict(format: ExportFileFormat, space: OutputSpace) -> Option<&'static str> {
     (format == ExportFileFormat::Avif && space == OutputSpace::AdobeRgb).then_some("AVIF cannot carry Adobe RGB (1998): choose another colour space or another format")
 }
@@ -95,7 +94,7 @@ pub fn output_line(full: Option<(u32, u32)>, size: ExportSize, enlarge: bool) ->
     Some(format!("Output: {ow} \u{d7} {oh} px ({mp} MP)"))
 }
 
-/// Why an Export node cannot run, if it cannot (egui `node_blocker` plus the checks of the list).
+/// Why an Export node cannot run, if it cannot (including the checks of the list).
 pub fn problem(spec: &ExportSpec, has_input: bool) -> Option<String> {
     if spec.text.out_dir.trim().is_empty() {
         Some("The Export node has no output folder".to_owned())
@@ -117,7 +116,7 @@ pub struct Entry {
     pub checked: bool,
 }
 
-/// Every Export node of the graph, in graph order, with a short description (egui `export_nodes`).
+/// Every Export node of the graph, in graph order, with a short description.
 /// Nodes that cannot run start unchecked.
 pub fn entries(g: &Graph, image: ImageId) -> Vec<Entry> {
     g.nodes()
@@ -209,6 +208,69 @@ pub fn report_lines(label: &str, r: &ExportReport, names: &HashMap<ImageId, Path
         out.push(format!("    {} warning{}: {}", r.warnings.len(), if r.warnings.len() == 1 { "" } else { "s" }, r.warnings[0].1));
     }
     out
+}
+
+// ------------------------------------------------------------------------------ HEIC encoder check
+
+/// Result of the last HEIC encoder probe (a trial encode on a worker thread, so the Controls never
+/// stall): `None` while the first one runs. A success stays; a failure is probed again in the
+/// background once it is 30 seconds old (the extensions can be installed while RawGraph runs) and
+/// with "Check HEIC again".
+struct HeicProbe {
+    result: Option<Result<(), String>>,
+    checked: Option<std::time::Instant>,
+    probing: bool,
+}
+
+static HEIC: std::sync::Mutex<HeicProbe> = std::sync::Mutex::new(HeicProbe { result: None, checked: None, probing: false });
+
+/// Seconds after which a failed probe is repeated by itself.
+const HEIC_RECHECK_SECS: u64 = 30;
+
+fn start_heic_probe(s: &mut HeicProbe) {
+    if s.probing {
+        return;
+    }
+    s.probing = true;
+    let spawned = std::thread::Builder::new().name("rawgraph-heic-probe".into()).spawn(|| {
+        let result = rawgraph_io::heic_available();
+        let mut s = HEIC.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.result = Some(result);
+        s.checked = Some(std::time::Instant::now());
+        s.probing = false;
+    });
+    if spawned.is_err() {
+        s.probing = false;
+    }
+}
+
+/// Whether this computer can write HEIC (`None`: the check is still running).
+pub fn heic_status() -> Option<Result<(), String>> {
+    let mut s = HEIC.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stale = matches!(s.result, Some(Err(_))) && s.checked.is_none_or(|t| t.elapsed().as_secs() > HEIC_RECHECK_SECS);
+    if s.result.is_none() || stale {
+        start_heic_probe(&mut s);
+    }
+    s.result.clone()
+}
+
+/// "Check HEIC again": probes the encoder now.
+pub fn heic_recheck() {
+    let mut s = HEIC.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    start_heic_probe(&mut s);
+}
+
+/// The HEIC line of the Export card for `format` and the probe result: (text, is a warning, shows
+/// "Check HEIC again"). Nothing for other formats or a working encoder.
+pub fn heic_line(format: ExportFileFormat, status: Option<&Result<(), String>>) -> Option<(String, bool, bool)> {
+    if format != ExportFileFormat::Heic {
+        return None;
+    }
+    match status {
+        None => Some(("Checking whether this computer can write HEIC\u{2026}".to_owned(), false, false)),
+        Some(Ok(())) => None,
+        Some(Err(why)) => Some((why.clone(), true, true)),
+    }
 }
 
 // ------------------------------------------------------------------------------ the worker
@@ -322,8 +384,37 @@ fn push_card(ui: &MainWindow, app: &App) {
     // Output size of the selected image (needs its decoded full size; silent while unknown).
     let full = PROVIDER.with(|p| p.borrow().as_ref().and_then(|p| rawgraph_engine::ImageProvider::full_size(&**p, image)));
     s.set_card_output(output_line(full, spec.size, spec.enlarge).unwrap_or_default().into());
+    push_heic(ui, spec.format);
     s.set_card_shown(true);
 }
+
+/// The HEIC line of the card; while the encoder check runs, looks again shortly.
+fn push_heic(ui: &MainWindow, format: ExportFileFormat) {
+    let s = ui.global::<ExportNodesState>();
+    // The probe (a trial encode) only runs once a node is set to HEIC.
+    let status = if format == ExportFileFormat::Heic { heic_status() } else { Some(Ok(())) };
+    let (text, warn, recheck) = heic_line(format, status.as_ref()).unwrap_or_default();
+    s.set_card_heic(text.into());
+    s.set_card_heic_warn(warn);
+    s.set_card_heic_recheck(recheck);
+    let probing = HEIC.lock().map(|h| h.probing).unwrap_or(false);
+    s.set_card_heic_format(format == ExportFileFormat::Heic);
+    if format == ExportFileFormat::Heic && (status.is_none() || probing) && !HEIC_POLL.swap(true, Ordering::Relaxed) {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(300), move || {
+            HEIC_POLL.store(false, Ordering::Relaxed);
+            if let Some(ui) = weak.upgrade() {
+                // Only while the card still shows a HEIC node.
+                if ui.global::<ExportNodesState>().get_card_shown() && ui.global::<ExportNodesState>().get_card_heic_format() {
+                    push_heic(&ui, ExportFileFormat::Heic);
+                }
+            }
+        });
+    }
+}
+
+/// A re-poll of the HEIC line is scheduled (one at a time).
+static HEIC_POLL: AtomicBool = AtomicBool::new(false);
 
 /// Pushes the destination card of the selected Export node (called from `source_controls::refresh`).
 pub fn refresh(ui: &MainWindow, app: &App) {
@@ -538,6 +629,15 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
             open(&ui, &ctx, node);
         }
     });
+    s.on_card_heic_check({
+        let weak = ui.as_weak();
+        move || {
+            heic_recheck();
+            if let Some(ui) = weak.upgrade() {
+                push_heic(&ui, ExportFileFormat::Heic);
+            }
+        }
+    });
 
     // Run Export nodes dialog.
     s.on_toggled({
@@ -610,6 +710,17 @@ mod tests {
     use super::*;
 
     const IMG: ImageId = ImageId(1);
+
+    #[test]
+    fn the_heic_line_names_the_reason_and_offers_a_new_check_only_after_a_failure() {
+        assert_eq!(heic_line(ExportFileFormat::Jpeg, None), None);
+        assert_eq!(heic_line(ExportFileFormat::Jpeg, Some(&Err("x".into()))), None, "only for HEIC");
+        assert_eq!(heic_line(ExportFileFormat::Heic, Some(&Ok(()))), None, "a working encoder needs no line");
+        let (text, warn, recheck) = heic_line(ExportFileFormat::Heic, None).unwrap();
+        assert!(text.starts_with("Checking") && !warn && !recheck);
+        let why = rawgraph_io::HEIC_MISSING_MESSAGE.to_owned();
+        assert_eq!(heic_line(ExportFileFormat::Heic, Some(&Err(why.clone()))), Some((why, true, true)));
+    }
 
     fn export_graph() -> (Graph, NodeId, NodeId) {
         let mut g = Graph::new();

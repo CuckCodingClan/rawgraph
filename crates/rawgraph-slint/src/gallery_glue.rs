@@ -133,6 +133,9 @@ fn push_view(ui: &MainWindow, v: &gallery::View) {
     g.set_flash(v.flash);
     g.set_sort(v.sort);
     g.set_descending(v.descending);
+    g.set_name_text(v.text.as_str().into());
+    g.set_iso_min(v.iso_min.as_str().into());
+    g.set_iso_max(v.iso_max.as_str().into());
 }
 
 /// The keyword list of the filter popup; rows are updated in place when the list is unchanged.
@@ -216,6 +219,20 @@ fn set_inclusion(ui: &MainWindow, c: &mut Ctx, image: ImageId, include: bool) {
     crate::graph_glue::say(ui, c, format!("{what} the Source: {n} image{}", if n == 1 { "" } else { "s" }));
 }
 
+/// Space in the gallery / viewer: takes the selection back into the selected Source when one of the
+/// images is excluded, otherwise leaves the selection out. False (the key is not used) without a Source
+/// that can pick single images or without a selected image.
+pub(crate) fn toggle_inclusion(ui: &MainWindow, c: &mut Ctx) -> bool {
+    let Some(image) = c.app.image else { return false };
+    if !c.app.source_has_picks() {
+        return false;
+    }
+    let ids = c.app.selection();
+    let include = ids.iter().any(|id| c.app.is_excluded(*id));
+    set_inclusion(ui, c, image, include);
+    true
+}
+
 fn reveal(ui: &MainWindow, c: &mut Ctx) {
     let path = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)).map(|e| e.path.clone());
     if let Some(Err(e)) = path.map(|p| gallery::reveal(&p)) {
@@ -263,6 +280,9 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             v.flash = g.get_flash();
             v.sort = g.get_sort();
             v.descending = g.get_descending();
+            v.text = g.get_name_text().to_string();
+            v.iso_min = g.get_iso_min().to_string();
+            v.iso_max = g.get_iso_max().to_string();
             crate::refresh_gallery(&ui, &mut c);
         }
     });

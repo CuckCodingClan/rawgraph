@@ -76,7 +76,7 @@ pub fn hconcat(traces: &[PreparedTrace]) -> Option<Raw> {
 
 /// The count drawn at full height: the tallest bin without the two end bins (pure black and
 /// white collect every clipped pixel and would flatten the rest); only when nothing else has
-/// a count do the end bins set it. Same rule as egui's `histogram_scale`.
+/// a count do the end bins set it.
 pub fn inner_scale(channels: &[&[u32]]) -> u32 {
     let peak = |inner: bool| {
         channels

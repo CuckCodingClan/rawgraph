@@ -1,7 +1,7 @@
 //! Node sections of the Controls column that are not parameter rows: LUT file, Layer stack, Metadata
 //! Filter text, Split by Metadata ranges, Draw brush panel, Capture EV card, Lens / Merge notes,
-//! "publish to group" and the heading of the Lift / Gamma / Gain groups. Ported from
-//! `rawgraph-app/src/node_ui.rs`, `inspector.rs` and `tool_panels.rs`; the widgets are in
+//! "publish to group" and the heading of the Lift / Gamma / Gain groups. The
+//! widgets are in
 //! `ui/node_sections.slint`, their state in `ControlsState` (`ui/controls.slint`).
 //!
 //! `refresh` pushes the state of the selected node (it only updates models in place when the shape
@@ -22,6 +22,7 @@ use super::after_change;
 use super::ranges_logic::RangeBuf;
 use crate::app::App;
 use crate::controls;
+use crate::develop_text;
 use crate::provider::Provider;
 use crate::{ControlsState, Ctx, InfoRow, LayerItem, MainWindow, ParamItem, RangeItem, Shared};
 
@@ -45,7 +46,7 @@ impl Default for Brush {
 }
 
 /// Brush size range of the slider in percent of the long edge (the core's radius limits are 0.0005
-/// and 0.5 of it, i.e. 0.1 % and 100 % as a diameter; egui offers up to 40 %).
+/// and 0.5 of it, i.e. 0.1 % and 100 % as a diameter; the slider stops at 40 %).
 const SIZE_MIN: f32 = 0.1;
 const SIZE_MAX: f32 = 40.0;
 
@@ -65,6 +66,127 @@ struct State {
     publish: Vec<Publish>,
     polling: bool,
     lut_gen: u64,
+    /// Group edit mode: the nodes the "Add node section" list offers (entry 0 is its heading).
+    group_add: Vec<NodeId>,
+    /// Crop / Rotate sizes still unknown for (node, image): polls left before giving up.
+    size_wait: Option<(NodeId, ImageId, u8)>,
+}
+
+/// Polls (350 ms apart) while the sizes of a Crop / Rotate node wait for the decoded picture.
+const SIZE_POLLS: u8 = 12;
+
+type ProfileMap = std::collections::BTreeMap<std::path::PathBuf, Option<rawgraph_io::InputProfile>>;
+
+/// Colour profiles of rendered files, read on a background thread once per file (`None`: being read).
+static PROFILES: std::sync::Mutex<ProfileMap> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The colour profile of the rendered file `path`, once known; starts the read otherwise.
+fn profile_of(path: &Path) -> Option<rawgraph_io::InputProfile> {
+    let mut map = PROFILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(known) = map.get(path) {
+        return known.clone();
+    }
+    map.insert(path.to_path_buf(), None);
+    drop(map);
+    let owned = path.to_path_buf();
+    let spawned = std::thread::Builder::new().name("rawgraph-profile".into()).spawn(move || {
+        // A small decode: only the profile is kept.
+        let profile = rawgraph_io::load(&owned, Some(64)).map(|l| l.profile).unwrap_or(rawgraph_io::InputProfile::Untagged);
+        PROFILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(owned, Some(profile));
+    });
+    if spawned.is_err() {
+        PROFILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(path);
+    }
+    None
+}
+
+/// What the White Balance card shows besides its controls.
+struct WbLines {
+    as_shot: String,
+    rendered: String,
+    profile: String,
+    profile_warn: bool,
+}
+
+/// `None` without an image of the node.
+fn wb_lines(app: &App, id: NodeId) -> Option<WbLines> {
+    let image = app.controls_image(id)?;
+    let entry = app.project.as_ref()?.image(image)?;
+    let as_shot = develop_text::as_shot_line(Some(&entry.capture));
+    if rawgraph_io::source_kind(&entry.path) != Some(rawgraph_io::SourceKind::Rendered) {
+        return Some(WbLines { as_shot, rendered: String::new(), profile: String::new(), profile_warn: false });
+    }
+    let (profile, profile_warn) = match profile_of(&entry.path) {
+        Some(p) => develop_text::profile_text(&p),
+        None => {
+            poll();
+            ("Colour profile: reading\u{2026}".to_owned(), false)
+        }
+    };
+    Some(WbLines { as_shot, rendered: develop_text::RENDERED_NOTE.to_owned(), profile, profile_warn })
+}
+
+/// The lines under the parameters of the selected node: (value lines, note, note is a warning).
+/// Noise Reduction ISO factor, Sharpen / Clarity / Filter notes, Crop / Rotate sizes.
+fn info_lines(app: &App, g: &Graph, n: &Node, id: NodeId, image: ImageId) -> (Vec<String>, String, bool) {
+    let valid = app.controls_image(id);
+    match n.kind {
+        NodeKind::NoiseReduction if n.toggle("iso_adaptive", image) => {
+            let iso = valid.and_then(|i| app.project.as_ref()?.image(i)?.capture.iso);
+            (vec![develop_text::iso_scale_line(iso)], develop_text::ISO_NOTE.to_owned(), false)
+        }
+        NodeKind::Sharpen => (Vec::new(), develop_text::SHARPEN_NOTE.to_owned(), true),
+        NodeKind::Clarity => (Vec::new(), develop_text::CLARITY_NOTE.to_owned(), false),
+        NodeKind::Blur => (Vec::new(), format!("{}\n{}", develop_text::HIGH_PASS_NOTE, develop_text::FILTER_INPUT_NOTE), false),
+        NodeKind::Transform => {
+            let sizes = match valid {
+                Some(img) if !g.has_upstream_kind(id, NodeKind::Panorama) => {
+                    let provider = ENV.with(|e| e.borrow().as_ref().map(|e| e.provider.clone()));
+                    let proxy = provider.as_ref().and_then(|p| rawgraph_engine::ImageProvider::proxy_size(&**p, img));
+                    let full = provider.as_ref().and_then(|p| rawgraph_engine::ImageProvider::full_size(&**p, img));
+                    let s = develop_text::result_sizes(g, id, img, proxy, full);
+                    wait_for_sizes(id, img, s.preview.is_none() || s.full.is_none());
+                    s
+                }
+                _ => develop_text::ResultSizes::default(),
+            };
+            (develop_text::size_lines(&sizes), String::new(), false)
+        }
+        NodeKind::Source => match valid.and_then(|i| app.project.as_ref()?.image(i)).filter(|e| rawgraph_io::source_kind(&e.path) == Some(rawgraph_io::SourceKind::Rendered)) {
+            Some(e) => match profile_of(&e.path) {
+                Some(p) => {
+                    let (text, warn) = develop_text::profile_text(&p);
+                    (Vec::new(), text, warn)
+                }
+                None => {
+                    poll();
+                    (Vec::new(), "Colour profile: reading\u{2026}".to_owned(), false)
+                }
+            },
+            None => (Vec::new(), String::new(), false),
+        },
+        _ => (Vec::new(), String::new(), false),
+    }
+}
+
+/// Looks again shortly (a bounded number of times) while the sizes wait for the decoded picture.
+fn wait_for_sizes(id: NodeId, image: ImageId, missing: bool) {
+    let again = ST.with(|st| {
+        let mut st = st.borrow_mut();
+        if !missing {
+            st.size_wait = None;
+            return false;
+        }
+        let left = match st.size_wait {
+            Some((n, i, left)) if n == id && i == image => left,
+            _ => SIZE_POLLS,
+        };
+        st.size_wait = Some((id, image, left.saturating_sub(1)));
+        left > 0
+    });
+    if again {
+        poll();
+    }
 }
 
 struct Env {
@@ -280,7 +402,7 @@ fn publish_view(g: &Graph, id: NodeId, image: ImageId) -> Option<(Vec<String>, V
     let mut actions = vec![Publish::Nothing];
     match def.published.iter().position(|p| p.node == id && p.param.is_none()) {
         Some(i) => {
-            labels.push("\u{2713} Whole node: unpublish".to_owned());
+            labels.push("Unpublish the whole node".to_owned());
             actions.push(Publish::Unpublish(i));
         }
         None => {
@@ -292,7 +414,7 @@ fn publish_view(g: &Graph, id: NodeId, image: ImageId) -> Option<(Vec<String>, V
     for s in n.param_specs().into_iter().filter(|s| !controls::hidden(n.kind, s.name, &choice)) {
         match g.published_index(group, id, s.name) {
             Some(i) => {
-                labels.push(format!("\u{2713} {}: unpublish", s.label));
+                labels.push(format!("Unpublish {}", s.label));
                 actions.push(Publish::Unpublish(i));
             }
             None => {
@@ -490,14 +612,41 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     }
 
     match sel.filter(|_| is(NodeKind::Develop)) {
-        Some((_, n, _, image)) => {
+        Some((_, n, id, image)) => {
             s.set_wb_shown(true);
             s.set_wb_relative(n.toggle("wb_relative", image));
             s.set_wb_slot(controls::wb_slot(n.choice("wb", image)));
             s.set_wb_tips(strings(&controls::wb_tips().iter().map(String::as_str).collect::<Vec<_>>()));
+            let lines = wb_lines(app, id);
+            s.set_wb_as_shot(lines.as_ref().map(|l| l.as_shot.clone()).unwrap_or_default().into());
+            s.set_wb_rendered(lines.as_ref().map(|l| l.rendered.clone()).unwrap_or_default().into());
+            s.set_wb_profile(lines.as_ref().map(|l| l.profile.clone()).unwrap_or_default().into());
+            s.set_wb_profile_warn(lines.as_ref().is_some_and(|l| l.profile_warn));
         }
         None => s.set_wb_shown(false),
     }
+
+    // Lines under the parameters (ISO factor, notes, Crop / Rotate sizes, Source colour profile).
+    let (lines, note, warn) = sel.map(|(g, n, id, image)| info_lines(app, g, n, id, image)).unwrap_or_default();
+    let rows: Vec<SharedString> = lines.into_iter().map(SharedString::from).collect();
+    if let Some(m) = put(s.get_info_lines(), rows) {
+        s.set_info_lines(m);
+    }
+    s.set_info_note(note.into());
+    s.set_info_warn(warn);
+
+    // Individual mode: "Reset this image".
+    push_own(&s, app);
+
+    // Group edit mode: the member nodes that are not published as a whole yet.
+    let add = app.group_add_candidates();
+    let mut labels: Vec<SharedString> = vec!["Add node section\u{2026}".into()];
+    labels.extend(add.iter().map(|(_, label)| SharedString::from(label.as_str())));
+    s.set_group_add_shown(!add.is_empty());
+    if let Some(m) = put(s.get_group_add_choices(), labels) {
+        s.set_group_add_choices(m);
+    }
+    ST.with(|st| st.borrow_mut().group_add = add.into_iter().map(|(id, _)| id).collect());
 
     match sel.and_then(|(g, _, id, image)| publish_view(g, id, image)) {
         Some((labels, actions)) => {
@@ -514,9 +663,24 @@ pub fn refresh(ui: &MainWindow, app: &App) {
 
 pub fn after_row(ui: &MainWindow, app: &App) {
     update_headings(ui, app);
-    if app.node.and_then(|id| app.graph()?.node(id)).is_some_and(|n| matches!(n.kind, NodeKind::Exposure | NodeKind::Develop)) {
+    // Crop / Rotate sizes and the ISO factor follow their sliders; the White Balance lines its mode.
+    if app.node.and_then(|id| app.graph()?.node(id)).is_some_and(|n| matches!(n.kind, NodeKind::Exposure | NodeKind::Develop | NodeKind::Transform | NodeKind::NoiseReduction)) {
         refresh(ui, app);
+    } else {
+        push_own(&ui.global::<ControlsState>(), app);
     }
+}
+
+/// Individual mode: "Reset this image" (the stored node: its own values, not the interpolated ones).
+fn push_own(s: &ControlsState<'_>, app: &App) {
+    let own = app.node.and_then(|id| {
+        let g = app.graph()?;
+        let n = g.node(id).filter(|n| n.mode == Mode::Individual && controls::mode_switch_shown(n.kind, g.parent_of(id).is_some()))?;
+        let image = app.controls_image(id)?;
+        Some(n.has_individual(image))
+    });
+    s.set_own_shown(own.is_some());
+    s.set_own_has(own.unwrap_or(false));
 }
 
 /// Lift / Gamma / Gain headings follow the sliders (swatch tint, Reset) without rebuilding the rows.
@@ -627,6 +791,27 @@ fn light(ui: &MainWindow, c: &mut Ctx) {
     crate::request_render(c);
     crate::thumbs_stale(c);
     refresh(ui, &c.app);
+}
+
+/// Individual mode: drops the own values and data of `image` so it inherits the All values again.
+/// False when the image had none (nothing to reset).
+pub fn reset_image(n: &mut Node, image: ImageId) -> bool {
+    if n.mode != Mode::Individual || !n.has_individual(image) {
+        return false;
+    }
+    n.clear_individual(image);
+    true
+}
+
+/// "Reset this image" of the selected node, for the image the Controls show.
+fn reset_this_image(app: &mut App) -> bool {
+    let Some(id) = app.node else { return false };
+    let Some(image) = app.controls_image(id) else { return false };
+    let done = app.project.as_mut().and_then(|p| p.graph.node_mut(id)).is_some_and(|n| reset_image(n, image));
+    if done {
+        app.touch();
+    }
+    done
 }
 
 fn reset_wheel(app: &mut App, prefix: &str) -> bool {
@@ -914,6 +1099,27 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     });
 
     // Group edit mode: intensity-map input of a slider, reorder and rename the published entries.
+    on!(on_group_add_picked, |c, ui, i| {
+        // Entry 0 is the heading of the list.
+        let Some(node) = ST.with(|st| usize::try_from(i).ok().and_then(|i| i.checked_sub(1)).and_then(|k| st.borrow().group_add.get(k).copied())) else { return };
+        match c.app.add_group_section(node) {
+            Ok(true) => after_change(&ui, c),
+            Ok(false) => {}
+            Err(e) => crate::graph_glue::say(&ui, c, e),
+        }
+    });
+    on!(on_group_drop, |c, ui, from, to| {
+        if c.app.drop_group_entry(from.max(0) as usize, to.max(0) as usize) {
+            after_change(&ui, c);
+        }
+    });
+    // Individual mode: the image inherits the All values again.
+    on!(on_own_reset, |c, ui| {
+        if reset_this_image(&mut c.app) {
+            crate::graph_glue::graph_edited(&ui, c);
+            crate::thumbs_stale(c);
+        }
+    });
     on!(on_group_input, |c, ui, index| {
         match c.app.toggle_group_input(index.max(0) as usize) {
             Ok(true) => after_change(&ui, c),
@@ -1033,7 +1239,8 @@ mod tests {
         g.publish_param(group, exp, "ev", None).unwrap();
         let (labels, actions) = publish_view(&g, exp, IMG).unwrap();
         let i = actions.iter().position(|a| matches!(a, Publish::Unpublish(_))).expect("ev is published");
-        assert!(labels[i].starts_with('\u{2713}'));
+        assert!(labels[i].starts_with("Unpublish "), "a published entry offers to unpublish it: {}", labels[i]);
+        assert!(labels.iter().all(|l| !l.contains('\u{2713}')), "no check-mark glyph (the UI font has none)");
         assert_eq!(labels.len(), actions.len());
         // A node outside every group has no publish list.
         let free = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
@@ -1048,6 +1255,22 @@ mod tests {
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         g.connect(src, draw, 0).unwrap();
         assert_eq!(draw_image(&g, draw, IMG), IMG);
+    }
+
+    #[test]
+    fn reset_this_image_drops_only_that_images_own_values() {
+        let mut g = Graph::new();
+        let id = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let n = g.node_mut(id).unwrap();
+        n.set_param("ev", ImageId(0), 0.5);
+        assert!(!reset_image(n, IMG), "All mode: nothing to reset");
+        n.mode = Mode::Individual;
+        n.set_param("ev", IMG, 2.0);
+        n.set_param("ev", ImageId(2), -1.0);
+        assert!(reset_image(n, IMG));
+        assert!(!n.has_individual(IMG) && n.has_individual(ImageId(2)));
+        assert_eq!(n.individual_count(), 1);
+        assert!(!reset_image(n, IMG), "already inherits");
     }
 
     #[test]

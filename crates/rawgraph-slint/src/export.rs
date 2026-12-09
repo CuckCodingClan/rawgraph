@@ -1,8 +1,8 @@
-//! File > Export… (port of the egui `export.rs` dialog, state, job and report). The pure rules (options ->
+//! File > Export… (dialog, state, job and report). The pure rules (options ->
 //! `rawgraph_batch::ExportSettings`, name preview, item scopes, report text) are tested below; the glue at the end
 //! drives `ExportUi` (ui/export.slint). The export itself runs on its own thread (`rawgraph-export`) with a
 //! cancel token; the UI thread only polls `progress()` / the finished report from a 100 ms timer and never
-//! decodes, renders or writes. Starting clones the graph once (like egui); items and catalog are small id/path lists.
+//! decodes, renders or writes. Starting clones the graph once; items and catalog are small id/path lists.
 //! Export NODES (Run Export nodes, Export node controls) are not part of this file.
 
 use std::cell::RefCell;

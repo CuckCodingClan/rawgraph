@@ -232,10 +232,8 @@ fn z_number(z: ZAxis, k: &str) -> Option<f64> {
         ZAxis::Rating => {
             if k == "Unrated" {
                 Some(0.0)
-            } else if k.starts_with('★') {
-                Some(k.chars().count() as f64)
             } else {
-                None
+                k.strip_suffix(" stars").or_else(|| k.strip_suffix(" star"))?.parse().ok()
             }
         }
         _ => None,
@@ -346,9 +344,11 @@ impl ZAxis {
                 .map(|k| format!("{} K", (f64::from(k) / 100.0).round() as i64 * 100))
                 .unwrap_or_else(unknown),
             ZAxis::Tint => c.as_shot_tint.filter(|t| t.is_finite()).map(|t| format!("{}", t.round() as i64)).unwrap_or_else(unknown),
-            ZAxis::Rating => match s.rating {
+            // "3 stars" as text: the legend font has no U+2605 star glyph.
+            ZAxis::Rating => match s.rating.min(5) {
                 0 => "Unrated".to_owned(),
-                n => "★".repeat(usize::from(n.min(5))),
+                1 => "1 star".to_owned(),
+                n => format!("{n} stars"),
             },
             ZAxis::ColorLabel => match s.label {
                 Some(ColorLabel::Red) => "Red",
@@ -413,14 +413,13 @@ impl ZAxis {
 pub enum Style {
     Stacked,
     Lanes,
-    Heatmap,
 }
 
 impl Style {
+    /// Index of the Stacked / Lanes switch (a stored 2, the retired Heatmap, shows Stacked).
     pub fn from_index(i: usize) -> Style {
         match i {
             1 => Style::Lanes,
-            2 => Style::Heatmap,
             _ => Style::Stacked,
         }
     }
@@ -924,6 +923,61 @@ pub fn range_label(tl: &Timeline, a: usize, b: usize) -> String {
     }
 }
 
+/// The breakdown key (index into `tl.z_keys`) under a point `frac` (0 = top, 1 = bottom of the plot) in Lanes,
+/// for `kz` lanes. Key 0 is the BOTTOM lane, as drawn by `cells` (lane index from the top = `kz - 1 - key`).
+/// The plot's TouchArea in ui/timeline.slint computes the same expression (`plot-ta.lane-key`); keep them in step.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn lane_key(frac: f64, kz: usize) -> usize {
+    if kz == 0 {
+        return 0;
+    }
+    let frac = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 0.0 };
+    let lane_from_top = ((frac * kz as f64).floor() as usize).min(kz - 1);
+    kz - 1 - lane_from_top
+}
+
+/// Index into `tl.z_keys` of an image's breakdown key, by the same rule as `bins_z` (keys not shown on their own
+/// go to the merged "Other" key).
+fn key_index(tl: &Timeline, key: &str) -> usize {
+    if let Some(i) = tl.z_keys.iter().position(|k| k == key) {
+        return i;
+    }
+    let other = tl.z_keys.len() > MAX_Z && tl.z_keys.last().is_some_and(|k| k == "Other");
+    if other { tl.z_keys.len() - 1 } else { 0 }
+}
+
+/// The images of a Lanes box: their value falls into bins `bins.0..=bins.1` (same rule as `ids_in_bins`) and their
+/// breakdown key is one of `tl.z_keys[keys.0..=keys.1]`, except the `hidden` (legend-off, not drawn) keys. `zs[i]`
+/// describes `items[i]` (missing entries: capture data only, like `bins_z`). Same order as `items`.
+pub fn ids_in_box(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], tl: &Timeline, bins: (usize, usize), keys: (usize, usize), hidden: &[String]) -> Vec<ImageId> {
+    let (a, b) = (bins.0.min(bins.1), bins.0.max(bins.1));
+    let (k_lo, k_hi) = (keys.0.min(keys.1), keys.0.max(keys.1));
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (id, cap))| {
+            let v = tl.x.value(cap)?;
+            if tl.tf(v) < tl.t0 || tl.tf(v) >= tl.t1 { return None; }
+            if !(a..=b).contains(&tl.bin_of(v)) { return None; }
+            let key = zs.get(i).map_or_else(|| tl.z.key(&ZSource::from_cap(cap)), |s| tl.z.key(s));
+            let k = key_index(tl, &key);
+            let shown = tl.z_keys.get(k).is_some_and(|name| !hidden.contains(name));
+            ((k_lo..=k_hi).contains(&k) && shown).then_some(*id)
+        })
+        .collect()
+}
+
+/// Text of a Lanes box: the data range of the bins, then the key range ("100 – 800"; one key: just that key).
+pub fn box_label(tl: &Timeline, bins: (usize, usize), keys: (usize, usize)) -> String {
+    let (k_lo, k_hi) = (keys.0.min(keys.1), keys.0.max(keys.1));
+    let range = range_label(tl, bins.0, bins.1);
+    match (tl.z_keys.get(k_lo), tl.z_keys.get(k_hi)) {
+        (Some(lo), _) if k_lo == k_hi => format!("{range}, {lo}"),
+        (Some(lo), Some(hi)) => format!("{range}, {lo} – {hi}"),
+        _ => range,
+    }
+}
+
 /// One rectangle of the chart, as fractions (0..=1) of the plot area.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
@@ -934,8 +988,6 @@ pub struct Cell {
     /// Index into `Timeline::z_keys`.
     pub z: usize,
     pub bin: usize,
-    /// 1.0 for bars, 0.15..=1.0 for heatmap cells.
-    pub intensity: f32,
 }
 
 /// Rectangles of the chart in `style` (only bins with images).
@@ -957,33 +1009,26 @@ pub fn cells(tl: &Timeline, style: Style) -> Vec<Cell> {
                         continue;
                     }
                     cum += c;
-                    out.push(Cell { x: i as f32 / nf, y: 1.0 - cum as f32 / max, w, h: c as f32 / max, z: k, bin: i, intensity: 1.0 });
+                    out.push(Cell { x: i as f32 / nf, y: 1.0 - cum as f32 / max, w, h: c as f32 / max, z: k, bin: i });
                 }
             }
         }
         Style::Lanes => {
+            // One lane per key, all on the SAME scale (the largest count of any key in any bin): a lane
+            // with fewer images must look smaller, not be stretched to full height (#114).
             let lane = 1.0 / kz as f32;
+            let max = tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap_or(0).max(1) as f32;
+            // Key 0 (the lowest value of a numeric breakdown, the most frequent otherwise) is the BOTTOM lane, like
+            // the bottom segment of Stacked: values grow upwards (#114).
             for k in 0..kz {
-                let max = tl.bins.iter().map(|b| b.counts[k]).max().unwrap_or(0).max(1) as f32;
+                let bottom = (kz - k) as f32 * lane;
                 for (i, b) in tl.bins.iter().enumerate() {
                     let c = b.counts[k];
                     if c == 0 {
                         continue;
                     }
                     let h = c as f32 / max * lane;
-                    out.push(Cell { x: i as f32 / nf, y: (k + 1) as f32 * lane - h, w, h, z: k, bin: i, intensity: 1.0 });
-                }
-            }
-        }
-        Style::Heatmap => {
-            let lane = 1.0 / kz as f32;
-            let max = tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap_or(0).max(1) as f32;
-            for (i, b) in tl.bins.iter().enumerate() {
-                for (k, &c) in b.counts.iter().enumerate() {
-                    if c == 0 {
-                        continue;
-                    }
-                    out.push(Cell { x: i as f32 / nf, y: k as f32 * lane, w, h: lane, z: k, bin: i, intensity: (0.15 + 0.85 * c as f32 / max).min(1.0) });
+                    out.push(Cell { x: i as f32 / nf, y: bottom - h, w, h, z: k, bin: i });
                 }
             }
         }
@@ -1561,9 +1606,101 @@ mod tests {
         assert!(stacked.iter().map(|c| c.h).fold(0.0f32, f32::max) <= 1.0);
         let lanes = cells(&tl, Style::Lanes);
         assert!(lanes.iter().all(|c| c.y + c.h <= 1.0 + 1e-6));
-        let heat = cells(&tl, Style::Heatmap);
-        assert!(heat.iter().all(|c| c.intensity >= 0.15 && c.intensity <= 1.0));
         assert!(cells(&bins(&[], XAxis::Time, ZAxis::None, 5), Style::Stacked).is_empty());
+    }
+
+    /// Lanes share one scale: a key with half the images in a bin draws half as tall as the busiest one,
+    /// instead of every lane being stretched to its own maximum (#114).
+    #[test]
+    fn lanes_use_one_scale_for_every_key() {
+        // ISO 100: 4 RAW + 1 JPEG, ISO 200: 2 RAW + 1 JPEG (two bins, key 0 = RAW, key 1 = JPEG or reverse).
+        let mut caps = Vec::new();
+        for (iso, raws, jpgs) in [(100.0, 4, 1), (200.0, 2, 1)] {
+            caps.extend((0..raws).map(|_| CaptureInfo { raw: Some(true), iso: Some(iso), ..CaptureInfo::default() }));
+            caps.extend((0..jpgs).map(|_| CaptureInfo { raw: Some(false), iso: Some(iso), ..CaptureInfo::default() }));
+        }
+        let tl = bins(&items(&caps), XAxis::Iso, ZAxis::FileType, 2);
+        let lanes = cells(&tl, Style::Lanes);
+        let lane = 1.0 / tl.z_keys.len() as f32;
+        let tallest = lanes.iter().map(|c| c.h).fold(0.0f32, f32::max);
+        assert!((tallest - lane).abs() < 1e-6, "the busiest cell fills its lane");
+        let max = tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap() as f32;
+        for c in &lanes {
+            let count = tl.bins[c.bin].counts[c.z] as f32;
+            assert!((c.h - count / max * lane).abs() < 1e-6, "cell {c:?}: height follows the shared scale");
+        }
+        // The JPEG lane (1 image per bin) is a quarter of the RAW maximum (4), not full height.
+        let jpeg_max = lanes.iter().filter(|c| tl.bins[c.bin].counts[c.z] == 1).map(|c| c.h).fold(0.0f32, f32::max);
+        assert!((jpeg_max - lane / 4.0).abs() < 1e-6);
+        // Key 0 sits in the bottom lane, the last key in the top one (values grow upwards).
+        for c in &lanes {
+            let lane_index_from_top = tl.z_keys.len() - 1 - c.z;
+            let bottom = (lane_index_from_top + 1) as f32 * lane;
+            assert!((c.y + c.h - bottom).abs() < 1e-6, "key {} stands on the bottom of its lane", c.z);
+        }
+    }
+
+    /// Numeric breakdowns list their keys from low to high (ISO 100 before ISO 800), so the lowest value is the
+    /// bottom lane.
+    #[test]
+    fn iso_lanes_go_from_low_at_the_bottom_to_high_at_the_top() {
+        let caps: Vec<CaptureInfo> = [800.0, 100.0, 3200.0, 100.0].iter().enumerate().map(|(i, &iso)| cap(iso, 1000 + i as i64 * 60)).collect();
+        let tl = bins(&items(&caps), XAxis::Time, ZAxis::Iso, 2);
+        let lanes = cells(&tl, Style::Lanes);
+        let y_of = |iso: &str| lanes.iter().find(|c| tl.z_keys[c.z].contains(iso)).map(|c| c.y + c.h).unwrap();
+        assert!(y_of("100") > y_of("800") && y_of("800") > y_of("3200"), "keys {:?}", tl.z_keys);
+    }
+
+    /// Two shots of ISO 100/400/800 at t=1000 and ISO 100/800 at t=5000, 10 min bins (keys 0 = "100", 1 = "400",
+    /// 2 = "800").
+    fn box_caps() -> Vec<CaptureInfo> {
+        vec![cap(100.0, 1000), cap(400.0, 1000), cap(800.0, 1000), cap(100.0, 5000), cap(800.0, 5000)]
+    }
+
+    #[test]
+    fn box_picks_only_the_selected_keys_in_the_selected_bins() {
+        let caps = box_caps();
+        let it = items(&caps);
+        let tl = bins_with_step(&it, XAxis::Time, ZAxis::Iso, 100, None, Some(600.0));
+        assert_eq!(tl.z_keys, vec!["100", "400", "800"]);
+        let (b1, b2) = (tl.bin_of(1000.0), tl.bin_of(5000.0));
+        assert!(b2 > b1 + 1);
+        let zs: Vec<ZSource> = caps.iter().map(ZSource::from_cap).collect();
+        // A single cell: one bin, one lane.
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b1, b1), (0, 0), &[]), vec![ImageId(1)]);
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b2, b2), (2, 2), &[]), vec![ImageId(5)]);
+        // A key range over several lanes and both bins (ends in either order).
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b1, b2), (1, 2), &[]), vec![ImageId(2), ImageId(3), ImageId(5)]);
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b2, b1), (2, 1), &[]), vec![ImageId(2), ImageId(3), ImageId(5)]);
+        // All lanes = the plain bin range; without `zs` the capture data gives the same keys.
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b1, b2), (0, 2), &[]), ids_in_bins(&it, &tl, b1, b2));
+        assert_eq!(ids_in_box(&it, &[], &tl, (b1, b2), (1, 2), &[]), vec![ImageId(2), ImageId(3), ImageId(5)]);
+        // Hidden legend keys are not drawn, so a box never picks them.
+        assert_eq!(ids_in_box(&it, &zs, &tl, (b1, b1), (0, 2), &["400".to_owned()]), vec![ImageId(1), ImageId(3)]);
+        // An empty box: empty bins between the shots, or a lane without images in that bin.
+        assert!(ids_in_box(&it, &zs, &tl, (b1 + 1, b2 - 1), (0, 2), &[]).is_empty());
+        assert!(ids_in_box(&it, &zs, &tl, (b2, b2), (1, 1), &[]).is_empty());
+        // Label: the time range, then the key range (one key: just that key).
+        let range = range_label(&tl, b1, b2);
+        assert_eq!(box_label(&tl, (b1, b2), (1, 2)), format!("{range}, 400 – 800"));
+        assert_eq!(box_label(&tl, (b1, b2), (2, 2)), format!("{range}, 800"));
+    }
+
+    /// The pointer → key mapping of the box agrees with the drawing: key 0 is the bottom lane.
+    #[test]
+    fn lane_key_puts_key_zero_at_the_bottom() {
+        assert_eq!(lane_key(0.0, 3), 2);
+        assert_eq!(lane_key(0.5, 3), 1);
+        assert_eq!(lane_key(0.99, 3), 0);
+        assert_eq!(lane_key(1.0, 3), 0);
+        assert_eq!(lane_key(-0.5, 3), 2);
+        assert_eq!(lane_key(0.7, 1), 0);
+        assert_eq!(lane_key(0.7, 0), 0);
+        let caps = box_caps();
+        let tl = bins_with_step(&items(&caps), XAxis::Time, ZAxis::Iso, 100, None, Some(600.0));
+        for c in cells(&tl, Style::Lanes) {
+            assert_eq!(lane_key(f64::from(c.y + c.h / 2.0), tl.z_keys.len()), c.z, "cell {c:?}");
+        }
     }
 
     #[test]
@@ -1653,7 +1790,7 @@ mod tests {
         let kws = vec!["zebra".to_owned(), "Apple".to_owned(), "mango".to_owned()];
         let path = std::path::PathBuf::from("/photos/2024/trip/a.nef");
         let s = ZSource { cap: &cap, rating: 3, label: Some(ColorLabel::Green), path: Some(&path), keywords: &kws };
-        assert_eq!(ZAxis::Rating.key(&s), "★★★");
+        assert_eq!(ZAxis::Rating.key(&s), "3 stars");
         assert_eq!(ZAxis::ColorLabel.key(&s), "Green");
         assert_eq!(ZAxis::Folder.key(&s), "trip");
         assert_eq!(ZAxis::Keyword.key(&s), "Apple");
@@ -1678,9 +1815,9 @@ mod tests {
         let mut shutters = vec!["1s".to_owned(), "1/250".to_owned(), "Unknown".to_owned(), "1/8000".to_owned()];
         ZAxis::Shutter.order_keys(&mut shutters);
         assert_eq!(shutters, vec!["1/8000", "1/250", "1s", "Unknown"]);
-        let mut stars = vec!["★★★".to_owned(), "Unrated".to_owned(), "★".to_owned()];
+        let mut stars = vec!["3 stars".to_owned(), "Unrated".to_owned(), "1 star".to_owned()];
         ZAxis::Rating.order_keys(&mut stars);
-        assert_eq!(stars, vec!["Unrated", "★", "★★★"]);
+        assert_eq!(stars, vec!["Unrated", "1 star", "3 stars"]);
         // Non-numeric breakdowns keep the frequency order.
         let mut cams = vec!["b".to_owned(), "a".to_owned()];
         ZAxis::Camera.order_keys(&mut cams);
@@ -1693,7 +1830,7 @@ mod tests {
         let it = items(&caps);
         let zs: Vec<ZSource> = caps.iter().enumerate().map(|(i, c)| ZSource { rating: if i == 0 { 5 } else { 0 }, ..ZSource::from_cap(c) }).collect();
         let tl = bins_z(&it, &zs, XAxis::Time, ZAxis::Rating, 3, None, None);
-        assert_eq!(tl.z_keys, vec!["Unrated", "★★★★★"]);
+        assert_eq!(tl.z_keys, vec!["Unrated", "5 stars"]);
         assert_eq!(tl.z_totals, vec![2, 1]);
     }
 

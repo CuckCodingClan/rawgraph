@@ -1,6 +1,6 @@
 //! Output windows (clean feed, detached viewer, Scopes window) are parts of RawGraph, not apps of their own:
 //! no taskbar / Alt+Tab entry, and the clean feed steps aside while the user works in another program
-//! (egui parity: `with_taskbar(false)`, the feed hides on focus loss, the Dual Screen viewer stays).
+//! (no taskbar button; the feed hides on focus loss, the Dual Screen viewer stays).
 use slint::winit_030::WinitWindowAccessor;
 
 /// No taskbar button for `window`. Call after `show()` (the native window exists only then). Windows only;

@@ -4,7 +4,7 @@ import { RgIcon, Icons, PanelHeader } from "widgets.slint";
 // Timeline panel (bottom strip): histogram of the gallery's images over capture time or a numeric property,
 // with a breakdown (z). Pure view: src/timeline.rs computes the bins, src/timeline_glue.rs pushes them here.
 // A cell is a rectangle in fractions (0..1) of the plot area; z is the breakdown key (colour).
-export struct TmCell { x: float, y: float, w: float, h: float, z: int, intensity: float }
+export struct TmCell { x: float, y: float, w: float, h: float, z: int }
 export struct TmKey { label: string, z: int, count: int, visible: bool }
 export struct TmTick { frac: float, text: string }
 // A collapsed empty stretch (gap compression): its band on the plot (fractions of the width) and the time it hides
@@ -19,7 +19,7 @@ export global TimelineState {
     in property <[string]> bin-names;
     in-out property <int> bin-index: 0;
     callback set-bin(int);
-    in property <[string]> style-names: ["Stacked", "Lanes", "Heatmap"];
+    in property <[string]> style-names: ["Stacked", "Lanes"];
     in-out property <int> x-index: 0;
     in-out property <int> z-index: 0;
     in-out property <int> style: 0;
@@ -60,6 +60,10 @@ export global TimelineState {
     // Dragged range in bins (-1 = none), kept while the gallery is filtered to it.
     in-out property <int> sel-a: -1;
     in-out property <int> sel-b: -1;
+    // Lanes only: dragged range of lanes as breakdown keys (index into `keys`, key 0 = bottom lane; -1 = none,
+    // i.e. the whole plot height).
+    in-out property <int> sel-lane-a: -1;
+    in-out property <int> sel-lane-b: -1;
     callback opened();
     callback resized(float);
     callback set-x(int);
@@ -67,6 +71,8 @@ export global TimelineState {
     callback set-style(int);
     callback hover(int);
     callback range(int, int);
+    // Lanes box: bins (lo, hi) and keys (lo, hi); filters the gallery to the images inside it.
+    callback box-select(int, int, int, int);
     callback bin-click(int);
     callback clear();
 
@@ -227,6 +233,10 @@ export component TimelinePanel inherits Rectangle {
     init => { TimelineState.resized(root.plot-w / 1px); TimelineState.opened(); }
     changed plot-w => { TimelineState.resized(root.plot-w / 1px); }
     property <int> hi-bin: max(TimelineState.sel-a, TimelineState.sel-b);
+    // Lanes with more than one key: a drag selects a box (bins x lanes) instead of a bin range.
+    property <bool> box-mode: TimelineState.style == 1 && TimelineState.keys.length > 1;
+    property <int> lo-key: min(TimelineState.sel-lane-a, TimelineState.sel-lane-b);
+    property <int> hi-key: max(TimelineState.sel-lane-a, TimelineState.sel-lane-b);
 
     Rectangle { y: 0px; height: 1px; background: Theme.line; }
     PanelHeader {
@@ -403,7 +413,7 @@ export component TimelinePanel inherits Rectangle {
         }
         Rectangle {
             horizontal-stretch: 0;
-            width: 3 * 62px;
+            width: 2 * 62px;
             height: 22px;
             border-radius: Theme.radius-s;
             border-width: 1px;
@@ -448,10 +458,13 @@ export component TimelinePanel inherits Rectangle {
             background: Theme.text.with-alpha(0.08);
         }
         if TimelineState.sel-a >= 0: Rectangle {
+            property <bool> lanes: root.box-mode && TimelineState.sel-lane-a >= 0;
+            property <length> lane-h: parent.height / max(1, TimelineState.keys.length);
             x: TimelineState.edges[root.lo-bin] * parent.width;
-            y: 0px;
+            // Key 0 is the bottom lane: the box's top is the lane of the highest key.
+            y: self.lanes ? (TimelineState.keys.length - 1 - root.hi-key) * self.lane-h : 0px;
             width: (TimelineState.edges[root.hi-bin + 1] - TimelineState.edges[root.lo-bin]) * parent.width;
-            height: parent.height;
+            height: self.lanes ? (root.hi-key - root.lo-key + 1) * self.lane-h : parent.height;
             background: Theme.accent.with-alpha(0.16);
             border-width: 1px;
             border-color: Theme.accent;
@@ -514,7 +527,7 @@ export component TimelinePanel inherits Rectangle {
             y: min(c.y * parent.height, (c.y + c.h) * parent.height - 3px);
             width: max(1px, c.w * parent.width - 1px);
             height: max(3px, c.h * parent.height);
-            background: TimelineState.palette(c.z).with-alpha(c.intensity);
+            background: TimelineState.palette(c.z);
             border-width: root.hover-bin >= 0 && c.x >= TimelineState.edges[root.hover-bin] && c.x < TimelineState.edges[root.hover-bin + 1] ? 1px : 0px;
             border-color: Theme.text;
         }
@@ -555,6 +568,9 @@ export component TimelinePanel inherits Rectangle {
         plot-ta := TouchArea {
             mouse-cursor: MouseCursor.crosshair;
             property <int> bin: 0;
+            // Lanes: the breakdown key under the pointer. Lane index from the top = floor(y / height * n); key 0
+            // is the BOTTOM lane, so key = n - 1 - lane (same as `timeline::lane_key`, which is tested).
+            property <int> key: TimelineState.keys.length - 1 - clamp(floor(self.mouse-y / max(1px, self.height) * TimelineState.keys.length), 0, max(0, TimelineState.keys.length - 1));
             property <bool> panning: false;
             property <length> pan-x: 0px;
             double-clicked => { root.dragging = false; TimelineState.clear(); TimelineState.fit(); }
@@ -570,15 +586,21 @@ export component TimelinePanel inherits Rectangle {
                         root.dragging = true;
                         TimelineState.sel-a = self.bin;
                         TimelineState.sel-b = self.bin;
+                        TimelineState.sel-lane-a = root.box-mode ? self.key : -1;
+                        TimelineState.sel-lane-b = root.box-mode ? self.key : -1;
                         fs.focus();
                     } else if (e.kind == PointerEventKind.up && root.dragging) {
                         root.dragging = false;
-                        if (TimelineState.sel-a == self.bin) {
+                        TimelineState.sel-b = self.bin;
+                        if (root.box-mode && TimelineState.sel-lane-a >= 0) {
+                            // A plain click is that one bin in that one lane.
+                            TimelineState.sel-lane-b = self.key;
+                            TimelineState.box-select(min(TimelineState.sel-a, self.bin), max(TimelineState.sel-a, self.bin),
+                                min(TimelineState.sel-lane-a, self.key), max(TimelineState.sel-lane-a, self.key));
+                        } else if (TimelineState.sel-a == self.bin) {
                             TimelineState.sel-a = self.bin;
-                            TimelineState.sel-b = self.bin;
                             TimelineState.range(self.bin, self.bin);
                         } else {
-                            TimelineState.sel-b = self.bin;
                             TimelineState.range(min(TimelineState.sel-a, self.bin), max(TimelineState.sel-a, self.bin));
                         }
                     }
@@ -588,6 +610,7 @@ export component TimelinePanel inherits Rectangle {
                 if (self.panning) { TimelineState.pan((self.mouse-x - self.pan-x) / max(1px, self.width)); self.pan-x = self.mouse-x; }
                 if (root.dragging) {
                     TimelineState.sel-b = self.bin;
+                    if (TimelineState.sel-lane-a >= 0) { TimelineState.sel-lane-b = self.key; }
                 }
             }
             // `moved` fires only while pressed; the bin under the pointer also changes on plain hover.

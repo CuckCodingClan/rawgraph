@@ -1,4 +1,4 @@
-//! Top menu bar (port of the egui `menu_bar`): the entry table, and ONE dispatcher for the `menu-action(id)`
+//! Top menu bar: the entry table, and ONE dispatcher for the `menu-action(id)`
 //! callback of the window. Entries without a Slint implementation are listed greyed out (never a silent no-op).
 //! The table and the id -> `Action` mapping are pure, so a test checks that every enabled id has a handler.
 
@@ -21,6 +21,7 @@ pub enum Kind {
     /// Same, and shows a mark while its panel / window is on.
     Check,
     /// Not implemented in the Slint app yet: shown greyed, cannot be activated.
+    #[allow(dead_code)]
     Disabled,
     Separator,
 }
@@ -44,6 +45,9 @@ const fn act(id: &'static str, label: &'static str, shortcut: &'static str) -> I
 const fn check(id: &'static str, label: &'static str) -> Item {
     Item { id, label, shortcut: "", kind: Kind::Check }
 }
+/// Not implemented in the Slint app yet: shown greyed, cannot be activated. (No entry uses it at
+/// the moment; it stays for the next placeholder.)
+#[allow(dead_code)]
 const fn off(id: &'static str, label: &'static str, shortcut: &'static str) -> Item {
     Item { id, label, shortcut, kind: Kind::Disabled }
 }
@@ -65,20 +69,21 @@ pub static MENUS: &[Menu] = &[
     Menu {
         title: "File",
         items: &[
-            act("file.new-project", "New project", ""),
+            act("file.new-project", "New project", "Ctrl+N"),
             act("project-library", "Project library…", ""),
-            act("file.save", "Save", ""),
+            act("file.save", "Save", "Ctrl+S"),
             SEP,
-            off("file.open-folder", "Open folder…", ""),
-            off("file.import", "Import…", ""),
+            act("file.open-folder", "Open folder…", "Ctrl+Shift+O"),
+            act("file.import-graph", "Import graph…", ""),
+            act("file.export-graph", "Export graph…", ""),
             act("file.import-xmp", "Import ratings and keywords from XMP…", ""),
             act("file.recovery", "Recover unsaved projects…", ""),
             act("file.export", "Export…", "Ctrl+E"),
             act("file.run-export", "Run Export nodes…", ""),
             act("file.rename-files", "Rename files…", ""),
             act("file.undo-rename", "Undo last rename", ""),
-            off("file.demo", "Open demo images", ""),
-            off("file.clear-thumbs", "Clear thumbnail cache…", ""),
+            act("file.demo", "Open demo images", ""),
+            act("file.clear-thumbs", "Clear thumbnail cache…", ""),
         ],
     },
     Menu {
@@ -111,8 +116,8 @@ pub static MENUS: &[Menu] = &[
             act("graph.save-recipe", "Save selection as recipe…", ""),
             act("graph.recipes", "Recipes (insert, manage)…", ""),
             SEP,
-            act("graph.frame-all", "Frame all nodes", ""),
-            off("graph.view-selected", "View selected node", ""),
+            act("graph.frame-all", "Frame all nodes", "F"),
+            act("graph.view-selected", "View selected node", "V"),
         ],
     },
     Menu {
@@ -133,14 +138,14 @@ pub static MENUS: &[Menu] = &[
             act("view.ws.save", "Save workspace…", ""),
             act("view.ws.manage", "Manage workspaces…", ""),
             SEP,
-            check("view.scopes-window", "Scopes window"),
-            check("view.viewer-window", "Detached viewer"),
-            check("view.clean-feed", "Clean feed (default display)"),
+            Item { id: "view.scopes-window", label: "Scopes window", shortcut: "Ctrl+Shift+K", kind: Kind::Check },
+            Item { id: "view.viewer-window", label: "Detached viewer", shortcut: "Ctrl+Shift+D", kind: Kind::Check },
+            Item { id: "view.clean-feed", label: "Clean feed (default display)", shortcut: "Ctrl+Shift+C", kind: Kind::Check },
             act("view.compare", "Compare (split / side by side / off)", "C"),
             act("view.compare-split", "Compare: split view", ""),
             act("view.compare-side", "Compare: side by side", ""),
             act("view.set-reference", "Set viewed image as reference", ""),
-            off("view.fit", "Fit", ""),
+            act("view.fit", "Fit", "Ctrl+0"),
             Item { id: "view.mask-overlay", label: "Show mask overlay", shortcut: "M", kind: Kind::Check },
             check("view.missing-only", "Show missing files only"),
             SEP,
@@ -152,7 +157,7 @@ pub static MENUS: &[Menu] = &[
         title: "Library",
         items: &[
             act("project-library", "Project library…", ""),
-            off("library.scan-report", "Last scan report", ""),
+            act("library.scan-report", "Last scan report", ""),
         ],
     },
 ];
@@ -203,6 +208,14 @@ pub enum Action {
     SaveRecipe,
     SaveCustomNode,
     Recipes,
+    OpenFolder,
+    ImportGraph,
+    ExportGraph,
+    OpenDemo,
+    ClearThumbs,
+    ScanReport,
+    ViewSelected,
+    Fit,
 }
 
 /// The pure dispatch table: menu id -> command (`None` for disabled or unknown ids).
@@ -254,6 +267,14 @@ pub fn parse(id: &str) -> Option<Action> {
         "graph.save-recipe" => Action::SaveRecipe,
         "graph.save-macro" => Action::SaveCustomNode,
         "graph.recipes" => Action::Recipes,
+        "file.open-folder" => Action::OpenFolder,
+        "file.import-graph" => Action::ImportGraph,
+        "file.export-graph" => Action::ExportGraph,
+        "file.demo" => Action::OpenDemo,
+        "file.clear-thumbs" => Action::ClearThumbs,
+        "library.scan-report" => Action::ScanReport,
+        "graph.view-selected" => Action::ViewSelected,
+        "view.fit" => Action::Fit,
         _ => return workspaces::parse_menu(id).map(Action::Workspace),
     })
 }
@@ -275,10 +296,11 @@ pub struct Dynamic {
 }
 
 fn row(id: String, label: String, shortcut: &str, check: bool) -> TopMenuItem {
-    TopMenuItem { id: id.into(), label: label.into(), shortcut: shortcut.into(), enabled: true, separator: false, check }
+    TopMenuItem { id: id.into(), label: label.into(), shortcut: shortcut.into(), enabled: true, separator: false, check, marked: false }
 }
 
-/// The menus as the window shows them.
+/// The menus as the window shows them. The current workspace and display choices are `marked` (a drawn dot,
+/// never a check-mark glyph in the label: the UI font has none).
 fn build(dynamic: &Dynamic) -> Vec<TopMenu> {
     MENUS
         .iter()
@@ -292,26 +314,27 @@ fn build(dynamic: &Dynamic) -> Vec<TopMenu> {
                     enabled: matches!(i.kind, Kind::Action | Kind::Check),
                     separator: i.kind == Kind::Separator,
                     check: i.kind == Kind::Check,
+                    marked: false,
                 };
                 if let Some(slug) = i.id.strip_prefix("view.ws.") {
-                    if dynamic.active.as_deref() == Some(slug) {
-                        e.label = format!("✓ {}", i.label).into();
-                    }
+                    e.marked = dynamic.active.as_deref() == Some(slug);
                 }
                 entries.push(e);
                 if m.title == "View" {
                     if i.id == "view.ws.clean-feed" {
                         for name in &dynamic.saved {
-                            let mark = if dynamic.active.as_deref() == Some(name.as_str()) { "✓ " } else { "" };
-                            entries.push(row(format!("view.wsuser.{name}"), format!("{mark}Workspace: {name}"), "", false));
+                            let mut entry = row(format!("view.wsuser.{name}"), format!("Workspace: {name}"), "", false);
+                            entry.marked = dynamic.active.as_deref() == Some(name.as_str());
+                            entries.push(entry);
                         }
                     }
                     if i.id == "view.viewer-window" {
                         for (window, prefix, choices) in &dynamic.displays {
                             for (n, (label, on, enabled)) in choices.iter().enumerate() {
                                 let key = if n == 0 { "auto".to_owned() } else { (n - 1).to_string() };
-                                let mut entry = row(format!("view.disp.{prefix}.{key}"), format!("{}{window} display: {label}", if *on { "✓ " } else { "" }), "", false);
+                                let mut entry = row(format!("view.disp.{prefix}.{key}"), format!("{window} display: {label}"), "", false);
                                 entry.enabled = *enabled;
+                                entry.marked = *on;
                                 entries.push(entry);
                             }
                         }
@@ -412,10 +435,27 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         crate::revisions::open(ui, ctx);
         return;
     }
+    // File dialogs and windows of src/file_cmds.rs: they borrow the context themselves (never
+    // while a native dialog is open).
+    match action {
+        Action::OpenFolder => return crate::file_cmds::open_folder(ui, ctx),
+        Action::ImportGraph => return crate::file_cmds::import_graph(ui, ctx),
+        Action::ExportGraph => return crate::file_cmds::export_graph(ui, ctx),
+        Action::OpenDemo => return crate::file_cmds::open_demo(ui),
+        Action::ClearThumbs => return crate::file_cmds::open_clear_thumbs(ui),
+        Action::ScanReport => return crate::file_cmds::open_report(ui, ctx),
+        Action::Fit => return crate::file_cmds::fit_viewer(ui),
+        _ => {}
+    }
     let Ok(mut c) = ctx.try_borrow_mut() else { return };
     let c = &mut *c;
     match action {
         Action::ProjectLibrary | Action::CleanFeed | Action::Workspace(_) | Action::Settings | Action::Shortcuts | Action::RunExport | Action::ImportXmp | Action::History | Action::Recovery | Action::ExposureGraph | Action::FullScreen | Action::About | Action::Quit => {}
+        Action::OpenFolder | Action::ImportGraph | Action::ExportGraph | Action::OpenDemo | Action::ClearThumbs | Action::ScanReport | Action::Fit => {}
+        Action::ViewSelected => match c.graph.sel.primary() {
+            Some(id) => graph_glue::view_node(ui, c, id),
+            None => graph_glue::say(ui, c, "Select a node to view".into()),
+        },
         Action::SaveRecipe => crate::recipes::open_save(ui, c),
         Action::SaveCustomNode => crate::recipes::open_save_node(ui, c),
         Action::Recipes => crate::recipes::open_manage(ui, c),
@@ -534,9 +574,12 @@ mod tests {
         let view = menus.iter().find(|m| m.title == "View").unwrap();
         let rows: Vec<TopMenuItem> = view.entries.iter().collect();
         let find = |id: &str| rows.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no entry {id}"));
-        assert_eq!(find("view.wsuser.Grading").label, "✓ Workspace: Grading");
-        assert_eq!(find("view.disp.viewer.auto").label, "✓ Viewer display: Automatic");
+        assert_eq!(find("view.wsuser.Grading").label, "Workspace: Grading");
+        assert!(find("view.wsuser.Grading").marked);
+        assert_eq!(find("view.disp.viewer.auto").label, "Viewer display: Automatic");
+        assert!(find("view.disp.viewer.auto").marked);
         assert_eq!(find("view.disp.viewer.0").label, "Viewer display: DELL");
+        assert!(!find("view.disp.viewer.0").marked);
         assert_eq!(find("view.ws.dual").shortcut, "Ctrl+Alt+2");
         // Without dynamic entries nothing extra is listed; the height always matches the rows.
         let plain = build(&Dynamic::default());
@@ -545,7 +588,8 @@ mod tests {
         assert!(menus.iter().all(|m| (m.height - h(m)).abs() < 0.01));
         let active = Dynamic { active: Some("dual".into()), ..Dynamic::default() };
         let view = build(&active).into_iter().find(|m| m.title == "View").unwrap();
-        assert!(view.entries.iter().any(|e| e.label == "✓ Workspace: Dual"));
+        assert!(view.entries.iter().any(|e| e.label == "Workspace: Dual" && e.marked));
+        assert!(view.entries.iter().all(|e| !e.label.contains('\u{2713}')), "no check-mark glyph in a label");
     }
 
     #[test]
@@ -580,6 +624,47 @@ mod tests {
         let item = MENUS[0].items.iter().find(|i| i.id == "help.about").expect("About item");
         assert_eq!(item.kind, Kind::Action);
         assert_eq!(parse("help.about"), Some(Action::About));
+    }
+
+    #[test]
+    fn every_menu_entry_is_wired_and_the_former_placeholders_work() {
+        assert!(MENUS.iter().flat_map(|m| m.items).all(|i| i.kind != Kind::Disabled), "no greyed placeholder is left");
+        let want = [
+            ("file.open-folder", Action::OpenFolder),
+            ("file.import-graph", Action::ImportGraph),
+            ("file.export-graph", Action::ExportGraph),
+            ("file.demo", Action::OpenDemo),
+            ("file.clear-thumbs", Action::ClearThumbs),
+            ("library.scan-report", Action::ScanReport),
+            ("graph.view-selected", Action::ViewSelected),
+            ("view.fit", Action::Fit),
+        ];
+        for (id, action) in want {
+            assert_eq!(parse(id), Some(action), "{id}");
+            assert!(MENUS.iter().flat_map(|m| m.items).any(|i| i.id == id), "{id} is listed");
+        }
+        assert_eq!(parse("file.import"), None, "the old id is gone");
+        // The labels say "Custom node", never "Macro".
+        assert!(MENUS.iter().flat_map(|m| m.items).all(|i| !i.label.to_lowercase().contains("macro")));
+    }
+
+    #[test]
+    fn shown_shortcuts_are_the_window_and_graph_keys() {
+        let shortcut = |id: &str| MENUS.iter().flat_map(|m| m.items).find(|i| i.id == id).map(|i| i.shortcut);
+        assert_eq!(shortcut("file.new-project"), Some("Ctrl+N"));
+        assert_eq!(shortcut("file.save"), Some("Ctrl+S"));
+        assert_eq!(shortcut("file.open-folder"), Some("Ctrl+Shift+O"));
+        assert_eq!(shortcut("view.viewer-window"), Some("Ctrl+Shift+D"));
+        assert_eq!(shortcut("view.clean-feed"), Some("Ctrl+Shift+C"));
+        assert_eq!(shortcut("view.scopes-window"), Some("Ctrl+Shift+K"));
+        assert_eq!(shortcut("graph.frame-all"), Some("F"));
+        assert_eq!(shortcut("graph.view-selected"), Some("V"));
+        assert_eq!(shortcut("view.fit"), Some("Ctrl+0"));
+        // Each listed Ctrl shortcut of these entries is what the window key handler runs.
+        use crate::file_cmds::window_key;
+        assert_eq!(window_key("n", true, false, false), Some("file.new-project"));
+        assert_eq!(window_key("o", true, true, false), Some("file.open-folder"));
+        assert_eq!(window_key("k", true, true, false), Some("view.scopes-window"));
     }
 
     #[test]

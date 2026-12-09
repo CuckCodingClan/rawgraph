@@ -1,24 +1,35 @@
-//! On-image handles (egui `handles.rs`): while a Generator gradient or Motion Blur node is selected,
-//! knobs on the picture drag the node's own parameters (centre / start / end / angle / radius). The
-//! viewer shows the selected node's output, so the picture is the node's frame. Values go through
-//! `App::set_params_for` (Individual mode, keyframes behind a Timelapse node work as for a slider) and the drag
-//! is one undo step (`gesture` until release). Knobs are drawn by `HandlesOverlay` (ui/viewer_overlay.slint).
+//! On-image handles: while a Generator gradient or Motion Blur node is selected,
+//! knobs on the picture drag the node's own parameters (centre / start / end / angle / radius). The picture is
+//! the viewed node's (the selection, or the pinned node): handles show when it is the node's own frame or a node
+//! behind it through nothing but Crop / Rotate nodes (`frames::node_frame` maps between the two). Values go
+//! through `App::set_params_for` (Individual mode, keyframes behind a Timelapse node work as for a slider) and
+//! a drag is one undo step (`gesture` until release). A double-click on a knob resets what it controls. Knobs
+//! and the dotted outlines (line, ring / contour) are drawn by `HandlesOverlay` (ui/viewer_overlay.slint).
 //!
-//! Not ported: double-click reset, ring / contour outlines, handles of a node seen through Crop / Rotate nodes
-//! and the white-balance picker (not in Slint yet).
+//! Also the white-balance "Pick neutral" picker of a Develop node: armed from the Develop card
+//! (`ViewerState.wb-arm`), a click (or a dragged box) in the viewer averages the node's INPUT there (on a
+//! background thread) and sets temperature / tint so that it becomes neutral; one undo step, then the picker
+//! turns itself off (Esc cancels).
 
 use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
-use rawgraph_core::{ImageId, Node, NodeId, NodeKind};
+use rawgraph_core::{Graph, ImageId, Node, NodeId, NodeKind};
+use rawgraph_engine::{CancelToken, Evaluator, ImageProvider, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::app::App;
+use crate::frames::{self, NodeFrame};
 use crate::handles_logic::{self as logic, Gradient, Part};
 use crate::overlay::ImageRect;
-use crate::{HandlePoint, HandlesState, MainWindow, Shared};
+use crate::provider::Provider;
+use crate::{Ctx, HandlePoint, HandlesState, MainWindow, Shared, ViewerState};
 
 /// Grab distance of a knob in viewer points.
 const HIT: f32 = 10.0;
+/// Spacing of the outline dots, in fractions of the picture.
+const DOT_STEP: f32 = 0.012;
 
 /// The settings a node's handles stand for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,13 +38,14 @@ enum Shape {
     Motion { angle: f32 },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Drag {
     part: Part,
     start: Shape,
     node: NodeId,
     image: ImageId,
-    /// Knob position minus the press position (fractions of the picture): the knob does not jump.
+    frame: NodeFrame,
+    /// Knob position minus the press position (fractions of the node's frame): the knob does not jump.
     offset: [f32; 2],
 }
 
@@ -42,10 +54,34 @@ struct State {
     drag: Option<Drag>,
     /// Pixel size of the picture shown (reported by the viewer).
     size: [f32; 2],
+    /// The selected Develop node whose white-balance picker is armed.
+    wb: Option<NodeId>,
+    /// A pick is being computed (generation of the newest one).
+    pick_gen: u64,
+    provider: Option<Arc<Provider>>,
+    ctx: Option<Weak<RefCell<Ctx>>>,
 }
 
 thread_local! {
     static ST: RefCell<State> = RefCell::new(State::default());
+}
+
+/// Size of the picture the viewer shows (0 before the first frame).
+pub fn shown_size() -> [f32; 2] {
+    ST.with(|st| st.borrow().size)
+}
+
+/// Decoded source size of `image` (proxy, else the full size): the start of the Crop / Rotate chain.
+fn source_size(image: ImageId) -> Option<(u32, u32)> {
+    let provider = ST.with(|st| st.borrow().provider.clone())?;
+    provider.proxy_size(image).or_else(|| provider.full_size(image))
+}
+
+/// The frame of `node` on the viewed picture (pin applied), with the viewed image.
+pub fn frame_of(app: &App, node: NodeId) -> Option<(NodeFrame, ImageId)> {
+    let (viewed, image) = crate::viewer::viewed(app)?;
+    let f = frames::node_frame(app.graph()?, node, viewed, image, shown_size(), |_| source_size(image))?;
+    Some((f, image))
 }
 
 fn model_of(node: &Node, image: ImageId, size: [f32; 2]) -> Option<Shape> {
@@ -72,7 +108,7 @@ fn parts(model: &Shape) -> &'static [Part] {
     }
 }
 
-/// Position of a part in fractions of the picture.
+/// Position of a part in fractions of the node's frame.
 fn position(model: &Shape, part: Part, size: [f32; 2]) -> [f32; 2] {
     match model {
         Shape::Gradient(g) => g.position(part),
@@ -83,7 +119,7 @@ fn position(model: &Shape, part: Part, size: [f32; 2]) -> [f32; 2] {
     }
 }
 
-/// Parameter values after dragging `part` of `start` to `n` (fractions of the picture).
+/// Parameter values after dragging `part` of `start` to `n` (fractions of the node's frame).
 fn drag_values(start: &Shape, part: Part, n: [f32; 2], size: [f32; 2]) -> Vec<(&'static str, f32)> {
     match *start {
         Shape::Gradient(g) => {
@@ -100,44 +136,81 @@ fn drag_values(start: &Shape, part: Part, n: [f32; 2], size: [f32; 2]) -> Vec<(&
     }
 }
 
-/// The node the handles work on, the image shown and the model (None: no handles).
-fn current(app: &App) -> Option<(NodeId, ImageId, Shape)> {
-    let (id, image) = (app.node?, app.image?);
-    let size = ST.with(|st| st.borrow().size);
-    if size[0] <= 0.0 || size[1] <= 0.0 {
-        return None;
+/// Outline points in fractions of the node's frame; `true` marks the strong (main) line.
+fn outline(model: &Shape, size: [f32; 2]) -> Vec<([f32; 2], bool)> {
+    match model {
+        Shape::Gradient(g) => {
+            let c = g.center;
+            match g.style {
+                0 => logic::dots(g.position(Part::Start), g.position(Part::End), DOT_STEP).into_iter().map(|p| (p, true)).collect(),
+                2 => logic::dots(c, g.position(Part::Direction), DOT_STEP).into_iter().map(|p| (p, true)).collect(),
+                3 => {
+                    // Reflected: the ramp ends on both sides of the centre line.
+                    let e = g.position(Part::Edge);
+                    logic::dots([2.0 * c[0] - e[0], 2.0 * c[1] - e[1]], e, DOT_STEP).into_iter().map(|p| (p, true)).collect()
+                }
+                _ => {
+                    let mut v: Vec<([f32; 2], bool)> = logic::closed_dots(&g.contour(72), DOT_STEP).into_iter().map(|p| (p, false)).collect();
+                    for part in [Part::RadialX, Part::RadialY, Part::Edge] {
+                        if g.parts().contains(&part) {
+                            v.extend(logic::dots(c, g.position(part), DOT_STEP * 1.5).into_iter().map(|p| (p, false)));
+                        }
+                    }
+                    v
+                }
+            }
+        }
+        Shape::Motion { .. } => logic::dots([0.5, 0.5], position(model, Part::Motion, size), DOT_STEP).into_iter().map(|p| (p, true)).collect(),
     }
+}
+
+/// The node the handles work on, the image shown, its frame and the model (None: no handles).
+fn current(app: &App) -> Option<(NodeId, ImageId, NodeFrame, Shape)> {
+    let id = app.node?;
+    let (frame, image) = frame_of(app, id)?;
     let n = app.shown_node(id, image)?;
     if n.group().is_some() {
         return None;
     }
-    Some((id, image, model_of(&n, image, size)?))
+    let model = model_of(&n, image, frame.size)?;
+    Some((id, image, frame, model))
 }
 
-/// Pushes the knob positions (fractions of the picture) to the overlay.
-pub fn push(ui: &MainWindow, app: &App) {
-    let hs = ui.global::<HandlesState>();
-    let size = ST.with(|st| st.borrow().size);
-    let pts: Vec<HandlePoint> = match current(app) {
-        Some((_, _, m)) => parts(&m)
-            .iter()
-            .map(|&p| {
-                let at = position(&m, p, size);
-                HandlePoint { fx: at[0], fy: at[1], center: p == Part::Center }
-            })
-            .collect(),
-        None => Vec::new(),
-    };
-    let cur = hs.get_points();
-    if cur.row_count() == pts.len() {
+fn point(f: &NodeFrame, p: [f32; 2], center: bool) -> HandlePoint {
+    let v = f.to_viewed(p);
+    HandlePoint { fx: v[0], fy: v[1], center }
+}
+
+/// Updates a model in place when the row count is unchanged (the overlay keeps its items), else replaces it.
+fn set_points(model: ModelRc<HandlePoint>, pts: Vec<HandlePoint>) -> Option<ModelRc<HandlePoint>> {
+    if model.row_count() == pts.len() {
         for (i, p) in pts.into_iter().enumerate() {
-            if cur.row_data(i).as_ref() != Some(&p) {
-                cur.set_row_data(i, p);
+            if model.row_data(i).as_ref() != Some(&p) {
+                model.set_row_data(i, p);
             }
         }
+        None
     } else {
-        hs.set_points(ModelRc::new(VecModel::from(pts)));
+        Some(ModelRc::new(VecModel::from(pts)))
+    }
+}
+
+/// Pushes the knob and outline positions (fractions of the picture shown) to the overlay.
+pub fn push(ui: &MainWindow, app: &App) {
+    let hs = ui.global::<HandlesState>();
+    let (pts, lines): (Vec<HandlePoint>, Vec<HandlePoint>) = match current(app) {
+        Some((_, _, f, m)) => (
+            parts(&m).iter().map(|&p| point(&f, position(&m, p, f.size), p == Part::Center)).collect(),
+            outline(&m, f.size).into_iter().map(|(p, strong)| point(&f, p, strong)).collect(),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    if let Some(m) = set_points(hs.get_points(), pts) {
+        hs.set_points(m);
         hs.set_hot(-1);
+    }
+    if let Some(m) = set_points(hs.get_outline(), lines) {
+        hs.set_outline(m);
     }
 }
 
@@ -146,24 +219,30 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     if current(app).is_none() {
         ST.with(|st| st.borrow_mut().drag = None);
     }
+    // The picker belongs to the selected Develop node.
+    let armed = ST.with(|st| st.borrow().wb);
+    if armed.is_some() && armed != app.node.filter(|n| app.graph().and_then(|g| g.node(*n)).is_some_and(|n| n.kind == NodeKind::Develop)) {
+        disarm(ui);
+    }
+    crate::viewer::push(ui, app);
     push(ui, app);
 }
 
 /// The Controls rows follow a drag (updated in place, the sliders keep their state).
-fn sync_rows(ui: &MainWindow, app: &App, names: &[(&'static str, f32)]) {
+fn sync_rows(ui: &MainWindow, app: &App, names: &[&str]) {
     for (i, row) in app.params().iter().enumerate() {
-        if names.iter().any(|(n, _)| *n == row.name) {
+        if names.contains(&row.name) {
             crate::update_param_row(ui, i, row);
         }
     }
 }
 
-fn nearest(model: &Shape, size: [f32; 2], img: ImageRect, p: [f32; 2]) -> Option<(usize, Part)> {
+fn nearest(model: &Shape, f: &NodeFrame, img: ImageRect, p: [f32; 2]) -> Option<(usize, Part)> {
     parts(model)
         .iter()
         .enumerate()
         .map(|(i, &part)| {
-            let s = img.to_screen(position(model, part, size));
+            let s = img.to_screen(f.to_viewed(position(model, part, f.size)));
             (i, part, (s[0] - p[0]).hypot(s[1] - p[1]))
         })
         .filter(|(_, _, d)| *d <= HIT)
@@ -172,33 +251,32 @@ fn nearest(model: &Shape, size: [f32; 2], img: ImageRect, p: [f32; 2]) -> Option
 }
 
 /// Press in the viewer: grabs a knob when the pointer is on one. `false`: the viewer pans as usual.
-fn grab(ui: &MainWindow, c: &mut crate::Ctx, p: [f32; 2], img: ImageRect) -> bool {
-    let Some((node, image, model)) = current(&c.app) else { return false };
-    let size = ST.with(|st| st.borrow().size);
-    let (Some((i, part)), Some(press)) = (nearest(&model, size, img, p), img.to_frac(p)) else { return false };
-    let at = position(&model, part, size);
-    ST.with(|st| st.borrow_mut().drag = Some(Drag { part, start: model, node, image, offset: [at[0] - press[0], at[1] - press[1]] }));
+fn grab(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], img: ImageRect) -> bool {
+    let Some((node, image, frame, model)) = current(&c.app) else { return false };
+    let (Some((i, part)), Some(press)) = (nearest(&model, &frame, img, p), img.to_frac(p)) else { return false };
+    let at = position(&model, part, frame.size);
+    let press = frame.to_frame(press);
+    let offset = [at[0] - press[0], at[1] - press[1]];
+    ST.with(|st| st.borrow_mut().drag = Some(Drag { part, start: model, node, image, frame, offset }));
     c.app.gesture = true;
     ui.global::<HandlesState>().set_hot(i as i32);
     true
 }
 
 /// Pointer events: kind 1 move, 2 release, 3 hover.
-fn drag(ui: &MainWindow, c: &mut crate::Ctx, kind: i32, p: [f32; 2], img: ImageRect) {
+fn drag(ui: &MainWindow, c: &mut Ctx, kind: i32, p: [f32; 2], img: ImageRect) {
     let hs = ui.global::<HandlesState>();
-    let (size, drag) = ST.with(|st| {
-        let st = st.borrow();
-        (st.size, st.drag)
-    });
+    let drag = ST.with(|st| st.borrow().drag.clone());
     match (kind, drag) {
         (1, Some(d)) => {
-            let Some(f) = img.to_frac(p) else { return };
+            let Some(v) = img.to_frac(p) else { return };
+            let f = d.frame.to_frame(v);
             let n = [f[0] + d.offset[0], f[1] + d.offset[1]];
-            let values = drag_values(&d.start, d.part, n, size);
+            let values = drag_values(&d.start, d.part, n, d.frame.size);
             let differs = c.app.shown_node(d.node, d.image).is_some_and(|node| values.iter().any(|(name, v)| (node.param(name, d.image) - v).abs() > 1e-5));
             if differs && c.app.set_params_for(d.node, d.image, &values).is_some() {
                 push(ui, &c.app);
-                sync_rows(ui, &c.app, &values);
+                sync_rows(ui, &c.app, &values.iter().map(|(n, _)| *n).collect::<Vec<_>>());
                 crate::request_render(c);
                 crate::thumbs_stale(c);
             }
@@ -211,7 +289,7 @@ fn drag(ui: &MainWindow, c: &mut crate::Ctx, kind: i32, p: [f32; 2], img: ImageR
             hs.set_hot(-1);
         }
         (3, None) => {
-            let hot = current(&c.app).and_then(|(_, _, m)| nearest(&m, size, img, p)).map_or(-1, |(i, _)| i as i32);
+            let hot = current(&c.app).and_then(|(_, _, f, m)| nearest(&m, &f, img, p)).map_or(-1, |(i, _)| i as i32);
             if hs.get_hot() != hot {
                 hs.set_hot(hot);
             }
@@ -220,8 +298,163 @@ fn drag(ui: &MainWindow, c: &mut crate::Ctx, kind: i32, p: [f32; 2], img: ImageR
     }
 }
 
-/// Connects the overlay's pointer events to the project.
+/// The parameters a double-click on knob `part` of `model` resets.
+fn reset_names(model: &Shape, part: Part) -> &'static [&'static str] {
+    match model {
+        Shape::Gradient(_) => logic::gradient_reset_names(part),
+        Shape::Motion { .. } => &["angle"],
+    }
+}
+
+/// Double-click on knob `index`: resets what it controls (one undo step).
+fn reset(ui: &MainWindow, c: &mut Ctx, index: usize) {
+    let Some((node, image, _, model)) = current(&c.app) else { return };
+    let Some(&part) = parts(&model).get(index) else { return };
+    let Some(kind) = c.app.graph().and_then(|g| g.node(node)).map(|n| n.kind) else { return };
+    let names = reset_names(&model, part);
+    let values: Vec<(&str, f32)> = names.iter().filter_map(|name| kind.param_spec(name).map(|s| (*name, s.default))).collect();
+    c.app.gesture = false;
+    if c.app.set_params_for(node, image, &values).is_some() {
+        crate::graph_glue::commit(c);
+        push(ui, &c.app);
+        sync_rows(ui, &c.app, names);
+        crate::request_render(c);
+        crate::thumbs_stale(c);
+    }
+}
+
+// ---- white-balance picker ----
+
+fn disarm(ui: &MainWindow) {
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.wb = None;
+        st.pick_gen += 1;
+    });
+    ui.global::<ViewerState>().set_wb_armed(false);
+}
+
+/// "Pick neutral" of the Develop card: arms the picker for the selected Develop node (again: disarms).
+fn arm(ui: &MainWindow, c: &mut Ctx) {
+    if ST.with(|st| st.borrow().wb.is_some()) {
+        return disarm(ui);
+    }
+    let Some(node) = c.app.node.filter(|n| c.app.graph().and_then(|g| g.node(*n)).is_some_and(|n| n.kind == NodeKind::Develop)) else { return };
+    if frame_of(&c.app, node).is_none() {
+        return crate::graph_glue::say(ui, c, "Pick neutral needs this node's picture in the viewer (unpin the viewer or view a node behind it)".to_owned());
+    }
+    ST.with(|st| st.borrow_mut().wb = Some(node));
+    ui.global::<ViewerState>().set_wb_armed(true);
+}
+
+/// Parameter values to set and an optional note (the colour lies beyond the ranges).
+pub type NeutralValues = (Vec<(&'static str, f32)>, Option<String>);
+
+/// Parameter values of a Develop node that make the colour `c` of its input neutral, and a note when the
+/// colour lies beyond the ranges.
+pub fn values_for_sample(n: &Node, image: ImageId, capture: Option<&rawgraph_core::CaptureInfo>, c: [f32; 3]) -> Result<NeutralValues, String> {
+    if c.iter().any(|v| !v.is_finite() || *v <= 1e-6) {
+        return Err("Pick a grey area: every channel must be above black".to_owned());
+    }
+    let (values, error) = match n.kind {
+        NodeKind::Develop if n.toggle("wb_relative", image) => {
+            let ((t, tn), e) = logic::neutral_shift(c, (n.param("shift_temp", image), n.param("shift_tint", image))).ok_or("No neutral setting found")?;
+            (vec![("shift_temp", t), ("shift_tint", tn)], e)
+        }
+        NodeKind::Develop => {
+            let s = rawgraph_core::develop_settings(n, image, capture);
+            let ((k, tn), e) = logic::neutral_absolute(c, s.as_shot, s.effective).ok_or("No neutral setting found")?;
+            (vec![("wb", 1.0), ("temperature", k), ("tint", tn)], e)
+        }
+        _ => return Err("This node has no white balance".to_owned()),
+    };
+    Ok((values, logic::beyond_range(error).then(|| "This colour is beyond the white-balance range; the closest setting was used".to_owned())))
+}
+
+/// The box (fractions of the node's input) of a click / drag from `a` to `b` (viewer points); a click takes
+/// an 18-point square around the pointer.
+fn pick_box(frame: &NodeFrame, img: ImageRect, a: [f32; 2], b: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
+    let (a, b) = if (a[0] - b[0]).hypot(a[1] - b[1]) <= 3.0 { ([b[0] - 9.0, b[1] - 9.0], [b[0] + 9.0, b[1] + 9.0]) } else { (a, b) };
+    let corners = [[a[0], a[1]], [b[0], a[1]], [a[0], b[1]], [b[0], b[1]]];
+    let mut lo = [f32::INFINITY; 2];
+    let mut hi = [f32::NEG_INFINITY; 2];
+    for p in corners {
+        let f = frame.to_frame(img.to_frac(p)?);
+        for k in 0..2 {
+            lo[k] = lo[k].min(f[k]);
+            hi[k] = hi[k].max(f[k]);
+        }
+    }
+    (hi[0] > 0.0 && hi[1] > 0.0 && lo[0] < 1.0 && lo[1] < 1.0).then_some((lo, hi))
+}
+
+/// Release of the picker in the viewer: samples the node's input in a background thread, then sets the values.
+fn pick(ui: &MainWindow, c: &mut Ctx, a: [f32; 2], b: [f32; 2], img: ImageRect) {
+    let Some(node) = ST.with(|st| st.borrow().wb) else { return };
+    let Some((frame, image)) = frame_of(&c.app, node) else { return disarm(ui) };
+    let Some((lo, hi)) = pick_box(&frame, img, a, b) else {
+        return crate::graph_glue::say(ui, c, "Click on the picture to pick a neutral point".to_owned());
+    };
+    let (Some(graph), Some(provider)) = (c.app.graph().cloned(), ST.with(|st| st.borrow().provider.clone())) else { return };
+    let Some((up, port)) = graph.input_edge(node, 0) else {
+        return crate::graph_glue::say(ui, c, "Connect an image to pick a neutral point".to_owned());
+    };
+    let generation = ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.pick_gen += 1;
+        st.pick_gen
+    });
+    crate::graph_glue::say(ui, c, "Picking the neutral point\u{2026}".to_owned());
+    let weak = ui.as_weak();
+    let tone = crate::render::tone();
+    std::thread::spawn(move || {
+        let mut eval = Evaluator::new();
+        eval.set_view_tone(tone);
+        let sample = match eval.eval_output(&graph, up, port, image, provider.as_ref(), &CancelToken::new()) {
+            Ok(Value::Images(img)) => Ok(logic::mean_in_box(img.data(), img.width(), img.height(), lo, hi)),
+            Err(e) => Err(format!("The neutral point could not be read: {e}")),
+        };
+        let capture = provider.capture(image);
+        let _ = weak.upgrade_in_event_loop(move |ui| finish_pick(&ui, generation, node, image, graph, capture, sample));
+    });
+}
+
+fn finish_pick(ui: &MainWindow, generation: u64, node: NodeId, image: ImageId, graph: Graph, capture: Option<rawgraph_core::CaptureInfo>, sample: Result<[f32; 3], String>) {
+    let (current, ctx) = ST.with(|st| {
+        let st = st.borrow();
+        (st.pick_gen == generation && st.wb == Some(node), st.ctx.as_ref().and_then(Weak::upgrade))
+    });
+    let (true, Some(ctx)) = (current, ctx) else { return };
+    let Ok(mut c) = ctx.try_borrow_mut() else { return };
+    let result = sample.and_then(|rgb| {
+        let n = graph.node(node).ok_or("The node no longer exists")?;
+        values_for_sample(n, image, capture.as_ref(), rgb)
+    });
+    match result {
+        Ok((values, note)) => {
+            disarm(ui);
+            c.app.gesture = false;
+            if c.app.set_params_for(node, image, &values).is_some() {
+                crate::graph_glue::commit(&mut c);
+                crate::refresh_params(ui, &c.app);
+                crate::request_render(&c);
+                crate::thumbs_stale(&mut c);
+            }
+            crate::graph_glue::say(ui, &mut c, note.unwrap_or_else(|| "White balance set from the picked area".to_owned()));
+        }
+        // The picker stays armed: another click may find a grey area.
+        Err(e) => crate::graph_glue::say(ui, &mut c, e),
+    }
+}
+
+/// Connects the overlay's pointer events, the picker and the viewer bar to the project.
 pub fn wire(ui: &MainWindow, ctx: &Shared) {
+    ST.with(|st| {
+        let mut st = st.borrow_mut();
+        st.ctx = Some(Rc::downgrade(ctx));
+        st.provider = ctx.try_borrow().ok().map(|c| c.provider.clone());
+    });
+    crate::viewer::wire_state(ui, ctx);
     let hs = ui.global::<HandlesState>();
     hs.on_grab({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
@@ -237,13 +470,48 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
             drag(&ui, &mut c, kind, [x, y], ImageRect { x: ix, y: iy, w: iw, h: ih });
         }
     });
+    hs.on_reset({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |index| {
+            let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
+            if index >= 0 {
+                reset(&ui, &mut c, index as usize);
+            }
+        }
+    });
     hs.on_frame({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |pw, ph| {
             ST.with(|st| st.borrow_mut().size = [pw, ph]);
             if let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) {
                 push(&ui, &c.app);
+                // The brush works in the frame of the picture shown (known now).
+                crate::brush::refresh(&ui, &c.app);
             }
+        }
+    });
+    let vs = ui.global::<ViewerState>();
+    vs.on_exposure_from_track(crate::viewer::exposure_from_track);
+    vs.on_wb_arm({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
+            arm(&ui, &mut c);
+        }
+    });
+    vs.on_wb_cancel({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                disarm(&ui);
+            }
+        }
+    });
+    vs.on_wb_pick({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |ax, ay, bx, by, ix, iy, iw, ih| {
+            let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
+            pick(&ui, &mut c, [ax, ay], [bx, by], ImageRect { x: ix, y: iy, w: iw, h: ih });
         }
     });
 }
@@ -260,5 +528,43 @@ mod tests {
         assert!(at[0] > 0.5 && (at[1] - 0.5).abs() < 1e-6);
         let v = drag_values(&m, Part::Motion, [0.5, 1.0], size);
         assert!((v[0].1 - 90.0).abs() < 1e-3);
+        assert!(!outline(&m, size).is_empty(), "the arrow shaft is outlined");
+        assert_eq!(reset_names(&m, Part::Motion), &["angle"]);
+    }
+
+    #[test]
+    fn every_reset_name_is_a_parameter_of_the_node() {
+        let g = Gradient { style: 1, angle: 0.0, scale: 0.5, scale_y: 0.5, size: [1.0, 1.0], center: [0.5, 0.5] };
+        for style in 0..5 {
+            let m = Shape::Gradient(Gradient { style, ..g });
+            for &part in parts(&m) {
+                for name in reset_names(&m, part) {
+                    assert!(NodeKind::Generator.param_spec(name).is_some(), "{name}");
+                }
+            }
+            if style != 0 && style != 2 {
+                assert!(!outline(&m, [100.0, 100.0]).is_empty(), "style {style} has an outline");
+            }
+        }
+        assert!(NodeKind::Blur.param_spec("angle").is_some());
+    }
+
+    #[test]
+    fn a_develop_pick_sets_custom_white_balance_that_neutralises_the_patch() {
+        let mut g = Graph::default();
+        let id = g.add_node(NodeKind::Develop, [0.0, 0.0]);
+        let n = g.node(id).unwrap().clone();
+        let (values, note) = values_for_sample(&n, ImageId(1), None, [0.24, 0.18, 0.12]).unwrap();
+        assert_eq!(values[0], ("wb", 1.0), "Custom");
+        assert_eq!(values.iter().map(|v| v.0).collect::<Vec<_>>(), ["wb", "temperature", "tint"]);
+        assert!(note.is_none());
+        assert!(values_for_sample(&n, ImageId(1), None, [0.0, 0.2, 0.2]).is_err(), "black channel");
+        let mut rel = n;
+        rel.set_param("wb_relative", ImageId(1), 1.0);
+        let (values, _) = values_for_sample(&rel, ImageId(1), None, [0.2, 0.18, 0.15]).unwrap();
+        assert_eq!(values.iter().map(|v| v.0).collect::<Vec<_>>(), ["shift_temp", "shift_tint"]);
+        let exposure = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let other = g.node(exposure).unwrap().clone();
+        assert!(values_for_sample(&other, ImageId(1), None, [0.2, 0.2, 0.2]).is_err());
     }
 }
