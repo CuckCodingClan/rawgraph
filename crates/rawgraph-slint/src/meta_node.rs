@@ -348,7 +348,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     s.set_reset_tip(RESET_TIP.into());
     s.set_filter(filter);
     s.set_strip_all(edits.strip_all);
-    let status = if edits.strip_all { "Strip all is on: the exported file carries no metadata, the edits below are ignored.".to_owned() } else { status };
+    let status = if edits.strip_all { "Strip all is on: only the fields with an edited value are written.".to_owned() } else { status };
     s.set_status(status.into());
     s.set_card_shown(true);
 }
