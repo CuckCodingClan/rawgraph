@@ -165,7 +165,11 @@ component TmGroupPick inherits Rectangle {
         }
         RgIcon { source: Icons.chevron-up; width: 10px; tint: Theme.dim; }
     }
-    gp-ta := TouchArea { clicked => { gp-pop.show(); } }
+    gp-ta := TouchArea { clicked => { root.scroll-y = 0px; gp-pop.show(); } }
+    // The list scrolls with the wheel by moving its rows; no Flickable inside the PopupWindow: there it took the
+    // press of a row for a possible flick and the row's click never arrived, so no Z choice could be picked (#109).
+    property <length> scroll-y: 0px;
+    property <length> max-scroll: max(0px, root.choices.length * root.row-h - (root.list-h - 8px));
     gp-pop := PopupWindow {
         x: 0px;
         y: -(root.list-h + 4px);
@@ -176,18 +180,22 @@ component TmGroupPick inherits Rectangle {
             background: Theme.panel;
             border-width: 1px;
             border-color: Theme.line;
-            gp-list := Flickable {
+            clip: true;
+            gp-list := TouchArea {
                 x: 0px;
                 y: 4px;
                 width: parent.width;
                 height: parent.height - 8px;
-                content-width: self.width;
-                content-height: root.choices.length * root.row-h;
+                scroll-event(e) => {
+                    root.scroll-y = clamp(root.scroll-y - e.delta-y, 0px, root.max-scroll);
+                    return accept;
+                }
                 for c[i] in root.choices: Rectangle {
                     x: 4px;
-                    y: i * root.row-h;
+                    y: i * root.row-h - root.scroll-y;
                     width: gp-list.width - 8px;
                     height: root.row-h;
+                    visible: self.y + self.height > 0px && self.y < gp-list.height;
                     background: root.headers[i] ? transparent : i == root.current ? Theme.selected : row-ta.has-hover ? Theme.hover : transparent;
                     Text {
                         x: root.headers[i] ? 4px : 14px;
