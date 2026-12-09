@@ -47,6 +47,16 @@ memory only. These small scene-linear bases are separate from embedded JPEGs and
 are reused when you change nodes or settings. Reduced-resolution effects can
 look different from a full viewer proxy or export.
 
+## Metadata node
+
+Export metadata (artist, copyright, description, the camera / exposure / date / GPS / software choices) moved from the Export node to the **Metadata** node (Input/Output). Put it between your edits and the Export. Its Controls card lists every EXIF, IPTC and XMP field of the selected photo's file; untouched fields are copied as they are (GPS included, so exclude it if you do not want to publish a location). Per field you can:
+
+- **Exclude** it (untick the include box),
+- **Edit** its value (the original stays visible; double-click the name to go back to it),
+- **Add** a custom field, and **Strip all** to drop everything except the values you set.
+
+Values may use `{Model}`, `{DateTimeOriginal}` or `{filename}`. In Individual mode the edits belong to the selected photo. Without a Metadata node an export writes camera, exposure, date, author, software and keywords of the source, no GPS. Only these fields can be written to the file: make, model, lens, ISO, exposure time, f-number, focal length, capture date, artist, copyright, software, description, GPS position and altitude, and keywords; other fields are left out of the export, and a value set on them is reported and ignored. Projects saved before this change get a Metadata node in front of an Export that had non-default metadata settings; defaults get none.
+
 ## Export node preview
 
 Viewing an Export node automatically shows the result of the node's codec, using the node's settings, on the render worker. It writes no files. The preview can use a reduced-resolution image, so compression artifacts may differ from a full-resolution export.
@@ -170,7 +180,7 @@ image and keyword, see [project file format](project-format.md)) and never writt
   images only: their keywords are merged all the same).
   **Adobe XMP sidecar** export writes the keywords too (`dc:subject` with the last levels and
   `lr:hierarchicalSubject` with the paths); it still skips existing sidecars and refuses source folders.
-- **Export.** The Export node has a *Keywords* metadata switch (on by default) that writes the keywords as an
+- **Export.** Which metadata an export writes is decided by a **Metadata** node in front of the Export (see below); without one the Export keeps the keywords, as an
   XMP packet into JPEG, PNG, TIFF and WebP files (not AVIF or EXR; details in [node reference](node_structure.md)), and the
   file name token `{keywords}` (`untagged` when an image has no keywords or they leave no usable name, so a
   keyword never stops a batch). A JPEG holds about 64 KB of XMP: if a huge list does not fit, the keywords
