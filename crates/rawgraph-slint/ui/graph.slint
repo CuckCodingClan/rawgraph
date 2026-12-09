@@ -42,6 +42,8 @@ export global GraphState {
     // Group rename prompt: the current name.
     in property <string> rename-text;
     in property <string> hint;
+    // Index into `nodes` of the SELECTED folder-link box whose summary line is under the pointer (-1: none).
+    in property <int> link-hover: -1;
     // kind: 0 down, 1 move, 2 up; button: 0 left, 1 middle, 2 right, 3 other; mods: 1 shift + 2 ctrl
     callback pointer(int, int, length, length, int);
     // x, y, delta-x, delta-y, ctrl held (Ctrl+scroll and touchpad pinch zoom; plain scroll pans).
@@ -122,6 +124,7 @@ export component GraphPanel inherits Rectangle {
         }
 
         TouchArea {
+            mouse-cursor: GraphState.link-hover >= 0 ? MouseCursor.pointer : MouseCursor.default;
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down {
                     fs.focus();
@@ -194,7 +197,7 @@ export component GraphPanel inherits Rectangle {
             }
         }
 
-        for n in GraphState.nodes: Rectangle {
+        for n[idx] in GraphState.nodes: Rectangle {
             x: n.x;
             y: n.y;
             width: n.w;
@@ -224,16 +227,30 @@ export component GraphPanel inherits Rectangle {
                     overflow: elide;
                 }
             }
-            if n.summary != "": Text {
+            if n.summary != "": Rectangle {
                 x: 10px;
                 y: n.summary-y;
                 width: parent.width - 20px;
                 height: n.summary-h;
-                text: n.summary;
-                color: #8a90a0;
-                font-size: n.summary-font;
-                vertical-alignment: center;
-                overflow: elide;
+                sum-text := Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    text: n.summary;
+                    color: n.link && n.selected ? (GraphState.link-hover == idx ? Theme.accent : #b4bccd) : #8a90a0;
+                    font-size: n.summary-font;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if n.link && n.selected && GraphState.link-hover == idx: Rectangle {
+                    // Underline of the hovered folder link.
+                    x: 0px;
+                    y: parent.height * 0.5 + n.summary-font * 0.6;
+                    width: min(parent.width, sum-text.preferred-width);
+                    height: 1px;
+                    background: Theme.accent;
+                }
             }
         }
 

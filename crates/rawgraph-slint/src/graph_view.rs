@@ -3,7 +3,7 @@
 //! tested. Positions are `[x, y]` in logical pixels: *graph* units are the stored `Node::pos`
 //! space, *screen* units are canvas-local pixels (`screen = graph * zoom + pan`).
 
-use rawgraph_core::{Edge, End, Graph, ImageId, NodeData, NodeId, NodeKind, ParamKind, Subgraph};
+use rawgraph_core::{export_spec, Edge, End, Graph, ImageId, NodeData, NodeId, NodeKind, ParamKind, Subgraph};
 
 use crate::graph_input::{Interaction, Selection};
 use crate::graph_nav::Nav;
@@ -132,6 +132,22 @@ fn compact(v: f32) -> String {
     }
 }
 
+/// The folder a Source reads or an Export node writes to (its summary line opens it); `None` when
+/// the node has no such folder or it is not set.
+pub fn node_folder(n: &rawgraph_core::Node) -> Option<String> {
+    if n.group().is_some() {
+        return None;
+    }
+    if n.kind.is_source() {
+        return crate::source_controls::folder_of(n).0;
+    }
+    if n.kind == NodeKind::Export {
+        let dir = export_spec(n, ImageId(0)).text.out_dir;
+        return (!dir.trim().is_empty()).then_some(dir);
+    }
+    None
+}
+
 /// One-line parameter summary of a box (like the egui box rows, on one line): a Source shows its
 /// folder, other nodes the first settings that differ from their defaults. Empty when none.
 fn node_summary(n: &rawgraph_core::Node) -> String {
@@ -146,6 +162,12 @@ fn node_summary(n: &rawgraph_core::Node) -> String {
                 t.rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).unwrap_or(t).to_owned()
             }
             _ => "All images".to_owned(),
+        };
+    }
+    if n.kind == NodeKind::Export {
+        return match node_folder(n) {
+            Some(f) => format!("\u{2192} {}", crate::source_controls::folder_name(&f)),
+            None => "No folder".to_owned(),
         };
     }
     n.kind
@@ -258,9 +280,17 @@ pub struct NodeGeom {
     pub out_labels: Vec<String>,
     /// One-line parameter summary (empty: none, no extra height).
     pub summary: String,
+    /// The summary line names a folder (Source / Export) and opens it when clicked on a selected box.
+    pub link: bool,
 }
 
 impl NodeGeom {
+    /// Whether graph point `g` is on the summary line of this box.
+    pub fn on_summary(&self, g: P) -> bool {
+        let top = self.pos[1] + summary_top(self.inputs, self.outputs);
+        g[0] >= self.pos[0] && g[0] <= self.pos[0] + NODE_W && g[1] >= top && g[1] <= top + SUMMARY_H
+    }
+
     pub fn size(&self) -> P {
         node_size(self.inputs, self.outputs, !self.summary.is_empty())
     }
@@ -354,6 +384,7 @@ fn node_geom(graph: &Graph, id: NodeId) -> Option<NodeGeom> {
         in_labels,
         out_labels,
         summary: node_summary(n),
+        link: node_folder(n).is_some(),
     })
 }
 
@@ -388,6 +419,14 @@ impl Geometry {
             })
             .collect();
         geo
+    }
+
+    /// Index (into `nodes`) of the front-most box under screen point `p` when `p` is on its
+    /// clickable folder summary line.
+    pub fn link_at(&self, view: &View, p: P) -> Option<usize> {
+        let g = view.to_graph(p);
+        let i = self.nodes.iter().rposition(|n| n.contains(g))?;
+        (self.nodes[i].link && self.nodes[i].on_summary(g)).then_some(i)
     }
 
     pub fn node(&self, id: NodeId) -> Option<&NodeGeom> {
@@ -821,6 +860,36 @@ pub struct GraphUi {
     pub viewed: Option<NodeId>,
     /// Stored wires on the path into the viewed node: they march, the rest are dim and solid.
     pub active: Vec<Edge>,
+    /// Box whose folder summary line was pressed while it was already selected (a click on it opens the folder).
+    pub link_press: Option<NodeId>,
+}
+
+impl GraphUi {
+    /// A left press (no modifiers): remember the selected box whose folder summary it hit. Call BEFORE
+    /// the press is handled, which selects an unselected box.
+    pub fn link_press(&mut self, p: P, plain_left: bool) {
+        self.link_press = None;
+        if plain_left && !self.inter.pan_key {
+            self.link_press = self.geo.link_at(&self.inter.view, p).map(|i| self.geo.nodes[i].id).filter(|id| self.sel.contains(*id));
+        }
+    }
+
+    /// The release of the left button: the box to open when it ends a click (no drag) on the same
+    /// summary line that was pressed. Call BEFORE the release is handled.
+    pub fn link_release(&mut self, p: P, left: bool) -> Option<NodeId> {
+        let pressed = self.link_press.take()?;
+        let click = matches!(self.inter.drag, crate::graph_input::Drag::Nodes { moved: false, .. });
+        let still = self.geo.link_at(&self.inter.view, p).map(|i| self.geo.nodes[i].id) == Some(pressed);
+        (left && click && still).then_some(pressed)
+    }
+
+    /// Model index of the selected box whose folder summary is under `p` (-1: none; also while dragging).
+    pub fn link_hover(&self, p: P) -> i32 {
+        if !matches!(self.inter.drag, crate::graph_input::Drag::Idle) {
+            return -1;
+        }
+        self.geo.link_at(&self.inter.view, p).filter(|&i| self.sel.contains(self.geo.nodes[i].id)).map_or(-1, |i| i as i32)
+    }
 }
 
 /// What the open right-click menu belongs to (the add-node prompt does not use it).
@@ -865,6 +934,8 @@ pub struct VisNode {
     pub summary_y: f32,
     pub summary_h: f32,
     pub summary_font: f32,
+    /// The summary line is a folder link (shown as one while the node is selected).
+    pub link: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -955,6 +1026,7 @@ impl GraphUi {
                 summary_y: summary_top(n.inputs, n.outputs) * z,
                 summary_h: SUMMARY_H * z,
                 summary_font: (SUMMARY_FONT * z).max(MIN_FONT),
+                link: n.link,
             });
             for (output, labels) in [(false, &n.in_labels), (true, &n.out_labels)] {
                 for (i, label) in labels.iter().enumerate() {
