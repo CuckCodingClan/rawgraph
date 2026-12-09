@@ -919,7 +919,10 @@ fn add_preset_linked(ui: &MainWindow, c: &mut Ctx, preset: graph_view::Preset, a
     }
 }
 
-fn add_group_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>, add: fn(&mut rawgraph_core::Graph, [f32; 2], Option<NodeId>) -> Result<NodeId, String>) {
+/// Adds a built-in group (Grain, Vignette) to a graph at a position and level.
+type AddGroup = fn(&mut rawgraph_core::Graph, [f32; 2], Option<NodeId>) -> Result<NodeId, String>;
+
+fn add_group_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>, add: AddGroup) {
     let level = c.graph.nav.level();
     let pos = [at[0].round(), at[1].round()];
     match c.app.edit_graph(|g| {
