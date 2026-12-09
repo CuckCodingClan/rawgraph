@@ -378,7 +378,7 @@ export component ScopesPanel inherits Rectangle {
                 padding: 4px;
                 spacing: 4px;
                 Pill {
-                    label: (ScopesState.show-readout ? "✓ " : "  ") + "Clip + saturation readout";
+                    label: "Clip + saturation readout";
                     active: ScopesState.show-readout;
                     clicked => { ScopesState.set-readout(!ScopesState.show-readout); panel-popup.close(); }
                 }

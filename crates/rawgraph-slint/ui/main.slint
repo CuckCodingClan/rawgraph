@@ -51,6 +51,9 @@ export component MainWindow inherits Window {
     // Frameless main window: our top bar is the caption (ui/titlebar.slint, src/titlebar.rs).
     no-frame: true;
     title: root.window-title;
+    // Taskbar / Alt+Tab / window-manager icon (assets/branding/README.md). The .exe file icon in
+    // Explorer comes from the Windows resource that build.rs links in.
+    icon: @image-url("../../../assets/branding/rawgraph.svg");
     preferred-width: 1400px;
     preferred-height: 860px;
     background: Theme.bg;
