@@ -26,6 +26,7 @@ mod export_nodes;
 mod drop_ghost;
 mod file_drop;
 mod folder_sync;
+mod frames;
 mod gallery;
 mod gallery_glue;
 mod gpu;
