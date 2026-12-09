@@ -22,7 +22,7 @@ MakerNotes and other undefined binary blobs are reported as present but not deco
 
 ## Gallery thumbnails
 
-The gallery keeps filenames, ratings and flag badges visible. Capture details such as ISO, shutter and aperture are in the **Metadata** panel. In the gallery filter row, the arrow changes sort direction and the circular arrow clears filters without changing the sort; hover either icon for its action.
+The gallery keeps filenames, ratings and flag badges visible. Capture details such as ISO, shutter and aperture are in the **Metadata** panel. In the gallery filter row, the arrow changes sort direction and the circular arrow clears filters without changing the sort; hover either icon for its action. **Filter by name** keeps the images whose file name contains the typed text (any case). **ISO min** / **ISO max** keep the images whose ISO lies in that range (bounds included); an image without a recorded ISO is hidden while a bound is set, and a field that is empty or not a number sets no bound. Clear filters empties these fields too.
 
 Each tile uses the Primary viewer's stage and display settings, but renders its
 own photo even when the Primary viewer pins a different photo. Group edits update
@@ -41,11 +41,19 @@ decode. Thumbnails stored in the disk cache before this change are not read any 
 (the cache key carries a colour version) and are regenerated. The tile retains its last picture while rendering. Depth Map, Pixel Sort and stages measured as slow defer
 updates during a drag; a small amber dot means the picture is stale.
 
-**View → Editable thumbnail cache** controls the persistent disk budget (default
-**8 GiB**, oldest access evicted first). Set it to zero to keep editable bases in
-memory only. These small scene-linear bases are separate from embedded JPEGs and
-are reused when you change nodes or settings. Reduced-resolution effects can
-look different from a full viewer proxy or export.
+**View → Settings → Editable thumbnail cache** sets the disk budget of the edited
+gallery tiles (default **8 GiB**, least recently used removed first; stored in
+`cache/thumbs/edited` next to the library). Set it to 0 to keep them in memory
+only: the stored tiles are removed and edited tiles are rendered again after every
+start. This cache is separate from the camera-preview thumbnail cache (**Thumbnail
+cache on disk**). Reduced-resolution effects can look different from a full
+viewer proxy or export.
+
+**View → Settings → Preview size** (1280, 1920, 2560 or 3840 px on the long edge,
+default 2560) is the size of the picture the viewer, the scopes and the neighbour
+prefetch work on. A change takes effect at once: the decoded pictures are dropped,
+the shown image is rendered again and the neighbours are decoded again at the new
+size. Zooming in past the preview still loads more detail.
 
 ## Timeline
 
@@ -246,7 +254,11 @@ The **Frequency** scope (pane selector: *Freq*) measures how much fine detail an
 - **Over-sharpening:** a bump in the curve just before the resolution marker, higher than the trend towards it, is sharpening halos; a curve that rises towards the right is noise or aliasing.
 - **2D spectrum** (*View: 2D*): the same analysis as a greyscale picture with zero frequency in the centre, brightness = log amplitude between the 2nd and 99.8th percentile. Bright stripes through the centre mean motion or directional blur (perpendicular to the blur); a regular grid of dots at 8 or 16 pixel spacing means JPEG blocks; isolated bright spikes mean pattern noise or moiré.
 
-The measure is relative to the analysed picture, which is the preview (2560 px on the long side by default), not the full-resolution file: "measured at 2560×1707" is shown under the curve. A larger preview size resolves finer detail, and a 2× smaller picture reads twice the resolution percentage for the same real detail.
+**Sampling and stale scopes.** Next to the layout buttons the scopes say how many pixels they analysed ("scopes: all pixels", "scopes: every 2nd pixel", "every 4th": the working resolution Full / Half / Quarter of the scopes menu; hover for details). While the viewer moves to another image and its picture is not ready yet, the scopes are dimmed with "Scopes of the last image shown" until the new picture's scopes arrive.
+
+**Status bar.** After each frame the status bar shows "cache N hits / M misses": how many decoded pictures the frame took from memory and how many it decoded from the file (shown when the frame needed any). While a workspace window sits on the primary display because its display is gone, an amber "display missing" note stays in the status bar; hover it for the windows concerned.
+
+The measure is relative to the analysed picture, which is the preview (2560 px on the long side by default, see Settings → Preview size), not the full-resolution file: "measured at 2560×1707" is shown under the curve. A larger preview size resolves finer detail, and a 2× smaller picture reads twice the resolution percentage for the same real detail.
 
 ## Clean feed
 
