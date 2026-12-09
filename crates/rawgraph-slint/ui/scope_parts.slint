@@ -58,6 +58,11 @@ export global ScopesState {
     in property <int> rows: 2;
     in property <int> focus: 0;
     in property <bool> show-readout: true;
+    // The scopes belong to an image the viewer no longer shows: dimmed with a note (src/scopes/bind.rs).
+    in property <bool> stale;
+    // "scopes: every 2nd pixel" / "scopes: all pixels" (empty before the first analysis) and its tooltip.
+    in property <string> step-text;
+    in property <string> step-tip;
     // Working resolution: 0 full, 1 half, 2 quarter.
     in property <int> resolution: 1;
     callback set-resolution(int);

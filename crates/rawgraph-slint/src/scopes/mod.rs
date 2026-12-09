@@ -18,7 +18,7 @@ mod raster;
 mod sched;
 mod view;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -28,9 +28,40 @@ use rawgraph_scopes::DisplayImage;
 use layout::{Panel, Resolution};
 use sched::{Poll, Scheduler};
 
-pub use bind::{init, set_resample_hook};
+pub use bind::{init, refresh_status, set_resample_hook};
 
 static LAST_MS: AtomicU32 = AtomicU32::new(0);
+/// Pixel step of the last analysis (the working resolution); 0 before the first one.
+static LAST_STEP: AtomicUsize = AtomicUsize::new(0);
+
+/// Pixel step the shown scopes were analysed with (1 = every pixel); 0 before the first analysis.
+pub fn last_step() -> usize {
+    LAST_STEP.load(Ordering::Relaxed)
+}
+
+/// "scopes: all pixels" / "scopes: every 2nd pixel" / "scopes: every 4th pixel"; empty before the first analysis.
+pub fn step_label(step: usize) -> String {
+    match step {
+        0 => String::new(),
+        1 => "scopes: all pixels".to_owned(),
+        2 => "scopes: every 2nd pixel".to_owned(),
+        3 => "scopes: every 3rd pixel".to_owned(),
+        n => format!("scopes: every {n}th pixel"),
+    }
+}
+
+/// Tooltip of the sampling label.
+pub const STEP_TIP: &str = "The scopes analyse the picture at the working resolution set in the scopes menu (Full = every pixel, Half = every 2nd, Quarter = every 4th). A visible Frequency scope always measures every pixel.";
+
+/// Text over dimmed scopes that belong to an image the viewer no longer shows.
+pub const STALE_TEXT: &str = "Scopes of the last image shown";
+
+/// The scopes show another image than the viewer: `scoped` is the image of the last frame the
+/// scopes analysed, `shown` the one the viewer wants now. Nothing analysed yet, or no image in the
+/// viewer, is not stale.
+pub fn is_stale(scoped: Option<u64>, shown: Option<u64>) -> bool {
+    scoped.is_some() && shown.is_some() && scoped != shown
+}
 
 /// Milliseconds the scope thread needed for its last analysis (status bar); 0 before the first one.
 pub fn last_ms() -> u32 {
@@ -117,6 +148,7 @@ fn spawn_thread(shared: Arc<Shared>, deliver: impl Fn(view::Frame) + Send + 'sta
                         // Every pane analyses at the working resolution, whatever the readback step.
                         let prepared = analyze_panes_at(&item.image, &panel.prepare_settings(panel.step()), item.step);
                         LAST_MS.store(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32, Ordering::Relaxed);
+                        LAST_STEP.store(panel.step().max(1), Ordering::Relaxed);
                         deliver(view::frame_from(&panel, &prepared));
                         cached = Some((panel.clone(), prepared));
                         inner = shared.lock();
@@ -131,4 +163,26 @@ fn spawn_thread(shared: Arc<Shared>, deliver: impl Fn(view::Frame) + Send + 'sta
             }
         })
         .expect("spawn scopes thread");
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn sampling_labels_like_the_egui_app() {
+        assert_eq!(step_label(0), "");
+        assert_eq!(step_label(1), "scopes: all pixels");
+        assert_eq!(step_label(2), "scopes: every 2nd pixel");
+        assert_eq!(step_label(4), "scopes: every 4th pixel");
+        assert_eq!(step_label(3), "scopes: every 3rd pixel");
+    }
+
+    #[test]
+    fn scopes_of_another_image_are_stale() {
+        assert!(!is_stale(None, Some(1)), "nothing analysed yet");
+        assert!(!is_stale(Some(1), Some(1)));
+        assert!(is_stale(Some(1), Some(2)), "the viewer moved on");
+        assert!(!is_stale(Some(1), None), "the viewer shows nothing: nothing to compare with");
+    }
 }

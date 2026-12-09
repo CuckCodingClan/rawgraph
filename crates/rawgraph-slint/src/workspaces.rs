@@ -510,6 +510,9 @@ fn mirror_scopes(main: &MainWindow, win: &ScopesWin, full: bool) {
     b.set_show_readout(a.get_show_readout());
     b.set_readout(a.get_readout());
     b.set_spans(a.get_spans());
+    b.set_stale(a.get_stale());
+    b.set_step_text(a.get_step_text());
+    b.set_step_tip(a.get_step_tip());
     // Repeat what the window measured (the docked panel is hidden and reports an empty area).
     if let Some((w, h)) = win.area.get() {
         a.invoke_set_area(w, h);
@@ -1298,6 +1301,16 @@ fn wire_dialogs(state: &State, ui: &MainWindow) {
 
 fn active_state() -> Option<State> {
     ACTIVE.with(|a| a.borrow().as_ref().and_then(RcWeak::upgrade))
+}
+
+/// Labels of the open windows that sit on the primary display because their display is missing
+/// (status bar "display missing"). Empty when there is none or the state is busy.
+pub fn missing_display_windows() -> Vec<&'static str> {
+    let Some(state) = active_state() else { return Vec::new() };
+    let Ok(s) = state.try_borrow() else { return Vec::new() };
+    // Bound first: an iterator borrowing `s` in the tail expression would outlive it (E0597).
+    let names: Vec<&'static str> = WindowRole::ALL.into_iter().filter(|r| is_open(&s, *r) && s.intent.in_fallback(*r)).map(WindowRole::label).collect();
+    names
 }
 
 /// Display occupied by the fullscreen detached viewer, if any.
