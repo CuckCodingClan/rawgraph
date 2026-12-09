@@ -133,6 +133,9 @@ fn push_view(ui: &MainWindow, v: &gallery::View) {
     g.set_flash(v.flash);
     g.set_sort(v.sort);
     g.set_descending(v.descending);
+    g.set_name_text(v.text.as_str().into());
+    g.set_iso_min(v.iso_min.as_str().into());
+    g.set_iso_max(v.iso_max.as_str().into());
 }
 
 /// The keyword list of the filter popup; rows are updated in place when the list is unchanged.
@@ -277,6 +280,9 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             v.flash = g.get_flash();
             v.sort = g.get_sort();
             v.descending = g.get_descending();
+            v.text = g.get_name_text().to_string();
+            v.iso_min = g.get_iso_min().to_string();
+            v.iso_max = g.get_iso_max().to_string();
             crate::refresh_gallery(&ui, &mut c);
         }
     });

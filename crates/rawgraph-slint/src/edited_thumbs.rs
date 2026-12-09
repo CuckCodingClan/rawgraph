@@ -1,9 +1,9 @@
 //! Background generation of EDITED gallery thumbnails (GitHub #87). The camera preview stays the
 //! instant placeholder; this service renders every gallery row through the graph up to the viewed
-//! node at thumbnail size, visible rows first, on low-priority workers, and keeps each result in the
-//! shared `ThumbCache` under a key made from a signature of the graph (so reopening a project shows
-//! the edited tiles at once). The cache holds
-//! the finished tile, not the linear base.
+//! node at thumbnail size, visible rows first, on low-priority workers, and keeps each result in its
+//! own `ThumbCache` (`cache/thumbs/edited`, budget: Settings > Editable thumbnail cache, 0 = memory
+//! only) under a key made from a signature of the graph (so reopening a project shows the edited
+//! tiles at once). The cache holds the finished tile, not the linear base.
 //!
 //! Rules: nothing here touches the UI (results go out through `Deliver`; the glue in
 //! `gallery_glue.rs` hops them to the UI thread and re-checks the project and plan generation);
@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 use rawgraph_core::{Graph, ImageId, NodeId, NodeKind};
@@ -36,6 +36,27 @@ const BUSY_POLL: Duration = Duration::from_millis(40);
 const BUSY_LIMIT: Duration = Duration::from_secs(20);
 /// Cache entry written last per image id: `(content hash, size slot)`.
 type LastKeys = Mutex<HashMap<u64, (String, u32)>>;
+
+/// The disk cache of the edited tiles (Settings > Editable thumbnail cache); `None` until the
+/// settings opened it. A budget of 0 keeps it empty: tiles then live only in the gallery's memory.
+static DISK: RwLock<Option<Arc<ThumbCache>>> = RwLock::new(None);
+
+/// Opens the edited-tile cache in `dir` or changes its budget (`bytes`, 0 = memory only: every
+/// stored tile is removed and nothing new is written). Reads the disk: call it off the UI thread.
+pub fn set_disk_budget(dir: &std::path::Path, bytes: u64) {
+    let mut disk = DISK.write().unwrap_or_else(PoisonError::into_inner);
+    match disk.as_ref() {
+        Some(cache) => cache.set_budget(bytes),
+        None => match ThumbCache::new(dir, bytes) {
+            Ok(cache) => *disk = Some(Arc::new(cache)),
+            Err(e) => eprintln!("edited thumbnail cache: {e}"),
+        },
+    }
+}
+
+fn disk_cache() -> Option<Arc<ThumbCache>> {
+    DISK.read().unwrap_or_else(PoisonError::into_inner).clone()
+}
 
 /// Why a graph is not rendered in the background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -316,12 +337,14 @@ impl Service {
         Self { shared }
     }
 
-    /// The real service: `thumbs::render_graph_thumbs` on the project provider.
-    pub fn real(generation: Arc<AtomicU64>, cache: Option<Arc<ThumbCache>>, provider: Arc<crate::provider::Provider>, busy: Arc<AtomicBool>, deliver: Deliver) -> Self {
+    /// The real service: `thumbs::render_graph_thumbs` on the project provider. The tiles go to the
+    /// edited-tile cache of [`set_disk_budget`], not to `_shared` (the camera-preview cache): their
+    /// budget is a setting of its own.
+    pub fn real(generation: Arc<AtomicU64>, _shared: Option<Arc<ThumbCache>>, provider: Arc<crate::provider::Provider>, busy: Arc<AtomicBool>, deliver: Deliver) -> Self {
         let render: RenderFn = Arc::new(move |graph, node, ids, cancelled, emit| {
             thumbs::render_graph_thumbs(graph, node, ids, provider.clone(), cancelled, emit);
         });
-        Self::new(thumbs::worker_count(), generation, cache, render, busy, deliver)
+        Self::new(thumbs::worker_count(), generation, None, render, busy, deliver)
     }
 
     /// Replaces the plan (running work stops at the next image). `Err` when the graph is not
@@ -427,7 +450,9 @@ fn store(cache: Option<&ThumbCache>, job: &EditedJob, sig: u64, tile: &Rgba, las
 
 fn run(env: &Env, w: &Work) {
     let cancelled = || env.shared.generation.load(Ordering::SeqCst) != w.generation || env.shared.shutdown.load(Ordering::SeqCst);
-    let cache = env.cache.as_deref();
+    // A cache given to the service (tests) wins; else the edited-tile cache once the settings opened it.
+    let disk = env.cache.clone().or_else(disk_cache);
+    let cache = disk.as_deref();
     let mut misses: Vec<(EditedJob, u64)> = Vec::new();
     for job in &w.batch {
         if cancelled() {
@@ -694,6 +719,28 @@ mod tests {
         let nameless = EditedJob { hash: String::new(), ..j };
         store(Some(&cache), &nameless, 9, &tile, &last);
         assert!(cached(Some(&cache), "", 9).is_none());
+    }
+
+    #[test]
+    fn the_edited_cache_budget_evicts_the_oldest_and_zero_keeps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let tile: Rgba = (16, 16, (0..16 * 16 * 4).map(|i| (i * 7 % 251) as u8).collect());
+        let one = thumbs::encode_jpeg(16, 16, &tile.2).unwrap().len() as u64;
+        let cache = ThumbCache::new(dir.path(), one * 2 + one / 2).unwrap();
+        let last = Mutex::new(HashMap::new());
+        for (n, hash) in ["aa01", "aa02", "aa03"].iter().enumerate() {
+            let j = EditedJob { index: n, id: ImageId(n as u64 + 1), hash: (*hash).into() };
+            store(Some(&cache), &j, 5, &tile, &last);
+            // Distinct modification times: the oldest is the first one written.
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(cached(Some(&cache), "aa01", 5).is_none(), "over the budget: the least recently used goes");
+        assert!(cached(Some(&cache), "aa03", 5).is_some());
+        cache.set_budget(0);
+        assert_eq!(cache.total_bytes(), 0, "0 = memory only: the stored tiles are removed");
+        let j = EditedJob { index: 0, id: ImageId(9), hash: "bb01".into() };
+        store(Some(&cache), &j, 5, &tile, &last);
+        assert!(cached(Some(&cache), "bb01", 5).is_none(), "and nothing new is written");
     }
 
     #[test]

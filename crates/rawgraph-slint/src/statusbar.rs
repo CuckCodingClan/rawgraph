@@ -72,6 +72,25 @@ pub fn scope_text(ms: u32) -> String {
     if ms == 0 { String::new() } else { format!("scopes {ms} ms") }
 }
 
+/// "cache 3 hits / 1 misses": the decoded-picture lookups between two delivered frames (`now` minus
+/// `before`, both running totals of `Provider::cache_counts`); empty when the frame needed none.
+pub fn cache_text(before: (u64, u64), now: (u64, u64)) -> String {
+    let (hits, misses) = (now.0.saturating_sub(before.0), now.1.saturating_sub(before.1));
+    if hits == 0 && misses == 0 { String::new() } else { format!("cache {hits} hits / {misses} misses") }
+}
+
+pub const CACHE_TIP: &str = "Decoded pictures this frame needed: hits came from memory, misses were decoded from the file (at the Preview size of View > Settings).";
+
+/// The persistent note while windows sit on the primary display because their display is gone:
+/// (label, tooltip); `None` when every window is where it belongs.
+pub fn display_note(windows: &[&str]) -> Option<(String, String)> {
+    if windows.is_empty() {
+        return None;
+    }
+    let tip = format!("{} on the primary display (display missing). The windows return to their displays when these are connected again.", windows.join(", "));
+    Some(("display missing".to_owned(), tip))
+}
+
 /// 12345 -> "12,345"
 pub fn with_thousands(n: usize) -> String {
     let digits = n.to_string();
@@ -179,6 +198,9 @@ struct State {
     /// (project, edit counter) of the last graph validation, and its first problem.
     validated: Option<(Option<String>, u64)>,
     issue: Option<String>,
+    /// Provider whose cache lookups the frame line counts, and its totals at the last frame.
+    provider: Option<std::sync::Arc<crate::provider::Provider>>,
+    counts: (u64, u64),
 }
 
 thread_local! {
@@ -194,6 +216,14 @@ pub fn frame_done(ui: &MainWindow, width: u32, height: u32, path: Path, ms: u128
     s.set_path_tip(label.tip.into());
     s.set_path_kind(label.kind);
     s.set_eval_text(eval_with_codec(ms, codec).into());
+    let cache = STATE.with(|st| {
+        let mut st = st.borrow_mut();
+        let now = st.provider.as_ref().map(|p| p.cache_counts())?;
+        let text = cache_text(st.counts, now);
+        st.counts = now;
+        Some(text)
+    });
+    s.set_cache_text(cache.unwrap_or_default().into());
 }
 
 /// The viewer shows another picture or none: size, path and time of the old one no longer apply.
@@ -204,11 +234,19 @@ pub fn frame_cleared(ui: &MainWindow) {
     s.set_path_tip(SharedString::default());
     s.set_path_kind(0);
     s.set_eval_text(SharedString::default());
+    s.set_cache_text(SharedString::default());
 }
 
 pub fn install(ui: &MainWindow, ctx: &Shared) {
     let progress = ctx.borrow().folder_sync.progress.clone();
+    let provider = ctx.borrow().provider.clone();
+    STATE.with(|st| {
+        let mut st = st.borrow_mut();
+        st.counts = provider.cache_counts();
+        st.provider = Some(provider);
+    });
     let s = ui.global::<StatusState>();
+    s.set_cache_tip(CACHE_TIP.into());
     s.on_cancel_scan(move || progress.cancel());
     // Build identity: title bar, status bar (click opens About).
     ui.set_window_title(format!("RawGraph {}", crate::build_info::short()).into());
@@ -298,6 +336,17 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
     s.set_save_tip(save_tip(last, c.app.dirty, c.app.live_enabled).into());
     let scopes = if ui.get_show_scopes() { scope_text(crate::scopes::last_ms()) } else { String::new() };
     s.set_scope_text(scopes.into());
+
+    let (note, tip) = display_note(&crate::workspaces::missing_display_windows()).unwrap_or_default();
+    if s.get_display_text().as_str() != note {
+        s.set_display_text(note.into());
+        s.set_display_tip(tip.into());
+    }
+
+    // Scopes: dimmed while they belong to another image than the viewer's; sampling label.
+    // The selected image is enough here (cheap): only a change of it can leave the scopes behind.
+    let wanted = c.app.node.and(c.app.image).map(|id| id.0);
+    crate::scopes::refresh_status(ui, wanted, c.renderer.pending());
 }
 
 #[cfg(test)]
@@ -325,6 +374,21 @@ mod tests {
         assert!(path_label(Path::Cpu, None, false, false).tip.contains("software backend"));
         let plain = path_label(Path::Cpu, None, false, true);
         assert_eq!((plain.text.as_str(), plain.kind), ("CPU", 2));
+    }
+
+    #[test]
+    fn cache_counts_are_per_frame() {
+        assert_eq!(cache_text((10, 4), (13, 5)), "cache 3 hits / 1 misses");
+        assert_eq!(cache_text((10, 4), (10, 4)), "", "a frame that needed no decoded picture");
+        assert_eq!(cache_text((10, 4), (0, 0)), "", "never negative");
+    }
+
+    #[test]
+    fn display_missing_note_names_the_windows() {
+        assert_eq!(display_note(&[]), None);
+        let (text, tip) = display_note(&["Viewer", "Scopes"]).unwrap();
+        assert_eq!(text, "display missing");
+        assert!(tip.starts_with("Viewer, Scopes on the primary display (display missing).") && tip.contains("connected again"), "{tip}");
     }
 
     #[test]

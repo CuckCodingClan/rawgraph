@@ -1,7 +1,6 @@
 //! Settings window state (View > Settings…): what is persisted (`settings.json` next to the library), what it
-//! drives, and the glue to `SettingsState` (ui/settings.slint). Options without an effect in the
-//! Slint app are shown disabled by the window; they are not stored here.
-//! Never does disk work beyond the small settings file; the thumbnail cache trim runs on its own thread.
+//! drives, and the glue to `SettingsState` (ui/settings.slint).
+//! Never does disk work beyond the small settings file; the thumbnail cache trims run on their own threads.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -18,10 +17,33 @@ use crate::{MainWindow, SettingsState, Shared};
 pub const MAX_GIB: u32 = 128;
 /// Same as `thumbs::CACHE_BUDGET` (1 GiB), the size the cache had before this setting existed.
 pub const DEFAULT_GIB: u32 = 1;
-/// Shown (disabled) for the "Editable thumbnail cache" option, which is not implemented yet.
-const EGUI_EDITABLE_GIB: i32 = 8;
-/// Index of 2560 px in the (disabled) preview size selector: the long edge the Slint proxy decodes to.
-const PREVIEW_INDEX: i32 = 2;
+/// Disk budget of the edited gallery thumbnails (the egui app's default for its editable cache).
+pub const DEFAULT_EDITABLE_GIB: u32 = 8;
+
+/// Index of `size` in the Preview size selector (`provider::PREVIEW_SIZES`); an unknown size shows the nearest.
+pub fn preview_index(size: u32) -> i32 {
+    let size = crate::provider::snap_preview_size(size);
+    crate::provider::PREVIEW_SIZES.iter().position(|s| *s == size).unwrap_or(2) as i32
+}
+
+/// Long edge of the selector entry `index` (out of range: the default proxy size).
+pub fn preview_of_index(index: i32) -> u32 {
+    usize::try_from(index).ok().and_then(|i| crate::provider::PREVIEW_SIZES.get(i)).copied().unwrap_or(crate::provider::PROXY)
+}
+
+/// Bytes of the edited-thumbnail disk budget; 0 = memory only (nothing is written).
+pub fn editable_bytes(gib: u32) -> u64 {
+    u64::from(gib.min(MAX_GIB)) << 30
+}
+
+/// Hint line of the edited-thumbnail cache.
+pub fn editable_hint(gib: u32) -> &'static str {
+    if gib == 0 {
+        "0 = memory only: edited gallery thumbnails are made again after every start."
+    } else {
+        "Edited gallery thumbnails kept between sessions (0 = memory only); the least recently used are removed above this size."
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -29,6 +51,10 @@ pub struct Settings {
     pub cpu_only: bool,
     /// Thumbnail cache on disk, GiB.
     pub thumb_gib: u32,
+    /// Long edge of the viewer proxy, one of `provider::PREVIEW_SIZES`.
+    pub preview: u32,
+    /// Disk budget of the edited gallery thumbnails, GiB; 0 = memory only.
+    pub editable_gib: u32,
     pub live_save: bool,
     pub always_rewrite: bool,
     /// View tone: 0 Clip, 1 Soft highlights, 2 ACES 2.0. Session only, never written.
@@ -37,7 +63,15 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { cpu_only: false, thumb_gib: DEFAULT_GIB, live_save: true, always_rewrite: false, tone: crate::render::TONE_ACES }
+        Self {
+            cpu_only: false,
+            thumb_gib: DEFAULT_GIB,
+            preview: crate::provider::PROXY,
+            editable_gib: DEFAULT_EDITABLE_GIB,
+            live_save: true,
+            always_rewrite: false,
+            tone: crate::render::TONE_ACES,
+        }
     }
 }
 
@@ -56,6 +90,12 @@ impl Settings {
         if let Some(g) = map.get("thumb_cache_gib").and_then(Value::as_u64) {
             s.thumb_gib = g.clamp(1, u64::from(MAX_GIB)) as u32;
         }
+        if let Some(n) = map.get("preview_size").and_then(Value::as_u64) {
+            s.preview = crate::provider::snap_preview_size(n.min(u64::from(u32::MAX)) as u32);
+        }
+        if let Some(g) = map.get("editable_thumb_gib").and_then(Value::as_u64) {
+            s.editable_gib = g.min(u64::from(MAX_GIB)) as u32;
+        }
         if let Some(b) = map.get("live_save").and_then(Value::as_bool) {
             s.live_save = b;
         }
@@ -70,6 +110,8 @@ impl Settings {
         let v = serde_json::json!({
             "renderer": renderer,
             "thumb_cache_gib": self.thumb_gib,
+            "preview_size": self.preview,
+            "editable_thumb_gib": self.editable_gib,
             "live_save": self.live_save,
             "always_rewrite": self.always_rewrite,
         });
@@ -93,6 +135,8 @@ struct Env {
     settings: RefCell<Settings>,
     file: PathBuf,
     cache: Option<Arc<ThumbCache>>,
+    /// Folder of the edited-thumbnail cache.
+    edited_dir: PathBuf,
 }
 
 /// Shows `s` in the window.
@@ -101,9 +145,10 @@ fn push(ui: &MainWindow, s: &Settings) {
     w.set_tone(i32::from(s.tone));
     w.set_renderer(i32::from(s.cpu_only));
     w.set_gpu_available(crate::render::gpu_present());
-    w.set_preview_index(PREVIEW_INDEX);
+    w.set_preview_index(preview_index(s.preview));
     w.set_thumb_gib(s.thumb_gib as i32);
-    w.set_editable_gib(EGUI_EDITABLE_GIB);
+    w.set_editable_gib(s.editable_gib as i32);
+    w.set_editable_hint(editable_hint(s.editable_gib).into());
     w.set_live_save(s.live_save);
     w.set_always_rewrite(s.always_rewrite);
 }
@@ -130,9 +175,19 @@ fn apply(env: &Env, before: Option<&Settings>, now: &Settings) {
             let _ = std::thread::Builder::new().name("rawgraph-thumb-budget".into()).spawn(move || cache.set_budget(bytes));
         }
     }
+    if differs(|a, b| a.editable_gib != b.editable_gib) {
+        // Opening the folder and trimming read the disk: off the UI thread.
+        let (dir, bytes) = (env.edited_dir.clone(), editable_bytes(now.editable_gib));
+        let _ = std::thread::Builder::new().name("rawgraph-edited-budget".into()).spawn(move || crate::edited_thumbs::set_disk_budget(&dir, bytes));
+    }
     if let Ok(mut c) = env.ctx.try_borrow_mut() {
         if differs(|a, b| a.live_save != b.live_save) {
             c.app.live_enabled = now.live_save;
+        }
+        // A new size drops the decoded proxies and moves the file revision: the viewer renders again
+        // and the prefetcher decodes the neighbours at the new size on the next rest.
+        if differs(|a, b| a.preview != b.preview) && c.provider.set_preview_size(now.preview) {
+            rerender = true;
         }
         // At start-up the first project is not open yet: nothing to render.
         if rerender && before.is_some() {
@@ -162,7 +217,8 @@ fn update(env: &Env, f: impl FnOnce(&mut Settings)) {
 pub fn install(ui: &MainWindow, ctx: &Shared, path: &Path, cache: Option<Arc<ThumbCache>>) {
     let file = path.with_file_name("settings.json");
     let settings = Settings::load(&file);
-    let env = Rc::new(Env { ctx: ctx.clone(), weak: ui.as_weak(), settings: RefCell::new(settings.clone()), file, cache });
+    let edited_dir = crate::app::thumbs_dir(path).join("edited");
+    let env = Rc::new(Env { ctx: ctx.clone(), weak: ui.as_weak(), settings: RefCell::new(settings.clone()), file, cache, edited_dir });
     apply(&env, None, &settings);
     push(ui, &settings);
     let w = ui.global::<SettingsState>();
@@ -177,6 +233,14 @@ pub fn install(ui: &MainWindow, ctx: &Shared, path: &Path, cache: Option<Arc<Thu
     w.on_set_thumb_gib({
         let env = env.clone();
         move |n| update(&env, |s| s.thumb_gib = n.clamp(1, MAX_GIB as i32) as u32)
+    });
+    w.on_set_preview_index({
+        let env = env.clone();
+        move |i| update(&env, |s| s.preview = preview_of_index(i))
+    });
+    w.on_set_editable_gib({
+        let env = env.clone();
+        move |n| update(&env, |s| s.editable_gib = n.clamp(0, MAX_GIB as i32) as u32)
     });
     w.on_set_live_save({
         let env = env.clone();
@@ -195,12 +259,13 @@ mod tests {
         assert!(!s.cpu_only && s.live_save && !s.always_rewrite);
         assert_eq!(s.thumb_gib, 1);
         assert_eq!(s.tone, 2, "ACES 2.0 like the egui session default");
+        assert_eq!((s.preview, s.editable_gib), (2560, 8));
         assert_eq!(gib_bytes(s.thumb_gib), crate::thumbs::CACHE_BUDGET, "unchanged cache size until the user changes it");
     }
 
     #[test]
     fn round_trips_and_never_writes_the_session_tone() {
-        let s = Settings { cpu_only: true, thumb_gib: 16, live_save: false, always_rewrite: true, tone: 0 };
+        let s = Settings { cpu_only: true, thumb_gib: 16, preview: 3840, editable_gib: 0, live_save: false, always_rewrite: true, tone: 0 };
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back, Settings { tone: Settings::default().tone, ..s });
         assert!(!s.to_json().contains("tone"));
@@ -221,6 +286,28 @@ mod tests {
         assert_eq!(Settings::from_json(r#"{"thumb_cache_gib": 100000}"#).thumb_gib, MAX_GIB);
         assert_eq!(gib_bytes(0), 1 << 30);
         assert_eq!(gib_bytes(2), 2 << 30);
+    }
+
+    #[test]
+    fn preview_size_maps_to_the_selector_and_snaps() {
+        let sizes: Vec<u32> = (0..4).map(preview_of_index).collect();
+        assert_eq!(sizes, vec![1280, 1920, 2560, 3840]);
+        for (i, s) in sizes.iter().enumerate() {
+            assert_eq!(preview_index(*s), i as i32);
+        }
+        assert_eq!((preview_of_index(-1), preview_of_index(9)), (2560, 2560));
+        assert_eq!(preview_index(2000), 1, "an unknown size shows the nearest");
+        assert_eq!(Settings::from_json(r#"{"preview_size": 1900}"#).preview, 1920);
+        assert_eq!(Settings::from_json(r#"{"preview_size": "big"}"#).preview, 2560);
+    }
+
+    #[test]
+    fn editable_cache_allows_zero_and_is_clamped() {
+        assert_eq!(Settings::from_json(r#"{"editable_thumb_gib": 0}"#).editable_gib, 0, "0 = memory only");
+        assert_eq!(Settings::from_json(r#"{"editable_thumb_gib": 9999}"#).editable_gib, MAX_GIB);
+        assert_eq!((editable_bytes(0), editable_bytes(3)), (0, 3 << 30));
+        assert!(editable_hint(0).starts_with("0 = memory only"));
+        assert!(editable_hint(4).contains("between sessions"));
     }
 
     #[test]
