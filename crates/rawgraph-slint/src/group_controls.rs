@@ -74,6 +74,9 @@ pub struct GroupRow {
     pub input: i32,
     /// Name of that slider.
     pub slider: Option<String>,
+    /// The published entry when this row is a mapped control (own range, fan-out): edits go through
+    /// `Graph::set_published_value` instead of one parameter.
+    pub mapped: Option<rawgraph_core::graph::Published>,
 }
 
 /// The flat row list of group `group` for `image`. A closed section keeps only its header.
@@ -92,7 +95,7 @@ pub fn rows_resolved(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi, res
         let Some(stored) = g.node(p.node) else { continue };
         let resolved = resolve(p.node);
         let node = resolved.as_ref().unwrap_or(stored);
-        let row = |kind, label: &str, open, param| GroupRow { kind, label: label.to_owned(), open, bypassed: g.is_bypassed(p.node), node: p.node, published: i, param, input: -1, slider: None };
+        let row = |kind, label: &str, open, param| GroupRow { kind, label: label.to_owned(), open, bypassed: g.is_bypassed(p.node), node: p.node, published: i, param, input: -1, slider: None, mapped: None };
         if edit {
             let mut entry = row(Kind::Edit, &p.label, true, None);
             if let Some(name) = &p.param {
@@ -133,12 +136,34 @@ pub fn rows_resolved(g: &Graph, group: NodeId, image: ImageId, ui: &GroupUi, res
             }
             Some(name) => {
                 if let Some(s) = node.param_spec(name) {
-                    out.push(row(Kind::Param, &p.label, true, Some(param_row(node, s, image, Some(p.label.as_str())))));
+                    let mut pr = param_row(node, s, image, Some(p.label.as_str()));
+                    let mut r = row(Kind::Param, &p.label, true, None);
+                    if p.is_mapped() {
+                        mapped_row(g, p, image, &mut pr);
+                        r.mapped = Some(p.clone());
+                    }
+                    r.param = Some(pr);
+                    out.push(r);
                 }
             }
         }
     }
     out
+}
+
+/// A mapped published control shows its own range and value (read back from the targets); unit
+/// and display scale of the primary target do not apply to it.
+fn mapped_row(g: &Graph, p: &rawgraph_core::graph::Published, image: ImageId, pr: &mut ParamRow) {
+    if let Some((lo, hi, def)) = g.published_range(p) {
+        (pr.min, pr.max, pr.default) = (lo, hi, def);
+    }
+    if let Some(v) = g.published_value(p, image) {
+        pr.value = v;
+    }
+    pr.scale = 1.0;
+    pr.unit = "";
+    pr.logarithmic = false;
+    pr.text = crate::controls::format_value_for(pr.value, pr.unit);
 }
 
 /// -1 when `param` of `node` takes no intensity input, else 1 when the group has one for it, 0 when not.
@@ -153,6 +178,9 @@ fn input_state(g: &Graph, group: NodeId, node: NodeId, param: &str) -> i32 {
 /// (All mode: every image; Individual: `image` only). False when the row is no parameter.
 pub fn set_row(g: &mut Graph, row: &GroupRow, image: ImageId, shown: f32) -> bool {
     let Some(pr) = &row.param else { return false };
+    if let Some(p) = &row.mapped {
+        return g.set_published_value(p, image, shown);
+    }
     let scale = if pr.scale == 0.0 { 1.0 } else { pr.scale };
     g.node_mut(row.node).is_some_and(|n| n.set_param(pr.name, image, shown / scale))
 }

@@ -1004,3 +1004,130 @@ fn huge_macros_are_refused_before_validation_and_descendants_are_fast() {
     assert_eq!(g.descendants(grp).len(), 20_000);
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
+
+// ---------------------------------------------------------------- mapped published controls
+
+fn mapped_rig() -> (Graph, NodeId, NodeId, NodeId) {
+    let mut g = Graph::new();
+    let sharpen = g.add_node(NodeKind::Sharpen, [0.0, 0.0]);
+    let denoise = g.add_node(NodeKind::NoiseReduction, [200.0, 0.0]);
+    g.connect(sharpen, denoise, 0).unwrap();
+    let group = g.group_nodes(&[sharpen, denoise], "Look").unwrap();
+    (g, group, sharpen, denoise)
+}
+
+#[test]
+fn identity_publication_is_unchanged() {
+    let (mut g, group, sharpen, _) = mapped_rig();
+    let i = g.publish_param(group, sharpen, "amount", Some("Strength")).unwrap();
+    let p = g.node(group).unwrap().group().unwrap().published[i].clone();
+    assert!(p.map.is_identity() && p.fan.is_empty() && p.range.is_none() && !p.is_mapped());
+    // Serialised without any of the new fields.
+    let json = serde_json::to_string(&p).unwrap();
+    assert!(!json.contains("map") && !json.contains("fan") && !json.contains("range"), "{json}");
+    assert_eq!(g.published_range(&p), Some((0.0, 3.0, 0.0)));
+    assert!(g.set_published_value(&p, A, 1.5));
+    assert_eq!(g.node(sharpen).unwrap().param("amount", A), 1.5);
+    assert_eq!(g.published_value(&p, A), Some(1.5));
+}
+
+#[test]
+fn old_published_json_loads_as_a_plain_entry() {
+    let p: Published = serde_json::from_str(r#"{"label":"Exposure","node":7,"param":"ev"}"#).unwrap();
+    assert_eq!(p, Published::new("Exposure".into(), NodeId(7), Some("ev".into())));
+    let whole: Published = serde_json::from_str(r#"{"label":"Node","node":7}"#).unwrap();
+    assert!(whole.is_node() && !whole.is_mapped());
+    // A map with only some fields keeps the identity for the rest.
+    let m: ValueMap = serde_json::from_str(r#"{"offset":0.5}"#).unwrap();
+    assert_eq!((m.scale, m.offset), (1.0, 0.5));
+}
+
+#[test]
+fn value_map_applies_scale_offset_clamp_and_inverts() {
+    let m = ValueMap { scale: 2.0, offset: 1.0, clamp_max: Some(4.0), ..ValueMap::default() };
+    assert_eq!(m.apply(0.5), 2.0);
+    assert_eq!(m.apply(10.0), 4.0);
+    assert_eq!(m.invert(2.0), 0.5);
+    assert_eq!(ValueMap::neg_abs(1.0).apply(-0.4), 0.4);
+    assert_eq!(ValueMap::neg_abs(1.0).apply(0.4), 0.0);
+    assert_eq!(ValueMap::pos(1.0).apply(-0.4), 0.0);
+    assert_eq!(ValueMap::pos(2.0).apply(0.4), 0.8);
+    let dead = ValueMap { scale: 0.0, ..ValueMap::default() };
+    assert_eq!(dead.invert(3.0), 0.0);
+}
+
+#[test]
+fn fan_out_writes_every_target_and_the_control_has_its_own_range() {
+    let (mut g, group, sharpen, denoise) = mapped_rig();
+    let entry = Published {
+        range: Some((0.0, 100.0, 25.0)),
+        map: ValueMap::linear(0.03, 0.0),
+        fan: vec![PublishedTarget { node: denoise, param: "luma".into(), map: ValueMap::linear(0.01, 0.0) }],
+        ..Published::new("Detail".into(), sharpen, Some("amount".into()))
+    };
+    let i = g.publish_mapped(group, entry).unwrap();
+    let p = g.node(group).unwrap().group().unwrap().published[i].clone();
+    assert!(p.is_mapped());
+    assert_eq!(g.published_range(&p), Some((0.0, 100.0, 25.0)));
+    assert!(g.set_published_value(&p, A, 50.0));
+    assert!((g.node(sharpen).unwrap().param("amount", A) - 1.5).abs() < 1e-6);
+    assert!((g.node(denoise).unwrap().param("luma", A) - 0.5).abs() < 1e-6);
+    // Read back through the primary target.
+    assert!((g.published_value(&p, A).unwrap() - 50.0).abs() < 1e-4);
+    // Round trip through a macro keeps the map, the fan and the range (with remapped node ids).
+    let m = g.extract_macro(group, "Look", "").unwrap();
+    let mut h = Graph::new();
+    let copy = h.insert_macro(&m, [0.0, 0.0]).unwrap();
+    let q = &h.node(copy).unwrap().group().unwrap().published[0];
+    assert_eq!((q.map, q.range, q.fan.len()), (p.map, p.range, 1));
+    assert_eq!(h.node(q.fan[0].node).unwrap().kind, NodeKind::NoiseReduction);
+}
+
+#[test]
+fn neg_only_and_pos_only_split_a_signed_control() {
+    let (mut g, group, sharpen, denoise) = mapped_rig();
+    let entry = Published {
+        range: Some((-1.0, 1.0, 0.0)),
+        map: ValueMap::neg_abs(1.0),
+        fan: vec![PublishedTarget { node: denoise, param: "luma".into(), map: ValueMap::pos(1.0) }],
+        ..Published::new("Signed".into(), sharpen, Some("amount".into()))
+    };
+    let i = g.publish_mapped(group, entry).unwrap();
+    let p = g.node(group).unwrap().group().unwrap().published[i].clone();
+    let value = |g: &Graph| (g.node(sharpen).unwrap().param("amount", A), g.node(denoise).unwrap().param("luma", A));
+    g.set_published_value(&p, A, -0.6);
+    assert_eq!(value(&g), (0.6, 0.0));
+    assert!((g.published_value(&p, A).unwrap() + 0.6).abs() < 1e-6);
+    g.set_published_value(&p, A, 0.3);
+    assert_eq!(value(&g), (0.0, 0.3));
+    assert!((g.published_value(&p, A).unwrap() - 0.3).abs() < 1e-6);
+    g.set_published_value(&p, A, 0.0);
+    assert_eq!(value(&g), (0.0, 0.0));
+    assert_eq!(g.published_value(&p, A), Some(0.0));
+}
+
+#[test]
+fn mapped_values_respect_the_mode_and_bad_entries_are_refused() {
+    let (mut g, group, sharpen, denoise) = mapped_rig();
+    let entry = Published { fan: vec![PublishedTarget { node: denoise, param: "luma".into(), map: ValueMap::linear(0.5, 0.0) }], ..Published::new("Both".into(), sharpen, Some("amount".into())) };
+    let i = g.publish_mapped(group, entry).unwrap();
+    let p = g.node(group).unwrap().group().unwrap().published[i].clone();
+    for id in [sharpen, denoise] {
+        g.node_mut(id).unwrap().mode = Mode::Individual;
+    }
+    g.set_published_value(&p, B, 1.0);
+    assert_eq!(g.node(sharpen).unwrap().param("amount", B), 1.0);
+    assert_eq!(g.node(denoise).unwrap().param("luma", B), 0.5);
+    assert_eq!(g.node(sharpen).unwrap().param("amount", A), 0.0, "other images keep their value");
+    let outside = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    let bad = Published::new("x".into(), outside, Some("ev".into()));
+    assert!(g.publish_mapped(group, bad).is_err());
+    let bad = Published::new("x".into(), sharpen, Some("nope".into()));
+    assert!(g.publish_mapped(group, bad).is_err());
+    let bad = Published { range: Some((1.0, 1.0, 1.0)), ..Published::new("x".into(), sharpen, Some("amount".into())) };
+    assert!(g.publish_mapped(group, bad).is_err());
+    // Removing the fan target's node keeps the control.
+    g.remove_node(denoise);
+    let left = &g.node(group).unwrap().group().unwrap().published[0];
+    assert!(left.fan.is_empty());
+}

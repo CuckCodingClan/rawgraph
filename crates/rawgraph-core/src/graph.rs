@@ -17,7 +17,7 @@ mod timelapse;
 
 use timelapse::time_sorted;
 pub use timelapse::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
-pub use group::{develop_preset, GroupDef, GroupPort, MacroFile, Published, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
+pub use group::{develop_preset, GroupDef, GroupPort, MacroFile, Published, PublishedTarget, ValueMap, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
 pub use crate::capture::path_in_folder;
 use crate::capture::{name_key, CaptureInfo, Measure};
 use crate::color::OUTPUT_SPACES;
@@ -2966,6 +2966,20 @@ struct SubPublished {
     node: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     param: Option<String>,
+    #[serde(default, skip_serializing_if = "ValueMap::is_identity")]
+    map: ValueMap,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fan: Vec<SubTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range: Option<(f32, f32, f32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct SubTarget {
+    node: usize,
+    param: String,
+    #[serde(default, skip_serializing_if = "ValueMap::is_identity")]
+    map: ValueMap,
 }
 
 /// [`GroupDef`] of a sub-graph: node references are indices into the sub-graph's node list.
@@ -2999,7 +3013,16 @@ impl SubGroup {
             published: self
                 .published
                 .iter()
-                .map(|p| Some(Published { label: p.label.clone(), node: map(p.node)?, param: p.param.clone() }))
+                .map(|p| {
+                    Some(Published {
+                        label: p.label.clone(),
+                        node: map(p.node)?,
+                        param: p.param.clone(),
+                        map: p.map,
+                        fan: p.fan.iter().map(|t| Some(PublishedTarget { node: map(t.node)?, param: t.param.clone(), map: t.map })).collect::<Option<Vec<_>>>()?,
+                        range: p.range,
+                    })
+                })
                 .collect::<Option<Vec<_>>>()?,
         })
     }
@@ -3018,7 +3041,16 @@ impl SubGroup {
             published: def
                 .published
                 .iter()
-                .map(|p| Some(SubPublished { label: p.label.clone(), node: index(p.node)?, param: p.param.clone() }))
+                .map(|p| {
+                    Some(SubPublished {
+                        label: p.label.clone(),
+                        node: index(p.node)?,
+                        param: p.param.clone(),
+                        map: p.map,
+                        fan: p.fan.iter().map(|t| Some(SubTarget { node: index(t.node)?, param: t.param.clone(), map: t.map })).collect::<Option<Vec<_>>>()?,
+                        range: p.range,
+                    })
+                })
                 .collect::<Option<Vec<_>>>()?,
         })
     }

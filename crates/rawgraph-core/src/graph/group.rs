@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Edge, Graph, GraphError, Node, NodeId, NodeKind, Subgraph};
+use super::{Edge, Graph, GraphError, ImageId, Node, NodeId, NodeKind, Subgraph};
 
 /// Deepest nesting of groups (a group in a group in ...).
 pub const MAX_GROUP_DEPTH: usize = 16;
@@ -45,17 +45,129 @@ pub struct GroupPort {
 
 /// What a group shows of an inner node: the whole node (its own Controls, `param: None`) or one
 /// parameter of it. Entries are shown in list order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// A single-parameter entry may be *mapped*: the control has its own value (range `range`), and
+/// that value reaches the primary target (`node` / `param`, through `map`) and every extra target
+/// in `fan` (each through its own map). The control value itself is not stored anywhere: it is
+/// read back from the targets (see [`Graph::published_value`]), so per-image (Individual) values
+/// keep living in the inner nodes. Old files without these fields load as plain 1:1 entries.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Published {
     pub label: String,
     pub node: NodeId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param: Option<String>,
+    /// How the control value becomes the value of the primary target (identity by default).
+    #[serde(default, skip_serializing_if = "ValueMap::is_identity")]
+    pub map: ValueMap,
+    /// More parameters the same control drives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fan: Vec<PublishedTarget>,
+    /// The control's own (min, max, default); `None` = the range of the primary target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<(f32, f32, f32)>,
+}
+
+/// One more parameter a mapped published control drives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PublishedTarget {
+    pub node: NodeId,
+    pub param: String,
+    #[serde(default, skip_serializing_if = "ValueMap::is_identity")]
+    pub map: ValueMap,
+}
+
+fn one() -> f32 { 1.0 }
+fn is_false(b: &bool) -> bool { !*b }
+
+/// `target = clamp(offset + scale * f(v))` with `f` = (keep only the negative / positive part of
+/// `v`), then (absolute value). The default is the identity.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ValueMap {
+    #[serde(default = "one")]
+    pub scale: f32,
+    #[serde(default)]
+    pub offset: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clamp_min: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clamp_max: Option<f32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub abs: bool,
+    /// Only values below 0 pass (positive ones count as 0).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub neg_only: bool,
+    /// Only values above 0 pass (negative ones count as 0).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pos_only: bool,
+}
+
+impl Default for ValueMap {
+    fn default() -> Self {
+        ValueMap { scale: 1.0, offset: 0.0, clamp_min: None, clamp_max: None, abs: false, neg_only: false, pos_only: false }
+    }
+}
+
+impl ValueMap {
+    pub fn is_identity(&self) -> bool { *self == ValueMap::default() }
+    /// True for a map that passes only one sign of the control (the other half of a split).
+    pub fn is_split(&self) -> bool { self.neg_only || self.pos_only }
+    /// `scale * v + offset`, with the identity as a shortcut.
+    pub fn linear(scale: f32, offset: f32) -> Self { ValueMap { scale, offset, ..ValueMap::default() } }
+    pub fn neg_abs(scale: f32) -> Self { ValueMap { scale, neg_only: true, abs: true, ..ValueMap::default() } }
+    pub fn pos(scale: f32) -> Self { ValueMap { scale, pos_only: true, ..ValueMap::default() } }
+
+    /// The target value for control value `v`.
+    pub fn apply(&self, v: f32) -> f32 {
+        let mut v = v;
+        if self.neg_only {
+            v = v.min(0.0);
+        }
+        if self.pos_only {
+            v = v.max(0.0);
+        }
+        if self.abs {
+            v = v.abs();
+        }
+        v = v * self.scale + self.offset;
+        if let Some(lo) = self.clamp_min {
+            v = v.max(lo);
+        }
+        if let Some(hi) = self.clamp_max {
+            v = v.min(hi);
+        }
+        v
+    }
+
+    /// The control value this one target implies (0 at the target's rest value `apply(0)`).
+    /// Lossy for `abs` without a sign restriction and for clamped values.
+    pub fn invert(&self, target: f32) -> f32 {
+        if self.scale == 0.0 || !target.is_finite() {
+            return 0.0;
+        }
+        let raw = (target - self.offset) / self.scale;
+        if self.neg_only && self.abs { -raw } else { raw }
+    }
 }
 
 impl Published {
+    pub fn new(label: String, node: NodeId, param: Option<String>) -> Self {
+        Published { label, node, param, map: ValueMap::default(), fan: Vec::new(), range: None }
+    }
+
     /// True if this entry shows the whole node.
     pub fn is_node(&self) -> bool { self.param.is_none() }
+
+    /// True if the control is not a plain 1:1 view of one parameter.
+    pub fn is_mapped(&self) -> bool {
+        self.param.is_some() && (!self.map.is_identity() || !self.fan.is_empty() || self.range.is_some())
+    }
+
+    /// Every (node, parameter, map) the control drives, the primary target first.
+    pub fn targets(&self) -> Vec<(NodeId, &str, &ValueMap)> {
+        let Some(param) = self.param.as_deref() else { return Vec::new() };
+        std::iter::once((self.node, param, &self.map)).chain(self.fan.iter().map(|t| (t.node, t.param.as_str(), &t.map))).collect()
+    }
 }
 
 /// What a Group node is: members, ports and published parameters.
@@ -379,7 +491,7 @@ impl Graph {
                 n.group.as_ref().is_some_and(|g| {
                     g.members.iter().any(|m| gone.contains(m))
                         || g.inputs.iter().chain(&g.outputs).any(|p| gone.contains(&p.node))
-                        || g.published.iter().any(|p| gone.contains(&p.node))
+                        || g.published.iter().any(|p| gone.contains(&p.node) || p.fan.iter().any(|t| gone.contains(&t.node)))
                 })
             })
             .map(|n| n.id)
@@ -390,6 +502,9 @@ impl Graph {
                 g.inputs.retain(|p| !gone.contains(&p.node));
                 g.outputs.retain(|p| !gone.contains(&p.node));
                 g.published.retain(|p| !gone.contains(&p.node));
+                for p in &mut g.published {
+                    p.fan.retain(|t| !gone.contains(&t.node));
+                }
             }
         }
         // A group without members has nothing left to show.
@@ -806,8 +921,84 @@ impl Graph {
         if g.published.iter().any(|p| p.node == node && p.param.as_deref() == Some(param)) {
             return Err(bad_group("This parameter is already published"));
         }
-        g.published.push(Published { label, node, param: Some(param.to_owned()) });
+        g.published.push(Published::new(label, node, Some(param.to_owned())));
         Ok(g.published.len() - 1)
+    }
+
+    /// Publishes a *mapped* control: `entry` names the primary target and the control's own range,
+    /// map and extra targets. Every target must be inside the group and exist. Returns its index.
+    pub fn publish_mapped(&mut self, group: NodeId, entry: Published) -> Result<usize, GraphError> {
+        let label = clean_label(&entry.label, "published parameter")?;
+        let Some(param) = entry.param.clone() else { return Err(bad_group("A mapped control needs a parameter")) };
+        let inside: HashSet<NodeId> = self.descendants(group).into_iter().collect();
+        for (node, name, map) in entry.targets() {
+            let n = self.node(node).filter(|_| inside.contains(&node)).ok_or_else(|| bad_group("The node is not inside this group"))?;
+            if n.param_spec(name).is_none() {
+                return Err(bad_group(format!("{} has no parameter \"{name}\"", n.kind.label())));
+            }
+            if !map.scale.is_finite() || !map.offset.is_finite() {
+                return Err(bad_group("The value map is not finite"));
+            }
+        }
+        if let Some((lo, hi, def)) = entry.range {
+            if !(lo.is_finite() && hi.is_finite() && def.is_finite()) || lo >= hi {
+                return Err(bad_group("The control range is not valid"));
+            }
+        }
+        let g = self.group_mut(group)?;
+        if g.published.iter().any(|p| p.node == entry.node && p.param.as_deref() == Some(param.as_str()) && p.map == entry.map) {
+            return Err(bad_group("This parameter is already published"));
+        }
+        g.published.push(Published { label, ..entry });
+        Ok(g.published.len() - 1)
+    }
+
+    /// The (min, max, default) the control of published entry `p` shows: its own `range`, else
+    /// the primary target's spec. `None` when the entry is a whole node or the target is gone.
+    pub fn published_range(&self, p: &Published) -> Option<(f32, f32, f32)> {
+        if let Some(r) = p.range {
+            return Some(r);
+        }
+        let spec = self.node(p.node)?.param_spec(p.param.as_deref()?)?;
+        Some((spec.min, spec.max, spec.default))
+    }
+
+    /// The value the control of `p` shows for `image`, read back from the inner nodes (the control
+    /// stores nothing itself). A plain entry reads its parameter. A mapped entry inverts the
+    /// first target whose map is not a one-sided split; for a split (neg_only / pos_only) control
+    /// it inverts the first split target that is away from its rest value, else 0.
+    pub fn published_value(&self, p: &Published, image: ImageId) -> Option<f32> {
+        let targets = p.targets();
+        if targets.is_empty() {
+            return None;
+        }
+        for (node, param, map) in targets {
+            let Some(n) = self.node(node) else { continue };
+            if n.param_spec(param).is_none() {
+                continue;
+            }
+            let v = n.param(param, image);
+            if !map.is_split() {
+                return Some(map.invert(v));
+            }
+            if (v - map.apply(0.0)).abs() > 1e-6 {
+                return Some(map.invert(v));
+            }
+        }
+        Some(0.0)
+    }
+
+    /// Writes the control value `shown` of `p` into every target through its map (for every
+    /// image in All mode, for `image` only in Individual mode, like editing the node). Returns
+    /// false if no target accepted it.
+    pub fn set_published_value(&mut self, p: &Published, image: ImageId, shown: f32) -> bool {
+        let mut any = false;
+        for (node, param, map) in p.targets() {
+            if let Some(n) = self.node_mut(node) {
+                any |= n.set_param(param, image, map.apply(shown));
+            }
+        }
+        any
     }
 
     /// Publishes the whole inner node `node` on `group`: the group shows the node's own Controls
@@ -828,7 +1019,7 @@ impl Graph {
         if g.published.iter().any(|p| p.node == node && p.param.is_none()) {
             return Err(bad_group("This node is already published"));
         }
-        g.published.push(Published { label, node, param: None });
+        g.published.push(Published::new(label, node, None));
         Ok(g.published.len() - 1)
     }
 
@@ -1071,6 +1262,11 @@ impl Graph {
                         && seen.insert((p.node, p.param.clone()))
                 })
                 .cloned()
+                .map(|mut p| {
+                    // Extra targets that no longer exist are dropped, the control stays.
+                    p.fan.retain(|t| inside.contains(&t.node) && self.nodes.get(&t.node).is_some_and(|n| n.param_spec(&t.param).is_some()));
+                    p
+                })
                 .collect();
             tally.add("dropped invalid ports", *id, (def.inputs.len() - inputs.len()) + (def.outputs.len() - outputs.len()));
             tally.add("dropped invalid published parameters", *id, def.published.len() - published.len());
