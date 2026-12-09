@@ -135,6 +135,18 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     sections::wire(ui, ctx);
     stabilize::wire(ui, ctx);
     let s = ui.global::<ControlsState>();
+    s.set_file_manager(crate::open_path::file_manager_name(std::env::consts::OS).into());
+    s.on_source_open_folder({
+        let weak = ui.as_weak();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let dir = std::path::PathBuf::from(ui.global::<ControlsState>().get_source_path().as_str());
+            let result = crate::open_path::open_folder(&dir);
+            if let Some(msg) = crate::open_path::open_message(&dir, &result) {
+                ui.set_status(msg.into());
+            }
+        }
+    });
     s.on_source_pick({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {

@@ -279,7 +279,7 @@ fn clicking_selects_ctrl_click_toggles_and_double_click_opens() {
     // Double click on the same box within the time; a slow second click is just a click.
     i.press(&geo, &none, on_a, Button::Left, Mods::default(), 1000);
     i.release(&geo, on_a);
-    assert_eq!(i.press(&geo, &none, on_a, Button::Left, Mods::default(), 1200), Action::Rename(a, on_a));
+    assert_eq!(i.press(&geo, &none, on_a, Button::Left, Mods::default(), 1200), Action::Open(a), "a double-click on the title never renames (#105)");
     i.press(&geo, &none, on_a, Button::Left, Mods::default(), 5000);
     i.release(&geo, on_a);
     assert_eq!(i.press(&geo, &none, on_a, Button::Left, Mods::default(), 6000), Action::Select(a));
@@ -681,4 +681,59 @@ fn default_view_and_fit_are_smaller_than_before() {
     assert!(View::default().zoom < 1.0);
     let small = View::fit(Some(([0.0, 0.0], [100.0, 50.0])), [800.0, 300.0]);
     assert!(small.zoom <= 1.5, "a two-node graph is not blown up to 2x any more");
+}
+
+fn folder_graph() -> (Graph, NodeId, NodeId) {
+    use rawgraph_core::{ExportText, NodeData};
+    let mut g = Graph::new();
+    let s = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let e = g.add_node(NodeKind::Export, [300.0, 0.0]);
+    g.connect(s, e, 0).unwrap();
+    crate::source_controls::write_folder(g.node_mut(s).unwrap(), Some("D:\\Photos\\Wedding".to_owned()));
+    let text = ExportText { out_dir: "/out/final/".to_owned(), ..ExportText::default() };
+    assert!(g.node_mut(e).unwrap().set_data(ImageId(0), Some(NodeData::Export(text))));
+    (g, s, e)
+}
+
+#[test]
+fn export_node_summary_shows_its_folder_or_none() {
+    use rawgraph_core::{ExportText, NodeData};
+    let (mut g, s, e) = folder_graph();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    assert_eq!(geo.node(e).unwrap().summary, "\u{2192} final");
+    assert!(geo.node(e).unwrap().link && geo.node(s).unwrap().link);
+    let blank = ExportText { out_dir: "  ".to_owned(), ..ExportText::default() };
+    g.node_mut(e).unwrap().set_data(ImageId(0), Some(NodeData::Export(blank)));
+    let geo = Geometry::from_graph(&g, None, &[]);
+    assert_eq!(geo.node(e).unwrap().summary, "No folder");
+    assert!(!geo.node(e).unwrap().link, "nothing to open without a folder");
+}
+
+#[test]
+fn only_a_selected_folder_summary_line_is_a_link_click() {
+    let (g, s, e) = folder_graph();
+    let geo = Geometry::from_graph(&g, None, &[s]);
+    let node = geo.node(s).unwrap();
+    let inside = [node.pos[0] + 20.0, node.pos[1] + summary_top(node.inputs, node.outputs) + SUMMARY_H / 2.0];
+    let on_title = [node.pos[0] + 20.0, node.pos[1] + 5.0];
+    assert!(node.on_summary(inside) && !node.on_summary(on_title));
+    let view = ID;
+    assert_eq!(geo.link_at(&view, inside).map(|i| geo.nodes[i].id), Some(s));
+    assert_eq!(geo.link_at(&view, on_title), None);
+    let mut ui = GraphUi { geo: geo.clone(), inter: Interaction::with_view(view), ..GraphUi::default() };
+    // Unselected box: the press is a plain select, no link.
+    ui.link_press(inside, true);
+    assert_eq!(ui.link_press, None);
+    // Selected box: press + release in place opens it; a drag or a release elsewhere does not.
+    ui.sel.replace(s);
+    ui.link_press(inside, true);
+    ui.inter.press(&ui.geo, &ui.sel, inside, Button::Left, Mods::default(), 0);
+    assert_eq!(ui.link_release(inside, true), Some(s));
+    ui.link_press(inside, true);
+    ui.inter.press(&ui.geo, &ui.sel, inside, Button::Left, Mods::default(), 1000);
+    ui.inter.moved(&ui.geo, [inside[0] + 30.0, inside[1]]);
+    assert_eq!(ui.link_release([inside[0] + 30.0, inside[1]], true), None, "a drag moves the box");
+    ui.link_press(inside, false);
+    assert_eq!(ui.link_press, None, "only the plain left button");
+    let _ = e;
 }
