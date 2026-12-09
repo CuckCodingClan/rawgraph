@@ -678,6 +678,12 @@ pub fn zoom_range(range: (f64, f64), anchor: f64, factor: f64) -> (f64, f64) {
     (center - anchor * span, center + (1.0 - anchor) * span)
 }
 
+/// Span factor for one wheel event, the same direction as the viewer and the node graph: scrolling up
+/// (positive `delta`, Slint's wheel-up) zooms in (factor < 1), scrolling down zooms out.
+pub fn wheel_zoom_factor(delta: f64) -> f64 {
+    if delta > 0.0 { 0.8 } else if delta < 0.0 { 1.25 } else { 1.0 }
+}
+
 /// Keeps a zoomed / panned view inside the data extent: a view never shows empty time before the first or after
 /// the last image. A view as wide as the extent (or wider) is no zoom at all (`None` = fit).
 pub fn clamp_view(extent: (f64, f64), view: (f64, f64)) -> Option<(f64, f64)> {
@@ -1173,6 +1179,18 @@ mod tests {
         let zoomed = zoom_range((10.0, 110.0), 0.25, 0.5);
         assert_eq!(zoomed, (22.5, 72.5));
         assert_eq!(zoomed.0 + 0.25 * (zoomed.1 - zoomed.0), 35.0);
+    }
+
+    #[test]
+    fn wheel_up_zooms_in_and_down_zooms_out_like_the_viewer() {
+        let range = (0.0, 100.0);
+        let up = zoom_range(range, 0.5, wheel_zoom_factor(60.0));
+        let down = zoom_range(range, 0.5, wheel_zoom_factor(-60.0));
+        assert!(up.1 - up.0 < 100.0, "wheel up shows less time: {up:?}");
+        assert!(down.1 - down.0 > 100.0, "wheel down shows more time: {down:?}");
+        assert_eq!(wheel_zoom_factor(0.0), 1.0);
+        // Same direction as the viewer's wheel_factor (> 1 = bigger picture on wheel up).
+        assert!(crate::viewer::wheel_factor(60.0) > 1.0 && wheel_zoom_factor(60.0) < 1.0);
     }
 
     #[test]
