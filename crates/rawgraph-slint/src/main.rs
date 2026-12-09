@@ -26,6 +26,7 @@ mod edited_thumbs;
 mod export_nodes;
 mod drop_ghost;
 mod file_drop;
+mod file_cmds;
 mod folder_sync;
 mod gallery;
 mod gallery_glue;
@@ -1060,6 +1061,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     projects::install(&ui, &ctx, &path, app_thumb_cache.clone());
+    file_cmds::install(&ui, &ctx, &path, app_thumb_cache.clone());
     settings::install(&ui, &ctx, &path, app_thumb_cache);
     shortcuts::install(&ui);
     about::install(&ui);

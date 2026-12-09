@@ -71,6 +71,20 @@ pub struct ScanResult {
     pub confirmed: Vec<(Folder, FolderFingerprint)>,
     /// Entries whose `missing` flag changed (the files were checked at the end of the scan).
     pub missing: Vec<ImageEntry>,
+    /// What Library > Last scan report shows (counts and the files that could not be read).
+    pub report: LastScan,
+}
+
+/// The report of one finished scan, kept by the worker for Library > Last scan report.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LastScan {
+    pub added: usize,
+    pub unchanged: usize,
+    pub relinked: usize,
+    pub updated: usize,
+    pub cancelled: bool,
+    /// File and why it could not be read.
+    pub failed: Vec<(PathBuf, String)>,
 }
 
 /// Which folders need a scan: unknown ones and those whose fingerprint differs.
@@ -294,17 +308,21 @@ fn index_files(mut project: Project, ids: &[ImageId], progress: &Progress, send:
     progress.start_indexing();
     let mut scan = project.index_pending(ids);
     let mut failed = 0;
+    let mut report = LastScan::default();
     if !scan.hashes.is_empty() || !scan.metadata.is_empty() {
         index(&mut project, &mut scan, &uuid, progress, send, (0, 0));
         failed = scan.report.failed.len();
+        report.failed = scan.report.failed.clone();
     }
-    ScanResult { project: uuid, added: 0, relinked: 0, updated: 0, failed, confirmed: Vec::new(), missing: Vec::new() }
+    report.cancelled = progress.is_cancelled();
+    ScanResult { project: uuid, added: 0, relinked: 0, updated: 0, failed, confirmed: Vec::new(), missing: Vec::new(), report }
 }
 
 fn scan(mut project: Project, folders: Vec<(Folder, FolderFingerprint)>, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> ScanResult {
     let uuid = project.uuid().to_owned();
     let (mut added, mut relinked, mut updated, mut failed) = (0, 0, 0, 0);
     let mut confirmed = Vec::new();
+    let mut last = LastScan::default();
     // Files of the folders finished so far, so one bar covers all folders of the request.
     let (mut done_before, mut total_before) = (0usize, 0usize);
     for ((folder, recursive), fp) in folders {
@@ -336,6 +354,9 @@ fn scan(mut project: Project, folders: Vec<(Folder, FolderFingerprint)>, progres
         relinked += report.relinked.len();
         updated += report.updated.len();
         failed += report.failed.len();
+        last.unchanged += report.unchanged;
+        last.cancelled |= report.cancelled;
+        last.failed.extend(report.failed.iter().cloned());
         // Only a clean (or user-cancelled) scan of a folder that did not change meanwhile is
         // remembered; otherwise the next check scans it again.
         let still = fingerprint_folder(&folder, recursive, &rawgraph_io::is_supported).ok();
@@ -347,7 +368,8 @@ fn scan(mut project: Project, folders: Vec<(Folder, FolderFingerprint)>, progres
     let was: Vec<bool> = project.images().iter().map(|e| e.missing).collect();
     project.refresh_missing();
     let missing = project.images().iter().zip(was).filter(|(e, was)| e.missing != *was).map(|(e, _)| e.clone()).collect();
-    ScanResult { project: uuid, added, relinked, updated, failed, confirmed, missing }
+    let report = LastScan { added, relinked, updated, cancelled: last.cancelled || progress.is_cancelled(), ..last };
+    ScanResult { project: uuid, added, relinked, updated, failed, confirmed, missing, report }
 }
 
 pub struct Worker {
@@ -369,6 +391,8 @@ pub struct Worker {
     /// Scan results changed the project but it was not marked dirty yet (hash-only changes are throttled).
     unsaved: bool,
     last_dirty: Option<Instant>,
+    /// Report of the last finished scan (Library > Last scan report); `None` until one finished.
+    pub last_report: Option<LastScan>,
 }
 
 impl Worker {
@@ -409,7 +433,7 @@ impl Worker {
                 }
             })
             .expect("spawn folder sync thread");
-        Self { tx, rx, queued: Vec::new(), busy: false, last: Vec::new(), known, progress, listed: HashMap::new(), unsaved: false, last_dirty: None }
+        Self { tx, rx, queued: Vec::new(), busy: false, last: Vec::new(), known, progress, listed: HashMap::new(), unsaved: false, last_dirty: None, last_report: None }
     }
 
     /// Asks which of `folders` changed (cheap for the UI: only paths are sent).
@@ -475,9 +499,10 @@ impl Worker {
             let Ok(reply) = self.rx.try_recv() else { break };
             match &reply {
                 Reply::Changed { .. } => self.busy = false,
-                Reply::Finished(_) => {
+                Reply::Finished(result) => {
                     self.busy = false;
                     self.progress.end();
+                    self.last_report = Some(result.report.clone());
                 }
                 _ => {}
             }
@@ -505,7 +530,7 @@ mod tests {
     use super::*;
 
     fn result(project: &Project, added: usize, relinked: usize, updated: usize, failed: usize) -> ScanResult {
-        ScanResult { project: project.uuid().to_owned(), added, relinked, updated, failed, confirmed: Vec::new(), missing: Vec::new() }
+        ScanResult { project: project.uuid().to_owned(), added, relinked, updated, failed, confirmed: Vec::new(), missing: Vec::new(), report: LastScan::default() }
     }
 
     fn fake_folder(n: usize) -> tempfile::TempDir {
