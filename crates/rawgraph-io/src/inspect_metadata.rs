@@ -392,6 +392,41 @@ fn parse_xmp(out: &mut InspectedMetadata, group: &str, packet: &str) {
     }
 }
 
+/// Every metadata field of the file that the Metadata panel lists in its detail groups, as Metadata node
+/// keys: group `EXIF` (container EXIF, thumbnail excluded; the RAW decoder's fields only where the container
+/// has no field of that name), `IPTC` and `XMP` (embedded and sidecar). The names are those of the panel
+/// (`Make`, `GPSLatitude`, `Keywords`, `x:xmpmeta/rdf:RDF/.../dc:creator`). The panel's summary groups
+/// (Camera, Capture, ...), the File group and the sensor / dimension lines are left out: they repeat or
+/// derive from these. Bounded like [`inspect_metadata`]; an unreadable file gives an empty list.
+pub fn read_all_metadata(path: &Path) -> Vec<(rawgraph_core::MetaKey, String)> {
+    use rawgraph_core::MetaKey;
+    let mut out: Vec<(MetaKey, String)> = Vec::new();
+    for f in inspect_metadata(path).fields {
+        let (key, from_decoder) = match f.group.as_str() {
+            "EXIF: Image" | "EXIF: Photo" | "EXIF: GPS" | "EXIF: Interop" => (MetaKey::exif(&f.name), false),
+            "EXIF (RAW decoder)" => (MetaKey::exif(&f.name), true),
+            "IPTC" => (MetaKey::iptc(&f.name), false),
+            "Embedded XMP" | "Sidecar XMP" => (MetaKey::xmp(&f.name), false),
+            _ => continue,
+        };
+        let present = if from_decoder { out.iter().any(|(k, _)| *k == key) } else { out.iter().any(|(k, v)| *k == key && *v == f.value) };
+        if !present {
+            let value = if key.group == "EXIF" { unquote(&f.value) } else { f.value };
+            out.push((key, value));
+        }
+    }
+    out
+}
+
+/// EXIF text values display in quotes (`"Canon"`, several as `"a", "b"`); the node works with the text.
+fn unquote(s: &str) -> String {
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        s[1..s.len() - 1].replace("\", \"", ", ")
+    } else {
+        s.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

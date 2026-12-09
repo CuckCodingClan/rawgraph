@@ -41,7 +41,7 @@ pub use webp_icc::webp_icc_profile;
 pub use xmp::jpeg_embeddable_keywords;
 pub use meta::{read_export_metadata, read_xmp_packet, ExportMetadata, GpsInfo};
 mod inspect_metadata;
-pub use inspect_metadata::{inspect_metadata, InspectedMetadata, MetadataField};
+pub use inspect_metadata::{inspect_metadata, read_all_metadata, InspectedMetadata, MetadataField};
 
 /// Whether a source file still carries sensor data or is already developed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
