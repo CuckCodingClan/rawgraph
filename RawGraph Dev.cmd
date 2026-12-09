@@ -16,7 +16,7 @@ echo Building RawGraph from %CD%
 echo Build output: %CARGO_TARGET_DIR%
 echo.
 rem "iter" = optimised like release but without link-time optimisation, so rebuilds take seconds.
-cargo run --locked --profile iter -p rawgraph-app
+cargo run --locked --profile iter -p rawgraph-slint
 if errorlevel 1 (
   echo.
   echo RawGraph did not start. The first error above explains why.

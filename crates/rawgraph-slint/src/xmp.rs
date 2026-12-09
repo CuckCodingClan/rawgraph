@@ -1,10 +1,9 @@
-//! File > Import ratings and keywords from XMP… (port of the egui `xmp_import.rs` and its window/banner).
+//! File > Import ratings and keywords from XMP… (window and banner).
 //! Ratings, reject marks, colour labels and keywords come from XMP sidecars (`.xmp` next to the image) and from
 //! packets embedded in the image files. The files are only read; the results are applied to the project on the
 //! UI thread. Reading runs on a worker thread (`rawgraph-xmp`, a small pool) with progress and Cancel.
 //!
-//! The decision table, target picking and the apply rules are pure and tested below (the egui app's copies live
-//! in its binary crate, so they are ported rather than shared); the glue at the end drives `XmpUi`
+//! The decision table, target picking and the apply rules are pure and tested below; the glue at the end drives `XmpUi`
 //! (ui/library_dialogs.slint): the dialog, its summary and the "n images have ratings in XMP" banner, which a
 //! quiet background look fills after a project is opened or its image list changed.
 

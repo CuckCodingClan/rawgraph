@@ -39,10 +39,10 @@ fn submenu_x(parent: f32, window: f32, panel: f32, overlap: f32) -> f32 {
     }
 }
 
-/// Categories of the add-node menu in egui order (`graph_editor.rs` `CATEGORY_ORDER`).
+/// Categories of the add-node menu, in menu order.
 pub const CATEGORY_ORDER: [&str; 9] = ["Input/Output", "Develop", "Tone", "Colour", "Detail", "Geometry", "Effects", "Collection", "Generators"];
 
-/// Group colour presets of the group menu (egui `graph_editor.rs`); `None` is the default colour.
+/// Group colour presets of the group menu; `None` is the default colour.
 pub const GROUP_COLORS: [(&str, Option<[u8; 3]>); 6] = [
     ("Default", None),
     ("Blue", Some([52, 92, 150])),

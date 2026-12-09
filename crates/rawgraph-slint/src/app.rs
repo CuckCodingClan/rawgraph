@@ -15,7 +15,7 @@ use crate::controls;
 use crate::gallery::{Command, View};
 use crate::live_save::LiveSave;
 
-/// Same location as the egui app's `DataDirs::library()`: `<root>/projects.sqlite3` where root is
+/// Location of the project library: `<root>/projects.sqlite3` where root is
 /// `--data-dir` or `%LOCALAPPDATA%\rawgraph` (system temp dir if the variable is missing).
 pub fn library_path(data_dir: Option<PathBuf>) -> PathBuf {
     let root = data_dir.unwrap_or_else(|| {
@@ -24,7 +24,7 @@ pub fn library_path(data_dir: Option<PathBuf>) -> PathBuf {
     root.join("projects.sqlite3")
 }
 
-/// The egui app's thumbnail cache folder (`DataDirs::thumbs()`): `<data dir>/cache/thumbs`, next to
+/// The thumbnail cache folder: `<data dir>/cache/thumbs`, next to
 /// the library file.
 pub fn thumbs_dir(library_path: &std::path::Path) -> PathBuf {
     library_path.parent().map(PathBuf::from).unwrap_or_default().join("cache").join("thumbs")
@@ -303,7 +303,7 @@ impl App {
     }
 
     /// Selection changes are remembered per project (`resume_*`) without being a graph edit:
-    /// no revision, no history entry (egui's `write_resume_only`).
+    /// no revision, no history entry.
     pub fn select(&mut self, image: Option<ImageId>, node: Option<NodeId>) {
         let before = (self.image, self.node);
         if image.is_some() {
@@ -364,8 +364,8 @@ impl App {
         done
     }
 
-    /// Removes a node (a group takes its inside with it). Source and Output can be deleted like in
-    /// the egui editor. When the selected node goes, another one is selected.
+    /// Removes a node (a group takes its inside with it). Source and Output can be deleted like any
+    /// other node. When the selected node goes, another one is selected.
     pub fn delete_node(&mut self, id: NodeId) -> bool {
         let Some(p) = self.project.as_mut().filter(|p| p.graph.node(id).is_some()) else { return false };
         p.graph.remove_node(id);
@@ -418,7 +418,7 @@ impl App {
     }
 
     /// Adds a node at a graph position and selects it. A new Source has no folder chosen yet
-    /// (egui's `set_source_folder` helper is not shared).
+    /// (the user picks it in the Source Controls).
     pub fn add_node(&mut self, kind: NodeKind, pos: [f32; 2]) -> Option<NodeId> {
         let id = self.project.as_mut()?.graph.add_node(kind, pos);
         self.node = Some(id);
@@ -756,7 +756,7 @@ impl App {
     }
 
     /// One library write (a revision), only when something changed. A changed selection alone is
-    /// stored without a revision (`Library::set_resume`). Mirrors the egui app.
+    /// stored without a revision (`Library::set_resume`).
     pub fn flush(&mut self) -> Result<(), String> {
         if !self.dirty {
             return self.flush_resume();
@@ -862,7 +862,7 @@ mod tests {
         // Source -> Exposure -> Output, so there is a node with a slider to edit.
         let ids = p.graph.children(None);
         let (source, output) = (ids[0], ids[1]);
-        // Spaced for the 196-unit node width (egui and Slint): Source at 0, Exposure, Output.
+        // Spaced for the 196-unit node width: Source at 0, Exposure, Output.
         let exposure = p.graph.add_node(rawgraph_core::NodeKind::Exposure, [260.0, 0.0]);
         if let Some(n) = p.graph.node_mut(output) {
             n.pos = [520.0, 0.0];

@@ -1,4 +1,4 @@
-//! Compare view (egui `compare.rs`): a reference picture next to the current one, as a split with a draggable
+//! Compare view: a reference picture next to the current one, as a split with a draggable
 //! divider or side by side, sharing the viewer's zoom and pan (`ui/viewer.slint` draws both from one rectangle).
 //!
 //! The reference is a rendered still: the `slint::Image` the viewer showed when "Set as reference" ran (a CPU

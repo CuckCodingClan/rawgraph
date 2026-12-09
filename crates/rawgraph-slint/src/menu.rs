@@ -1,4 +1,4 @@
-//! Top menu bar (port of the egui `menu_bar`): the entry table, and ONE dispatcher for the `menu-action(id)`
+//! Top menu bar: the entry table, and ONE dispatcher for the `menu-action(id)`
 //! callback of the window. Entries without a Slint implementation are listed greyed out (never a silent no-op).
 //! The table and the id -> `Action` mapping are pure, so a test checks that every enabled id has a handler.
 

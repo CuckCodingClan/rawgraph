@@ -1,7 +1,7 @@
 //! UI-free preparation of the RawGraph scope pictures: premultiplied RGBA8 traces for the
 //! waveform, parade and vectorscope, histogram data and rasteriser, trace tints and the
-//! clipping / saturation readout text. Shared by the egui scope widgets
-//! (`rawgraph-scope-views`) and the Slint frontend; depends on no UI toolkit.
+//! clipping / saturation readout text. Used by the Slint
+//! scopes panel; depends on no UI toolkit.
 
 pub mod prepare;
 pub mod readout;

@@ -408,34 +408,25 @@ pub fn display_rgba8(ctx: &GpuContext, src: &GpuImage, exposure_ev: f32, tone: G
     Ok(out)
 }
 
-/// An 8-bit texture holding the display-encoded picture, ready to be shown in egui.
+/// An 8-bit texture holding the display-encoded picture, ready to be shown by a UI renderer.
 ///
-/// # Colour recipe for egui-wgpu 0.37 (read from its sources)
+/// # Colour recipe
 ///
 /// * The texture is `Rgba8Unorm`, the view is `Rgba8Unorm` (not `Rgba8UnormSrgb`), and the
 ///   pixels are the sRGB-ENCODED code values (what the CPU `to_rgba8` produces), alpha 255.
-/// * `egui-wgpu-0.37.0/src/renderer.rs` lines 808 and 856: user textures "must have the texture
-///   format `Rgba8Unorm`". Its own textures are created the same way (line 729, `Rgba8Unorm`,
-///   `view_formats: [Rgba8Unorm]`) and hold gamma-encoded values.
-/// * `egui-wgpu-0.37.0/src/egui.wgsl`, `fs_main_gamma_framebuffer` / `fs_main_linear_framebuffer`:
-///   "We expect normal textures that are NOT sRGB-aware". The shader samples the texture,
-///   multiplies it by the vertex colour (white for a plain image, so identity) and treats the
-///   result as gamma values; only for an sRGB framebuffer does it convert to linear once at the
-///   end (`linear_from_gamma_rgb`), to be re-encoded by the hardware. An `Rgba8UnormSrgb` view
-///   would make the hardware decode the codes to linear BEFORE the shader, which then treats
-///   them as gamma: the picture would be far too dark. So the stored encoded bytes appear as
-///   the same code values on screen.
-/// * Filtering happens on the encoded values, exactly as for every other egui image: `Nearest`
-///   shows each code value untouched, `Linear` blends neighbours in gamma space.
+/// * A UI renderer that samples the texture and treats the texels as gamma values (converting
+///   to linear only at the end for an sRGB framebuffer, re-encoded by the hardware) shows the
+///   stored codes unchanged. An `Rgba8UnormSrgb` view would make the hardware decode the codes
+///   to linear BEFORE the shader, which then treats them as gamma: the picture would be far too
+///   dark. The test `egui_sampling_of_the_display_target_shows_the_cpu_code_values` checks this
+///   with a copy of such a fragment shader (taken from egui-wgpu 0.37, the former frontend).
+/// * Filtering happens on the encoded values: `Nearest` shows each code value untouched,
+///   `Linear` blends neighbours in gamma space.
 /// * Usage is `TEXTURE_BINDING | STORAGE_BINDING | COPY_SRC` (storage for the display compute
-///   pass, copy for [`DisplayTarget::read_rgba8`]); egui needs only the first.
+///   pass, copy for [`DisplayTarget::read_rgba8`]); sampling needs only the first. For Slint use
+///   [`DisplayTarget::new_for_ui`], which adds `RENDER_ATTACHMENT`.
 ///
-/// Register once with `egui_wgpu::Renderer::register_native_texture(device, target.egui_view(),
-/// wgpu::FilterMode::Linear)` (`Nearest` at 100 % zoom and above) and keep the returned
-/// `TextureId`; the texture content changes in place, so re-registration is only needed when
-/// the target is re-created at another size (use `update_egui_texture_from_wgpu_texture` with
-/// the old id then). The egui bind group references the view, so keep the `DisplayTarget`
-/// alive while the id is in use.
+/// The texture content changes in place; a new target is only needed at another size.
 pub struct DisplayTarget {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -471,8 +462,8 @@ impl DisplayTarget {
         &self.texture
     }
 
-    /// The view to hand to `egui_wgpu::Renderer::register_native_texture` (format
-    /// `Rgba8Unorm`, see the type documentation).
+    /// The `Rgba8Unorm` view of the target (see the type documentation). The name is kept from
+    /// the former egui frontend.
     pub fn egui_view(&self) -> &wgpu::TextureView {
         &self.view
     }

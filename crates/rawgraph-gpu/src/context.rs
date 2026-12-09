@@ -63,7 +63,7 @@ impl GpuContext {
         Ok(ctx)
     }
 
-    /// Wraps an existing device (for example the one eframe/egui-wgpu already owns).
+    /// Wraps an existing device (for example one shared with the Slint renderer).
     ///
     /// Installs a device-lost callback on the device (see [`GpuContext::is_device_lost`]); a
     /// callback set earlier on the same device is replaced. Check [`GpuContext::limits_ok_for`]

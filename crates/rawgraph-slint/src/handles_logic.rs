@@ -1,5 +1,4 @@
-//! Pure rules of the in-viewer handles (ported from `rawgraph-app/src/handles_logic.rs`, without the
-//! white-balance solver): where each handle of a node sits in the node's picture frame, and which parameter
+//! Pure rules of the in-viewer handles (no white-balance solver yet): where each handle of a node sits in the node's picture frame, and which parameter
 //! values a dragged handle stands for. Positions are normalised frame coordinates (0..1, y down); `size` is the
 //! frame's pixel size, needed where a node measures in pixels.
 

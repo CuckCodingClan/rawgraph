@@ -12,7 +12,7 @@ export global ViewerLogic {
     in-out property <float> detail-shown: 0;
     // pan, view size, photo size, fit-shift -> pan
     pure callback clamp-pan(float, float, float, float) -> float;
-    // Wheel navigation (egui accumulate_navigation): accumulator, dx, dy -> new accumulator / step (-1, 0, +1)
+    // Wheel navigation (`viewer::accumulate_navigation`): accumulator, dx, dy -> new accumulator / step (-1, 0, +1)
     pure callback nav-accum(float, float, float) -> float;
     pure callback nav-step(float, float, float) -> int;
     // pan, cursor from centre, old scale, new scale -> pan
@@ -34,7 +34,7 @@ export component Viewer inherits Rectangle {
     in property <image> overlay;
     callback toggle-mask();
     in property <string> status;
-    // Changes when another photo is selected. Zoom (relative to Fit) and pan are kept, like the egui viewer and
+    // Changes when another photo is selected. Zoom (relative to Fit) and pan are kept, like
     // Lightroom: stepping through photos at 100 % compares the same detail; Ctrl+0 / a click goes back to Fit.
     in property <int> image-id: -1;
     in-out property <float> click-zoom: 2;
@@ -264,7 +264,7 @@ export component Viewer inherits Rectangle {
             if (event.modifiers.alt) {
                 return reject;
             }
-            // Esc leaves the compare view; C toggles it (as in egui).
+            // Esc leaves the compare view; C toggles it.
             if event.text == Key.Escape && root.compare-mode != 0 {
                 root.leave-compare();
                 return accept;
@@ -325,7 +325,7 @@ export component Viewer inherits Rectangle {
                 }
             }
         }
-        // Any button drags (left, and the middle button as in egui). Dragging from Fit keeps the
+        // Any button drags (left, and the middle button). Dragging from Fit keeps the
         // scale and pans (the clamp decides how far the photo can actually move).
         moved => {
             if root.tool-drag {
@@ -344,7 +344,7 @@ export component Viewer inherits Rectangle {
                 root.tool-event(3);
             }
         }
-        // Click toggles Fit <-> click-zoom x Fit at the cursor (as the egui viewer does).
+        // Click toggles Fit <-> click-zoom x Fit at the cursor.
         clicked => {
             if !root.dragged && root.pw > 0 {
                 if root.fitted {
@@ -365,7 +365,7 @@ export component Viewer inherits Rectangle {
             if event.modifiers.alt {
                 return reject;
             }
-            // Plain wheel steps through the gallery (a step per 30 px, as in egui).
+            // Plain wheel steps through the gallery (a step per 30 px).
             if !(event.modifiers.control || event.modifiers.meta) {
                 let step = ViewerLogic.nav-step(root.nav-accum, event.delta-x / 1px, event.delta-y / 1px);
                 root.nav-accum = ViewerLogic.nav-accum(root.nav-accum, event.delta-x / 1px, event.delta-y / 1px);
@@ -587,7 +587,7 @@ export component Viewer inherits Rectangle {
         iw: root.img-w;
         ih: root.img-h;
     }
-    // egui `paint_tag`: small tag in the top-left corner while the mask overlay is shown.
+    // Small tag in the top-left corner while the mask overlay is shown.
     if root.overlay.width > 0: Rectangle {
         x: 10px;
         y: 10px;

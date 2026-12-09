@@ -1,11 +1,11 @@
-//! Brush tool of the viewer for the Draw node (egui `tools.rs` brush part). While a Draw node is selected,
+//! Brush tool of the viewer for the Draw node. While a Draw node is selected,
 //! a left-button drag on the photo paints one stroke (Alt flips paint / erase); the stroke is written to the
-//! node (`NodeData::Strokes`, the same data the egui app stores) while the pointer moves, so the viewer shows it
+//! node (`NodeData::Strokes`) while the pointer moves, so the viewer shows it
 //! live, and the undo history gets ONE step on release. Brush settings are the Draw card's (`sections::brush`).
 //! Keys `[` `]` (size) and `{` `}` (hardness) are routed from the viewer through `BrushState.key`.
 //!
-//! Not ported: the egui `frames::Mapper` (strokes painted behind a Crop / Rotate node are mapped back through
-//! it); here the pointer maps straight onto the picture shown.
+//! Not done: mapping strokes painted behind a Crop / Rotate node back through it; the pointer maps straight
+//! onto the picture shown.
 
 use std::cell::RefCell;
 

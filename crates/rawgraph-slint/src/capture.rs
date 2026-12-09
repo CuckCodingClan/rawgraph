@@ -79,8 +79,7 @@ fn notify() -> Notify {
 }
 
 /// The image the viewer renders for `node`: the selected photo while the node's collection
-/// carries it, else the first member (for Live Capture the stable generated image). Same rule as
-/// the egui app's `image_for_target`.
+/// carries it, else the first member (for Live Capture the stable generated image).
 pub fn view_image(graph: &Graph, node: NodeId, selected: Option<ImageId>, provider: &Provider) -> Option<ImageId> {
     if let Some(image) = selected {
         if Evaluator::new().contains_output(graph, node, 0, image, provider) {
@@ -91,7 +90,7 @@ pub fn view_image(graph: &Graph, node: NodeId, selected: Option<ImageId>, provid
     graph.members(node, 0, &standalone).first().copied().or(selected)
 }
 
-/// Status line of a node (what the egui section shows under the buttons).
+/// Status line of a node (shown under the buttons of its section).
 pub fn status_text(status: &Status, bypassed: bool) -> String {
     match status {
         Status::Idle => "Stopped. Nothing is captured.".to_owned(),

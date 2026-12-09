@@ -127,11 +127,11 @@ the CPU for that frame; the status bar then says why.
 
 Measured on an RTX 3070 with the headless `slider_to_frame_cpu_against_gpu` test (1280 px
 picture, median of nine slider moves, evaluator time for the CPU, plan + chain + display for the
-GPU, no window; `cargo test -p rawgraph-app slider_to_frame -- --ignored --nocapture`,
-`RG_BENCH_EDGE` sets the size). Dragging Lights re-runs the whole GPU chain every frame; only the
+GPU, no window; it was part of the egui frontend `rawgraph-app`, removed in #112, and has no
+Slint port yet). Dragging Lights re-runs the whole GPU chain every frame; only the
 CPU estimate of the 512 px grid is skipped: Develop Lights CPU 23.7 ms, GPU 2.5 ms; Filter radius CPU 7.5 ms, GPU 4.9 ms;
 Sharpen amount CPU 8.2 ms, GPU 3.0 ms. CPU and GPU pictures of a generated 2560 px test image
-(`cargo run -p rawgraph-app --example gentest`, `--dump-frame`, `--example pngdiff`) differ by at
+(measured with the egui app's `gentest` / `--dump-frame` / `pngdiff` tools, removed in #112) differed by at
 most one code value in under 0.07 % of the pixels.
 
 Intermediate textures: the base is never written. Passes ping-pong between a few scratch

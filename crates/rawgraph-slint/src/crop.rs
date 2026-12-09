@@ -1,5 +1,4 @@
-//! Crop tool of the viewer for the Crop / Rotate node (egui `tools.rs` crop part, `tool_panels.rs`
-//! `crop_section`). While such a node (with a picture entering it) is selected, the viewer renders
+//! Crop tool of the viewer for the Crop / Rotate node. While such a node (with a picture entering it) is selected, the viewer renders
 //! the node's picture UNCROPPED (`view_graph` forces the four crop edges to the full picture on a
 //! copy of the graph, so the rotation, flips and straightening stay) and `ui/viewer_overlay.slint`
 //! draws the crop rectangle, the dimmed outside and the handles on it. The rectangle is edited
@@ -19,7 +18,7 @@ use crate::crop_logic::{self as cl, Aspect, CropRect, Handle};
 use crate::overlay::ImageRect;
 use crate::{CropState, MainWindow, Shared};
 
-/// Grab distance of the handles in viewer points (as in egui).
+/// Grab distance of the handles in viewer points.
 const GRAB: f32 = 11.0;
 
 #[derive(Clone, Copy)]

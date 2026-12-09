@@ -1,12 +1,12 @@
-//! Crash recovery (port of the egui `autosave.rs` and `recovery_guard.rs`) and the "Unfinished save" hint.
+//! Crash recovery and the "Unfinished save" hint.
 //!
 //! While a project has unsaved changes a recovery copy is written to `<data dir>/recovery` in the background
 //! (every 60 s, never on the UI thread). Every running session keeps a lock file there (a heartbeat plus the
 //! recovery files it owns), so a second running instance is not mistaken for a crashed one. At the next start
 //! the files that no live session owns are offered in a window: Recover adds a copy to the project library as
 //! "<name> (recovered)" (the saved project is not touched), Discard deletes the copy after a second click. A
-//! clean save or quit removes the session's own copies. The folder and the file formats are the egui app's, so
-//! a crash of either program is offered by the other.
+//! clean save or quit removes the session's own copies. The folder and the file formats are those of the former
+//! egui frontend, so its recovery copies are still offered.
 //!
 //! "Unfinished save": importing a project package that has the journal of an interrupted save beside it (a
 //! network drive or sync folder, where another computer may be writing) asks before the file is rolled back.
@@ -1032,7 +1032,7 @@ fn tick(ui: &MainWindow, ctx: &Shared) {
 }
 
 /// Starts the recovery guard: the session lock, the start-up scan for crashed sessions, and the timer that
-/// writes copies. `library_path` is the library file; the folder is `recovery` next to it (the egui app's).
+/// writes copies. `library_path` is the library file; the folder is `recovery` next to it.
 pub fn install(ui: &MainWindow, ctx: &Shared, library_path: &Path) -> slint::Timer {
     let dir = library_path.parent().map(Path::to_path_buf).unwrap_or_default().join("recovery");
     let key = format!("slint-{}-{}", std::process::id(), now_unix_ms());

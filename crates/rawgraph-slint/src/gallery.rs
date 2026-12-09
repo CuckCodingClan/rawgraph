@@ -1,5 +1,5 @@
 //! Gallery logic without Slint types: view (filter/sort) state and its mapping to the project
-//! crate's `Filter`/`SortKey`, keyboard shortcuts (same keys as the egui app), navigation, the
+//! crate's `Filter`/`SortKey`, keyboard shortcuts, navigation, the
 //! multi-selection rules (Ctrl/Shift click, Ctrl+A) and the keyword filter list.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -18,7 +18,7 @@ pub const KEY_END: &str = "\u{F72B}";
 /// Index 1..=5 of `GalleryItem.label` -> label.
 pub const LABELS: [ColorLabel; 5] = [ColorLabel::Red, ColorLabel::Yellow, ColorLabel::Green, ColorLabel::Blue, ColorLabel::Purple];
 
-/// Sort index of the UI -> key (same list and order as the egui `SORT_KEYS`; the names are in gallery.slint).
+/// Sort index of the UI -> key (the names are in gallery.slint).
 pub const SORT_KEYS: [SortKey; 6] = [SortKey::FileName, SortKey::ModifiedDate, SortKey::CaptureDate, SortKey::Iso, SortKey::Ev100, SortKey::Rating];
 /// Index of `SortKey::Rating` in [`SORT_KEYS`] (a rating edit reorders the list then).
 pub const SORT_RATING: i32 = 5;
@@ -147,7 +147,7 @@ impl View {
         }
     }
 
-    /// "Clear filters": everything off except the sort (as in egui; the missing-only mode is a filter too).
+    /// "Clear filters": everything off except the sort (the missing-only mode is a filter too).
     pub fn cleared(&self) -> View {
         View { sort: self.sort, descending: self.descending, ..View::default() }
     }
@@ -218,7 +218,7 @@ pub fn initial_visible(len: usize) -> std::ops::Range<usize> {
 
 // ------------------------------------------------------------------ multi-selection
 // `primary` is the viewed image (App.image); `set` holds the Ctrl/Shift selection, including the
-// primary one while it applies. Port of the egui `Session::click_image` rules.
+// primary one while it applies.
 
 /// A click on image `id` of the list `ids`: plain = only this one, Ctrl = toggle it in the
 /// selection, Shift = everything between the primary image and this one.

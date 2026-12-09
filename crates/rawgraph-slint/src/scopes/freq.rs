@@ -1,5 +1,4 @@
-//! Pure mapping and text of the frequency scope (same numbers and wording as the egui
-//! `freq_view`): log amplitude axis 0.1..1000 codes, x = share of Nyquist.
+//! Pure mapping and text of the frequency scope: log amplitude axis 0.1..1000 codes, x = share of Nyquist.
 
 /// Lowest and highest amplitude of the plot, in 10-bit codes.
 pub const AMP_MIN: f32 = 0.1;
@@ -141,7 +140,7 @@ mod tests {
         assert_eq!(resolution_text(None, 8, 4), "Resolution – · Nyquist 4 lp · measured at 8×4");
         assert_eq!(spectrum_hover_text(0.5, 0.5), "fx +0 %  fy +0 % Nyquist");
         let h = FreqHover { luma: vec![3.0; 10], width: 2560, height: 1707 };
-        // x = 0.5 lies in ring 5 of 10, whose centre is 55 % (same as egui's freq_view).
+        // x = 0.5 lies in ring 5 of 10, whose centre is 55 %.
         let t = h.curve_text(0.5);
         assert!(t.contains("704 lp") && t.starts_with("55 % Nyquist"), "{t}");
         assert!(h.curve_text(0.01).contains("5 % Nyquist"), "{}", h.curve_text(0.01));

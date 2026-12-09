@@ -1,8 +1,8 @@
 //! Controls extras that are not parameter rows: the Source folder card (folder, picker, image
-//! count, include subfolders) and the one-line note of kinds whose egui editor is not ported yet
+//! count, include subfolders) and the one-line note of kinds whose editor is not implemented yet
 //! (`controls::note`). The other node sections (LUT, Layer, Metadata Filter / Split, Draw, Capture
 //! EV, Lens / Merge notes, publish to group) are in `sections.rs`; the range table rules in
-//! `ranges_logic.rs`. Ported from `rawgraph-app/src/node_ui.rs::source_section`. UI state is
+//! `ranges_logic.rs`. UI state is
 //! `ControlsState`.
 
 mod ranges_logic;

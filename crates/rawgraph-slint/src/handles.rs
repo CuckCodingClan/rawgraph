@@ -1,4 +1,4 @@
-//! On-image handles (egui `handles.rs`): while a Generator gradient or Motion Blur node is selected,
+//! On-image handles: while a Generator gradient or Motion Blur node is selected,
 //! knobs on the picture drag the node's own parameters (centre / start / end / angle / radius). The
 //! viewer shows the selected node's output, so the picture is the node's frame. Values go through
 //! `App::set_params_for` (Individual mode, keyframes behind a Timelapse node work as for a slider) and the drag

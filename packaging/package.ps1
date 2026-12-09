@@ -20,7 +20,7 @@ $PkgDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $PkgDir
 $Cargo    = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
 $TargetDir = Join-Path $env:LOCALAPPDATA 'rawgraph\target-dist'
-$BuiltExe = Join-Path $TargetDir 'release\rawgraph-app.exe'
+$BuiltExe = Join-Path $TargetDir 'release\rawgraph-slint.exe'
 # Virtual webcam media source: COM DLL loaded by the Windows Frame Server (static CRT, needs no runtime).
 $BuiltVcam = Join-Path $TargetDir 'release\rawgraph_vcam_source.dll'
 
@@ -71,8 +71,8 @@ foreach ($p in $meta['packages']) { $pkgById[$p['id']] = $p }
 $nodeById = @{}
 foreach ($n in $meta['resolve']['nodes']) { $nodeById[$n['id']] = $n }
 $root = $null
-foreach ($p in $meta['packages']) { if ($p['name'] -eq 'rawgraph-app') { $root = $p['id'] } }
-if (-not $root) { Fail 'rawgraph-app not found in metadata' }
+foreach ($p in $meta['packages']) { if ($p['name'] -eq 'rawgraph-slint') { $root = $p['id'] } }
+if (-not $root) { Fail 'rawgraph-slint not found in metadata' }
 
 # closure over normal + build edges (dev edges skipped)
 $seen = @{}
@@ -100,7 +100,7 @@ foreach ($p in $third) {
     $dir = Split-Path -Parent $p['manifest_path']
     $files = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $licPattern -and $_.Length -gt 0 })
     if ($files.Count -eq 0) {
-        # some crates (e.g. epaint_default_fonts) keep their licence texts in a fonts\ folder
+        # some crates keep their licence texts in a fonts\ folder
         $fd = Join-Path $dir 'fonts'
         if (Test-Path -LiteralPath $fd) {
             $files = @(Get-ChildItem -LiteralPath $fd -File -Filter '*.txt' -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 })
@@ -157,7 +157,7 @@ if ($noLic.Count -gt 0) {
 $nl = [Environment]::NewLine
 $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine("RawGraph $Version - third-party components")
-[void]$sb.AppendLine('Generated from cargo metadata (normal and build dependencies of rawgraph-app, target x86_64-pc-windows-msvc).')
+[void]$sb.AppendLine('Generated from cargo metadata (normal and build dependencies of rawgraph-slint, target x86_64-pc-windows-msvc).')
 [void]$sb.AppendLine('Licence texts are in the LICENSES folder, one sub-folder per package.')
 [void]$sb.AppendLine('')
 [void]$sb.AppendLine(("{0} packages:" -f $entries.Count))
@@ -196,7 +196,7 @@ if (-not $SkipBuild) {
     try {
         Push-Location $RepoRoot
         while ($true) {
-            & $Cargo build --release -p rawgraph-app -p rawgraph-vcam-source -j 8
+            & $Cargo build --release -p rawgraph-slint -p rawgraph-vcam-source -j 8
             if ($LASTEXITCODE -eq 0) { break }
             if ((Get-Date) -ge $deadline) { Fail "cargo build failed (exit $LASTEXITCODE)" }
             Write-Host 'Build failed, retrying in 60 s ...' -ForegroundColor Yellow

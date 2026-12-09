@@ -28,14 +28,13 @@ you choose.
 
 Where RawGraph keeps its data
 -----------------------------
-Recovery copies of your work, the thumbnail cache and saved recipes are kept in
+Recovery copies of your work, the thumbnail cache, saved recipes and the
+program's settings (window layout, workspaces, preferences) are kept in
 
     %LOCALAPPDATA%\rawgraph
 
-(normally C:\Users\<your name>\AppData\Local\rawgraph). You can delete that
-folder at any time; it only holds caches and recovery copies. Window position
-and view settings are stored by the user-interface library in the usual
-per-user application data folder (%APPDATA%). Nothing is sent over the network.
+(normally C:\Users\<your name>\AppData\Local\rawgraph). Deleting that folder
+removes your project library, settings and caches. Nothing is sent over the network.
 
 Windows SmartScreen warning
 ---------------------------

@@ -22,7 +22,7 @@ export component RgSlider inherits Rectangle {
     property <length> anchor-x;
     property <float> shown: area.pressed ? root.live : root.value;
 
-    // Value <-> 0..1 position. Same curves as the egui slider: log for positive ranges, cube for
+    // Value <-> 0..1 position. Curves: log for positive ranges, cube for
     // ranges that start at zero.
     pure function pos(v: float) -> float {
         if (root.maximum <= root.minimum) {

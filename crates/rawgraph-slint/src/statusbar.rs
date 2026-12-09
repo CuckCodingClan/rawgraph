@@ -1,4 +1,4 @@
-//! Status line logic (egui `status_details`): the text, tooltip and colour of every part is decided here by
+//! Status line logic: the text, tooltip and colour of every part is decided here by
 //! pure functions (tested below); `frame_done` / `frame_cleared` are called by the render worker's delivery on
 //! the UI thread, `tick` runs from the 250 ms timer for everything else (image name, scan progress, model
 //! download, migrated-graph notes, validation warning, Live Save tooltip, scope time). Slint only shows
@@ -111,7 +111,7 @@ pub fn listing_label(folder: &str, files: usize, cancelling: bool) -> ScanLabel 
 }
 
 /// The message of the right-hand slot when there is no transient message: migration notes (click to dismiss)
-/// before the first graph problem, like egui.
+/// before the first graph problem.
 #[derive(Debug, PartialEq, Eq, Default)]
 pub struct Hint {
     pub text: String,
@@ -142,7 +142,7 @@ pub fn ago_text(d: Duration) -> String {
     }
 }
 
-/// Tooltip of the save state (egui's autosave label): Live Save, the last write, unsaved edits.
+/// Tooltip of the save state (the autosave label): Live Save, the last write, unsaved edits.
 pub fn save_tip(last: Option<(Duration, &str)>, dirty: bool, live_save: bool) -> String {
     let mut lines = vec![if live_save {
         "Live Save is on: the project is saved a moment after you stop editing. Switching projects and closing always save first.".to_owned()

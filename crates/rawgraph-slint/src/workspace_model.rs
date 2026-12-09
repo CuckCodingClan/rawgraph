@@ -4,8 +4,8 @@
 //! or returns, and the rescue of a window that lies outside every display.
 //!
 //! Nothing here touches Slint; `workspaces.rs` feeds in the monitor list and carries out the resulting actions.
-//! The shapes follow the egui app (`rawgraph-app/src/workspace.rs`) so a saved workspace means the same thing in
-//! both; the panel part is the Slint app's own (`PanelLayout`).
+//! The panel part is `PanelLayout`. Files written by the former egui frontend still load (unknown fields are
+//! ignored).
 
 use std::time::{Duration, Instant};
 
@@ -393,7 +393,7 @@ impl WorkspaceStore {
     }
 
     /// Reads leniently: an entry that cannot be read (a window role or target from a newer build, a damaged value) is
-    /// dropped and the rest is kept. Never fails; fields of the egui app's file that this app does not know are ignored.
+    /// dropped and the rest is kept. Never fails; unknown fields (e.g. from files of the former egui frontend) are ignored.
     pub fn from_json(text: &str) -> Self {
         let value: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
         let mut store = WorkspaceStore::default();
@@ -1269,7 +1269,7 @@ mod tests {
 
     #[test]
     fn a_file_of_the_egui_app_still_loads() {
-        // The egui store has more fields (device identity, scopes_pos, its own panel sizes): they are ignored, the
+        // The former egui frontend's store has more fields (device identity, scopes_pos, its own panel sizes): they are ignored, the
         // names, windows and the default are kept.
         let text = r#"{"custom":[{"name":"Edit","spec":{"layout":{"show_filmstrip":true,"filmstrip_w":232.0,"scopes_pos":"BottomRight"},
             "windows":[{"role":"Viewer","target":{"Display":{"name":"DELL","size":[2560,1440],"pos":[1920,0],"device":"x"}}}]}}],

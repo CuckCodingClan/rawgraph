@@ -1,5 +1,5 @@
-//! Pure logic of the colour picker, the angle dial and the gradient editor (Generator). Ported from
-//! `rawgraph-app/src/{color_picker,angle_dial,gradient_editor}.rs` without egui. No Slint types.
+//! Pure logic of the colour picker, the angle dial and the gradient editor (Generator). No Slint
+//! types.
 
 use rawgraph_core::{ColorStop, GradientRamp, ImageId, Node, NodeData, OpacityStop};
 
@@ -255,7 +255,7 @@ pub fn lane_at(y: f32) -> usize {
 }
 
 /// The bar as RGBA8 (`w` x `h`): ramp over a grey checkerboard (cells of `h / 2` px), straight
-/// alpha blended like the egui editor does.
+/// alpha blended.
 pub fn ramp_pixels(r: &GradientRamp, smooth: f32, w: usize, h: usize) -> Vec<u8> {
     let cell = (h / 2).max(1);
     let mut out = Vec::with_capacity(w * h * 4);

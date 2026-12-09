@@ -2,13 +2,9 @@
 //! the `rawgraph-gpu` tail chain and display transform, and a ring of three Slint-importable
 //! display textures.
 //!
-//! Same idea as the egui app's `gpu_session` + `gpu_real`, minus what the Slint viewer does not
-//! have yet: several cached bases with an LRU (one base is kept), picture-size classes (one size),
-//! scope readback (`display_samples`), `--gpu-fail` injection, renderer modes and the OOM
-//! retry/fallback bookkeeping. Those live in `rawgraph-app` behind egui's `TextureId` and move here
-//! when the scopes panel needs them. `gpu_nodes`/`gpu_tone` are copies of the egui app's
-//! functions (that crate cannot be a dependency); they should move into a shared crate when
-//! the egui app is removed.
+//! Not done yet: several cached bases with an LRU (one base is kept), picture-size classes (one
+//! size), scope readback (`display_samples`), `--gpu-fail` injection and the OOM retry/fallback
+//! bookkeeping.
 
 use std::sync::Arc;
 
@@ -70,8 +66,7 @@ impl GpuSetup {
     }
 }
 
-/// Limits the preview needs beyond the wgpu defaults, never above what the adapter offers
-/// (same rule as `rawgraph-app`'s `gpu_real::wanted_limits`).
+/// Limits the preview needs beyond the wgpu defaults, never above what the adapter offers.
 pub fn wanted_limits(adapter: &wgpu::Limits, gl_backend: bool) -> wgpu::Limits {
     let base = if gl_backend { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::default() };
     wgpu::Limits {

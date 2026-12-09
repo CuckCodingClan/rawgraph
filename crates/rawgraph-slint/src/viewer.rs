@@ -40,7 +40,7 @@ pub fn clamp_pan(pan: f32, view: f32, img: f32, shift: f32) -> f32 {
 /// Wheel distance (px) that makes one navigation step.
 pub const NAV_STEP_PX: f32 = 30.0;
 
-/// The egui viewer's `accumulate_navigation`: accumulates the dominant axis of a scroll,
+/// Wheel navigation: accumulates the dominant axis of a scroll,
 /// resets on a direction change, and steps once `NAV_STEP_PX` is reached. Scrolling down
 /// (negative) goes to the next photo (+1), up to the previous (-1).
 /// Returns the new accumulator and the step (0 for none).

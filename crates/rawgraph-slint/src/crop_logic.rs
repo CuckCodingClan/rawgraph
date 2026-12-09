@@ -1,4 +1,4 @@
-//! Pure geometry of the interactive crop (port of the egui `crop_logic.rs`): handles, hit testing,
+//! Pure geometry of the interactive crop: handles, hit testing,
 //! aspect-ratio constrained resizing, moving and clamping to the picture. No Slint types.
 //!
 //! The crop rectangle uses the coordinates of the `left` / `top` / `right` / `bottom` parameters of

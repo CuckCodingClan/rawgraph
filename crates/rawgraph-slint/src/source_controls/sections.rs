@@ -1,7 +1,7 @@
 //! Node sections of the Controls column that are not parameter rows: LUT file, Layer stack, Metadata
 //! Filter text, Split by Metadata ranges, Draw brush panel, Capture EV card, Lens / Merge notes,
-//! "publish to group" and the heading of the Lift / Gamma / Gain groups. Ported from
-//! `rawgraph-app/src/node_ui.rs`, `inspector.rs` and `tool_panels.rs`; the widgets are in
+//! "publish to group" and the heading of the Lift / Gamma / Gain groups. The
+//! widgets are in
 //! `ui/node_sections.slint`, their state in `ControlsState` (`ui/controls.slint`).
 //!
 //! `refresh` pushes the state of the selected node (it only updates models in place when the shape
@@ -45,7 +45,7 @@ impl Default for Brush {
 }
 
 /// Brush size range of the slider in percent of the long edge (the core's radius limits are 0.0005
-/// and 0.5 of it, i.e. 0.1 % and 100 % as a diameter; egui offers up to 40 %).
+/// and 0.5 of it, i.e. 0.1 % and 100 % as a diameter; the slider stops at 40 %).
 const SIZE_MIN: f32 = 0.1;
 const SIZE_MAX: f32 = 40.0;
 

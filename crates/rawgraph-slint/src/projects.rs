@@ -1,6 +1,5 @@
 //! The Project Manager: search, projects most recent first (name, relative time, image count,
 //! preview), a details sidebar and New / Open / Rename / Duplicate / Delete / Import / Export.
-//! Behaviour reference: `rawgraph-app/src/app/library.rs`.
 //!
 //! The library has no modified time, image count or preview column, so a worker thread (its own
 //! library connection) loads each project once per revision and sends the facts back. Duplicate,
@@ -125,7 +124,7 @@ fn row_meta(e: &Entry, now: i64) -> String {
     }
 }
 
-/// Arrow keys: the index in `visible_ids` to select next (like egui: none selected + Down = first,
+/// Arrow keys: the index in `visible_ids` to select next (none selected + Down = first,
 /// none + Up = last, ends do not wrap).
 pub fn step(visible_ids: &[String], current: Option<&str>, down: bool) -> Option<usize> {
     if visible_ids.is_empty() {
@@ -141,7 +140,7 @@ pub fn step(visible_ids: &[String], current: Option<&str>, down: bool) -> Option
 }
 
 /// The selection to show: the current one while it matches the search, else the open project, else
-/// the first match. Actions only ever apply to a visible selection (egui guard).
+/// the first match. Actions only ever apply to a visible selection.
 pub fn settle_selection(entries: &[Entry], query: &str, selected: Option<&str>, active: Option<&str>) -> Option<String> {
     let vis = visible(entries, query);
     let ok = |id: &str| vis.iter().any(|&i| entries[i].id == id);
@@ -168,7 +167,7 @@ pub fn with_package_extension(path: &Path) -> PathBuf {
     }
 }
 
-/// A new project: Source -> Develop -> Export with everything at its defaults (egui `fresh_project`).
+/// A new project: Source -> Develop -> Export with everything at its defaults.
 pub fn fresh_project() -> Result<Project, String> {
     let mut g = rawgraph_core::Graph::new();
     let src = g.add_node(NodeKind::Source, [0.0, 40.0]);
