@@ -838,7 +838,15 @@ fn format_2_sub_graphs_load_unchanged() {
 // ---------------------------------------------------------------- keywords (graph format 5)
 
 fn meta_keywords(g: &Graph, id: u64, image: u64) -> bool {
-    n(g, id).toggle("meta_keywords", ImageId(image))
+    // Since graph 8 the old switches live in a Metadata node in front of the Export: the keywords are
+    // written unless that node strips everything or excludes them. No Metadata node: the defaults (on).
+    let Some(meta) = g.nodes().find(|x| x.kind == NodeKind::Metadata && g.input_edge(NodeId(id), 0).map(|(f, _)| f) == Some(x.id)) else {
+        return n(g, id).toggle("meta_keywords", ImageId(image));
+    };
+    match meta.data(ImageId(image)) {
+        Some(NodeData::MetaEdits(e)) => !e.strip_all && e.get(&MetaKey::iptc("Keywords")) != Some(&FieldEdit::Exclude),
+        _ => true,
+    }
 }
 
 #[test]
@@ -880,7 +888,8 @@ fn old_sub_graph_exports_keep_their_metadata_choice_for_keywords() {
         let sub = Subgraph::from_json(&text).unwrap();
         let mut g = Graph::new();
         let ids = g.insert_subgraph(&sub, [0.0, 0.0]);
-        assert_eq!(g.node(ids[0]).unwrap().toggle("meta_keywords", A), want, "{all}");
+        let export = ids.iter().copied().find(|&i| g.node(i).unwrap().kind == NodeKind::Export).unwrap();
+        assert_eq!(meta_keywords(&g, export.0, A.0), want, "{all}");
     }
 }
 
@@ -892,7 +901,8 @@ fn a_format_5_file_with_keyword_data_loads_and_saves_as_6() {
     with_keywords["meta_keywords"] = json!(1.0);
     let text = doc_v(5, vec![node(1, "Source", json!({})), node(2, "Export", with_keywords)], &[(1, 0, 2, 0)]);
     let (g, notes) = load(&text);
-    assert!(notes.is_empty(), "{notes:?}");
+    // The only note is the graph-8 step moving the (non-default) switches into a Metadata node.
+    assert!(notes.len() == 1 && notes[0].contains("Metadata node"), "{notes:?}");
     assert!(meta_keywords(&g, 2, 1));
     assert!(g.to_json().contains("\"format_version\": 8"));
     // Sub-graph format 4 (keywords) becomes 6.
@@ -1016,8 +1026,12 @@ fn per_image_export_choices_become_per_image_edits() {
     export["individual"] = json!({"7": {"meta_gps": 1.0, "meta_camera": 0.0}});
     let (g, _) = load(&doc_v(7, vec![node(1, "Source", json!({})), export], &[(1, 0, 2, 0)]));
     assert_eq!(n(&g, 3).mode, Mode::Individual);
-    assert!(meta_edits_of(&g, 3, A).is_noop());
-    assert_eq!(meta_edits_of(&g, 3, ImageId(7)).get(&MetaKey::exif("Make")), Some(&FieldEdit::Exclude));
+    // Image A kept the old defaults, so GPS stays out (a Metadata node otherwise passes everything).
+    let a = meta_edits_of(&g, 3, A);
+    assert!(!a.strip_all && a.get(&MetaKey::exif("GPSLatitude")) == Some(&FieldEdit::Exclude) && a.get(&MetaKey::exif("Make")).is_none(), "{a:?}");
+    let seven = meta_edits_of(&g, 3, ImageId(7));
+    assert_eq!(seven.get(&MetaKey::exif("Make")), Some(&FieldEdit::Exclude));
+    assert!(seven.get(&MetaKey::exif("GPSLatitude")).is_none(), "GPS was switched on for image 7: {seven:?}");
 }
 
 #[test]

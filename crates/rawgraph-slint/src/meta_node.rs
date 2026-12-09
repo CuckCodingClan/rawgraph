@@ -648,7 +648,7 @@ mod tests {
         // The add-node search lists it by name and by category.
         assert!(crate::graph_view::search_kinds(&g, "metadata", None, None, None).contains(&NodeKind::Metadata));
         assert_eq!(NodeKind::Metadata.label(), "Metadata");
-        assert_eq!(NodeKind::Metadata.category(), "Output");
+        assert_eq!(NodeKind::Metadata.category(), "Input/Output");
         assert!(crate::graph_view::search_kinds(&g, "Output", None, None, None).contains(&NodeKind::Metadata));
     }
 
