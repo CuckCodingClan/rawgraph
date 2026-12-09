@@ -92,7 +92,6 @@ impl View {
             no_keywords: self.no_keywords,
             // Missing files stay listed (with a badge) so they can be relinked; `missing_only` narrows below.
             include_missing: true,
-            ..Filter::default()
         }
     }
 
