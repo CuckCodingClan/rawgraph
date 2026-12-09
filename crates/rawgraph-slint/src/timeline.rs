@@ -1590,6 +1590,9 @@ mod tests {
         assert_eq!(z_from_menu(header), None);
         assert_eq!(z_from_menu(0), Some(ZAxis::None));
         assert_eq!(z_from_menu(Z_MENU.len()), None);
+        // The Slint picker shows rows 0..16 in its first column and 16.. in the second; the second column must
+        // start with a section header (TmGroupPick `split` in ui/timeline.slint).
+        assert!(matches!(Z_MENU[16], ZRow::Header("White balance")));
     }
 
     #[test]
