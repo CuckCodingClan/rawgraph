@@ -290,25 +290,38 @@ fn exif_block(orientation: u16) -> Vec<u8> {
         e
     }
     let mut t = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
-    // IFD0 at 8: 3 entries -> 2 + 36 + 4 = 42 bytes -> ends at 50. Make string at 50 (6 bytes), Exif IFD at 56.
-    t.extend_from_slice(&3u16.to_le_bytes());
-    t.extend(entry(0x010F, 2, 5, 50));
+    // IFD0 at 8: 4 entries -> 2 + 48 + 4 = 54 bytes -> ends at 62. Make string at 62 (6 bytes), Software string at 68
+    // (8 bytes), Exif IFD at 76.
+    t.extend_from_slice(&4u16.to_le_bytes());
+    t.extend(entry(0x010F, 2, 5, 62));
     t.extend(entry(0x0112, 3, 1, orientation as u32));
-    t.extend(entry(0x8769, 4, 1, 56));
+    t.extend(entry(0x0131, 2, 7, 68));
+    t.extend(entry(0x8769, 4, 1, 76));
     t.extend_from_slice(&0u32.to_le_bytes());
     t.extend_from_slice(b"Acme\0\0");
-    // Exif IFD at 56: 6 entries -> 2 + 72 + 4 = 78 -> ends at 134; rationals at 134, 142 and 150.
-    t.extend_from_slice(&6u16.to_le_bytes());
-    t.extend(entry(0x829A, 5, 1, 134));
-    t.extend(entry(0x829D, 5, 1, 142));
+    t.extend_from_slice(b"RG 1.0\0\0");
+    // Exif IFD at 76: 14 entries -> 2 + 168 + 4 = 174 -> ends at 250; rationals at 250, 258, 266 and 274.
+    t.extend_from_slice(&14u16.to_le_bytes());
+    t.extend(entry(0x829A, 5, 1, 250));
+    t.extend(entry(0x829D, 5, 1, 258));
+    t.extend(entry(0x8822, 3, 1, 3)); // ExposureProgram: aperture priority
     t.extend(entry(0x8827, 3, 1, 400));
+    t.extend(entry(0x9204, 10, 1, 274)); // ExposureBiasValue -2/3
+    t.extend(entry(0x9207, 3, 1, 5)); // MeteringMode: pattern
+    t.extend(entry(0x9208, 3, 1, 21)); // LightSource: D65
     t.extend(entry(0x9209, 3, 1, 1));
-    t.extend(entry(0x920A, 5, 1, 150));
+    t.extend(entry(0x920A, 5, 1, 266));
+    t.extend(entry(0xA402, 3, 1, 1)); // ExposureMode: manual
+    t.extend(entry(0xA403, 3, 1, 0)); // WhiteBalance: auto
     t.extend(entry(0xA405, 3, 1, 36));
+    t.extend(entry(0xA431, 2, 4, u32::from_le_bytes(*b"SN1\0")));
+    t.extend(entry(0xA435, 2, 4, u32::from_le_bytes(*b"LS2\0")));
     t.extend_from_slice(&0u32.to_le_bytes());
     for v in [1u32, 250, 28, 10, 240, 10] {
         t.extend_from_slice(&v.to_le_bytes());
     }
+    t.extend_from_slice(&(-2i32).to_le_bytes());
+    t.extend_from_slice(&3i32.to_le_bytes());
     t
 }
 
@@ -345,7 +358,10 @@ fn jpeg_exif_metadata_and_orientation() {
     assert_eq!(info.flash_fired, Some(true));
     assert_eq!((info.focal_mm, info.focal_35mm), (Some(24.0), Some(36.0)));
     assert!(info.ev100().is_some());
-
+    assert_eq!((info.body_serial.as_deref(), info.lens_serial.as_deref(), info.software.as_deref()), (Some("SN1"), Some("LS2"), Some("RG 1.0")));
+    assert_eq!((info.exposure_program, info.exposure_mode, info.metering_mode, info.wb_mode, info.light_source), (Some(3), Some(1), Some(5), Some(0), Some(21)));
+    assert!((info.exposure_bias.unwrap() + 2.0 / 3.0).abs() < 1e-6);
+    assert!(info.extra_read);
     // Orientation 6 (rotate 90 CW) turns the 8x4 landscape into a 4x8 portrait.
     let l = load(&p, None).unwrap();
     assert_eq!(l.full_size, (4, 8));
@@ -361,7 +377,7 @@ fn jpeg_without_exif_has_empty_capture_info() {
     let p = t.file("plain.jpg");
     save_srgb8(&p, 16, 16, &rgb_gradient(16, 16), 90, false).unwrap();
     // Only the source-type flag is known (and that the focal length was looked for); every other field is missing.
-    let expect = rawgraph_core::CaptureInfo { raw: Some(false), focal_read: true, angles_read: true, ..Default::default() };
+    let expect = rawgraph_core::CaptureInfo { raw: Some(false), focal_read: true, angles_read: true, extra_read: true, ..Default::default() };
     assert_eq!(read_capture_info(&p).unwrap(), expect);
 }
 

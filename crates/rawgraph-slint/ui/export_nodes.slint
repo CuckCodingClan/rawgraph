@@ -22,9 +22,14 @@ export global ExportNodesState {
     in property <string> card-note;
     in property <bool> card-note-warn;
     in property <string> card-blocker;
+    // "Output: 6000 × 4000 px (24 MP)" for the selected image; empty while its size is unknown.
+    in property <string> card-output;
     // field: 0 folder, 1 file name, 2 artist, 3 copyright, 4 description.
     callback card-commit(int, string);
     callback card-pick-folder();
+    callback card-open-folder();
+    // "Explorer" / "Finder" / "file manager" for the click-to-open hints; set once from Rust.
+    in property <string> file-manager: "file manager";
     callback card-run();
 
     // ---- Run Export nodes dialog. phase: 0 choose, 1 running, 2 report.
@@ -57,15 +62,38 @@ export component ExportCard inherits Rectangle {
         padding: 0.5rem;
         spacing: 0.3rem;
         Text { text: "Destination"; color: Theme.text; font-size: 1rem; font-weight: 700; }
-        Text {
-            text: ExportNodesState.card-folder != "" ? ExportNodesState.card-folder : "No output folder chosen";
-            color: ExportNodesState.card-folder != "" ? Theme.dim : Theme.warn;
-            font-size: 0.85rem;
-            overflow: elide;
+        // The folder is a link: click opens it in the file manager.
+        Rectangle {
+            height: folder-text.preferred-height;
+            folder-text := Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                text: ExportNodesState.card-folder != "" ? ExportNodesState.card-folder : "No output folder chosen";
+                color: ExportNodesState.card-folder == "" ? Theme.warn : folder-touch.has-hover ? Theme.accent : Theme.dim;
+                font-size: 0.85rem;
+                overflow: elide;
+            }
+            if ExportNodesState.card-folder != "" && folder-touch.has-hover: Rectangle {
+                x: 0px;
+                y: folder-text.preferred-height - 1px;
+                width: min(parent.width, folder-text.preferred-width);
+                height: 1px;
+                background: Theme.accent;
+            }
+            folder-touch := TouchArea {
+                enabled: ExportNodesState.card-folder != "";
+                mouse-cursor: pointer;
+                clicked => { ExportNodesState.card-open-folder(); }
+            }
         }
+        // No hint line under the path: it pushed the rows below down on hover (board task t_fba716e3).
+        // The accent colour, underline and pointer cursor show that the path opens the folder.
         HorizontalLayout {
             alignment: start;
+            spacing: 0.3rem;
             TextButton { text: "Choose folder\u{2026}"; clicked => { ExportNodesState.card-pick-folder(); } }
+            TextButton { text: "Open"; enabled: ExportNodesState.card-folder != ""; clicked => { ExportNodesState.card-open-folder(); } }
         }
         FieldLabel { text: "File name"; }
         CommitEdit {

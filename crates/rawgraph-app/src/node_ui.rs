@@ -290,7 +290,12 @@ pub fn export_lines(spec: &ExportSpec) -> Vec<(String, String)> {
                 ExportSize::Original => "original".to_owned(),
                 ExportSize::LongEdge(n) => format!("long edge {n} px"),
                 ExportSize::Percent(p) => format!("{p:.0} %"),
-            },
+                ExportSize::ShortEdge(n) => format!("short edge {n} px"),
+                ExportSize::Width(n) => format!("width {n} px"),
+                ExportSize::Height(n) => format!("height {n} px"),
+                ExportSize::Fit { width, height } => format!("fit inside {width} \u{d7} {height} px"),
+                ExportSize::Megapixels(mp) => format!("{mp} MP"),
+            } + if spec.enlarge && spec.size != ExportSize::Original { ", may enlarge" } else { "" },
         ),
         ("Colour space".to_owned(), if colour_space_applies(spec.format) { format!("{}{}", spec.space.label(), if spec.embed_profile { ", profile embedded" } else { "" }) } else { "linear (EXR)".to_owned() }),
         (
@@ -849,11 +854,35 @@ pub fn export_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, imag
                 }
             });
             ui.end_row();
-            if size_i == 1 {
-                ui.label("Long edge");
-                let mut v = node.param("long_edge", image);
-                let r = ui.add(egui::DragValue::new(&mut v).range(16.0..=32000.0).speed(8.0).max_decimals(0).suffix(" px")).on_hover_text("Never enlarges the picture");
-                if r.changed() { new_values.push(("long_edge", v.round())); }
+            // The parameters of the chosen size variant (choice 2, percent, is a slider below).
+            let px_rows: &[(&str, &str)] = match size_i {
+                1 => &[("long_edge", "Long edge")],
+                3 => &[("short_edge", "Short edge")],
+                4 => &[("width", "Width")],
+                5 => &[("height", "Height")],
+                6 => &[("fit_width", "Max width"), ("fit_height", "Max height")],
+                _ => &[],
+            };
+            for (name, label) in px_rows {
+                ui.label(*label);
+                let mut v = node.param(name, image);
+                let r = ui.add(egui::DragValue::new(&mut v).range(rawgraph_core::EXPORT_PX_MIN as f32..=rawgraph_core::EXPORT_PX_MAX as f32).speed(8.0).max_decimals(0).suffix(" px"));
+                if r.changed() { new_values.push((*name, v.round())); }
+                ui.end_row();
+            }
+            if size_i == 7 {
+                ui.label("Megapixels");
+                let mut v = node.param("megapixels", image);
+                let r = ui.add(egui::DragValue::new(&mut v).range(rawgraph_core::EXPORT_MP_MIN..=rawgraph_core::EXPORT_MP_MAX).speed(0.1).max_decimals(2).suffix(" MP"));
+                if r.changed() { new_values.push(("megapixels", v)); }
+                ui.end_row();
+            }
+            if size_i != 0 {
+                ui.label("");
+                let mut enlarge = spec.enlarge;
+                if ui.checkbox(&mut enlarge, "Allow enlarging").on_hover_text("Off: the picture is never made larger than its original size").changed() {
+                    new_values.push(("enlarge", if enlarge { 1.0 } else { 0.0 }));
+                }
                 ui.end_row();
             }
 
@@ -959,7 +988,7 @@ pub fn export_section(ui: &mut egui::Ui, session: &mut Session, id: NodeId, imag
         if changed { new_values.push(("quality", q.round())); }
         if node.choice("size", image) == 2 {
             let mut percent = node.param("percent", image);
-            if crate::fine_slider::two_line(ui, &mut percent, 1.0..=100.0, 100.0, false, "Percent", 0).changed() {
+            if crate::fine_slider::two_line(ui, &mut percent, 1.0..=rawgraph_core::EXPORT_PERCENT_MAX, 100.0, false, "Percent", 0).changed() {
                 new_values.push(("percent", percent.round()));
             }
         }

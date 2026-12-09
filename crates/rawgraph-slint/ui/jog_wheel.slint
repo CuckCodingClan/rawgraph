@@ -1,0 +1,115 @@
+import { Theme } from "types.slint";
+import { EditorLogic } from "editor_types.slint";
+
+// Endless jog wheel for values without a natural maximum (Export sizes): a horizontal knurled strip
+// whose ticks scroll with the value. Drag left / right changes the value by a fraction (about 0.4 %
+// per pixel, at least one unit per pixel for px; Shift = 1/10, Ctrl = x10), the mouse wheel steps to
+// the next nice value, arrow keys step 1 (Shift 10), double-click resets. The maths is in Rust
+// (EditorLogic.jog-*). `value` is what the app stored; while dragging the wheel shows its own value.
+export component RgJogWheel inherits Rectangle {
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> default-value;
+    in property <string> unit;
+    callback edited(float);
+    callback gesture(bool);
+    height: 1.6rem;
+    border-radius: 0.25rem;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.accent : Theme.line;
+    clip: true;
+
+    // Distance between two ticks and the number drawn (enough for a 480px wide panel).
+    property <float> gap: 5;
+    property <int> count: 96;
+    property <float> live;
+    property <float> last-x;
+    property <float> speed: 1;
+    property <float> shown: area.pressed ? root.live : root.value;
+    // Position of the value along the wheel: the log of the value, so a drag of the same length turns
+    // the wheel by the same angle at any size. The offset keeps it positive (a multiple of gap * 5).
+    property <float> turn: Math.log(Math.max(root.shown, 0.001), 2.718281828) * 250 + 2000;
+    property <float> phase: Math.mod(root.turn, root.gap);
+    property <int> base: Math.floor(root.turn / root.gap);
+
+    function push(v: float) {
+        root.edited(EditorLogic.jog-round(v, root.unit, root.minimum, root.maximum));
+    }
+    function key-step(up: bool, big: bool) {
+        root.push(root.value + (up ? 1 : -1) * (big ? 10 : 1));
+    }
+
+    for i in root.count: Rectangle {
+        property <length> cx: (i * root.gap - root.phase) * 1px;
+        property <bool> major: Math.mod(root.base + i, 5) == 0;
+        // Fade towards both ends so the wheel looks round.
+        property <float> edge: Math.abs(self.cx / 1px + 0.5 - root.width / 2px) / (root.width / 2px);
+        x: self.cx;
+        y: parent.height * (self.major ? 0.22 : 0.32);
+        width: 1px;
+        height: parent.height * (self.major ? 0.56 : 0.36);
+        background: Theme.dim;
+        opacity: Math.max(0, 1 - self.edge * self.edge) * (self.major ? 0.9 : 0.5);
+        visible: self.cx >= 0px && self.cx <= root.width;
+    }
+    // Centre mark.
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height * 0.12;
+        width: 2px;
+        height: parent.height * 0.76;
+        border-radius: 1px;
+        background: Theme.accent;
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow || e.text == Key.DownArrow) {
+                root.key-step(false, e.modifiers.shift);
+                return accept;
+            }
+            if (e.text == Key.RightArrow || e.text == Key.UpArrow) {
+                root.key-step(true, e.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: ew-resize;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                fs.focus();
+                root.live = root.value;
+                root.last-x = area.mouse-x / 1px;
+                root.speed = e.modifiers.control ? 10 : (e.modifiers.shift ? 0.1 : 1);
+                root.gesture(true);
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                if (e.button == PointerEventButton.left) {
+                    root.gesture(false);
+                }
+            } else if (e.kind == PointerEventKind.move) {
+                root.speed = e.modifiers.control ? 10 : (e.modifiers.shift ? 0.1 : 1);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.live = EditorLogic.jog-drag(root.live, area.mouse-x / 1px - root.last-x, root.speed, root.unit, root.minimum, root.maximum);
+                root.last-x = area.mouse-x / 1px;
+                root.push(root.live);
+            }
+        }
+        scroll-event(e) => {
+            if (e.delta-y != 0px) {
+                root.edited(EditorLogic.jog-step(root.value, e.delta-y > 0px, root.unit, root.minimum, root.maximum));
+                return accept;
+            }
+            return reject;
+        }
+        double-clicked => {
+            root.edited(root.default-value);
+        }
+    }
+}

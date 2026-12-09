@@ -14,7 +14,7 @@ use crate::graph_input::{ctrl_letter, Action, Button, Drag, Mods};
 use crate::graph_view::{self, Conn, MenuTarget};
 use crate::{capture, refresh_params, request_render, Ctx, GNode, GPort, GStub, GWire, GraphState, MainWindow, MenuRow};
 
-pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: menu (canvas, node, group, port)\nCtrl+D bypass · Ctrl+G group\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nDelete: remove · Esc: leave group\nMarching wires feed the viewed node";
+pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nShift+drag a node: pull it out of its wire (drop on another wire to insert)\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: menu (canvas, node, group, port)\nCtrl+D bypass · Ctrl+G group · F2 rename\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nBackspace: remove, keep the chain connected · Delete: remove\nEsc: leave group\nMarching wires feed the viewed node";
 
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -67,6 +67,7 @@ pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
                 summary_y: n.summary_y,
                 summary_h: n.summary_h,
                 summary_font: n.summary_font,
+                link: n.link,
             })
             .collect::<Vec<_>>(),
     )));
@@ -277,9 +278,20 @@ fn sync_primary(ui: &MainWindow, c: &mut Ctx) {
     }
 }
 
+/// Opens the Source folder / Export destination of box `id` in the file manager (click on its summary line).
+fn open_node_folder(ui: &MainWindow, c: &mut Ctx, id: NodeId) {
+    let Some(folder) = c.app.graph().and_then(|g| g.node(id)).and_then(graph_view::node_folder) else { return };
+    let dir = std::path::PathBuf::from(&folder);
+    let result = crate::open_path::open_folder(&dir);
+    if let Some(msg) = crate::open_path::open_message(&dir, &result) {
+        say(ui, c, msg);
+    }
+}
+
 pub fn pointer(ui: &MainWindow, c: &mut Ctx, kind: i32, button: i32, p: [f32; 2], mods: i32) {
     let mods = Mods { shift: mods & 1 != 0, ctrl: mods & 2 != 0 };
     let g = &mut c.graph;
+    let mut open_link = None;
     let action = match kind {
         0 => {
             let b = match button {
@@ -288,7 +300,11 @@ pub fn pointer(ui: &MainWindow, c: &mut Ctx, kind: i32, button: i32, p: [f32; 2]
                 2 => Some(Button::Right),
                 _ => None,
             };
-            let a = b.map_or(Action::None, |b| g.inter.press(&g.geo, &g.sel, p, b, mods, now_ms()));
+            let a = b.map_or(Action::None, |b| {
+                ui.global::<GraphState>().set_link_hover(-1);
+                g.link_press(p, b == Button::Left && mods == Mods::default());
+                g.inter.press(&g.geo, &g.sel, p, b, mods, now_ms())
+            });
             if matches!(g.inter.drag, Drag::Pan { .. }) {
                 g.view_touched = true;
             }
@@ -297,12 +313,17 @@ pub fn pointer(ui: &MainWindow, c: &mut Ctx, kind: i32, button: i32, p: [f32; 2]
         1 => {
             g.mouse = Some(p);
             if matches!(g.inter.drag, Drag::Idle) {
-                // Plain hover: nothing on screen depends on the pointer, so no model is rebuilt.
+                // Plain hover: nothing on screen depends on the pointer, so no model is rebuilt
+                // (only the link-hover index of the folder summary lines).
+                ui.global::<GraphState>().set_link_hover(g.link_hover(p));
                 return;
             }
             g.inter.moved(&g.geo, p)
         }
-        _ => g.inter.release(&g.geo, p),
+        _ => {
+            open_link = g.link_release(p, button == 0);
+            g.inter.release(&g.geo, p)
+        }
     };
     if kind == 2 {
         // The gesture is over: the undo step and Live Save may proceed.
@@ -318,6 +339,9 @@ pub fn pointer(ui: &MainWindow, c: &mut Ctx, kind: i32, button: i32, p: [f32; 2]
     }
     if kind != 1 {
         sync_primary(ui, c);
+    }
+    if let Some(id) = open_link {
+        open_node_folder(ui, c, id);
     }
     // A drag edits the graph: keep Live Save from writing mid-gesture.
     c.app.gesture = matches!(c.graph.inter.drag, Drag::Nodes { moved: true, .. });
@@ -350,6 +374,19 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
             c.graph.sel.clear();
             refresh_graph(ui, c);
         }
+        Action::ExtractStart(ids) => {
+            // Part of the drag gesture: `commit` is skipped until the release, so this edit, the
+            // moves and an insert on drop end up in ONE undo step.
+            c.graph.wire = None;
+            c.graph.drop_target = None;
+            match c.app.edit_graph(|g| graph_edit::extract(g, &ids)) {
+                Ok(_) => {
+                    rebuild_geometry(c);
+                    push_visuals(ui, c);
+                }
+                Err(e) => say(ui, c, e),
+            }
+        }
         Action::Move(list) => {
             for (id, pos) in &list {
                 c.app.set_node_pos(*id, *pos);
@@ -378,7 +415,6 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
             Err(e) => say(ui, c, e),
         },
         Action::Open(id) => open_group(ui, c, id),
-        Action::Rename(id, p) => open_rename(ui, c, id, p),
         Action::DeleteWire(edge) => {
             c.graph.wire = None;
             if c.app.disconnect(edge) {
@@ -500,8 +536,10 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
         c.graph.inter.pan_key = true;
         return;
     }
-    if text == "\u{7f}" || text == "\u{8}" {
+    if text == "\u{7f}" {
         delete_selection(ui, c);
+    } else if text == "\u{8}" {
+        delete_selection_keep_chain(ui, c);
     } else if text == "\u{1b}" {
         if c.graph.wire.take().is_some() {
             push_visuals(ui, c);
@@ -585,6 +623,25 @@ pub fn delete_selection(ui: &MainWindow, c: &mut Ctx) {
     if any {
         c.graph.sel.clear();
         graph_edited(ui, c);
+    }
+}
+
+/// Backspace: like [`delete_selection`], but the wires around the removed boxes are joined (one undo
+/// step). A selected wire is disconnected as with Delete.
+pub fn delete_selection_keep_chain(ui: &MainWindow, c: &mut Ctx) {
+    if c.graph.wire.is_some() {
+        return delete_selection(ui, c);
+    }
+    let ids = c.graph.sel.ids().to_vec();
+    if ids.is_empty() {
+        return;
+    }
+    match c.app.delete_nodes_keep_chain(&ids) {
+        Ok(()) => {
+            c.graph.sel.clear();
+            graph_edited(ui, c);
+        }
+        Err(e) => say(ui, c, e),
     }
 }
 
@@ -708,6 +765,7 @@ pub fn menu_pick(ui: &MainWindow, c: &mut Ctx, id: &str) {
         (Cmd::Copy, _) => copy_selection(ui, c),
         (Cmd::Cut, _) => cut_selection(ui, c),
         (Cmd::Delete, _) => delete_selection(ui, c),
+        (Cmd::DeleteKeep, _) => delete_selection_keep_chain(ui, c),
         (Cmd::SaveRecipe, _) => crate::recipes::open_save(ui, c),
         (Cmd::SaveNode, _) => crate::recipes::open_save_node(ui, c),
         (cmd, MenuTarget::Node(node)) => node_command(ui, c, cmd, node, p),

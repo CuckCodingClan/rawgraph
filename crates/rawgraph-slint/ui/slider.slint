@@ -1,4 +1,5 @@
 import { Theme } from "types.slint";
+import { RgJogWheel } from "jog_wheel.slint";
 
 // The track: Shift (or Ctrl) while dragging = fine adjustment (1/10 speed, relative to where the
 // drag was when the key went down, no jump to the cursor). Double-click resets to the default.
@@ -147,6 +148,9 @@ export component RgParamSlider inherits VerticalLayout {
     in property <float> default-value;
     in property <bool> logarithmic;
     in property <bool> interpolated;
+    // Jog wheel (kind 6) instead of the slider track; `unit` picks its nice values.
+    in property <bool> jog;
+    in property <string> unit;
     callback edited(float);
     callback text-edited(string);
     callback gesture(bool);
@@ -223,7 +227,17 @@ export component RgParamSlider inherits VerticalLayout {
             }
         }
     }
-    RgSlider {
+    // Endless values (Export sizes): a jog wheel instead of the track; the typed field stays.
+    if root.jog: RgJogWheel {
+        value: root.value;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        default-value: root.default-value;
+        unit: root.unit;
+        edited(v) => { root.edited(v); }
+        gesture(g) => { root.gesture(g); }
+    }
+    if !root.jog: RgSlider {
         value: root.value;
         minimum: root.minimum;
         maximum: root.maximum;

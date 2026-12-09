@@ -60,7 +60,7 @@ fn settings(out: &Path, format: ExportFormat) -> ExportSettings {
         out_dir: out.to_path_buf(),
         format,
         name_template: "{name}".into(),
-        long_edge: None,
+        size: ExportSize::Original,
         on_conflict: OnConflict::Skip,
         display: DisplayTransform::default(),
         // The pre-existing tests compare pixels only; profile and metadata have their own tests.
@@ -463,6 +463,105 @@ fn progress_events() {
 }
 
 #[test]
+fn target_dims_every_variant_portrait_and_landscape() {
+    use ExportSize::*;
+    // Landscape 4000 x 3000.
+    let l = |s, e| target_dims(4000, 3000, s, e);
+    assert_eq!(l(Original, false), (4000, 3000));
+    assert_eq!(l(LongEdge(2000), false), (2000, 1500));
+    assert_eq!(l(ShortEdge(1500), false), (2000, 1500));
+    assert_eq!(l(Width(1000), false), (1000, 750));
+    assert_eq!(l(Height(600), false), (800, 600));
+    assert_eq!(l(Fit { width: 1000, height: 1000 }, false), (1000, 750));
+    assert_eq!(l(Fit { width: 4000, height: 300 }, false), (400, 300));
+    assert_eq!(l(Percent(50.0), false), (2000, 1500));
+    assert_eq!(l(Megapixels(3.0), false), (2000, 1500));
+    // Portrait 3000 x 4000.
+    let p = |s, e| target_dims(3000, 4000, s, e);
+    assert_eq!(p(LongEdge(2000), false), (1500, 2000));
+    assert_eq!(p(ShortEdge(1500), false), (1500, 2000));
+    assert_eq!(p(Width(1000), false), (1000, 1333));
+    assert_eq!(p(Height(600), false), (450, 600));
+    assert_eq!(p(Fit { width: 1000, height: 1000 }, false), (750, 1000));
+    assert_eq!(p(Percent(25.0), false), (750, 1000));
+    assert_eq!(p(Megapixels(3.0), false), (1500, 2000));
+    // Never larger without enlarge.
+    for s in [LongEdge(9000), ShortEdge(9000), Width(9000), Height(9000), Fit { width: 9000, height: 9000 }, Percent(300.0), Megapixels(100.0)] {
+        assert_eq!(l(s, false), (4000, 3000), "{s:?}");
+        assert_eq!(p(s, false), (3000, 4000), "{s:?}");
+    }
+    // Enlarging on.
+    assert_eq!(l(LongEdge(8000), true), (8000, 6000));
+    assert_eq!(l(ShortEdge(6000), true), (8000, 6000));
+    assert_eq!(l(Width(8000), true), (8000, 6000));
+    assert_eq!(l(Height(6000), true), (8000, 6000));
+    assert_eq!(l(Fit { width: 8000, height: 9000 }, true), (8000, 6000));
+    assert_eq!(l(Percent(200.0), true), (8000, 6000));
+    assert_eq!(l(Megapixels(48.0), true), (8000, 6000));
+    assert_eq!(p(Width(6000), true), (6000, 8000));
+    // Shrinking works the same with enlarge on.
+    assert_eq!(l(LongEdge(2000), true), (2000, 1500));
+    // Fit with a box that is only wider than the picture.
+    assert_eq!(l(Fit { width: 9000, height: 1500 }, true), (2000, 1500));
+}
+
+#[test]
+fn target_dims_floor_and_pixel_cap() {
+    use ExportSize::*;
+    // At least 1 px per edge.
+    assert_eq!(target_dims(10000, 3, LongEdge(100), false), (100, 1));
+    assert_eq!(target_dims(1000, 10, Percent(1.0), false), (10, 1));
+    assert_eq!(target_dims(40, 30, Megapixels(0.000_001), false), (1, 1));
+    assert_eq!(target_dims(0, 0, Width(10), true), (0, 0));
+    // The hard cap: reduced proportionally, aspect kept, reported.
+    let ((w, h), capped) = target_dims_capped(6000, 4000, Width(60000), true);
+    assert!(capped);
+    assert!(w as u64 * h as u64 <= rawgraph_core::EXPORT_MAX_PIXELS, "{w} x {h}");
+    assert!(w as u64 * h as u64 > rawgraph_core::EXPORT_MAX_PIXELS * 99 / 100, "{w} x {h}");
+    assert!(((w as f64 / h as f64) - 1.5).abs() < 0.001, "{w} x {h}");
+    let (w, h) = target_dims(4000, 3000, Megapixels(500.0), true);
+    assert!(w as u64 * h as u64 <= rawgraph_core::EXPORT_MAX_PIXELS && w as u64 * h as u64 > 490_000_000, "{w} x {h}");
+    // The largest edge on a small picture stays under the cap.
+    let (w, h) = target_dims(10, 10, LongEdge(65535), true);
+    assert!(w as u64 * h as u64 <= rawgraph_core::EXPORT_MAX_PIXELS && w.max(h) > 20000, "{w} x {h}");
+    // Without enlarge the input size is returned even when it is above the cap's neighbourhood.
+    assert_eq!(target_dims(6000, 4000, Width(60000), false), (6000, 4000));
+}
+
+#[test]
+fn resize_to_enlarges_with_bilinear_and_keeps_flat_colour() {
+    let mut img = ImageBuf::new(2, 2);
+    for p in img.data_mut().chunks_mut(4) {
+        p.copy_from_slice(&[0.25, 0.5, 2.0, 1.0]);
+    }
+    let big = resize_to(&img, 7, 5);
+    assert_eq!((big.width(), big.height()), (7, 5));
+    for p in big.data().chunks(4) {
+        for (a, b) in p.iter().zip([0.25, 0.5, 2.0, 1.0]) {
+            assert!((a - b).abs() < 1e-5, "{a} vs {b}");
+        }
+    }
+    assert!(matches!(resize_to(&img, 2, 2), std::borrow::Cow::Borrowed(_)));
+    // A horizontal ramp stays monotonic.
+    let mut ramp = ImageBuf::new(2, 1);
+    ramp.data_mut().copy_from_slice(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    let r = resize_to(&ramp, 8, 1);
+    let reds: Vec<f32> = r.data().chunks(4).map(|p| p[0]).collect();
+    assert!(reds.windows(2).all(|w| w[1] >= w[0]), "{reds:?}");
+    assert!(reds[0] < 0.1 && reds[7] > 0.9, "{reds:?}");
+}
+
+#[test]
+fn the_pixel_cap_is_reported_as_a_warning_not_a_failure() {
+    let settings = ExportSettings { size: ExportSize::Width(60000), enlarge: true, ..Default::default() };
+    let (dims, warning) = output_dims(&settings, 6000, 4000);
+    assert!(dims.0 as u64 * dims.1 as u64 <= rawgraph_core::EXPORT_MAX_PIXELS);
+    let w = warning.expect("warning");
+    assert!(w.contains("500 megapixels") && w.contains(&format!("{} x {}", dims.0, dims.1)), "{w}");
+    assert!(output_dims(&ExportSettings::default(), 6000, 4000).1.is_none());
+}
+
+#[test]
 fn resize_dimensions() {
     assert_eq!(target_size(300, 200, 100), (100, 67));
     assert_eq!(target_size(200, 300, 100), (67, 100));
@@ -542,7 +641,7 @@ fn all_formats_read_back() {
     .enumerate()
     {
         let mut s = settings(&t.path(&format!("out-{k}")), fmt);
-        s.long_edge = Some(15);
+        s.size = ExportSize::LongEdge(15);
         let r = run(&g, out, &items, &s);
         let p = written_path(&r.items[0].1);
         assert_eq!(p, t.path(&format!("out-{k}/a.{ext}")));
@@ -566,7 +665,7 @@ fn all_formats_read_back() {
     bad.format = ExportFormat::Jpeg { quality: 101 };
     assert!(export(&g, out, &items, &bad, &CancelToken::new(), &mut |_| {}).is_err());
     bad.format = ExportFormat::Png;
-    bad.long_edge = Some(0);
+    bad.size = ExportSize::LongEdge(0);
     assert!(export(&g, out, &items, &bad, &CancelToken::new(), &mut |_| {}).is_err());
     assert!(!t.path("out2").exists());
 }

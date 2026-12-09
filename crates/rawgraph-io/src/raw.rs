@@ -562,8 +562,62 @@ fn capture_from(md: &RawMetadata, header: impl FnOnce() -> Option<WbSource>, pat
         focal_mm: positive(e.focal_length),
         focal_35mm: read_focal_35mm(path),
         focal_read: true,
+        body_serial: e.serial_number.as_deref().and_then(nonempty),
+        lens_serial: e.lens_serial_number.as_deref().and_then(nonempty),
+        exposure_program: small_enum(e.exposure_program),
+        exposure_mode: small_enum(e.exposure_mode),
+        metering_mode: small_enum(e.metering_mode),
+        wb_mode: small_enum(e.white_balance),
+        light_source: e.light_source,
+        exposure_bias: e.exposure_bias.and_then(ev_of),
+        software: read_software(path),
+        extra_read: true,
         ..Default::default()
     }
+}
+
+/// An EXIF enumeration as `u8` (all of them are 0..=255); `None` when absent or out of range.
+fn small_enum(v: Option<u16>) -> Option<u8> {
+    v.and_then(|v| u8::try_from(v).ok())
+}
+
+/// A signed rational (EXIF ExposureBiasValue) as EV; `None` for a zero denominator.
+fn ev_of(r: rawler::formats::tiff::SRational) -> Option<f32> {
+    (r.d != 0).then(|| r.n as f32 / r.d as f32).filter(|v| v.is_finite())
+}
+
+/// EXIF `Software` (TIFF tag 0x0131 in IFD0) of a TIFF-based file; rawler's EXIF block does not carry it.
+/// `None` for other containers, a missing/empty tag and anything malformed.
+fn read_software(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const SOFTWARE: u16 = 0x0131;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 8];
+    f.read_exact(&mut head).ok()?;
+    let le = match &head[..4] {
+        [b'I', b'I', 42, 0] => true,
+        [b'M', b'M', 0, 42] => false,
+        _ => return None,
+    };
+    let entry = ifd_entry(&mut f, le, read_u32(le, &head[4..8]) as u64, SOFTWARE)?;
+    if read_u16(le, &entry[2..4]) != 2 {
+        return None;
+    }
+    let count = read_u32(le, &entry[4..8]) as usize;
+    if count == 0 || count > 1024 {
+        return None;
+    }
+    let bytes = if count <= 4 {
+        entry[8..8 + count].to_vec()
+    } else {
+        f.seek(SeekFrom::Start(read_u32(le, &entry[8..12]) as u64)).ok()?;
+        let mut b = vec![0u8; count];
+        f.read_exact(&mut b).ok()?;
+        b
+    };
+    let s = String::from_utf8_lossy(&bytes);
+    let s = s.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!s.is_empty()).then(|| s.to_string())
 }
 
 fn orientation_of(md: &RawMetadata) -> u16 {
@@ -1268,5 +1322,54 @@ mod focal_tests {
         let mut loop_ptr = tiff(true, 0xA405, 35);
         loop_ptr[18..22].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
         assert_eq!(read("far.tif", &loop_ptr), None, "pointer beyond the file");
+    }
+
+    /// A little-endian TIFF whose IFD0 holds one ASCII Software entry (`text` includes its NUL).
+    fn tiff_software(text: &[u8]) -> Vec<u8> {
+        let mut t = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
+        t.extend(1u16.to_le_bytes());
+        t.extend(0x0131u16.to_le_bytes());
+        t.extend(2u16.to_le_bytes());
+        t.extend((text.len() as u32).to_le_bytes());
+        if text.len() <= 4 {
+            let mut v = [0u8; 4];
+            v[..text.len()].copy_from_slice(text);
+            t.extend(v);
+            t.extend(0u32.to_le_bytes());
+        } else {
+            t.extend(26u32.to_le_bytes());
+            t.extend(0u32.to_le_bytes());
+            t.extend_from_slice(text);
+        }
+        t
+    }
+
+    #[test]
+    fn software_is_read_inline_or_by_offset() {
+        let sw = |name: &str, bytes: &[u8]| {
+            let path = std::env::temp_dir().join(format!("rawgraph-sw-{}-{name}", std::process::id()));
+            std::fs::write(&path, bytes).unwrap();
+            let out = read_software(&path);
+            let _ = std::fs::remove_file(&path);
+            out
+        };
+        assert_eq!(sw("long.tif", &tiff_software(b"Camera FW 1.2\0")).as_deref(), Some("Camera FW 1.2"));
+        assert_eq!(sw("short.tif", &tiff_software(b"v1\0")).as_deref(), Some("v1"));
+        assert_eq!(sw("blank.tif", &tiff_software(b"\0")), None);
+        assert_eq!(sw("png.png", b"\x89PNG\r\n\x1a\n0000000000000000"), None);
+        assert_eq!(sw("empty.tif", &[]), None);
+        let mut cut = tiff_software(b"Camera FW 1.2\0");
+        cut.truncate(30);
+        assert_eq!(sw("cut.tif", &cut), None, "truncated string");
+    }
+
+    #[test]
+    fn exposure_helpers_convert_and_reject() {
+        use rawler::formats::tiff::SRational;
+        assert_eq!(ev_of(SRational::new(-2, 3)).map(|v| (v * 1000.0).round()), Some(-667.0));
+        assert_eq!(ev_of(SRational::new(0, 0)), None);
+        assert_eq!(small_enum(Some(255)), Some(255));
+        assert_eq!(small_enum(Some(256)), None);
+        assert_eq!(small_enum(None), None);
     }
 }

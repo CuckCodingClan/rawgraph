@@ -159,9 +159,11 @@ export component ParamView inherits VerticalLayout {
     // Heading rows (kind 5, Lift / Gamma / Gain): Reset of that group.
     callback reset;
     spacing: 0.15rem;
-    if root.p.kind == 0 || (root.p.kind == 4 && !root.allow-picker): RgParamSlider {
+    if root.p.kind == 0 || root.p.kind == 6 || (root.p.kind == 4 && !root.allow-picker): RgParamSlider {
         label: root.p.label;
         text: root.p.text;
+        jog: root.p.kind == 6;
+        unit: root.p.unit;
         value: root.p.value;
         minimum: root.p.minimum;
         maximum: root.p.maximum;

@@ -170,10 +170,12 @@ pub struct LeftHeights {
 }
 
 /// Splits the left column height `body` between Metadata (top) and the Gallery.
-/// * Metadata hugs its content (`meta_content`, header included), capped at the user max (`meta_max_frac` > 0, set
-///   by dragging the splitter under it) or `METADATA_CAP`; the Gallery keeps at least `PANEL_MIN_PX`.
+/// * Metadata has a fixed height: the splitter position (`meta_max_frac` > 0, set by dragging the splitter under
+///   it) or `METADATA_CAP`. It does not follow its content, so stepping through images with more or fewer fields
+///   never moves the Gallery (#99); a longer list scrolls inside the panel. The Gallery keeps at least `PANEL_MIN_PX`.
+/// * `meta_content` is kept for the caller's signature but no longer sizes the panel.
 /// * The Gallery takes everything left. A panel that is alone takes the whole column.
-pub fn split_left(body: f32, show_gallery: bool, show_meta: bool, meta_content: f32, meta_max_frac: f32) -> LeftHeights {
+pub fn split_left(body: f32, show_gallery: bool, show_meta: bool, _meta_content: f32, meta_max_frac: f32) -> LeftHeights {
     let body = if body.is_finite() { body.max(0.0) } else { 0.0 };
     if !show_meta {
         return LeftHeights { meta: 0.0, gallery: if show_gallery { body } else { 0.0 } };
@@ -181,13 +183,12 @@ pub fn split_left(body: f32, show_gallery: bool, show_meta: bool, meta_content: 
     if !show_gallery {
         return LeftHeights { meta: body, gallery: 0.0 };
     }
-    let content = if meta_content.is_finite() { meta_content.max(0.0).ceil() } else { 0.0 };
-    let cap = if meta_max_frac.is_finite() && meta_max_frac > 0.0 {
+    let height = if meta_max_frac.is_finite() && meta_max_frac > 0.0 {
         (body * meta_max_frac.clamp(PANEL_MAX_RANGE.0, PANEL_MAX_RANGE.1)).round()
     } else {
         (body * METADATA_CAP).round()
     };
-    let meta = content.min(cap).min((body - PANEL_MIN_PX).max(0.0));
+    let meta = height.min((body - PANEL_MIN_PX).max(0.0));
     LeftHeights { meta, gallery: body - meta }
 }
 
@@ -555,18 +556,15 @@ mod tests {
     }
 
     #[test]
-    fn left_metadata_hugs_content_up_to_the_cap_and_the_gallery_takes_the_rest() {
-        let h = split_left(BODY, true, true, 120.0, 0.0);
-        assert_eq!((h.meta, h.gallery), (120.0, BODY - 120.0));
-        // Tall content is capped at 25 % by default and at the user max once the splitter was dragged.
-        let h = split_left(BODY, true, true, 5000.0, 0.0);
-        assert_eq!(h.meta, (BODY * METADATA_CAP).round());
-        assert_eq!(h.meta + h.gallery, BODY);
-        let h = split_left(BODY, true, true, 5000.0, 0.5);
-        assert_eq!((h.meta, h.gallery), (400.0, 400.0));
-        // Content below the user max stays at content height.
-        let h = split_left(BODY, true, true, 50.0, 0.5);
-        assert_eq!((h.meta, h.gallery), (50.0, 750.0));
+    fn left_metadata_has_a_fixed_height_whatever_its_content() {
+        // 25 % by default and the splitter position once it was dragged, for short and long content alike (#99).
+        for content in [0.0, 50.0, 120.0, 5000.0, f32::NAN] {
+            let h = split_left(BODY, true, true, content, 0.0);
+            assert_eq!(h.meta, (BODY * METADATA_CAP).round(), "content {content}");
+            assert_eq!(h.meta + h.gallery, BODY);
+            let h = split_left(BODY, true, true, content, 0.5);
+            assert_eq!((h.meta, h.gallery), (400.0, 400.0), "content {content}");
+        }
     }
 
     #[test]
@@ -584,7 +582,7 @@ mod tests {
         let h = split_left(f32::NAN, true, true, -5.0, f32::NAN);
         assert_eq!(h, LeftHeights { meta: 0.0, gallery: 0.0 });
         let h = split_left(BODY, true, true, f32::NAN, f32::NAN);
-        assert_eq!((h.meta, h.gallery), (0.0, BODY));
+        assert_eq!((h.meta, h.gallery), ((BODY * METADATA_CAP).round(), BODY - (BODY * METADATA_CAP).round()));
     }
 
     #[test]

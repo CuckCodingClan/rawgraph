@@ -114,8 +114,10 @@ impl Mods {
 pub enum Drag {
     Idle,
     Pan { last: P },
-    /// Dragging the selected boxes; `start` are their graph positions when the drag began.
-    Nodes { start: Vec<(NodeId, P)>, anchor: P, from: P, moved: bool, click: Option<NodeId> },
+    /// Dragging the selected boxes; `start` are their graph positions when the drag began. With
+    /// `extract` (Shift held at the press) the first real movement lifts them out of their wires
+    /// ([`Action::ExtractStart`]); `toggle` is the box a Shift press without movement toggles.
+    Nodes { start: Vec<(NodeId, P)>, anchor: P, from: P, moved: bool, click: Option<NodeId>, extract: bool, toggle: Option<NodeId> },
     Wire { node: NodeId, port: usize, output: bool, cursor: P, from: P },
     /// Rubber band from `from` to `cursor` (screen); `base` stays selected when extending.
     Box { from: P, cursor: P, base: Vec<NodeId> },
@@ -134,6 +136,9 @@ pub enum Action {
     /// Empty canvas clicked: nothing is selected (also drops the wire selection).
     ClearSelection,
     SelectWire(Edge),
+    /// A Shift-drag really started: lift these boxes out of their wires (the chain closes behind
+    /// them) before the moves; part of the same gesture, so the same undo step as the drop.
+    ExtractStart(Vec<NodeId>),
     /// Boxes dragged to these graph positions.
     Move(Vec<(NodeId, P)>),
     /// A drag that really moved ended.
@@ -141,8 +146,6 @@ pub enum Action {
     Connect { from: NodeId, from_port: usize, to: NodeId, to_port: usize },
     /// Double-click on a box (a group opens).
     Open(NodeId),
-    /// Double-click on the title strip.
-    Rename(NodeId, P),
     /// Double-click on a wire: remove that connection.
     DeleteWire(Edge),
     /// Double-click on empty canvas at this screen point: open the add-node search.
@@ -201,19 +204,26 @@ impl Interaction {
                 Action::None
             }
             (Button::Left, Hit::Node(id)) => {
+                // Shift: a click toggles (on release), a drag pulls the box(es) out of their wires.
+                if mods.shift && !mods.ctrl {
+                    let ids = if sel.contains(id) { sel.ids().to_vec() } else { vec![id] };
+                    let start: Vec<(NodeId, P)> = ids.iter().filter_map(|i| g.node(*i).map(|n| (*i, n.pos))).collect();
+                    self.drag = Drag::Nodes { start, anchor: self.view.to_graph(p), from: p, moved: false, click: None, extract: true, toggle: Some(id) };
+                    return Action::None;
+                }
                 if mods.toggles() {
                     return Action::Toggle(id);
                 }
+                // A double-click opens a group anywhere on its box. Renaming is F2 or the context menu only (#105).
                 if previous_click.is_some_and(|(t, n)| n == id && now_ms.saturating_sub(t) <= DOUBLE_CLICK_MS) {
-                    let on_title = g.node(id).is_some_and(|node| self.view.to_graph(p)[1] < node.pos[1] + crate::graph_view::TITLE_H);
-                    return if on_title { Action::Rename(id, p) } else { Action::Open(id) };
+                    return Action::Open(id);
                 }
                 self.last_click = Some((now_ms, id));
                 // Dragging a selected box moves the whole selection; a plain click on it narrows
                 // the selection to it when released without moving.
                 let (ids, click, action) = if sel.contains(id) { (sel.ids().to_vec(), Some(id), Action::None) } else { (vec![id], None, Action::Select(id)) };
                 let start: Vec<(NodeId, P)> = ids.iter().filter_map(|i| g.node(*i).map(|n| (*i, n.pos))).collect();
-                self.drag = Drag::Nodes { start, anchor: self.view.to_graph(p), from: p, moved: false, click };
+                self.drag = Drag::Nodes { start, anchor: self.view.to_graph(p), from: p, moved: false, click, extract: false, toggle: None };
                 action
             }
             (Button::Left, Hit::Wire(i)) => {
@@ -254,11 +264,16 @@ impl Interaction {
                 self.view.pan_by(d);
                 Action::None
             }
-            Drag::Nodes { start, anchor, from, moved, .. } => {
+            Drag::Nodes { start, anchor, from, moved, extract, .. } => {
                 if !*moved && dist(*from, p) < DRAG_SLOP {
                     return Action::None;
                 }
+                let first = !*moved;
                 *moved = true;
+                if first && *extract {
+                    *extract = false;
+                    return Action::ExtractStart(start.iter().map(|(id, _)| *id).collect());
+                }
                 let at = view.to_graph(p);
                 let d = sub(at, *anchor);
                 Action::Move(start.iter().map(|(id, s)| (*id, [(s[0] + d[0]).round(), (s[1] + d[1]).round()])).collect())
@@ -285,6 +300,7 @@ impl Interaction {
         match drag {
             Drag::Nodes { start, moved: true, .. } => Action::MoveDone(start.into_iter().map(|(id, _)| id).collect()),
             Drag::Nodes { click: Some(id), .. } => Action::Select(id),
+            Drag::Nodes { toggle: Some(id), .. } => Action::Toggle(id),
             Drag::Wire { node, port, output, from, .. } => match g.hit(&self.view, p) {
                 Hit::Port { node: other, port: other_port, output: other_output } if other_output != output && other != node => {
                     if output {

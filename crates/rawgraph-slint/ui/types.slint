@@ -41,11 +41,12 @@ export struct ProjectRow { id: string, name: string, meta: string, active: bool,
 // label 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
 export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool, id: int, rating: int, flag: int, label: int, missing: bool }
 // Node graph canvas (screen-space, built by graph_view.rs). role: 0 normal, 1 source, 2 sink
-export struct GNode { x: length, y: length, w: length, h: length, title-h: length, font: length, label: string, accent: color, selected: bool, bypassed: bool, role: int, summary: string, summary-y: length, summary-h: length, summary-font: length }
+export struct GNode { x: length, y: length, w: length, h: length, title-h: length, font: length, label: string, accent: color, selected: bool, bypassed: bool, role: int, summary: string, summary-y: length, summary-h: length, summary-font: length, link: bool }
 export struct GStub { x: length, y: length, w: length, h: length, font: length, label: string, output: bool }
 export struct GPort { x: length, y: length, r: length, connected: bool, output: bool, label: string, font: length, label-w: length }
 export struct GWire { commands: string, selected: bool, target: bool, active: bool }
-// kind: 0 continuous, 1 choice, 2 toggle, 3 angle dial (full-turn angle), 4 colour (Generator solid colour; one picker for solid_r/g/b)
+// kind: 0 continuous, 1 choice, 2 toggle, 3 angle dial (full-turn angle), 4 colour (Generator solid colour; one picker for solid_r/g/b),
+// 5 Lift / Gamma / Gain heading, 6 jog wheel (endless value, Export sizes)
 export struct ParamItem { label: string, unit: string, kind: int, value: float, minimum: float, maximum: float, default-value: float, choice: string,
     // Shown value text (decimals as in the egui editors), the Choice labels, log-scaled track.
     text: string, choices: [string], logarithmic: bool,
