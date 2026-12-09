@@ -47,6 +47,10 @@ memory only. These small scene-linear bases are separate from embedded JPEGs and
 are reused when you change nodes or settings. Reduced-resolution effects can
 look different from a full viewer proxy or export.
 
+## Timeline
+
+In **Lanes** style, dragging in the plot selects a box, a time (or value) range across a range of lanes, and filters the gallery to the images inside it; a click selects one bin in one lane, and in **Stacked** style a drag still selects only the range.
+
 ## Export node preview
 
 Viewing an Export node automatically shows the result of the node's codec, using the node's settings, on the render worker. It writes no files. The preview can use a reduced-resolution image, so compression artifacts may differ from a full-resolution export.
