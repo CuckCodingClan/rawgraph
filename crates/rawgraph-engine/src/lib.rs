@@ -4194,18 +4194,18 @@ mod tests {
         assert!(d < GRAIN_GROUP_TOLERANCE, "group vs old node: {d}");
         assert!(max_diff(&out, &base) > 10.0 * d.max(1e-4), "the grain is really there");
         // The picture is a half-size proxy of a 128 px file: grain is laid out in file pixels.
-        let fp_full_unknown = fingerprint_of(&g, group, A, &p);
+        let fp_full_unknown = Evaluator::new().fingerprint(&g, group, A, &p).unwrap();
         p.full.lock().unwrap().insert(A.0, (128, 128));
         let mut expect2 = (*base).clone();
         fx::grain(&mut expect2, &params(2.0, false, 9));
         let d2 = max_diff(&run(&g, group, A, &p, &mut ev), &expect2);
         assert!(d2 < GRAIN_GROUP_TOLERANCE, "scale 2: {d2}");
         assert!(max_diff(&expect2, &expect) > 0.01);
-        assert_ne!(fingerprint_of(&g, group, A, &p), fp_full_unknown);
+        assert_ne!(Evaluator::new().fingerprint(&g, group, A, &p).unwrap(), fp_full_unknown);
         // Seed and colour change the picture and the cache key.
-        let fp = fingerprint_of(&g, group, A, &p);
+        let fp = Evaluator::new().fingerprint(&g, group, A, &p).unwrap();
         set_published(&mut g, group, "Seed", 10.0);
-        assert_ne!(fingerprint_of(&g, group, A, &p), fp);
+        assert_ne!(Evaluator::new().fingerprint(&g, group, A, &p).unwrap(), fp);
         assert!(max_diff(&run(&g, group, A, &p, &mut ev), &expect2) > 0.01);
         set_published(&mut g, group, "Seed", 9.0);
         set_published(&mut g, group, "Colour", 1.0);
