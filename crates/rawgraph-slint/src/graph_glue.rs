@@ -751,6 +751,7 @@ pub fn menu_pick(ui: &MainWindow, c: &mut Ctx, id: &str) {
     match (cmd, target) {
         (Cmd::Add(kind), MenuTarget::Canvas(at)) => add_kind_at(ui, c, kind, at),
         (Cmd::AddDevelop, MenuTarget::Canvas(at)) => add_develop_at(ui, c, at),
+        (Cmd::AddPreset(p), MenuTarget::Canvas(at)) => add_preset_linked(ui, c, p, at, None, None),
         (Cmd::Custom(stem), MenuTarget::Canvas(at)) => {
             crate::recipes::insert_node_at(ui, c, &stem, [at[0].round(), at[1].round()]);
             sync_primary(ui, c);
@@ -907,10 +908,22 @@ fn add_develop_at(ui: &MainWindow, c: &mut Ctx, at: [f32; 2]) {
 }
 
 fn add_develop_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>) {
+    add_group_linked(ui, c, at, conn, splice, graph_edit::add_develop_group);
+}
+
+/// Adds a built-in Grain or Vignette group like the Develop group.
+fn add_preset_linked(ui: &MainWindow, c: &mut Ctx, preset: graph_view::Preset, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>) {
+    match preset {
+        graph_view::Preset::Grain => add_group_linked(ui, c, at, conn, splice, graph_edit::add_grain_group),
+        graph_view::Preset::Vignette => add_group_linked(ui, c, at, conn, splice, graph_edit::add_vignette_group),
+    }
+}
+
+fn add_group_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>, add: fn(&mut rawgraph_core::Graph, [f32; 2], Option<NodeId>) -> Result<NodeId, String>) {
     let level = c.graph.nav.level();
     let pos = [at[0].round(), at[1].round()];
     match c.app.edit_graph(|g| {
-        let id = graph_edit::add_develop_group(g, pos, level)?;
+        let id = add(g, pos, level)?;
         let linked = graph_edit::link_group(g, id, conn, splice);
         Ok((id, linked))
     }) {
@@ -959,6 +972,7 @@ pub fn choose(ui: &MainWindow, c: &mut Ctx, index: usize) {
     match choice {
         graph_view::Choice::Kind(k) => add_kind_linked(ui, c, k, at, conn, splice),
         graph_view::Choice::DevelopGroup => add_develop_linked(ui, c, at, conn, splice),
+        graph_view::Choice::Preset(p) => add_preset_linked(ui, c, p, at, conn, splice),
         graph_view::Choice::Custom { stem, .. } => {
             crate::recipes::insert_node_linked(ui, c, &stem, [at[0].round(), at[1].round()], conn, splice);
             sync_primary(ui, c);

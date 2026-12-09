@@ -308,8 +308,22 @@ pub fn link_group(graph: &mut Graph, id: NodeId, conn: Option<Conn>, splice: Opt
 /// Inserts the built-in Develop group at `pos` (adopted into group `level`); rolls the graph back
 /// on any error.
 pub fn add_develop_group(graph: &mut Graph, pos: P, level: Option<NodeId>) -> Result<NodeId, String> {
+    add_preset_group(graph, rawgraph_core::graph::develop_preset(), pos, level)
+}
+
+/// Inserts the built-in Grain group (see `grain_preset`) like [`add_develop_group`].
+pub fn add_grain_group(graph: &mut Graph, pos: P, level: Option<NodeId>) -> Result<NodeId, String> {
+    add_preset_group(graph, rawgraph_core::graph::grain_preset(), pos, level)
+}
+
+/// Inserts the built-in Vignette group (see `vignette_preset`) like [`add_develop_group`].
+pub fn add_vignette_group(graph: &mut Graph, pos: P, level: Option<NodeId>) -> Result<NodeId, String> {
+    add_preset_group(graph, rawgraph_core::graph::vignette_preset(), pos, level)
+}
+
+fn add_preset_group<E: std::fmt::Display>(graph: &mut Graph, preset: Result<rawgraph_core::graph::MacroFile, E>, pos: P, level: Option<NodeId>) -> Result<NodeId, String> {
     let backup = graph.clone();
-    let result = rawgraph_core::graph::develop_preset().map_err(|e| e.to_string()).and_then(|preset| {
+    let result = preset.map_err(|e| e.to_string()).and_then(|preset| {
         let id = graph.insert_macro(&preset, pos).map_err(|e| e.to_string())?;
         if let Some(open) = level {
             graph.adopt(open, &[id]).map_err(|e| e.to_string())?;

@@ -520,6 +520,23 @@ fn search_offers_the_develop_group_and_saved_custom_nodes() {
 }
 
 #[test]
+fn search_offers_the_grain_and_vignette_groups_and_inserts_them() {
+    let (g, _, _) = chain();
+    for (word, preset) in [("grain", Preset::Grain), ("film", Preset::Grain), ("vignette", Preset::Vignette), ("darken", Preset::Vignette)] {
+        assert!(search_choices(&g, word, None, None, None, &[]).contains(&Choice::Preset(preset)), "{word}");
+    }
+    assert!(!search_choices(&g, "grain", None, None, None, &[]).contains(&Choice::Preset(Preset::Vignette)));
+    assert_eq!(Choice::Preset(Preset::Grain).category(), "Effects");
+    assert_eq!(Choice::Preset(Preset::Vignette).label(), "Vignette (group)");
+    assert!(search_choices(&g, "", None, None, None, &[]).contains(&Choice::Preset(Preset::Grain)));
+    let mut g = Graph::new();
+    let grain = crate::graph_edit::add_grain_group(&mut g, [0.0, 0.0], None).unwrap();
+    let vignette = crate::graph_edit::add_vignette_group(&mut g, [200.0, 0.0], None).unwrap();
+    assert_eq!(g.node(grain).unwrap().group().unwrap().label, "Grain");
+    assert_eq!(g.node(vignette).unwrap().group().unwrap().label, "Vignette");
+}
+
+#[test]
 fn search_offers_recipes_with_and_without_a_connection() {
     let (g, a, _) = chain();
     let recipes = vec!["Warm Film".to_owned(), "Sky".to_owned()];
