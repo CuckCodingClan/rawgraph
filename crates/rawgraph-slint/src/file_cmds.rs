@@ -38,7 +38,7 @@ struct State {
 }
 
 thread_local! {
-    static ST: RefCell<State> = RefCell::new(State { ctx: None, cache: None, demo_dir: PathBuf::new(), demo_busy: false });
+    static ST: RefCell<State> = const { RefCell::new(State { ctx: None, cache: None, demo_dir: PathBuf::new(), demo_busy: false }) };
 }
 
 /// The window-level shortcut of a key press: a top-menu id, or [`KEYWORDS_KEY`] for K. Ctrl+Alt

@@ -29,7 +29,7 @@ pub fn generate(index: usize) -> ImageBuf {
 pub fn generate_sized(index: usize, w: u32, h: u32) -> ImageBuf {
     let mut data = vec![0.0f32; w as usize * h as usize * 4];
     for (y, row) in data.chunks_exact_mut(w as usize * 4).enumerate() {
-        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let rgb = match index {
                 0 => bars(x as u32, y as u32, w, h),
                 1 => gradient(x as u32, y as u32, w, h),
@@ -46,7 +46,7 @@ pub fn generate_sized(index: usize, w: u32, h: u32) -> ImageBuf {
 pub fn to_rec709_rgb(img: &ImageBuf) -> Vec<f32> {
     let m = to_f32(&acescg_to_rec709());
     let mut out = Vec::with_capacity(img.width() as usize * img.height() as usize * 3);
-    for px in img.data().chunks_exact(4) {
+    for px in img.data().as_chunks::<4>().0 {
         for row in &m {
             out.push(row[0] * px[0] + row[1] * px[1] + row[2] * px[2]);
         }
