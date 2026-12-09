@@ -1047,7 +1047,7 @@ fn vignette_preset_structure_and_signed_amount() {
     assert_eq!((gain(&g, dark), gain(&g, light)), (0.25, 1.0), "-2 stops at the corner, the other half stays neutral");
     assert_eq!(g.node(dark).unwrap().param("end_b", A), 0.25);
     g.set_published_value(&amount, A, 0.5);
-    assert_eq!((gain(&g, dark), gain(&g, light)), (1.0, 2.5));
+    assert_eq!((gain(&g, dark), gain(&g, light)), (1.0, 2.0), "+1 stop at half amount: 2^(2 * 0.5)");
     assert!((g.published_value(&amount, A).unwrap() - 0.5).abs() < 1e-6);
     g.set_published_value(&amount, A, -0.4);
     assert!((g.published_value(&amount, A).unwrap() + 0.4).abs() < 1e-6);
@@ -1137,6 +1137,12 @@ fn value_map_applies_scale_offset_clamp_and_inverts() {
     assert_eq!(ValueMap::pos(2.0).apply(0.4), 0.8);
     let dead = ValueMap { scale: 0.0, ..ValueMap::default() };
     assert_eq!(dead.invert(3.0), 0.0);
+    let gain = ValueMap::gain_neg(2.0);
+    assert_eq!((gain.apply(-1.0), gain.apply(0.7), gain.apply(-0.5)), (0.25, 1.0, 0.5));
+    assert!((gain.invert(0.25) + 1.0).abs() < 1e-6 && gain.invert(0.0) == 0.0);
+    assert_eq!(ValueMap::gain_pos(2.0).apply(1.0), 4.0);
+    let old: ValueMap = serde_json::from_str(r#"{"scale":2.0,"neg_only":true}"#).unwrap();
+    assert!(!old.exp2);
 }
 
 #[test]

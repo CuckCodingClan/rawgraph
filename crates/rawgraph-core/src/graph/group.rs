@@ -100,11 +100,14 @@ pub struct ValueMap {
     /// Only values above 0 pass (negative ones count as 0).
     #[serde(default, skip_serializing_if = "is_false")]
     pub pos_only: bool,
+    /// The target is `2^(scale * v + offset)` (a gain from stops), applied before the clamps.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub exp2: bool,
 }
 
 impl Default for ValueMap {
     fn default() -> Self {
-        ValueMap { scale: 1.0, offset: 0.0, clamp_min: None, clamp_max: None, abs: false, neg_only: false, pos_only: false }
+        ValueMap { scale: 1.0, offset: 0.0, clamp_min: None, clamp_max: None, abs: false, neg_only: false, pos_only: false, exp2: false }
     }
 }
 
@@ -116,6 +119,10 @@ impl ValueMap {
     pub fn linear(scale: f32, offset: f32) -> Self { ValueMap { scale, offset, ..ValueMap::default() } }
     pub fn neg_abs(scale: f32) -> Self { ValueMap { scale, neg_only: true, abs: true, ..ValueMap::default() } }
     pub fn pos(scale: f32) -> Self { ValueMap { scale, pos_only: true, ..ValueMap::default() } }
+    /// A gain `2^(stops * v)` for the negative half of the control only (1 for v >= 0).
+    pub fn gain_neg(stops: f32) -> Self { ValueMap { scale: stops, neg_only: true, exp2: true, ..ValueMap::default() } }
+    /// A gain `2^(stops * v)` for the positive half of the control only (1 for v <= 0).
+    pub fn gain_pos(stops: f32) -> Self { ValueMap { scale: stops, pos_only: true, exp2: true, ..ValueMap::default() } }
 
     /// The target value for control value `v`.
     pub fn apply(&self, v: f32) -> f32 {
@@ -130,6 +137,9 @@ impl ValueMap {
             v = v.abs();
         }
         v = v * self.scale + self.offset;
+        if self.exp2 {
+            v = v.exp2();
+        }
         if let Some(lo) = self.clamp_min {
             v = v.max(lo);
         }
@@ -142,10 +152,11 @@ impl ValueMap {
     /// The control value this one target implies (0 at the target's rest value `apply(0)`).
     /// Lossy for `abs` without a sign restriction and for clamped values.
     pub fn invert(&self, target: f32) -> f32 {
-        if self.scale == 0.0 || !target.is_finite() {
+        if self.scale == 0.0 || !target.is_finite() || (self.exp2 && target <= 0.0) {
             return 0.0;
         }
-        let raw = (target - self.offset) / self.scale;
+        let t = if self.exp2 { target.log2() } else { target };
+        let raw = (t - self.offset) / self.scale;
         if self.neg_only && self.abs { -raw } else { raw }
     }
 }
@@ -1645,16 +1656,17 @@ pub fn grain_preset() -> Result<MacroFile, GraphError> {
     graph.extract_macro(group, "Grain", "Film grain from a Generator noise layer")
 }
 
-/// The built-in Vignette group: two input-sized radial Generators (Data output, ramp 1 -> 1 at the
-/// Midpoint -> gain at the corner) multiplied over the picture by two Layer nodes, one for the
-/// darkening half of the signed Amount (gain `1 + 0.75 a`, a < 0: 1 .. 0.25) and one for the
-/// brightening half (gain `1 + 3 a`, a > 0: 1 .. 4). Published: Amount (-1..1, split with
-/// `neg_only` / `pos_only` over the two Generators), Midpoint (radius where the falloff starts,
-/// as `midpoint - 0.25` of the corner distance) and Feather (skew of the falloff).
+/// The built-in Vignette group: two input-sized radial Generators (Data output; gain 1 up to the
+/// Midpoint ramp start, then a smooth ramp to the gain at the corner) multiplied over the picture by
+/// two Layer nodes, one for the darkening half of the signed Amount and one for the brightening
+/// half. The corner gain is `2^(2 a)` (a = Amount, -1..1: 0.25 .. 4, exactly the old node's
+/// `2 * amount` stops there). Published: Amount (-1..1, split with `neg_only` / `pos_only` over
+/// the two Generators), Midpoint (the ramp starts at `midpoint - 0.25` of the corner distance) and
+/// Feather (skew of the ramp).
 ///
 /// Differs from `rawgraph_fx::vignette` (see `docs/node_structure.md`): the frame-axes radial
-/// follows the frame (an ellipse; identical on a square image), the falloff ends at the corner and
-/// interpolates the gain linearly instead of in stops. Centre and corners are exact.
+/// follows the frame (an ellipse; identical on a square image), the ramp always ends at the corner
+/// and interpolates the gain linearly instead of the stops. Centre and corners are exact.
 pub fn vignette_preset() -> Result<MacroFile, GraphError> {
     let mut graph = Graph::new();
     let entry = graph.add_node(NodeKind::Exposure, [0.0, 0.0]);
@@ -1684,8 +1696,8 @@ pub fn vignette_preset() -> Result<MacroFile, GraphError> {
     }
     let group = graph.group_nodes(&[entry, dark_ramp, dark, light_ramp, light], "Vignette")?;
     let target = |node: NodeId, param: &str, map: ValueMap| PublishedTarget { node, param: param.into(), map };
-    let neg = ValueMap { scale: 0.75, offset: 1.0, neg_only: true, ..ValueMap::default() };
-    let pos = ValueMap { scale: 3.0, offset: 1.0, pos_only: true, ..ValueMap::default() };
+    let neg = ValueMap::gain_neg(2.0);
+    let pos = ValueMap::gain_pos(2.0);
     let amount = Published {
         range: Some((-1.0, 1.0, 0.0)),
         map: neg,
