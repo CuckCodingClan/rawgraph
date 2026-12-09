@@ -28,19 +28,6 @@ fn canvas_centre(ui: &MainWindow) -> [f32; 2] {
     [gs.get_canvas_w() / 2.0, gs.get_canvas_h() / 2.0]
 }
 
-/// The folders to import for the dropped `paths`: a folder as it is, a file stands for the folder
-/// it is in; each folder once, in drop order.
-fn drop_folders_of(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    for p in paths {
-        let folder = if p.is_dir() { Some(p.clone()) } else { p.parent().map(|d| d.to_path_buf()) };
-        if let Some(f) = folder.filter(|f| !out.contains(f)) {
-            out.push(f);
-        }
-    }
-    out
-}
-
 fn canvas_position(ui: &MainWindow, position: Option<[f32; 2]>) -> Option<[f32; 2]> {
     let p = position?;
     let gs = ui.global::<GraphState>();
@@ -119,11 +106,12 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                             (std::mem::take(&mut state.paths), state.position.take())
                         };
                         if let (Some(ui), Some(ctx)) = (weak.upgrade(), ctx.upgrade()) {
-                            // Off the canvas (gallery, viewer, panels): new Source nodes in the middle of the graph.
+                            // Off the canvas (gallery, viewer, panels): new Source nodes in the middle of the graph;
+                            // image files join the selected Source.
+                            let on_canvas = position.is_some();
                             let position = position.unwrap_or_else(|| canvas_centre(&ui));
-                            let folders = drop_folders_of(&paths);
                             if let Ok(mut c) = ctx.try_borrow_mut() {
-                                graph_glue::drop_folders(&ui, &mut c, &folders, position);
+                                graph_glue::drop_paths(&ui, &mut c, &paths, position, on_canvas);
                             }
                         }
                     });
@@ -142,18 +130,6 @@ mod tests {
     #[test]
     fn physical_position_is_scaled_to_logical() {
         assert_eq!(logical([300.0, 150.0], 1.5), [200.0, 100.0]);
-    }
-
-    #[test]
-    fn dropped_files_stand_for_their_folder_once() {
-        let dir = std::env::temp_dir().join(format!("rg-drop-{}", std::process::id()));
-        let sub = dir.join("b");
-        std::fs::create_dir_all(&sub).unwrap();
-        let (f1, f2) = (dir.join("x.dng"), dir.join("y.dng"));
-        std::fs::write(&f1, b"").unwrap();
-        std::fs::write(&f2, b"").unwrap();
-        assert_eq!(drop_folders_of(&[f1, sub.clone(), f2]), vec![dir.clone(), sub]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
