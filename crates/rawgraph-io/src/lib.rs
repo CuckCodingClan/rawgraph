@@ -42,6 +42,8 @@ pub use xmp::jpeg_embeddable_keywords;
 pub use meta::{read_export_metadata, read_xmp_packet, ExportMetadata, GpsInfo};
 mod inspect_metadata;
 pub use inspect_metadata::{inspect_metadata, read_all_metadata, InspectedMetadata, MetadataField};
+mod meta_apply;
+pub use meta_apply::{apply_meta_edits, UNWRITABLE_NOTE, WRITABLE_FIELDS};
 
 /// Whether a source file still carries sensor data or is already developed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

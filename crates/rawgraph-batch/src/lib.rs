@@ -622,7 +622,18 @@ fn output_dims(settings: &ExportSettings, width: u32, height: u32) -> ((u32, u32
 
 /// The metadata block of one export: the source's, narrowed to the selected groups, plus the
 /// overrides. `None` when metadata is switched off.
-fn build_metadata(source: &Path, settings: &ExportSettings, keywords: &[String]) -> Option<rawgraph_io::ExportMetadata> {
+///
+/// With Metadata nodes upstream of the Export (`edits`, nearest to the Export last, see
+/// `Graph::metadata_edits_for`) they decide instead: the source's metadata with every field kept, then
+/// the per-field edits applied (`rawgraph_io::apply_meta_edits`; the Export's own switches and text
+/// overrides are not used). `copy_metadata == false` still means no block at all.
+fn build_metadata(
+    source: &Path,
+    settings: &ExportSettings,
+    keywords: &[String],
+    edits: &[rawgraph_core::MetaEdits],
+    warnings: &mut Vec<String>,
+) -> Option<rawgraph_io::ExportMetadata> {
     if !settings.copy_metadata {
         return None;
     }
@@ -630,6 +641,11 @@ fn build_metadata(source: &Path, settings: &ExportSettings, keywords: &[String])
     let mut meta = rawgraph_io::read_export_metadata(source);
     // The keywords come from the project, not from the source file.
     meta.keywords = keywords.to_vec();
+    if !edits.is_empty() {
+        let (meta, notes) = rawgraph_io::apply_meta_edits(meta, edits, source);
+        warnings.extend(notes);
+        return Some(meta);
+    }
     let mut meta = meta.select(&settings.meta);
     let set = |v: &Option<String>| v.as_ref().filter(|s| !s.is_empty()).cloned();
     if settings.meta.author {
@@ -812,7 +828,13 @@ fn run_item(ctx: &Ctx, ev: &mut Evaluator, provider: &CatalogProvider, job: &Job
         }
     };
     drop(image);
-    let mut metadata = build_metadata(&item.source, settings, &item.keywords);
+    let mut metadata = {
+        let images = provider.images();
+        let capture = |i: ImageId| provider.capture(i);
+        let catalog = rawgraph_core::Catalog { images: &images, capture: &capture, memo: None };
+        let edits = ctx.graph.metadata_edits_for(&catalog, ctx.node, item.id);
+        build_metadata(&item.source, settings, &item.keywords, &edits, warnings)
+    };
     if let (Some(m), ExportFormat::Jpeg { .. }) = (metadata.as_mut(), settings.format) {
         // A JPEG XMP segment holds about 64 KB: the keywords that do not fit are left out and reported.
         let total = rawgraph_core::keywords::normalize_keywords(&m.keywords).len();
