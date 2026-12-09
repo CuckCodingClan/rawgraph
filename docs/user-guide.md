@@ -59,7 +59,9 @@ Values may use `{Model}`, `{DateTimeOriginal}` or `{filename}`. In Individual mo
 
 With a Metadata node, JPEG, PNG, WebP, TIFF and AVIF exports carry the source’s readable EXIF fields, including GPS, unless you exclude or edit them. Source layout and offset tags, thumbnails, and proprietary MakerNotes are not copied. The export writes its own pixel dimensions, orientation and colour space. If an edited EXIF value cannot be parsed, the export warns and leaves the original unchanged. If EXIF exceeds JPEG’s segment limit, exclude large fields or choose another format.
 
-HEIC still uses its existing limited EXIF writer. Full IPTC and XMP passthrough is not supported yet; keyword export is unchanged. Without a Metadata node, an export uses its existing metadata settings (GPS off by default). Projects saved before the Metadata node was introduced get one in front of an Export that had non-default metadata settings; defaults get none.
+JPEG and TIFF carry the source’s IPTC datasets as well as XMP. PNG, WebP and AVIF carry IPTC in XMP, using standard properties where available. Embedded XMP takes precedence over a neighbouring `.xmp` sidecar. Unedited fields are retained; Camera Raw develop settings and XMP copies of source dimensions and orientation are dropped because they no longer describe the exported pixels. If an XMP packet exceeds JPEG’s single-segment limit, the export warns and drops the largest non-essential properties first.
+
+HEIC still uses its existing limited EXIF writer. Without a Metadata node, exports keep their previous metadata and keyword behaviour (GPS off by default). Projects saved before the Metadata node was introduced get one in front of an Export that had non-default metadata settings; defaults get none.
 
 ## Export node preview
 
