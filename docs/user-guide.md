@@ -192,6 +192,10 @@ benchmark. The GPU tail (pointwise and neighbourhood operations) has no per-node
 base or Develop pre-tone base may not appear. Turning the option off disables the
 per-node timing clocks. Overlay, histogram, and scope work is not included.
 
+## Build number and About
+
+The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, short commit). Click it, or choose **About RawGraph** in the app menu, to open the About dialog with the full commit, branch, commit date, build type and platform. Each row has a copy button, **Copy all** copies every line, and Esc closes the dialog. Quote it when reporting a problem.
+
 ## Panel buttons
 
 The right end of the menu bar has four toggle buttons: **Gallery**, **Scopes**, **Metadata** and **Controls** (the node's parameters, formerly called the Inspector). A button is bright while its panel is open; a click opens or closes it, and a closed panel gives its space back. The buttons never move.

@@ -1,3 +1,4 @@
+mod about;
 mod app;
 mod aux_window;
 mod build_info;
@@ -1045,6 +1046,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     projects::install(&ui, &ctx, &path, app_thumb_cache.clone());
     settings::install(&ui, &ctx, &path, app_thumb_cache);
     shortcuts::install(&ui);
+    about::install(&ui);
     titlebar::install(&ui);
     compare::install(&ui);
     statusbar::install(&ui, &ctx);
