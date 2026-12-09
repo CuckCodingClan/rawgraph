@@ -161,6 +161,8 @@ pub(crate) fn guard_update<R>(f: impl FnOnce(&mut controls::Gestures) -> R) -> R
 pub(crate) fn controls_gesture(c: &mut Ctx, down: bool) {
     guard_update(|g| g.controls_gesture(down));
     c.app.gesture = guard_update(|g| g.any_down());
+    // The frame the drag ended on may already be on screen (its frame hook skipped the warming).
+    if !down { warm_background(c); }
 }
 
 /// An editor (curve, gradient, colour picker) reported a drag start/end: only the app flag; a
@@ -168,6 +170,7 @@ pub(crate) fn controls_gesture(c: &mut Ctx, down: bool) {
 pub(crate) fn editor_gesture(c: &mut Ctx, down: bool) {
     guard_update(|g| g.editor_gesture(down));
     c.app.gesture = guard_update(|g| g.any_down());
+    if !down { warm_background(c); }
 }
 
 /// Ends a Controls drag whose widget a model replacement destroyed (no release will arrive).
@@ -524,6 +527,9 @@ fn request_render(c: &Ctx) {
 /// cache and make viewer-size previews of the images likely to be opened next (`Renderer::warm`).
 /// Cheap on the UI thread: the graph clone shares its nodes and the lists are small.
 fn warm_background(c: &Ctx) {
+    // While a slider / editor / tool is dragged the next tick's render follows at once: warming would
+    // only be cancelled again and compete with it for the CPU. The release warms (`controls_gesture`).
+    if c.app.gesture { return; }
     let (Some(g), Some(node), Some(image)) = (c.app.graph(), c.app.node, c.app.image) else { return };
     // A Live Capture view shows its own generated picture, not a photo of the gallery.
     if capture::view_image(g, node, c.app.image, &c.provider) != Some(image) { return; }
@@ -1401,7 +1407,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let c = &mut *c;
                 timelapse::reconcile_auto_keyframe(&ui, c);
                 sync_folders(&ui, c);
-                if c.collection.update(c.app.project.as_ref(), c.app.node, c.app.token) {
+                // The membership key serialises the graph and every image's metadata (O(images)): not on every
+                // drag tick. The tick after the release catches up (the edit token has moved).
+                if !c.app.gesture && c.collection.update(c.app.project.as_ref(), c.app.node, c.app.token) {
                     c.app.collection = c.collection.members(c.app.node).map(|m| (c.app.node.expect("membership has a node"), m.clone()));
                     refresh_gallery(&ui, c);
                 }
