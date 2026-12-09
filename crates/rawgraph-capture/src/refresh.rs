@@ -13,9 +13,9 @@ use crate::Notify;
 /// Reader threads (metadata reads are small; more threads help on a NAS).
 const THREADS: usize = 4;
 
-/// What a failed read reports: "looked, found nothing". Applying it only sets `focal_read`.
+/// What a failed read reports: "looked, found nothing". Applying it only sets the `*_read` flags.
 pub fn failure_marker() -> CaptureInfo {
-    CaptureInfo { focal_read: true, angles_read: true, ..Default::default() }
+    CaptureInfo { focal_read: true, angles_read: true, extra_read: true, ..Default::default() }
 }
 
 /// True for [`failure_marker`].

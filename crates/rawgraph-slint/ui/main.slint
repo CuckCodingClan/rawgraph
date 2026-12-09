@@ -93,7 +93,8 @@ export component MainWindow inherits Window {
     // Right column split (src/layout.rs `distribute`): Scopes get ~38 % (or the dragged height), Controls the rest.
     // Args: column height, show scopes / controls, user fraction of Scopes.
     pure callback distribute-right(length, bool, bool, float) -> RightColumn;
-    // Left column split (src/layout.rs `split_left`): Metadata hugs its content up to a cap, Gallery takes the rest.
+    // Left column split (src/layout.rs `split_left`): Metadata has a fixed height (the splitter position, 25 % by
+    // default) whatever its content, so it does not jump between images (#99); Gallery takes the rest.
     // Args: column height, show gallery / metadata, content height of Metadata (header included), user max fraction.
     pure callback split-left(length, bool, bool, length, float) -> LeftColumn;
     // A dragged stacked splitter (3 Scopes edge: Scopes height, 4 Metadata|Gallery edge: Metadata max), as a fraction.

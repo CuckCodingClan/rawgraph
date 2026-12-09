@@ -110,6 +110,16 @@ fn without_angles(mut c: CaptureInfo) -> CaptureInfo {
     c.roll_deg = None;
     c.pitch_deg = None;
     c.angles_read = false;
+    c.body_serial = None;
+    c.lens_serial = None;
+    c.exposure_program = None;
+    c.exposure_mode = None;
+    c.metering_mode = None;
+    c.wb_mode = None;
+    c.light_source = None;
+    c.exposure_bias = None;
+    c.software = None;
+    c.extra_read = false;
     c
 }
 

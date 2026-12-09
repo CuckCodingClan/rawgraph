@@ -273,7 +273,8 @@ fn clicking_selects_ctrl_click_toggles_and_double_click_opens() {
         s.replace(a);
         s
     };
-    assert_eq!(i.press(&geo, &sel, [360.0, 15.0], Button::Left, Mods { shift: true, ctrl: false }, 100), Action::Toggle(b));
+    assert_eq!(i.press(&geo, &sel, [360.0, 15.0], Button::Left, Mods { shift: true, ctrl: false }, 100), Action::None, "shift press waits: click toggles, drag extracts");
+    assert_eq!(i.release(&geo, [360.0, 15.0]), Action::Toggle(b));
     assert_eq!(i.press(&geo, &sel, [360.0, 15.0], Button::Left, Mods { shift: false, ctrl: true }, 120), Action::Toggle(b));
     // Double click on the same box within the time; a slow second click is just a click.
     i.press(&geo, &none, on_a, Button::Left, Mods::default(), 1000);
@@ -302,6 +303,28 @@ fn dragging_a_selected_box_moves_the_whole_selection_in_one_gesture() {
     // A click without movement on a selected box narrows the selection to it.
     i.press(&geo, &sel, [60.0, 15.0], Button::Left, Mods::default(), 9000);
     assert_eq!(i.release(&geo, [60.0, 15.0]), Action::Select(a));
+}
+
+#[test]
+fn shift_drag_extracts_then_moves_and_finishes_with_one_move_done() {
+    let (g, a, b) = chain();
+    let geo = Geometry::from_graph(&g, None, &[]);
+    let none = Selection::default();
+    let mut i = flat(ID);
+    let shift = Mods { shift: true, ctrl: false };
+    assert_eq!(i.press(&geo, &none, [60.0, 15.0], Button::Left, shift, 0), Action::None);
+    assert_eq!(i.moved(&geo, [61.0, 15.0]), Action::None, "below the slop");
+    assert_eq!(i.moved(&geo, [90.0, 45.0]), Action::ExtractStart(vec![a]));
+    assert_eq!(i.moved(&geo, [90.0, 45.0]), Action::Move(vec![(a, [30.0, 30.0])]));
+    assert_eq!(i.release(&geo, [90.0, 45.0]), Action::MoveDone(vec![a]));
+    // A selected box takes the whole selection along; a plain drag never extracts.
+    let mut sel = Selection::default();
+    sel.set(vec![a, b]);
+    i.press(&geo, &sel, [60.0, 15.0], Button::Left, shift, 10);
+    assert_eq!(i.moved(&geo, [90.0, 45.0]), Action::ExtractStart(vec![a, b]));
+    i.release(&geo, [90.0, 45.0]);
+    i.press(&geo, &sel, [60.0, 15.0], Button::Left, Mods::default(), 20);
+    assert!(matches!(i.moved(&geo, [90.0, 45.0]), Action::Move(_)));
 }
 
 #[test]
