@@ -26,10 +26,37 @@ use crate::MainWindow;
 
 type ImageSink = Box<dyn Fn(Image)>;
 type RenderHook = Rc<dyn Fn()>;
+/// Receives the per-node timings of a profiled render on the UI thread (rows, the tail ran on the GPU).
+type TimingSink = Rc<dyn Fn(Vec<rawgraph_engine::NodeTiming>, bool)>;
 thread_local! {
     static SECONDARY_SINK: RefCell<Option<ImageSink>> = const { RefCell::new(None) };
     static RENDER_HOOK: RefCell<Option<RenderHook>> = const { RefCell::new(None) };
     static FRAME_HOOK: RefCell<Option<RenderHook>> = const { RefCell::new(None) };
+    static TIMING_SINK: RefCell<Option<TimingSink>> = const { RefCell::new(None) };
+}
+
+/// Per-node CPU timing (graph canvas menu > Debug): the worker profiles each render while it is on.
+static NODE_TIMING: AtomicBool = AtomicBool::new(false);
+
+/// Turns per-node profiling on or off; the next render delivers its timings to the timing sink.
+pub fn set_node_timing(on: bool) {
+    NODE_TIMING.store(on, Ordering::Relaxed);
+}
+
+/// Called on the UI thread with the per-node timings of every profiled render (see [`set_node_timing`]):
+/// the preview stage when it ran (all CPU), else the full stage (`gpu_tail`: its tail ran on the GPU).
+pub fn set_timing_sink(f: impl Fn(Vec<rawgraph_engine::NodeTiming>, bool) + 'static) {
+    TIMING_SINK.with(|sink| *sink.borrow_mut() = Some(Rc::new(f)));
+}
+
+fn deliver_timings(ui: &slint::Weak<MainWindow>, rows: Option<Vec<rawgraph_engine::NodeTiming>>, gpu_tail: bool) {
+    let Some(rows) = rows else { return };
+    let _ = ui.upgrade_in_event_loop(move |_| {
+        let sink = TIMING_SINK.with(|sink| sink.borrow().clone());
+        if let Some(sink) = sink {
+            sink(rows, gpu_tail);
+        }
+    });
 }
 
 /// Called on the UI thread after the full picture of the wanted image was shown (not after a zoom-detail
@@ -597,11 +624,15 @@ impl Renderer {
                     // A viewed Export node is only shown through its codec: no plain preview stage.
                     let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
                     let run_preview = run_preview_stage(req.full_on_screen, req.warm, live, export_view, req.detail);
-                    preview_eval.set_timing_enabled(debug);
+                    let timed = NODE_TIMING.load(Ordering::Relaxed);
+                    preview_eval.set_timing_enabled(debug || (timed && run_preview));
                     let preview_start = Instant::now();
                     let preview = run_preview.then(|| preview_eval.eval_image(&req.graph, req.node, req.image, &crate::provider::PreviewProvider(provider.as_ref()), &req.cancel).ok()).flatten();
                     if debug && run_preview {
                         print_timings("preview", preview_start.elapsed(), preview_eval.timings().as_deref());
+                    }
+                    if timed && run_preview && !req.cancel.is_cancelled() {
+                        deliver_timings(&ui, preview_eval.timings(), false);
                     }
                     if let Some(img) = preview.filter(|_| !req.cancel.is_cancelled()) {
                             let (_, mut rgba) = DisplayTransform { exposure_ev: 0.0, tone_map: tone() }.apply_with_rgba8(&img);
@@ -628,13 +659,18 @@ impl Renderer {
                     // A newer request of the same picture is NOT a reason to skip the full render here: right after a
                     // node switch every slider tick would run the preview again and the full frame would never come.
                     if req.cancel.is_cancelled() { continue; }
-                    worker.eval.set_timing_enabled(debug);
+                    let full_timed = timed && !run_preview;
+                    worker.eval.set_timing_enabled(debug || full_timed);
                     let full_start = Instant::now();
                     let sized = req.detail.map(|size| crate::provider::SizedProvider::new(provider.as_ref(), size));
                     let source: &dyn ImageProvider = sized.as_ref().map_or(provider.as_ref() as &dyn ImageProvider, |s| s);
                     let result = worker.render(&req, source, &profile, secondary.as_ref());
                     if debug {
                         print_timings("full", full_start.elapsed(), worker.eval.timings().as_deref());
+                    }
+                    if full_timed && !req.cancel.is_cancelled() {
+                        let gpu_tail = matches!(result, Ok((_, Path::Gpu)));
+                        deliver_timings(&ui, worker.eval.timings(), gpu_tail);
                     }
                     if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
                     // The mask overlay is best effort: a mask that cannot be computed shows nothing.

@@ -185,16 +185,16 @@ image and keyword, see [project file format](project-format.md)) and never writt
 
 ## Per-node timing
 
-Enable **Debug → Per-node CPU timing** to profile the previews. Each node then shows a
+Right-click empty graph canvas and choose **Debug → Show per-node CPU timing** to profile the previews. Each node then shows a
 small label just under its bottom-right corner with its exclusive CPU wall time for the
 last preview (upstream node evaluation excluded), or **cached** when its result came from
-the cache. The node taking at least half of the preview's time is red, one taking at least
+the cache; a group box shows the sum of the nodes inside it. The node taking at least half of the preview's time is red, one taking at least
 a fifth is amber. Hover a label for the exact time, its share, and the number of
 computations and result-cache hits. Cache hits are reported separately,
 not as operation timings. Times include evaluation overhead and are diagnostic, not a
 benchmark. The GPU tail (pointwise and neighbourhood operations) has no per-node GPU timings; a GPU-resident
-base or Develop pre-tone base may not appear. Turning the option off disables the
-per-node timing clocks. Overlay, histogram, and scope work is not included.
+base or Develop pre-tone base may not appear. **Hide per-node CPU timing** turns the
+per-node timing clocks off again. Overlay, histogram, and scope work is not included.
 
 ## Build number and About
 
@@ -304,7 +304,11 @@ individual-image overrides. Projects using non-default values or multiple
 Develop nodes can therefore render differently; use visible Develop exposure
 adjustments to recreate any desired compensation.
 
-The inset blue **+** tab at the left of the title bar adds supported input maps. Each added input appears on the left edge beside its parameter name and value, even when the value is at its default. The inset red **+** tab at the far right, beyond the A/I badge, adds output channel aliases as labelled rows on the right edge. Right-click an added port to remove it. These edits support undo.
+The inset blue **+** tab at the left of the title bar adds supported input maps (the same list is under **Add Input** in the node's right-click menu). Each added input appears on the left edge beside its parameter name and value, even when the value is at its default. The inset red **+** tab at the far right, beyond the A/I badge, adds output channel aliases (Luma, R, G, B, A; also **Add Output** in the right-click menu) as labelled rows on the right edge. Right-click an added port to remove it. Each addition and removal is one undo step.
+
+**Node boxes.** Under its ports a box shows up to four parameter rows: its added inputs first, then the settings that differ from their defaults, with "… +n" when more are changed (values in orange are the shown photo's own values in Individual mode). A Source shows its folder or file count, an Export node its output folder, a group box its published parameters. The title bar shows **A** (All) or **I** (Individual) for the node's mode and, in Individual mode, how many photos have their own values; hover them for an explanation. An amber warning triangle marks a node that cannot evaluate (for example an Export without an output folder or an unconnected input); hover it for the reason. A problem inside a closed group shows on the group box as "Inside the group, …". The badges are left out when the graph is zoomed far out.
+
+**Copy and paste.** Ctrl+C copies the selected nodes (with the wires between them, without per-photo values) as text to the system clipboard, so Ctrl+V pastes them into another project or another RawGraph window; nodes copied by the earlier RawGraph versions paste too. Without a usable system clipboard the copy stays inside this window. A paste is one undo step.
 
 ## Source nodes
 

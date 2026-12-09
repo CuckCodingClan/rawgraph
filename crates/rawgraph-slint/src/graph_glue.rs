@@ -9,12 +9,13 @@ use rawgraph_core::{Edge, NodeId, NodeKind};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::context_menu::{self, CanvasCtx, Cmd, Entry};
+use crate::graph_clip;
 use crate::graph_edit::{self, Anchor};
 use crate::graph_input::{ctrl_letter, Action, Button, Drag, Mods};
 use crate::graph_view::{self, Conn, MenuTarget};
-use crate::{capture, refresh_params, request_render, Ctx, GNode, GPort, GStub, GWire, GraphState, MainWindow, MenuRow};
+use crate::{capture, refresh_params, request_render, Ctx, GNode, GPort, GRow, GStub, GWire, GraphState, MainWindow, MenuRow};
 
-pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nShift+drag a node: pull it out of its wire (drop on another wire to insert)\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: menu (canvas, node, group, port)\nCtrl+D bypass · Ctrl+G group · F2 rename\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nBackspace: remove, keep the chain connected · Delete: remove\nEsc: leave group\nMarching wires feed the viewed node";
+pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nShift+drag a node: pull it out of its wire (drop on another wire to insert)\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: menu (canvas, node, group, port)\nBlue + in a title bar: add an image input · red +: add a channel output\nCtrl+D bypass · Ctrl+G group · F2 rename\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nBackspace: remove, keep the chain connected · Delete: remove\nEsc: leave group\nMarching wires feed the viewed node";
 
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -25,12 +26,36 @@ fn strings(list: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(list.into_iter().map(SharedString::from).collect::<Vec<_>>()))
 }
 
+/// Timings a render delivered (UI thread), taken in by the next [`tick`].
+type Timings = (Vec<rawgraph_engine::NodeTiming>, bool);
+thread_local! {
+    static PENDING_TIMINGS: std::cell::RefCell<Option<Timings>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Canvas menu > Debug > per-node CPU timing: the render worker profiles while it is on, the pills
+/// show the last profiled render. Turning it off stops the profiling clocks and hides the pills.
+pub fn toggle_timing(ui: &MainWindow, c: &mut Ctx) {
+    let on = !c.graph.timing_on;
+    c.graph.timing_on = on;
+    c.graph.timings = None;
+    crate::render::set_timing_sink(|rows, gpu_tail| PENDING_TIMINGS.with(|p| *p.borrow_mut() = Some((rows, gpu_tail))));
+    crate::render::set_node_timing(on);
+    if on {
+        // Profile the picture on screen now instead of waiting for the next edit.
+        c.renderer.invalidate();
+        request_render(c);
+    }
+    push_visuals(ui, c);
+    say(ui, c, if on { "Per-node CPU timing on: the pills show the last preview".into() } else { "Per-node CPU timing off".into() });
+}
+
 /// Rebuilds the geometry from the graph (after any graph, selection or level change) and the models.
 pub fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
     ui.set_node_title(c.app.node_title().into());
     capture::refresh_panel(ui, c);
     let Some(g) = c.app.graph() else { return };
     c.graph.viewed = c.app.node;
+    c.graph.image = c.app.image;
     c.graph.rebuild(g);
     let crumbs = c.graph.nav.crumbs(g);
     ui.global::<GraphState>().set_crumbs(strings(crumbs));
@@ -41,6 +66,7 @@ pub fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
 fn rebuild_geometry(c: &mut Ctx) {
     let Some(g) = c.app.graph() else { return };
     c.graph.viewed = c.app.node;
+    c.graph.image = c.app.image;
     c.graph.rebuild(g);
 }
 
@@ -63,11 +89,27 @@ pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
                 selected: n.selected,
                 bypassed: n.bypassed,
                 role: n.role,
-                summary: n.summary.into(),
-                summary_y: n.summary_y,
-                summary_h: n.summary_h,
-                summary_font: n.summary_font,
+                rows: ModelRc::new(VecModel::from(n.rows.into_iter().map(|r| GRow { label: r.label.into(), value: r.value.into(), own: r.own }).collect::<Vec<_>>())),
+                rows_y: n.rows_y,
+                row_h: n.row_h,
+                row_font: n.row_font,
                 link: n.link,
+                tab: n.tab,
+                in_tab_x: n.in_tab_x,
+                out_tab_x: n.out_tab_x,
+                mode: n.mode,
+                mode_x: n.mode_x,
+                count: n.count.into(),
+                count_x: n.count_x,
+                count_w: n.count_w,
+                warn_x: n.warn_x,
+                badge_font: n.badge_font,
+                text_x: n.text_x,
+                text_w: n.text_w,
+                pill: n.pill.into(),
+                pill_level: n.pill_level,
+                pill_w: n.pill_w,
+                pill_h: n.pill_h,
             })
             .collect::<Vec<_>>(),
     )));
@@ -97,8 +139,15 @@ pub fn animation_wanted(visible: bool, minimized: bool) -> bool {
     visible && !minimized
 }
 
-/// Animation tick (about 15 times a second): moves the marching dashes.
+/// Animation tick (about 15 times a second): moves the marching dashes and takes in the per-node
+/// timings the render worker delivered since the last tick.
 pub fn tick(ui: &MainWindow, c: &mut Ctx) {
+    if let Some((rows, gpu_tail)) = PENDING_TIMINGS.with(|p| p.borrow_mut().take()) {
+        if c.graph.timing_on {
+            c.graph.timings = Some(graph_view::NodeTimings::new(&rows, gpu_tail));
+            push_visuals(ui, c);
+        }
+    }
     if !c.graph.has_flow() {
         return;
     }
@@ -200,9 +249,10 @@ fn show_menu(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], entries: &[Entry], targe
 fn open_canvas_menu(ui: &MainWindow, c: &mut Ctx, p: [f32; 2]) {
     let at = c.graph.inter.view.to_graph(p);
     let ctx = CanvasCtx {
-        can_paste: c.graph.clip.is_some(),
+        can_paste: c.graph.clip.is_some() || c.graph.last_copy.is_some() || graph_clip::read().is_some_and(|t| t.trim_start().starts_with('{')),
         has_selection: !c.graph.sel.ids().is_empty(),
         inside_group: c.graph.nav.depth() > 0,
+        timing: c.graph.timing_on,
         custom: crate::recipes::custom_choices(),
         recipes: crate::recipes::recipe_stems(),
     };
@@ -216,6 +266,21 @@ fn open_node_menu(ui: &MainWindow, c: &mut Ctx, id: NodeId, p: [f32; 2]) {
     }
     let Some(g) = c.app.graph() else { return };
     let entries = context_menu::node_menu(g, id, c.graph.sel.ids().len());
+    show_menu(ui, c, p, &entries, MenuTarget::Node(id));
+}
+
+/// Opens the Add Input (`output` false) / Add Output list of box `id` under the tab at screen point `p`.
+fn open_tab_menu(ui: &MainWindow, c: &mut Ctx, id: NodeId, output: bool, p: [f32; 2]) {
+    if !c.graph.sel.contains(id) {
+        c.graph.sel.replace(id);
+        refresh_graph(ui, c);
+        sync_primary(ui, c);
+    }
+    let Some(g) = c.app.graph() else { return };
+    let mut entries = context_menu::tab_menu(g, id, output);
+    if entries.is_empty() {
+        entries.push(Entry::disabled(if output { "Every channel is already an output" } else { "Every input is already added" }, ""));
+    }
     show_menu(ui, c, p, &entries, MenuTarget::Node(id));
 }
 
@@ -289,11 +354,20 @@ fn open_node_folder(ui: &MainWindow, c: &mut Ctx, id: NodeId) {
 }
 
 pub fn pointer(ui: &MainWindow, c: &mut Ctx, kind: i32, button: i32, p: [f32; 2], mods: i32) {
+    // A plain left press on an Add Input / Add Output tab opens its list instead of selecting or dragging.
+    if kind == 0 && button == 0 && mods == 0 && !c.graph.inter.pan_key {
+        if let Some((id, output)) = c.graph.geo.tab_at(&c.graph.inter.view, p) {
+            ui.global::<GraphState>().set_tip(SharedString::default());
+            open_tab_menu(ui, c, id, output, p);
+            return;
+        }
+    }
     let mods = Mods { shift: mods & 1 != 0, ctrl: mods & 2 != 0 };
     let g = &mut c.graph;
     let mut open_link = None;
     let action = match kind {
         0 => {
+            ui.global::<GraphState>().set_tip(SharedString::default());
             let b = match button {
                 0 => Some(Button::Left),
                 1 => Some(Button::Middle),
@@ -314,8 +388,15 @@ pub fn pointer(ui: &MainWindow, c: &mut Ctx, kind: i32, button: i32, p: [f32; 2]
             g.mouse = Some(p);
             if matches!(g.inter.drag, Drag::Idle) {
                 // Plain hover: nothing on screen depends on the pointer, so no model is rebuilt
-                // (only the link-hover index of the folder summary lines).
-                ui.global::<GraphState>().set_link_hover(g.link_hover(p));
+                // (only the link-hover index of the folder summary lines and the badge tooltip).
+                let gs = ui.global::<GraphState>();
+                gs.set_link_hover(g.link_hover(p));
+                let tip = g.tip_at(p);
+                if gs.get_tip().as_str() != tip {
+                    gs.set_tip_x(p[0]);
+                    gs.set_tip_y(p[1]);
+                    gs.set_tip(tip.into());
+                }
                 return;
             }
             g.inter.moved(&g.geo, p)
@@ -702,32 +783,52 @@ fn graph_edited_restored(ui: &MainWindow, c: &mut Ctx) {
     request_render(c);
 }
 
+/// Copies the selected boxes as text to the system clipboard (the egui format, so they paste into another
+/// project or app instance) and into the internal clip (used when the system clipboard cannot be read).
 pub fn copy_selection(ui: &MainWindow, c: &mut Ctx) {
     let Some(g) = c.app.graph() else { return };
     match graph_edit::copy(g, c.graph.sel.ids()) {
         Some(sub) => {
             let n = sub.node_count();
+            let text = sub.to_json();
+            let system = graph_clip::write(&text);
+            c.graph.last_copy = Some(text);
             c.graph.clip = Some(sub);
             c.graph.paste_count = 0;
-            say(ui, c, format!("Copied {n} node(s)"));
+            say(ui, c, if system { format!("Copied {n} node(s)") } else { format!("Copied {n} node(s) (this window only: no system clipboard)") });
         }
         None => say(ui, c, "Select nodes first".into()),
     }
 }
 
 pub fn paste(ui: &MainWindow, c: &mut Ctx) {
-    if c.graph.clip.is_none() {
-        return say(ui, c, "Nothing copied".into());
-    }
     // Under the pointer when it is over the canvas, else shifted from the originals.
     let inside = c.graph.mouse.filter(|m| m[0] >= 0.0 && m[1] >= 0.0 && m[0] <= c.graph.canvas[0] && m[1] <= c.graph.canvas[1]);
     let anchor = inside.map_or(Anchor::Offset(c.graph.paste_count), |m| Anchor::At(c.graph.inter.view.to_graph(m)));
     paste_at(ui, c, anchor);
 }
 
-/// Pastes the clipboard with its anchor at a graph point (or offset from the originals).
+/// Pastes the clipboard with its anchor at a graph point (or offset from the originals): RawGraph nodes in
+/// the system clipboard first (also from another project or instance), else the internal clip.
 fn paste_at(ui: &MainWindow, c: &mut Ctx, anchor: Anchor) {
-    let Some(sub) = c.graph.clip.clone() else { return say(ui, c, "Nothing copied".into()) };
+    let system = graph_clip::read();
+    let chosen = graph_clip::choose(system.as_deref(), c.graph.last_copy.as_deref(), c.graph.clip.as_ref());
+    let (sub, notes) = match chosen {
+        Ok(graph_clip::Source::System { sub, notes, own }) => {
+            if !own {
+                // Another copy: repeated pastes of it start from the first offset again.
+                c.graph.last_copy = system;
+                c.graph.paste_count = 0;
+            }
+            (sub, notes)
+        }
+        Ok(graph_clip::Source::Internal(sub)) => (sub, Vec::new()),
+        Err(e) => return say(ui, c, e),
+    };
+    let anchor = match anchor {
+        Anchor::Offset(_) => Anchor::Offset(c.graph.paste_count),
+        at => at,
+    };
     let level = c.graph.nav.level();
     match c.app.edit_graph(|g| graph_edit::paste(g, &sub, anchor, level)) {
         Ok(ids) => {
@@ -735,7 +836,11 @@ fn paste_at(ui: &MainWindow, c: &mut Ctx, anchor: Anchor) {
             c.graph.sel.set(ids);
             graph_edited(ui, c);
             sync_primary(ui, c);
-            say(ui, c, format!("Pasted {} node(s)", sub.node_count()));
+            let mut text = format!("Pasted {} node(s)", sub.node_count());
+            if let Some(first) = notes.first() {
+                text.push_str(&format!(" ({first})"));
+            }
+            say(ui, c, text);
         }
         Err(e) => say(ui, c, e),
     }
@@ -779,6 +884,7 @@ pub fn menu_pick(ui: &MainWindow, c: &mut Ctx, id: &str) {
         (Cmd::DeleteKeep, _) => delete_selection_keep_chain(ui, c),
         (Cmd::SaveRecipe, _) => crate::recipes::open_save(ui, c),
         (Cmd::SaveNode, _) => crate::recipes::open_save_node(ui, c),
+        (Cmd::Timing, _) => toggle_timing(ui, c),
         (cmd, MenuTarget::Node(node)) => node_command(ui, c, cmd, node, p),
         (cmd, MenuTarget::Port { node, port, output }) => port_command(ui, c, cmd, node, port, output),
         _ => {}
@@ -806,6 +912,14 @@ fn node_command(ui: &MainWindow, c: &mut Ctx, cmd: Cmd, id: NodeId, p: [f32; 2])
         }
         Cmd::Reset => reset_node(ui, c, id),
         Cmd::View => view_node(ui, c, id),
+        Cmd::ExposeInput(parameter) => match c.app.edit_graph(|g| graph_edit::expose_input(g, id, &parameter)) {
+            Ok(_) => graph_edited(ui, c),
+            Err(e) => say(ui, c, e),
+        },
+        Cmd::ExposeOutput(label) => match c.app.edit_graph(|g| graph_edit::expose_channel(g, id, &label)) {
+            Ok(_) => graph_edited(ui, c),
+            Err(e) => say(ui, c, e),
+        },
         Cmd::RemoveExposed { output, port } => {
             let removed = c.app.edit_graph(|g| {
                 let ok = if output { g.remove_exposed_output(id, port) } else { g.remove_exposed_input(id, port) };

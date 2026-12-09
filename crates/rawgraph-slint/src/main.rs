@@ -32,6 +32,7 @@ mod gallery;
 mod gallery_glue;
 mod gpu;
 mod graph_edit;
+mod graph_clip;
 mod graph_glue;
 mod graph_input;
 mod export;
