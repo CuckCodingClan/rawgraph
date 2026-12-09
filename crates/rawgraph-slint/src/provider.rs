@@ -3,15 +3,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use rawgraph_core::{CaptureInfo, ImageBuf, ImageId, LensProfile};
 use rawgraph_engine::ImageProvider;
 use rawgraph_project::ImageEntry;
 
-/// Long edge of the decoded proxy the viewer renders from.
+/// Default long edge of the decoded proxy the viewer renders from (Settings > Preview size changes
+/// it at run time, see [`Provider::preview_size`]). The warmed-picture key keeps this constant: a
+/// size change moves the file revision instead, which every render and warm key includes.
 pub const PROXY: u32 = 2560;
+/// The long edges Settings > Preview size offers.
+pub const PREVIEW_SIZES: [u32; 4] = [1280, 1920, 2560, 3840];
 /// Memory budget of the decoded proxies (byte-bounded LRU).
 const CACHE_BYTES: usize = 2 << 30;
 
@@ -77,17 +81,18 @@ impl ImageProvider for PreviewProvider<'_> {
         if let Some(frame) = self.0.live_frame(id) { return Ok(frame); }
         let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
         // A proxy the prefetcher (or an earlier render) decoded: reduce it instead of decoding the file again.
+        let edge = self.0.first_stage_edge();
         if let Some(hit) = self.0.cached_proxy(id) {
-            let small = if hit.width().max(hit.height()) > PREVIEW_EDGE { Arc::new(hit.downscale_box(PREVIEW_EDGE)) } else { hit };
-            self.0.note_decoded_size(id, generation, PREVIEW_EDGE, (small.width(), small.height()));
+            let small = if hit.width().max(hit.height()) > edge { Arc::new(hit.downscale_box(edge)) } else { hit };
+            self.0.note_decoded_size(id, generation, edge, (small.width(), small.height()));
             return Ok(small);
         }
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
-        let loaded = rawgraph_io::load(&path, Some(PREVIEW_EDGE)).map_err(|e| e.to_string())?;
+        let loaded = rawgraph_io::load(&path, Some(edge)).map_err(|e| e.to_string())?;
         self.0.note_full_size(id, generation, loaded.full_size);
-        self.0.note_decoded_size(id, generation, PREVIEW_EDGE, (loaded.image.width(), loaded.image.height()));
+        self.0.note_decoded_size(id, generation, edge, (loaded.image.width(), loaded.image.height()));
         Ok(Arc::new(loaded.image))
     }
     fn revision(&self, id: ImageId) -> u64 { self.0.revision(id) }
@@ -97,7 +102,7 @@ impl ImageProvider for PreviewProvider<'_> {
     fn lens_profile(&self, id: ImageId) -> Option<LensProfile> { self.0.lens_profile(id) }
     fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> {
         if let Some(f) = self.0.live_frame(id) { return Some((f.width(), f.height())); }
-        self.0.decoded_size(id, PREVIEW_EDGE)
+        self.0.decoded_size(id, self.0.first_stage_edge())
     }
 }
 
@@ -151,16 +156,21 @@ pub struct BackgroundProvider<'a>(pub &'a Provider);
 
 impl ImageProvider for BackgroundProvider<'_> {
     fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
-        if self.0.is_cached(id) {
-            return self.0.image(id);
+        if let Some(f) = self.0.live_frame(id) {
+            return Ok(f);
+        }
+        // Not counted as a cache hit: the status bar counts the viewer's own lookups only.
+        if let Some(hit) = self.0.cached_proxy(id) {
+            return Ok(hit);
         }
         let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
-        let loaded = rawgraph_io::load(&path, Some(PROXY)).map_err(|e| e.to_string())?;
+        let edge = self.0.preview_size();
+        let loaded = rawgraph_io::load(&path, Some(edge)).map_err(|e| e.to_string())?;
         self.0.note_full_size(id, generation, loaded.full_size);
-        self.0.note_decoded_size(id, generation, PROXY, (loaded.image.width(), loaded.image.height()));
+        self.0.note_decoded_size(id, generation, edge, (loaded.image.width(), loaded.image.height()));
         Ok(Arc::new(loaded.image))
     }
     fn revision(&self, id: ImageId) -> u64 { self.0.revision(id) }
@@ -169,12 +179,22 @@ impl ImageProvider for BackgroundProvider<'_> {
     fn full_size(&self, id: ImageId) -> Option<(u32, u32)> { self.0.full_size(id) }
     fn lens_profile(&self, id: ImageId) -> Option<LensProfile> { self.0.lens_profile(id) }
     fn proxy_size(&self, id: ImageId) -> Option<(u32, u32)> {
-        self.0.proxy_size(id).or_else(|| self.0.decoded_size(id, PROXY))
+        self.0.proxy_size(id).or_else(|| self.0.decoded_size(id, self.0.preview_size()))
     }
 }
 
-/// Long edge of the small first render's decode.
+/// Long edge of the small first render's decode (never above the proxy size).
 const PREVIEW_EDGE: u32 = 1600;
+
+/// The allowed preview size nearest to `n` (ties: the smaller one).
+pub fn snap_preview_size(n: u32) -> u32 {
+    PREVIEW_SIZES.into_iter().min_by_key(|s| (s.abs_diff(n), *s)).unwrap_or(PROXY)
+}
+
+/// Long edge of the small first render for a proxy of `preview` px.
+pub fn first_stage_edge(preview: u32) -> u32 {
+    PREVIEW_EDGE.min(preview)
+}
 
 pub struct Provider {
     paths: RwLock<Vec<(ImageId, PathBuf, CaptureInfo)>>,
@@ -195,6 +215,11 @@ pub struct Provider {
     /// Bumped by `set_images` (a project switch): a decode that started before it must not store
     /// its result under an id that now belongs to another project.
     generation: AtomicU64,
+    /// Long edge of the proxies (Settings > Preview size).
+    preview: AtomicU32,
+    /// Lookups of the viewer's proxy cache: served from memory / decoded from the file (status bar).
+    hits: AtomicU64,
+    misses: AtomicU64,
 }
 
 impl Default for Provider {
@@ -216,7 +241,40 @@ impl Provider {
             file_rev: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             lens_inflight: Mutex::default(),
+            preview: AtomicU32::new(PROXY),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
         }
+    }
+
+    /// Long edge the proxies are decoded to (Settings > Preview size).
+    pub fn preview_size(&self) -> u32 {
+        self.preview.load(Ordering::Relaxed)
+    }
+
+    /// Changes the proxy size (snapped to [`PREVIEW_SIZES`]). A real change drops the decoded proxies
+    /// and moves the file revision, so the viewer renders again, the prefetcher decodes the neighbours
+    /// again and warmed pictures of the old size are not used. Returns whether the size changed.
+    pub fn set_preview_size(&self, n: u32) -> bool {
+        let n = snap_preview_size(n);
+        if self.preview.swap(n, Ordering::SeqCst) == n {
+            return false;
+        }
+        if let Ok(mut c) = self.cache.lock() {
+            c.clear();
+        }
+        self.file_rev.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// Long edge of the small first render.
+    fn first_stage_edge(&self) -> u32 {
+        first_stage_edge(self.preview_size())
+    }
+
+    /// Running totals of the viewer's proxy cache lookups: (served from memory, decoded from the file).
+    pub fn cache_counts(&self) -> (u64, u64) {
+        (self.hits.load(Ordering::Relaxed), self.misses.load(Ordering::Relaxed))
     }
 
     /// The lens profile of `id` if it has been read already: `Some(None)` means the file has none,
@@ -347,7 +405,7 @@ impl Provider {
     /// background thread; a missing or broken file is ignored, the viewer reports it when opened).
     pub fn prefetch(&self, id: ImageId) {
         if !self.is_cached(id) {
-            let _ = self.image(id);
+            let _ = self.load(id, false);
         }
     }
 
@@ -410,28 +468,45 @@ impl Provider {
     }
 }
 
-impl ImageProvider for Provider {
-    fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+impl Provider {
+    /// The proxy of `id` from the cache or decoded into it; `count`: a lookup of the viewer (status bar).
+    fn load(&self, id: ImageId, count: bool) -> Result<Arc<ImageBuf>, String> {
         if let Some(f) = self.live_frame(id) {
             return Ok(f);
         }
         if let Some(hit) = self.cache.lock().map_err(|_| "image cache unavailable".to_owned())?.get(id) {
+            if count {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+            }
             return Ok(hit);
+        }
+        if count {
+            self.misses.fetch_add(1, Ordering::Relaxed);
         }
         let (path, generation) = self.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
-        let loaded = rawgraph_io::load(&path, Some(PROXY)).map_err(|e| e.to_string())?;
+        let edge = self.preview_size();
+        let loaded = rawgraph_io::load(&path, Some(edge)).map_err(|e| e.to_string())?;
         self.note_full_size(id, generation, loaded.full_size);
         let image = Arc::new(loaded.image);
         // Lock order: `paths` (inside if_current) before `cache`; nothing takes them the other way.
+        // A decode of the old size (the preview size changed meanwhile) is not kept.
         self.if_current(generation, || {
             if let Ok(mut cache) = self.cache.lock() {
-                cache.insert(id, image.clone());
+                if self.preview_size() == edge {
+                    cache.insert(id, image.clone());
+                }
             }
         });
         Ok(image)
+    }
+}
+
+impl ImageProvider for Provider {
+    fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+        self.load(id, true)
     }
 
     /// Analysis jobs: decoded small, straight from the file, without touching the viewer cache (so the same file
@@ -508,7 +583,7 @@ impl rawgraph_capture::LiveSink for Provider {
     }
 
     fn preview_size(&self) -> u32 {
-        PROXY
+        Provider::preview_size(self)
     }
 }
 
@@ -575,6 +650,45 @@ mod tests {
         assert_eq!(provider.full_size(ImageId(2)), None, "old project's size is dropped");
         assert_eq!(provider.if_current(started, || 1), None);
         assert_eq!(provider.if_current(provider.generation(), || 1), Some(1));
+    }
+
+    #[test]
+    fn preview_sizes_snap_and_a_change_drops_the_proxies() {
+        assert_eq!(PREVIEW_SIZES.map(snap_preview_size), PREVIEW_SIZES);
+        assert_eq!((snap_preview_size(0), snap_preview_size(2000), snap_preview_size(100_000)), (1280, 1920, 3840));
+        assert_eq!(snap_preview_size(2240), 1920, "a tie takes the smaller size");
+        assert_eq!((first_stage_edge(1280), first_stage_edge(3840)), (1280, PREVIEW_EDGE), "the first stage is never larger than the proxy");
+        let provider = Provider::default();
+        assert_eq!(provider.preview_size(), PROXY);
+        provider.cache.lock().unwrap().insert(ImageId(1), buf(4, 4));
+        let rev = provider.file_revision();
+        assert!(!provider.set_preview_size(PROXY), "the same size changes nothing");
+        assert!(provider.is_cached(ImageId(1)) && provider.file_revision() == rev);
+        assert!(provider.set_preview_size(1300));
+        assert_eq!(provider.preview_size(), 1280);
+        assert!(!provider.is_cached(ImageId(1)), "proxies of the old size are dropped");
+        assert_ne!(provider.file_revision(), rev, "the viewer renders again and warm pictures are not reused");
+        assert_eq!(rawgraph_capture::LiveSink::preview_size(&provider), 1280);
+    }
+
+    #[test]
+    fn the_proxy_follows_the_preview_size_and_lookups_are_counted() {
+        let dir = std::env::temp_dir().join(format!("rawgraph-provider-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wide.jpg");
+        image::RgbImage::from_pixel(3000, 30, image::Rgb([90, 120, 150])).save_with_format(&path, image::ImageFormat::Jpeg).unwrap();
+        let provider = Provider::default();
+        provider.paths.write().unwrap().push((ImageId(7), path, CaptureInfo::default()));
+        provider.set_preview_size(1280);
+        let img = provider.image(ImageId(7)).unwrap();
+        assert!(img.width() <= 1280, "decoded at the chosen size, got {}", img.width());
+        assert_eq!(provider.cache_counts(), (0, 1));
+        provider.image(ImageId(7)).unwrap();
+        assert_eq!(provider.cache_counts(), (1, 1));
+        provider.prefetch(ImageId(7));
+        let _ = BackgroundProvider(&provider).image(ImageId(7));
+        assert_eq!(provider.cache_counts(), (1, 1), "background lookups are not the viewer's");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

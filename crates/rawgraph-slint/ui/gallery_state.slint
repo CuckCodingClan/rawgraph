@@ -13,6 +13,10 @@ export global GalleryState {
     in-out property <int> flash: 0;
     in-out property <int> sort: 0;
     in-out property <bool> descending: false;
+    // "Filter by name" (part of the file name) and the ISO bounds as typed (empty = no bound).
+    in-out property <string> name-text;
+    in-out property <string> iso-min;
+    in-out property <string> iso-max;
     // Shown over the grid while it has no tiles ("Select a node to see its images.", ...).
     in property <string> empty-text;
     // Size of the Ctrl/Shift selection (1 = plain selection).

@@ -12,6 +12,12 @@ export global StatusState {
     in property <int> path-kind;
     in property <string> eval-text;
     in property <string> scope-text;
+    // "cache 3 hits / 1 misses" of the last frame (empty when it needed no decoded picture) and its tooltip.
+    in property <string> cache-text;
+    in property <string> cache-tip;
+    // "display missing" while a workspace window sits on the primary display because its display is gone.
+    in property <string> display-text;
+    in property <string> display-tip;
     in property <bool> rendering;
     in property <string> model-text;
     in property <bool> model-warn;
@@ -115,7 +121,17 @@ export component StatusBar inherits Rectangle {
             }
         }
         if StatusState.eval-text != "": Info { text: StatusState.eval-text; }
+        if StatusState.cache-text != "": Tip {
+            tip: StatusState.cache-tip;
+            bar-w: root.width;
+            Info { text: StatusState.cache-text; }
+        }
         if StatusState.scope-text != "": Info { text: StatusState.scope-text; }
+        if StatusState.display-text != "": Tip {
+            tip: StatusState.display-tip;
+            bar-w: root.width;
+            Text { text: StatusState.display-text; color: Theme.warn; font-size: Theme.font-s; vertical-alignment: center; }
+        }
         if StatusState.rendering: Text {
             text: "rendering…";
             color: #82beff;

@@ -1,5 +1,4 @@
 // Settings window (View > Settings…). Values and callbacks live in `SettingsState`; src/settings.rs owns them.
-// Entries without an effect in the Slint app are shown disabled with a hint.
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "types.slint";
 import { ModalCard } from "modal.slint";
@@ -15,12 +14,16 @@ export global SettingsState {
     // Index into 1280 / 1920 / 2560 / 3840 px
     in property <int> preview-index;
     in property <int> thumb-gib;
+    // Edited gallery thumbnails on disk, GiB; 0 = memory only.
     in property <int> editable-gib;
+    in property <string> editable-hint;
     in property <bool> live-save;
     in property <bool> always-rewrite;
     callback set-tone(int);
     callback set-renderer(int);
     callback set-thumb-gib(int);
+    callback set-preview-index(int);
+    callback set-editable-gib(int);
     callback set-live-save(bool);
     callback set-always-rewrite(bool);
 }
@@ -201,9 +204,8 @@ export component SettingsWindow inherits Rectangle {
                         Heading { text: "PERFORMANCE"; }
                         SettingRow {
                             label: "Preview size (long edge)";
-                            enabled: false;
-                            hint: "No effect in this version yet: the viewer shows a 1600 px preview first, then the full picture.";
-                            Segmented { enabled: false; options: ["1280", "1920", "2560", "3840"]; current: SettingsState.preview-index; }
+                            hint: "The viewer and the scopes work on a picture this large (px). Larger is sharper and slower; zooming in still loads more detail.";
+                            Segmented { options: ["1280", "1920", "2560", "3840"]; current: SettingsState.preview-index; picked(i) => { SettingsState.set-preview-index(i); } }
                         }
                         SettingRow {
                             label: "Renderer";
@@ -217,9 +219,8 @@ export component SettingsWindow inherits Rectangle {
                         }
                         SettingRow {
                             label: "Editable thumbnail cache";
-                            enabled: false;
-                            hint: "No effect in this version yet: the Slint app keeps no editable-thumbnail cache.";
-                            Stepper { enabled: false; value: SettingsState.editable-gib; }
+                            hint: SettingsState.editable-hint;
+                            Stepper { minimum: 0; value: SettingsState.editable-gib; edited(n) => { SettingsState.set-editable-gib(n); } }
                         }
                         Heading { text: "SAVING"; }
                         SettingRow {

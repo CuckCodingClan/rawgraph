@@ -22,6 +22,32 @@ thread_local! {
     static SLOTS: RefCell<Option<Rc<VecModel<ScopeSlot>>>> = const { RefCell::new(None) };
     static PLOT_SIZES: RefCell<Vec<(f32, f32)>> = const { RefCell::new(Vec::new()) };
     static SETTINGS_PATH: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+    /// Scope frames shown so far, and the image their newest one is taken to belong to.
+    static SHOWN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static SCOPED: std::cell::Cell<(u64, Option<u64>)> = const { std::cell::Cell::new((0, None)) };
+}
+
+/// From the status timer (UI thread): dims the scopes while they belong to another image than the
+/// one the viewer wants (`wanted`), and shows the sampling label. A scope frame that arrived while
+/// no render is `pending` belongs to the wanted image; one that arrived during a render may still be
+/// of the previous image, so it changes nothing.
+pub fn refresh_status(ui: &MainWindow, wanted: Option<u64>, pending: bool) {
+    let shown = SHOWN.with(std::cell::Cell::get);
+    let (seen, mut scoped) = SCOPED.with(std::cell::Cell::get);
+    if shown != seen && !pending {
+        scoped = wanted;
+        SCOPED.with(|s| s.set((shown, scoped)));
+    }
+    let st = ui.global::<ScopesState>();
+    let stale = super::is_stale(scoped, wanted);
+    if st.get_stale() != stale {
+        st.set_stale(stale);
+    }
+    let text = super::step_label(super::last_step());
+    if st.get_step_text().as_str() != text {
+        st.set_step_text(text.into());
+        st.set_step_tip(super::STEP_TIP.into());
+    }
 }
 
 /// Puts `rows` into `model` in place: same length -> row updates only (the repeater keeps its
@@ -247,6 +273,7 @@ pub fn init(ui: &MainWindow, path: std::path::PathBuf) {
                 }
                 frame.panel = panel;
                 crate::capture::note_scopes();
+                SHOWN.with(|n| n.set(n.get().wrapping_add(1)));
                 show(&ui, frame);
             }
         });
