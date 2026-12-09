@@ -141,6 +141,9 @@ pub enum NodeKind {
     /// Timelapse processing: exposure compensation (Holy Grail, deflicker) and keyframe interpolation of
     /// the parameters of every node behind it. Its input is sorted by capture time.
     Timelapse,
+    /// Images in, the same images out: carries the metadata edits (include / exclude / edit per field)
+    /// that the Export node downstream writes. Pixels and members are unchanged.
+    Metadata,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -733,7 +736,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 37] = [
+    pub const ALL: [NodeKind; 38] = [
         NodeKind::Source,
         NodeKind::Exposure,
 
@@ -773,6 +776,7 @@ impl NodeKind {
         NodeKind::Grain,
         NodeKind::Stabilize,
         NodeKind::Timelapse,
+        NodeKind::Metadata,
     ];
 
     /// A folder source: Source with a folder choice and "Include subfolders" option.
@@ -783,7 +787,7 @@ impl NodeKind {
     /// Menu group of this kind.
     pub fn category(self) -> &'static str {
         match self {
-            NodeKind::Source | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => "Input/Output",
+            NodeKind::Source | NodeKind::LiveCapture | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::Metadata => "Input/Output",
             NodeKind::Develop => "Develop",
             NodeKind::Exposure
             | NodeKind::DevelopTone
@@ -842,6 +846,7 @@ impl NodeKind {
             NodeKind::Grain => "Grain",
             NodeKind::Stabilize => "Stabilize",
             NodeKind::Timelapse => "Timelapse",
+            NodeKind::Metadata => "Metadata",
         }
     }
 
@@ -878,7 +883,7 @@ impl NodeKind {
             NodeKind::Grain => GRAIN_PARAMS,
             NodeKind::Stabilize => STABILIZE_PARAMS,
             NodeKind::NormalMap => NORMALS_PARAMS,
-            NodeKind::DepthMap | NodeKind::Group | NodeKind::LiveCapture | NodeKind::Timelapse => &[],
+            NodeKind::DepthMap | NodeKind::Group | NodeKind::LiveCapture | NodeKind::Timelapse | NodeKind::Metadata => &[],
             NodeKind::Generator => GENERATOR_PARAMS,
             NodeKind::Lut => LUT_PARAMS,
             NodeKind::HdrMerge => HDR_MERGE_PARAMS,
@@ -931,6 +936,7 @@ impl NodeKind {
             NodeKind::Export => &[DataKind::Export],
             NodeKind::Lut => &[DataKind::LutFile],
             NodeKind::Stabilize => &[DataKind::Tracking],
+            NodeKind::Metadata => &[DataKind::MetaEdits],
             _ => &[],
         }
     }
@@ -1043,10 +1049,13 @@ pub enum NodeData {
     Tracking(crate::tracking::TrackSet),
     /// Timelapse: keyframes, interpolation, reference area, Holy Grail / deflicker settings and offsets.
     Timelapse(TimelapseData),
+    /// Metadata: the per-field edits (exclude / set) applied to the metadata of the image.
+    MetaEdits(crate::metadata_edit::MetaEdits),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataKind {
+    MetaEdits,
     GradientRamp,
     Curve,
     Strokes,
@@ -1074,6 +1083,7 @@ impl NodeData {
             NodeData::Keyword(_) => DataKind::Keyword,
             NodeData::Tracking(_) => DataKind::Tracking,
             NodeData::Timelapse(_) => DataKind::Timelapse,
+            NodeData::MetaEdits(_) => DataKind::MetaEdits,
         }
     }
 }
@@ -1123,6 +1133,7 @@ fn validate_data(kind: NodeKind, data: &NodeData) -> Result<(), String> {
         NodeData::Keyword(text) => validate_text("keyword", text)?,
         NodeData::Tracking(t) => t.validate()?,
         NodeData::Timelapse(t) => t.validate()?,
+        NodeData::MetaEdits(m) => m.validate()?,
         NodeData::Export(t) => {
             validate_text("output folder", &t.out_dir)?;
             validate_text("name template", &t.name_template)?;
@@ -2284,6 +2295,40 @@ impl Graph {
         } else {
             self.merge_entries(&ctx, node).iter().find(|(i, _)| *i == image).map(|(_, port)| *port)
         }
+    }
+
+    /// The metadata edits that apply to `image` when `export` writes it: the edits of every Metadata node
+    /// upstream of the Export on the path the image takes (Merge / Layer inputs: the first input whose
+    /// collection contains the image; bypassed Metadata nodes are skipped), nearest to the Export last, so
+    /// applying them in order gives the right result. A Metadata node without data contributes its default
+    /// (no edits). Empty for a node that is no Export.
+    pub fn metadata_edits_for(&self, catalog: &Catalog, export: NodeId, image: ImageId) -> Vec<crate::metadata_edit::MetaEdits> {
+        if !self.node(export).is_some_and(|n| n.kind == NodeKind::Export) {
+            return Vec::new();
+        }
+        let ctx = Ctx::new(catalog);
+        let mut found = Vec::new();
+        let mut current = export;
+        for _ in 0..4096 {
+            let Some(n) = self.node(current) else { break };
+            let ports = if n.is_bypassed() { self.bypass_input(current).into_iter().collect::<Vec<_>>() } else { (0..n.builtin_input_len()).collect() };
+            let mut edges: Vec<&Edge> = ports.iter().flat_map(|&p| self.input_edges(current, p)).collect();
+            if edges.is_empty() {
+                break;
+            }
+            let pick = edges.iter().position(|e| self.contains_output_ctx(&ctx, e.from, e.from_port, image)).unwrap_or(0);
+            let edge = edges.swap_remove(pick);
+            let Some(up) = self.node(edge.from) else { break };
+            if up.kind == NodeKind::Metadata && !up.is_bypassed() {
+                found.push(match up.data(image) {
+                    Some(NodeData::MetaEdits(m)) => m.clone(),
+                    _ => crate::metadata_edit::MetaEdits::default(),
+                });
+            }
+            current = edge.from;
+        }
+        found.reverse();
+        found
     }
 
     /// For a Merge node: how many connected inputs contain `image`
@@ -3808,6 +3853,7 @@ mod tests {
             (NodeKind::DevelopTone, "Tone", "Tone"),
             (NodeKind::Dehaze, "Dehaze", "Detail"),
             (NodeKind::Timelapse, "Timelapse", "Collection"),
+            (NodeKind::Metadata, "Metadata", "Input/Output"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
         for (kind, label, category) in labels {
@@ -4391,6 +4437,7 @@ mod tests {
                 NodeKind::Lut => Some(DataKind::LutFile),
                 NodeKind::MetadataFilter => Some(DataKind::Keyword),
                 NodeKind::Stabilize => Some(DataKind::Tracking),
+                NodeKind::Metadata => Some(DataKind::MetaEdits),
                 _ => None,
             };
             assert_eq!(kind.data_kind(), expected, "{kind:?}");

@@ -18,6 +18,7 @@ pub mod lens;
 pub mod keywords;
 mod migrate;
 pub mod lut;
+pub mod metadata_edit;
 pub mod ops;
 pub mod stack;
 pub mod tracking;
@@ -56,3 +57,4 @@ pub use layer::{
 pub use lut::{Lut, LutError, LutSpace, LutState};
 pub use stack::{exposure_ev, group_exposure_evs, group_images, group_kind, GroupKindSpec, GroupRule, GroupSettings, ImageGroup, Reference, GROUP_RULES, PANORAMA_GROUP_RULES};
 pub use lens::{LensProfile, VignetteRadial, WarpRectilinear, LENS_MODES};
+pub use metadata_edit::{resolve_tokens, resolve_tokens_with, FieldEdit, MetaEdits, MetaKey};

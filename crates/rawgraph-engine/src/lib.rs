@@ -1468,6 +1468,8 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
         None => hasher.write_u8(0),
         // The offset that applies to the image is hashed by the node itself; the rest does not touch pixels.
         Some(NodeData::Timelapse(_)) => hasher.write_u8(12),
+        // Metadata edits never touch pixels: the node passes them through.
+        Some(NodeData::MetaEdits(_)) => hasher.write_u8(13),
         Some(NodeData::GradientRamp(r)) => {
             hasher.write_u8(7);
             hasher.write_usize(r.colors.len());
@@ -2014,7 +2016,7 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
     let env = Env { provider, images: &images, view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() }; // membership only
     let masked = (0..node.input_len()).any(|port| node.is_control_input(port) && env.control_edge(graph, id, port, image).is_some());
     match node.kind {
-        NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge => {
+        NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge | NodeKind::Metadata => {
             TailStep::Through(Vec::new())
         }
         NodeKind::Timelapse => TailStep::Through(gain_op(node.timelapse().map_or(0.0, |t| t.exposure_offset(image)))),
@@ -2477,7 +2479,7 @@ fn compute(
             let src = input_image(inputs, 0, id)?;
             depth_map(&src, cancel)
         }
-        NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => {
+        NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::Metadata => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
         }
         NodeKind::Exposure => {
