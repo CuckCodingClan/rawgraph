@@ -1,6 +1,54 @@
 import { Theme } from "types.slint";
 import { PickerState, EditorState } from "editor_types.slint";
 
+// Small labelled number field: shows `text`, commits the typed text on Enter or when it loses focus
+// (Rust parses, clamps and sends the stored value back). Esc restores the shown value.
+export component NumField inherits Rectangle {
+    in property <string> label;
+    in property <string> text;
+    callback committed(string);
+    height: 1.4rem;
+    min-width: 3.2rem;
+    horizontal-stretch: 1;
+    border-radius: 0.2rem;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : transparent;
+    HorizontalLayout {
+        padding-left: 0.25rem;
+        padding-right: 0.25rem;
+        spacing: 0.2rem;
+        Text { text: root.label; color: Theme.dim; font-size: 0.8rem; vertical-alignment: center; }
+        input := TextInput {
+            text: root.text;
+            color: Theme.text;
+            font-size: 0.85rem;
+            vertical-alignment: center;
+            single-line: true;
+            horizontal-stretch: 1;
+            accepted => {
+                root.committed(self.text);
+                // Rust stored (and maybe clamped) the value: show what is stored, even if unchanged.
+                self.text = root.text;
+            }
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    self.text = root.text;
+                    return accept;
+                }
+                return reject;
+            }
+            changed has-focus => {
+                if (!self.has-focus && self.text != root.text) {
+                    root.committed(self.text);
+                    self.text = root.text;
+                }
+            }
+        }
+    }
+    changed text => { input.text = root.text; }
+}
+
 // Colour picker: a swatch button; open, it shows a saturation/value square, a hue strip, the new
 // and previous colours and a hex field. `target` tells Rust which colour this is (0 solid colour,
 // 1 selected gradient stop). Display-encoded RGB in 0..1; values outside it stay untouched until
@@ -120,6 +168,18 @@ export component RgColorPicker inherits VerticalLayout {
                     accepted => { EditorState.picker-hex(root.target, self.text); }
                 }
             }
+        }
+        HorizontalLayout {
+            spacing: 0.25rem;
+            NumField { label: "R"; text: root.picker.r; committed(t) => { EditorState.picker-field(root.target, 0, t); } }
+            NumField { label: "G"; text: root.picker.g; committed(t) => { EditorState.picker-field(root.target, 1, t); } }
+            NumField { label: "B"; text: root.picker.b; committed(t) => { EditorState.picker-field(root.target, 2, t); } }
+        }
+        HorizontalLayout {
+            spacing: 0.25rem;
+            NumField { label: "H"; text: root.picker.hh; committed(t) => { EditorState.picker-field(root.target, 3, t); } }
+            NumField { label: "S"; text: root.picker.ss; committed(t) => { EditorState.picker-field(root.target, 4, t); } }
+            NumField { label: "V"; text: root.picker.vv; committed(t) => { EditorState.picker-field(root.target, 5, t); } }
         }
     }
 }
