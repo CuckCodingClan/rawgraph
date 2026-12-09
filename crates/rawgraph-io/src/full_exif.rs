@@ -4,6 +4,10 @@ use std::{fs::File, io::BufReader, path::Path};
 
 use exif::{Context, In, Tag, Value};
 
+mod edit;
+mod edit_value;
+mod tag_types;
+
 /// The context in an `exif::Tag` identifies its IFD within the primary image.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FullExif {
