@@ -10,10 +10,10 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::timeline::{self, Style, Timeline, XAxis, ZAxis};
 use crate::{Ctx, MainWindow, Shared, TimelineState, TmCell, TmGap, TmKey, TmTick};
 
-/// Gap compression strength (0..=1): the slider (percent) while the pill switch is on, else 0 (true time scale).
-/// Not persisted: the Timeline's other settings (axes, style, bin) are not either.
-fn strength(g: &TimelineState<'_>) -> f64 {
-    if g.get_compress() { (f64::from(g.get_compress_strength()) / 100.0).clamp(0.0, 1.0) } else { 0.0 }
+/// The gap threshold in seconds while the pill switch is on, else None (true time scale). Not persisted: the
+/// Timeline's other settings (axes, style, bin) are not either.
+fn threshold(g: &TimelineState<'_>) -> Option<f64> {
+    g.get_compress().then(|| f64::from(g.get_compress_threshold()))
 }
 
 /// Bins across the plot (the Slint side reads the same number from `TimelineState.bins`).
@@ -79,7 +79,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     }
     g.set_bin_names(ModelRc::new(VecModel::from(names.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())));
     let overview = timeline::bins(&list, x, ZAxis::None, n_bins);
-    let overview_map = timeline::GapMap::new(&overview, strength(&g));
+    let overview_map = timeline::GapMap::new(&overview, threshold(&g), width);
     let overview_cells: Vec<TmCell> = timeline::cells(&overview, Style::Stacked).into_iter().map(|cell| TmCell {
         x: overview_map.x(cell.bin as f64) as f32, y: cell.y,
         w: (overview_map.x((cell.bin + 1) as f64) - overview_map.x(cell.bin as f64)) as f32,
@@ -91,11 +91,12 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     g.set_overview_a(position(range.0));
     g.set_overview_b(position(range.1));
     LOCAL.with(|l| l.borrow_mut().overview = Some(overview));
-    let map = timeline::GapMap::new(&tl, strength(&g));
+    let map = timeline::GapMap::new(&tl, threshold(&g), width);
     g.set_edges(ModelRc::new(VecModel::from((0..=tl.bins.len()).map(|i| map.x(i as f64) as f32).collect::<Vec<_>>())));
     let gaps: Vec<TmGap> = map.gaps.iter().map(|&(a, b)| {
         let (x0, x1) = (map.x(a as f64), map.x(b as f64));
-        TmGap { x: x0 as f32, w: (x1 - x0) as f32, text: timeline::gap_duration(tl.edges[b] - tl.edges[a]).into() }
+        let real = tl.edges[b] - tl.edges[a];
+        TmGap { x: x0 as f32, w: (x1 - x0) as f32, text: timeline::gap_duration(real).into(), short: timeline::gap_duration_short(real).into() }
     }).collect();
     g.set_gaps(ModelRc::new(VecModel::from(gaps)));
     let marker = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)).and_then(|image| x.value(&image.capture)).and_then(|value| {
@@ -182,6 +183,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     g.set_x_names(ModelRc::new(VecModel::from(timeline::X_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
     g.set_z_names(ModelRc::new(VecModel::from(timeline::Z_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
     g.set_bins(BINS as i32);
+    g.set_threshold_label(timeline::fmt_threshold(f64::from(g.get_compress_threshold())).into());
     g.on_toggle_series({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |i| {
@@ -203,7 +205,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             LOCAL.with(|l| {
                 let mut l = l.borrow_mut();
                 let Some(tl) = l.tl.as_ref() else { return };
-                let map = timeline::GapMap::new(tl, strength(&ui.global::<TimelineState>()));
+                let map = timeline::GapMap::new(tl, threshold(&ui.global::<TimelineState>()), l.width);
                 let anchor = (tl.value_at(map.position(f64::from(x))) - tl.t0) / (tl.t1 - tl.t0);
                 l.view = Some(timeline::zoom_range((tl.t0, tl.t1), anchor, if delta < 0.0 { 0.8 } else { 1.25 }));
             });
@@ -235,7 +237,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 let mut l = l.borrow_mut();
                 let Some(overview) = l.overview.as_ref() else { return };
                 if overview.bins.is_empty() { return; }
-                let map = timeline::GapMap::new(overview, strength(&ui.global::<TimelineState>()));
+                let map = timeline::GapMap::new(overview, threshold(&ui.global::<TimelineState>()), l.width);
                 let extent = (overview.t0, overview.t1);
                 let value = |x: f32| overview.value_at(map.position(f64::from(x)));
                 let range = l.view.unwrap_or(extent);
@@ -256,16 +258,39 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     g.on_hit({
         let weak = ui.as_weak();
         move |x| {
-            let strength = weak.upgrade().map(|ui| strength(&ui.global::<TimelineState>())).unwrap_or(0.0);
+            let threshold = weak.upgrade().and_then(|ui| threshold(&ui.global::<TimelineState>()));
             LOCAL.with(|l| {
                 let l = l.borrow();
-                l.tl.as_ref().map(|tl| (timeline::GapMap::new(tl, strength).position(f64::from(x)).floor() as usize).min(tl.bins.len().saturating_sub(1)) as i32).unwrap_or(0)
+                l.tl.as_ref().map(|tl| (timeline::GapMap::new(tl, threshold, l.width).position(f64::from(x)).floor() as usize).min(tl.bins.len().saturating_sub(1)) as i32).unwrap_or(0)
             })
         }
     });
     g.on_toggle_compress({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || { if let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) { recompute(&ui, &c); } }
+    });
+    // Typed threshold ("30s", "1h30m", ...): invalid text leaves the value alone (the box shows it again).
+    g.on_threshold_typed({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |text| {
+            let Some(ui) = weak.upgrade() else { return };
+            let g = ui.global::<TimelineState>();
+            if let Some(seconds) = timeline::parse_duration(text.as_str()) { g.set_compress_threshold(seconds as f32); }
+            g.set_threshold_label(timeline::fmt_threshold(f64::from(g.get_compress_threshold())).into());
+            if let Ok(c) = ctx.try_borrow() { recompute(&ui, &c); }
+        }
+    });
+    // Drag / wheel on the box: that many rungs up (positive) or down the ladder.
+    g.on_threshold_step({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |steps| {
+            let Some(ui) = weak.upgrade() else { return };
+            let g = ui.global::<TimelineState>();
+            let next = timeline::step_threshold(f64::from(g.get_compress_threshold()), steps);
+            g.set_compress_threshold(next as f32);
+            g.set_threshold_label(timeline::fmt_threshold(next).into());
+            if let Ok(c) = ctx.try_borrow() { recompute(&ui, &c); }
+        }
     });
     g.on_resized({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());

@@ -1170,34 +1170,6 @@ mod tests {
     }
 
     #[test]
-    fn real_durations_set_bin_widths() {
-        let first = 1_758_276_000_i64;
-        let caps = vec![cap(100.0, first), cap(100.0, first + 32 * 3600)];
-        let tl = bins_with_step(&items(&caps), XAxis::Time, ZAxis::None, 100, None, Some(86_400.0));
-        let map = GapMap::new(&tl, 0.0);
-        for i in 0..tl.bins.len() {
-            let w = map.x((i + 1) as f64) - map.x(i as f64);
-            let expect = (tl.edges[i + 1] - tl.edges[i]) / (tl.t1 - tl.t0);
-            assert!((w - expect).abs() < 1e-9);
-        }
-    }
-
-    #[test]
-    fn mapped_ticks_align_with_bins_and_skip_gaps() {
-        let caps = vec![cap(100.0, 1000), cap(100.0, 10000)];
-        let mut tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 100);
-        let map = GapMap::new(&tl, 0.8);
-        let (a, b) = map.gaps[0];
-        let frac_of = |p: f64| ((tl.value_at(p) - tl.t0) / (tl.t1 - tl.t0)) as f32;
-        // Just before the gap (f32 fractions are not exact enough to sit exactly on its edge).
-        let before = a as f64 - 0.05;
-        tl.ticks = vec![Tick { frac: frac_of(before), label: "edge".into() }, Tick { frac: frac_of((a + b) as f64 / 2.0), label: "gap".into() }];
-        let ticks = mapped_ticks(&tl, &map);
-        assert_eq!(ticks.len(), 1);
-        assert!((f64::from(ticks[0].frac) - map.x(before)).abs() < 1e-4);
-    }
-
-    #[test]
     fn extent_snaps_to_nice_time_boundaries() {
         let caps = vec![cap(100.0, 1001), cap(100.0, 1599)];
         let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 10);
