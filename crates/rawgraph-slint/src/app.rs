@@ -369,6 +369,18 @@ impl App {
         true
     }
 
+    /// Removes nodes and closes the chains behind them (`graph_edit::delete_keep_chain`); one edit.
+    /// When the selected node goes, another one is selected.
+    pub fn delete_nodes_keep_chain(&mut self, ids: &[NodeId]) -> Result<(), String> {
+        self.edit_graph(|g| crate::graph_edit::delete_keep_chain(g, ids))?;
+        if let Some(p) = self.project.as_ref() {
+            if self.node.is_some_and(|n| p.graph.node(n).is_none()) {
+                self.node = default_node(&p.graph);
+            }
+        }
+        Ok(())
+    }
+
     /// Runs a graph edit that rolls itself back on `Err` (see `graph_edit.rs`). An `Ok` marks the
     /// project dirty.
     pub fn edit_graph<R>(&mut self, f: impl FnOnce(&mut Graph) -> Result<R, String>) -> Result<R, String> {

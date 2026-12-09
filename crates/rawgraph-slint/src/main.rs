@@ -41,6 +41,7 @@ mod keywords;
 mod layout;
 mod live_save;
 mod menu;
+mod open_path;
 mod metadata;
 mod overlay;
 mod panels;

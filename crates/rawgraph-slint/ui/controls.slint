@@ -28,6 +28,9 @@ export global ControlsState {
     in property <string> extra-note;
     in property <bool> extra-warn;
     callback source-pick();
+    callback source-open-folder();
+    // "Explorer" / "Finder" / "file manager" for the click-to-open hints; set once from Rust.
+    in property <string> file-manager: "file manager";
     callback source-clear();
     callback source-set-recursive(bool);
     // LUT node.
@@ -161,7 +164,36 @@ component SourceCard inherits Rectangle {
                 clicked => { ControlsState.source-clear(); }
             }
         }
-        if ControlsState.source-path != "": Text { text: ControlsState.source-path; color: Theme.dim; font-size: 0.8rem; overflow: elide; }
+        // The path is a link: click opens the folder in the file manager. Not under an `if`, so the hint can read its hover.
+        Rectangle {
+            height: ControlsState.source-path != "" ? path-text.preferred-height : 0px;
+            visible: ControlsState.source-path != "";
+            path-text := Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                text: ControlsState.source-path;
+                color: path-touch.has-hover ? Theme.accent : Theme.dim;
+                font-size: 0.8rem;
+                overflow: elide;
+            }
+            if path-touch.has-hover: Rectangle {
+                x: 0px;
+                y: path-text.preferred-height - 1px;
+                width: min(parent.width, path-text.preferred-width);
+                height: 1px;
+                background: Theme.accent;
+            }
+            path-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { ControlsState.source-open-folder(); }
+            }
+        }
+        if ControlsState.source-path != "" && path-touch.has-hover: Text {
+            text: "Click to open in " + ControlsState.file-manager;
+            color: Theme.dim;
+            font-size: 0.75rem;
+        }
         Text { text: ControlsState.source-count; color: #82beaf; font-size: 0.85rem; }
         HorizontalLayout {
             spacing: 0.7rem;

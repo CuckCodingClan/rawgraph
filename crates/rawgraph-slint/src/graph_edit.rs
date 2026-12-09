@@ -1,6 +1,8 @@
 //! Pure graph edits of the canvas that go beyond one `Graph` call: copy/paste with remapping,
 //! grouping, drop-on-wire insertion. Each returns `Err(reason)` and leaves the graph unchanged.
 
+use std::collections::{BTreeMap, HashMap};
+
 use rawgraph_core::{Edge, Graph, NodeId, NodeKind, Subgraph};
 
 use crate::graph_view::{compatible_port, splice_ports, Conn, P, PASTE_STEP};
@@ -129,6 +131,114 @@ pub fn ungroup(graph: &mut Graph, id: NodeId) -> Result<Vec<NodeId>, String> {
 /// Puts `node` (first input, first output) into `edge`.
 pub fn insert_on_wire(graph: &mut Graph, edge: Edge, node: NodeId) -> Result<(), String> {
     graph.splice_edge(edge, node, 0, 0).map_err(|e| format!("Cannot insert: {e}"))
+}
+
+/// The wire into the first connected image input of `id` (for a Merge or Layer the first connected
+/// one; exposed control inputs such as masks never count).
+fn main_input(graph: &Graph, id: NodeId) -> Option<Edge> {
+    let n = graph.node(id)?;
+    let count = if n.group().is_some() { n.input_len() } else { n.builtin_input_len() };
+    (0..count).find_map(|port| graph.input_edges(id, port).next().copied())
+}
+
+fn find_root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+/// Lifts `ids` out of their chains. For each connected run of the given boxes the wire into the run's
+/// main (first connected image) input is joined to every wire that leaves the run's last box(es)
+/// from their first output; all other wires between the run and the rest of the graph (masks,
+/// control inputs, extra outputs) are just removed. Wires inside a run stay. Returns the number of
+/// bridges made; a bridge the graph refuses is skipped. On `Err` the graph is unchanged.
+pub fn extract(graph: &mut Graph, ids: &[NodeId]) -> Result<usize, String> {
+    let backup = graph.clone();
+    let result = extract_inner(graph, ids);
+    if result.is_err() {
+        *graph = backup;
+    }
+    result
+}
+
+fn extract_inner(graph: &mut Graph, ids: &[NodeId]) -> Result<usize, String> {
+    let mut sel: Vec<NodeId> = Vec::new();
+    for id in ids {
+        if graph.node(*id).is_some() && !sel.contains(id) {
+            sel.push(*id);
+        }
+    }
+    if sel.is_empty() {
+        return Err("Select the nodes to take out first".to_owned());
+    }
+    // Wires are stored between real nodes: a group stands for everything inside it.
+    let mut owner: HashMap<NodeId, NodeId> = HashMap::new();
+    for id in &sel {
+        for d in graph.descendants(*id) {
+            owner.insert(d, *id);
+        }
+    }
+    for id in &sel {
+        owner.insert(*id, *id);
+    }
+    let mut parent: Vec<usize> = (0..sel.len()).collect();
+    for e in graph.edges().to_vec() {
+        if let (Some(a), Some(b)) = (owner.get(&e.from), owner.get(&e.to)) {
+            let a = sel.iter().position(|s| s == a).unwrap_or(0);
+            let b = sel.iter().position(|s| s == b).unwrap_or(0);
+            let (ra, rb) = (find_root(&mut parent, a), find_root(&mut parent, b));
+            parent[ra] = rb;
+        }
+    }
+    let mut runs: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+    for (i, id) in sel.iter().enumerate() {
+        let r = find_root(&mut parent, i);
+        runs.entry(r).or_default().push(*id);
+    }
+    let mut bridges = 0;
+    for run in runs.values() {
+        let in_run = |n: NodeId| owner.get(&n).is_some_and(|o| run.contains(o));
+        let upstream = run.iter().filter_map(|id| main_input(graph, *id)).find(|e| !in_run(e.from)).map(|e| (e.from, e.from_port));
+        let edges = graph.edges().to_vec();
+        // The last boxes of the run: no wire leaves them into another box of the run.
+        let tails: Vec<NodeId> = run
+            .iter()
+            .copied()
+            .filter(|m| !edges.iter().any(|e| owner.get(&e.from) == Some(m) && in_run(e.to) && owner.get(&e.to) != Some(m)))
+            .collect();
+        let mains: Vec<(NodeId, usize)> = tails.iter().map(|t| graph.resolve_output(*t, 0)).collect();
+        let consumers: Vec<Edge> = edges.iter().filter(|e| in_run(e.from) && !in_run(e.to) && mains.contains(&(e.from, e.from_port))).copied().collect();
+        for e in edges.iter().filter(|e| in_run(e.from) != in_run(e.to)) {
+            graph.disconnect_edge(*e);
+        }
+        if let Some((from, from_port)) = upstream {
+            for e in consumers {
+                if graph.connect_ports(from, from_port, e.to, e.to_port).is_ok() {
+                    bridges += 1;
+                }
+            }
+        }
+    }
+    Ok(bridges)
+}
+
+/// Deletes `ids` and closes the chain behind each run of them (see [`extract`]). On `Err` the graph
+/// is unchanged.
+pub fn delete_keep_chain(graph: &mut Graph, ids: &[NodeId]) -> Result<(), String> {
+    let backup = graph.clone();
+    let result = extract(graph, ids).map(|_| {
+        for id in ids {
+            if graph.node(*id).is_some() {
+                graph.remove_node(*id);
+            }
+        }
+    });
+    if result.is_err() {
+        *graph = backup;
+    }
+    result
 }
 
 /// Adds a node of `kind` at `pos` (inside group `level`) and wires it: spliced into `splice`, or
@@ -300,5 +410,100 @@ mod tests {
         // Already wired: refused.
         let again = *g.edges().iter().find(|e| e.from == b && e.to == c).unwrap();
         assert!(insert_on_wire(&mut g, again, n).is_err());
+    }
+
+    fn wired(g: &Graph, from: NodeId, to: NodeId) -> bool {
+        g.edges().iter().any(|e| e.from == from && e.to == to)
+    }
+
+    #[test]
+    fn delete_keep_chain_bridges_the_neighbours() {
+        let (mut g, [a, b, c]) = chain();
+        delete_keep_chain(&mut g, &[b]).unwrap();
+        assert!(g.node(b).is_none());
+        assert_eq!(g.edges().len(), 1);
+        assert!(wired(&g, a, c));
+    }
+
+    #[test]
+    fn delete_keep_chain_of_a_run_bridges_around_the_whole_run() {
+        let (mut g, [a, b, c]) = chain();
+        let d = g.add_node(NodeKind::Saturation, [600.0, 0.0]);
+        g.connect(c, d, 0).unwrap();
+        delete_keep_chain(&mut g, &[b, c]).unwrap();
+        assert_eq!(g.edges().len(), 1);
+        assert!(wired(&g, a, d));
+    }
+
+    #[test]
+    fn delete_keep_chain_keeps_every_consumer_of_a_fan_out() {
+        let (mut g, [a, b, c]) = chain();
+        let d = g.add_node(NodeKind::Saturation, [400.0, 100.0]);
+        g.connect(b, d, 0).unwrap();
+        delete_keep_chain(&mut g, &[b]).unwrap();
+        assert_eq!(g.edges().len(), 2);
+        assert!(wired(&g, a, c));
+        assert!(wired(&g, a, d));
+    }
+
+    #[test]
+    fn a_mask_input_is_disconnected_not_bridged() {
+        let (mut g, [a, b, c]) = chain();
+        let port = g.expose_parameter(b, "ev", rawgraph_core::PortType::Images).unwrap();
+        let m = g.add_node(NodeKind::Generator, [0.0, 200.0]);
+        g.connect(m, b, port).unwrap();
+        delete_keep_chain(&mut g, &[b]).unwrap();
+        assert_eq!(g.edges().len(), 1);
+        assert!(wired(&g, a, c));
+        assert!(!wired(&g, m, c));
+    }
+
+    #[test]
+    fn deleting_a_source_leaves_its_consumer_without_input() {
+        let (mut g, [a, b, c]) = chain();
+        let bridges = extract(&mut g, &[a]).unwrap();
+        assert_eq!(bridges, 0);
+        assert!(g.input_edge(b, 0).is_none());
+        assert!(wired(&g, b, c));
+        delete_keep_chain(&mut g, &[a]).unwrap();
+        assert!(g.node(a).is_none());
+        assert!(g.input_edge(b, 0).is_none());
+    }
+
+    #[test]
+    fn extract_keeps_the_node_unwired_and_closes_the_chain() {
+        let (mut g, [a, b, c]) = chain();
+        assert_eq!(extract(&mut g, &[b]).unwrap(), 1);
+        assert!(g.node(b).is_some());
+        assert!(!g.edges().iter().any(|e| e.from == b || e.to == b));
+        assert!(wired(&g, a, c));
+        assert!(extract(&mut g, &[]).is_err());
+    }
+
+    #[test]
+    fn extract_then_insert_moves_a_node_between_chains() {
+        let (mut g, [a, b, c]) = chain();
+        let x = g.add_node(NodeKind::Source, [0.0, 300.0]);
+        let y = g.add_node(NodeKind::Saturation, [400.0, 300.0]);
+        g.connect(x, y, 0).unwrap();
+        extract(&mut g, &[b]).unwrap();
+        let edge = *g.edges().iter().find(|e| e.from == x && e.to == y).unwrap();
+        insert_on_wire(&mut g, edge, b).unwrap();
+        assert!(wired(&g, a, c));
+        assert!(wired(&g, x, b));
+        assert!(wired(&g, b, y));
+    }
+
+    #[test]
+    fn delete_keep_chain_works_inside_a_group() {
+        let (mut g, [a, b, c]) = chain();
+        let d = g.add_node(NodeKind::Saturation, [600.0, 0.0]);
+        g.connect(c, d, 0).unwrap();
+        let grp = group(&mut g, &[b, c, d]).unwrap();
+        delete_keep_chain(&mut g, &[c]).unwrap();
+        assert!(g.node(c).is_none());
+        assert_eq!(g.parent_of(d), Some(grp));
+        assert!(wired(&g, b, d), "the chain inside the group is closed");
+        assert!(wired(&g, a, b));
     }
 }

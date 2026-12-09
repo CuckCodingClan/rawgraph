@@ -303,11 +303,7 @@ pub fn elide_middle(text: &str, max_chars: usize) -> String {
 
 /// Opens a folder in the system file browser.
 pub fn open_folder(path: &Path) {
-    #[cfg(windows)]
-    let program = "explorer";
-    #[cfg(not(windows))]
-    let program = "xdg-open";
-    let _ = std::process::Command::new(program).arg(path).spawn();
+    let _ = crate::open_path::open_folder(path);
 }
 
 // ---- progress and the worker thread ----

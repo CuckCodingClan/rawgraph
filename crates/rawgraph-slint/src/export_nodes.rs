@@ -524,6 +524,18 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
             edit_text(&ui, &mut guard, 0, &dir.to_string_lossy());
         }
     });
+    s.set_file_manager(crate::open_path::file_manager_name(std::env::consts::OS).into());
+    s.on_card_open_folder({
+        let weak = ui.as_weak();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let dir = PathBuf::from(ui.global::<ExportNodesState>().get_card_folder().as_str());
+            let result = crate::open_path::open_folder(&dir);
+            if let Some(msg) = crate::open_path::open_message(&dir, &result) {
+                ui.set_status(msg.into());
+            }
+        }
+    });
     s.on_card_run({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {
