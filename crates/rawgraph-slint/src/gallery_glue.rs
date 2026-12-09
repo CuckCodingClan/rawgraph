@@ -216,6 +216,20 @@ fn set_inclusion(ui: &MainWindow, c: &mut Ctx, image: ImageId, include: bool) {
     crate::graph_glue::say(ui, c, format!("{what} the Source: {n} image{}", if n == 1 { "" } else { "s" }));
 }
 
+/// Space in the gallery / viewer: takes the selection back into the selected Source when one of the
+/// images is excluded, otherwise leaves the selection out. False (the key is not used) without a Source
+/// that can pick single images or without a selected image.
+pub(crate) fn toggle_inclusion(ui: &MainWindow, c: &mut Ctx) -> bool {
+    let Some(image) = c.app.image else { return false };
+    if !c.app.source_has_picks() {
+        return false;
+    }
+    let ids = c.app.selection();
+    let include = ids.iter().any(|id| c.app.is_excluded(*id));
+    set_inclusion(ui, c, image, include);
+    true
+}
+
 fn reveal(ui: &MainWindow, c: &mut Ctx) {
     let path = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)).map(|e| e.path.clone());
     if let Some(Err(e)) = path.map(|p| gallery::reveal(&p)) {

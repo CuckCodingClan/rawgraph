@@ -146,6 +146,34 @@ pub struct Request {
     /// The viewer already shows a warmed picture of this image: the small preview stage is skipped
     /// (it would replace a proxy-size picture with a smaller one).
     warm: bool,
+    /// The viewer already shows a full-quality frame of this node and image (only parameters or the
+    /// zoom detail changed, e.g. a slider drag): no preview stage either, see `run_preview_stage`.
+    full_on_screen: bool,
+}
+
+/// Stage numbers of `accept_stage`: 0 a kept / thumbnail picture, 1 the fast preview, 2 the full render.
+const STAGE_FULL: u8 = 2;
+
+/// True when the picture on screen is a full-quality frame of the requested node and image: the
+/// request did not switch node or image and the last accepted stage was a full render.
+fn full_frame_on_screen(target_changed: bool, shown_stage: u8) -> bool {
+    !target_changed && shown_stage >= STAGE_FULL
+}
+
+/// Whether the worker makes the small CPU preview (`provider::PreviewProvider`, 1600 px) before the full
+/// render. Only for a picture that is not on screen at full quality yet (another image or node, the first
+/// frame). A parameter edit of the shown picture (a slider drag) goes straight to the full render: with a
+/// preview on every tick the viewer alternated between the soft small preview and the full frame (other
+/// pixel size, so the fit scale and zoom-detail logic moved too) and every tick paid for two
+/// evaluations (#126). Live Capture frames, Export codec views and zoom-detail renders never get one.
+fn run_preview_stage(full_on_screen: bool, warm: bool, live: bool, export_view: bool, detail: Option<u32>) -> bool {
+    !full_on_screen && !warm && !live && !export_view && detail.is_none()
+}
+
+/// A newer request was made while this one waited or ran its preview stage: its full render would
+/// only be replaced, so the worker skips it and takes the newer one from the channel.
+fn superseded(latest: u64, generation: u64) -> bool {
+    latest != generation
 }
 
 /// Everything a finished frame depends on. A request equal to the previous one is dropped: timers
@@ -510,15 +538,7 @@ impl Worker {
         };
         match viewer.render(&nodes, 0.0, gpu_tone(tone())) {
             Ok(texture) => {
-                // SCOPES HOOK (GPU frames): the texture has no CPU copy, so the scopes get the
-                // display-encoded picture read back at the working resolution (every 1st / 2nd /
-                // 4th pixel), or at every pixel while a frequency scope is visible (it measures
-                // the real picture; the other panes then sub-sample to the working resolution).
-                let step = crate::scopes::sample_step();
-                match viewer.scope_samples(0.0, gpu_tone(tone()), step as u32) {
-                    Ok(display) => crate::scopes::submit(display, step),
-                    Err(e) => eprintln!("GPU scope readback failed (scopes not updated for this frame): {e}"),
-                }
+                // The scopes get their readback after the frame was handed to the UI (`Worker::gpu_scopes`).
                 let secondary = if let Some((_, p)) = self.secondary_profile.as_ref() {
                     match viewer.render_secondary(p) {
                         Ok(texture) => Some(texture),
@@ -530,6 +550,30 @@ impl Worker {
             Err(e) => GpuOutcome::Fallback(e.to_string()),
         }
     }
+
+    /// SCOPES HOOK (GPU frames): the texture has no CPU copy, so the scopes get the display-encoded
+    /// picture of the last `render_gpu` read back at the working resolution (every 1st / 2nd / 4th
+    /// pixel), or at every pixel while a frequency scope is visible (it measures the real picture; the
+    /// other panes then sub-sample to the working resolution). Called after the frame was posted to the
+    /// UI thread, so the readback (a GPU sync) does not delay the picture.
+    fn gpu_scopes(&self) {
+        let Some(viewer) = self.viewer.as_ref() else { return };
+        let step = crate::scopes::sample_step();
+        match viewer.scope_samples(0.0, gpu_tone(tone()), step as u32) {
+            Ok(display) => crate::scopes::submit(display, step),
+            Err(e) => eprintln!("GPU scope readback failed (scopes not updated for this frame): {e}"),
+        }
+    }
+}
+
+/// Least time between two GPU scope readbacks of frames that a newer request already replaces.
+const SCOPE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Whether a GPU frame gets its scope readback: always the newest one (the picture the drag ends on),
+/// a superseded one (slider drag) only every `SCOPE_INTERVAL`, so the scopes still move while dragging
+/// but the next frame does not wait for a readback per tick.
+fn scopes_due(superseded: bool, since_last: std::time::Duration) -> bool {
+    !superseded || since_last >= SCOPE_INTERVAL
 }
 
 impl Renderer {
@@ -564,11 +608,12 @@ impl Renderer {
                 let mut worker = Worker { eval: Evaluator::new(), viewer: gpu.map(GpuViewer::new), gate: GpuGate::default(), secondary_profile: None };
                 let mut preview_eval = Evaluator::new();
                 let debug = std::env::var_os("RAWGRAPH_DEBUG_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
+                let mut last_scope: Option<Instant> = None;
                 while let Ok(mut req) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
                         req = newer;
                     }
-                    if latest.load(Ordering::SeqCst) != req.generation {
+                    if superseded(latest.load(Ordering::SeqCst), req.generation) {
                         continue;
                     }
                     let start = Instant::now();
@@ -578,7 +623,7 @@ impl Renderer {
                     let live = provider.revision(req.image) & (1 << 63) != 0;
                     // A viewed Export node is only shown through its codec: no plain preview stage.
                     let export_view = req.graph.node(req.node).is_some_and(|n| n.kind == rawgraph_core::NodeKind::Export);
-                    let run_preview = !live && !export_view && req.detail.is_none() && !req.warm;
+                    let run_preview = run_preview_stage(req.full_on_screen, req.warm, live, export_view, req.detail);
                     let timed = NODE_TIMING.load(Ordering::Relaxed);
                     preview_eval.set_timing_enabled(debug || (timed && run_preview));
                     let preview_start = Instant::now();
@@ -611,6 +656,8 @@ impl Renderer {
                                 }
                             });
                     }
+                    // A newer request of the same picture is NOT a reason to skip the full render here: right after a
+                    // node switch every slider tick would run the preview again and the full frame would never come.
                     if req.cancel.is_cancelled() { continue; }
                     let full_timed = timed && !run_preview;
                     worker.eval.set_timing_enabled(debug || full_timed);
@@ -636,6 +683,7 @@ impl Renderer {
                     let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image, req.detail));
                     let viewed = req.graph.node(req.node).map_or("this", |n| n.kind.label());
                     let stages = stage_shown.clone();
+                    let gpu_frame = matches!(result, Ok((Frame::Gpu { .. }, _)));
                     let _ = ui.upgrade_in_event_loop(move |ui| {
                         let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
                         if !should_deliver(&shown, gate.load(Ordering::SeqCst), generation, same) {
@@ -694,6 +742,11 @@ impl Renderer {
                             run_frame_hook();
                         }
                     });
+                    // The frame is on its way to the UI thread: now the scope readback (throttled while dragging).
+                    if gpu_frame && scopes_due(superseded(latest.load(Ordering::SeqCst), req.generation), last_scope.map_or(std::time::Duration::MAX, |t| t.elapsed())) {
+                        worker.gpu_scopes();
+                        last_scope = Some(Instant::now());
+                    }
                 }
             })
             .expect("spawn render thread");
@@ -767,23 +820,35 @@ impl Renderer {
         self.warm.retarget(&warm_key);
         let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
         let changed = wanted.as_ref().is_none_or(|(n, i, _)| *n != node || *i != image);
+        // Another node of the SAME image (e.g. Source -> White Balance): the picture on screen is still this
+        // photo, only less or more edited. Keep it until the new render arrives instead of swapping in the
+        // gallery thumbnail or a blank viewer for a moment (#124: the viewer flickered).
+        let same_image = wanted.as_ref().is_some_and(|(_, i, _)| *i == image);
         let resolution_changed = wanted.as_ref().is_some_and(|(n, i, d)| *n == node && *i == image && *d != detail);
         *wanted = Some((node, image, detail));
         drop(wanted);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let cancel = target_token(&self.cancel, changed || resolution_changed);
+        // Read before this request touches the stage: a slider tick of the picture on screen skips the preview.
+        let full_on_screen = full_frame_on_screen(changed, self.stages.lock().unwrap_or_else(PoisonError::into_inner).1);
         let mut warm = false;
         if changed {
             use slint::Model;
             if let Some(ui) = self.ui.upgrade() {
-                // Another picture: the size / path / time of the old one no longer describe it.
-                crate::statusbar::frame_cleared(&ui);
                 // The tint belongs to the picture it was computed for.
                 ui.set_mask_overlay(Image::default());
+                let warmed = if detail.is_none() { self.warm.get(&warm_key, image) } else { None };
+                if same_image && warmed.is_none() {
+                    // Keep the picture (and its size / path / time in the status bar): the render replaces it.
+                    *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 0);
+                    let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm, full_on_screen });
+                    return;
+                }
+                // Another picture: the size / path / time of the old one no longer describe it.
+                crate::statusbar::frame_cleared(&ui);
                 crate::workspaces::mirror_viewer_now();
                 // A viewer-size picture made while idle: shown at once (the clean feed and a detached viewer get
                 // it too, as with the fast preview stage); the render below refines it.
-                let warmed = if detail.is_none() { self.warm.get(&warm_key, image) } else { None };
                 let gallery = ui.get_gallery();
                 let thumb = (0..gallery.row_count()).filter_map(|i| gallery.row_data(i)).find(|r| r.id as u64 == image.0 && r.has_thumb).map(|r| r.thumb);
                 if let Some(px) = warmed {
@@ -811,7 +876,7 @@ impl Renderer {
                 }
             }
         }
-        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm });
+        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm, full_on_screen });
     }
 
     /// The picture of the wanted image is on screen and the renderer is idle: decode the neighbours
@@ -952,6 +1017,54 @@ mod tests {
         assert!(drop_after_render(true, &Err::<(), _>("cancelled")));
         assert!(!drop_after_render(true, &Ok::<_, ()>(1)), "a finished superseded frame is delivered");
         assert!(!drop_after_render(false, &Err::<(), _>("real error")), "a real error is shown");
+    }
+
+    #[test]
+    fn a_slider_drag_on_the_shown_picture_skips_the_preview_stage() {
+        // First frame of a node/image: preview, then full.
+        assert!(run_preview_stage(full_frame_on_screen(true, STAGE_FULL), false, false, false, None), "another picture gets the fast preview");
+        // Same node and image, full frame on screen: every slider tick goes straight to the full render.
+        assert!(!run_preview_stage(full_frame_on_screen(false, STAGE_FULL), false, false, false, None), "no alternating preview / full frames while dragging");
+        // Same target but only the preview (or a kept picture) is on screen yet: the preview may still come.
+        assert!(run_preview_stage(full_frame_on_screen(false, 1), false, false, false, None));
+        assert!(run_preview_stage(full_frame_on_screen(false, 0), false, false, false, None));
+        // The old exclusions still hold.
+        assert!(!run_preview_stage(false, true, false, false, None), "a warmed picture is on screen");
+        assert!(!run_preview_stage(false, false, true, false, None), "Live Capture");
+        assert!(!run_preview_stage(false, false, false, true, None), "Export codec view");
+        assert!(!run_preview_stage(false, false, false, false, Some(5120)), "zoom-detail render");
+    }
+
+    #[test]
+    fn a_drag_shows_one_picture_size() {
+        // Simulates the stages of a drag: after the first full frame only full frames are accepted, so
+        // the picture never drops back to the (smaller) preview and the fit scale stays put.
+        let mut shown = (0u64, 0u8);
+        let preview = |g: u64| (g, 1u8);
+        let full = |g: u64| (g, STAGE_FULL);
+        // Selecting the node: preview then full.
+        assert!(accept_stage(shown, preview(1).0, preview(1).1, true));
+        shown = preview(1);
+        assert!(accept_stage(shown, full(1).0, full(1).1, true));
+        shown = full(1);
+        // Drag ticks 2..=6: no preview stage runs, each full frame is accepted in order.
+        for g in 2..=6u64 {
+            assert!(!run_preview_stage(full_frame_on_screen(false, shown.1), false, false, false, None));
+            assert!(accept_stage(shown, g, STAGE_FULL, true));
+            shown = full(g);
+        }
+        // A late preview of an older tick never replaces a newer full frame.
+        assert!(!accept_stage(shown, 5, 1, true));
+    }
+
+    #[test]
+    fn superseded_requests_and_scope_readbacks() {
+        assert!(!superseded(4, 4));
+        assert!(superseded(5, 4));
+        assert!(scopes_due(false, std::time::Duration::ZERO), "the newest frame always gets scopes");
+        assert!(!scopes_due(true, std::time::Duration::from_millis(10)), "a drag tick right after a readback does not wait for another");
+        assert!(scopes_due(true, SCOPE_INTERVAL), "the scopes still move while dragging");
+        assert!(scopes_due(true, std::time::Duration::MAX), "first frame ever");
     }
 
     #[test]
