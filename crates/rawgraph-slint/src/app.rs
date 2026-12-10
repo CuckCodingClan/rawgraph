@@ -158,8 +158,6 @@ pub struct App {
     pub collection: Option<(NodeId, std::collections::HashSet<ImageId>)>,
     /// Group Controls: open sections and edit mode (not saved).
     pub groups: crate::group_controls::GroupUi,
-    /// Live Save on/off (Settings window); off: only File > Save, switching projects and closing write.
-    pub live_enabled: bool,
     /// When and as which revision the last write succeeded (status bar tooltip).
     pub last_save: Option<(Instant, String)>,
     /// Query memo of the open project, dropped with every edit (`token`) and project change.
@@ -176,7 +174,7 @@ pub struct App {
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), live_enabled: true, last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None, pin: Default::default() }
+        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None, pin: Default::default() }
     }
 
     /// True while the members of the viewer's node are not known yet (a node was just selected and
@@ -814,9 +812,6 @@ impl App {
 
     /// Called by a timer: writes when Live Save says it is due.
     pub fn live_step(&mut self) {
-        if !self.live_enabled {
-            return;
-        }
         if self.live.due(Instant::now(), self.dirty || self.resume_dirty, self.token, self.gesture) {
             let _ = self.flush();
         }
