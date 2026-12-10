@@ -1,0 +1,93 @@
+// Start window (#128; src/splash.rs): logo, name, build and the current start stage. It is shown by a
+// helper process of the same executable (software renderer), so it is on screen before the GPU, the
+// library and the main window are touched; the main process only sends it the stage text.
+import { Theme } from "types.slint";
+
+export component SplashWindow inherits Window {
+    in property <string> build-text;
+    in property <string> stage-text;
+    // 0..1, animated back and forth: the line at the bottom edge says "working", it is not a progress value.
+    property <float> phase: 0.0;
+    no-frame: true;
+    always-on-top: true;
+    title: "RawGraph";
+    icon: @image-url("../../../assets/branding/rawgraph.svg");
+    width: 420px;
+    height: 240px;
+    background: Theme.bg;
+    init => { root.phase = 1.0; }
+    animate phase {
+        duration: 1100ms;
+        iteration-count: -1;
+        direction: alternate;
+        easing: ease-in-out;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: Theme.bg;
+        border-width: 1px;
+        border-color: Theme.line;
+    }
+    Image {
+        source: @image-url("../../../assets/branding/rawgraph.svg");
+        x: (root.width - self.width) / 2;
+        y: 34px;
+        width: 72px;
+        height: 72px;
+        image-fit: contain;
+    }
+    Text {
+        x: 0px;
+        y: 118px;
+        width: root.width;
+        height: 30px;
+        text: "RawGraph";
+        font-size: 22px;
+        font-weight: 600;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 0px;
+        y: 148px;
+        width: root.width;
+        height: 18px;
+        text: root.build-text;
+        font-size: Theme.font-s;
+        color: Theme.dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 20px;
+        y: 188px;
+        width: root.width - 40px;
+        height: 20px;
+        text: root.stage-text;
+        font-size: Theme.font-m;
+        color: Theme.text;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: 1px;
+        y: root.height - 3px;
+        width: root.width - 2px;
+        height: 2px;
+        background: Theme.line;
+        clip: true;
+        Rectangle {
+            y: 0px;
+            width: 120px;
+            height: parent.height;
+            x: root.phase * (parent.width - self.width);
+            background: Theme.accent;
+        }
+    }
+}

@@ -64,6 +64,7 @@ mod scopes;
 mod settings;
 mod shortcuts;
 mod shot;
+mod splash;
 mod source_controls;
 mod statusbar;
 mod thumbs;
@@ -813,6 +814,12 @@ fn select_backend() -> (Option<Arc<rawgraph_gpu::GpuContext>>, String) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The start window is a helper process (src/splash.rs): it must come up before anything heavy.
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if splash::is_child(&raw_args) {
+        return splash::run_child();
+    }
+    let mut splash = splash::Splash::start(&raw_args);
     let mut data_dir = None;
     let mut screenshot = None;
     let mut workspace = None;
@@ -827,10 +834,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let path = app::library_path(data_dir);
+    splash.stage(splash::Stage::Library);
     let library = Library::open(&path).map_err(|e| format!("Project library unavailable ({}): {e}", path.display()))?;
     // GPU first: our own wgpu device shared with Slint (femtovg-wgpu renderer) and rawgraph-gpu.
     // No adapter, or Slint refusing the device: software renderer and CPU viewer.
+    splash.stage(splash::Stage::Gpu);
     let (gpu_ctx, backend_note) = select_backend();
+    splash.stage(splash::Stage::Editor);
     let ui = MainWindow::new()?;
     scopes::init(&ui, path.with_file_name("scopes.json"));
     eprintln!("rawgraph-slint: {backend_note}");
@@ -937,6 +947,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The rename logs' home is known before the last project is reopened (its interrupted-run check needs it).
     rename::set_root(path.parent().map(PathBuf::from));
     // Reopen the last project (the library's "last opened").
+    splash.stage(splash::Stage::Project);
     {
         let mut c = ctx.borrow_mut();
         if let Ok(Some(id)) = c.app.library.last_opened() {
@@ -1431,6 +1442,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let _shot_timer = screenshot.map(|p| shot::install(&ui, p));
+    // The start window closes with the main window's first frame.
+    splash::close_on_first_frame(splash, &ui);
     let ran = ui.run();
     // A clean close (everything saved) removes this session's recovery copies; the lock goes either way.
     recovery::shutdown(ctx.try_borrow().is_ok_and(|c| !c.app.dirty));
