@@ -4,7 +4,9 @@
 
 ## Windows startup and console
 
-The Windows GUI starts without creating a console and shows a small startup splash while the GPU and editor initialize. Automated capture, benchmark and export runs skip the splash. With command-line arguments, RawGraph attempts to attach to the parent console for help, errors and other output; GUI-subsystem programs may return the shell prompt before their output appears. A launch without a parent console does not create one. The splash uses the primary display and is currently Windows-only.
+RawGraph opens with a small start window (logo, build and the current step such as "Starting GPU" or "Opening library") that closes when the editor appears; screenshot, benchmark and dump runs skip it.
+
+The Windows GUI starts without creating a console. With command-line arguments, RawGraph attempts to attach to the parent console for help, errors and other output; GUI-subsystem programs may return the shell prompt before their output appears. A launch without a parent console does not create one.
 
 ## Graph workspace
 
@@ -227,6 +229,10 @@ per-node timing clocks off again. Overlay, histogram, and scope work is not incl
 ## Build number and About
 
 The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, short commit). Click it, or choose **About RawGraph** in the app menu, to open the About dialog with the full commit, branch, commit date, build type and platform. Click a row to copy its value, **Copy all** copies every line, and Esc closes the dialog. Quote it when reporting a problem.
+
+## Saving
+
+Live Save is always on; there is no switch for it. Edits are written to the project library about 1.5 s after you stop (at most every 10 s while you keep editing, never during a slider drag). Switching projects and closing write pending edits first, and **Ctrl+S** saves immediately. Hover the save label in the status bar for the last write and unsaved edits. View → Settings → Saving only has **Always rewrite the whole project file**. An old `live_save` entry in `settings.json` is ignored and dropped the next time settings are written.
 
 ## Panel buttons
 
