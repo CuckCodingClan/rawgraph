@@ -17,14 +17,12 @@ export global SettingsState {
     // Edited gallery thumbnails on disk, GiB; 0 = memory only.
     in property <int> editable-gib;
     in property <string> editable-hint;
-    in property <bool> live-save;
     in property <bool> always-rewrite;
     callback set-tone(int);
     callback set-renderer(int);
     callback set-thumb-gib(int);
     callback set-preview-index(int);
     callback set-editable-gib(int);
-    callback set-live-save(bool);
     callback set-always-rewrite(bool);
 }
 
@@ -223,11 +221,6 @@ export component SettingsWindow inherits Rectangle {
                             Stepper { minimum: 0; value: SettingsState.editable-gib; edited(n) => { SettingsState.set-editable-gib(n); } }
                         }
                         Heading { text: "SAVING"; }
-                        SettingRow {
-                            label: "Live Save";
-                            hint: "Save the open project into the library a moment after you stop editing. Switching projects and closing always save first.";
-                            SwitchPill { on: SettingsState.live-save; toggled(v) => { SettingsState.set-live-save(v); } }
-                        }
                         SettingRow {
                             label: "Always rewrite the whole project file";
                             hint: "Write a complete new file instead of updating in place. Used automatically on network drives and in sync folders.";

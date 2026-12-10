@@ -55,7 +55,6 @@ pub struct Settings {
     pub preview: u32,
     /// Disk budget of the edited gallery thumbnails, GiB; 0 = memory only.
     pub editable_gib: u32,
-    pub live_save: bool,
     pub always_rewrite: bool,
     /// View tone: 0 Clip, 1 Soft highlights, 2 ACES 2.0. Session only, never written.
     pub tone: u8,
@@ -68,7 +67,6 @@ impl Default for Settings {
             thumb_gib: DEFAULT_GIB,
             preview: crate::provider::PROXY,
             editable_gib: DEFAULT_EDITABLE_GIB,
-            live_save: true,
             always_rewrite: false,
             tone: crate::render::TONE_ACES,
         }
@@ -96,9 +94,6 @@ impl Settings {
         if let Some(g) = map.get("editable_thumb_gib").and_then(Value::as_u64) {
             s.editable_gib = g.min(u64::from(MAX_GIB)) as u32;
         }
-        if let Some(b) = map.get("live_save").and_then(Value::as_bool) {
-            s.live_save = b;
-        }
         if let Some(b) = map.get("always_rewrite").and_then(Value::as_bool) {
             s.always_rewrite = b;
         }
@@ -112,7 +107,6 @@ impl Settings {
             "thumb_cache_gib": self.thumb_gib,
             "preview_size": self.preview,
             "editable_thumb_gib": self.editable_gib,
-            "live_save": self.live_save,
             "always_rewrite": self.always_rewrite,
         });
         serde_json::to_string_pretty(&v).unwrap_or_default()
@@ -149,7 +143,6 @@ fn push(ui: &MainWindow, s: &Settings) {
     w.set_thumb_gib(s.thumb_gib as i32);
     w.set_editable_gib(s.editable_gib as i32);
     w.set_editable_hint(editable_hint(s.editable_gib).into());
-    w.set_live_save(s.live_save);
     w.set_always_rewrite(s.always_rewrite);
 }
 
@@ -180,10 +173,7 @@ fn apply(env: &Env, before: Option<&Settings>, now: &Settings) {
         let (dir, bytes) = (env.edited_dir.clone(), editable_bytes(now.editable_gib));
         let _ = std::thread::Builder::new().name("rawgraph-edited-budget".into()).spawn(move || crate::edited_thumbs::set_disk_budget(&dir, bytes));
     }
-    if let Ok(mut c) = env.ctx.try_borrow_mut() {
-        if differs(|a, b| a.live_save != b.live_save) {
-            c.app.live_enabled = now.live_save;
-        }
+    if let Ok(c) = env.ctx.try_borrow_mut() {
         // A new size drops the decoded proxies and moves the file revision: the viewer renders again
         // and the prefetcher decodes the neighbours at the new size on the next rest.
         if differs(|a, b| a.preview != b.preview) && c.provider.set_preview_size(now.preview) {
@@ -242,10 +232,6 @@ pub fn install(ui: &MainWindow, ctx: &Shared, path: &Path, cache: Option<Arc<Thu
         let env = env.clone();
         move |n| update(&env, |s| s.editable_gib = n.clamp(0, MAX_GIB as i32) as u32)
     });
-    w.on_set_live_save({
-        let env = env.clone();
-        move |on| update(&env, |s| s.live_save = on)
-    });
     w.on_set_always_rewrite(move |on| update(&env, |s| s.always_rewrite = on));
 }
 
@@ -256,7 +242,7 @@ mod tests {
     #[test]
     fn defaults_match_the_egui_defaults() {
         let s = Settings::default();
-        assert!(!s.cpu_only && s.live_save && !s.always_rewrite);
+        assert!(!s.cpu_only && !s.always_rewrite);
         assert_eq!(s.thumb_gib, 1);
         assert_eq!(s.tone, 2, "ACES 2.0 like the egui session default");
         assert_eq!((s.preview, s.editable_gib), (2560, 8));
@@ -265,7 +251,7 @@ mod tests {
 
     #[test]
     fn round_trips_and_never_writes_the_session_tone() {
-        let s = Settings { cpu_only: true, thumb_gib: 16, preview: 3840, editable_gib: 0, live_save: false, always_rewrite: true, tone: 0 };
+        let s = Settings { cpu_only: true, thumb_gib: 16, preview: 3840, editable_gib: 0, always_rewrite: true, tone: 0 };
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back, Settings { tone: Settings::default().tone, ..s });
         assert!(!s.to_json().contains("tone"));
@@ -276,8 +262,16 @@ mod tests {
         assert_eq!(Settings::from_json(""), Settings::default());
         assert_eq!(Settings::from_json("[1,2]"), Settings::default());
         assert_eq!(Settings::from_json("{not json"), Settings::default());
-        let partial = Settings::from_json(r#"{"live_save": false, "renderer": 7, "thumb_cache_gib": "big", "extra": 1}"#);
-        assert_eq!(partial, Settings { live_save: false, ..Settings::default() });
+        let partial = Settings::from_json(r#"{"always_rewrite": true, "renderer": 7, "thumb_cache_gib": "big", "extra": 1}"#);
+        assert_eq!(partial, Settings { always_rewrite: true, ..Settings::default() });
+    }
+
+    #[test]
+    fn an_old_file_with_live_save_still_loads_and_is_not_written_back() {
+        let old = r#"{"renderer": "cpu", "thumb_cache_gib": 4, "preview_size": 1920, "editable_thumb_gib": 2, "live_save": false, "always_rewrite": true}"#;
+        let s = Settings::from_json(old);
+        assert_eq!(s, Settings { cpu_only: true, thumb_gib: 4, preview: 1920, editable_gib: 2, always_rewrite: true, ..Settings::default() });
+        assert!(!s.to_json().contains("live_save"));
     }
 
     #[test]

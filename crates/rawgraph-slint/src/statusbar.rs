@@ -162,12 +162,8 @@ pub fn ago_text(d: Duration) -> String {
 }
 
 /// Tooltip of the save state (the autosave label): Live Save, the last write, unsaved edits.
-pub fn save_tip(last: Option<(Duration, &str)>, dirty: bool, live_save: bool) -> String {
-    let mut lines = vec![if live_save {
-        "Live Save is on: the project is saved a moment after you stop editing. Switching projects and closing always save first.".to_owned()
-    } else {
-        "Live Save is off (View > Settings): save with File > Save. Switching projects and closing still save first.".to_owned()
-    }];
+pub fn save_tip(last: Option<(Duration, &str)>, dirty: bool) -> String {
+    let mut lines = vec!["Live Save: the project is saved a moment after you stop editing. Switching projects and closing always save first.".to_owned()];
     match last {
         Some((ago, rev)) => lines.push(format!("Last save: {rev}, {}.", ago_text(ago))),
         None => lines.push("Nothing saved in this session yet.".to_owned()),
@@ -333,7 +329,7 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
     s.set_hint_click(h.click);
 
     let last = c.app.last_save.as_ref().map(|(at, rev)| (at.elapsed(), rev.as_str()));
-    s.set_save_tip(save_tip(last, c.app.dirty, c.app.live_enabled).into());
+    s.set_save_tip(save_tip(last, c.app.dirty).into());
     let scopes = if ui.get_show_scopes() { scope_text(crate::scopes::last_ms()) } else { String::new() };
     s.set_scope_text(scopes.into());
 
@@ -427,10 +423,10 @@ mod tests {
         assert_eq!(ago_text(Duration::from_secs(40)), "40 s ago");
         assert_eq!(ago_text(Duration::from_secs(180)), "3 min ago");
         assert_eq!(ago_text(Duration::from_secs(7300)), "2 h ago");
-        let tip = save_tip(Some((Duration::from_secs(90), "r12")), true, true);
-        assert!(tip.contains("Live Save is on") && tip.contains("Last save: r12, 1 min ago.") && tip.contains("unsaved changes"), "{tip}");
-        let off = save_tip(None, false, false);
-        assert!(off.contains("Live Save is off") && off.contains("Nothing saved") && !off.contains("unsaved changes"), "{off}");
+        let tip = save_tip(Some((Duration::from_secs(90), "r12")), true);
+        assert!(tip.contains("Live Save:") && !tip.contains("Live Save is off") && tip.contains("Last save: r12, 1 min ago.") && tip.contains("unsaved changes"), "{tip}");
+        let fresh = save_tip(None, false);
+        assert!(fresh.contains("Nothing saved") && !fresh.contains("unsaved changes"), "{fresh}");
     }
 
     #[test]
