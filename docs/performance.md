@@ -15,19 +15,28 @@ rows next. Slider drags schedule at most ten updates per second, with a final pa
 on release. This is a scheduling cap, not a frame-rate guarantee. The gallery
 worker uses half the CPU cores (2 to 8) at below-normal priority.
 
-> **Not available at the moment.** The two benchmarks below (the synthetic gallery benchmark
-> `gallery_benchmark` and `--bench-first-frame`) were part of the egui frontend `rawgraph-app`,
-> which was removed in #112 (2026-12-09). `rawgraph-slint` has no port of them yet; the description
-> and the NAS figures below are kept as the reference for that port and were measured with the egui app.
+Both benchmarks live in `rawgraph-slint` (`src/bench/`, ported from the egui app in #129):
 
-**Selection to first visible frame** was measured with the application itself (release build;
-it opened the folder like a user, selected the images one after another and exited), with
+- `rawgraph-slint --bench-gallery <folder> [--bench-out gallery.csv]`: no window. Per image it
+  times the thumbnail decode with an empty disk cache (decode, JPEG encode, write) and with a
+  full one (read, JPEG decode), and the render of an edited tile (Source -> Exposure at
+  thumbnail size, CPU). Prints median, p95, wall time and images/s per stage to stdout. This
+  replaces the synthetic `gallery_benchmark` test of the egui app; it measures a real folder.
+- `rawgraph-slint --bench-first-frame <folder> ...` (below).
+
+Automated runs (`--bench-first-frame`, `--bench-gallery`, `--dump-frame`) read no saved
+settings and skip the splash; without `--data-dir` they use a temporary data folder that is
+removed afterwards. They print the table to stdout and exit when done.
+
+**Selection to first visible frame** is measured with the application itself (release build;
+it opens the folder like a user, selects the images one after another and exits), with
 `--bench-first-frame <folder> --preview-size 2560 --data-dir <fresh folder> [--runs N] [--uncached]
-[--bench-out first-frame.csv]`.
+[--bench-out first-frame.csv]`. The NAS figures below were measured with the egui app's
+version of this benchmark; the Slint version has not been run on that NAS yet.
 
 Per image it records the time from the selection request until (a) the first picture of any
-kind is on screen (source in the CSV: edited thumbnail, proxy cache, thumbnail, thumbnail cache, embedded preview or final frame) and (b) the
-final graph render is on screen. A picture is noticed when a frame put it into a texture and stamped at the start of the next frame (after the previous one was presented), so times are accurate to about one frame interval; the CSV also has the worker-side `eval_ms` and `display_ms` of the final frame. It prints a table with median and p95
+kind is on screen (source in the CSV: `proxy cache`, `thumbnail` (gallery tile), `preview` (the fast small first render) or `final frame`) and (b) the
+final graph render is on screen. A picture is noticed by the renderer's observer hook at the moment it is handed to the window, so a time ends up to one frame interval before the picture is presented; the CSV also has `eval_ms`, the worker-side time from taking the request to the finished frame. It prints a table with median and p95
 (per camera format when the folder mixes formats) for the *uncached* and the *cached* views
 separately, plus file size, proxy size and the GPU/CPU path, and writes one CSV row per
 selection to `--bench-out` and a `<name>-summary.csv` next to it. `--runs N` repeats the

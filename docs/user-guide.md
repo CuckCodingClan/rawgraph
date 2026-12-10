@@ -151,11 +151,15 @@ the CPU for that frame; the status bar then says why.
 
 Measured on an RTX 3070 with the headless `slider_to_frame_cpu_against_gpu` test (1280 px
 picture, median of nine slider moves, evaluator time for the CPU, plan + chain + display for the
-GPU, no window; it was part of the egui frontend `rawgraph-app`, removed in #112, and has no
-Slint port yet). Dragging Lights re-runs the whole GPU chain every frame; only the
+GPU, no window). Run it with
+`RG_BENCH_EDGE=1280 cargo test -p rawgraph-slint --release slider_to_frame -- --ignored --nocapture`
+(`RG_BENCH_EDGE` is the long edge; without an adapter it prints "skipped"). The figures below
+were measured with the egui app's copy of the test; the Slint port repeats the same steps. Dragging Lights re-runs the whole GPU chain every frame; only the
 CPU estimate of the 512 px grid is skipped: Develop Lights CPU 23.7 ms, GPU 2.5 ms; Filter radius CPU 7.5 ms, GPU 4.9 ms;
 Sharpen amount CPU 8.2 ms, GPU 3.0 ms. CPU and GPU pictures of a generated 2560 px test image
-(measured with the egui app's `gentest` / `--dump-frame` / `pngdiff` tools, removed in #112) differed by at
+(egui-app measurement; reproduce with `cargo run -p rawgraph-io --release --example gentest -- test/in.png 2560`,
+`rawgraph-slint --open-folder test --dump-frame cpu.png --renderer cpu`, the same with `--renderer gpu`, and
+`cargo run -p rawgraph-io --release --example pngdiff -- cpu.png gpu.png`) differed by at
 most one code value in under 0.07 % of the pixels.
 
 Intermediate textures: the base is never written. Passes ping-pong between a few scratch
@@ -258,6 +262,7 @@ Display 1 is the display of the main window; displays 2, 3 and 4 are the other d
 - **Save workspace as...** stores the current panel sizes, panel visibility (View → Workspace → Panels: Gallery, Metadata, Controls, node graph; the top-right buttons change the same flags) and the open windows with their displays under a name. **Manage workspaces...** renames and deletes saved workspaces and picks the **default** workspace used at start. Without a default, RawGraph starts with the workspace of the last session, including windows opened or closed by hand. Saved workspaces live with the application settings.
 - **View → Workspace → Window displays** sends a window to a specific display or back to "Automatic" (its slot). The same choice is under **View → Clean feed display**; it is remembered for the next time the window opens.
 - `--workspace <name>` starts in a preset (`single`, `dual`, `dual-scopes`, `dual-scopes-clean`, `clean-feed`) or a saved workspace (case-insensitive); an unknown name is reported and the normal start workspace is used. `--clean-feed` and `--scopes` add to the chosen workspace. Screenshot and benchmark runs do not read the settings, so they only know the presets.
+- **Benchmarks and frame dump** (command line, no settings, no splash, exit when done; details and exit codes in `docs/performance.md`): `--bench-first-frame <folder> [--runs N] [--uncached] [--bench-out file.csv]` times selection to first picture and to final frame per image; `--bench-gallery <folder> [--bench-out file.csv]` times thumbnail decode and edited tiles without a window; `--open-folder <folder> --dump-frame <path.png> [--select-image N] [--renderer auto|cpu|gpu]` writes the viewer picture itself (GPU texture or CPU pixels) as a PNG. `--preview-size <px>` sets the proxy size for these runs and `--data-dir <folder>` keeps their caches (otherwise a temporary folder is used and removed). The examples `gentest` and `pngdiff` of `rawgraph-io` make a test picture and compare two PNGs.
 - The **Scopes window** uses the same controls as the docked scopes. Choose one pane, two side by side, a 2×2 grid, four stacked, or a 3×3 grid. Use each pane’s selector and settings button to choose and configure its histogram, waveform, parade, vectorscope or frequency scope. The 2×2, row, column and 3×3 layouts show the four classic scopes; the frequency scope is chosen in a pane selector or with the single-scope layout. The same scope can appear in multiple panes with different settings, and each pane can be reset independently. Switching layouts keeps the settings of hidden panes during the session. Scopes follow Single View or the Primary pane in Split View. Closing the window (Escape, F11 or the close button) docks the scopes again.
 
 **Displays.** winit reports a name, a resolution and a position for every monitor; RawGraph remembers exactly these in a saved workspace. A remembered display is matched in this order: exact (name, resolution and position), the same physical monitor (device identity, see below), the same name (same resolution first, then the nearest position), the same resolution, otherwise missing. No display is given to two windows by a loose match, and a window opened by hand always takes a display no other window uses. The built-in presets use the display slots above (slot n starts at the n-th other display and moves on to the next free one) and therefore work on any setup.
