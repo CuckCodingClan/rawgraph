@@ -224,6 +224,10 @@ per-node timing clocks off again. Overlay, histogram, and scope work is not incl
 
 The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, short commit). Click it, or choose **About RawGraph** in the app menu, to open the About dialog with the full commit, branch, commit date, build type and platform. Click a row to copy its value, **Copy all** copies every line, and Esc closes the dialog. Quote it when reporting a problem.
 
+## Saving
+
+Live Save is always on; there is no switch for it. Edits are written to the project library about 1.5 s after you stop (at most every 10 s while you keep editing, never during a slider drag). Switching projects and closing write pending edits first, and **Ctrl+S** saves immediately. Hover the save label in the status bar for the last write and unsaved edits. View → Settings → Saving only has **Always rewrite the whole project file**. An old `live_save` entry in `settings.json` is ignored and dropped the next time settings are written.
+
 ## Panel buttons
 
 The right end of the menu bar has four toggle buttons: **Gallery**, **Scopes**, **Metadata** and **Controls** (the node's parameters, formerly called the Inspector). A button is bright while its panel is open; a click opens or closes it, and a closed panel gives its space back. The buttons never move.
