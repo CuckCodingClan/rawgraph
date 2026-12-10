@@ -230,7 +230,9 @@ impl Driver {
             let entry = c.app.project.as_ref().and_then(|p| p.image(sel.image));
             let (run, pass) = match sel.item {
                 Item::Uncached(r) => (r, Pass::Uncached),
-                Item::Cached(r) | Item::Warm => (r, Pass::Cached),
+                Item::Cached(r) => (r, Pass::Cached),
+                // Excluded by the `matches!` above.
+                Item::Warm => (0, Pass::Cached),
             };
             self.samples.push(Sample {
                 run,

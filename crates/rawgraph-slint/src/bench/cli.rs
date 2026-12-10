@@ -132,9 +132,9 @@ mod tests {
         let a = parse_str("--bench-first-frame /photos --runs 3 --uncached --bench-out out.csv --preview-size 2560").unwrap();
         assert_eq!(a.bench_first_frame, Some(PathBuf::from("/photos")));
         assert_eq!(a.open_folder, Some(PathBuf::from("/photos")), "the folder is opened like --open-folder");
-        assert_eq!((a.runs, a.uncached, a.bench_out), (Some(3), true, Some(PathBuf::from("out.csv"))));
-        assert_eq!(a.preview_size, Some(2560));
         assert!(a.automated());
+        assert_eq!(a.preview_size, Some(2560));
+        assert_eq!((a.runs, a.uncached, a.bench_out), (Some(3), true, Some(PathBuf::from("out.csv"))));
     }
 
     #[test]
