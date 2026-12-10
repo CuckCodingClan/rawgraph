@@ -72,6 +72,78 @@ fn run_frame_hook() {
     }
 }
 
+/// What the benchmark observer (`bench::driver`) is told, on the UI thread, at the moment the
+/// picture is handed to the window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Observed {
+    /// A picture that is not the graph render was put on screen for the requested `image`:
+    /// a warmed viewer-size picture ("proxy cache") or the gallery tile ("thumbnail").
+    Placeholder { image: ImageId, source: &'static str },
+    /// The fast first render (stage 1) of `image`.
+    Preview { image: ImageId },
+    /// The full render (stage 2) of `image`; `worker_ms`: from the worker taking the request to the frame being ready.
+    Final { image: ImageId, path: Path, worker_ms: u128 },
+    /// The render of `image` failed.
+    Failed { image: ImageId, text: String },
+}
+
+type Observer = Rc<dyn Fn(Observed)>;
+thread_local! {
+    static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
+}
+
+/// Installs the observer of automated benchmark runs (UI thread).
+pub fn set_observer(f: impl Fn(Observed) + 'static) {
+    OBSERVER.with(|o| *o.borrow_mut() = Some(Rc::new(f)));
+}
+
+fn observe(event: impl FnOnce() -> Observed) {
+    let observer = OBSERVER.with(|o| o.borrow().clone());
+    if let Some(observer) = observer {
+        observer(event());
+    }
+}
+
+/// While true `Renderer::warm` does nothing: no neighbour decoding, no warmed previews (the uncached benchmark passes).
+static WARM_OFF: AtomicBool = AtomicBool::new(false);
+/// Set by `drop_caches`: the worker empties its evaluators and the GPU images before its next request.
+static DROP_CACHES: AtomicBool = AtomicBool::new(false);
+/// `--dump-frame`: where the next finished frame of the wanted picture is written, and how that went.
+static DUMP: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+type Dumped = (std::path::PathBuf, Result<Path, String>);
+static DUMPED: Mutex<Option<Dumped>> = Mutex::new(None);
+
+pub fn set_warm_enabled(on: bool) {
+    WARM_OFF.store(!on, Ordering::Relaxed);
+}
+
+/// The render worker forgets its decoded and evaluated pictures and the GPU base image (benchmarks).
+pub fn drop_caches() {
+    DROP_CACHES.store(true, Ordering::SeqCst);
+}
+
+/// The next finished full frame of the wanted picture is written to `path` as a PNG (CPU pixels, or
+/// the GPU texture read back); see [`take_dumped`].
+pub fn request_dump(path: std::path::PathBuf) {
+    *DUMPED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *DUMP.lock().unwrap_or_else(PoisonError::into_inner) = Some(path);
+}
+
+/// The result of [`request_dump`] once the frame was written: the path it took.
+pub fn take_dumped() -> Option<Dumped> {
+    DUMPED.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+fn dump_frame(result: &Result<(Frame, Path), String>, viewer: Option<&GpuViewer>, path: &std::path::Path) -> Result<Path, String> {
+    let (frame, took) = result.as_ref().map_err(Clone::clone)?;
+    let (width, height, pixels) = match frame {
+        Frame::Cpu { width, height, rgba, .. } => (*width, *height, rgba.clone()),
+        Frame::Gpu { width, height, .. } => (*width, *height, viewer.ok_or("no GPU viewer")?.read_last().map_err(|e| e.to_string())?),
+    };
+    std::fs::write(path, crate::shot::encode_png(width, height, &pixels)).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(*took)
+}
+
 fn viewer_profile() -> &'static Mutex<DisplayProfile> {
     static PROFILE: OnceLock<Mutex<DisplayProfile>> = OnceLock::new();
     PROFILE.get_or_init(|| Mutex::new(DisplayProfile::srgb()))
@@ -654,6 +726,14 @@ impl Renderer {
                     if superseded(latest.load(Ordering::SeqCst), req.generation) {
                         continue;
                     }
+                    // Benchmarks (`drop_caches`): start from empty evaluators and no GPU base image.
+                    if DROP_CACHES.swap(false, Ordering::SeqCst) {
+                        worker.eval = Evaluator::new();
+                        preview_eval = Evaluator::new();
+                        if let Some(v) = worker.viewer.as_mut() {
+                            v.reset();
+                        }
+                    }
                     let start = Instant::now();
                     let profile = viewer_profile().lock().unwrap_or_else(PoisonError::into_inner).clone();
                     let secondary = secondary_worker.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(crate::display_profile::effective);
@@ -692,6 +772,7 @@ impl Renderer {
                                     ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)));
                                     crate::workspaces::mirror_viewer_now();
                                     crate::viewer::preview_shown(&ui);
+                                    observe(|| Observed::Preview { image: key.1 });
                                 }
                             });
                     }
@@ -712,6 +793,15 @@ impl Renderer {
                         deliver_timings(&ui, worker.eval.timings(), gpu_tail);
                     }
                     if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
+                    // `--dump-frame`: write this picture now (the GPU texture is read back before the next render).
+                    if result.is_ok() && req.detail.is_none() && !req.cancel.is_cancelled() {
+                        let wanted = DUMP.lock().unwrap_or_else(PoisonError::into_inner).take();
+                        if let Some(path) = wanted {
+                            let written = dump_frame(&result, worker.viewer.as_ref(), &path);
+                            *DUMPED.lock().unwrap_or_else(PoisonError::into_inner) = Some((path, written));
+                        }
+                    }
+                    let took = result.as_ref().ok().map(|(_, p)| *p);
                     // The mask overlay is best effort: a mask that cannot be computed shows nothing.
                     let overlay = match (&result, req.overlay) {
                         (Ok(_), Some(port)) => mask_pixels(&mut worker.eval, &req, port, source),
@@ -773,6 +863,7 @@ impl Renderer {
                             Err(e) => {
                                 // Engine wording ("not part of the collection at node N") is jargon: say what it means.
                                 let text = render_error_text(e, viewed);
+                                observe(|| Observed::Failed { image: key.1, text: text.clone() });
                                 crate::viewer::show_notice(&ui, &text, !is_excluded_text(&text));
                                 ui.set_status_warn(true);
                                 ui.set_status(text.into());
@@ -780,6 +871,9 @@ impl Renderer {
                         }
                         // The picture rests: prefetch the neighbours and warm previews (not after a zoom-detail frame).
                         if full_ok && key.2.is_none() {
+                            if let Some(path) = took {
+                                observe(|| Observed::Final { image: key.1, path, worker_ms: ms });
+                            }
                             run_frame_hook();
                         }
                     });
@@ -906,6 +1000,7 @@ impl Renderer {
                 let gallery = ui.get_gallery();
                 let thumb = (0..gallery.row_count()).filter_map(|i| gallery.row_data(i)).find(|r| r.id as u64 == image.0 && r.has_thumb).map(|r| r.thumb);
                 if let Some(px) = warmed {
+                    observe(|| Observed::Placeholder { image, source: "proxy cache" });
                     if let Some(feed) = px.feed.as_ref() {
                         let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(feed, px.width, px.height));
                         SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } });
@@ -915,6 +1010,7 @@ impl Renderer {
                     *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 1);
                     warm = true;
                 } else if let Some(thumb) = thumb {
+                    observe(|| Observed::Placeholder { image, source: "thumbnail" });
                     ui.set_photo(thumb);
                     crate::workspaces::mirror_viewer_now();
                     *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 0);
@@ -949,7 +1045,7 @@ impl Renderer {
     /// Both generators wait while a picture is requested and stop when the view changes. `previews` is
     /// false when the viewer shows a per-image graph (crop tool): only the decode prefetch runs then.
     pub fn warm(&self, graph: &Graph, node: NodeId, image: ImageId, rows: &[ImageId], visible: std::ops::Range<usize>, previews: bool) {
-        if self.pending() {
+        if self.pending() || WARM_OFF.load(Ordering::Relaxed) {
             return;
         }
         let neighbours = prefetch::neighbours(rows, image, prefetch::RADIUS);

@@ -267,6 +267,14 @@ impl Provider {
         true
     }
 
+    /// Drops the decoded proxies (benchmarks: the next lookup decodes from the file again). The
+    /// sizes and metadata stay; a decode that is running meanwhile may fill the cache again.
+    pub fn clear_cache(&self) {
+        if let Ok(mut c) = self.cache.lock() {
+            c.clear();
+        }
+    }
+
     /// Long edge of the small first render.
     fn first_stage_edge(&self) -> u32 {
         first_stage_edge(self.preview_size())

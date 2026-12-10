@@ -110,6 +110,9 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Args, String> 
     if modes.iter().filter(|m| **m).count() > 1 {
         return Err("--bench-first-frame, --bench-gallery and --dump-frame cannot be combined".into());
     }
+    if out.dump_frame.is_some() && out.open_folder.is_none() {
+        return Err("--dump-frame needs --open-folder <folder> (the pictures to take the frame from)".into());
+    }
     Ok(out)
 }
 

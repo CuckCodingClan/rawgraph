@@ -213,9 +213,8 @@ impl GpuViewer {
         display_samples(&self.ctx, self.scratch.resolve(base, loc), exposure_ev, tone, step)
     }
 
-    /// The texture last returned by [`GpuViewer::render`] read back (tests).
-    #[cfg(test)]
-    fn read_last(&self) -> Result<Vec<u8>, GpuError> {
+    /// The texture last returned by [`GpuViewer::render`] read back (`--dump-frame`, tests).
+    pub fn read_last(&self) -> Result<Vec<u8>, GpuError> {
         match &self.targets[(self.next + RING - 1) % RING] {
             Some(t) => t.read_rgba8(&self.ctx),
             None => Err(GpuError::InvalidArgument("nothing rendered".into())),

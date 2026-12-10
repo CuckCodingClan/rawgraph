@@ -34,7 +34,8 @@ pub struct Sample {
     pub first_source: &'static str,
     /// Selection request until the final graph render was shown.
     pub final_ms: f32,
-    /// Selection request until the worker had made the final frame (graph evaluation and display transform).
+    /// Worker-side time of the final frame: from the render worker taking the request until the frame
+    /// was ready (the fast preview stage included), in ms.
     pub eval_ms: f32,
     /// No final frame arrived (timeout or render error); excluded from the statistics.
     pub failed: bool,

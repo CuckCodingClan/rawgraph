@@ -270,7 +270,7 @@ pub fn open_folder(ui: &MainWindow, ctx: &Shared) {
     graph_glue::say(ui, c, format!("Scanning {}", dir.display()));
 }
 
-fn bind_open_folder(c: &mut Ctx, dir: &Path) -> Option<NodeId> {
+pub(crate) fn bind_open_folder(c: &mut Ctx, dir: &Path) -> Option<NodeId> {
     let selected = c.graph.sel.primary().or(c.app.node);
     let g = c.app.graph()?;
     let id = match bind_target(g, selected) {
