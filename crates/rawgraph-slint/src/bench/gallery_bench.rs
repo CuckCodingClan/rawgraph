@@ -90,7 +90,7 @@ pub fn run(folder: &Path, out: Option<&Path>) -> i32 {
     for (i, (_, path)) in images.iter().enumerate() {
         let hash = format!("{:x}", i + 1);
         let t = Instant::now();
-        match thumbs::fetch(Some(&cache), &hash, || decode(path)) {
+        match thumbs::fetch(Some(cache.as_ref()), &hash, || decode(path)) {
             Ok(_) => cold.push(ms_since(t)),
             Err(e) => {
                 failed += 1;
@@ -103,7 +103,7 @@ pub fn run(folder: &Path, out: Option<&Path>) -> i32 {
     for (i, (_, path)) in images.iter().enumerate() {
         let hash = format!("{:x}", i + 1);
         let t = Instant::now();
-        if thumbs::fetch(Some(&cache), &hash, || decode(path)).is_ok() {
+        if thumbs::fetch(Some(cache.as_ref()), &hash, || decode(path)).is_ok() {
             warm.push(ms_since(t));
         }
     }
