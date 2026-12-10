@@ -1,6 +1,7 @@
 mod about;
 mod app;
 mod aux_window;
+mod bench;
 mod build_info;
 mod capture;
 mod clock;
@@ -813,6 +814,10 @@ fn select_backend() -> (Option<Arc<rawgraph_gpu::GpuContext>>, String) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bench_args = bench::args();
+    if let Some(code) = bench::headless(&bench_args) {
+        std::process::exit(code);
+    }
     let mut data_dir = None;
     let mut screenshot = None;
     let mut workspace = None;
@@ -826,7 +831,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             screenshot = Some(PathBuf::from(args.next().ok_or("--screenshot needs a .png path")?));
         }
     }
-    let path = app::library_path(data_dir);
+    let path = app::library_path(bench::data_dir(&bench_args, data_dir));
     let library = Library::open(&path).map_err(|e| format!("Project library unavailable ({}): {e}", path.display()))?;
     // GPU first: our own wgpu device shared with Slint (femtovg-wgpu renderer) and rawgraph-gpu.
     // No adapter, or Slint refusing the device: software renderer and CPU viewer.
@@ -996,7 +1001,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let _clean_feed_timer = clean_feed::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
-    let _workspaces_timer = workspaces::install(&ui, ctx.clone(), layout.clone(), layout_path.clone(), workspace, screenshot.is_some());
+    let _workspaces_timer = workspaces::install(&ui, ctx.clone(), layout.clone(), layout_path.clone(), workspace, screenshot.is_some() || bench_args.automated());
     recipes::set_root(path.parent().map(PathBuf::from));
     recipes::install(&ui, ctx.clone());
     menu::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
@@ -1431,10 +1436,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let _shot_timer = screenshot.map(|p| shot::install(&ui, p));
+    let _bench_timer = bench::install(&ui, &ctx, &bench_args);
     let ran = ui.run();
     // A clean close (everything saved) removes this session's recovery copies; the lock goes either way.
     recovery::shutdown(ctx.try_borrow().is_ok_and(|c| !c.app.dirty));
     ran?;
+    bench::finish(&bench_args);
     Ok(())
 }
 

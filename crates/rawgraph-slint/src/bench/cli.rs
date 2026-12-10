@@ -49,10 +49,6 @@ pub struct Args {
     pub renderer: Backend,
     /// `--preview-size <n>`: long edge of the decoded proxies (256..=8192, snapped to the allowed sizes).
     pub preview_size: Option<u32>,
-    /// Set by `bench::prepare`: the data directory of an automated run.
-    pub data_dir: Option<PathBuf>,
-    /// Set by `bench::prepare`: `data_dir` is a temporary folder that is removed at the end.
-    pub temp_data_dir: bool,
 }
 
 impl Args {
