@@ -253,7 +253,7 @@ impl Gestures {
 pub fn has_own_section(kind: NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::Exposure | NodeKind::Export | NodeKind::Timelapse | NodeKind::Metadata
+        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::Exposure | NodeKind::Export | NodeKind::Timelapse | NodeKind::Metadata | NodeKind::SpotRemoval
     )
 }
 

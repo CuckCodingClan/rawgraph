@@ -13,7 +13,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 mod group;
+mod spots;
 mod timelapse;
+
+pub use spots::{Spot, SpotMode, MAX_SPOTS, SPOT_RADIUS_MAX, SPOT_RADIUS_MIN};
 
 use timelapse::time_sorted;
 pub use timelapse::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
@@ -146,6 +149,8 @@ pub enum NodeKind {
     Defringe,
     /// Subject / background / sky / person mask from a downloaded ONNX model; grayscale map (white = selected).
     AiMask,
+    /// Heal / clone spots (sensor dust, blemishes): each spot replaces a disc with texture from a source disc.
+    SpotRemoval,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -665,6 +670,8 @@ const DRAW_PARAMS: &[ParamSpec] = &[
     p("width", "Width", "px", 1.0, 8192.0, 1024.0),
     p("height", "Height", "px", 1.0, 8192.0, 1024.0),
 ];
+/// Spot Removal has no parameter rows: the tool settings (mode, size, feather, opacity of new spots) live in
+/// the viewer tool and the card, the spots in the node data.
 const SPLIT_MISSING_OPTIONS: &[&str] = &["Unmatched", "Exclude"];
 const METADATA_SPLIT_PARAMS: &[ParamSpec] = &[
     choice("measure", "Measure", MEASURE_OPTIONS, 0),
@@ -769,7 +776,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 38] = [
+    pub const ALL: [NodeKind; 39] = [
         NodeKind::Source,
         NodeKind::Exposure,
 
@@ -810,6 +817,7 @@ impl NodeKind {
         NodeKind::Metadata,
         NodeKind::Defringe,
         NodeKind::AiMask,
+        NodeKind::SpotRemoval,
     ];
 
     /// A folder source: Source with a folder choice and "Include subfolders" option.
@@ -835,6 +843,7 @@ impl NodeKind {
             NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange | NodeKind::AiMask => "Generators",
             NodeKind::Group => "Structure",
             NodeKind::Defringe => "Detail",
+            NodeKind::SpotRemoval => "Detail",
         }
     }
 
@@ -881,6 +890,7 @@ impl NodeKind {
             NodeKind::Metadata => "Metadata",
             NodeKind::Defringe => "Defringe",
             NodeKind::AiMask => "AI Mask",
+            NodeKind::SpotRemoval => "Spot Removal",
         }
     }
 
@@ -923,6 +933,7 @@ impl NodeKind {
             NodeKind::ColourRange => COLOUR_RANGE_PARAMS,
             NodeKind::Defringe => DEFRINGE_PARAMS,
             NodeKind::AiMask => AI_MASK_PARAMS,
+            NodeKind::SpotRemoval => &[],
         }
     }
 
@@ -971,6 +982,7 @@ impl NodeKind {
             NodeKind::Lut => &[DataKind::LutFile],
             NodeKind::Stabilize => &[DataKind::Tracking],
             NodeKind::Metadata => &[DataKind::MetaEdits],
+            NodeKind::SpotRemoval => &[DataKind::Spots],
             _ => &[],
         }
     }
@@ -1097,6 +1109,8 @@ pub enum NodeData {
     Timelapse(TimelapseData),
     /// Metadata: the per-field edits (exclude / set) applied to the metadata of the image.
     MetaEdits(crate::metadata_edit::MetaEdits),
+    /// Spot Removal: the heal / clone spots of the image.
+    Spots(Vec<Spot>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1113,6 +1127,7 @@ pub enum DataKind {
     Keyword,
     Tracking,
     Timelapse,
+    Spots,
 }
 
 /// Source data as (folder, excluded files, extra files); `None` excluded = plain folder data.
@@ -1133,6 +1148,7 @@ impl NodeData {
             NodeData::Tracking(_) => DataKind::Tracking,
             NodeData::Timelapse(_) => DataKind::Timelapse,
             NodeData::MetaEdits(_) => DataKind::MetaEdits,
+            NodeData::Spots(_) => DataKind::Spots,
         }
     }
 
@@ -1176,6 +1192,9 @@ pub const MAX_SOURCE_PICKS: usize = 100_000;
 fn clamp_data(data: &mut NodeData) {
     if let NodeData::Timelapse(t) = data {
         t.clamp();
+    }
+    if let NodeData::Spots(spots) = data {
+        spots::clamp_spots(spots);
     }
     if let NodeData::Strokes(strokes) = data {
         for s in strokes {
@@ -1227,6 +1246,7 @@ fn validate_data(kind: NodeKind, data: &NodeData) -> Result<(), String> {
         NodeData::Tracking(t) => t.validate()?,
         NodeData::Timelapse(t) => t.validate()?,
         NodeData::MetaEdits(m) => m.validate()?,
+        NodeData::Spots(spots) => spots::validate_spots(spots)?,
         NodeData::Export(t) => {
             validate_text("output folder", &t.out_dir)?;
             validate_text("name template", &t.name_template)?;
@@ -1907,8 +1927,8 @@ impl Graph {
     pub fn add_node(&mut self, kind: NodeKind, pos: [f32; 2]) -> NodeId {
         let id = NodeId(self.next_id);
         self.next_id += 1;
-        // Draw starts per image so painting can differ across a collection.
-        let mode = if kind == NodeKind::Draw { Mode::Individual } else { Mode::All };
+        // Draw and Spot Removal start per image: strokes and spots differ across a collection.
+        let mode = if matches!(kind, NodeKind::Draw | NodeKind::SpotRemoval) { Mode::Individual } else { Mode::All };
         self.nodes.insert(
             id,
             Arc::new(Node {
@@ -4119,6 +4139,7 @@ mod tests {
             (NodeKind::Metadata, "Metadata", "Input/Output"),
             (NodeKind::Defringe, "Defringe", "Detail"),
             (NodeKind::AiMask, "AI Mask", "Generators"),
+            (NodeKind::SpotRemoval, "Spot Removal", "Detail"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
         for (kind, label, category) in labels {
@@ -4731,6 +4752,7 @@ mod tests {
                 NodeKind::MetadataFilter => Some(DataKind::Keyword),
                 NodeKind::Stabilize => Some(DataKind::Tracking),
                 NodeKind::Metadata => Some(DataKind::MetaEdits),
+                NodeKind::SpotRemoval => Some(DataKind::Spots),
                 _ => None,
             };
             assert_eq!(kind.data_kind(), expected, "{kind:?}");
@@ -4771,7 +4793,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 38);
+        assert_eq!(NodeKind::ALL.len(), 39);
     }
 
     #[test]
@@ -4985,7 +5007,7 @@ mod tests {
         let mut g = Graph::new();
         for kind in NodeKind::ALL {
             let id = g.add_node(kind, [0.0, 0.0]);
-            let expected = if kind == NodeKind::Draw { Mode::Individual } else { Mode::All };
+            let expected = if matches!(kind, NodeKind::Draw | NodeKind::SpotRemoval) { Mode::Individual } else { Mode::All };
             assert_eq!(g.node(id).unwrap().mode, expected, "{kind:?}");
         }
         let brush = g.add_node(NodeKind::Draw, [0.0, 0.0]);

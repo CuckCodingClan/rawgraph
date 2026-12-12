@@ -517,6 +517,22 @@ The selection reads the stored values, not the displayed picture, so it works on
 
 Draw paints white strokes on an opaque black RGBA canvas. Select it to paint in the viewer; set Size, Hardness and Flow in Controls and hold Alt to erase. With an image input, Draw inherits the collection and dimensions without copying the source pixels. Unconnected, it uses its own Width and Height and produces one image without needing a photo. Draw starts in Individual mode. To paint a photo-specific control, give Draw the same input as the effect, then wire its output to the added control; a compatible pinned preview lets you paint over downstream Crop / Rotate.
 
+## Spot Removal
+
+Add Node → Detail → **Spot Removal** removes sensor dust, skin blemishes and other small marks, like Heal and Clone in Lightroom. Select the node and view it (or a node behind it; Crop / Rotate nodes in between are fine, the circles follow the crop): its spots appear on the picture as circles. A **solid ring** is the spot to repair, the **dashed ring** joined to it by a dotted line is the source the repair is taken from.
+
+- **Add**: click the spot you want gone. The source is found automatically: the node looks on rings around the spot (2.5 to 6 radii away, never overlapping the spot or the edge) for the place whose surroundings and texture match best.
+- **Move**: drag the solid ring to move the repair, drag the dashed ring to take the repair from somewhere else.
+- **Remove**: right click a ring, or select a spot and press Delete or Backspace. **Clear all spots** in Controls removes every spot of the image.
+- **Size, Feather, Opacity**: the bar over the picture and the Controls card hold the same settings. They are the values new spots start with; while a spot is selected they edit that spot. Size is a share of the picture's short side, so a spot keeps its place and size at every zoom and in the export. `[` and `]` make the size smaller or larger.
+- **Heal | Clone**: *Heal* keeps the texture of the source and takes colour and brightness from around the spot, so it blends into a gradient such as sky or skin. *Clone* copies the source exactly (use it for hard edges, or when the source should keep its own brightness).
+
+Every change is one undo step; a drag is one step.
+
+**Individual and All**: a new Spot Removal starts in **Individual** mode, so the spots belong to the photo you edit and other photos keep their own (blemishes and one-off dust). Switch the node to **All** when the same spots should repair every photo: sensor dust sits at the same place in every shot of a session, so one set of spots cleans the whole folder. The spots are stored in the node and applied to the picture that enters it, so place the node before Crop / Rotate when the spots should be in the uncropped frame. The overlay works when the viewed picture is this node's own or is reached from it through Crop / Rotate only; behind another geometry node (Lens correction, Stabilize) the viewer says to view the node itself.
+
+A node holds up to 2000 spots per image. The repair runs on the CPU.
+
 ## Generator
 
 Controls shows only settings used by the selected type. Solid creates a uniform colour using its colour picker.
