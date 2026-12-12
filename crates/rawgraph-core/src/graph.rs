@@ -147,6 +147,8 @@ pub enum NodeKind {
     Metadata,
     /// Removes purple and green colour fringes along high-contrast edges (see `rawgraph_fx::defringe`).
     Defringe,
+    /// Subject / background / sky / person mask from a downloaded ONNX model; grayscale map (white = selected).
+    AiMask,
     /// Heal / clone spots (sensor dust, blemishes): each spot replaces a disc with texture from a source disc.
     SpotRemoval,
 }
@@ -391,6 +393,17 @@ const COLOUR_RANGE_PARAMS: &[ParamSpec] = &[
     p("luma_max", "Luminance max", "", 0.0, 1.0, 1.0),
     p("luma_soft", "Luminance softness", "", 0.0, 1.0, 0.0),
     toggle("invert", "Invert", false),
+];
+/// AI Mask: what to select, the model input size, edge refinement and the usual mask clean-up.
+/// Pixel amounts are per 2048 px of long edge (they scale with the image).
+pub const AI_MASK_TARGETS: &[&str] = &["Subject", "Background", "Sky", "Person"];
+const AI_MASK_PARAMS: &[ParamSpec] = &[
+    choice("target", "Target", AI_MASK_TARGETS, 0),
+    choice("quality", "Quality", &["Low", "Medium", "High"], 1),
+    p("refine", "Refine edges", "px", 0.0, 64.0, 4.0),
+    toggle("invert", "Invert", false),
+    p("expand", "Expand / contract", "px", -100.0, 100.0, 0.0),
+    p("feather", "Feather", "px", 0.0, 100.0, 0.0),
 ];
 const CLARITY_PARAMS: &[ParamSpec] = &[
     p("clarity", "Clarity", "", -1.0, 1.0, 0.0),
@@ -757,7 +770,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 38] = [
+    pub const ALL: [NodeKind; 39] = [
         NodeKind::Source,
         NodeKind::Exposure,
 
@@ -797,6 +810,7 @@ impl NodeKind {
         NodeKind::Timelapse,
         NodeKind::Metadata,
         NodeKind::Defringe,
+        NodeKind::AiMask,
         NodeKind::SpotRemoval,
     ];
 
@@ -820,7 +834,7 @@ impl NodeKind {
             NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize => "Geometry",
             NodeKind::PixelSort => "Effects",
             NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Timelapse => "Collection",
-            NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange => "Generators",
+            NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange | NodeKind::AiMask => "Generators",
             NodeKind::Group => "Structure",
             NodeKind::Defringe => "Detail",
             NodeKind::SpotRemoval => "Detail",
@@ -869,6 +883,7 @@ impl NodeKind {
             NodeKind::Timelapse => "Timelapse",
             NodeKind::Metadata => "Metadata",
             NodeKind::Defringe => "Defringe",
+            NodeKind::AiMask => "AI Mask",
             NodeKind::SpotRemoval => "Spot Removal",
         }
     }
@@ -911,6 +926,7 @@ impl NodeKind {
             NodeKind::Panorama => PANORAMA_PARAMS,
             NodeKind::ColourRange => COLOUR_RANGE_PARAMS,
             NodeKind::Defringe => DEFRINGE_PARAMS,
+            NodeKind::AiMask => AI_MASK_PARAMS,
             NodeKind::SpotRemoval => &[],
         }
     }
@@ -4111,6 +4127,7 @@ mod tests {
             (NodeKind::Timelapse, "Timelapse", "Collection"),
             (NodeKind::Metadata, "Metadata", "Input/Output"),
             (NodeKind::Defringe, "Defringe", "Detail"),
+            (NodeKind::AiMask, "AI Mask", "Generators"),
             (NodeKind::SpotRemoval, "Spot Removal", "Detail"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
@@ -4129,6 +4146,34 @@ mod tests {
         // Serialized names of existing kinds are unchanged.
         assert_eq!(serde_json::to_string(&NodeKind::Contrast).unwrap(), "\"Contrast\"");
         assert_eq!(serde_json::to_string(&NodeKind::Transform).unwrap(), "\"Transform\"");
+    }
+
+    #[test]
+    fn ai_mask_node_has_its_parameters_and_an_images_map_output() {
+        let specs: Vec<_> = NodeKind::AiMask.params().iter().map(|s| (s.name, s.label, s.min, s.max, s.default)).collect();
+        assert_eq!(
+            specs,
+            [
+                ("target", "Target", 0.0, 3.0, 0.0),
+                ("quality", "Quality", 0.0, 2.0, 1.0),
+                ("refine", "Refine edges", 0.0, 64.0, 4.0),
+                ("invert", "Invert", 0.0, 1.0, 0.0),
+                ("expand", "Expand / contract", -100.0, 100.0, 0.0),
+                ("feather", "Feather", 0.0, 100.0, 0.0),
+            ]
+        );
+        assert_eq!(NodeKind::AiMask.param_spec("target").unwrap().kind, ParamKind::Choice(&["Subject", "Background", "Sky", "Person"]));
+        assert_eq!(NodeKind::AiMask.param_spec("quality").unwrap().kind, ParamKind::Choice(&["Low", "Medium", "High"]));
+        assert_eq!(NodeKind::AiMask.param_spec("invert").unwrap().kind, ParamKind::Toggle);
+        assert_eq!((NodeKind::AiMask.inputs().len(), NodeKind::AiMask.outputs().len()), (1, 1));
+        assert_eq!(NodeKind::AiMask.outputs()[0].ty, PortType::Images);
+        assert_eq!(serde_json::to_string(&NodeKind::AiMask).unwrap(), "\"AiMask\"");
+        // Its output is a plain Images map, so it can feed any exposed intensity input.
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let mask = g.add_node(NodeKind::AiMask, [1.0; 2]);
+        g.connect(src, mask, 0).unwrap();
+        assert_eq!(g.node(mask).unwrap().output_type(0), Some(PortType::Images));
     }
 
     #[test]
@@ -4737,7 +4782,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 38);
+        assert_eq!(NodeKind::ALL.len(), 39);
     }
 
     #[test]

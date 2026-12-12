@@ -6,6 +6,7 @@
 //! nodes downstream of the change, and Individual-mode edits of one image never
 //! touch the cache entries of another.
 
+pub mod ai_mask;
 pub mod depth;
 pub mod normals;
 pub mod onnx;
@@ -1711,6 +1712,9 @@ fn node_fingerprint_inner(
     if node.kind == NodeKind::NormalMap && node.choice("source", image) == 0 {
         normals::MODEL.sha256.hash(&mut hasher);
     }
+    if node.kind == NodeKind::AiMask {
+        ai_mask::Target::from_index(node.choice("target", image)).model().sha256.hash(&mut hasher);
+    }
     image.hash(&mut hasher);
     provider.revision(image).hash(&mut hasher);
     for spec in node.param_specs() {
@@ -2342,6 +2346,23 @@ fn depth_map(image: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError>
     }
 }
 
+/// Runs the AI Mask node's model (see [`ai_mask`]); the output is an opaque grayscale map.
+fn ai_mask_node(node: &rawgraph_core::Node, image: ImageId, src: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError> {
+    let params = ai_mask::Params {
+        target: ai_mask::Target::from_index(node.choice("target", image)),
+        quality: node.choice("quality", image),
+        refine_px: node.param("refine", image),
+        invert: node.toggle("invert", image),
+        expand_px: node.param("expand", image),
+        feather_px: node.param("feather", image),
+    };
+    match ai_mask::generate(src.width(), src.height(), src.data(), &params, cancel) {
+        Ok(data) => Ok(grayscale_rgba(MaskBuf { width: src.width(), height: src.height(), data })),
+        Err(onnx::ModelError::Cancelled) => Err(EvalError::Cancelled),
+        Err(onnx::ModelError::Failed(e)) => Err(EvalError::Provider(e)),
+    }
+}
+
 /// Render a Generator independently of any source image or provider. Callers are
 /// responsible for assigning the generated image an identity and choosing dimensions.
 #[cfg(test)]
@@ -2534,6 +2555,7 @@ fn compute(
             let src = input_image(inputs, 0, id)?;
             depth_map(&src, cancel)
         }
+        NodeKind::AiMask => ai_mask_node(node, image, input_image(inputs, 0, id)?.as_ref(), cancel),
         NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::Metadata => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
         }
@@ -4856,7 +4878,7 @@ mod tests {
 
     #[test]
     fn bypassed_maps_pass_their_input_through_without_running_a_model() {
-        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange, NodeKind::Transform, NodeKind::LensManual, NodeKind::Exposure] {
+        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::AiMask, NodeKind::ColourRange, NodeKind::Transform, NodeKind::LensManual, NodeKind::Exposure] {
             let mut g = Graph::new();
             let src = g.add_node(NodeKind::Source, [0.0; 2]);
             let map = g.add_node(kind, [0.0; 2]);
@@ -6898,6 +6920,21 @@ fn normals_map(w: u32, h: u32, mut values: Vec<f32>, strength: f32, smoothing: f
         out.set_pixel(x,y,[0.5+0.5*nx*inv,0.5+0.5*ny*inv,0.5+0.5*inv,1.0]);
     }}
     out
+}
+
+#[cfg(test)]
+mod ai_mask_tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_ai_mask_returns_before_touching_a_model() {
+        let mut g = Graph::new();
+        let node = g.add_node(NodeKind::AiMask, [0.0; 2]);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let src = ImageBuf::new(2, 2);
+        assert!(matches!(ai_mask_node(g.node(node).unwrap(), ImageId(1), &src, &cancel), Err(EvalError::Cancelled)));
+    }
 }
 
 #[cfg(test)]
