@@ -553,12 +553,14 @@ fn sharpen_masking_spares_flat_noise_and_keeps_strong_edges() {
 
 #[test]
 fn sharpen_is_resolution_consistent_when_the_radius_follows_the_size() {
-    // The same soft edge at full size and at half size (radius halved with the size) gives the same halo.
-    let full = soft_edge(128, 16, 64.0, 2.0);
-    let half = soft_edge(64, 8, 32.0, 1.0);
+    // The same edge at full size and at half size (radius and edge width halved with the size) gives the
+    // same halo. The edge must be sharp compared with the radius (here a third of it): a softer edge
+    // (width = radius) never rises above its plateau, so there is no halo to compare.
+    let full = soft_edge(128, 16, 64.0, 1.0);
+    let half = soft_edge(64, 8, 32.0, 0.5);
     for (detail, masking) in [(100.0f32, 0.0f32), (25.0, 0.0), (25.0, 40.0)] {
-        let (bf, df) = halo(&sharpen(&full, 100.0, 2.0, detail, masking, None));
-        let (bh, dh) = halo(&sharpen(&half, 100.0, 1.0, detail, masking, None));
+        let (bf, df) = halo(&sharpen(&full, 100.0, 3.0, detail, masking, None));
+        let (bh, dh) = halo(&sharpen(&half, 100.0, 1.5, detail, masking, None));
         assert!(bf > 0.01 && df > 0.01, "{bf} {df}");
         assert!((bf - bh).abs() < 0.25 * bf && (df - dh).abs() < 0.25 * df, "detail {detail} masking {masking}: {bf} {df} vs {bh} {dh}");
     }
