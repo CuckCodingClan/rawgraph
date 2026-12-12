@@ -122,8 +122,10 @@ pub fn lensfun_vignette(img: &mut ImageBuf, k: [f64; 3], amount: f64) {
 mod tests {
     use super::*;
 
+    /// Opaque picture with every colour channel at `v`.
     fn flat(w: u32, h: u32, v: f32) -> ImageBuf {
-        ImageBuf::from_rgba(w, h, vec![v; (w * h * 4) as usize]).expect("buf")
+        let data = (0..w * h).flat_map(|_| [v, v, v, 1.0]).collect();
+        ImageBuf::from_rgba(w, h, data).expect("buf")
     }
 
     #[test]

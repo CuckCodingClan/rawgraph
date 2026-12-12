@@ -4028,11 +4028,16 @@ mod tests {
         assert_eq!(
             table(NodeKind::LensManual),
             vec![
-                ("mode", 0.0, 1.0, 0.0),
+                ("mode", 0.0, 2.0, 0.0),
                 ("distortion", -0.5, 0.5, 0.0),
                 ("vignetting", 0.0, 3.0, 0.0),
                 ("ca_red", -5.0, 5.0, 0.0),
-                ("ca_blue", -5.0, 5.0, 0.0)
+                ("ca_blue", -5.0, 5.0, 0.0),
+                ("lf_distortion", 0.0, 1.0, 1.0),
+                ("lf_ca", 0.0, 1.0, 1.0),
+                ("lf_vignetting", 0.0, 1.0, 1.0),
+                ("lf_distortion_amount", 0.0, 200.0, 100.0),
+                ("lf_vignetting_amount", 0.0, 200.0, 100.0)
             ]
         );
         assert_eq!(NodeKind::LensManual.param_spec("vignetting").unwrap().unit, "EV at corner");
