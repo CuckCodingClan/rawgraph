@@ -6,6 +6,7 @@
 //! nodes downstream of the change, and Individual-mode edits of one image never
 //! touch the cache entries of another.
 
+pub mod ai_mask;
 pub mod depth;
 pub mod normals;
 pub mod onnx;
