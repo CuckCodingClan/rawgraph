@@ -52,6 +52,11 @@ RawGraph contains third-party open-source components. Their names, versions and
 licences are listed in THIRD-PARTY-NOTICES.txt; the licence texts are in the
 LICENSES folder (one sub-folder per component).
 
+The lens correction profiles (Lens Correction node, Profile mode) come from the
+lensfun database (https://lensfun.github.io), data only, licensed under CC BY-SA
+3.0 (licence text: LICENSES\lensfun-database). The database files are built into
+RawGraph.exe; no lensfun program code is used.
+
 The RAW decoding library "rawler" (version 0.8.0) is licensed under the
 GNU LGPL, version 2.1. Its source code is available from its repository:
 https://github.com/dnglab/dnglab

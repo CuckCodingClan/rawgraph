@@ -426,8 +426,28 @@ fn publish_view(g: &Graph, id: NodeId, image: ImageId) -> Option<(Vec<String>, V
     Some((labels, actions))
 }
 
+/// The info line of a Lens Correction node in Profile (lensfun) mode, and whether it is a warning.
+fn lensfun_note(g: &Graph, id: NodeId, image: ImageId) -> (String, bool) {
+    if !g.lens_auto_usable(id) {
+        return (controls::lens_profile_unusable().to_owned(), true);
+    }
+    let provider = ENV.with(|e| e.borrow().as_ref().map(|e| e.provider.clone()));
+    let capture = provider.and_then(|p| rawgraph_engine::ImageProvider::capture(&*p, image));
+    match capture {
+        None => ("Reading the camera data of this file...".to_owned(), false),
+        Some(c) => {
+            let result = rawgraph_io::lensfun::resolve_cached(&c);
+            (result.info(), result.profile().is_none())
+        }
+    }
+}
+
 fn lens_note(g: &Graph, n: &Node, id: NodeId, image: ImageId) -> (String, bool) {
-    if n.choice("mode", image) != 1 {
+    let mode = n.choice("mode", image);
+    if mode == rawgraph_core::LENS_MODE_PROFILE {
+        return lensfun_note(g, id, image);
+    }
+    if mode != 1 {
         return ("Manual: only the sliders below correct the picture.".to_owned(), false);
     }
     let usable = g.lens_auto_usable(id);
@@ -447,7 +467,7 @@ fn lens_note(g: &Graph, n: &Node, id: NodeId, image: ImageId) -> (String, bool) 
 
 /// Replaces `rows` in `current` in place when the number of rows is the same (a slider that is
 /// being dragged lives in a row and must not be rebuilt); otherwise a new model is returned.
-fn put<T: Clone + PartialEq + 'static>(current: ModelRc<T>, rows: Vec<T>) -> Option<ModelRc<T>> {
+pub(crate) fn put<T: Clone + PartialEq + 'static>(current: ModelRc<T>, rows: Vec<T>) -> Option<ModelRc<T>> {
     if current.row_count() != rows.len() {
         return Some(ModelRc::new(VecModel::from(rows)));
     }
@@ -595,6 +615,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         None => s.set_draw_shown(false),
     }
     crate::brush::refresh(ui, app);
+    crate::spot::refresh(ui, app);
 
     match sel.filter(|(_, n, _, image)| n.kind == NodeKind::Exposure && n.choice("ev_mode", *image) == 1).and_then(|(g, n, id, image)| capture_view(app, g, n, id, image)) {
         Some(v) => {

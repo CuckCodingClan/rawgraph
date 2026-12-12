@@ -1044,9 +1044,11 @@ fn lens_node_shape() {
     let k = NodeKind::LensManual;
     assert_eq!((k.label(), k.category()), ("Lens Correction", "Geometry"));
     let first = &k.params()[0];
-    assert_eq!((first.name, first.kind, first.default), ("mode", ParamKind::Choice(&["Manual", "Auto"]), 0.0));
-    assert_eq!(LENS_MODES, ["Manual", "Auto"]);
-    assert_eq!(k.params().len(), 5);
+    assert_eq!((first.name, first.kind, first.default), ("mode", ParamKind::Choice(&["Manual", "Auto (DNG)", "Profile (lensfun)"]), 0.0));
+    // Appended, never reordered: a saved index keeps its meaning.
+    assert_eq!(LENS_MODES, ["Manual", "Auto (DNG)", "Profile (lensfun)"]);
+    assert_eq!(crate::LENS_MODE_PROFILE, 2);
+    assert_eq!(k.params().len(), 10);
 }
 
 fn lens_chain(through: &[NodeKind]) -> (Graph, NodeId) {
@@ -1766,7 +1768,7 @@ fn new_kinds_are_in_every_list_and_round_trip() {
     for kind in [NodeKind::Layer, NodeKind::Export] {
         assert!(NodeKind::ALL.contains(&kind));
     }
-    assert_eq!(NodeKind::ALL.len(), 36);
+    assert_eq!(NodeKind::ALL.len(), 39);
     let mut seen = std::collections::HashSet::new();
     for kind in NodeKind::ALL {
         assert!(seen.insert(kind), "{kind:?} listed twice");

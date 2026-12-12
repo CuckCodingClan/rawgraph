@@ -49,6 +49,7 @@ pub use graph::{
     CurveEntry, DataKind, Edge, Graph, GraphError, ImageId, Issue, Mode, NamedRange, Node, NodeData, NodeId, NodeKind, QueryMemo,
     OutputSpec, ParamKind, ParamSpec, PortType, Subgraph, CURVE_CHANNELS, GRAPH_FORMAT_VERSION, KEYWORD_OPS,
 };
+pub use graph::{Spot, SpotMode};
 pub use graph::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
 pub use graph::{End, GroupDef, GroupPort, LevelEdge, MacroFile, Published, MACRO_FORMAT_VERSION, MAX_GROUP_DEPTH};
 pub use generator::{ColorStop, OpacityStop, GradientRamp};
@@ -60,5 +61,5 @@ pub use layer::{
 };
 pub use lut::{Lut, LutError, LutSpace, LutState};
 pub use stack::{exposure_ev, group_exposure_evs, group_images, group_kind, GroupKindSpec, GroupRule, GroupSettings, ImageGroup, Reference, GROUP_RULES, PANORAMA_GROUP_RULES};
-pub use lens::{LensProfile, VignetteRadial, WarpRectilinear, LENS_MODES};
+pub use lens::{default_lens_mode, LensProfile, LensfunProfile, VignetteRadial, WarpRectilinear, LENS_MODES, LENS_MODE_PROFILE};
 pub use metadata_edit::{resolve_tokens, resolve_tokens_with, CameraId, CameraSync, FieldEdit, MetaEdits, MetaKey, TimeFix};

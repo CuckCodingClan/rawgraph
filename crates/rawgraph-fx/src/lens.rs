@@ -7,7 +7,7 @@ use crate::util::transparent;
 
 /// Replaces non-finite values.
 #[inline]
-fn fin(x: f64, fallback: f64) -> f64 {
+pub(crate) fn fin(x: f64, fallback: f64) -> f64 {
     if x.is_finite() {
         x
     } else {
@@ -39,7 +39,7 @@ fn cr_weights(f: f32) -> [f32; 4] {
 /// (pixel centres at integers), edge-clamped. The result is limited to the range of the four
 /// nearest pixels, so it neither rings nor goes negative from non-negative input.
 #[inline]
-fn sample(data: &[f32], w: usize, h: usize, x: f32, y: f32, c0: usize, c1: usize) -> [f32; 4] {
+pub(crate) fn sample(data: &[f32], w: usize, h: usize, x: f32, y: f32, c0: usize, c1: usize) -> [f32; 4] {
     let (xf, yf) = (x.floor(), y.floor());
     let (fx, fy) = (x - xf, y - yf);
     let (wx, wy) = (cr_weights(fx), cr_weights(fy));

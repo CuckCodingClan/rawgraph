@@ -13,7 +13,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 mod group;
+mod spots;
 mod timelapse;
+
+pub use spots::{Spot, SpotMode, MAX_SPOTS, SPOT_RADIUS_MAX, SPOT_RADIUS_MIN};
 
 use timelapse::time_sorted;
 pub use timelapse::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
@@ -142,6 +145,12 @@ pub enum NodeKind {
     /// Images in, the same images out: carries the metadata edits (include / exclude / edit per field)
     /// that the Export node downstream writes. Pixels and members are unchanged.
     Metadata,
+    /// Removes purple and green colour fringes along high-contrast edges (see `rawgraph_fx::defringe`).
+    Defringe,
+    /// Subject / background / sky / person mask from a downloaded ONNX model; grayscale map (white = selected).
+    AiMask,
+    /// Heal / clone spots (sensor dust, blemishes): each spot replaces a disc with texture from a source disc.
+    SpotRemoval,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -385,11 +394,33 @@ const COLOUR_RANGE_PARAMS: &[ParamSpec] = &[
     p("luma_soft", "Luminance softness", "", 0.0, 1.0, 0.0),
     toggle("invert", "Invert", false),
 ];
+/// AI Mask: what to select, the model input size, edge refinement and the usual mask clean-up.
+/// Pixel amounts are per 2048 px of long edge (they scale with the image).
+pub const AI_MASK_TARGETS: &[&str] = &["Subject", "Background", "Sky", "Person"];
+const AI_MASK_PARAMS: &[ParamSpec] = &[
+    choice("target", "Target", AI_MASK_TARGETS, 0),
+    choice("quality", "Quality", &["Low", "Medium", "High"], 1),
+    p("refine", "Refine edges", "px", 0.0, 64.0, 4.0),
+    toggle("invert", "Invert", false),
+    p("expand", "Expand / contract", "px", -100.0, 100.0, 0.0),
+    p("feather", "Feather", "px", 0.0, 100.0, 0.0),
+];
 const CLARITY_PARAMS: &[ParamSpec] = &[
     p("clarity", "Clarity", "", -1.0, 1.0, 0.0),
     p("texture", "Texture", "", -1.0, 1.0, 0.0),
 ];
 const DEHAZE_PARAMS: &[ParamSpec] = &[p("amount", "Amount", "", -100.0, 100.0, 0.0)];
+// Defringe (Lightroom scale): amounts 0..20, hue ranges in degrees (start above end wraps around 360),
+// edge radius in pixels of the full-resolution picture.
+const DEFRINGE_PARAMS: &[ParamSpec] = &[
+    p("purple_amount", "Purple amount", "", 0.0, 20.0, 0.0),
+    p("purple_hue_lo", "Purple hue start", "deg", 0.0, 360.0, 260.0),
+    p("purple_hue_hi", "Purple hue end", "deg", 0.0, 360.0, 320.0),
+    p("green_amount", "Green amount", "", 0.0, 20.0, 0.0),
+    p("green_hue_lo", "Green hue start", "deg", 0.0, 360.0, 70.0),
+    p("green_hue_hi", "Green hue end", "deg", 0.0, 360.0, 130.0),
+    p("edge_radius", "Edge radius", "px", 0.0, 16.0, 2.0),
+];
 const MEASURE_OPTIONS: &[&str] = &Measure::LABELS;
 /// The two tests of the Keyword measure.
 pub const KEYWORD_OPS: [&str; 2] = ["contains", "does not contain"];
@@ -520,6 +551,12 @@ const LENS_MANUAL_PARAMS: &[ParamSpec] = &[
     p("vignetting", "Vignetting", "EV at corner", 0.0, 3.0, 0.0),
     p("ca_red", "Red fringe", "\u{2030}", -5.0, 5.0, 0.0),
     p("ca_blue", "Blue fringe", "\u{2030}", -5.0, 5.0, 0.0),
+    // Profile (lensfun) mode: what to correct and how much.
+    toggle("lf_distortion", "Distortion", true),
+    toggle("lf_ca", "Chromatic aberration", true),
+    toggle("lf_vignetting", "Vignetting", true),
+    p("lf_distortion_amount", "Distortion amount", "%", 0.0, 200.0, 100.0),
+    p("lf_vignetting_amount", "Vignetting amount", "%", 0.0, 200.0, 100.0),
 ];
 const ROTATE_OPTIONS: &[&str] = &["0\u{b0}", "90\u{b0}", "180\u{b0}", "270\u{b0}"];
 const TRANSFORM_PARAMS: &[ParamSpec] = &[
@@ -637,6 +674,8 @@ const DRAW_PARAMS: &[ParamSpec] = &[
     p("width", "Width", "px", 1.0, 8192.0, 1024.0),
     p("height", "Height", "px", 1.0, 8192.0, 1024.0),
 ];
+/// Spot Removal has no parameter rows: the tool settings (mode, size, feather, opacity of new spots) live in
+/// the viewer tool and the card, the spots in the node data.
 const SPLIT_MISSING_OPTIONS: &[&str] = &["Unmatched", "Exclude"];
 const METADATA_SPLIT_PARAMS: &[ParamSpec] = &[
     choice("measure", "Measure", MEASURE_OPTIONS, 0),
@@ -741,7 +780,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 36] = [
+    pub const ALL: [NodeKind; 39] = [
         NodeKind::Source,
         NodeKind::Exposure,
 
@@ -780,6 +819,9 @@ impl NodeKind {
         NodeKind::Stabilize,
         NodeKind::Timelapse,
         NodeKind::Metadata,
+        NodeKind::Defringe,
+        NodeKind::AiMask,
+        NodeKind::SpotRemoval,
     ];
 
     /// A folder source: Source with a folder choice and "Include subfolders" option.
@@ -802,8 +844,10 @@ impl NodeKind {
             NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize => "Geometry",
             NodeKind::PixelSort => "Effects",
             NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Timelapse => "Collection",
-            NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange => "Generators",
+            NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange | NodeKind::AiMask => "Generators",
             NodeKind::Group => "Structure",
+            NodeKind::Defringe => "Detail",
+            NodeKind::SpotRemoval => "Detail",
         }
     }
 
@@ -848,6 +892,9 @@ impl NodeKind {
             NodeKind::Stabilize => "Stabilize",
             NodeKind::Timelapse => "Timelapse",
             NodeKind::Metadata => "Metadata",
+            NodeKind::Defringe => "Defringe",
+            NodeKind::AiMask => "AI Mask",
+            NodeKind::SpotRemoval => "Spot Removal",
         }
     }
 
@@ -888,6 +935,9 @@ impl NodeKind {
             NodeKind::HdrMerge => HDR_MERGE_PARAMS,
             NodeKind::Panorama => PANORAMA_PARAMS,
             NodeKind::ColourRange => COLOUR_RANGE_PARAMS,
+            NodeKind::Defringe => DEFRINGE_PARAMS,
+            NodeKind::AiMask => AI_MASK_PARAMS,
+            NodeKind::SpotRemoval => &[],
         }
     }
 
@@ -936,6 +986,7 @@ impl NodeKind {
             NodeKind::Lut => &[DataKind::LutFile],
             NodeKind::Stabilize => &[DataKind::Tracking],
             NodeKind::Metadata => &[DataKind::MetaEdits],
+            NodeKind::SpotRemoval => &[DataKind::Spots],
             _ => &[],
         }
     }
@@ -1062,6 +1113,8 @@ pub enum NodeData {
     Timelapse(TimelapseData),
     /// Metadata: the per-field edits (exclude / set) applied to the metadata of the image.
     MetaEdits(crate::metadata_edit::MetaEdits),
+    /// Spot Removal: the heal / clone spots of the image.
+    Spots(Vec<Spot>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1078,6 +1131,7 @@ pub enum DataKind {
     Keyword,
     Tracking,
     Timelapse,
+    Spots,
 }
 
 /// Source data as (folder, excluded files, extra files); `None` excluded = plain folder data.
@@ -1098,6 +1152,7 @@ impl NodeData {
             NodeData::Tracking(_) => DataKind::Tracking,
             NodeData::Timelapse(_) => DataKind::Timelapse,
             NodeData::MetaEdits(_) => DataKind::MetaEdits,
+            NodeData::Spots(_) => DataKind::Spots,
         }
     }
 
@@ -1141,6 +1196,9 @@ pub const MAX_SOURCE_PICKS: usize = 100_000;
 fn clamp_data(data: &mut NodeData) {
     if let NodeData::Timelapse(t) = data {
         t.clamp();
+    }
+    if let NodeData::Spots(spots) = data {
+        spots::clamp_spots(spots);
     }
     if let NodeData::Strokes(strokes) = data {
         for s in strokes {
@@ -1192,6 +1250,7 @@ fn validate_data(kind: NodeKind, data: &NodeData) -> Result<(), String> {
         NodeData::Tracking(t) => t.validate()?,
         NodeData::Timelapse(t) => t.validate()?,
         NodeData::MetaEdits(m) => m.validate()?,
+        NodeData::Spots(spots) => spots::validate_spots(spots)?,
         NodeData::Export(t) => {
             validate_text("output folder", &t.out_dir)?;
             validate_text("name template", &t.name_template)?;
@@ -1872,8 +1931,8 @@ impl Graph {
     pub fn add_node(&mut self, kind: NodeKind, pos: [f32; 2]) -> NodeId {
         let id = NodeId(self.next_id);
         self.next_id += 1;
-        // Draw starts per image so painting can differ across a collection.
-        let mode = if kind == NodeKind::Draw { Mode::Individual } else { Mode::All };
+        // Draw and Spot Removal start per image: strokes and spots differ across a collection.
+        let mode = if matches!(kind, NodeKind::Draw | NodeKind::SpotRemoval) { Mode::Individual } else { Mode::All };
         self.nodes.insert(
             id,
             Arc::new(Node {
@@ -2205,12 +2264,12 @@ impl Graph {
                         }
                     }
                 }
-                NodeKind::LensManual if node.all_choice("mode") == 1 && !self.lens_auto_usable(node.id) => {
-                    add!(
-                        "Lens Correction: Auto needs the uncropped frame of a source (no Crop / Rotate, Layer or \
+                NodeKind::LensManual if matches!(node.all_choice("mode"), 1 | 2) && !self.lens_auto_usable(node.id) => {
+                    let mode = if node.all_choice("mode") == 1 { "Auto" } else { "Profile" };
+                    add!(format!(
+                        "Lens Correction: {mode} needs the uncropped frame of a source (no Crop / Rotate, Layer or \
                          other Lens Correction in between)"
-                            .to_owned(),
-                    );
+                    ));
                 }
                 _ => {}
             }
@@ -4009,11 +4068,16 @@ mod tests {
         assert_eq!(
             table(NodeKind::LensManual),
             vec![
-                ("mode", 0.0, 1.0, 0.0),
+                ("mode", 0.0, 2.0, 0.0),
                 ("distortion", -0.5, 0.5, 0.0),
                 ("vignetting", 0.0, 3.0, 0.0),
                 ("ca_red", -5.0, 5.0, 0.0),
-                ("ca_blue", -5.0, 5.0, 0.0)
+                ("ca_blue", -5.0, 5.0, 0.0),
+                ("lf_distortion", 0.0, 1.0, 1.0),
+                ("lf_ca", 0.0, 1.0, 1.0),
+                ("lf_vignetting", 0.0, 1.0, 1.0),
+                ("lf_distortion_amount", 0.0, 200.0, 100.0),
+                ("lf_vignetting_amount", 0.0, 200.0, 100.0)
             ]
         );
         assert_eq!(NodeKind::LensManual.param_spec("vignetting").unwrap().unit, "EV at corner");
@@ -4077,6 +4141,9 @@ mod tests {
             (NodeKind::Dehaze, "Dehaze", "Detail"),
             (NodeKind::Timelapse, "Timelapse", "Collection"),
             (NodeKind::Metadata, "Metadata", "Input/Output"),
+            (NodeKind::Defringe, "Defringe", "Detail"),
+            (NodeKind::AiMask, "AI Mask", "Generators"),
+            (NodeKind::SpotRemoval, "Spot Removal", "Detail"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
         for (kind, label, category) in labels {
@@ -4094,6 +4161,34 @@ mod tests {
         // Serialized names of existing kinds are unchanged.
         assert_eq!(serde_json::to_string(&NodeKind::Contrast).unwrap(), "\"Contrast\"");
         assert_eq!(serde_json::to_string(&NodeKind::Transform).unwrap(), "\"Transform\"");
+    }
+
+    #[test]
+    fn ai_mask_node_has_its_parameters_and_an_images_map_output() {
+        let specs: Vec<_> = NodeKind::AiMask.params().iter().map(|s| (s.name, s.label, s.min, s.max, s.default)).collect();
+        assert_eq!(
+            specs,
+            [
+                ("target", "Target", 0.0, 3.0, 0.0),
+                ("quality", "Quality", 0.0, 2.0, 1.0),
+                ("refine", "Refine edges", 0.0, 64.0, 4.0),
+                ("invert", "Invert", 0.0, 1.0, 0.0),
+                ("expand", "Expand / contract", -100.0, 100.0, 0.0),
+                ("feather", "Feather", 0.0, 100.0, 0.0),
+            ]
+        );
+        assert_eq!(NodeKind::AiMask.param_spec("target").unwrap().kind, ParamKind::Choice(&["Subject", "Background", "Sky", "Person"]));
+        assert_eq!(NodeKind::AiMask.param_spec("quality").unwrap().kind, ParamKind::Choice(&["Low", "Medium", "High"]));
+        assert_eq!(NodeKind::AiMask.param_spec("invert").unwrap().kind, ParamKind::Toggle);
+        assert_eq!((NodeKind::AiMask.inputs().len(), NodeKind::AiMask.outputs().len()), (1, 1));
+        assert_eq!(NodeKind::AiMask.outputs()[0].ty, PortType::Images);
+        assert_eq!(serde_json::to_string(&NodeKind::AiMask).unwrap(), "\"AiMask\"");
+        // Its output is a plain Images map, so it can feed any exposed intensity input.
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let mask = g.add_node(NodeKind::AiMask, [1.0; 2]);
+        g.connect(src, mask, 0).unwrap();
+        assert_eq!(g.node(mask).unwrap().output_type(0), Some(PortType::Images));
     }
 
     #[test]
@@ -4148,6 +4243,32 @@ mod tests {
         let back = Graph::from_json(&g.to_json()).unwrap();
         assert_eq!(back.node(d).unwrap().kind, NodeKind::Dehaze);
         assert_eq!(back.node(d).unwrap().param("amount", A), 0.0);
+    }
+
+    #[test]
+    fn defringe_params_defaults_and_round_trip() {
+        let table: Vec<_> = NodeKind::Defringe.params().iter().map(|s| (s.name, s.min, s.max, s.default)).collect();
+        assert_eq!(
+            table,
+            [
+                ("purple_amount", 0.0, 20.0, 0.0),
+                ("purple_hue_lo", 0.0, 360.0, 260.0),
+                ("purple_hue_hi", 0.0, 360.0, 320.0),
+                ("green_amount", 0.0, 20.0, 0.0),
+                ("green_hue_lo", 0.0, 360.0, 70.0),
+                ("green_hue_hi", 0.0, 360.0, 130.0),
+                ("edge_radius", 0.0, 16.0, 2.0),
+            ]
+        );
+        assert_eq!(serde_json::to_string(&NodeKind::Defringe).unwrap(), "\"Defringe\"");
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let d = g.add_node(NodeKind::Defringe, [1.0; 2]);
+        g.connect(src, d, 0).unwrap();
+        assert!(g.node_mut(d).unwrap().set_param("purple_amount", A, 12.0));
+        let back = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(back.node(d).unwrap().kind, NodeKind::Defringe);
+        assert_eq!(back.node(d).unwrap().param("purple_amount", A), 12.0);
     }
 
     #[test]
@@ -4636,6 +4757,7 @@ mod tests {
                 NodeKind::MetadataFilter => Some(DataKind::Keyword),
                 NodeKind::Stabilize => Some(DataKind::Tracking),
                 NodeKind::Metadata => Some(DataKind::MetaEdits),
+                NodeKind::SpotRemoval => Some(DataKind::Spots),
                 _ => None,
             };
             assert_eq!(kind.data_kind(), expected, "{kind:?}");
@@ -4676,7 +4798,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 36);
+        assert_eq!(NodeKind::ALL.len(), 39);
     }
 
     #[test]
@@ -4890,7 +5012,7 @@ mod tests {
         let mut g = Graph::new();
         for kind in NodeKind::ALL {
             let id = g.add_node(kind, [0.0, 0.0]);
-            let expected = if kind == NodeKind::Draw { Mode::Individual } else { Mode::All };
+            let expected = if matches!(kind, NodeKind::Draw | NodeKind::SpotRemoval) { Mode::Individual } else { Mode::All };
             assert_eq!(g.node(id).unwrap().mode, expected, "{kind:?}");
         }
         let brush = g.add_node(NodeKind::Draw, [0.0, 0.0]);

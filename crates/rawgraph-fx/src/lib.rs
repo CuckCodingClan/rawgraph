@@ -12,12 +12,14 @@ mod brush;
 mod colour_range;
 mod color;
 mod curve;
+mod defringe;
 mod dehaze;
 mod geometry;
 mod grain;
 mod hdr;
 mod layer;
 mod lens;
+mod lensfun;
 mod local;
 mod lut;
 mod masks;
@@ -32,6 +34,7 @@ pub use brush::stroke_mask;
 pub use color::color_wheels;
 pub use colour_range::{colour_range_mask, ColourRange};
 pub use dehaze::dehaze;
+pub use defringe::{defringe, Defringe};
 pub use curve::{curve_eval, point_curve, CurveChannel};
 pub use geometry::{
     lens_manual, transform, transform_input_to_output, transform_output_to_input, transform_size, TransformParams,
@@ -40,6 +43,7 @@ pub use grain::{encode_noise, grain, grain_merge, grain_noise, GrainParams, NOIS
 pub use hdr::{merge_hdr, merge_hdr_ex, HdrError, HdrParams, HDR_MAX_FRAMES};
 pub use layer::{blend_layer, place_layer};
 pub use lens::{vignette_radial, warp_rectilinear};
+pub use lensfun::{lensfun_vignette, lensfun_warp};
 pub use local::local_contrast;
 pub use lut::{lut_apply, lut_apply_encoded};
 pub use masks::resize_mask;
@@ -51,6 +55,8 @@ pub use tone::{black_white, hue_saturation, tone_curve, tone_curve_mapped, vigne
 mod tests;
 #[cfg(test)]
 mod tests_brush_curve;
+#[cfg(test)]
+mod tests_defringe;
 #[cfg(test)]
 mod tests_wave7;
 #[cfg(test)]

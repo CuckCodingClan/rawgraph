@@ -1,0 +1,225 @@
+import { Theme } from "types.slint";
+import { RgSlider, RgParamSlider } from "slider.slint";
+import { TextButton } from "node_sections.slint";
+import { HandlePoint } from "viewer_overlay.slint";
+
+// One spot on the picture shown, in fractions of it (`r` is a fraction of the picture's width).
+export struct SpotShape {
+    dx: float,
+    dy: float,
+    sx: float,
+    sy: float,
+    r: float,
+    selected: bool,
+}
+
+// State of the Spot Removal tool (src/spot.rs): the circles on the photo, the tool bar over it and the Controls card.
+// Pointer events arrive in viewer points together with the rectangle the photo is drawn in, like the brush.
+export global SpotState {
+    // A Spot Removal node is selected and its picture is in the viewer: circles, bar and the tool take the pointer.
+    in property <bool> active;
+    // A Spot Removal node is selected: the Controls card.
+    in property <bool> card-shown;
+    in property <[SpotShape]> shapes;
+    // Dashes of the source rings and dots of the lines between the rings (fractions of the picture).
+    in property <[HandlePoint]> dashes;
+    in property <[HandlePoint]> line;
+    // Settings shown: of the selected spot, else what new spots start with.
+    in property <bool> clone;
+    in property <float> size: 2;
+    in property <float> feather: 50;
+    in property <float> opacity: 100;
+    in property <string> size-text;
+    in property <string> feather-text;
+    in property <string> opacity-text;
+    // Slider range of the size, percent of the short side (checked against the Rust limits by a test).
+    in property <float> size-min: 0.2;
+    in property <float> size-max: 25;
+    in property <bool> has-selection;
+    in property <bool> has-spots;
+    in property <string> count;
+    in property <string> note;
+    in property <bool> note-warn;
+    in property <string> hint;
+    // x, y, photo rectangle, right button. true: the press was taken (the viewer does not pan).
+    callback grab(float, float, float, float, float, float, bool) -> bool;
+    // kind 1 move, 2 release; x, y, photo rectangle.
+    callback drag(int, float, float, float, float, float, float);
+    // `[` `]` Delete Backspace; true: handled.
+    callback key(string) -> bool;
+    // field (0 mode, 1 size, 2 feather, 3 opacity), value
+    callback set-field(int, float);
+    callback set-text(int, string);
+    callback clear-all();
+    // A slider drag started / ended (one undo step per drag).
+    callback gesture(bool);
+}
+
+// Circles of the spots (solid ring = destination, dashed ring = source, dots = the line between), then the tool
+// bar. Only the bar handles the pointer; the viewer routes the rest through `SpotState.grab` / `drag`.
+export component SpotOverlay inherits Rectangle {
+    in property <length> ix;
+    in property <length> iy;
+    in property <length> iw;
+    in property <length> ih;
+    visible: SpotState.active && root.iw > 0px;
+
+    for p in SpotState.line: Rectangle {
+        width: 3px;
+        height: 3px;
+        x: root.ix + p.fx * root.iw - 1.5px;
+        y: root.iy + p.fy * root.ih - 1.5px;
+        border-radius: 1.5px;
+        background: #ffffffc0;
+    }
+    for p in SpotState.dashes: Rectangle {
+        width: 5px;
+        height: 5px;
+        x: root.ix + p.fx * root.iw - 2.5px;
+        y: root.iy + p.fy * root.ih - 2.5px;
+        border-radius: 2.5px;
+        background: #ffd98a;
+        border-width: 1px;
+        border-color: #000000a0;
+    }
+    for s in SpotState.shapes: Rectangle {
+        property <length> d: max(8px, s.r * root.iw * 2);
+        width: self.d + 4px;
+        height: self.width;
+        x: root.ix + s.dx * root.iw - self.width / 2;
+        y: root.iy + s.dy * root.ih - self.height / 2;
+        border-radius: self.width / 2;
+        border-width: 1px;
+        border-color: #000000a0;
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: s.selected ? 2.5px : 1.5px;
+            border-color: s.selected ? Theme.accent : #ffffffe6;
+        }
+    }
+    // Small dot on the source centre of the selected spot, so a tiny source ring can be found.
+    for s in SpotState.shapes: Rectangle {
+        visible: s.selected;
+        width: 7px;
+        height: 7px;
+        x: root.ix + s.sx * root.iw - 3.5px;
+        y: root.iy + s.sy * root.ih - 3.5px;
+        border-radius: 3.5px;
+        background: #ffd98a;
+        border-width: 1px;
+        border-color: #000000b0;
+    }
+
+    // Tool bar: Heal | Clone, size, feather, opacity.
+    Rectangle {
+        x: 10px;
+        y: 8px;
+        width: 560px;
+        height: 32px;
+        background: #000000b0;
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: #ffffff1a;
+        // Swallows clicks on the bar's own background (they must not add a spot or click-zoom the picture below).
+        TouchArea { }
+        HorizontalLayout {
+            padding: 4px;
+            spacing: 6px;
+            TextButton { text: "Heal"; on: !SpotState.clone; clicked => { SpotState.set-field(0, 0); } }
+            TextButton { text: "Clone"; on: SpotState.clone; clicked => { SpotState.set-field(0, 1); } }
+            Text { text: "Size"; color: #c4c8d0; font-size: 12px; vertical-alignment: center; }
+            RgSlider {
+                width: 110px;
+                value: SpotState.size;
+                minimum: SpotState.size-min;
+                maximum: SpotState.size-max;
+                default-value: 2;
+                logarithmic: true;
+                edited(v) => { SpotState.set-field(1, v); }
+                gesture(g) => { SpotState.gesture(g); }
+            }
+            Text { text: "Feather"; color: #c4c8d0; font-size: 12px; vertical-alignment: center; }
+            RgSlider {
+                width: 90px;
+                value: SpotState.feather;
+                minimum: 0;
+                maximum: 100;
+                default-value: 50;
+                edited(v) => { SpotState.set-field(2, v); }
+                gesture(g) => { SpotState.gesture(g); }
+            }
+            Text { text: "Opacity"; color: #c4c8d0; font-size: 12px; vertical-alignment: center; }
+            RgSlider {
+                width: 90px;
+                value: SpotState.opacity;
+                minimum: 0;
+                maximum: 100;
+                default-value: 100;
+                edited(v) => { SpotState.set-field(3, v); }
+                gesture(g) => { SpotState.gesture(g); }
+            }
+        }
+    }
+}
+
+// Controls card of the Spot Removal node.
+export component SpotCard inherits Rectangle {
+    background: Theme.bg;
+    border-radius: 0.3rem;
+    VerticalLayout {
+        padding: 0.5rem;
+        spacing: 0.35rem;
+        Text { text: "Spot removal"; color: Theme.text; font-size: 1rem; font-weight: 700; }
+        if SpotState.note != "": Text { text: SpotState.note; color: SpotState.note-warn ? Theme.warn : Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            alignment: start;
+            TextButton { text: "Heal"; on: !SpotState.clone; clicked => { SpotState.set-field(0, 0); } }
+            TextButton { text: "Clone"; on: SpotState.clone; clicked => { SpotState.set-field(0, 1); } }
+        }
+        RgParamSlider {
+            label: "Size (% of short side)";
+            text: SpotState.size-text;
+            value: SpotState.size;
+            minimum: SpotState.size-min;
+            maximum: SpotState.size-max;
+            default-value: 2;
+            logarithmic: true;
+            edited(v) => { SpotState.set-field(1, v); }
+            text-edited(t) => { SpotState.set-text(1, t); }
+            gesture(g) => { SpotState.gesture(g); }
+        }
+        RgParamSlider {
+            label: "Feather";
+            text: SpotState.feather-text;
+            value: SpotState.feather;
+            minimum: 0;
+            maximum: 100;
+            default-value: 50;
+            edited(v) => { SpotState.set-field(2, v); }
+            text-edited(t) => { SpotState.set-text(2, t); }
+            gesture(g) => { SpotState.gesture(g); }
+        }
+        RgParamSlider {
+            label: "Opacity";
+            text: SpotState.opacity-text;
+            value: SpotState.opacity;
+            minimum: 0;
+            maximum: 100;
+            default-value: 100;
+            edited(v) => { SpotState.set-field(3, v); }
+            text-edited(t) => { SpotState.set-text(3, t); }
+            gesture(g) => { SpotState.gesture(g); }
+        }
+        Text { text: SpotState.count; color: #82beaf; font-size: 0.85rem; }
+        HorizontalLayout {
+            alignment: start;
+            TextButton { text: "Clear all spots"; enabled: SpotState.has-spots; clicked => { SpotState.clear-all(); } }
+        }
+        Text { text: SpotState.hint; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+    }
+}

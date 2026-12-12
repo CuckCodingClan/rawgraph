@@ -167,7 +167,7 @@ the CPU for that frame; the status bar then says why.
 | Filter: Gaussian and Box, low and high pass | neighbourhood node | separable passes; radii from 16 px on use the same box-downscaled approximation as the CPU |
 | Sharpen | neighbourhood node | luminance Gaussian (true below 4 px, box blur above), Detail damping and Masking edge mask in one apply pass |
 | Filter with a connected radius map, Filter Lens/Motion/Radial/Diamond/Median/Bilateral, Sharpen with an amount map | CPU base | |
-| Clarity, Dehaze, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, Colour Range, Pixel Sort, Grain, Stabilize, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
+| Clarity, Dehaze, Defringe, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, AI Mask, Colour Range, Pixel Sort, Grain, Stabilize, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
 
 Measured on an RTX 3070 with the headless `slider_to_frame_cpu_against_gpu` test (1280 px
 picture, median of nine slider moves, evaluator time for the CPU, plan + chain + display for the
@@ -486,13 +486,41 @@ Choose **Adobe XMP** in an Export node to write ratings and colour labels for th
 
 **Depth Map** outputs a grayscale relative-depth image (black near, white far; opaque alpha). It runs a bundled CPU model inside RawGraph. The first evaluation downloads the model (about 99 MB, checked by SHA-256) into the application data folder and shows the progress in the status bar; if the download is blocked, the node reports the error and the manual alternative. Later runs need no network. Details: [Depth Map](depth-estimate.md). **Normal Map** defaults to **Model**, estimating camera-facing surface directions with MoGe-2 ViT-B on the CPU. Its separate 419 MB model is downloaded and checksum-verified on first use, with progress and errors in the status bar; Detail trades speed for accuracy. **From height** retains the luminance-as-height method and its Strength, Smoothing and Flip Y controls. Switching an existing Normal Map to From height restores its earlier behaviour. If you want near depth to represent higher terrain, invert luminance before the Normal Map. For predictable numeric heights from Generator, choose Data output. Export via **PNG 16-bit data map** at Original size to preserve the encoded channels without photo color transforms.
 
+## AI Mask
+
+**AI Mask** (Generators) outputs a grayscale map, white where the **Target** is: Subject, Background, Sky or Person. Wire it into an effect's control input (for example Exposure or Filter radius, via the blue **+** tab) so the effect applies only there. **Quality** sets the model input size (Low, Medium, High; Sky has one fixed size). **Refine edges** snaps the edge to the photo's edges (radius in px, 0 = off), **Invert** flips the map, **Expand / contract** grows or shrinks it and **Feather** softens it; pixel amounts are per 2048 px of long edge and scale with the image.
+
+The models are downloaded on first use (Subject / Background 214 MB, Person 25 MB, Sky 92 MB), checked by SHA-256, with progress in the status bar; later runs need no network, and a blocked download names the manual alternative. Switching Target to another model reloads it. Everything runs on the CPU and can be cancelled. The results are estimates: fine hair, foliage against sky and reflections can be wrong. Models, licences and limits: [AI masks](ai-masks.md). Without the `depth-model` build feature the node reports "AI models not available in this build".
+
 ## Stabilize
 
 Add Node -> Geometry -> Stabilize behind a Source that holds the images of a timelapse (a folder, or a Metadata Filter on one shoot). Until the sequence is analysed the images pass through unchanged and the node says so. Open Controls and press **Analyze**: a background job loads every image once at a small size (about 40 ms per image plus the time to load it), shows its progress and can be stopped with **Cancel**; **Continue** picks up after the images already done, **Restart** begins again. The result is saved in the project as one undo step. Changing the smoothing, the edges or the reference afterwards is immediate; changing the images, the settings of the registration (rotation, scale, analysis area, automatic points, reference image) or the points and lines makes the analysis out of date, and the line under Analysis tells you to analyse again. Images that cannot be read or do not fit the others are skipped and listed there. **Mode** *Fix to reference* freezes the picture on the reference image; *Smoothed path* keeps slow camera movement and removes only the shake (set **Smoothing width** in images). Leave **Rotation** on if the camera rolled; turn on **Scale** for zoom or focus breathing. **Edges** *Uniform crop* leaves all images the same, somewhat smaller size without empty corners; the node notes how much is kept (never below half the width; images that would need more are left out of the crop and listed). If something moves in the picture (clouds, water), switch on **Analysis area** and give the rectangle that holds still. In **Individual** mode all images are still analysed as one sequence: the settings of the first image, and the points, lines and analysis of the reference image, apply to the whole sequence. A horizon or a mast can be set as a guide line (kind Horizontal or Vertical) to keep it level or upright; the camera roll stored by Canon, Panasonic, OM System / Olympus and Fujifilm cameras and the gimbal angles of DJI drones only serve as a starting value (projects saved by an older build read these angles from the files once more). Place Stabilize early, before the colour nodes: every change to a node in front of it (white balance, exposure, …) makes the analysis out of date, and until you analyse again the images pass through unstabilised. An update of RawGraph can do the same. An export with an analysis that is missing or out of date writes the images unstabilised and lists a warning in its report. Undo right after an analysis takes the analysis back (Redo restores it).
 
+## Lens Correction
+
+Add Node -> Geometry -> Lens Correction. **Mode** chooses where the correction comes from:
+
+- **Manual**: the Distortion, Vignetting and fringe sliders only.
+- **Auto (DNG)**: the correction data stored in a DNG file (Sony DNG, for example); the sliders act on top of it. Files without such data say so.
+- **Profile (lensfun)**: for RAW files without embedded data (CR3 first: Canon EOS R5 and R6 with RF lenses and EF lenses through the adapter). RawGraph reads the lens name, the camera body, the focal length and the aperture from the file, finds the lens in the bundled [lensfun](https://lensfun.github.io) database (case-insensitive word match, numbers must agree exactly, a lens of the camera's own mount wins, EF lenses are accepted on RF bodies) and applies its calibration for that focal length and aperture, interpolated like lensfun does (between calibrated focal lengths; vignetting over focal length and aperture, focus at infinity).
+
+New Lens Correction nodes start in **Profile** mode when the selected file is not a DNG, in **Manual** otherwise. Profile mode has the check boxes **Distortion**, **Chromatic aberration** and **Vignetting** (all on) and the sliders **Distortion amount** and **Vignetting amount** (0 to 200 %, 100 % = the profile as calibrated). The line above them names the match, for example `Canon RF 28-70mm F2 L USM at 35 mm, f/2.8 (lensfun)`, or says `No profile for <lens> (lensfun has none)` when the database has no entry (the Sigma 14-24mm F2.8 DG HSM is not in it; the picture then passes through unchanged). Files with no lens name or no focal length are reported the same way.
+
+Like Auto, Profile mode needs the uncropped frame: put the node before Crop / Rotate. Vignetting is corrected first, then distortion and chromatic aberration in one resampling (bicubic); corners that the distortion correction pulls in from outside the picture become transparent, as with the DNG correction. Ports of the lensfun formulas and the unit conversion are documented in `crates/rawgraph-io/src/lensfun/convert.rs`. The database is data under CC BY-SA 3.0 (see the README).
+
 ## Dehaze
 
 Add Node → Detail → Dehaze. **Amount** from 0 to 100 removes haze, fog and veiling light (dark channel prior with a guided-filter transmission map); negative values add haze. The node runs on the CPU, so nodes behind it still use the GPU. Its maps are estimated on a reduced grid and all radii scale with the image, so the viewer preview matches the export. Strong values also raise noise and can darken the image; compensate with Exposure behind it.
+
+## Defringe
+
+Add Node → Detail → Defringe. It removes the purple and green colour fringes that appear along high-contrast edges (branches against the sky, window frames, backlit leaves), caused by longitudinal chromatic aberration. Wide-aperture lenses show it most.
+
+- **Purple amount / Green amount** (0 to 20, like Lightroom; default 0 = off). The amount is how far the colour of a fringe pixel is pulled towards grey; 20 removes it completely. Luminance is kept, so edges do not get darker or brighter.
+- **Purple / Green hue start and end** (degrees) choose which hues count as a fringe. Defaults are 260 to 320 for purple and 70 to 130 for green. If a fringe is left, widen the range; if real colours next to edges lose colour (a purple flower against the sky), narrow it or lower the amount. A start above the end wraps through 0.
+- **Edge radius** (px at full resolution, default 2) is how far from a strong edge the correction reaches. Fringes only change near edges: flat purple or green areas away from edges are not touched. The radius is scaled with the preview size so the viewer matches the export.
+
+Workflow: zoom the viewer to 100 % on a fringed edge, raise Purple amount until the purple line is gone, then Green amount if there is a green line on the other side of the edge. Widen the hue range if a fringe remains, raise Edge radius if the fringe is wider than a few pixels, then lower the amounts to the least that works. Put it before Sharpen so sharpening does not enhance the fringes. The node runs on the CPU, so nodes behind it still use the GPU.
 
 ## Colour Range
 
@@ -503,6 +531,22 @@ The selection reads the stored values, not the displayed picture, so it works on
 ## Draw
 
 Draw paints white strokes on an opaque black RGBA canvas. Select it to paint in the viewer; set Size, Hardness and Flow in Controls and hold Alt to erase. With an image input, Draw inherits the collection and dimensions without copying the source pixels. Unconnected, it uses its own Width and Height and produces one image without needing a photo. Draw starts in Individual mode. To paint a photo-specific control, give Draw the same input as the effect, then wire its output to the added control; a compatible pinned preview lets you paint over downstream Crop / Rotate.
+
+## Spot Removal
+
+Add Node → Detail → **Spot Removal** removes sensor dust, skin blemishes and other small marks, like Heal and Clone in Lightroom. Select the node and view it (or a node behind it; Crop / Rotate nodes in between are fine, the circles follow the crop): its spots appear on the picture as circles. A **solid ring** is the spot to repair, the **dashed ring** joined to it by a dotted line is the source the repair is taken from.
+
+- **Add**: click the spot you want gone. The source is found automatically: the node looks on rings around the spot (2.5 to 6 radii away, never overlapping the spot or the edge) for the place whose surroundings and texture match best.
+- **Move**: drag the solid ring to move the repair, drag the dashed ring to take the repair from somewhere else.
+- **Remove**: right click a ring, or select a spot and press Delete or Backspace. **Clear all spots** in Controls removes every spot of the image.
+- **Size, Feather, Opacity**: the bar over the picture and the Controls card hold the same settings. They are the values new spots start with; while a spot is selected they edit that spot. Size is a share of the picture's short side, so a spot keeps its place and size at every zoom and in the export. `[` and `]` make the size smaller or larger.
+- **Heal | Clone**: *Heal* keeps the texture of the source and takes colour and brightness from around the spot, so it blends into a gradient such as sky or skin. *Clone* copies the source exactly (use it for hard edges, or when the source should keep its own brightness).
+
+Every change is one undo step; a drag is one step.
+
+**Individual and All**: a new Spot Removal starts in **Individual** mode, so the spots belong to the photo you edit and other photos keep their own (blemishes and one-off dust). Switch the node to **All** when the same spots should repair every photo: sensor dust sits at the same place in every shot of a session, so one set of spots cleans the whole folder. The spots are stored in the node and applied to the picture that enters it, so place the node before Crop / Rotate when the spots should be in the uncropped frame. The overlay works when the viewed picture is this node's own or is reached from it through Crop / Rotate only; behind another geometry node (Lens correction, Stabilize) the viewer says to view the node itself.
+
+A node holds up to 2000 spots per image. The repair runs on the CPU.
 
 ## Generator
 

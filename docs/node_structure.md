@@ -282,6 +282,27 @@ Luminance-only unsharp mask in linear light (see the Sharpen section of the user
 
 Dark channel prior on scene-linear data: atmospheric light from the brightest 0.1 % of the patch dark channel, transmission `t = 1 - 0.95 * amount/100 * dark(I / A)` refined with a guided filter and clamped to 0.1 to 1, `J = (I - A) / t + A`. A negative amount blends uniformly toward the atmospheric light (adds haze, up to 60 %). Estimation runs on a fixed 960 px grid of cell means (smoothed over 5 x 5 cells against noise; radii are fractions of the long edge), so preview and export agree. The guide of the guided filter is `Y / (Y + 0.2 A_Y)` and cells above the 99th percentile of the cell luminances (light sources) are never candidates for A, so the result does not depend on exposure (scaling the image scales the result) and small bright lights do not raise A. Amount 0 passes the image through unchanged. CPU base node (no GPU tail). Added without a graph format change: older files simply do not contain the kind.
 
+### Defringe (`Defringe`)
+
+Removes purple and green colour fringes along high-contrast edges (longitudinal chromatic aberration), like Lightroom's Defringe. Category Detail.
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** Images: Images
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Purple amount | `purple_amount` | 0 | 0 to 20 |
+| Purple hue start | `purple_hue_lo` | 260 deg | 0 to 360 |
+| Purple hue end | `purple_hue_hi` | 320 deg | 0 to 360 |
+| Green amount | `green_amount` | 0 | 0 to 20 |
+| Green hue start | `green_hue_lo` | 70 deg | 0 to 360 |
+| Green hue end | `green_hue_hi` | 130 deg | 0 to 360 |
+| Edge radius | `edge_radius` | 2 px | 0 to 16 |
+
+A range whose start is above its end wraps through 0 (350 to 10). Algorithm (`rawgraph_fx::defringe`, scene-linear ACEScg): Sobel gradient of the perceptual luminance `Y / (Y + 0.18)` (exposure independent), edge weight = smoothstep(0.03, 0.12) of the gradient, dilated by the edge radius with a separable max filter. Hue is the chroma-vector hue (0 red, 120 green, 240 blue, 300 magenta of the ACEScg hexagon), weighted 1 inside the range and falling to 0 over 10 degrees outside. Each pixel moves towards its own luminance by `k = amount / 20 * hue weight * edge weight` (purple and green terms added, at most 1): `rgb' = rgb - k (rgb - Y)`, so luminance is kept and amount 20 turns a fully weighted fringe grey. Alpha is untouched. Both amounts 0 return the input image itself (bit exact). The edge radius is in full-resolution pixels and is divided by the proxy scale of the preview, so preview and export agree. CPU base node (no GPU tail). Added at the end of the kind list without a graph format change.
+
+**Why a dedicated node and not a preset group.** The colour part of the job exists as nodes (Colour Range for the hue / saturation mask, Colour with its hue bands for desaturating, Layer / masks to combine). The edge part does not: there is no node that yields a luminance gradient magnitude and none that dilates (max filter) a mask. Filter high pass or Clarity give a signed detail signal, not an edge strength, and a blur of a mask only widens it softly, so a preset would defringe flat coloured areas (a purple flower) or miss fringes a few pixels from the edge. The three-way mask product (edge x hue x region) also would need several mask nodes per colour and would not expose the Lightroom controls (two amounts, two hue ranges) as one card. A dedicated node is therefore the only way that is both correct and simple to operate.
+
 ## Develop
 
 ### Develop preset group
@@ -432,6 +453,23 @@ The selection is evaluated on the **stored RGB values**, with no display transfo
 | Luminance softness | `luma_soft` | 0 | 0 to 1 |
 | Invert | `invert` | Off | Off / On |
 
+### AI Mask (`AiMask`)
+
+Outputs an opaque grayscale map (white = selected) of the chosen target, estimated by a downloaded ONNX model on the CPU ([AI masks](ai-masks.md)). Wire it into any intensity input. Pixel amounts are per 2048 px of long edge.
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** Images: Images
+- **Placement:** CPU base; never evaluated by the background preview or gallery thumbnails.
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Target | `target` | Subject | Subject / Background / Sky / Person |
+| Quality | `quality` | Medium | Low / Medium / High (hidden for Sky) |
+| Refine edges | `refine` | 4 px | 0 to 64 px |
+| Invert | `invert` | Off | Off / On |
+| Expand / contract | `expand` | 0 px | -100 to 100 px |
+| Feather | `feather` | 0 px | 0 to 100 px |
+
 ### Depth Map (`DepthMap`)
 
 Outputs opaque grayscale relative depth (black near, white far). Runs the Depth Anything V2 Small model in-process (ONNX on the CPU); the model is downloaded on first use and checked by SHA-256 ([Depth Map](depth-estimate.md)).
@@ -504,11 +542,18 @@ Image input is optional: it supplies dimensions and collection membership when c
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
-| Mode | `mode` | Manual | Manual / Auto |
-| Distortion | `distortion` | 0 | -0.5 to 0.5 |
-| Vignetting | `vignetting` | 0 | 0 to 3 EV at corner |
-| Red fringe | `ca_red` | 0 | -5 to 5 ‰ |
-| Blue fringe | `ca_blue` | 0 | -5 to 5 ‰ |
+| Mode | `mode` | Manual (new nodes: Profile for non-DNG files) | Manual / Auto (DNG) / Profile (lensfun); indices 0, 1, 2 are stable |
+| Distortion | `distortion` | 0 | -0.5 to 0.5 (Manual, Auto) |
+| Vignetting | `vignetting` | 0 | 0 to 3 EV at corner (Manual, Auto) |
+| Red fringe | `ca_red` | 0 | -5 to 5 ‰ (Manual, Auto) |
+| Blue fringe | `ca_blue` | 0 | -5 to 5 ‰ (Manual, Auto) |
+| Distortion (on) | `lf_distortion` | on | on / off (Profile) |
+| Chromatic aberration (on) | `lf_ca` | on | on / off (Profile) |
+| Vignetting (on) | `lf_vignetting` | on | on / off (Profile) |
+| Distortion amount | `lf_distortion_amount` | 100 | 0 to 200 % (Profile) |
+| Vignetting amount | `lf_vignetting_amount` | 100 | 0 to 200 % (Profile) |
+
+Profile mode looks the lens up in the bundled lensfun database from the file's metadata (see the user guide, Lens Correction) and, like Auto, needs the uncropped frame: place the node before Crop / Rotate.
 
 ### Stabilize (`Stabilize`)
 

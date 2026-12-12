@@ -6,11 +6,16 @@
 //! nodes downstream of the change, and Individual-mode edits of one image never
 //! touch the cache entries of another.
 
+pub mod ai_mask;
 pub mod depth;
 pub mod normals;
 pub mod onnx;
 mod stabilize;
+mod spot;
+mod spot_auto;
 
+pub use spot::apply_spots;
+pub use spot_auto::auto_source;
 pub use stabilize::{analyze_stabilize, stabilize_data_image, stabilize_status, StabilizeState, StabilizeStatus};
 pub mod timelapse;
 
@@ -866,7 +871,9 @@ impl Evaluator {
             self.compute_develop(graph, node, image, &inputs, env, memo)?
         } else {
             let lens = if node.kind == NodeKind::LensManual { lens_profile_for(graph, node, image, provider) } else { None };
-            compute(node, image, &inputs, provider, lens.as_ref(), env, cancel)?
+            // Profile (lensfun) mode needs the uncropped frame, like Auto.
+            let lens_usable = node.kind == NodeKind::LensManual && graph.lens_auto_usable(node.id);
+            compute(node, image, &inputs, provider, lens.as_ref(), lens_usable, env, cancel)?
         };
         self.misses += 1;
         self.cache.insert(key, Entry { fingerprint, value: value.clone() });
@@ -1431,6 +1438,32 @@ fn crop_scale(canvas: (u32, u32), canvas_full: Option<(u32, u32)>, layer: (u32, 
     }
 }
 
+/// The lensfun profile of `image`'s file for a Lens Correction node in Profile mode, from the
+/// capture metadata (lens name, body, focal length, aperture).
+fn lensfun_profile_for(provider: &dyn ImageProvider, image: ImageId) -> Option<rawgraph_core::LensfunProfile> {
+    let capture = provider.capture(image)?;
+    rawgraph_io::lensfun::resolve_cached(&capture).profile().cloned()
+}
+
+/// Lens Correction, Profile (lensfun) mode: vignetting first (it is measured on the uncorrected
+/// frame), then distortion and chromatic aberration in one warp. No profile, no data or a cropped
+/// frame (`usable` false) pass the picture through; the node card says why.
+fn lensfun_apply(node: &rawgraph_core::Node, image: ImageId, src: Arc<ImageBuf>, provider: &dyn ImageProvider, usable: bool) -> Arc<ImageBuf> {
+    let Some(profile) = usable.then(|| lensfun_profile_for(provider, image)).flatten() else { return src };
+    let on = |name: &str| node.param(name, image) >= 0.5;
+    let pct = |name: &str| f64::from(node.param(name, image)) / 100.0;
+    let mut cur = src;
+    if let Some(k) = profile.vignette.filter(|_| on("lf_vignetting")) {
+        cur = modified_arc(&cur, |img| fx::lensfun_vignette(img, k, pct("lf_vignetting_amount")));
+    }
+    let dist = profile.distortion.filter(|_| on("lf_distortion"));
+    let tca = profile.tca.filter(|_| on("lf_ca"));
+    if dist.is_some() || tca.is_some() {
+        cur = Arc::new(fx::lensfun_warp(&cur, dist, tca, pct("lf_distortion_amount")));
+    }
+    cur
+}
+
 /// The lens profile an Auto Lens Correction node applies to `image`, if any.
 fn lens_profile_for(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider: &dyn ImageProvider) -> Option<LensProfile> {
     if node.choice("mode", image) == 1 && graph.lens_auto_usable(node.id) {
@@ -1469,6 +1502,16 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
         Some(NodeData::Timelapse(_)) => hasher.write_u8(12),
         // Metadata edits never touch pixels: the node passes them through.
         Some(NodeData::MetaEdits(_)) => hasher.write_u8(13),
+        Some(NodeData::Spots(spots)) => {
+            hasher.write_u8(14);
+            hasher.write_usize(spots.len());
+            for s in spots {
+                hasher.write_u8(s.mode as u8);
+                for v in s.dst.iter().chain(&s.src).chain([&s.radius, &s.feather, &s.opacity]) {
+                    hasher.write_u32(v.to_bits());
+                }
+            }
+        }
         Some(NodeData::GradientRamp(r)) => {
             hasher.write_u8(7);
             hasher.write_usize(r.colors.len());
@@ -1595,6 +1638,25 @@ fn hash_lens_profile(profile: Option<&LensProfile>, hasher: &mut DefaultHasher) 
     }
 }
 
+/// The lensfun profile: presence of each part and every number.
+fn hash_lensfun_profile(profile: Option<&rawgraph_core::LensfunProfile>, hasher: &mut DefaultHasher) {
+    let Some(p) = profile else {
+        hasher.write_u8(0);
+        return;
+    };
+    hasher.write_u8(1);
+    let mut part = |values: Option<Vec<f64>>| match values {
+        None => hasher.write_u8(0),
+        Some(v) => {
+            hasher.write_u8(1);
+            v.iter().for_each(|x| hasher.write_u64(x.to_bits()));
+        }
+    };
+    part(p.distortion.map(|d| d.to_vec()));
+    part(p.tca.map(|t| t.iter().flatten().copied().collect()));
+    part(p.vignette.map(|k| k.to_vec()));
+}
+
 /// Fingerprints computed during one evaluation (the image is fixed, so a node has one).
 type FingerprintMemo = HashMap<(NodeId, bool), u64>;
 
@@ -1697,6 +1759,9 @@ fn node_fingerprint_inner(
     if node.kind == NodeKind::NormalMap && node.choice("source", image) == 0 {
         normals::MODEL.sha256.hash(&mut hasher);
     }
+    if node.kind == NodeKind::AiMask {
+        ai_mask::Target::from_index(node.choice("target", image)).model().sha256.hash(&mut hasher);
+    }
     image.hash(&mut hasher);
     provider.revision(image).hash(&mut hasher);
     for spec in node.param_specs() {
@@ -1729,6 +1794,11 @@ fn node_fingerprint_inner(
         provider.revision(image).hash(&mut hasher);
         provider_full_size(provider, image).hash(&mut hasher);
     }
+    if node.kind == NodeKind::Defringe {
+        // The edge radius is in full-resolution pixels: the ratio of the file to the proxy is part of the result.
+        provider.revision(image).hash(&mut hasher);
+        provider_full_size(provider, image).hash(&mut hasher);
+    }
     if node.kind == NodeKind::MetadataSplit {
         // Which range an image falls into depends on its metadata, not on the pixels.
         env.cat(|c| graph.split_port_in(id, image, c)).hash(&mut hasher);
@@ -1738,6 +1808,10 @@ fn node_fingerprint_inner(
         let usable = graph.lens_auto_usable(id);
         usable.hash(&mut hasher);
         hash_lens_profile(lens_profile_for(graph, node, image, provider).as_ref(), &mut hasher);
+        // Profile (lensfun): the converted coefficients (they follow the lens name, body, focal length and aperture).
+        if node.choice("mode", image) == rawgraph_core::LENS_MODE_PROFILE {
+            hash_lensfun_profile(lensfun_profile_for(provider, image).as_ref(), &mut hasher);
+        }
     }
     if let Some(t) = node.timelapse() {
         // Only the exposure offset of this image changes what the node outputs.
@@ -2330,6 +2404,23 @@ fn depth_map(image: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError>
     }
 }
 
+/// Runs the AI Mask node's model (see [`ai_mask`]); the output is an opaque grayscale map.
+fn ai_mask_node(node: &rawgraph_core::Node, image: ImageId, src: &ImageBuf, cancel: &CancelToken) -> Result<Value, EvalError> {
+    let params = ai_mask::Params {
+        target: ai_mask::Target::from_index(node.choice("target", image)),
+        quality: node.choice("quality", image),
+        refine_px: node.param("refine", image),
+        invert: node.toggle("invert", image),
+        expand_px: node.param("expand", image),
+        feather_px: node.param("feather", image),
+    };
+    match ai_mask::generate(src.width(), src.height(), src.data(), &params, cancel) {
+        Ok(data) => Ok(grayscale_rgba(MaskBuf { width: src.width(), height: src.height(), data })),
+        Err(onnx::ModelError::Cancelled) => Err(EvalError::Cancelled),
+        Err(onnx::ModelError::Failed(e)) => Err(EvalError::Provider(e)),
+    }
+}
+
 /// Render a Generator independently of any source image or provider. Callers are
 /// responsible for assigning the generated image an identity and choosing dimensions.
 #[cfg(test)]
@@ -2436,12 +2527,14 @@ fn with_port(fp: u64, port: Option<usize>) -> u64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute(
     node: &rawgraph_core::Node,
     image: ImageId,
     inputs: &[Option<Value>],
     provider: &dyn ImageProvider,
     lens: Option<&LensProfile>,
+    lens_usable: bool,
     env: &Env,
     cancel: &CancelToken,
 ) -> Result<Value, EvalError> {
@@ -2522,6 +2615,7 @@ fn compute(
             let src = input_image(inputs, 0, id)?;
             depth_map(&src, cancel)
         }
+        NodeKind::AiMask => ai_mask_node(node, image, input_image(inputs, 0, id)?.as_ref(), cancel),
         NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::Metadata => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
         }
@@ -2592,6 +2686,13 @@ fn compute(
             }
             Ok(Value::Images(Arc::new(fx::local_contrast(&src, clarity, texture))))
         }
+        NodeKind::SpotRemoval => {
+            let src = input_image(inputs, 0, id)?;
+            match node.data(image) {
+                Some(NodeData::Spots(spots)) if !spots.is_empty() => Ok(modified(&src, |img| spot::apply_spots(img, spots))),
+                _ => Ok(Value::Images(src)),
+            }
+        }
         NodeKind::Dehaze => {
             let src = input_image(inputs, 0, id)?;
             let amount = param("amount");
@@ -2599,6 +2700,14 @@ fn compute(
                 return Ok(Value::Images(src));
             }
             Ok(Value::Images(Arc::new(fx::dehaze(&src, amount))))
+        }
+        NodeKind::Defringe => {
+            let src = input_image(inputs, 0, id)?;
+            let params = defringe_params(node, image, grain_scale(provider, image, &src));
+            if params.is_identity() {
+                return Ok(Value::Images(src));
+            }
+            Ok(Value::Images(Arc::new(fx::defringe(&src, &params))))
         }
         NodeKind::Merge => match inputs.iter().flatten().next() {
             Some(v) => Ok(v.clone()),
@@ -2642,6 +2751,9 @@ fn compute(
         }
         NodeKind::LensManual => {
             let src = input_image(inputs, 0, id)?;
+            if node.choice("mode", image) == rawgraph_core::LENS_MODE_PROFILE {
+                return Ok(Value::Images(lensfun_apply(node, image, src, provider, lens_usable)));
+            }
             let (dist, vig, cr, cb) = (param("distortion"), param("vignetting"), param("ca_red"), param("ca_blue"));
             let manual = !(dist == 0.0 && vig == 0.0 && cr == 0.0 && cb == 0.0);
             let mut cur = src;
@@ -2763,6 +2875,22 @@ fn grain_scale(provider: &dyn ImageProvider, image: ImageId, input: &ImageBuf) -
         scale
     } else {
         1.0
+    }
+}
+
+/// The parameters of a Defringe node for one image. The edge radius is given in full-resolution
+/// pixels; `full_per_preview` (full-resolution pixels per pixel of the delivered picture) scales it
+/// down for a reduced preview so the preview matches the export.
+fn defringe_params(node: &rawgraph_core::Node, image: ImageId, full_per_preview: f32) -> fx::Defringe {
+    let p = |name: &str| node.param(name, image);
+    fx::Defringe {
+        purple_amount: p("purple_amount"),
+        purple_lo: p("purple_hue_lo"),
+        purple_hi: p("purple_hue_hi"),
+        green_amount: p("green_amount"),
+        green_lo: p("green_hue_lo"),
+        green_hi: p("green_hue_hi"),
+        radius_px: p("edge_radius") / full_per_preview.max(f32::MIN_POSITIVE),
     }
 }
 
@@ -4876,7 +5004,7 @@ mod tests {
 
     #[test]
     fn bypassed_maps_pass_their_input_through_without_running_a_model() {
-        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::ColourRange, NodeKind::Transform, NodeKind::LensManual, NodeKind::Exposure] {
+        for kind in [NodeKind::DepthMap, NodeKind::NormalMap, NodeKind::AiMask, NodeKind::ColourRange, NodeKind::Transform, NodeKind::LensManual, NodeKind::Exposure] {
             let mut g = Graph::new();
             let src = g.add_node(NodeKind::Source, [0.0; 2]);
             let map = g.add_node(kind, [0.0; 2]);
@@ -6921,6 +7049,21 @@ fn normals_map(w: u32, h: u32, mut values: Vec<f32>, strength: f32, smoothing: f
 }
 
 #[cfg(test)]
+mod ai_mask_tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_ai_mask_returns_before_touching_a_model() {
+        let mut g = Graph::new();
+        let node = g.add_node(NodeKind::AiMask, [0.0; 2]);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let src = ImageBuf::new(2, 2);
+        assert!(matches!(ai_mask_node(g.node(node).unwrap(), ImageId(1), &src, &cancel), Err(EvalError::Cancelled)));
+    }
+}
+
+#[cfg(test)]
 mod normals_tests {
     use super::*;
     #[test] fn flat_and_slopes() {
@@ -7227,7 +7370,12 @@ mod lut_tests {
 #[cfg(test)]
 mod pano_tests;
 #[cfg(test)]
+mod spot_tests;
+#[cfg(test)]
 mod stabilize_tests;
+
+#[cfg(test)]
+mod defringe_tests;
 
 #[cfg(test)]
 mod colour_range_tests {
