@@ -56,6 +56,7 @@ mod layout;
 mod live_save;
 mod main_window;
 mod menu;
+mod mem_guard;
 mod open_path;
 mod metadata;
 mod meta_node;

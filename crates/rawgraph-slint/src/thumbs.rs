@@ -279,7 +279,7 @@ impl Pool {
     /// The real pool: files decoded by `rawgraph_io::load_thumbnail` behind the disk cache.
     pub fn new(cache: Option<Arc<ThumbCache>>, deliver: Deliver) -> Self {
         let decoder: Decoder = Arc::new(move |job| {
-            fetch(cache.as_deref(), &job.hash, || rawgraph_io::load_thumbnail_in(&job.path, SIZE, THUMB_SPACE).map_err(|e| e.to_string()))
+            fetch(cache.as_deref(), &job.hash, || crate::mem_guard::load_thumbnail(&job.path, SIZE, THUMB_SPACE).map_err(|e| e.to_string()))
         });
         Self::with_decoder(worker_count(), decoder, deliver)
     }
@@ -350,7 +350,7 @@ impl rawgraph_engine::ImageProvider for SmallProvider {
             return self.0.image(id);
         }
         let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
-        let loaded = rawgraph_io::load(&path, Some(SIZE)).map_err(|e| e.to_string())?;
+        let loaded = crate::mem_guard::load(&path, Some(SIZE)).map_err(|e| e.to_string())?;
         // The upright size of the file is known now (Source geometry, crops and lens math need it).
         self.0.note_full_size(id, generation, loaded.full_size);
         self.0.note_decoded_size(id, generation, SIZE, (loaded.image.width(), loaded.image.height()));

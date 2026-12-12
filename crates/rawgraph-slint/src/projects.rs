@@ -666,7 +666,7 @@ fn spawn_scan(ui: &MainWindow, todo: Vec<String>) {
             let meta = describe(&p);
             let revision = p.revision();
             let thumb = meta.preview.as_ref().and_then(|(file, hash)| {
-                thumbs::fetch(cache.as_deref(), hash, || rawgraph_io::load_thumbnail_in(file, thumbs::SIZE, thumbs::THUMB_SPACE).map_err(|e| e.to_string())).ok()
+                thumbs::fetch(cache.as_deref(), hash, || crate::mem_guard::load_thumbnail(file, thumbs::SIZE, thumbs::THUMB_SPACE).map_err(|e| e.to_string())).ok()
             });
             let _ = weak.upgrade_in_event_loop(move |ui| meta_ready(&ui, generation, id, revision, meta, thumb));
         }
