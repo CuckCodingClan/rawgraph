@@ -541,11 +541,18 @@ Image input is optional: it supplies dimensions and collection membership when c
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
-| Mode | `mode` | Manual | Manual / Auto |
-| Distortion | `distortion` | 0 | -0.5 to 0.5 |
-| Vignetting | `vignetting` | 0 | 0 to 3 EV at corner |
-| Red fringe | `ca_red` | 0 | -5 to 5 ‰ |
-| Blue fringe | `ca_blue` | 0 | -5 to 5 ‰ |
+| Mode | `mode` | Manual (new nodes: Profile for non-DNG files) | Manual / Auto (DNG) / Profile (lensfun); indices 0, 1, 2 are stable |
+| Distortion | `distortion` | 0 | -0.5 to 0.5 (Manual, Auto) |
+| Vignetting | `vignetting` | 0 | 0 to 3 EV at corner (Manual, Auto) |
+| Red fringe | `ca_red` | 0 | -5 to 5 ‰ (Manual, Auto) |
+| Blue fringe | `ca_blue` | 0 | -5 to 5 ‰ (Manual, Auto) |
+| Distortion (on) | `lf_distortion` | on | on / off (Profile) |
+| Chromatic aberration (on) | `lf_ca` | on | on / off (Profile) |
+| Vignetting (on) | `lf_vignetting` | on | on / off (Profile) |
+| Distortion amount | `lf_distortion_amount` | 100 | 0 to 200 % (Profile) |
+| Vignetting amount | `lf_vignetting_amount` | 100 | 0 to 200 % (Profile) |
+
+Profile mode looks the lens up in the bundled lensfun database from the file's metadata (see the user guide, Lens Correction) and, like Auto, needs the uncropped frame: place the node before Crop / Rotate.
 
 ### Stabilize (`Stabilize`)
 
