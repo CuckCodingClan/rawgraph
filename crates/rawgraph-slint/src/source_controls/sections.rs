@@ -1,5 +1,5 @@
 //! Node sections of the Controls column that are not parameter rows: LUT file, Layer stack, Metadata
-//! Filter text, Split by Metadata ranges, Draw brush panel, Capture EV card, Lens / Merge notes,
+//! Metadata Filter ranges, Draw brush panel, Capture EV card, Lens / Merge notes,
 //! "publish to group" and the heading of the Lift / Gamma / Gain groups. The
 //! widgets are in
 //! `ui/node_sections.slint`, their state in `ControlsState` (`ui/controls.slint`).
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rawgraph_core::{
-    layer_key, layer_settings, BrushStroke, Graph, ImageId, LutState, Measure, Mode, NamedRange, Node, NodeData, NodeId, NodeKind, LAYER_BLEND_MODES, LAYER_FIELDS, LAYER_FILTERS,
+    layer_key, layer_settings, BrushStroke, Graph, ImageId, KeyKind, LutState, Measure, Mode, NamedRange, Node, NodeData, NodeId, NodeKind, LAYER_BLEND_MODES, LAYER_FIELDS, LAYER_FILTERS,
     LAYER_FITS,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -483,14 +483,38 @@ fn strings(v: &[&str]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(v.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()))
 }
 
-fn push_split(s: &ControlsState<'_>, buf: &RangeBuf, keyword: bool) {
-    let rows = buf.rows.iter().map(|r| RangeItem { name: r.name.clone().into(), lo: r.lo.clone().into(), hi: r.hi.clone().into() }).collect();
+fn kind_code(kind: KeyKind) -> i32 {
+    match kind {
+        KeyKind::Number => 0,
+        KeyKind::Text => 1,
+        KeyKind::Choice(_) => 2,
+        KeyKind::DateTime => 3,
+        KeyKind::TimeOfDay => 4,
+    }
+}
+
+fn push_split(s: &ControlsState<'_>, buf: &RangeBuf, hint: &str) {
+    let kind = buf.kind();
+    let mask = |choices: &[u8]| choices.iter().fold(0_i32, |m, c| m | (1_i32 << u32::from(*c).min(30)));
+    let rows = buf
+        .rows
+        .iter()
+        .map(|r| {
+            let (lo_bad, hi_bad) = r.bad(kind);
+            RangeItem { name: r.name.clone().into(), lo: r.lo.clone().into(), hi: r.hi.clone().into(), lo_bad, hi_bad, mask: mask(&r.choices) }
+        })
+        .collect();
     if let Some(m) = put(s.get_split_rows(), rows) {
         s.set_split_rows(m);
     }
-    s.set_split_keyword(keyword);
+    let options: Vec<SharedString> = match kind {
+        KeyKind::Choice(o) => o.iter().map(|o| SharedString::from(*o)).collect(),
+        _ => Vec::new(),
+    };
+    s.set_split_options(ModelRc::new(VecModel::from(options)));
+    s.set_split_kind(kind_code(kind));
     s.set_split_message(buf.message.clone().unwrap_or_default().into());
-    s.set_split_hint(controls::split_hint(keyword).into());
+    s.set_split_hint(hint.into());
     s.set_split_can_add(buf.can_add());
 }
 
@@ -562,31 +586,15 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         None => s.set_lut_shown(false),
     }
 
-    match sel.filter(|_| is(NodeKind::MetadataFilter)) {
-        Some((_, n, _, image)) => {
-            let keyword = n.choice("measure", image) == Measure::Keyword as usize;
-            s.set_filter_shown(true);
-            s.set_filter_keyword(keyword);
-            s.set_filter_text(
-                match n.data(image) {
-                    Some(NodeData::Keyword(t)) => t.clone(),
-                    _ => String::new(),
-                }
-                .into(),
-            );
-            s.set_filter_hint(controls::filter_hint(keyword).into());
-        }
-        None => s.set_filter_shown(false),
-    }
-
     match sel.filter(|_| is(NodeKind::MetadataSplit)) {
         Some((_, n, id, image)) => {
-            let keyword = n.choice("measure", image) == Measure::Keyword as usize;
+            let measure_index = n.choice("measure", image);
+            let measure = Measure::from_index(measure_index).unwrap_or(Measure::Iso);
             let graph_rows = ranges_of(n, image);
             ST.with(|st| {
                 let mut st = st.borrow_mut();
-                st.ranges.sync((id.0, image.0, n.mode == Mode::Individual), &graph_rows);
-                push_split(&s, &st.ranges, keyword);
+                st.ranges.sync((id.0, image.0, n.mode == Mode::Individual, measure_index), measure.kind(), &graph_rows);
+                push_split(&s, &st.ranges, controls::split_hint(measure.kind()));
             });
             s.set_split_shown(true);
         }
@@ -941,17 +949,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
         }
     });
 
-    // Metadata Filter: the keyword text (one graph edit per commit).
-    on!(on_filter_commit, |c, ui, text| {
-        let Some(image) = c.app.image else { return };
-        let ok = node_mut(&mut c.app).filter(|n| n.kind == NodeKind::MetadataFilter).is_some_and(|n| n.set_data(image, Some(NodeData::Keyword(text.to_string()))));
-        if ok {
-            c.app.touch();
-            after_change(&ui, c);
-        }
-    });
-
-    // Split by Metadata: the range table.
+    // Metadata Filter: the range table.
     on!(on_split_edit, |c, ui, i, field, text| {
         ST.with(|st| st.borrow_mut().ranges.edit(i.max(0) as usize, field, &text));
         commit_ranges(&ui, c);

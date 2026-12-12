@@ -16,10 +16,10 @@ pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> boo
             let model = choice("source") == 0;
             (model && matches!(name, "strength" | "smoothing" | "flip_y")) || (!model && name == "detail")
         }
-        // The Keyword measure has no numeric range; the numeric measures have no keyword test.
-        NodeKind::MetadataFilter | NodeKind::MetadataSplit => {
-            let keyword = choice("measure") == Measure::Keyword as usize;
-            (keyword && matches!(name, "min" | "max" | "missing")) || (!keyword && name == "keyword_op")
+        // Only the Text keys have the contains / does not contain test; the ranges live in the node section.
+        NodeKind::MetadataSplit => {
+            let text = Measure::from_index(choice("measure")).is_some_and(|m| m.kind() == rawgraph_core::KeyKind::Text);
+            name == "keyword_op" && !text
         }
         NodeKind::Generator => generator_hidden(name, choice),
         // The sky model has one fixed input size.
@@ -253,7 +253,7 @@ impl Gestures {
 pub fn has_own_section(kind: NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::Exposure | NodeKind::Export | NodeKind::Timelapse | NodeKind::Metadata | NodeKind::SpotRemoval
+        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::Exposure | NodeKind::Export | NodeKind::Timelapse | NodeKind::Metadata | NodeKind::SpotRemoval
     )
 }
 
@@ -402,19 +402,15 @@ pub fn lut_line(describe: &str, title: Option<&str>) -> String {
 
 pub const LUT_DISPLAY_NOTE: &str = "Display mode applies the view transform on the CPU, the LUT, then its inverse.";
 
-pub fn filter_hint(keyword: bool) -> &'static str {
-    if keyword {
-        "Keeps images with a keyword that contains the text (any part of the path, upper and lower case alike), or, with \"does not contain\", images without one. Images without keywords contain nothing."
-    } else {
-        "Keeps images whose metadata value lies in the range. Images without the value follow the Missing metadata option."
-    }
-}
-
-pub fn split_hint(keyword: bool) -> &'static str {
-    if keyword {
-        "The name of a range is the keyword text to look for (upper and lower case alike, any part of the path). An image leaves through the first range it matches; the others go to Unmatched. With \"does not contain\" an image matches when it has no such keyword."
-    } else {
-        "An image leaves through the first range that contains its value; the others go to Unmatched."
+/// What the range table of a Metadata Filter says about the ranges of a key of this kind.
+pub fn split_hint(kind: rawgraph_core::KeyKind) -> &'static str {
+    use rawgraph_core::KeyKind;
+    match kind {
+        KeyKind::Number => "Each range has its own output: an image leaves through the first range that contains its value (limits included); the others go to Unmatched. A range without a name shows as Range n.",
+        KeyKind::Text => "The text of a range is looked for in the value (upper and lower case alike, any part of it). An image leaves through the first range that matches; the others go to Unmatched. With \"does not contain\" an image matches when the text is not found.",
+        KeyKind::Choice(_) => "Switch on the options a range takes. An image leaves through the first range that has its option on; the others go to Unmatched.",
+        KeyKind::DateTime => "Dates are in the camera's local time, YYYY-MM-DD HH:MM. An empty field leaves that side open. The end includes its last minute.",
+        KeyKind::TimeOfDay => "Times are HH:MM. A range that starts after its end runs through midnight (22:00 to 02:00). An empty field means the start or the end of the day.",
     }
 }
 
@@ -588,9 +584,11 @@ mod tests {
     #[test]
     fn metadata_keyword_measure_hides_the_numeric_range() {
         let keyword = with(&[("measure", Measure::Keyword as usize)]);
-        assert!(hidden(NodeKind::MetadataFilter, "min", &keyword) && !hidden(NodeKind::MetadataFilter, "keyword_op", &keyword));
+        assert!(!hidden(NodeKind::MetadataSplit, "keyword_op", &keyword) && !hidden(NodeKind::MetadataSplit, "missing", &keyword));
+        let camera = with(&[("measure", Measure::Camera as usize)]);
+        assert!(!hidden(NodeKind::MetadataSplit, "keyword_op", &camera), "every text key has the test");
         let iso = with(&[("measure", Measure::Iso as usize)]);
-        assert!(!hidden(NodeKind::MetadataSplit, "max", &iso) && hidden(NodeKind::MetadataSplit, "keyword_op", &iso));
+        assert!(hidden(NodeKind::MetadataSplit, "keyword_op", &iso) && !hidden(NodeKind::MetadataSplit, "measure", &iso));
     }
 
     #[test]
@@ -783,8 +781,10 @@ mod tests {
         assert_eq!(lut_line("3D 33", Some(" Warm ")), "3D 33 \u{2013} Warm");
         assert_eq!(lut_line("1D 1024", None), "1D 1024");
         assert_eq!(lut_line("1D 1024", Some("  ")), "1D 1024");
-        assert_ne!(filter_hint(true), filter_hint(false));
-        assert_ne!(split_hint(true), split_hint(false));
+        use rawgraph_core::KeyKind;
+        let kinds = [KeyKind::Number, KeyKind::Text, KeyKind::Choice(&["a"]), KeyKind::DateTime, KeyKind::TimeOfDay];
+        let hints: std::collections::HashSet<&str> = kinds.iter().map(|k| split_hint(*k)).collect();
+        assert_eq!(hints.len(), kinds.len(), "one hint per kind of key");
         assert_eq!(stroke_count_text(1), "1 stroke");
         assert_eq!(stroke_count_text(3), "3 strokes");
     }

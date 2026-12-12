@@ -61,7 +61,23 @@ size. Zooming in past the preview still loads more detail.
 
 In **Lanes** style, dragging in the plot selects a box, a time (or value) range across a range of lanes, and filters the gallery to the images inside it; a click selects one bin in one lane, and in **Stacked** style a drag still selects only the range.
 
-## Metadata node
+## Metadata Filter node
+
+Add Node -> Collection -> **Metadata Filter** sorts the images that reach it by one piece of metadata. It replaces the old *Metadata Filter* and *Split by Metadata* nodes (older projects are converted when they open: a filter becomes a filter with one range, with the same result, see the node reference for the one case that differs).
+
+1. Pick the **Key** in Controls: camera, lens, focal length (real and 35 mm equivalent), ISO, shutter time, aperture, exposure compensation, EV100, flash, exposure program / mode, metering mode, capture date / time, time of day, rating, pick / reject flag, colour label, keywords, file name, folder, RAW or rendered file, portrait / landscape / square, white balance mode, as-shot colour temperature, body and lens serial numbers, GPS position yes / no.
+2. Add **ranges** (up to 12). What a range looks like depends on the key:
+   - numbers: *Min* and *Max* (limits included);
+   - text keys (camera, lens, file name, folder, serials, keywords): the text to look for, any part of the value, upper and lower case alike; **Text test** chooses *contains* or *does not contain*;
+   - choice keys (flag, colour label, file type, orientation, exposure / metering / white balance mode, GPS): switch on the options the range takes;
+   - capture date / time: *From* and *To* as `YYYY-MM-DD HH:MM` in the camera's local time; an empty field leaves that side open, and the end includes its last minute;
+   - time of day: *From* and *To* as `HH:MM`; a range that starts after its end runs through midnight (22:00 to 02:00).
+   A field that cannot be read turns red and the stored value stays.
+3. Every range has its **own output** (named like the range, or *Range n*), and the **Unmatched** output carries everything that falls in no range. An image leaves through the first range that matches. **Missing metadata** decides what happens to images that do not have the value: *Unmatched* or *Exclude* (on no output).
+
+For a plain filter use one range and connect its output; connect Unmatched to get the rest.
+
+## Metadata Edit node
 
 Export metadata (artist, copyright, description, the camera / exposure / date / GPS / software choices) moved from the Export node to the **Metadata** node (Input/Output). Put it between your edits and the Export. Its Controls card lists the selected photo’s EXIF, IPTC and XMP fields. Per field you can:
 
@@ -229,7 +245,7 @@ image and keyword, see [project file format](project-format.md)) and never writt
   renaming into an existing keyword merges them) or removes only that level.
 - **Filter.** The *Keywords* button in the filmstrip header filters the list by keywords: any or all of the
   checked keywords (a parent finds its children), or only images without keywords.
-- **Graph.** Metadata Filter and Split by Metadata have the measure *Keyword* with the tests *contains* /
+- **Graph.** The Metadata Filter node has the key *Keyword* with the tests *contains* /
   *does not contain* (see [node reference](node_structure.md)).
 - **XMP import** (File > Import ratings and keywords from XMP) reads `dc:subject` and
   `lr:hierarchicalSubject` from sidecars and embedded packets and adds them to the images (*Merge keywords*,

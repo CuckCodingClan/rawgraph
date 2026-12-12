@@ -11,7 +11,7 @@ import { CapturePanel, CaptureState } from "capture.slint";
 import { VcamPanel, VcamState } from "vcam.slint";
 import { IconButton, RgIcon, Icons } from "widgets.slint";
 import { SpotCard, SpotState } from "spot.slint";
-import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, FilterCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, WbCard, LayerItem, RangeItem, InfoRow } from "node_sections.slint";
+import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, WbCard, LayerItem, RangeItem, InfoRow } from "node_sections.slint";
 import { ExportCard, ExportNodesState } from "export_nodes.slint";
 import { TimelapseCard, TimelapseState } from "timelapse.slint";
 import { MetaNodeCard, MetaNodeState } from "meta_node.slint";
@@ -67,14 +67,9 @@ export global ControlsState {
     callback stab-restart();
     callback stab-cancel();
     // Metadata Filter node.
-    in property <bool> filter-shown;
-    in property <bool> filter-keyword;
-    in property <string> filter-text;
-    in property <string> filter-hint;
-    callback filter-commit(string);
-    // Split by Metadata node.
     in property <bool> split-shown;
-    in property <bool> split-keyword;
+    in property <int> split-kind;
+    in property <[string]> split-options;
     in property <[RangeItem]> split-rows;
     in property <string> split-message;
     in property <string> split-hint;
@@ -624,14 +619,9 @@ export component Controls inherits Rectangle {
                     ev-text(t) => { ControlsState.capture-ev-text(t); }
                     gesture(g) => { root.gesture(g); }
                 }
-                if ControlsState.filter-shown: FilterCard {
-                    keyword: ControlsState.filter-keyword;
-                    text: ControlsState.filter-text;
-                    hint: ControlsState.filter-hint;
-                    committed(t) => { ControlsState.filter-commit(t); }
-                }
                 if ControlsState.split-shown: SplitCard {
-                    keyword: ControlsState.split-keyword;
+                    kind: ControlsState.split-kind;
+                    options: ControlsState.split-options;
                     rows: ControlsState.split-rows;
                     message: ControlsState.split-message;
                     hint: ControlsState.split-hint;

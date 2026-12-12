@@ -27,7 +27,7 @@ fn membership_graph(graph: &Graph) -> serde_json::Value {
         for n in graph.nodes() {
             if let Some(object) = nodes.get_mut(&n.id.0.to_string()).and_then(serde_json::Value::as_object_mut) {
                 object.remove("pos");
-                if !matches!(n.kind, NodeKind::Source | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Group | NodeKind::Layer) {
+                if !matches!(n.kind, NodeKind::Source | NodeKind::MetadataSplit | NodeKind::Merge | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Group | NodeKind::Layer) {
                     for field in ["all", "individual", "data", "individual_data", "mode"] { object.remove(field); }
                 }
             }
@@ -125,12 +125,12 @@ mod tests {
         ]);
         let mut graph = Graph::new();
         let source = graph.add_node(NodeKind::Source, [0.0, 0.0]);
-        let filter = graph.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        let filter = graph.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         let output = graph.add_node(NodeKind::Output, [0.0, 0.0]);
         let empty = graph.add_node(NodeKind::Exposure, [0.0, 0.0]);
         graph.connect(source, filter, 0).unwrap();
-        graph.connect(filter, output, 0).unwrap();
-        graph.node_mut(filter).unwrap().set_param("max", ImageId(0), 400.0);
+        graph.connect_ports(filter, 0, output, 0).unwrap();
+        graph.node_mut(filter).unwrap().set_data(ImageId(0), Some(rawgraph_core::NodeData::Ranges(vec![rawgraph_core::NamedRange::number("low", 0.0, 400.0)])));
         let expected = HashSet::from([ids[0]]);
         assert_eq!(collection_members(&graph, &ids, &captures, output), expected);
         assert!(collection_members(&graph, &ids, &captures, empty).is_empty());
@@ -151,12 +151,12 @@ mod tests {
     fn membership_key_ignores_pixel_edits_but_not_filters() {
         let mut graph = Graph::new();
         let exposure = graph.add_node(NodeKind::Exposure, [1.0, 2.0]);
-        let filter = graph.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        let filter = graph.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         let original = membership_graph(&graph);
         graph.node_mut(exposure).unwrap().set_param("exposure", ImageId(0), 2.0);
         graph.node_mut(exposure).unwrap().pos = [50.0, 30.0];
         assert_eq!(membership_graph(&graph), original);
-        graph.node_mut(filter).unwrap().set_param("max", ImageId(0), 400.0);
+        graph.node_mut(filter).unwrap().set_param("measure", ImageId(0), 3.0);
         assert_ne!(membership_graph(&graph), original);
     }
 

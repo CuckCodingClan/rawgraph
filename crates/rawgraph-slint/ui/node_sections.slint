@@ -14,8 +14,8 @@ import { ViewerState } from "viewer_overlay.slint";
 
 // Layer stack row (src/node_sections.rs). `pos` is the layer's position (0 is the bottom).
 export struct LayerItem { pos: int, title: string, active: bool, blend: int, fit: int, filter: int, opacity: float, opacity-text: string, modified: bool, bottom: bool, removable: bool }
-// Split by Metadata range row; lo/hi are the text of the minimum / maximum.
-export struct RangeItem { name: string, lo: string, hi: string }
+// Metadata Filter range row: lo / hi are the text of the minimum / maximum (or from / to); mask has a bit per option picked.
+export struct RangeItem { name: string, lo: string, hi: string, lo-bad: bool, hi-bad: bool, mask: int }
 // Key / value line of the capture info card.
 export struct InfoRow { key: string, value: string }
 
@@ -383,34 +383,17 @@ export component StabilizeCard inherits Rectangle {
     }
 }
 
-// Metadata Filter: the keyword text (Keyword measure only) and what the node keeps.
-export component FilterCard inherits Rectangle {
-    in property <bool> keyword;
-    in property <string> text;
-    in property <string> hint;
-    callback committed(string);
-    background: Theme.bg;
-    border-radius: 0.3rem;
-    VerticalLayout {
-        padding: 0.5rem;
-        spacing: 0.25rem;
-        if root.keyword: Text { text: "Keyword"; color: Theme.text; font-size: 0.95rem; }
-        if root.keyword: CommitEdit {
-            text: root.text;
-            placeholder: "keyword to look for (empty: any keyword)";
-            committed(t) => { root.committed(t); }
-        }
-        Text { text: root.hint; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
-    }
-}
-
-// Split by Metadata: the named ranges (or keywords).
+// Metadata Filter: the ranges of the key. `kind`: 0 number (min / max), 1 text (the name is the text to
+// look for), 2 choice (a toggle per option), 3 date-time and 4 time of day (two text fields; a field that
+// cannot be read is shown red and the old value stays).
 export component SplitCard inherits Rectangle {
-    in property <bool> keyword;
+    in property <int> kind;
     in property <[RangeItem]> rows;
+    in property <[string]> options;
     in property <string> message;
     in property <string> hint;
     in property <bool> can-add;
+    // Row, field (0 name / text, 1 low, 2 high, 3 option number toggled), text.
     callback edit(int, int, string);
     callback add;
     callback remove(int);
@@ -419,7 +402,7 @@ export component SplitCard inherits Rectangle {
     VerticalLayout {
         padding: 0.5rem;
         spacing: 0.3rem;
-        Text { text: root.keyword ? "Keywords" : "Ranges"; color: Theme.text; font-size: 1rem; font-weight: 700; }
+        Text { text: "Ranges"; color: Theme.text; font-size: 1rem; font-weight: 700; }
         Text { text: root.hint; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
         for r[i] in root.rows: VerticalLayout {
             spacing: 0.15rem;
@@ -428,22 +411,48 @@ export component SplitCard inherits Rectangle {
                 CommitEdit {
                     horizontal-stretch: 1;
                     text: r.name;
-                    placeholder: root.keyword ? "Keyword" : "Name";
+                    placeholder: root.kind == 1 ? "Text to look for" : "Name (optional)";
                     committed(t) => { root.edit(i, 0, t); }
                 }
                 DeleteButton { clicked => { root.remove(i); } }
             }
-            if !root.keyword: HorizontalLayout {
+            if root.kind == 0 || root.kind == 3 || root.kind == 4: HorizontalLayout {
                 spacing: 0.3rem;
-                Text { text: "Min"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
-                CommitEdit { horizontal-stretch: 1; text: r.lo; committed(t) => { root.edit(i, 1, t); } }
-                Text { text: "Max"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
-                CommitEdit { horizontal-stretch: 1; text: r.hi; committed(t) => { root.edit(i, 2, t); } }
+                Text { text: root.kind == 0 ? "Min" : "From"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 1.8rem;
+                    border-width: r.lo-bad ? 1px : 0px;
+                    border-color: Theme.warn;
+                    border-radius: 0.25rem;
+                    CommitEdit { width: parent.width; text: r.lo; placeholder: root.kind == 3 ? "YYYY-MM-DD HH:MM" : root.kind == 4 ? "HH:MM" : ""; committed(t) => { root.edit(i, 1, t); } }
+                }
+                Text { text: root.kind == 0 ? "Max" : "To"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 1.8rem;
+                    border-width: r.hi-bad ? 1px : 0px;
+                    border-color: Theme.warn;
+                    border-radius: 0.25rem;
+                    CommitEdit { width: parent.width; text: r.hi; placeholder: root.kind == 3 ? "YYYY-MM-DD HH:MM" : root.kind == 4 ? "HH:MM" : ""; committed(t) => { root.edit(i, 2, t); } }
+                }
+            }
+            // Slint has no wrapping row: one toggle button per option, stacked (at most 9 options).
+            if root.kind == 2: VerticalLayout {
+                spacing: 0.15rem;
+                for o[k] in root.options: HorizontalLayout {
+                    alignment: start;
+                    TextButton {
+                        text: o;
+                        on: Math.mod(Math.floor(r.mask / Math.pow(2, k)), 2) == 1;
+                        clicked => { root.edit(i, 3, "\{k}"); }
+                    }
+                }
             }
         }
         HorizontalLayout {
             alignment: start;
-            TextButton { text: root.keyword ? "Add keyword" : "Add range"; enabled: root.can-add; clicked => { root.add(); } }
+            TextButton { text: "Add range"; enabled: root.can-add; clicked => { root.add(); } }
         }
         if root.message != "": Text { text: root.message; color: Theme.warn; font-size: 0.85rem; wrap: word-wrap; }
     }

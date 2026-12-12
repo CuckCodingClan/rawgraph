@@ -12,7 +12,7 @@ The read-only [Metadata panel](user-guide.md#metadata-panel) follows the Primary
 
 - **Rename:** Right-click a node and choose Rename…, press F2, or double-click its title strip. Enter commits; Escape cancels. Names are trimmed, at most 80 characters, and an empty name resets the default. Group names remain their group labels; double-click the group body to open it.
 - **All / Individual:** One shared setting set, or per-image overrides that inherit shared values when unset. These are distinct from a node’s own mode selector.
-- **Ports:** All fixed ports carry `Images` collections. Merge and Layer have multiple collection inputs; Split by Metadata has multiple collection outputs.
+- **Ports:** All fixed ports carry `Images` collections. Merge and Layer have multiple collection inputs; Metadata Filter has multiple collection outputs.
 - **Add Input:** Use the inset blue **+** tab at the left of the title bar. Each exposed input sits on the left edge beside its parameter name and value, which remain visible even at the default value. A scalar control reads clamped linear ACEScg luminance and scales the slider's effect per pixel (black = no effect / neutral value, white = the slider value). Filter Direction instead reads encoded XY in R/G. The matching image is used, otherwise a single-image output applies to every photo; a disjoint multi-image output is ignored. Controls do not join the main collection and a disconnected control leaves its slider in charge.
 - **Bypass (Ctrl+D or right-click → Disable):** every node. A bypassed node passes its first connected image input to every output unchanged (Merge and Layer: the first connected input; Split: everything on every output). A node without an image input (Source, an unconnected generator) and Export are muted: they output or write nothing. Bypassing a group bypasses every node inside it. Undoable; settings are kept.
 - **Image inputs (Add Input):** implemented on Exposure (`ev`), Contrast (`amount`), Tone (all four), Presence (`vibrance`, `amount`), Sharpen (`amount`) and Filter (`radius`, `direction`).
@@ -33,22 +33,6 @@ A structural node, not part of the add-node menu: Ctrl+G turns selected nodes in
 
 ## Collection
 
-### Metadata Filter (`MetadataFilter`)
-
-- **Inputs:** Images: Images (required)
-- **Outputs:** Images: Images
-
-| Setting | Key | Default | Range or choices |
-| --- | --- | --- | --- |
-| Measure | `measure` | ISO | ISO / Shutter time (s) / Aperture (f) / EV100 / Flash / Keyword |
-| Minimum | `min` | 0 | -100 to 1000000 (log scale) |
-| Maximum | `max` | 1000000 | -100 to 1000000 (log scale) |
-| Invert | `invert` | Off | Off / On |
-| Missing metadata | `missing` | Exclude | Exclude / Include |
-| Keyword test | `keyword_op` | contains | contains / does not contain |
-
-**Keyword measure** (stored choice 5, appended; the numeric measures are unchanged). The text to look for is the structured setting `Keyword` (a string, up to 1024 characters, empty = any keyword). An image matches "contains" when one of its keywords contains the text, case-insensitively and in any part of the path (`rom` finds `Travel|Italy|Rome`); "does not contain" is the opposite, so an image without keywords matches it. Minimum, maximum and Missing metadata do not apply to the Keyword measure (an image without keywords is not "missing": it contains nothing); Invert still flips the result. Controls hides the settings that do not apply. Older files have no `keyword_op` and no text: they read as "contains" and empty.
-
 ### Merge (`Merge`)
 
 - **Inputs:** A: Images (optional); B: Images (optional); C: Images (optional); D: Images (optional)
@@ -58,21 +42,31 @@ A structural node, not part of the add-node menu: Ctrl+G turns selected nodes in
 | --- | --- | --- | --- |
 | Same file name | `collision` | Keep both | Keep both / First input wins / Last input wins |
 
-### Split by Metadata (`MetadataSplit`)
+### Metadata Filter (`MetadataSplit`)
 
-Up to six editable named ranges (name, min, max); range names label their output ports. Unmatched has its own output. With the Keyword measure every range is a keyword test instead: the name is the text to look for (min and max are ignored), an image leaves through the first range whose test it passes, all others through Unmatched.
+The one filter node (the former Metadata Filter and Split by Metadata, merged in project format 10). One **key** per node; up to 12 editable **ranges**, each with its own output, plus **Unmatched**. An image leaves through the first range that matches its value (an unnamed range keeps the label *Range n*, a named one shows its name); everything else leaves through Unmatched. One range with the Range 1 output is what the old Metadata Filter did; Unmatched is what its Invert did.
 
 - **Inputs:** Images: Images (required)
-- **Outputs:** Range 1: Images; Range 2: Images; Range 3: Images; Range 4: Images; Range 5: Images; Range 6: Images; Unmatched: Images
-- **Structured settings:** `Ranges`
+- **Outputs:** Range 1 ... Range 12: Images; Unmatched: Images (port 12; it was port 6 before format 10). The graph shows the ranges that exist (and any range port that has a wire).
+- **Structured settings:** `Ranges` (a list of `name`, `min`, `max`, `choices`, `from`, `to`; the new fields are skipped when empty)
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
-| Measure | `measure` | ISO | ISO / Shutter time (s) / Aperture (f) / EV100 / Flash / Keyword |
+| Key | `measure` | ISO | see below (stored index; the first six never changed) |
 | Missing metadata | `missing` | Unmatched | Unmatched / Exclude |
-| Keyword test | `keyword_op` | contains | contains / does not contain |
+| Text test | `keyword_op` | contains | contains / does not contain (Text keys only) |
 
-With the Keyword measure the ranges are tested as described under Metadata Filter ("contains" / "does not contain" applied to each range name); Missing metadata does not apply (an image without keywords simply fails "contains" and passes "does not contain").
+| Kind | Keys (stored index) | A range is |
+| --- | --- | --- |
+| Number | ISO (0), Shutter time (1), Aperture (2), EV100 (3), Flash (4), Focal length (8), Focal length 35 mm eq. (9), Exposure compensation (10), Rating (13), As-shot white balance in K (26) | `min..=max`, limits included |
+| Text | Keyword (5), Camera (6), Lens (7), File name (18), Folder (19), Body serial (20), Lens serial (21) | the range **name** is the text to look for: case-insensitive "contains" (Keyword: any part of the path, `rom` finds `Travel|Italy|Rome`); with "does not contain" the test is inverted |
+| Choice | Pick / reject flag (14), Colour label (15), File type RAW / rendered (16), Orientation landscape / portrait / square (17), Exposure mode (22), Exposure program (23), Metering mode (24), White balance mode (25), GPS position (27) | a set of options (`choices`, option indices 0 to 31) |
+| Date-time | Capture date / time (11) | `from..=to` in Unix milliseconds on the camera-local timeline; an open side is `null` |
+| Time of day | Time of day (12) | `from..=to` in minutes since midnight; `from > to` wraps midnight (22:00 to 02:00) |
+
+Missing metadata: an image without a value for the key (no ISO, no GPS check done, ...) goes to Unmatched or, with *Exclude*, to no output. Rating, flag and colour label always have a value; the Keyword key has no missing value (an image without keywords contains nothing). Orientation is the stored size turned by the EXIF orientation (5 to 8 swap width and height). Capture time and time of day use the time as the provider reports it (a time correction of a Metadata Edit node is not applied).
+
+**Migration (format 9 -> 10).** An old Metadata Filter becomes this node with one range `[min, max]` (the keyword text becomes the range name; the measure and `keyword_op` are kept) and its wires are moved: not inverted: Range 1; inverted: Unmatched. *Missing metadata*: Exclude stays Exclude; inverted + Include becomes Unmatched (exact: outside the range plus the missing values); **not inverted + Include cannot be kept** (a range cannot carry missing values), it becomes Exclude and the migration reports it. Per-image values become per-image ranges; a per-image Invert that differs from the node-wide one is dropped (reported). An old Split keeps its ranges; its Unmatched wires, group output ports and output aliases move from port 6 to 12 (aliases from 7 to 13). Published controls of the removed `min`, `max`, `invert`, `missing` of a Filter are dropped.
 
 ### HDR Merge (`HdrMerge`)
 

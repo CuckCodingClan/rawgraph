@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use rawgraph_core::graph::{SPLIT_RANGES, SPLIT_UNMATCHED_PORT};
 use rawgraph_core::{export_spec, Edge, End, Graph, GroupDef, ImageId, Mode, NodeId, NodeKind, ParamKind, ParamSpec, PortType, Subgraph};
 
 use crate::graph_input::{Interaction, Selection};
@@ -226,32 +227,34 @@ fn limit_rows(mut fixed: Vec<BoxRow>, other: Vec<BoxRow>) -> Vec<BoxRow> {
     fixed
 }
 
-/// Rows of a Metadata Filter: the measure with its range (or the keyword test) and a note line.
+/// Rows of a Metadata Filter: the key, then one line per range (what it tests, by the key's kind).
 fn metadata_rows(n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
+    use crate::source_controls::ranges_logic::{datetime_range_text, time_range_text};
+    use rawgraph_core::{KeyKind, Measure};
     let own = own_values(n, image);
-    let measure = n.choice("measure", image);
-    if measure == rawgraph_core::Measure::Keyword as usize {
-        let text = match n.data(image) {
-            Some(rawgraph_core::NodeData::Keyword(t)) if !t.is_empty() => format!("\"{t}\""),
-            _ => "any keyword".to_owned(),
-        };
-        let op = ["contains", "does not contain"].get(n.choice("keyword_op", image)).copied().unwrap_or("contains");
-        let mut rows = vec![BoxRow::new("Keyword", format!("{op} {text}"), own)];
-        if n.toggle("invert", image) {
-            rows.push(BoxRow::new("", "inverted", own));
-        }
-        return rows;
-    }
-    let name = ["ISO", "Shutter", "Aperture", "EV100", "Flash"].get(measure).copied().unwrap_or("Value");
-    let (lo, hi) = (n.param("min", image), n.param("max", image));
-    let lo_t = if lo <= 0.0 { "0".to_owned() } else { compact(lo) };
-    let hi_t = if hi >= 1_000_000.0 { "max".to_owned() } else { compact(hi) };
-    let mut note = Vec::new();
-    if n.toggle("invert", image) {
-        note.push("inverted");
-    }
-    note.push(if n.choice("missing", image) == 1 { "missing: include" } else { "missing: exclude" });
-    vec![BoxRow::new(name, format!("{lo_t} \u{2026} {hi_t}"), own), BoxRow::new("", note.join(", "), own)]
+    let measure = Measure::from_index(n.choice("measure", image)).unwrap_or(Measure::Iso);
+    let ranges: &[rawgraph_core::NamedRange] = match n.data(image) {
+        Some(rawgraph_core::NodeData::Ranges(r)) => r,
+        _ => &[],
+    };
+    let head = vec![BoxRow::new("Key", measure.label(), own)];
+    let text_op = if n.choice("keyword_op", image) == 1 { "not " } else { "" };
+    let lines = ranges
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let title = if r.name.is_empty() || measure.kind() == KeyKind::Text { format!("Range {}", i + 1) } else { r.name.clone() };
+            let value = match measure.kind() {
+                KeyKind::Number => format!("{} \u{2026} {}", compact(r.min), compact(r.max)),
+                KeyKind::Text => format!("{text_op}\"{}\"", r.name),
+                KeyKind::Choice(options) => r.choices.iter().filter_map(|c| options.get(usize::from(*c)).copied()).collect::<Vec<_>>().join(", "),
+                KeyKind::DateTime => datetime_range_text(r),
+                KeyKind::TimeOfDay => time_range_text(r),
+            };
+            BoxRow::new(title, value, own)
+        })
+        .collect();
+    limit_rows(head, lines)
 }
 
 /// Rows of Lift / Gamma / Gain: one per group that is not neutral ("m+0.20 r+0.10").
@@ -280,7 +283,7 @@ fn wheels_rows(n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
 /// default value), then the settings that differ from their defaults, at most [`MAX_BOX_ROWS`] in all.
 pub fn param_rows(n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
     match n.kind {
-        NodeKind::MetadataFilter => return metadata_rows(n, image),
+        NodeKind::MetadataSplit => return metadata_rows(n, image),
         NodeKind::ColorWheels => return limit_rows(Vec::new(), wheels_rows(n, image)),
         _ => {}
     }
@@ -565,7 +568,10 @@ fn port_labels(n: &rawgraph_core::Node) -> (Vec<String>, Vec<String>) {
 /// the number of port rows. Built-in inputs take the port rows from the top; exposed inputs sit on the
 /// parameter rows (they are the first rows, see [`param_rows`]); outputs, built-in then aliases, take
 /// the port rows (a removed alias leaves no gap).
-fn port_layout(n: &rawgraph_core::Node) -> (Vec<Option<f32>>, Vec<Option<f32>>, usize) {
+///
+/// `ranges` is the number of range outputs a Metadata Filter shows (`None`: every built-in output is shown):
+/// the range ports past it are hidden and Unmatched moves up under the last shown range.
+fn port_layout(n: &rawgraph_core::Node, ranges: Option<usize>) -> (Vec<Option<f32>>, Vec<Option<f32>>, usize) {
     if let Some(g) = n.group() {
         let rows = g.inputs.len().max(g.outputs.len()).max(1);
         return ((0..g.inputs.len()).map(|i| Some(port_row_y(i))).collect(), (0..g.outputs.len()).map(|i| Some(port_row_y(i))).collect(), rows);
@@ -573,6 +579,16 @@ fn port_layout(n: &rawgraph_core::Node) -> (Vec<Option<f32>>, Vec<Option<f32>>, 
     let builtin_in = n.builtin_input_len();
     let mut outs: Vec<Option<f32>> = (0..n.kind.outputs().len()).map(|i| Some(port_row_y(i))).collect();
     let mut row = outs.len();
+    if let Some(k) = ranges.filter(|k| *k < SPLIT_RANGES) {
+        for (i, y) in outs.iter_mut().enumerate() {
+            *y = match i {
+                i if i < k => Some(port_row_y(i)),
+                SPLIT_UNMATCHED_PORT => Some(port_row_y(k)),
+                _ => None,
+            };
+        }
+        row = k + 1;
+    }
     for e in n.exposed_outputs() {
         outs.push(e.as_ref().map(|_| {
             row += 1;
@@ -809,6 +825,16 @@ pub struct Geometry {
     pub wires: Vec<WireGeom>,
 }
 
+/// Range outputs a Metadata Filter shows: its ranges (at least one) and every range port that has a wire.
+fn shown_ranges(graph: &Graph, id: NodeId, n: &rawgraph_core::Node, image: ImageId) -> usize {
+    let defined = match n.data(image) {
+        Some(rawgraph_core::NodeData::Ranges(r)) => r.len(),
+        _ => 0,
+    };
+    let wired = graph.edges().iter().filter(|e| e.from == id && e.from_port < SPLIT_RANGES).map(|e| e.from_port + 1).max().unwrap_or(0);
+    defined.max(wired).max(1).min(SPLIT_RANGES)
+}
+
 fn node_geom(graph: &Graph, id: NodeId, image: ImageId, issues: &HashMap<NodeId, String>) -> Option<NodeGeom> {
     let n = graph.node(id)?;
     let role = match n.kind {
@@ -818,8 +844,15 @@ fn node_geom(graph: &Graph, id: NodeId, image: ImageId, issues: &HashMap<NodeId,
         _ => Role::Normal,
     };
     let accent = n.group().and_then(|d| d.color).unwrap_or_else(|| kind_accent(n.kind));
-    let (in_labels, out_labels) = port_labels(n);
-    let (in_y, out_y, port_rows) = port_layout(n);
+    let (in_labels, mut out_labels) = port_labels(n);
+    let ranges = (n.kind == NodeKind::MetadataSplit).then(|| shown_ranges(graph, id, n, image));
+    if ranges.is_some() {
+        // A range output carries the name of its range.
+        for (port, label) in out_labels.iter_mut().enumerate().take(SPLIT_UNMATCHED_PORT) {
+            *label = graph.output_label(id, port, image);
+        }
+    }
+    let (in_y, out_y, port_rows) = port_layout(n, ranges);
     let plain = n.group().is_none();
     // Inside a group the inner node's mode is edited through the group: no badge (as in egui).
     let mode = (plain && graph.parent_of(id).is_none() && !n.kind.params().is_empty()).then_some(n.mode);
