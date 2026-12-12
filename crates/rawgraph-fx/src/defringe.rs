@@ -186,9 +186,11 @@ pub fn defringe(img: &ImageBuf, p: &Defringe) -> ImageBuf {
         if e <= 0.0 {
             return;
         }
-        let k = strength(p, [px[0], px[1], px[2]], e);
+        let rgb = [px[0], px[1], px[2]];
+        let k = strength(p, rgb, e);
         if k > 0.0 {
-            px[..3].copy_from_slice(&chroma_reduce([px[0], px[1], px[2]], k));
+            let out = chroma_reduce(rgb, k);
+            px[..3].copy_from_slice(&out);
         }
     });
     out
