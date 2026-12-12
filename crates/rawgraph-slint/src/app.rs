@@ -535,7 +535,7 @@ impl App {
     /// `None` without a project. `f` must not call `with_catalog` again (a nested call starts fresh).
     pub fn with_catalog<R>(&self, f: impl FnOnce(&Catalog) -> R) -> Option<R> {
         let p = self.project.as_ref()?;
-        let capture = |id: ImageId| p.image(id).map(|e| e.capture.clone());
+        let capture = |id: ImageId| p.image(id).map(|e| e.lookup_capture());
         let Ok(mut slot) = self.queries.try_borrow_mut() else {
             let ids: Vec<ImageId> = p.images().iter().map(|e| e.id).collect();
             return Some(f(&Catalog { images: &ids, capture: &capture, memo: None }));

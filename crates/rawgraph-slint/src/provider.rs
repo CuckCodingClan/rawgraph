@@ -331,15 +331,7 @@ impl Provider {
             if let Ok(mut d) = self.decoded_sizes.write() {
                 d.retain(|(id, _), _| same.contains(id));
             }
-            *p = images
-                .iter()
-                .map(|e| {
-                    let mut c = e.capture.clone();
-                    c.keywords = e.keywords.clone();
-                    c.path = Some(e.path.to_string_lossy().into_owned());
-                    (e.id, e.path.clone(), c)
-                })
-                .collect();
+            *p = images.iter().map(|e| (e.id, e.path.clone(), e.lookup_capture())).collect();
         }
         if let Ok(mut c) = self.cache.lock() {
             c.clear();
@@ -358,16 +350,14 @@ impl Provider {
         if let Ok(mut p) = self.paths.write() {
             for slot in p.iter_mut() {
                 if let Some(e) = fresh.get(&slot.0) {
-                    let mut c = e.capture.clone();
-                    c.keywords = e.keywords.clone();
-                    c.path = Some(e.path.to_string_lossy().into_owned());
-                    slot.2 = c;
+                    slot.2 = e.lookup_capture();
                 }
             }
         }
     }
 
-    /// Keywords of these images changed (the graph's Metadata nodes read them from the capture).
+    /// Keywords of these images changed (the graph's Metadata nodes read them from the capture); their
+    /// rating, flag and label are taken over too (an XMP import changes all of them at once).
     /// Bumps the revision so cached evaluations that read the keywords are recomputed.
     pub fn set_keywords<'a>(&self, images: impl IntoIterator<Item = &'a ImageEntry>) {
         self.file_rev.fetch_add(1, Ordering::Relaxed);
@@ -375,9 +365,33 @@ impl Provider {
             for e in images {
                 if let Some(slot) = p.iter_mut().find(|s| s.0 == e.id) {
                     slot.2.keywords = e.keywords.clone();
+                    e.fill_library_state(&mut slot.2);
                 }
             }
         }
+    }
+
+    /// Rating, flag or colour label of these images changed (a gallery edit): the lookup copy
+    /// (`capture().rating / flag / color_label`) follows. Returns how many images really changed.
+    /// The revision moves (cached evaluations that filter on the state are recomputed) only when
+    /// `bump` is set and something changed: a project without any node that reads the state passes
+    /// `false`, so culling with the number keys does not throw away the viewer's renders.
+    pub fn set_library_state<'a>(&self, images: impl IntoIterator<Item = &'a ImageEntry>, bump: bool) -> usize {
+        let mut changed = 0;
+        if let Ok(mut p) = self.paths.write() {
+            for e in images {
+                let Some(slot) = p.iter_mut().find(|s| s.0 == e.id) else { continue };
+                let before = (slot.2.rating, slot.2.flag, slot.2.color_label);
+                e.fill_library_state(&mut slot.2);
+                if before != (slot.2.rating, slot.2.flag, slot.2.color_label) {
+                    changed += 1;
+                }
+            }
+        }
+        if bump && changed > 0 {
+            self.file_rev.fetch_add(1, Ordering::Relaxed);
+        }
+        changed
     }
 
     /// How many project images the renderer knows (a mismatch with the project means a stale list).
@@ -697,6 +711,58 @@ mod tests {
         let _ = BackgroundProvider(&provider).image(ImageId(7));
         assert_eq!(provider.cache_counts(), (1, 1), "background lookups are not the viewer's");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn entry(id: u64) -> ImageEntry {
+        ImageEntry {
+            id: ImageId(id),
+            uuid: format!("{id:032x}"),
+            path: PathBuf::from(format!("/photos/{id}.jpg")),
+            content_hash: String::new(),
+            file_size: 0,
+            modified_unix_ms: None,
+            capture: CaptureInfo::default(),
+            rating: 0,
+            flag: rawgraph_project::Flag::None,
+            color_label: None,
+            keywords: Vec::new(),
+            missing: false,
+        }
+    }
+
+    #[test]
+    fn library_state_is_in_the_capture_and_follows_edits() {
+        use rawgraph_project::{ColorLabel, Flag};
+        let mut images = vec![entry(1), entry(2)];
+        images[0].rating = 4;
+        images[0].flag = Flag::Pick;
+        images[0].color_label = Some(ColorLabel::Blue);
+        let provider = Provider::default();
+        provider.set_images(&images);
+        let state = |id: u64| provider.capture(ImageId(id)).map(|c| (c.rating, c.flag, c.color_label));
+        assert_eq!((state(1), state(2)), (Some((4, 1, 4)), Some((0, 0, 0))));
+        // A gallery edit: the copy follows, the revision moves only when asked and something changed.
+        images[1].rating = 5;
+        images[1].flag = Flag::Reject;
+        images[1].color_label = Some(ColorLabel::Purple);
+        let rev = provider.file_revision();
+        assert_eq!(provider.set_library_state(images.iter().skip(1), false), 1);
+        assert_eq!(state(2), Some((5, 2, 5)));
+        assert_eq!(provider.file_revision(), rev, "no filter reads it: the renders stay valid");
+        assert_eq!(provider.set_library_state(images.iter(), true), 0, "nothing changed");
+        assert_eq!(provider.file_revision(), rev);
+        images[0].rating = 0;
+        assert_eq!(provider.set_library_state(images.iter(), true), 1);
+        assert_eq!(state(1), Some((0, 1, 4)));
+        assert_ne!(provider.file_revision(), rev, "evaluations that filter on it are recomputed");
+        // Scanned metadata and keyword edits keep the state too.
+        images[0].capture.iso = Some(100.0);
+        provider.set_captures(images.iter());
+        assert_eq!(provider.capture(ImageId(1)).and_then(|c| c.iso), Some(100.0));
+        assert_eq!(state(1), Some((0, 1, 4)));
+        images[1].rating = 1;
+        provider.set_keywords(images.iter().skip(1));
+        assert_eq!(state(2), Some((1, 2, 5)));
     }
 
     #[test]

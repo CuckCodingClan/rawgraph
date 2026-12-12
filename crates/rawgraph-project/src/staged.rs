@@ -118,7 +118,7 @@ impl Project {
                 let same_stat = size == e.file_size && mtime.is_some() && mtime == e.modified_unix_ms;
                 e.missing = false;
                 if same_stat && !e.content_hash.is_empty() {
-                    if e.capture.scan_pending {
+                    if needs_metadata(&e.capture) {
                         scan.metadata.push(id);
                     } else {
                         scan.report.unchanged += 1;
@@ -181,7 +181,7 @@ impl Project {
             let Some(e) = self.image(id) else { continue };
             if e.content_hash.is_empty() {
                 scan.hashes.push(HashJob { path: e.path.clone(), id: Some(id), size: e.file_size, mtime: e.modified_unix_ms, previous: None });
-            } else if e.capture.scan_pending {
+            } else if needs_metadata(&e.capture) {
                 scan.metadata.push(id);
             }
         }
@@ -199,9 +199,19 @@ impl Project {
         e
     }
 
+    /// Stores the result of reading a file's metadata. `None` (the file could not be read) settles the
+    /// entry as "looked, found nothing": every `*_read` flag is set, so the file is not read again at every
+    /// scan, and what an earlier read found is kept (an old record that is read again keeps its values).
     pub fn finish_capture(&mut self, id: ImageId, capture: Option<CaptureInfo>) -> Option<ImageEntry> {
         let e = self.image_mut(id)?;
-        e.capture = capture.unwrap_or_default();
+        e.capture = match capture {
+            Some(read) => read,
+            None => {
+                let mut kept = if e.capture.scan_pending { CaptureInfo::default() } else { std::mem::take(&mut e.capture) };
+                (kept.focal_read, kept.angles_read, kept.extra_read, kept.layout_read) = (true, true, true, true);
+                kept
+            }
+        };
         e.capture.scan_pending = false;
         Some(e.clone())
     }
@@ -224,7 +234,7 @@ impl CatalogScan {
                 e.modified_unix_ms = job.mtime;
                 e.missing = false;
                 self.report.relinked.push(id);
-                if e.capture.scan_pending {
+                if needs_metadata(&e.capture) {
                     self.metadata.push(id);
                 }
                 return Some(e.clone());
@@ -248,7 +258,7 @@ impl CatalogScan {
             }
         }
         e.content_hash = hash;
-        if e.capture.scan_pending {
+        if needs_metadata(&e.capture) {
             self.metadata.push(id);
         }
         Some(e.clone())
@@ -343,6 +353,14 @@ impl Project {
         }
         changed
     }
+}
+
+/// The metadata of a file has to be read (again) in the background: it was never read (`scan_pending`), or
+/// the record was saved before the reader looked for the focal length, camera angles, extra EXIF fields or
+/// orientation / size / GPS (`layout_read`, #141). One pass reads all of them, so an old project is re-read
+/// once, not once per field. A read that fails sets every flag (`finish_capture`), so it is not repeated.
+pub fn needs_metadata(c: &CaptureInfo) -> bool {
+    c.scan_pending || !(c.focal_read && c.angles_read && c.extra_read && c.layout_read)
 }
 
 fn pending_capture() -> CaptureInfo {

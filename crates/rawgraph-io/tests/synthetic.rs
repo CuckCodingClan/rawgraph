@@ -362,6 +362,9 @@ fn jpeg_exif_metadata_and_orientation() {
     assert_eq!((info.exposure_program, info.exposure_mode, info.metering_mode, info.wb_mode, info.light_source), (Some(3), Some(1), Some(5), Some(0), Some(21)));
     assert!((info.exposure_bias.unwrap() + 2.0 / 3.0).abs() < 1e-6);
     assert!(info.extra_read);
+    // Layout fields: stored size (before the orientation), the EXIF orientation, no GPS in this file.
+    assert_eq!((info.orientation, info.width, info.height), (Some(6), Some(8), Some(4)));
+    assert_eq!((info.has_gps, info.layout_read), (Some(false), true));
     // Orientation 6 (rotate 90 CW) turns the 8x4 landscape into a 4x8 portrait.
     let l = load(&p, None).unwrap();
     assert_eq!(l.full_size, (4, 8));
@@ -376,9 +379,70 @@ fn jpeg_without_exif_has_empty_capture_info() {
     let t = Tmp::new("noexif");
     let p = t.file("plain.jpg");
     save_srgb8(&p, 16, 16, &rgb_gradient(16, 16), 90, false).unwrap();
-    // Only the source-type flag is known (and that the focal length was looked for); every other field is missing.
-    let expect = rawgraph_core::CaptureInfo { raw: Some(false), focal_read: true, angles_read: true, extra_read: true, ..Default::default() };
+    // Only the source-type flag, the size and the "looked for" flags are known; every other field is missing
+    // (no EXIF: no orientation, and "read, no GPS").
+    let expect = rawgraph_core::CaptureInfo {
+        raw: Some(false),
+        focal_read: true,
+        angles_read: true,
+        extra_read: true,
+        layout_read: true,
+        width: Some(16),
+        height: Some(16),
+        has_gps: Some(false),
+        ..Default::default()
+    };
     assert_eq!(read_capture_info(&p).unwrap(), expect);
+}
+
+/// Little-endian TIFF/EXIF block with an Orientation and a GPS IFD (47°4'12" N, 15°26'24" E).
+fn exif_block_with_gps(orientation: u16) -> Vec<u8> {
+    fn entry(tag: u16, typ: u16, count: u32, value: [u8; 4]) -> Vec<u8> {
+        [tag.to_le_bytes().to_vec(), typ.to_le_bytes().to_vec(), count.to_le_bytes().to_vec(), value.to_vec()].concat()
+    }
+    // IFD0 at 8: 2 entries (30 bytes) -> GPS IFD at 38: 4 entries (54 bytes) -> rationals at 92 and 116.
+    let mut t = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
+    t.extend_from_slice(&2u16.to_le_bytes());
+    t.extend(entry(0x0112, 3, 1, [orientation as u8, (orientation >> 8) as u8, 0, 0]));
+    t.extend(entry(0x8825, 4, 1, 38u32.to_le_bytes()));
+    t.extend_from_slice(&0u32.to_le_bytes());
+    t.extend_from_slice(&4u16.to_le_bytes());
+    t.extend(entry(0x0001, 2, 2, *b"N\0\0\0"));
+    t.extend(entry(0x0002, 5, 3, 92u32.to_le_bytes()));
+    t.extend(entry(0x0003, 2, 2, *b"E\0\0\0"));
+    t.extend(entry(0x0004, 5, 3, 116u32.to_le_bytes()));
+    t.extend_from_slice(&0u32.to_le_bytes());
+    for v in [47u32, 1, 4, 1, 12, 1, 15, 1, 26, 1, 24, 1] {
+        t.extend_from_slice(&v.to_le_bytes());
+    }
+    t
+}
+
+fn jpeg_with_tiff_block(w: u32, h: u32, tiff: Vec<u8>) -> Vec<u8> {
+    let mut jpg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 90)
+        .encode(&rgb_gradient(w, h), w, h, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let mut out = jpg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend(tiff);
+    out.extend_from_slice(&jpg[2..]);
+    out
+}
+
+#[test]
+fn jpeg_gps_orientation_and_size_come_from_one_read() {
+    let t = Tmp::new("gps");
+    let p = t.file("gps.jpg");
+    std::fs::write(&p, jpeg_with_tiff_block(12, 5, exif_block_with_gps(8))).unwrap();
+    let info = read_capture_info(&p).unwrap();
+    assert_eq!((info.has_gps, info.orientation, info.width, info.height, info.layout_read), (Some(true), Some(8), Some(12), Some(5), true));
+    // Without the GPS IFD the same reader says "looked, none".
+    std::fs::write(&p, jpeg_with_exif(12, 5, 1)).unwrap();
+    let info = read_capture_info(&p).unwrap();
+    assert_eq!((info.has_gps, info.orientation), (Some(false), Some(1)));
 }
 
 #[test]
@@ -391,6 +455,7 @@ fn rendered_files_report_raw_false_and_no_white_balance() {
     for p in [&png, &jpg] {
         let info = read_capture_info(p).unwrap();
         assert_eq!(info.raw, Some(false));
+        assert!(info.layout_read && info.width.is_some() && info.height.is_some());
         assert_eq!((info.as_shot_kelvin, info.as_shot_tint, info.baseline_exposure), (None, None, None));
         assert_eq!(load(p, None).unwrap().capture, info);
     }

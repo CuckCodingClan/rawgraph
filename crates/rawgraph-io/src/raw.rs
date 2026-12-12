@@ -522,8 +522,15 @@ fn arw_wb_source(buf: &[u8]) -> Option<WbSource> {
 
 // `..Default::default()` keeps this building when `CaptureInfo` gains fields.
 #[allow(clippy::needless_update)]
-fn capture_from(md: &RawMetadata, header: impl FnOnce() -> Option<WbSource>, path: &Path, angles: Option<crate::angles::Angles>) -> CaptureInfo {
+fn capture_from(
+    md: &RawMetadata,
+    header: impl FnOnce() -> Option<WbSource>,
+    size: impl FnOnce() -> Option<(u32, u32)>,
+    path: &Path,
+    angles: Option<crate::angles::Angles>,
+) -> CaptureInfo {
     let e = &md.exif;
+    let (width, height) = size().map_or((None, None), |(w, h)| (Some(w), Some(h)));
     let nonempty = |s: &str| {
         let s = s.trim().trim_matches('\0').trim();
         (!s.is_empty()).then(|| s.to_string())
@@ -572,8 +579,49 @@ fn capture_from(md: &RawMetadata, header: impl FnOnce() -> Option<WbSource>, pat
         exposure_bias: e.exposure_bias.and_then(ev_of),
         software: read_software(path),
         extra_read: true,
+        orientation: e.orientation.filter(|o| (1..=8).contains(o)),
+        width,
+        height,
+        has_gps: Some(gps_of(e).is_some()),
+        layout_read: true,
         ..Default::default()
     }
+}
+
+/// The size `capture_from` reports for a RAW: the developed image before orientation, i.e. the crop the
+/// loader cuts out of the sensor data (CFA: the default crop inside the active area, exactly
+/// `cfa_regions`; linear RGB: crop / active area), so it equals the unrotated size `load` returns.
+/// `None` for sensor layouts the loader does not develop.
+fn developed_size(raw: &RawImage) -> Option<(u32, u32)> {
+    let full = Rect::new(Point::default(), Dim2::new(raw.width, raw.height));
+    let crop = match &raw.photometric {
+        RawPhotometricInterpretation::Cfa(_) if raw.cpp == 1 => cfa_regions(raw).ok()?.1,
+        RawPhotometricInterpretation::LinearRaw if raw.cpp == 3 => {
+            raw.crop_area.or(raw.active_area).filter(|c| fits(c, &full) && !c.d.is_empty()).unwrap_or(full)
+        }
+        _ => return None,
+    };
+    Some((u32::try_from(crop.d.w).ok()?, u32::try_from(crop.d.h).ok()?))
+}
+
+/// The GPS position of the RAW decoder's EXIF block; `None` without a usable position (no GPS tags, an
+/// invalid reference, or the 0/0 of a camera without a fix).
+fn gps_of(e: &rawler::exif::Exif) -> Option<crate::meta::GpsInfo> {
+    e.gps.as_ref().and_then(|g| {
+        let dms = |v: &Option<[rawler::formats::tiff::Rational; 3]>| -> Vec<f64> {
+            v.iter().flatten().map(|r| if r.d == 0 { f64::NAN } else { r.n as f64 / r.d as f64 }).collect()
+        };
+        let first = |r: &Option<String>| r.as_deref().and_then(|s| s.trim().chars().next());
+        let alt = g.gps_altitude.filter(|r| r.d != 0).map(|r| r.n as f64 / r.d as f64);
+        crate::meta::gps_from_parts(
+            &dms(&g.gps_latitude),
+            first(&g.gps_latitude_ref),
+            &dms(&g.gps_longitude),
+            first(&g.gps_longitude_ref),
+            alt,
+            g.gps_altitude_ref == Some(1),
+        )
+    })
 }
 
 /// An EXIF enumeration as `u8` (all of them are 0..=255); `None` when absent or out of range.
@@ -633,9 +681,15 @@ pub fn read_capture_info(path: &Path) -> Result<CaptureInfo, IoError> {
         // Files without usable DNG tags need the decoded-image header (maker-note white balance,
         // camera database matrices); a dummy decode reads it without touching the sensor data.
         // Sony ARW: read the encrypted SR2 block directly (a dummy decode copies the whole file).
-        let header = || arw_wb_source(src.buf()).or_else(|| decoder.raw_image(&src, &params, true).ok().map(|r| WbSource::of(&r)));
+        // The same dummy decode also gives the developed size (width / height), so it runs at most once;
+        // for a Sony ARW it is only made for the size (the white balance comes from the SR2 block), and
+        // the Sony decoder copies the file for its parameters (the file is memory-mapped already).
+        let dummy: std::cell::OnceCell<Option<RawImage>> = std::cell::OnceCell::new();
+        let dummy_raw = || dummy.get_or_init(|| decoder.raw_image(&src, &params, true).ok()).as_ref();
+        let header = || arw_wb_source(src.buf()).or_else(|| dummy_raw().map(WbSource::of));
+        let size = || dummy_raw().and_then(developed_size);
         let angles = crate::angles::from_head(&src.buf()[..src.buf().len().min(crate::angles::HEAD as usize)]);
-        Ok(capture_from(&md, header, path, Some(angles)))
+        Ok(capture_from(&md, header, size, path, Some(angles)))
     })
 }
 
@@ -666,21 +720,7 @@ pub(crate) fn export_metadata_fallback(path: &Path) -> crate::ExportMetadata {
             artist: e.artist.as_deref().and_then(clean),
             copyright: e.copyright.as_deref().and_then(clean),
             software: None,
-            gps: e.gps.as_ref().and_then(|g| {
-                let dms = |v: &Option<[rawler::formats::tiff::Rational; 3]>| -> Vec<f64> {
-                    v.iter().flatten().map(|r| if r.d == 0 { f64::NAN } else { r.n as f64 / r.d as f64 }).collect()
-                };
-                let first = |r: &Option<String>| r.as_deref().and_then(|s| s.trim().chars().next());
-                let alt = g.gps_altitude.filter(|r| r.d != 0).map(|r| r.n as f64 / r.d as f64);
-                crate::meta::gps_from_parts(
-                    &dms(&g.gps_latitude),
-                    first(&g.gps_latitude_ref),
-                    &dms(&g.gps_longitude),
-                    first(&g.gps_longitude_ref),
-                    alt,
-                    g.gps_altitude_ref == Some(1),
-                )
-            }),
+            gps: gps_of(e),
             description: None,
             keywords: Vec::new(),
             full: None,
@@ -1118,7 +1158,7 @@ fn load_inner(path: &Path, options: &LoadOptions, mode: Mode) -> Result<(Loaded,
     let params = RawDecodeParams::default();
     let md = decoder.raw_metadata(&src, &params).map_err(rawler_err)?;
     let raw = st.time("decompress", || decoder.raw_image(&src, &params, false).map_err(rawler_err))?;
-    let capture = capture_from(&md, || Some(WbSource::of(&raw)), path, None);
+    let capture = capture_from(&md, || Some(WbSource::of(&raw)), || developed_size(&raw), path, None);
     let orientation = orientation_of(&md);
     // Multiply after the matrix exactly as in the former separate baseline pass.
     let gain = 2.0f32.powf(capture.baseline_exposure.filter(|v| v.is_finite()).unwrap_or(0.35) + 1.6);

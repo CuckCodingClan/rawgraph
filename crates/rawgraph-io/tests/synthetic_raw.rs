@@ -193,6 +193,20 @@ fn write(t: &Tmp, name: &str, w: u32, h: u32, mosaic: &[u16], orientation: u16) 
 }
 
 #[test]
+fn dng_reports_the_developed_size_before_orientation_and_the_orientation_tag() {
+    let t = Tmp::new("layout");
+    let (w, h) = (48u32, 32u32);
+    let p = write(&t, "o6.dng", w, h, &vec![code(0.18); (w * h) as usize], 6);
+    let info = read_capture_info(&p).unwrap();
+    assert_eq!((info.orientation, info.layout_read, info.has_gps), (Some(6), true, Some(false)));
+    // The size is the one the loader develops before it turns the picture: the upright size is the swap.
+    let full = load(&p, None).unwrap();
+    assert_eq!(full.full_size, (info.height.unwrap(), info.width.unwrap()));
+    assert_eq!(full.capture.width, info.width);
+    assert_eq!(full.capture.orientation, Some(6));
+}
+
+#[test]
 fn synthetic_dng_decodes_and_grey_stays_neutral_on_every_path() {
     let t = Tmp::new("grey");
     let (w, h) = (64u32, 64u32);

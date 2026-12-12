@@ -182,13 +182,25 @@ fn read_capture_info_inner(path: &Path) -> Result<CaptureInfo, IoError> {
     let reader = open_reader(path)?;
     let format = reader.format().ok_or_else(|| IoError::Decode("unknown image format".into()))?;
     let mut file = reader.into_inner();
-    guard("image", || {
+    // The decoder reads the header only: the stored pixel size (before the EXIF orientation) costs nothing.
+    let (width, height) = guard("image", || {
         let mut reader = ImageReader::with_format(&mut file, format);
         reader.no_limits();
-        reader.into_decoder().map(|_| ()).map_err(|e| IoError::Decode(e.to_string()))
+        reader.into_decoder().map(|d| d.dimensions()).map_err(|e| IoError::Decode(e.to_string()))
     })?;
 
-    let mut info = CaptureInfo { raw: Some(false), focal_read: true, angles_read: true, extra_read: true, ..Default::default() };
+    // Size, GPS and orientation are looked for from here on: a file without EXIF is "read, no GPS".
+    let mut info = CaptureInfo {
+        raw: Some(false),
+        focal_read: true,
+        angles_read: true,
+        extra_read: true,
+        layout_read: true,
+        width: Some(width),
+        height: Some(height),
+        has_gps: Some(false),
+        ..Default::default()
+    };
     // The camera angles come from the head of the same handle (no second open).
     if file.rewind().is_err() { return Ok(info); }
     let angles = crate::angles::from_reader(&mut file);
@@ -224,6 +236,8 @@ fn read_capture_info_inner(path: &Path) -> Result<CaptureInfo, IoError> {
     info.light_source = get(exif::Tag::LightSource).and_then(|f| f.value.get_uint(0)).and_then(|v| u16::try_from(v).ok());
     info.exposure_bias = get(exif::Tag::ExposureBiasValue).and_then(srational);
     info.software = get(exif::Tag::Software).and_then(ascii);
+    info.orientation = get(exif::Tag::Orientation).and_then(|f| f.value.get_uint(0)).and_then(|v| u16::try_from(v).ok()).filter(|o| (1..=8).contains(o));
+    info.has_gps = Some(crate::meta::gps_from_exif(&ex).is_some());
     Ok(info)
 }
 
