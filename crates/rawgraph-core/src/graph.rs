@@ -35,8 +35,8 @@ use crate::stack::{group_images, group_kind, GroupSettings, ImageGroup, GROUP_MA
 /// "unknown variant" error.
 /// Version 2 added the Layer and Export kinds, Source folders, curve sets and
 /// the Develop tone parameters; version 1 files still load. Version 5 added the Export "Keywords"
-/// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are. Version 8 moved the Export metadata settings into a Metadata node (see `migrate`).
-pub const GRAPH_FORMAT_VERSION: u32 = 8;
+/// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are. Version 8 moved the Export metadata settings into a Metadata node (see `migrate`). Version 9 changed the Sharpen parameters to Amount 0..150, Radius in px, Detail and Masking (`migrate::catalog_sharpen`; sub-graph version 8).
+pub const GRAPH_FORMAT_VERSION: u32 = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -499,10 +499,14 @@ const HUE_SATURATION_PARAMS: &[ParamSpec] = &[
     p("magenta_s", "Magenta saturation", "", -1.0, 1.0, 0.0),
     p("magenta_l", "Magenta luminance", "", -1.0, 1.0, 0.0),
 ];
+// Lightroom's defaults and ranges. Radius is in pixels of the full-size file (the engine scales it to
+// the size of the picture it renders); see `rawgraph_fx::sharpen`. Formats before 9 stored Amount
+// 0..3, Radius in per mille of the long edge and a Threshold: `migrate` converts them.
 const SHARPEN_PARAMS: &[ParamSpec] = &[
-    p("amount", "Amount", "", 0.0, 3.0, 0.0),
-    p("radius", "Radius", "\u{2030} of long edge", 0.05, 2.0, 0.15),
-    p("threshold", "Threshold", "", 0.0, 1.0, 0.0),
+    p("amount", "Amount", "", 0.0, 150.0, 40.0),
+    p("radius", "Radius", "px", 0.5, 3.0, 1.0),
+    p("detail", "Detail", "", 0.0, 100.0, 25.0),
+    p("masking", "Masking", "", 0.0, 100.0, 0.0),
 ];
 const BLACK_WHITE_PARAMS: &[ParamSpec] = &[
     p("red", "Red", "", -1.0, 2.0, 0.30),
@@ -3154,7 +3158,7 @@ impl Graph {
 }
 
 /// Bumped whenever the serialized sub-graph layout changes incompatibly.
-pub const SUBGRAPH_FORMAT_VERSION: u32 = 7;
+pub const SUBGRAPH_FORMAT_VERSION: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SubNode {
@@ -3995,9 +3999,9 @@ mod tests {
     fn detail_colour_and_geometry_parameter_tables() {
         assert_eq!(
             table(NodeKind::Sharpen),
-            vec![("amount", 0.0, 3.0, 0.0), ("radius", 0.05, 2.0, 0.15), ("threshold", 0.0, 1.0, 0.0)]
+            vec![("amount", 0.0, 150.0, 40.0), ("radius", 0.5, 3.0, 1.0), ("detail", 0.0, 100.0, 25.0), ("masking", 0.0, 100.0, 0.0)]
         );
-        assert_eq!(NodeKind::Sharpen.param_spec("radius").unwrap().unit, "\u{2030} of long edge");
+        assert_eq!(NodeKind::Sharpen.param_spec("radius").unwrap().unit, "px");
         assert_eq!(
             table(NodeKind::BlackWhite),
             vec![("red", -1.0, 2.0, 0.30), ("green", -1.0, 2.0, 0.59), ("blue", -1.0, 2.0, 0.11)]
@@ -4200,8 +4204,9 @@ mod tests {
         assert!(WB_PRESETS.iter().zip(WB_OPTIONS).all(|(p, o)| p.0 == *o));
         assert_rejected(load(NodeKind::PointCurve, "darks", json!(-1.5)), "outside -1..1");
         assert_rejected(load(NodeKind::HueSaturation, "magenta_l", json!(1.01)), "outside -1..1");
-        assert_rejected(load(NodeKind::Sharpen, "radius", json!(0.01)), "outside 0.05..2");
-        assert_rejected(load(NodeKind::Sharpen, "amount", json!(3.1)), "outside 0..3");
+        assert_rejected(load(NodeKind::Sharpen, "radius", json!(0.4)), "outside 0.5..3");
+        assert_rejected(load(NodeKind::Sharpen, "amount", json!(150.5)), "outside 0..150");
+        assert_rejected(load(NodeKind::Sharpen, "masking", json!(101.0)), "outside 0..100");
         assert_rejected(load(NodeKind::BlackWhite, "blue", json!(2.5)), "outside -1..2");
         assert_rejected(load(NodeKind::LensManual, "ca_blue", json!(5.5)), "outside -5..5");
         assert_rejected(load(NodeKind::Transform, "angle", json!(46.0)), "outside -45..45");

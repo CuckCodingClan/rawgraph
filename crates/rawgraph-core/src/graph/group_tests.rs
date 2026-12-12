@@ -1112,7 +1112,7 @@ fn identity_publication_is_unchanged() {
     // Serialised without any of the new fields.
     let json = serde_json::to_string(&p).unwrap();
     assert!(!json.contains("map") && !json.contains("fan") && !json.contains("range"), "{json}");
-    assert_eq!(g.published_range(&p), Some((0.0, 3.0, 0.0)));
+    assert_eq!(g.published_range(&p), Some((0.0, 150.0, 40.0)));
     assert!(g.set_published_value(&p, A, 1.5));
     assert_eq!(g.node(sharpen).unwrap().param("amount", A), 1.5);
     assert_eq!(g.published_value(&p, A), Some(1.5));

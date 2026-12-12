@@ -288,6 +288,9 @@ fn every_old_mask_port_becomes_an_exposed_input_of_the_same_parameter() {
         let (g, notes) = load(&doc(nodes, &[(1, 0, 2, 0), (2, 0, 9, 0), (3, 0, 2, port)]));
         if kind == "Saturation" {
             assert_eq!(notes, ["Node 2 \"Presence\" became \"Colour\""]);
+        } else if kind == "Sharpen" {
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].contains("Sharpen"), "{notes:?}");
         } else {
             assert!(notes.is_empty(), "{kind} {param}: {notes:?}");
         }
@@ -904,31 +907,98 @@ fn a_format_5_file_with_keyword_data_loads_and_saves_as_6() {
     // The only note is the graph-8 step moving the (non-default) switches into a Metadata node.
     assert!(notes.len() == 1 && notes[0].contains("Metadata node"), "{notes:?}");
     assert!(meta_keywords(&g, 2, 1));
-    assert!(g.to_json().contains("\"format_version\": 8"));
-    // Sub-graph format 4 (keywords) becomes 6.
+    assert!(g.to_json().contains("\"format_version\": 9"));
+    // Sub-graph format 4 (keywords) becomes 8.
     let sub = json!({"format_version": 4, "nodes": [sub_node("Export", json!({"meta_keywords": 1.0}))], "edges": []}).to_string();
     let sub = Subgraph::from_json(&sub).unwrap();
-    assert!(sub.to_json().contains("\"format_version\": 7"));
+    assert!(sub.to_json().contains("\"format_version\": 8"));
 }
 
 #[test]
-fn format_6_unaffected_graph_loads_without_notes_and_saves_as_8() {
+fn format_6_unaffected_graph_loads_without_notes_and_saves_as_9() {
     let text = doc_v(6, vec![node(1, "Source", json!({})), node(2, "Export", json!({}))], &[(1, 0, 2, 0)]);
     let (graph, notes) = load(&text);
     assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(serde_json::from_str::<Value>(&graph.to_json()).unwrap()["format_version"], 8);
+    assert_eq!(serde_json::from_str::<Value>(&graph.to_json()).unwrap()["format_version"], 9);
 }
 
 #[test]
 fn a_build_before_groups_reports_this_format_as_newer() {
-    // A format-5 build (keywords, no groups) refuses what this build (format 6) writes: simulate the check
+    // An older build refuses what this build (graph 9, sub-graph 8) writes: simulate the check
     // with the numbers, on the raw JSON before anything is parsed.
-    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (8, 7));
-    let text = Graph::new().to_json().replace("\"format_version\": 8", "\"format_version\": 9");
-    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(9))));
-    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(9))));
-    let sub = json!({"format_version": 8, "nodes": [], "edges": []}).to_string();
-    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(8)));
+    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (9, 8));
+    let text = Graph::new().to_json().replace("\"format_version\": 9", "\"format_version\": 10");
+    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(10))));
+    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(10))));
+    let sub = json!({"format_version": 9, "nodes": [], "edges": []}).to_string();
+    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(9)));
+}
+
+// ---- Sharpen: Lightroom scales (graph 9 / sub-graph 8) ----
+
+fn sharpen_doc(version: u32, all: Value) -> String {
+    doc_v(version, vec![node(1, "Source", json!({})), node(2, "Sharpen", all), node(9, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 9, 0)])
+}
+
+#[test]
+fn an_old_sharpen_at_its_defaults_stays_an_identity() {
+    // Old defaults (Amount 0): the new default 40 must not apply; the values are written explicitly.
+    for all in [json!({}), json!({"radius": 0.15})] {
+        let (g, notes) = load(&sharpen_doc(8, all));
+        let s = n(&g, 2);
+        assert_eq!((s.param("amount", A), s.param("masking", A)), (0.0, 0.0));
+        assert!((s.param("radius", A) - 0.9).abs() < 1e-5, "0.15 per mille of a 24 MP file is 0.9 px");
+        assert_eq!(s.param("detail", A), 33.0);
+        assert!(notes.iter().any(|t| t.contains("Sharpen")), "{notes:?}");
+    }
+}
+
+#[test]
+fn an_old_sharpen_keeps_its_amount_radius_and_threshold_as_new_values() {
+    let (g, _) = load(&sharpen_doc(8, json!({"amount": 1.2, "radius": 0.3, "threshold": 0.25})));
+    let s = n(&g, 2);
+    assert!((s.param("amount", A) - 1.2 * 100.0 * 2.0 / 1.2).abs() < 1e-3, "{}", s.param("amount", A));
+    assert!((s.param("radius", A) - 1.8).abs() < 1e-5);
+    assert!((s.param("masking", A) - 25.0).abs() < 1e-4);
+    // Out of the new ranges: clamped.
+    let (g, _) = load(&sharpen_doc(8, json!({"amount": 3.0, "radius": 2.0})));
+    assert_eq!((n(&g, 2).param("amount", A), n(&g, 2).param("radius", A)), (150.0, 3.0));
+    // Per-image values are converted too, and only the ones that exist.
+    let mut doc: Value = serde_json::from_str(&sharpen_doc(8, json!({"amount": 0.0}))).unwrap();
+    doc["nodes"]["2"]["mode"] = json!("Individual");
+    doc["nodes"]["2"]["individual"] = json!({"1": {"amount": 0.6}});
+    let (g, _) = load(&doc.to_string());
+    assert!((n(&g, 2).param("amount", A) - 100.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_new_sharpen_node_has_lightroom_defaults_and_current_files_are_untouched() {
+    let (g, notes) = load(&sharpen_doc(9, json!({"amount": 55.0, "radius": 2.5, "detail": 80.0, "masking": 10.0})));
+    let s = n(&g, 2);
+    assert_eq!((s.param("amount", A), s.param("radius", A), s.param("detail", A), s.param("masking", A)), (55.0, 2.5, 80.0, 10.0));
+    assert!(notes.is_empty(), "{notes:?}");
+    let mut fresh = Graph::new();
+    let id = fresh.add_node(NodeKind::Sharpen, [0.0, 0.0]);
+    let s = fresh.node(id).unwrap();
+    assert_eq!((s.param("amount", A), s.param("radius", A), s.param("detail", A), s.param("masking", A)), (40.0, 1.0, 25.0, 0.0));
+}
+
+#[test]
+fn old_sharpen_in_a_sub_graph_is_converted_and_its_published_threshold_is_dropped() {
+    let mut doc = json!({"format_version": 7, "nodes": [
+        {"kind": "Sharpen", "mode": "All", "all": {"amount": 0.9, "threshold": 0.1}, "pos": [0.0, 0.0]},
+        {"kind": "Group", "group": {"published": [
+            {"label": "Amount", "node": 0, "param": "amount"},
+            {"label": "Threshold", "node": 0, "param": "threshold"}
+        ]}}
+    ], "edges": []});
+    let notes = crate::migrate::migrate_subgraph(&mut doc).unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!((doc["nodes"][0]["all"]["amount"].as_f64().unwrap() - 150.0).abs() < 1e-3);
+    assert!(doc["nodes"][0]["all"].get("threshold").is_none());
+    assert!((doc["nodes"][0]["all"]["masking"].as_f64().unwrap() - 10.0).abs() < 1e-6);
+    assert_eq!(doc["nodes"][1]["group"]["published"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["format_version"], crate::graph::SUBGRAPH_FORMAT_VERSION);
 }
 
 #[test]
