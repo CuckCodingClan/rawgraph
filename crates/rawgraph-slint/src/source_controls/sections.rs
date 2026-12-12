@@ -632,8 +632,9 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         None => s.set_capture_shown(false),
     }
 
-    match sel.filter(|_| is(NodeKind::Develop)) {
-        Some((_, n, id, image)) => {
+    // White Balance card: of the selected Develop node, else of the open Develop section of the selected group.
+    match app.wb_node().and_then(|id| app.controls_node(id).map(|(n, image)| (id, n, image))) {
+        Some((id, n, image)) => {
             s.set_wb_shown(true);
             s.set_wb_relative(n.toggle("wb_relative", image));
             s.set_wb_slot(controls::wb_slot(n.choice("wb", image)));
@@ -1093,7 +1094,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     });
 
     on!(on_wb_relative_picked, |c, ui, relative| {
-        if c.app.set_params(&[("wb_relative", if relative { 1.0 } else { 0.0 })]).is_some() {
+        if c.app.set_wb_params(&[("wb_relative", if relative { 1.0 } else { 0.0 })]).is_some() {
             crate::graph_glue::graph_edited(&ui, c);
             crate::thumbs_stale(c);
         }

@@ -498,6 +498,31 @@ export component Controls inherits Rectangle {
                             clicked => { ControlsState.group-input(i); }
                         }
                     }
+                    if g.kind == 5: WbCard {
+                        slot: ControlsState.wb-slot;
+                        relative: ControlsState.wb-relative;
+                        relative-picked(v) => { ControlsState.wb-relative-picked(v); }
+                        tips: ControlsState.wb-tips;
+                        pick(i) => { ControlsState.wb-pick(i); }
+                    }
+                    if g.kind == 5 && ControlsState.wb-shown && !ControlsState.wb-relative && ControlsState.wb-as-shot != "": Text {
+                        text: ControlsState.wb-as-shot;
+                        color: Theme.dim;
+                        font-size: 0.8rem;
+                        overflow: elide;
+                    }
+                    if g.kind == 5 && ControlsState.wb-shown && ControlsState.wb-rendered != "": Text {
+                        text: ControlsState.wb-rendered;
+                        color: Theme.warn;
+                        font-size: 0.8rem;
+                        wrap: word-wrap;
+                    }
+                    if g.kind == 5 && ControlsState.wb-shown && ControlsState.wb-profile != "": Text {
+                        text: ControlsState.wb-profile;
+                        color: ControlsState.wb-profile-warn ? Theme.warn : Theme.dim;
+                        font-size: 0.8rem;
+                        wrap: word-wrap;
+                    }
                 }
                 if root.group-shown && root.group-editing && ControlsState.group-add-shown: RgDropdown {
                     choices: ControlsState.group-add-choices;

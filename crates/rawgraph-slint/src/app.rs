@@ -656,9 +656,15 @@ impl App {
         Some(self.params().into_iter().nth(index))
     }
 
-    /// (mode, (kelvin, tint) in effect for the current image) of the selected White Balance node.
+    /// (mode, (kelvin, tint) in effect for the current image) of the White Balance target node (see
+    /// [`App::wb_node`]).
     pub fn wb_state(&self) -> Option<(usize, (f32, f32))> {
-        let (g, node, image) = (self.graph()?, self.node?, self.image?);
+        self.wb_state_of(self.wb_node()?)
+    }
+
+    /// [`App::wb_state`] of the Develop node `node`.
+    fn wb_state_of(&self, node: NodeId) -> Option<(usize, (f32, f32))> {
+        let (g, image) = (self.graph()?, self.image?);
         let stored = g.node(node).filter(|n| n.kind == NodeKind::Develop)?;
         let resolved = self.resolved(g, node, image);
         let n = resolved.as_ref().unwrap_or(stored);
@@ -666,12 +672,24 @@ impl App {
         Some((n.choice("wb", image), rawgraph_core::wb_target(n, image, capture.as_ref())))
     }
 
+    /// Sets parameters of the White Balance target node in one edit (one undo step). Same image
+    /// logic as a group row (`set_params_for`: Individual mode, Timelapse keyframe); without a valid
+    /// image the shared values of the selected Develop node.
+    pub fn set_wb_params(&mut self, items: &[(&str, f32)]) -> Option<Vec<f32>> {
+        let node = self.wb_node()?;
+        match self.controls_image(node) {
+            Some(image) => self.set_params_for(node, image, items),
+            None if self.node == Some(node) => self.set_params(items),
+            None => None,
+        }
+    }
+
     /// A click on a mode of the White Balance icon row (`mode` is the stored `wb` choice). One edit, one
     /// undo step; Custom starts from the values shown before. `false` when nothing changed.
     pub fn pick_wb_mode(&mut self, picked: usize) -> bool {
         let Some((mode, shown)) = self.wb_state() else { return false };
         let Some(items) = controls::wb_mode_pick(mode, shown, picked) else { return false };
-        self.set_params(&items).is_some()
+        self.set_wb_params(&items).is_some()
     }
 
     /// Sets one parameter for the current image (all images in All mode); the node clamps it.

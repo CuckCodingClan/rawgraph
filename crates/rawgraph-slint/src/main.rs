@@ -1,3 +1,8 @@
+// Release builds (also the `iter` profile of Ctrl+Shift+B) are Windows GUI programs: no console window
+// opens with RawGraph (#139). Debug and test builds keep the console. With command-line arguments the
+// process attaches to the console of the shell that started it, see `attach_parent_console`.
+#![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
+
 mod about;
 mod app;
 mod aux_window;
@@ -818,7 +823,21 @@ fn select_backend() -> (Option<Arc<rawgraph_gpu::GpuContext>>, String) {
     }
 }
 
+/// A GUI-subsystem program has no console. Started from a terminal with arguments (benchmarks, `--dump-frame`,
+/// errors of a bad flag), its output should still appear there: attach to the parent's console before the
+/// first output. A start from Explorer or a shortcut (no arguments, or no parent console) creates none.
+fn attach_parent_console() {
+    #[cfg(all(windows, not(debug_assertions)))]
+    if std::env::args_os().nth(1).is_some() {
+        // SAFETY: plain Win32 call without pointers; failure (no parent console) is harmless.
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    attach_parent_console();
     // The start window is a helper process (src/splash.rs): it must come up before anything heavy.
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if splash::is_child(&raw_args) {
@@ -1319,6 +1338,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut c = ctx.borrow_mut();
             if c.app.toggle_group_section(index as usize) {
                 if let Some(ui) = weak.upgrade() {
+                    // The White Balance card follows the open state of its section.
+                    source_controls::refresh(&ui, &c.app);
                     refresh_group(&ui, &c.app);
                 }
             }
@@ -1341,6 +1362,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut c = ctx.borrow_mut();
             if c.app.toggle_group_edit() {
                 if let Some(ui) = weak.upgrade() {
+                    source_controls::refresh(&ui, &c.app);
                     refresh_group(&ui, &c.app);
                 }
             }
