@@ -6,7 +6,7 @@
 
 RawGraph opens with a small start window (logo, build and the current step such as "Starting GPU" or "Opening library") that closes when the editor appears; screenshot, benchmark and dump runs skip it.
 
-The Windows GUI starts without creating a console. With command-line arguments, RawGraph attempts to attach to the parent console for help, errors and other output; GUI-subsystem programs may return the shell prompt before their output appears. A launch without a parent console does not create one.
+The Windows GUI starts without creating a console. With command-line arguments, RawGraph attempts to attach to the parent console for help, errors and other output; GUI-subsystem programs may return the shell prompt before their output appears. A launch without a parent console does not create one. Debug builds (`cargo run` without `--release`) keep their console for development.
 
 ## Graph workspace
 
