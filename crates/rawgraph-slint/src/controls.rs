@@ -22,6 +22,8 @@ pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> boo
             (keyword && matches!(name, "min" | "max" | "missing")) || (!keyword && name == "keyword_op")
         }
         NodeKind::Generator => generator_hidden(name, choice),
+        // The sky model has one fixed input size.
+        NodeKind::AiMask => name == "quality" && choice("target") == 2,
         // Only the Motion kernel has a direction.
         NodeKind::Blur => name == "angle" && choice("kernel") != 3,
         // The tabs of the curves editor choose the channel.

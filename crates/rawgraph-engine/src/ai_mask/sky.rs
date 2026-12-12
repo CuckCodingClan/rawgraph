@@ -54,7 +54,7 @@ pub fn preprocess(srgb: &[f32], w: usize, h: usize) -> Vec<f32> {
     let plane = INPUT * INPUT;
     let mut nchw = vec![0.0_f32; 3 * plane];
     for c in 0..3 {
-        nchw[c * plane..(c + 1) * plane].fill((0.0 - MEAN[c]) / STD[c]);
+        nchw[c * plane..(c + 1) * plane].fill(-MEAN[c] / STD[c]);
     }
     for (i, px) in small.as_chunks::<3>().0.iter().enumerate() {
         let (x, y) = (i % nw, i / nw);
@@ -133,7 +133,7 @@ mod tests {
         let x = preprocess(&srgb, 8, 4);
         assert_eq!(x.len(), 3 * INPUT * INPUT);
         let white = (1.0 - MEAN[0]) / STD[0];
-        let black = (0.0 - MEAN[0]) / STD[0];
+        let black = -MEAN[0] / STD[0];
         assert!((x[10 * INPUT + 10] - white).abs() < 1e-3);
         // 8x4 -> 640x320: rows below 320 are padding.
         assert!((x[400 * INPUT + 10] - black).abs() < 1e-6);

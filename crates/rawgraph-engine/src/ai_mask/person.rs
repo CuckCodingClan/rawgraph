@@ -88,7 +88,7 @@ mod tests {
     #[test]
     fn postprocess_clamps_and_validates() {
         let m = postprocess(&[-0.5, 0.25, 1.5, 1.0], 2, 2).unwrap();
-        assert_eq!(m.data, [0.0, 0.25, 1.0, 1.0]);
+        assert!(m.data.iter().zip([0.0, 0.25, 1.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-6));
         assert!(postprocess(&[0.0; 3], 2, 2).is_err());
         assert!(postprocess(&[f32::INFINITY; 4], 2, 2).is_err());
     }

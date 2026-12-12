@@ -191,3 +191,116 @@ pub(crate) fn run_model(spec: &ModelSpec, cancel: &CancelToken, shape: [usize; 4
             .collect()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::onnx;
+
+    fn params(target: Target) -> Params {
+        Params { target, quality: 1, refine_px: 0.0, invert: false, expand_px: 0.0, feather_px: 0.0 }
+    }
+
+    /// Left half model-selected (1), right half 0, at the model's own 4 x 2 size.
+    fn half_mask(_srgb: &[f32]) -> Result<MaskBuf, ModelError> {
+        Ok(MaskBuf { width: 4, height: 2, data: vec![1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0] })
+    }
+
+    fn frame(w: u32, h: u32) -> Vec<f32> {
+        [0.2_f32, 0.3, 0.4, 1.0].repeat((w * h) as usize)
+    }
+
+    #[test]
+    fn model_table_is_sane() {
+        let all = [onnx::DEPTH_ANYTHING_V2_SMALL, subject::MODEL, person::MODEL, sky::MODEL];
+        for (i, m) in all.iter().enumerate() {
+            assert_eq!(m.sha256.len(), 64, "{}", m.id);
+            assert!(m.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{}", m.id);
+            assert!(m.url.starts_with("https://huggingface.co/") && m.url.contains("/resolve/"), "{}", m.id);
+            // Pinned to a 40 character commit hash, not to `main`.
+            let rev = m.url.split("/resolve/").nth(1).and_then(|r| r.split('/').next()).unwrap_or("");
+            assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "{}: {rev}", m.id);
+            assert!(m.size > 1_000_000 && m.size < 1_000_000_000, "{}", m.id);
+            assert!(m.file_name.ends_with(".onnx") && !m.license.is_empty() && !m.name.is_empty(), "{}", m.id);
+            for o in &all[i + 1..] {
+                assert!(m.id != o.id && m.file_name != o.file_name && m.sha256 != o.sha256, "{} / {}", m.id, o.id);
+            }
+        }
+    }
+
+    #[test]
+    fn targets_pick_their_models() {
+        assert_eq!(Target::from_index(0), Target::Subject);
+        assert_eq!(Target::from_index(1), Target::Background);
+        assert_eq!(Target::from_index(2), Target::Sky);
+        assert_eq!(Target::from_index(3), Target::Person);
+        assert_eq!(Target::from_index(99), Target::Subject);
+        assert_eq!(Target::Background.model().id, Target::Subject.model().id);
+        assert_eq!(Target::LABELS.len(), 4);
+    }
+
+    #[test]
+    fn finish_resizes_to_the_frame_and_inverts() {
+        let raw = MaskBuf { width: 4, height: 2, data: vec![1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0] };
+        let subject = finish(&raw, &[], &params(Target::Subject), 16, 8);
+        assert_eq!(subject.len(), 128);
+        assert!(subject[0] > 0.99 && subject[15] < 0.01);
+        let background = finish(&raw, &[], &params(Target::Background), 16, 8);
+        assert!(background[0] < 0.01 && background[15] > 0.99);
+        // Invert toggles the sense of either target; Background + Invert is the subject again.
+        let both = finish(&raw, &[], &Params { invert: true, ..params(Target::Background) }, 16, 8);
+        assert!(subject.iter().zip(&both).all(|(a, b)| (a - b).abs() < 1e-6));
+    }
+
+    #[test]
+    fn finish_applies_expand_contract_and_feather() {
+        let raw = MaskBuf { width: 32, height: 4, data: (0..128).map(|i| if i % 32 < 16 { 1.0 } else { 0.0 }).collect() };
+        let at = |p: &Params| finish(&raw, &[], p, 32, 4);
+        let base = at(&params(Target::Subject));
+        let grown = at(&Params { expand_px: 100.0, ..params(Target::Subject) });
+        let shrunk = at(&Params { expand_px: -100.0, ..params(Target::Subject) });
+        // 100 px at 2048 px of long edge is 1.56 px at 32 px: two pixels.
+        assert!(grown[17] > 0.99 && base[17] < 0.01 && shrunk[14] < 0.01 && base[14] > 0.99);
+        let soft = at(&Params { feather_px: 200.0, ..params(Target::Subject) });
+        assert!(soft[15] < 0.99 && soft[16] > 0.01);
+    }
+
+    #[test]
+    fn generate_with_gives_one_value_per_pixel_and_sees_cancellation() {
+        let (w, h) = (6, 3);
+        let out = generate_with(w, h, &frame(w, h), &Params { refine_px: 8.0, ..params(Target::Subject) }, &CancelToken::new(), half_mask).unwrap();
+        assert_eq!(out.len(), 18);
+        assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+        // The model is never asked when the request is already cancelled.
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let r = generate_with(w, h, &frame(w, h), &params(Target::Sky), &cancel, |_| Err(failed("must not run")));
+        assert_eq!(r, Err(ModelError::Cancelled));
+        // Cancelled while inferring: the result is dropped.
+        let cancel = CancelToken::new();
+        let c = cancel.clone();
+        let r = generate_with(w, h, &frame(w, h), &params(Target::Sky), &cancel, |s| {
+            c.cancel();
+            half_mask(s)
+        });
+        assert_eq!(r, Err(ModelError::Cancelled));
+    }
+
+    #[test]
+    fn generate_with_rejects_bad_input_and_bad_output() {
+        let p = params(Target::Person);
+        assert!(generate_with(2, 2, &[0.0; 15], &p, &CancelToken::new(), half_mask).is_err());
+        assert!(generate_with(1, 1, &[f32::NAN, 0.0, 0.0, 1.0], &p, &CancelToken::new(), half_mask).is_err());
+        let r = generate_with(2, 2, &frame(2, 2), &p, &CancelToken::new(), |_| Ok(MaskBuf { width: 2, height: 2, data: vec![0.0; 3] }));
+        assert!(r.unwrap_err().to_string().contains("AI Mask: invalid model output"));
+        let r = generate_with(2, 2, &frame(2, 2), &p, &CancelToken::new(), |_| Err(failed("boom")));
+        assert!(r.unwrap_err().to_string().contains("AI Mask: boom"));
+    }
+
+    #[cfg(not(feature = "depth-model"))]
+    #[test]
+    fn without_the_feature_the_mask_is_unavailable() {
+        let r = generate(1, 1, &[0.0, 0.0, 0.0, 1.0], &params(Target::Subject), &CancelToken::new());
+        assert_eq!(r, Err(ModelError::Failed("AI models not available in this build".to_owned())));
+    }
+}
