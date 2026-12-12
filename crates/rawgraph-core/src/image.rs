@@ -1,5 +1,16 @@
 //! 32-bit float pixel buffers.
 
+/// Largest picture (width x height) any decoder or buffer allocation of the app accepts: 400 MP
+/// (6.4 GB as float RGBA). A size read from a file header or a graph that is larger, zero or
+/// overflowing is refused before anything is allocated.
+pub const MAX_IMAGE_PIXELS: u64 = 400_000_000;
+
+/// True when `width` x `height` is a sane picture size: both edges at least 1 and at most
+/// [`MAX_IMAGE_PIXELS`] pixels in total.
+pub fn image_dims_ok(width: u32, height: u32) -> bool {
+    width > 0 && height > 0 && u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS
+}
+
 /// RGBA image, interleaved, 32-bit float per channel.
 ///
 /// Unless stated otherwise the pixels are scene-referred linear ACEScg (AP1
@@ -24,9 +35,11 @@ impl ImageBuf {
         Self { width, height, data }
     }
 
-    /// Wraps existing RGBA data. Returns `None` if the length does not match.
+    /// Wraps existing RGBA data. Returns `None` if the length does not match or the picture is
+    /// larger than [`MAX_IMAGE_PIXELS`] (an empty 0-sized buffer stays legal: it is the "no
+    /// picture" value several operations return).
     pub fn from_rgba(width: u32, height: u32, data: Vec<f32>) -> Option<Self> {
-        (data.len() == width as usize * height as usize * Self::CHANNELS)
+        (u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS && data.len() == width as usize * height as usize * Self::CHANNELS)
             .then_some(Self { width, height, data })
     }
 
@@ -114,6 +127,17 @@ mod tests {
     fn new_image_is_opaque_black() {
         let img = ImageBuf::new(2, 2);
         assert_eq!(img.pixel(1, 1), [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn picture_sizes_are_bounded() {
+        assert!(image_dims_ok(1, 1));
+        assert!(image_dims_ok(20_000, 20_000), "400 MP exactly");
+        assert!(!image_dims_ok(20_001, 20_000));
+        assert!(!image_dims_ok(0, 100));
+        assert!(!image_dims_ok(100, 0));
+        assert!(!image_dims_ok(u32::MAX, u32::MAX), "the product does not overflow");
+        assert!(!image_dims_ok(u32::MAX, 1));
     }
 
     #[test]

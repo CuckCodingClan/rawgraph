@@ -54,7 +54,7 @@ pub use graph::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX
 pub use graph::{End, GroupDef, GroupPort, LevelEdge, MacroFile, Published, MACRO_FORMAT_VERSION, MAX_GROUP_DEPTH};
 pub use generator::{ColorStop, OpacityStop, GradientRamp};
 pub use tracking::{AnalysedFrame, AnalysedPose, Fnv, LineKind, StabilizeAnalysis, TrackLine, TrackPoint, TrackSet, MAX_ANALYSED_FRAMES, MAX_ANALYSIS_NOTES, MAX_TRACK_LINES, MAX_TRACK_POINTS};
-pub use image::{ImageBuf, MaskBuf};
+pub use image::{image_dims_ok, ImageBuf, MaskBuf, MAX_IMAGE_PIXELS};
 pub use layer::{
     layer_key, layer_of_param, layer_settings, BlendMode, FitMode, LayerId, LayerSettings, ResampleFilter, DEFAULT_LAYERS,
     LAYER_BLEND_MODES, LAYER_FIELDS, LAYER_FILTERS, LAYER_FITS,

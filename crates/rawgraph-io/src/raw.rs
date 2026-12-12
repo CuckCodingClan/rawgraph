@@ -856,6 +856,8 @@ impl Levels {
 }
 
 fn check_len(raw: &RawImage) -> Result<(), IoError> {
+    let (w, h) = (u32::try_from(raw.width).unwrap_or(u32::MAX), u32::try_from(raw.height).unwrap_or(u32::MAX));
+    crate::rendered::check_dimensions((w, h))?;
     let len = match &raw.data {
         RawImageData::Integer(v) => v.len(),
         RawImageData::Float(v) => v.len(),
