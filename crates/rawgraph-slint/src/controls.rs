@@ -24,6 +24,12 @@ pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> boo
         NodeKind::Generator => generator_hidden(name, choice),
         // Only the Motion kernel has a direction.
         NodeKind::Blur => name == "angle" && choice("kernel") != 3,
+        // Manual: the four sliders; Auto (DNG): the same sliders on top of the file's profile;
+        // Profile (lensfun): what to correct and how much.
+        NodeKind::LensManual => {
+            let profile = choice("mode") == rawgraph_core::LENS_MODE_PROFILE;
+            if name.starts_with("lf_") { !profile } else { profile && name != "mode" }
+        }
         // The tabs of the curves editor choose the channel.
         NodeKind::PointCurve => matches!(name, "channel" | "curve_mode") || (choice("curve_mode") == 0 && matches!(name, "shadows" | "darks" | "lights" | "highlights")),
         // Quality, WebP lossless, long edge / percent and the colour space follow the format and size.
@@ -408,6 +414,11 @@ pub fn split_hint(keyword: bool) -> &'static str {
     } else {
         "An image leaves through the first range that contains its value; the others go to Unmatched."
     }
+}
+
+/// What a Profile (lensfun) node says when it cannot see the uncropped frame.
+pub fn lens_profile_unusable() -> &'static str {
+    "Profile needs the uncropped frame: place this node before Crop / Rotate"
 }
 
 /// The status line of a Lens Correction node in Auto mode. `profile`: what the file's lens data read

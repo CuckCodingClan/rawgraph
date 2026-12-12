@@ -24,10 +24,11 @@ ort = { optional = true, version = "=2.0.0-rc.15", default-features = false, fea
 ureq = { optional = true, version = "3", default-features = false, features = ["rustls"] }
 sha2 = { version = "0.10", optional = true }
 rayon.workspace = true
+# lensfun lens profiles (Lens Correction, Profile mode): lookup and coefficient conversion.
+rawgraph-io = { path = "../rawgraph-io" }
 
 [dev-dependencies]
 serde_json.workspace = true
-rawgraph-io = { path = "../rawgraph-io" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }

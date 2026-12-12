@@ -2207,12 +2207,12 @@ impl Graph {
                         }
                     }
                 }
-                NodeKind::LensManual if node.all_choice("mode") == 1 && !self.lens_auto_usable(node.id) => {
-                    add!(
-                        "Lens Correction: Auto needs the uncropped frame of a source (no Crop / Rotate, Layer or \
+                NodeKind::LensManual if matches!(node.all_choice("mode"), 1 | 2) && !self.lens_auto_usable(node.id) => {
+                    let mode = if node.all_choice("mode") == 1 { "Auto" } else { "Profile" };
+                    add!(format!(
+                        "Lens Correction: {mode} needs the uncropped frame of a source (no Crop / Rotate, Layer or \
                          other Lens Correction in between)"
-                            .to_owned(),
-                    );
+                    ));
                 }
                 _ => {}
             }

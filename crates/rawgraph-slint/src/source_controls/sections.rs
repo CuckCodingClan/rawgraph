@@ -426,8 +426,28 @@ fn publish_view(g: &Graph, id: NodeId, image: ImageId) -> Option<(Vec<String>, V
     Some((labels, actions))
 }
 
+/// The info line of a Lens Correction node in Profile (lensfun) mode, and whether it is a warning.
+fn lensfun_note(g: &Graph, id: NodeId, image: ImageId) -> (String, bool) {
+    if !g.lens_auto_usable(id) {
+        return (controls::lens_profile_unusable().to_owned(), true);
+    }
+    let provider = ENV.with(|e| e.borrow().as_ref().map(|e| e.provider.clone()));
+    let capture = provider.and_then(|p| rawgraph_engine::ImageProvider::capture(&*p, image));
+    match capture {
+        None => ("Reading the camera data of this file...".to_owned(), false),
+        Some(c) => {
+            let result = rawgraph_io::lensfun::resolve_cached(&c);
+            (result.info(), result.profile().is_none())
+        }
+    }
+}
+
 fn lens_note(g: &Graph, n: &Node, id: NodeId, image: ImageId) -> (String, bool) {
-    if n.choice("mode", image) != 1 {
+    let mode = n.choice("mode", image);
+    if mode == rawgraph_core::LENS_MODE_PROFILE {
+        return lensfun_note(g, id, image);
+    }
+    if mode != 1 {
         return ("Manual: only the sliders below correct the picture.".to_owned(), false);
     }
     let usable = g.lens_auto_usable(id);

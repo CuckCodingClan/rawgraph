@@ -23,7 +23,7 @@ mod tests;
 pub use interp::{interpolate_distortion, interpolate_tca, interpolate_vignetting};
 pub use matching::{find_camera, find_lens, fuzzy_score, MIN_SCORE};
 pub use model::Database;
-pub use resolve::{resolve, LensfunResult};
+pub use resolve::{resolve, resolve_cached, LensfunResult};
 
 use std::sync::OnceLock;
 
