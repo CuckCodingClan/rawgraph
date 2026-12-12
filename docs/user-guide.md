@@ -167,7 +167,7 @@ the CPU for that frame; the status bar then says why.
 | Filter: Gaussian and Box, low and high pass | neighbourhood node | separable passes; radii from 16 px on use the same box-downscaled approximation as the CPU |
 | Sharpen | neighbourhood node | log-luminance guide, true Gaussian below 4 px, box blur above, soft limiter |
 | Filter with a connected radius map, Filter Lens/Motion/Radial/Diamond/Median/Bilateral, Sharpen with an amount map | CPU base | |
-| Clarity, Dehaze, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, Colour Range, Pixel Sort, Grain, Stabilize, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
+| Clarity, Dehaze, Defringe, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, Colour Range, Pixel Sort, Grain, Stabilize, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
 
 Measured on an RTX 3070 with the headless `slider_to_frame_cpu_against_gpu` test (1280 px
 picture, median of nine slider moves, evaluator time for the CPU, plan + chain + display for the
@@ -490,6 +490,16 @@ Like Auto, Profile mode needs the uncropped frame: put the node before Crop / Ro
 ## Dehaze
 
 Add Node → Detail → Dehaze. **Amount** from 0 to 100 removes haze, fog and veiling light (dark channel prior with a guided-filter transmission map); negative values add haze. The node runs on the CPU, so nodes behind it still use the GPU. Its maps are estimated on a reduced grid and all radii scale with the image, so the viewer preview matches the export. Strong values also raise noise and can darken the image; compensate with Exposure behind it.
+
+## Defringe
+
+Add Node → Detail → Defringe. It removes the purple and green colour fringes that appear along high-contrast edges (branches against the sky, window frames, backlit leaves), caused by longitudinal chromatic aberration. Wide-aperture lenses show it most.
+
+- **Purple amount / Green amount** (0 to 20, like Lightroom; default 0 = off). The amount is how far the colour of a fringe pixel is pulled towards grey; 20 removes it completely. Luminance is kept, so edges do not get darker or brighter.
+- **Purple / Green hue start and end** (degrees) choose which hues count as a fringe. Defaults are 260 to 320 for purple and 70 to 130 for green. If a fringe is left, widen the range; if real colours next to edges lose colour (a purple flower against the sky), narrow it or lower the amount. A start above the end wraps through 0.
+- **Edge radius** (px at full resolution, default 2) is how far from a strong edge the correction reaches. Fringes only change near edges: flat purple or green areas away from edges are not touched. The radius is scaled with the preview size so the viewer matches the export.
+
+Workflow: zoom the viewer to 100 % on a fringed edge, raise Purple amount until the purple line is gone, then Green amount if there is a green line on the other side of the edge. Widen the hue range if a fringe remains, raise Edge radius if the fringe is wider than a few pixels, then lower the amounts to the least that works. Put it before Sharpen so sharpening does not enhance the fringes. The node runs on the CPU, so nodes behind it still use the GPU.
 
 ## Colour Range
 
