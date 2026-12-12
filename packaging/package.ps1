@@ -25,7 +25,9 @@ $BuiltExe = Join-Path $TargetDir 'release\rawgraph-slint.exe'
 $VcamTargetDir = Join-Path $env:LOCALAPPDATA 'rawgraph\target-dist-vcam'
 $BuiltVcam = Join-Path $VcamTargetDir 'release\rawgraph_vcam_source.dll'
 # VC++ runtime DLLs RawGraph.exe needs (dynamic CRT, because of ONNX Runtime); shipped app-local.
-$VcRuntime = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')
+# Every vcruntime140*/msvcp140* of the redist folder is shipped (ONNX Runtime also imports msvcp140_1);
+# this list is the minimum, the dumpbin check compares the imports with what was really copied.
+$VcRuntime = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll')
 
 function Fail([string]$msg) { Write-Host "ERROR: $msg" -ForegroundColor Red; throw $msg }
 
@@ -241,12 +243,22 @@ if (Test-Path $vswhereR) {
         if ($hit) { $crtDir = $hit.FullName }
     }
 }
+$shipped = @()
+if ($crtDir) {
+    foreach ($f in Get-ChildItem -Path $crtDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(vcruntime140|msvcp140).*\.dll$' }) {
+        Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $Stage $f.Name)
+        $shipped += $f.Name.ToLower()
+    }
+    if ($shipped.Count -gt 0) { Write-Host "Shipped $($shipped -join ', ') from $crtDir" }
+}
 foreach ($dll in $VcRuntime) {
+    if ($shipped -contains $dll) { continue }
     $src = $null
     if ($crtDir -and (Test-Path (Join-Path $crtDir $dll))) { $src = Join-Path $crtDir $dll }
     elseif (Test-Path (Join-Path $env:WINDIR "System32\$dll")) { $src = Join-Path $env:WINDIR "System32\$dll" }
     if (-not $src) { Fail "VC++ runtime $dll not found (install the Visual Studio C++ build tools or the VC++ redistributable)" }
     Copy-Item -LiteralPath $src -Destination (Join-Path $Stage $dll)
+    $shipped += $dll
     Write-Host "Shipped $dll from $(Split-Path -Parent $src)"
 }
 
@@ -269,8 +281,8 @@ if ($dumpbin) {
     $deps = @($out | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' })
     Write-Host 'Imported DLLs:'; $deps | ForEach-Object { Write-Host "  $_" }
     # VC++ runtime DLLs must be the ones shipped next to the exe; the UCRT comes with Windows.
-    $bad = @($deps | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|VCOMP|CONCRT)' -and ($VcRuntime -notcontains $_.ToLower()) })
-    if ($bad.Count -gt 0) { Fail ("RawGraph.exe imports runtime DLLs that are not shipped: {0}. Add them to `$VcRuntime." -f ($bad -join ', ')) }
+    $bad = @($deps | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|VCOMP|CONCRT)' -and ($shipped -notcontains $_.ToLower()) })
+    if ($bad.Count -gt 0) { Fail ("RawGraph.exe imports runtime DLLs that are not shipped: {0}." -f ($bad -join ', ')) }
     Write-Host 'dumpbin: every VC++ runtime import is shipped next to the exe.' -ForegroundColor Green
     # The camera DLL runs inside the Frame Server service: same rule, and it must export the COM entry points.
     $vdeps = @(& $dumpbin /dependents $VcamDll | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' })

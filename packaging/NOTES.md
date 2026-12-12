@@ -19,9 +19,10 @@ one folder (name must match `RawGraph-*`, directly inside OutDir) is replaced.
   with `RUSTFLAGS=-C target-feature=+crt-static` into `target-dist-vcam` (set for this build
   only), `-j 8`. The exe cannot use the static CRT: the prebuilt ONNX Runtime it links (Depth /
   Normal Map) is built for the dynamic one (static linking failed with LNK1120, #131).
-- Ships `vcruntime140.dll`, `vcruntime140_1.dll` and `msvcp140.dll` next to the exe (from the
-  Visual Studio `VC\Redist\MSVC\<ver>\x64\Microsoft.VC*.CRT` folder, else System32), so the
-  package runs without the VC++ redistributable. The Universal CRT is part of Windows 10 / 11.
+- Ships every `vcruntime140*.dll` / `msvcp140*.dll` next to the exe (from the Visual Studio
+  `VC\Redist\MSVC\<ver>\x64\Microsoft.VC*.CRT` folder; the minimum set falls back to System32),
+  so the package runs without the VC++ redistributable. ONNX Runtime also imports
+  `msvcp140_1.dll`. The Universal CRT is part of Windows 10 / 11.
 - `dumpbin /dependents`: fails if the exe imports a VC++ runtime DLL that is not shipped, or if
   the camera DLL imports any C/C++ runtime. Warning only if dumpbin is not found.
 - `cargo metadata`: dependency closure of `rawgraph-slint` over normal and build edges
