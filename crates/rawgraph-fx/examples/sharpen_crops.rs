@@ -1,5 +1,5 @@
-//! 100 % crops for judging `sharpen`: 2x2 grids (top-left amount 0, top-right 0.5, bottom-left
-//! 1.0, bottom-right 2.0) per crop and threshold, written to ...\shots\fx\sharpen\.
+//! 100 % crops for judging `sharpen`: 2x2 grids (top-left amount 0, top-right 40, bottom-left
+//! 80, bottom-right 150) per crop and masking, written to ...\shots\fx\sharpen\.
 //!
 //! `cargo run --release -p rawgraph-fx --example sharpen_crops -- [file] [radius_px]`
 #![allow(clippy::chunks_exact_to_as_chunks)]
@@ -57,10 +57,10 @@ fn main() {
         let x0 = cx.saturating_sub(big / 2).min(w - big);
         let y0 = cy.saturating_sub(big / 2).min(h - big);
         let region = crop(&img, x0, y0, big, big);
-        for thr in [0.0f32, 0.2] {
+        for masking in [0.0f32, 60.0] {
             let mut grid = ImageBuf::new(2 * SIZE, 2 * SIZE);
-            for (i, amount) in [0.0f32, 0.5, 1.0, 2.0].into_iter().enumerate() {
-                let s = sharpen(&region, amount, radius, thr, None);
+            for (i, amount) in [0.0f32, 40.0, 80.0, 150.0].into_iter().enumerate() {
+                let s = sharpen(&region, amount, radius, 25.0, masking, None);
                 let (ox, oy) = ((i as u32 % 2) * SIZE, (i as u32 / 2) * SIZE);
                 for y in 0..SIZE {
                     for x in 0..SIZE {
@@ -68,7 +68,7 @@ fn main() {
                     }
                 }
             }
-            let p = out.join(format!("{name}_r{radius}_thr{thr}.png"));
+            let p = out.join(format!("{name}_r{radius}_mask{masking}.png"));
             rawgraph_io::save_srgb8(&p, grid.width(), grid.height(), &to_srgb8(&grid), 90, true).unwrap();
         }
     }

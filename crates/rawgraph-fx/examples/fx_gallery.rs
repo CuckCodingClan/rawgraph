@@ -184,9 +184,9 @@ fn run(tag: &str, path: &Path) {
     vignette(&mut a, 0.6, 0.45, 0.5);
     pair(&format!("{tag}_04b_vignette_bright"), &base, &a);
 
-    pair(&format!("{tag}_08_sharpen"), &base, &sharpen(&base, 1.5, 2.0, 0.0, None));
+    pair(&format!("{tag}_08_sharpen"), &base, &sharpen(&base, 40.0, 1.0, 25.0, 0.0, None));
     let soft = ops::blur(&base, 2.0);
-    pair(&format!("{tag}_08b_sharpen_on_soft"), &soft, &sharpen(&soft, 2.0, 2.0, 0.02, None));
+    pair(&format!("{tag}_08b_sharpen_on_soft"), &soft, &sharpen(&soft, 80.0, 2.0, 25.0, 30.0, None));
 
     let p = TransformParams { angle_deg: 8.0, left: 0.05, right: 0.95, ..Default::default() };
     pair(&format!("{tag}_09_transform_rot8_crop"), &base, &transform(&base, &p));
