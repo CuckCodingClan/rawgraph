@@ -551,3 +551,84 @@ fn apply_renames_is_all_or_nothing() {
     assert!(p.apply_renames(&[(a, t.path("n.raw")), (a, t.path("n.raw"))]).is_err());
     assert_eq!(paths(&p), before, "nothing changed");
 }
+
+// ------------------------------------------------------------------ #141: one background re-read for old records
+
+fn all_read() -> CaptureInfo {
+    CaptureInfo { focal_read: true, angles_read: true, extra_read: true, layout_read: true, ..Default::default() }
+}
+
+#[test]
+fn old_capture_json_loads_without_the_layout_fields_and_is_read_again_once() {
+    // A record saved before orientation / size / GPS were read: every other flag is set already.
+    let old: CaptureInfo = serde_json::from_str(r#"{"make":"X","raw":true,"focal_read":true,"angles_read":true,"extra_read":true}"#).unwrap();
+    assert!(!old.layout_read);
+    assert_eq!((old.orientation, old.width, old.height, old.has_gps), (None, None, None, None));
+    assert!(staged::needs_metadata(&old), "one missing flag is enough for the (single) re-read");
+    assert!(staged::needs_metadata(&CaptureInfo { layout_read: false, ..all_read() }));
+    assert!(!staged::needs_metadata(&all_read()));
+    assert!(staged::needs_metadata(&CaptureInfo { scan_pending: true, ..all_read() }));
+}
+
+#[test]
+fn index_pending_lists_exactly_the_hashed_entries_with_an_unread_layout() {
+    let t = Tmp::new();
+    let mut p = project_with(&t, &[("a.raw", "a"), ("b.raw", "b"), ("c.raw", "c")]);
+    let (a, b, c) = (id_of(&p, "a.raw"), id_of(&p, "b.raw"), id_of(&p, "c.raw"));
+    p.image_mut(a).unwrap().capture = all_read();
+    p.image_mut(b).unwrap().capture = CaptureInfo { layout_read: false, ..all_read() };
+    p.image_mut(c).unwrap().capture = CaptureInfo { extra_read: false, ..all_read() };
+    assert_eq!(p.index_pending(&[a, b, c]).metadata, [b, c]);
+    // The read result replaces the capture, the rest of the entry (rating, label, keywords) is untouched.
+    p.image_mut(b).unwrap().rating = 4;
+    p.image_mut(b).unwrap().color_label = Some(ColorLabel::Green);
+    let read = CaptureInfo { orientation: Some(6), width: Some(40), height: Some(30), has_gps: Some(true), ..all_read() };
+    let entry = p.finish_capture(b, Some(read.clone())).unwrap();
+    assert_eq!((entry.rating, entry.color_label), (4, Some(ColorLabel::Green)));
+    assert_eq!(p.image(b).unwrap().capture, read);
+    assert_eq!(p.index_pending(&[a, b, c]).metadata, [c], "read once");
+}
+
+#[test]
+fn a_failed_read_settles_the_flags_and_keeps_what_the_record_had() {
+    let t = Tmp::new();
+    let mut p = project_with(&t, &[("a.raw", "a"), ("b.raw", "b")]);
+    let (a, b) = (id_of(&p, "a.raw"), id_of(&p, "b.raw"));
+    p.image_mut(a).unwrap().capture = CaptureInfo { iso: Some(200.0), focal_read: true, angles_read: true, extra_read: true, ..Default::default() };
+    p.finish_capture(a, None).unwrap();
+    let c = &p.image(a).unwrap().capture;
+    assert_eq!(c.iso, Some(200.0), "an earlier read is kept");
+    assert!(c.layout_read && !staged::needs_metadata(c), "not tried at every start");
+    p.image_mut(b).unwrap().capture = CaptureInfo { scan_pending: true, iso: Some(1.0), ..Default::default() };
+    p.finish_capture(b, None).unwrap();
+    let c = &p.image(b).unwrap().capture;
+    assert_eq!(c.iso, None, "a record that was never read has nothing to keep");
+    assert!(!c.scan_pending && !staged::needs_metadata(c));
+}
+
+#[test]
+fn lookup_capture_carries_path_keywords_and_the_library_state() {
+    let t = Tmp::new();
+    let mut p = project_with(&t, &[("a.raw", "a")]);
+    let a = id_of(&p, "a.raw");
+    {
+        let e = p.image_mut(a).unwrap();
+        e.rating = 3;
+        e.flag = Flag::Reject;
+        e.color_label = Some(ColorLabel::Purple);
+        e.keywords = vec!["Food".to_owned()];
+    }
+    let c = p.image(a).unwrap().lookup_capture();
+    assert_eq!((c.rating, c.flag, c.color_label), (3, 2, 5));
+    assert_eq!(c.keywords, ["Food"]);
+    assert!(c.path.as_deref().is_some_and(|s| s.ends_with("a.raw")));
+    for (flag, n) in [(Flag::None, 0), (Flag::Pick, 1), (Flag::Reject, 2)] {
+        p.image_mut(a).unwrap().flag = flag;
+        assert_eq!(p.image(a).unwrap().library_state().1, n);
+    }
+    for (label, n) in [(None, 0), (Some(ColorLabel::Red), 1), (Some(ColorLabel::Yellow), 2), (Some(ColorLabel::Green), 3), (Some(ColorLabel::Blue), 4), (Some(ColorLabel::Purple), 5)] {
+        p.image_mut(a).unwrap().color_label = label;
+        assert_eq!(p.image(a).unwrap().library_state().2, n);
+    }
+    assert_eq!(p.image(a).unwrap().capture.rating, 0, "the stored capture never carries it");
+}

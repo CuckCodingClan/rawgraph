@@ -713,6 +713,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn entry(id: u64) -> ImageEntry {
+        ImageEntry {
+            id: ImageId(id),
+            uuid: format!("{id:032x}"),
+            path: PathBuf::from(format!("/photos/{id}.jpg")),
+            content_hash: String::new(),
+            file_size: 0,
+            modified_unix_ms: None,
+            capture: CaptureInfo::default(),
+            rating: 0,
+            flag: rawgraph_project::Flag::None,
+            color_label: None,
+            keywords: Vec::new(),
+            missing: false,
+        }
+    }
+
+    #[test]
+    fn library_state_is_in_the_capture_and_follows_edits() {
+        use rawgraph_project::{ColorLabel, Flag};
+        let mut images = vec![entry(1), entry(2)];
+        images[0].rating = 4;
+        images[0].flag = Flag::Pick;
+        images[0].color_label = Some(ColorLabel::Blue);
+        let provider = Provider::default();
+        provider.set_images(&images);
+        let state = |id: u64| provider.capture(ImageId(id)).map(|c| (c.rating, c.flag, c.color_label));
+        assert_eq!((state(1), state(2)), (Some((4, 1, 4)), Some((0, 0, 0))));
+        // A gallery edit: the copy follows, the revision moves only when asked and something changed.
+        images[1].rating = 5;
+        images[1].flag = Flag::Reject;
+        images[1].color_label = Some(ColorLabel::Purple);
+        let rev = provider.file_revision();
+        assert_eq!(provider.set_library_state(images.iter().skip(1), false), 1);
+        assert_eq!(state(2), Some((5, 2, 5)));
+        assert_eq!(provider.file_revision(), rev, "no filter reads it: the renders stay valid");
+        assert_eq!(provider.set_library_state(images.iter(), true), 0, "nothing changed");
+        assert_eq!(provider.file_revision(), rev);
+        images[0].rating = 0;
+        assert_eq!(provider.set_library_state(images.iter(), true), 1);
+        assert_eq!(state(1), Some((0, 1, 4)));
+        assert_ne!(provider.file_revision(), rev, "evaluations that filter on it are recomputed");
+        // Scanned metadata and keyword edits keep the state too.
+        images[0].capture.iso = Some(100.0);
+        provider.set_captures(images.iter());
+        assert_eq!(provider.capture(ImageId(1)).and_then(|c| c.iso), Some(100.0));
+        assert_eq!(state(1), Some((0, 1, 4)));
+        images[1].rating = 1;
+        provider.set_keywords(images.iter().skip(1));
+        assert_eq!(state(2), Some((1, 2, 5)));
+    }
+
     #[test]
     fn keyword_changes_move_the_revision() {
         let provider = Provider::default();
