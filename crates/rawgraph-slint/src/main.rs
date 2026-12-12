@@ -51,6 +51,7 @@ mod menu;
 mod open_path;
 mod metadata;
 mod meta_node;
+mod meta_time;
 mod overlay;
 mod panels;
 mod prefetch;
@@ -1392,6 +1393,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     source_controls::wire(&ui, &ctx);
     export_nodes::wire(&ui, &ctx);
     meta_node::wire(&ui, &ctx);
+    meta_time::wire(&ui, &ctx);
     timelapse::wire(&ui, &ctx);
     relink::install(&ui, &ctx);
     let _xmp_timer = xmp::install(&ui, &ctx);

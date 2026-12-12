@@ -23,7 +23,32 @@ export struct MetaEditRow {
     excluded: bool,
 }
 
+// One synced camera of the Capture time section.
+export struct MetaCamRow {
+    name: string,
+    offset: string,
+    reference: string,
+    can-select: bool,
+}
+
 export global MetaNodeState {
+    // Capture time section (#130).
+    // 0 Offset, 1 Fixed time.
+    in property <int> time-mode;
+    in property <string> time-offset;
+    in property <string> time-fixed;
+    // The viewed image's camera and its time at this node's input.
+    in property <string> time-camera;
+    in property <string> time-camera-time;
+    in property <[MetaCamRow]> cameras;
+    in property <string> time-note;
+    in property <string> time-status;
+    callback set-time-mode(int);
+    callback set-time-offset(string);
+    callback set-time-fixed(string);
+    callback sync-camera(string);
+    callback remove-camera(int);
+    callback select-reference(int);
     in property <bool> card-shown;
     in property <[MetaEditRow]> rows;
     in property <string> status;
@@ -58,6 +83,73 @@ export component MetaNodeCard inherits Rectangle {
         spacing: 0.35rem;
         Text { text: "Metadata"; color: Theme.text; font-size: 1rem; font-weight: 700; }
         Text { text: MetaNodeState.summary; color: Theme.dim; font-size: 0.85rem; }
+        // Capture time: general offset or a fixed time, and the offset of each camera from a photo of a watch.
+        Text { text: "Capture time"; color: Theme.accent; font-size: 0.9rem; font-weight: 700; }
+        HorizontalLayout {
+            spacing: 0.3rem;
+            alignment: start;
+            Text { text: "Mode:"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
+            for name[i] in ["Offset", "Fixed time"]: TextButton {
+                text: name;
+                on: MetaNodeState.time-mode == i;
+                clicked => { MetaNodeState.set-time-mode(i); }
+            }
+        }
+        if MetaNodeState.time-mode == 0: HorizontalLayout {
+            spacing: 0.4rem;
+            Text { text: "Offset"; color: Theme.text; font-size: 0.85rem; vertical-alignment: center; width: 3.5rem; }
+            CommitEdit {
+                text: MetaNodeState.time-offset;
+                placeholder: "+0:05:12 or -1 d 2:00:00";
+                committed(t) => { MetaNodeState.set-time-offset(t); }
+            }
+        }
+        if MetaNodeState.time-mode == 1: HorizontalLayout {
+            spacing: 0.4rem;
+            Text { text: "Time"; color: Theme.text; font-size: 0.85rem; vertical-alignment: center; width: 3.5rem; }
+            CommitEdit {
+                text: MetaNodeState.time-fixed;
+                placeholder: "2024-05-01 14:03:22";
+                committed(t) => { MetaNodeState.set-time-fixed(t); }
+            }
+        }
+        if MetaNodeState.time-mode == 0: VerticalLayout {
+            spacing: 0.25rem;
+            Text { text: "Sync camera from the selected image"; color: Theme.text; font-size: 0.85rem; font-weight: 700; }
+            if MetaNodeState.time-camera != "": Text { text: MetaNodeState.time-camera; color: Theme.text; font-size: 0.85rem; wrap: word-wrap; }
+            if MetaNodeState.time-camera-time != "": Text { text: MetaNodeState.time-camera-time; color: Theme.dim; font-size: 0.8rem; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 0.4rem;
+                Text { text: "Actual time"; color: Theme.text; font-size: 0.85rem; vertical-alignment: center; }
+                actual-edit := LineEdit {
+                    placeholder-text: "14:03:22 or 2024-05-01 14:03:22";
+                    accepted(t) => { MetaNodeState.sync-camera(t); }
+                }
+                TextButton {
+                    text: "Sync";
+                    enabled: actual-edit.text != "";
+                    clicked => { MetaNodeState.sync-camera(actual-edit.text); }
+                }
+            }
+            for cam[i] in MetaNodeState.cameras: Rectangle {
+                height: 2.4rem;
+                HorizontalLayout {
+                    spacing: 0.4rem;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: cam.name + "  " + cam.offset; color: cam.can-select && sel-ta.has-hover ? Theme.accent : Theme.text; font-size: 0.85rem; overflow: elide; }
+                            Text { text: cam.reference; color: Theme.dim; font-size: 0.75rem; overflow: elide; }
+                        }
+                        sel-ta := TouchArea { enabled: cam.can-select; clicked => { MetaNodeState.select-reference(i); } }
+                    }
+                    TextButton { text: "Remove"; clicked => { MetaNodeState.remove-camera(i); } }
+                }
+            }
+        }
+        if MetaNodeState.time-status != "": Text { text: MetaNodeState.time-status; color: Theme.accent; font-size: 0.8rem; wrap: word-wrap; }
+        Text { text: MetaNodeState.time-note; color: Theme.dim; font-size: 0.75rem; wrap: word-wrap; }
         LineEdit {
             placeholder-text: "Search fields";
             edited(t) => { MetaNodeState.search(t); }

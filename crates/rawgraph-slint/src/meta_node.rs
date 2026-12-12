@@ -150,6 +150,11 @@ pub fn summary_text(edits: &MetaEdits) -> String {
     if edited > 0 {
         parts.push(format!("{edited} edited"));
     }
+    if edits.time.fixed.is_some() {
+        parts.push("fixed capture time".to_owned());
+    } else if !edits.time.is_noop() {
+        parts.push("capture time corrected".to_owned());
+    }
     if excluded > 0 {
         parts.push(format!("{excluded} excluded"));
     }
@@ -356,10 +361,13 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     let status = if edits.strip_all { "Strip all is on: only the fields with an edited value are written.".to_owned() } else { status };
     s.set_status(status.into());
     s.set_card_shown(true);
+    if let Some(id) = app.node {
+        crate::meta_time::refresh(ui, app, id, app.image, &edits.time);
+    }
 }
 
 /// Applies `f` to the selected Metadata node's edits for the selected image: one undoable edit.
-fn commit(ui: &MainWindow, c: &mut Ctx, f: impl FnOnce(&mut MetaEdits)) {
+pub(crate) fn commit(ui: &MainWindow, c: &mut Ctx, f: impl FnOnce(&mut MetaEdits)) {
     let (Some(id), Some(image)) = (c.app.node, c.app.image) else {
         return crate::graph_glue::say(ui, c, "No image selected".to_owned());
     };

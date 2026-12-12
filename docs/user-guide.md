@@ -77,6 +77,24 @@ JPEG and TIFF carry the source’s IPTC datasets as well as XMP. PNG, WebP and A
 
 HEIC still uses its existing limited EXIF writer. Without a Metadata node, exports keep their previous metadata and keyword behaviour (GPS off by default). Projects saved before the Metadata node was introduced get one in front of an Export that had non-default metadata settings; defaults get none.
 
+### Capture time and camera sync
+
+The **Capture time** section at the top of the Metadata node's card corrects the time each photo was taken, for everything behind the node. Files are not changed. The corrected time orders and groups images downstream (Timelapse order, HDR Merge and Panorama "Capture time" grouping, sort by capture date in the gallery, the Timeline), fills the `{date}`, `{time}` and `{datetime}` rename tokens, and is written to `DateTimeOriginal`, `DateTimeDigitized` and `DateTime` on export (a value you set yourself on one of these fields wins; sub-second and time-zone offset fields are left alone). In the Metadata panel the Capture time row reads like `2024-05-01 14:03:22 (camera 13:58:10, offset +5 min 12 s)`.
+
+- **Offset** mode adds one offset to every image. Type it as `+0:05:12`, `-1 d 2:00:00` or `5 min 12 s`.
+- **Fixed time** mode gives every image the same time, typed as `2024-05-01 14:03:22`.
+- **Sync camera from the selected image** sets an offset per camera. A camera with a sync uses it instead of the general offset. Cameras are told apart by body serial number, or by make and model when the file has no serial.
+
+Syncing cameras from a watch photo:
+
+1. At the start of a shoot, photograph a watch (or a phone clock showing the real time) with every camera.
+2. Add a Metadata node after your Source and select it.
+3. Click the watch photo of the first camera in the gallery. The card names the camera and shows the time its clock recorded.
+4. Type the time the watch shows in **Actual time** (`14:03:22` keeps the photo's date; a full `2024-05-01 14:03:22` also works) and press **Sync**. The offset is the actual time minus the camera's time.
+5. Repeat for each camera. Syncing a camera again replaces its offset. Click a camera in the list to jump to its watch photo, or **Remove** to forget it.
+
+Every change is one undo step. Syncs belong to the node and, in Individual mode, to the selected photo like the field edits do; use All mode for a whole shoot. Photos without a capture time stay untimed unless Fixed time is on.
+
 ## Export node preview
 
 Viewing an Export node automatically shows the result of the node's codec, using the node's settings, on the render worker. It writes no files. The preview can use a reduced-resolution image, so compression artifacts may differ from a full-resolution export.
