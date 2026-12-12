@@ -1274,13 +1274,13 @@ fn the_keyword_measure_of_a_filter_sees_the_items_keywords() {
     let mut r = Rig::new(&[("a.png", 8, 8, [10, 10, 10]), ("b.png", 8, 8, [10, 10, 10]), ("c.png", 8, 8, [10, 10, 10])]);
     tag(&mut r, 0, &["Wedding|Church"]);
     tag(&mut r, 2, &["wedding"]);
-    let f = r.g.add_node(NodeKind::MetadataFilter, [0.0; 2]);
+    let f = r.g.add_node(NodeKind::MetadataSplit, [0.0; 2]);
     r.g.connect(r.src, f, 0).expect("connect");
     r.g.disconnect(r.exp, 0);
-    r.g.connect(f, r.exp, 0).expect("connect");
+    r.g.connect_ports(f, 0, r.exp, 0).expect("connect");
     let node = r.g.node_mut(f).expect("filter");
     node.set_param("measure", A, 5.0);
-    assert!(node.set_data(A, Some(NodeData::Keyword("WEDDING".into()))));
+    assert!(node.set_data(A, Some(NodeData::Ranges(vec![rawgraph_core::NamedRange::number("WEDDING", 0.0, 0.0)]))));
     let report = r.run();
     let status: Vec<bool> = report.items.iter().map(|(_, s)| matches!(s, ItemStatus::Written { .. })).collect();
     assert_eq!(status, [true, false, true]);

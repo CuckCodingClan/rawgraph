@@ -153,9 +153,9 @@ fn real_main() -> Result<(), String> {
     if let Some(t) = iso_split {
         // Source -> [Filter ISO <= t -> Exposure] / [Filter ISO > t -> NR -> Exposure] -> Merge -> Output
         let src = graph.add_node(NodeKind::Source, [0.0, 0.0]);
-        let fa = graph.add_node(NodeKind::MetadataFilter, [200.0, 0.0]);
+        let fa = graph.add_node(NodeKind::MetadataSplit, [200.0, 0.0]);
         let ea = graph.add_node(NodeKind::Exposure, [400.0, 0.0]);
-        let fb = graph.add_node(NodeKind::MetadataFilter, [200.0, 200.0]);
+        let fb = graph.add_node(NodeKind::MetadataSplit, [200.0, 200.0]);
         let nr = graph.add_node(NodeKind::NoiseReduction, [400.0, 200.0]);
         let eb = graph.add_node(NodeKind::Exposure, [600.0, 200.0]);
         let m = graph.add_node(NodeKind::Merge, [800.0, 100.0]);
@@ -167,20 +167,21 @@ fn real_main() -> Result<(), String> {
             }
             None => src,
         };
-        for (a, b) in [(head, fa), (fa, ea), (head, fb), (fb, nr), (nr, eb), (m, o)] {
+        for (a, b) in [(head, fa), (head, fb), (nr, eb), (m, o)] {
             graph.connect(a, b, 0).map_err(|e| e.to_string())?;
         }
+        // Range 1 of the first filter feeds the low-ISO branch, the Unmatched output of the second the other one.
+        graph.connect_ports(fa, 0, ea, 0).map_err(|e| e.to_string())?;
+        graph.connect_ports(fb, rawgraph_core::graph::SPLIT_UNMATCHED_PORT, nr, 0).map_err(|e| e.to_string())?;
         graph.connect(ea, m, 0).map_err(|e| e.to_string())?;
         graph.connect(eb, m, 1).map_err(|e| e.to_string())?;
         let id0 = ImageId(0);
+        let range = || Some(rawgraph_core::NodeData::Ranges(vec![rawgraph_core::NamedRange::number("low", 0.0, t)]));
+        let ranges_ok = [fa, fb].iter().all(|f| graph.node_mut(*f).is_some_and(|n| n.set_data(id0, range())));
         let mut set = |n: NodeId, name: &str, v: f32| {
             graph.node_mut(n).map(|n| n.set_param(name, id0, v)).unwrap_or(false)
         };
-        let ok = set(fa, "min", 0.0)
-            & set(fa, "max", t)
-            & set(fb, "min", 0.0)
-            & set(fb, "max", t)
-            & set(fb, "invert", 1.0)
+        let ok = ranges_ok
             & set(nr, "luma", 0.5)
             & set(nr, "chroma", 0.7)
             & set(ea, "ev", ev)
@@ -197,11 +198,11 @@ fn real_main() -> Result<(), String> {
             prev = d;
         }
         if let Some((lo, hi)) = iso_only {
-            let f = graph.add_node(NodeKind::MetadataFilter, [200.0, 0.0]);
+            let f = graph.add_node(NodeKind::MetadataSplit, [200.0, 0.0]);
             graph.connect(prev, f, 0).map_err(|e| e.to_string())?;
             let node = graph.node_mut(f).ok_or("filter node missing")?;
-            node.set_param("min", ImageId(0), lo);
-            node.set_param("max", ImageId(0), hi);
+            node.set_data(ImageId(0), Some(rawgraph_core::NodeData::Ranges(vec![rawgraph_core::NamedRange::number("iso", lo, hi)])));
+            node.set_param("missing", ImageId(0), 1.0);
             prev = f;
         }
         let e = graph.add_node(NodeKind::Exposure, [400.0, 0.0]);

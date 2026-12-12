@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rawgraph_core::{ops, Graph, ImageBuf, ImageId, Mode, NodeId, NodeKind};
+use rawgraph_core::{ops, Graph, ImageBuf, ImageId, Mode, NamedRange, NodeData, NodeId, NodeKind};
 use rawgraph_engine::CancelToken;
 use rawgraph_scopes::DisplayTransform;
 
@@ -733,15 +733,15 @@ pub(crate) fn set(g: &mut Graph, n: NodeId, name: &str, v: f32) {
 fn filter_graph(min: f32, max: f32, invert: bool) -> (Graph, NodeId) {
     let mut g = Graph::new();
     let src = g.add_node(NodeKind::Source, [0.0; 2]);
-    let f = g.add_node(NodeKind::MetadataFilter, [0.0; 2]);
+    let f = g.add_node(NodeKind::MetadataSplit, [0.0; 2]);
     let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
     let out = g.add_node(NodeKind::Output, [0.0; 2]);
     g.connect(src, f, 0).unwrap();
-    g.connect(f, exp, 0).unwrap();
+    // One range; an inverted filter takes the Unmatched output (what the old Invert switch did).
+    g.connect_ports(f, if invert { rawgraph_core::graph::SPLIT_UNMATCHED_PORT } else { 0 }, exp, 0).unwrap();
     g.connect(exp, out, 0).unwrap();
-    set(&mut g, f, "min", min);
-    set(&mut g, f, "max", max);
-    set(&mut g, f, "invert", if invert { 1.0 } else { 0.0 });
+    assert!(g.node_mut(f).unwrap().set_data(ImageId(0), Some(NodeData::Ranges(vec![NamedRange::number("r", min, max)]))));
+    set(&mut g, f, "missing", 1.0);
     set(&mut g, exp, "ev", 1.0);
     (g, out)
 }
@@ -806,21 +806,22 @@ fn merge_branches_match_single_branch_exports() {
     // Source -> [Filter <=400 -> Exposure +1] / [Filter >400 -> NR -> Exposure +2] -> Merge -> Output.
     let mut g = Graph::new();
     let src = g.add_node(NodeKind::Source, [0.0; 2]);
-    let fa = g.add_node(NodeKind::MetadataFilter, [0.0; 2]);
+    let fa = g.add_node(NodeKind::MetadataSplit, [0.0; 2]);
     let ea = g.add_node(NodeKind::Exposure, [0.0; 2]);
-    let fb = g.add_node(NodeKind::MetadataFilter, [0.0; 2]);
+    let fb = g.add_node(NodeKind::MetadataSplit, [0.0; 2]);
     let nr = g.add_node(NodeKind::NoiseReduction, [0.0; 2]);
     let eb = g.add_node(NodeKind::Exposure, [0.0; 2]);
     let merge = g.add_node(NodeKind::Merge, [0.0; 2]);
     let out = g.add_node(NodeKind::Output, [0.0; 2]);
-    for (a, b) in [(src, fa), (fa, ea), (src, fb), (fb, nr), (nr, eb), (merge, out)] {
+    for (a, b) in [(src, fa), (fa, ea), (src, fb), (nr, eb), (merge, out)] {
         g.connect(a, b, 0).unwrap();
     }
+    g.connect_ports(fb, rawgraph_core::graph::SPLIT_UNMATCHED_PORT, nr, 0).unwrap();
     g.connect(ea, merge, 0).unwrap();
     g.connect(eb, merge, 1).unwrap();
-    set(&mut g, fa, "max", 400.0);
-    set(&mut g, fb, "max", 400.0);
-    set(&mut g, fb, "invert", 1.0);
+    for f in [fa, fb] {
+        assert!(g.node_mut(f).unwrap().set_data(ImageId(0), Some(NodeData::Ranges(vec![NamedRange::number("r", 0.0, 400.0)]))));
+    }
     set(&mut g, ea, "ev", 1.0);
     set(&mut g, eb, "ev", 2.0);
     set(&mut g, nr, "luma", 0.5);

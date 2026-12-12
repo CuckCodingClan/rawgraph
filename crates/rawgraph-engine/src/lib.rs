@@ -347,8 +347,8 @@ impl Evaluator {
     /// (for example on a GPU) and re-apply only the tail when a tail parameter changes.
     ///
     /// The walk goes upstream along the image input (following the edge's output port,
-    /// and for a Merge the input the image comes from). Output, Export, Metadata Filter,
-    /// Metadata Split and Merge are transparent. Unmasked Exposure, Develop,
+    /// and for a Merge the input the image comes from). Output, Export, Metadata Filter
+    /// and Merge are transparent. Unmasked Exposure, Develop,
     /// White Balance, unmasked Saturation and Contrast, Highlights/Shadows, Color Wheels,
     /// Tone Curve, Curves (one operation per curve) and Hue/Saturation contribute
     /// operations (none when neutral, exactly where the evaluator returns its input). Black
@@ -1547,6 +1547,9 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
                 r.name.hash(hasher);
                 hasher.write_u32(r.min.to_bits());
                 hasher.write_u32(r.max.to_bits());
+                r.choices.hash(hasher);
+                r.from.hash(hasher);
+                r.to.hash(hasher);
             }
         }
         Some(NodeData::CurveSet(entries)) => {
@@ -1777,8 +1780,8 @@ fn node_fingerprint_inner(
     } else {
         None
     };
-    if matches!(node.kind, NodeKind::MetadataFilter | NodeKind::Source) {
-        // Filter: the metadata decision. Source: the folder membership (the folder itself is
+    if node.kind == NodeKind::Source {
+        // Source: the folder membership (the folder itself is
         // node data, but the answer also depends on the image's path).
         env.cat(|c| graph.contains_in(id, image, c)).hash(&mut hasher);
     }
@@ -2093,7 +2096,7 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
     let env = Env { provider, images: &images, view_tone: ToneMap::Aces2, control: false, memo: &QueryMemo::default() }; // membership only
     let masked = (0..node.input_len()).any(|port| node.is_control_input(port) && env.control_edge(graph, id, port, image).is_some());
     match node.kind {
-        NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Merge | NodeKind::Metadata => {
+        NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::MetadataSplit | NodeKind::Merge | NodeKind::Metadata => {
             TailStep::Through(Vec::new())
         }
         NodeKind::Timelapse => TailStep::Through(gain_op(node.timelapse().map_or(0.0, |t| t.exposure_offset(image)))),
@@ -2616,7 +2619,7 @@ fn compute(
             depth_map(&src, cancel)
         }
         NodeKind::AiMask => ai_mask_node(node, image, input_image(inputs, 0, id)?.as_ref(), cancel),
-        NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::Metadata => {
+        NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::Metadata => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
         }
         NodeKind::Exposure => {
@@ -4120,8 +4123,8 @@ mod tests {
     fn merge_graph() -> MergeGraph {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0; 2]);
-        let fa = g.add_node(NodeKind::MetadataFilter, [0.0; 2]);
-        let fb = g.add_node(NodeKind::MetadataFilter, [0.0; 2]);
+        let fa = g.add_node(NodeKind::MetadataSplit, [0.0; 2]);
+        let fb = g.add_node(NodeKind::MetadataSplit, [0.0; 2]);
         let exp = g.add_node(NodeKind::Exposure, [0.0; 2]);
         let sat = g.add_node(NodeKind::HueSaturation, [0.0; 2]);
         let mg = g.add_node(NodeKind::Merge, [0.0; 2]);
@@ -4133,10 +4136,8 @@ mod tests {
         g.connect(exp, mg, 0).unwrap();
         g.connect(sat, mg, 1).unwrap();
         g.connect(mg, out, 0).unwrap();
-        set(&mut g, fa, "min", A, 100.0);
-        set(&mut g, fa, "max", A, 1000.0);
-        set(&mut g, fb, "min", A, 500.0);
-        set(&mut g, fb, "max", A, 3200.0);
+        set_data(&mut g, fa, A, Some(ranges(&[("r", 100.0, 1000.0)])));
+        set_data(&mut g, fb, A, Some(ranges(&[("r", 500.0, 3200.0)])));
         set(&mut g, exp, "ev", A, 1.0);
         set(&mut g, sat, "saturation", A, 0.2);
         (g, fa, fb, exp, out)
@@ -4168,10 +4169,11 @@ mod tests {
         let mut ev = Evaluator::new();
         assert!(ev.eval(&g, fa, A, &p, &CancelToken::new()).is_ok());
         let calls = p.calls();
-        for n in [fa, exp] {
-            assert_eq!(ev.eval(&g, n, B, &p, &CancelToken::new()).unwrap_err(), EvalError::NotInCollection { node: n });
-            assert!(!ev.contains(&g, n, B, &p));
-        }
+        // The filter itself passes its whole input through when viewed; its range output does not carry B.
+        assert!(!ev.contains_output(&g, fa, 0, B, &p));
+        assert!(ev.contains_output(&g, fa, rawgraph_core::graph::SPLIT_UNMATCHED_PORT, B, &p));
+        assert_eq!(ev.eval(&g, exp, B, &p, &CancelToken::new()).unwrap_err(), EvalError::NotInCollection { node: exp });
+        assert!(!ev.contains(&g, exp, B, &p));
         assert_eq!(p.calls(), calls, "no pixels loaded for a filtered-out image");
         assert!(ev.contains(&g, exp, A, &p));
         assert!(EvalError::NotInCollection { node: fa }.to_string().contains("not part of the collection"));
@@ -4215,8 +4217,8 @@ mod tests {
         let mut gain = (*p.image(A).unwrap()).clone();
         ops::apply_gain(&mut gain, 2.0);
         assert_eq!(*run(&g, out, A, &p, &mut ev), gain);
-        set(&mut g, fa, "min", A, 300.0);
-        set(&mut g, fb, "min", A, 100.0);
+        set_data(&mut g, fa, A, Some(ranges(&[("r", 300.0, 1000.0)])));
+        set_data(&mut g, fb, A, Some(ranges(&[("r", 100.0, 3200.0)])));
         let mut desat = (*p.image(A).unwrap()).clone();
         ops::saturation(&mut desat, 0.2);
         assert_eq!(*run(&g, out, A, &p, &mut ev), desat);
@@ -4609,7 +4611,7 @@ mod tests {
 
     fn ranges(list: &[(&str, f32, f32)]) -> NodeData {
         NodeData::Ranges(
-            list.iter().map(|(n, a, b)| rawgraph_core::NamedRange { name: n.to_string(), min: *a, max: *b }).collect(),
+            list.iter().map(|(n, a, b)| rawgraph_core::NamedRange::number(*n, *a, *b)).collect(),
         )
     }
 
@@ -4618,7 +4620,7 @@ mod tests {
     }
 
     /// Source -> split (ranges: low 50..400, mid 401..1600); port 0 -> Exposure(+1),
-    /// port 1 -> Saturation(0.2), port 6 -> Contrast(0.5); all merged into the output.
+    /// port 1 -> Saturation(0.2), Unmatched -> Contrast(0.5); all merged into the output.
     /// Returns (graph, split, [exposure, saturation, contrast], out).
     fn split_graph() -> (Graph, NodeId, [NodeId; 3], NodeId) {
         let mut g = Graph::new();
@@ -4632,7 +4634,7 @@ mod tests {
         g.connect(src, sp, 0).unwrap();
         g.connect_ports(sp, 0, exp, 0).unwrap();
         g.connect_ports(sp, 1, sat, 0).unwrap();
-        g.connect_ports(sp, 6, con, 0).unwrap();
+        g.connect_ports(sp, rawgraph_core::graph::SPLIT_UNMATCHED_PORT, con, 0).unwrap();
         g.connect(exp, mg, 0).unwrap();
         g.connect(sat, mg, 1).unwrap();
         g.connect(con, mg, 2).unwrap();
@@ -4670,11 +4672,11 @@ mod tests {
             // source, split, one branch node, merge, output - the other two branches never run.
             assert_eq!(ev.misses() - before, 5, "unused branches are not computed");
         }
-        // No capture data: the default is Unmatched (port 6 -> contrast).
+        // No capture data: the default is Unmatched (the Unmatched port -> contrast).
         assert_eq!(*run(&g, out, none, &p, &mut ev), expected_branch(&p, none, &g, con, 2));
         // Every image appears exactly once: exactly one port carries it.
         for img in [lo, mid, hi, none] {
-            let n = (0..7).filter(|&port| ev.contains_output(&g, sp, port, img, &p)).count();
+            let n = (0..13).filter(|&port| ev.contains_output(&g, sp, port, img, &p)).count();
             assert_eq!(n, 1);
         }
     }
@@ -4717,10 +4719,10 @@ mod tests {
         let mut ev = Evaluator::new();
         assert_eq!(*run(&g, out, A, &p, &mut ev), expected_branch(&p, A, &g, con, 2));
         set(&mut g, sp, "missing", A, 1.0); // Exclude
-        assert!((0..7).all(|port| !ev.contains_output(&g, sp, port, A, &p)));
+        assert!((0..13).all(|port| !ev.contains_output(&g, sp, port, A, &p)));
         let r = ev.eval(&g, out, A, &p, &CancelToken::new());
         assert!(matches!(r, Err(EvalError::NotInCollection { .. })), "{r:?}");
-        let r = ev.eval_output(&g, sp, 6, A, &p, &CancelToken::new());
+        let r = ev.eval_output(&g, sp, rawgraph_core::graph::SPLIT_UNMATCHED_PORT, A, &p, &CancelToken::new());
         assert_eq!(r.unwrap_err(), EvalError::NotInCollection { node: sp });
     }
 
@@ -4739,7 +4741,7 @@ mod tests {
             // Viewing the split passes the input through for every image.
             let viewed = run(&g, sp, img, &p, &mut ev);
             assert!(Arc::ptr_eq(&base, &viewed));
-            for port in 0..7 {
+            for port in 0..13 {
                 let r = ev.eval_output(&g, sp, port, img, &p, &c);
                 if ev.contains_output(&g, sp, port, img, &p) {
                     match r.unwrap() {
@@ -5399,10 +5401,10 @@ mod tests {
         assert_eq!(ev.plan_tail(&g, exp, A, &p).unwrap_err(), real.eval(&g, exp, A, &q, &c).unwrap_err());
         assert_eq!(ev.plan_tail(&g, exp, A, &p).unwrap_err(), EvalError::MissingInput { node: exp, port: 0 });
 
-        let (g2, fa, _, exp2, out2) = merge_graph();
+        let (g2, _, _, exp2, out2) = merge_graph();
         set_iso(&p, B, 9000.0);
         set_iso(&q, B, 9000.0);
-        for n in [fa, exp2, out2] {
+        for n in [exp2, out2] {
             let e = ev.plan_tail(&g2, n, B, &p).unwrap_err();
             assert_eq!(e, real.eval(&g2, n, B, &q, &c).unwrap_err());
             assert!(matches!(e, EvalError::NotInCollection { .. }));
@@ -6684,7 +6686,7 @@ mod tests {
         let c = CancelToken::new();
         let mut ev2 = Evaluator::new();
         // Image 200 (b/x.jpg) is dropped by the merge: no split port, nothing behind the split.
-        assert!((0..7).all(|port| !ev.contains_output(&g, sp, port, ImageId(200), &p)));
+        assert!((0..13).all(|port| !ev.contains_output(&g, sp, port, ImageId(200), &p)));
         assert_eq!(ev2.eval(&g, exp, ImageId(200), &p, &c).unwrap_err(), EvalError::NotInCollection { node: exp });
         // The survivors leave through their range.
         for id in [100, 101] {
