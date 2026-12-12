@@ -21,7 +21,10 @@ const DAMP_FLOOR: f32 = 0.05;
 /// How fast the soft-clip threshold grows with Detail (see [`damping_threshold`]).
 const DAMP_SCALE: f32 = 0.3;
 /// Relative edge strength (contrast across one radius) that passes the Masking 100 mask fully.
-const EDGE_FULL: f32 = 0.5;
+/// The strength is measured on the BLURRED luminance, so even a hard 1:5 step reaches only about
+/// 0.33 (a 0.5 limit left strong edges at 56 % of the full effect); 0.25 passes every clear edge
+/// fully while flat noise (strength about 1e-5) and a 4 % contrast edge (about 0.01) stay shut.
+const EDGE_FULL: f32 = 0.25;
 /// The mask starts to open at this fraction of the full-pass edge strength.
 const EDGE_START: f32 = 0.25;
 /// Radii (sigma, pixels) below this use a true Gaussian; above, the core box-blur approximation.
@@ -96,7 +99,7 @@ pub fn damping_threshold(detail: f32) -> Option<f32> {
 }
 
 /// Smoothstep edges `(start, full)` of the edge mask for a Masking of 0..100, `None` at 0
-/// (sharpen everywhere). `full = 0.5 m` and `start = 0.25 full` with `m = masking / 100`, in units
+/// (sharpen everywhere). `full = 0.25 m` and `start = 0.25 full` with `m = masking / 100`, in units
 /// of the relative edge strength (see [`sharpen`]).
 pub fn edge_thresholds(masking: f32) -> Option<(f32, f32)> {
     let m = finite_or(masking, 0.0).clamp(0.0, 100.0) / 100.0;
@@ -127,7 +130,7 @@ pub fn sharpen_gain(amount: f32) -> f32 {
 /// * `masking` 0..100: edge mask from the gradient magnitude of `G` (already a slightly blurred
 ///   luminance). `e = |grad G| * radius_px / b` is the relative luminance change across one
 ///   radius (central differences, per pixel, so it does not depend on the resolution); the mask is
-///   `smoothstep(0.25 f, f, e)` with `f = 0.5 * masking / 100`. Masking 0 sharpens everywhere,
+///   `smoothstep(0.25 f, f, e)` with `f = 0.25 * masking / 100`. Masking 0 sharpens everywhere,
 ///   100 only strong edges, flat noise stays untouched.
 /// * `mask` (optional control map): scales the gain per pixel.
 ///
