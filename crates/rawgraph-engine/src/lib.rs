@@ -1733,6 +1733,11 @@ fn node_fingerprint_inner(
         provider.revision(image).hash(&mut hasher);
         provider_full_size(provider, image).hash(&mut hasher);
     }
+    if node.kind == NodeKind::Defringe {
+        // The edge radius is in full-resolution pixels: the ratio of the file to the proxy is part of the result.
+        provider.revision(image).hash(&mut hasher);
+        provider_full_size(provider, image).hash(&mut hasher);
+    }
     if node.kind == NodeKind::MetadataSplit {
         // Which range an image falls into depends on its metadata, not on the pixels.
         env.cat(|c| graph.split_port_in(id, image, c)).hash(&mut hasher);
@@ -2615,6 +2620,14 @@ fn compute(
             }
             Ok(Value::Images(Arc::new(fx::dehaze(&src, amount))))
         }
+        NodeKind::Defringe => {
+            let src = input_image(inputs, 0, id)?;
+            let params = defringe_params(node, image, grain_scale(provider, image, &src));
+            if params.is_identity() {
+                return Ok(Value::Images(src));
+            }
+            Ok(Value::Images(Arc::new(fx::defringe(&src, &params))))
+        }
         NodeKind::Merge => match inputs.iter().flatten().next() {
             Some(v) => Ok(v.clone()),
             None => Err(EvalError::NotInCollection { node: id }),
@@ -2756,6 +2769,22 @@ fn grain_scale(provider: &dyn ImageProvider, image: ImageId, input: &ImageBuf) -
         scale
     } else {
         1.0
+    }
+}
+
+/// The parameters of a Defringe node for one image. The edge radius is given in full-resolution
+/// pixels; `full_per_preview` (full-resolution pixels per pixel of the delivered picture) scales it
+/// down for a reduced preview so the preview matches the export.
+fn defringe_params(node: &rawgraph_core::Node, image: ImageId, full_per_preview: f32) -> fx::Defringe {
+    let p = |name: &str| node.param(name, image);
+    fx::Defringe {
+        purple_amount: p("purple_amount"),
+        purple_lo: p("purple_hue_lo"),
+        purple_hi: p("purple_hue_hi"),
+        green_amount: p("green_amount"),
+        green_lo: p("green_hue_lo"),
+        green_hi: p("green_hue_hi"),
+        radius_px: p("edge_radius") / full_per_preview.max(f32::MIN_POSITIVE),
     }
 }
 
@@ -7195,6 +7224,9 @@ mod lut_tests {
 mod pano_tests;
 #[cfg(test)]
 mod stabilize_tests;
+
+#[cfg(test)]
+mod defringe_tests;
 
 #[cfg(test)]
 mod colour_range_tests {
