@@ -116,7 +116,7 @@ pub fn skip_reason(graph: &Graph, node: NodeId) -> Option<Skip> {
     for id in upstream(graph, node) {
         let Some(n) = graph.node(id) else { continue };
         match n.kind {
-            NodeKind::DepthMap | NodeKind::NormalMap => return Some(Skip::Ml),
+            NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::AiMask => return Some(Skip::Ml),
             NodeKind::LiveCapture => live = true,
             _ => {}
         }

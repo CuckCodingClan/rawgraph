@@ -33,7 +33,7 @@ cargo run --release -p rawgraph-slint
 cargo test --workspace
 ```
 
-The ONNX depth / normal models are the cargo feature `depth-model` (on by default in `rawgraph-engine`, `rawgraph-slint`, `rawgraph-batch`). `ort` has no prebuilt ONNX Runtime for every target, so for example the cross build for Windows gnullvm turns it off. The Depth Map and Normal Map nodes still exist (projects load) but fail with "Depth model not available in this build":
+The ONNX depth / normal / AI mask models are the cargo feature `depth-model` (on by default in `rawgraph-engine`, `rawgraph-slint`, `rawgraph-batch`). `ort` has no prebuilt ONNX Runtime for every target, so for example the cross build for Windows gnullvm turns it off. The Depth Map, Normal Map and AI Mask nodes still exist (projects load) but fail with "Depth model not available in this build" (AI Mask: "AI models not available in this build"):
 
 ```text
 cargo build --target x86_64-pc-windows-gnullvm -p rawgraph-slint --no-default-features
@@ -66,6 +66,7 @@ The Lens Correction node's Profile mode uses the [lensfun](https://lensfun.githu
 | Loading, caching, and benchmark commands | [Performance and benchmarks](docs/performance.md) |
 | Project storage, migration, and recovery | [Project file format](docs/project-format.md) |
 | Bundled Depth Map and Normal Map models, download and build notes | [ML models](docs/depth-estimate.md) |
+| AI Mask models (subject, background, sky, person), licences and limits | [AI masks](docs/ai-masks.md) |
 | Requirements, milestones, and crate layout | [Roadmap](docs/roadmap.md) |
 | Publishing a graph as a Windows camera (Virtual Webcam node) | [Virtual Webcam](docs/virtual-webcam.md) |
 | How the UI moved from egui to Slint (historical; finished, egui removed in #112) | [Slint migration](docs/slint-migration.md) |

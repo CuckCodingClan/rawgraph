@@ -57,7 +57,7 @@ pub fn make_room(sizes: &mut VecDeque<usize>, budget: usize, incoming: usize) ->
 /// Graphs that must never be rendered speculatively: ML nodes (even disconnected ones: a group
 /// could trigger inference) and Live Capture (the picture changes by itself).
 pub fn skipped(graph: &Graph) -> bool {
-    graph.nodes().any(|n| matches!(n.kind, NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::LiveCapture))
+    graph.nodes().any(|n| matches!(n.kind, NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::AiMask | NodeKind::LiveCapture))
 }
 
 /// Everything a warmed picture depends on besides the image itself.

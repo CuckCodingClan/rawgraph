@@ -452,6 +452,23 @@ The selection is evaluated on the **stored RGB values**, with no display transfo
 | Luminance softness | `luma_soft` | 0 | 0 to 1 |
 | Invert | `invert` | Off | Off / On |
 
+### AI Mask (`AiMask`)
+
+Outputs an opaque grayscale map (white = selected) of the chosen target, estimated by a downloaded ONNX model on the CPU ([AI masks](ai-masks.md)). Wire it into any intensity input. Pixel amounts are per 2048 px of long edge.
+
+- **Inputs:** Images: Images (required)
+- **Outputs:** Images: Images
+- **Placement:** CPU base; never evaluated by the background preview or gallery thumbnails.
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Target | `target` | Subject | Subject / Background / Sky / Person |
+| Quality | `quality` | Medium | Low / Medium / High (hidden for Sky) |
+| Refine edges | `refine` | 4 px | 0 to 64 px |
+| Invert | `invert` | Off | Off / On |
+| Expand / contract | `expand` | 0 px | -100 to 100 px |
+| Feather | `feather` | 0 px | 0 to 100 px |
+
 ### Depth Map (`DepthMap`)
 
 Outputs opaque grayscale relative depth (black near, white far). Runs the Depth Anything V2 Small model in-process (ONNX on the CPU); the model is downloaded on first use and checked by SHA-256 ([Depth Map](depth-estimate.md)).

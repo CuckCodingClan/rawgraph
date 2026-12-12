@@ -167,7 +167,7 @@ the CPU for that frame; the status bar then says why.
 | Filter: Gaussian and Box, low and high pass | neighbourhood node | separable passes; radii from 16 px on use the same box-downscaled approximation as the CPU |
 | Sharpen | neighbourhood node | log-luminance guide, true Gaussian below 4 px, box blur above, soft limiter |
 | Filter with a connected radius map, Filter Lens/Motion/Radial/Diamond/Median/Bilateral, Sharpen with an amount map | CPU base | |
-| Clarity, Dehaze, Defringe, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, Colour Range, Pixel Sort, Grain, Stabilize, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
+| Clarity, Dehaze, Defringe, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, AI Mask, Colour Range, Pixel Sort, Grain, Stabilize, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
 
 Measured on an RTX 3070 with the headless `slider_to_frame_cpu_against_gpu` test (1280 px
 picture, median of nine slider moves, evaluator time for the CPU, plan + chain + display for the
@@ -470,6 +470,12 @@ Choose **Adobe XMP** in an Export node to write ratings and colour labels for th
 ## Depth Map and Normal Map
 
 **Depth Map** outputs a grayscale relative-depth image (black near, white far; opaque alpha). It runs a bundled CPU model inside RawGraph. The first evaluation downloads the model (about 99 MB, checked by SHA-256) into the application data folder and shows the progress in the status bar; if the download is blocked, the node reports the error and the manual alternative. Later runs need no network. Details: [Depth Map](depth-estimate.md). **Normal Map** defaults to **Model**, estimating camera-facing surface directions with MoGe-2 ViT-B on the CPU. Its separate 419 MB model is downloaded and checksum-verified on first use, with progress and errors in the status bar; Detail trades speed for accuracy. **From height** retains the luminance-as-height method and its Strength, Smoothing and Flip Y controls. Switching an existing Normal Map to From height restores its earlier behaviour. If you want near depth to represent higher terrain, invert luminance before the Normal Map. For predictable numeric heights from Generator, choose Data output. Export via **PNG 16-bit data map** at Original size to preserve the encoded channels without photo color transforms.
+
+## AI Mask
+
+**AI Mask** (Generators) outputs a grayscale map, white where the **Target** is: Subject, Background, Sky or Person. Wire it into an effect's control input (for example Exposure or Filter radius, via the blue **+** tab) so the effect applies only there. **Quality** sets the model input size (Low, Medium, High; Sky has one fixed size). **Refine edges** snaps the edge to the photo's edges (radius in px, 0 = off), **Invert** flips the map, **Expand / contract** grows or shrinks it and **Feather** softens it; pixel amounts are per 2048 px of long edge and scale with the image.
+
+The models are downloaded on first use (Subject / Background 214 MB, Person 25 MB, Sky 92 MB), checked by SHA-256, with progress in the status bar; later runs need no network, and a blocked download names the manual alternative. Switching Target to another model reloads it. Everything runs on the CPU and can be cancelled. The results are estimates: fine hair, foliage against sky and reflections can be wrong. Models, licences and limits: [AI masks](ai-masks.md). Without the `depth-model` build feature the node reports "AI models not available in this build".
 
 ## Stabilize
 
