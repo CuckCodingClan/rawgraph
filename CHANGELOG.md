@@ -1,5 +1,7 @@
 # Changelog
 
+- 2026-12-12 — Sharpen (#135): Lightroom's controls and defaults (Amount 40 of 0-150, Radius 1.0 of 0.5-3.0 px, Detail 25, Masking 0), luminance-only unsharp mask in linear light with halo damping and an edge mask; the radius is in full-size pixels and scales with the preview. Graph format 9 / sub-graph format 8 convert saved Sharpen nodes (old defaults stay off).
+
 - 2026-12-07 — Stabilize node (Geometry, TL-2): aligns every image of a sequence to a reference or a smoothed path (phase correlation + Gauss-Newton similarity registration, drift-free anchors), tracking points / guide lines as node data, uniform crop (not below half the width); the analysis is an explicit background job (progress, Cancel, Continue) at 1024 px that stores its poses in the node, so evaluation, preview and export only read them and a 300-image sequence costs the cache nothing per image; camera roll / pitch read from Canon, Panasonic, OM System / Olympus, Fujifilm (embedded JPEG) maker notes and DJI XMP, read once more for projects saved before (`angles_read`).
 - 2026-12-06 — Grain node (Effects): deterministic, resolution-independent film grain (amount, size, roughness, colour, seed); CPU only.
 - 2026-12-03 — Colour Range node (Generators): hue / saturation / luminance ranges with softness and invert, outputs a 0..1 intensity map evaluated on stored values.
