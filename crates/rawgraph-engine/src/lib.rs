@@ -2536,7 +2536,7 @@ fn compute(
             let src = input_image(inputs, 0, id)?;
             depth_map(&src, cancel)
         }
-        NodeKind::AiMask => ai_mask_node(node, image, &input_image(inputs, 0, id)?, cancel),
+        NodeKind::AiMask => ai_mask_node(node, image, input_image(inputs, 0, id)?.as_ref(), cancel),
         NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam | NodeKind::Metadata => {
             Ok(Value::Images(input_image(inputs, 0, id)?))
         }
