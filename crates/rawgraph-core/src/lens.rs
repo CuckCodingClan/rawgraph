@@ -9,6 +9,16 @@ pub const LENS_MODES: [&str; 3] = ["Manual", "Auto (DNG)", "Profile (lensfun)"];
 /// Value of the `mode` parameter that selects the lensfun profile.
 pub const LENS_MODE_PROFILE: usize = 2;
 
+/// The `mode` a new Lens Correction node starts in for the file at `path`: Profile (lensfun) for
+/// every file that is not a DNG (a DNG carries its own profile, which stays reachable as Auto, but
+/// the node starts in Manual there like before), Manual when there is no file.
+pub fn default_lens_mode(path: Option<&std::path::Path>) -> usize {
+    match path.and_then(|p| p.extension()).and_then(|e| e.to_str()) {
+        Some(e) if !e.eq_ignore_ascii_case("dng") => LENS_MODE_PROFILE,
+        _ => 0,
+    }
+}
+
 /// DNG WarpRectilinear: one plane (all channels) or three (R, G, B); per plane
 /// `kr0, kr1, kr2, kr3` (radial) and `kt0, kt1` (tangential). `center` is the
 /// optical centre as a fraction of the image (0.5, 0.5 = middle).
@@ -54,5 +64,20 @@ impl LensfunProfile {
     /// True when the profile corrects nothing.
     pub fn is_empty(&self) -> bool {
         self.distortion.is_none() && self.tca.is_none() && self.vignette.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn new_nodes_start_in_profile_mode_for_non_dng_files_only() {
+        assert_eq!(default_lens_mode(Some(Path::new("/a/IMG_0001.CR3"))), LENS_MODE_PROFILE);
+        assert_eq!(default_lens_mode(Some(Path::new("x.jpg"))), LENS_MODE_PROFILE);
+        assert_eq!(default_lens_mode(Some(Path::new("x.DNG"))), 0);
+        assert_eq!(default_lens_mode(Some(Path::new("noext"))), 0);
+        assert_eq!(default_lens_mode(None), 0);
     }
 }

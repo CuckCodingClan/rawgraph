@@ -464,7 +464,17 @@ impl App {
     /// Adds a node at a graph position and selects it. A new Source has no folder chosen yet
     /// (the user picks it in the Source Controls).
     pub fn add_node(&mut self, kind: NodeKind, pos: [f32; 2]) -> Option<NodeId> {
+        // A new Lens Correction node starts in Profile (lensfun) mode when the current file is not a DNG.
+        let lens_mode = (kind == NodeKind::LensManual).then(|| {
+            let path = self.image.and_then(|i| self.project.as_ref()?.image(i)).map(|e| e.path.clone());
+            rawgraph_core::default_lens_mode(path.as_deref())
+        });
         let id = self.project.as_mut()?.graph.add_node(kind, pos);
+        if let Some(mode) = lens_mode.filter(|m| *m != 0) {
+            if let Some(n) = self.project.as_mut()?.graph.node_mut(id) {
+                n.set_param("mode", ImageId(0), mode as f32);
+            }
+        }
         self.node = Some(id);
         self.touch();
         Some(id)
