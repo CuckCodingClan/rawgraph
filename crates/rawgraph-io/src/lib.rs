@@ -22,6 +22,7 @@ mod heic;
 mod heif_box;
 mod icc;
 mod lens;
+pub mod lensfun;
 mod meta;
 mod full_exif;
 mod full_iptc;
