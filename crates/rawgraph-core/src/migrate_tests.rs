@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 
 use crate::*;
+use crate::graph::SPLIT_UNMATCHED_PORT;
 
 const A: ImageId = ImageId(1);
 
@@ -767,7 +768,7 @@ fn a_mask_is_never_wired_to_a_frame_that_depends_on_it() {
 fn version_1_fixture_loads_and_its_brush_mask_becomes_a_draw() {
     let text = include_str!("../tests/fixtures/graph_v1.json");
     let (g, notes) = load(text);
-    assert!(notes.is_empty(), "{notes:?}");
+    assert!(notes.iter().all(|t| t.starts_with("Node 5")), "{notes:?}");
     assert_eq!(g.nodes().count(), 11);
     let draw = n(&g, 8);
     assert_eq!((draw.kind, draw.mode), (NodeKind::Draw, Mode::Individual));
@@ -782,7 +783,7 @@ fn version_1_fixture_loads_and_its_brush_mask_becomes_a_draw() {
 #[test]
 fn format_3_documents_keep_their_nodes_and_only_report_the_assumed_tone() {
     let (g, notes) = Graph::from_json_with_notes(include_str!("../tests/fixtures/graph_v3.json")).unwrap();
-    assert!(notes.iter().all(|t| t.contains("assumed Legacy tone")), "{notes:?}");
+    assert!(notes.iter().all(|t| t.contains("assumed Legacy tone") || t.starts_with("Node 5")), "{notes:?}");
     assert_eq!(g.nodes().count(), 11);
 }
 
@@ -907,34 +908,34 @@ fn a_format_5_file_with_keyword_data_loads_and_saves_as_6() {
     // The only note is the graph-8 step moving the (non-default) switches into a Metadata node.
     assert!(notes.len() == 1 && notes[0].contains("Metadata node"), "{notes:?}");
     assert!(meta_keywords(&g, 2, 1));
-    assert!(g.to_json().contains("\"format_version\": 9"));
+    assert!(g.to_json().contains("\"format_version\": 10"));
     // Sub-graph format 4 (keywords) becomes 8.
     let sub = json!({"format_version": 4, "nodes": [sub_node("Export", json!({"meta_keywords": 1.0}))], "edges": []}).to_string();
     let sub = Subgraph::from_json(&sub).unwrap();
-    assert!(sub.to_json().contains("\"format_version\": 8"));
+    assert!(sub.to_json().contains("\"format_version\": 9"));
 }
 
 #[test]
-fn format_6_unaffected_graph_loads_without_notes_and_saves_as_9() {
+fn format_6_unaffected_graph_loads_without_notes_and_saves_as_10() {
     let text = doc_v(6, vec![node(1, "Source", json!({})), node(2, "Export", json!({}))], &[(1, 0, 2, 0)]);
     let (graph, notes) = load(&text);
     assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(serde_json::from_str::<Value>(&graph.to_json()).unwrap()["format_version"], 9);
+    assert_eq!(serde_json::from_str::<Value>(&graph.to_json()).unwrap()["format_version"], 10);
 }
 
 #[test]
 fn a_build_before_groups_reports_this_format_as_newer() {
     // An older build refuses what this build (graph 9, sub-graph 8) writes: simulate the check
     // with the numbers, on the raw JSON before anything is parsed.
-    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (9, 8));
-    let text = Graph::new().to_json().replace("\"format_version\": 9", "\"format_version\": 10");
-    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(10))));
-    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(10))));
-    let sub = json!({"format_version": 9, "nodes": [], "edges": []}).to_string();
-    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(9)));
+    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (10, 9));
+    let text = Graph::new().to_json().replace("\"format_version\": 10", "\"format_version\": 11");
+    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(11))));
+    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(11))));
+    let sub = json!({"format_version": 10, "nodes": [], "edges": []}).to_string();
+    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(10)));
 }
 
-// ---- Sharpen: Lightroom scales (graph 9 / sub-graph 8) ----
+// ---- Sharpen: Lightroom scales (graph 10 / sub-graph 9) ----
 
 fn sharpen_doc(version: u32, all: Value) -> String {
     doc_v(version, vec![node(1, "Source", json!({})), node(2, "Sharpen", all), node(9, "Output", json!({}))], &[(1, 0, 2, 0), (2, 0, 9, 0)])
@@ -1286,4 +1287,207 @@ fn a_bypassed_old_effect_stays_bypassed() {
     let layers: Vec<_> = g.nodes().filter(|n| n.kind == NodeKind::Layer).collect();
     assert_eq!(layers.len(), 1);
     assert!(layers[0].is_bypassed(), "the Layer that blends the grain is bypassed, so the picture passes");
+}
+
+// ---------------------------------------------------------------- Metadata Filter merged into the Split (graph 10)
+
+const FILTER_FORMAT: u32 = 9;
+
+/// Source -> old Metadata Filter (node 2) -> Exposure (3); `all` are the filter's parameters.
+fn filter_doc(all: Value) -> String {
+    doc_v(FILTER_FORMAT, vec![node(1, "Source", json!({})), node(2, "MetadataFilter", all), node(3, "Exposure", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)])
+}
+
+fn wire(g: &Graph, from: u64, from_port: usize, to: u64) -> bool {
+    g.edges().iter().any(|e| e.from == NodeId(from) && e.from_port == from_port && e.to == NodeId(to))
+}
+
+fn ranges_of(g: &Graph, id: u64, image: ImageId) -> Vec<NamedRange> {
+    match n(g, id).data(image) {
+        Some(NodeData::Ranges(r)) => r.clone(),
+        other => panic!("node {id} has no ranges: {other:?}"),
+    }
+}
+
+fn iso_caps(i: ImageId) -> Option<CaptureInfo> {
+    // 1: ISO 50, 2: ISO 200, 3: ISO 800, 4: no ISO.
+    let iso = match i.0 {
+        1 => Some(50.0),
+        2 => Some(200.0),
+        3 => Some(800.0),
+        _ => None,
+    };
+    Some(CaptureInfo { iso, ..Default::default() })
+}
+
+fn reaches(g: &Graph, node: u64) -> Vec<u64> {
+    (1..=4).filter(|i| g.contains(NodeId(node), ImageId(*i), &iso_caps)).collect()
+}
+
+#[test]
+fn a_plain_range_filter_becomes_one_range_and_its_consumers_stay_on_range_1() {
+    let (g, notes) = load(&filter_doc(json!({"min": 100.0, "max": 400.0})));
+    let f = n(&g, 2);
+    assert_eq!(f.kind, NodeKind::MetadataSplit);
+    assert_eq!(ranges_of(&g, 2, A), vec![NamedRange::number("", 100.0, 400.0)]);
+    assert_eq!((f.choice("measure", A), f.choice("missing", A)), (0, 1), "ISO; missing values are excluded like before");
+    assert!(wire(&g, 2, 0, 3), "{:?}", g.edges());
+    assert_eq!(reaches(&g, 3), vec![2], "only ISO 200 lies in 100..400");
+    assert!(g.validate().is_empty(), "{:?}", g.validate());
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("Range 1"));
+    assert_eq!(g.output_label(NodeId(2), 0, A), "Range 1", "an unnamed range keeps the static output label");
+    assert_eq!(Graph::from_json(&g.to_json()), Ok(g));
+}
+
+#[test]
+fn an_inverted_filter_sends_its_consumers_to_unmatched() {
+    let (g, _) = load(&filter_doc(json!({"min": 100.0, "max": 400.0, "invert": 1.0})));
+    assert!(wire(&g, 2, SPLIT_UNMATCHED_PORT, 3), "{:?}", g.edges());
+    // Present values outside the range; the image without ISO was excluded (Missing: Exclude) and still is.
+    assert_eq!(reaches(&g, 3), vec![1, 3]);
+    assert_eq!(n(&g, 2).choice("missing", A), 1);
+}
+
+#[test]
+fn missing_include_and_exclude_map_as_the_table_says() {
+    // not inverted, Exclude: exact.
+    let (g, notes) = load(&filter_doc(json!({"min": 100.0, "max": 400.0, "missing": 0.0})));
+    assert_eq!(reaches(&g, 3), vec![2]);
+    assert!(notes.iter().all(|t| !t.contains("no longer pass")), "{notes:?}");
+    // not inverted, Include: closest (the missing image no longer passes), and the note says so.
+    let (g, notes) = load(&filter_doc(json!({"min": 100.0, "max": 400.0, "missing": 1.0})));
+    assert_eq!(reaches(&g, 3), vec![2]);
+    assert!(notes.iter().any(|t| t.contains("no longer pass")), "{notes:?}");
+    // inverted, Exclude: exact (outside the range, nothing missing).
+    let (g, _) = load(&filter_doc(json!({"min": 100.0, "max": 400.0, "invert": 1.0, "missing": 0.0})));
+    assert_eq!((reaches(&g, 3), n(&g, 2).choice("missing", A)), (vec![1, 3], 1));
+    // inverted, Include: exact (outside the range plus the missing ones): the Unmatched output carries all of it.
+    let (g, notes) = load(&filter_doc(json!({"min": 100.0, "max": 400.0, "invert": 1.0, "missing": 1.0})));
+    assert_eq!((reaches(&g, 3), n(&g, 2).choice("missing", A)), (vec![1, 3, 4], 0));
+    assert!(notes.iter().all(|t| !t.contains("no longer pass")), "{notes:?}");
+}
+
+#[test]
+fn another_key_and_an_empty_range_survive() {
+    // Flash (index 4) 1..1 keeps its key.
+    let (g, _) = load(&filter_doc(json!({"measure": 4.0, "min": 1.0, "max": 1.0})));
+    assert_eq!(n(&g, 2).choice("measure", A), 4);
+    assert_eq!(ranges_of(&g, 2, A)[0].min, 1.0);
+    // min above max matched nothing: no range, so nothing leaves through Range 1.
+    let (g, _) = load(&filter_doc(json!({"min": 400.0, "max": 100.0})));
+    assert!(ranges_of(&g, 2, A).is_empty());
+    assert!(reaches(&g, 3).is_empty());
+}
+
+#[test]
+fn a_keyword_filter_becomes_one_range_named_like_the_text() {
+    let mut f = node(2, "MetadataFilter", json!({"measure": 5.0, "keyword_op": 1.0}));
+    f["data"] = json!({"Keyword": "Travel"});
+    let text = doc_v(FILTER_FORMAT, vec![node(1, "Source", json!({})), f, node(3, "Exposure", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (g, _) = load(&text);
+    assert_eq!(ranges_of(&g, 2, A)[0].name, "Travel");
+    assert_eq!((n(&g, 2).choice("measure", A), n(&g, 2).choice("keyword_op", A)), (5, 1));
+    assert!(wire(&g, 2, 0, 3));
+    assert_eq!(g.output_label(NodeId(2), 0, A), "Travel", "the range name labels the output");
+    let kw = |keywords: &[&str]| CaptureInfo { keywords: keywords.iter().map(|k| (*k).to_owned()).collect(), ..Default::default() };
+    let caps = |i: ImageId| Some(if i.0 == 1 { kw(&["travel|italy"]) } else { kw(&["food"]) });
+    assert!(!g.contains(NodeId(3), ImageId(1), &caps), "\"does not contain travel\" turns image 1 away");
+    assert!(g.contains(NodeId(3), ImageId(2), &caps));
+    // Inverted keyword filter: consumers on Unmatched.
+    let mut f = node(2, "MetadataFilter", json!({"measure": 5.0, "invert": 1.0}));
+    f["data"] = json!({"Keyword": "Travel"});
+    let (g, _) = load(&doc_v(FILTER_FORMAT, vec![node(1, "Source", json!({})), f, node(3, "Exposure", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]));
+    assert!(wire(&g, 2, SPLIT_UNMATCHED_PORT, 3));
+    assert!(!g.contains(NodeId(3), ImageId(1), &caps) && g.contains(NodeId(3), ImageId(2), &caps));
+}
+
+#[test]
+fn per_image_values_of_a_filter_become_per_image_ranges() {
+    let mut f = node(2, "MetadataFilter", json!({"min": 100.0, "max": 400.0}));
+    f["mode"] = json!("Individual");
+    f["individual"] = json!({"3": {"min": 500.0, "max": 1000.0, "missing": 1.0}, "4": {"invert": 1.0}});
+    let text = doc_v(FILTER_FORMAT, vec![node(1, "Source", json!({})), f, node(3, "Exposure", json!({}))], &[(1, 0, 2, 0), (2, 0, 3, 0)]);
+    let (g, notes) = load(&text);
+    let f = n(&g, 2);
+    assert_eq!(f.mode, Mode::Individual);
+    assert_eq!(ranges_of(&g, 2, A)[0].min, 100.0);
+    let three = ranges_of(&g, 2, ImageId(3));
+    assert_eq!((three[0].min, three[0].max), (500.0, 1000.0), "image 3 has its own range");
+    let four = ranges_of(&g, 2, ImageId(4));
+    assert_eq!((four[0].min, four[0].max), (100.0, 400.0), "image 4 keeps the node-wide numbers");
+    assert_eq!(f.choice("missing", ImageId(3)), 1, "per-image missing translated: Include without invert -> Exclude");
+    assert!(notes.iter().any(|t| t.contains("per-image Invert")), "{notes:?}");
+    assert!(notes.iter().any(|t| t.contains("no longer pass")), "{notes:?}");
+    assert_eq!(Graph::from_json(&g.to_json()), Ok(g));
+}
+
+#[test]
+fn old_splits_keep_their_ranges_and_their_unmatched_wire_moves_to_port_12() {
+    let mut split = node(2, "MetadataSplit", json!({"measure": 0.0}));
+    split["data"] = json!({"Ranges": [{"name": "low", "min": 0.0, "max": 400.0}, {"name": "high", "min": 401.0, "max": 6400.0}]});
+    let nodes = vec![
+        node(1, "Source", json!({})),
+        split,
+        node(3, "Exposure", json!({})),
+        node(4, "Contrast", json!({})),
+        node(5, "HueSaturation", json!({})),
+        node(6, "Merge", json!({})),
+    ];
+    let text = doc_v(FILTER_FORMAT, nodes, &[(1, 0, 2, 0), (2, 0, 3, 0), (2, 1, 4, 0), (2, 6, 5, 0), (3, 0, 6, 0), (4, 0, 6, 1), (5, 0, 6, 2)]);
+    let (g, notes) = load(&text);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(wire(&g, 2, 0, 3) && wire(&g, 2, 1, 4), "range ports stay");
+    assert!(wire(&g, 2, SPLIT_UNMATCHED_PORT, 5) && !wire(&g, 2, 6, 5), "{:?}", g.edges());
+    assert_eq!(ranges_of(&g, 2, A).len(), 2);
+    // Behaviour is unchanged: ISO 50 and 200 are low, 800 high, the image without ISO is unmatched.
+    assert_eq!(reaches(&g, 3), vec![1, 2]);
+    assert_eq!(reaches(&g, 4), vec![3]);
+    assert_eq!(reaches(&g, 5), vec![4]);
+    assert!(g.validate().is_empty(), "{:?}", g.validate());
+}
+
+#[test]
+fn a_new_format_file_is_left_alone() {
+    // Graph 10 already has 12 ranges: port 6 is Range 7 there and must not move.
+    let mut g = Graph::new();
+    let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let f = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
+    let e = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    g.connect(src, f, 0).unwrap();
+    g.connect_ports(f, 6, e, 0).unwrap();
+    let (back, notes) = load(&g.to_json());
+    assert!(notes.is_empty() && wire(&back, f.0, 6, e.0), "{notes:?} {:?}", back.edges());
+}
+
+#[test]
+fn filter_nodes_in_a_sub_graph_and_a_group_output_are_converted_too() {
+    let sub = json!({"format_version": 8, "nodes": [
+        {"kind": "MetadataFilter", "mode": "All", "all": {"min": 10.0, "max": 20.0, "invert": 1.0}, "pos": [0.0, 0.0]},
+        {"kind": "MetadataSplit", "mode": "All", "all": {}, "pos": [0.0, 0.0]},
+        {"kind": "Exposure", "mode": "All", "all": {}, "pos": [0.0, 0.0]},
+        {"kind": "Contrast", "mode": "All", "all": {}, "pos": [0.0, 0.0]}
+    ], "edges": [{"from": 0, "to": 2, "to_port": 0}, {"from": 1, "from_port": 6, "to": 3, "to_port": 0}]}).to_string();
+    let (sub, _) = Subgraph::from_json_with_notes(&sub).unwrap();
+    assert_eq!(sub.kinds(), vec![NodeKind::MetadataSplit, NodeKind::MetadataSplit, NodeKind::Exposure, NodeKind::Contrast]);
+    let mut g = Graph::new();
+    let ids = g.insert_subgraph(&sub, [0.0, 0.0]);
+    assert!(wire(&g, ids[0].0, SPLIT_UNMATCHED_PORT, ids[2].0), "inverted filter: Unmatched");
+    assert!(wire(&g, ids[1].0, SPLIT_UNMATCHED_PORT, ids[3].0), "old split Unmatched moved");
+}
+
+#[test]
+fn published_controls_of_the_removed_filter_parameters_are_dropped() {
+    let mut g = Graph::new();
+    let f = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
+    let grp = g.group_nodes(&[f], "G").unwrap();
+    g.publish_param(grp, f, "missing", None).unwrap();
+    let mut doc: Value = serde_json::from_str(&g.to_json()).unwrap();
+    doc["format_version"] = json!(FILTER_FORMAT);
+    doc["nodes"]["1"]["kind"] = json!("MetadataFilter");
+    doc["nodes"]["1"]["all"] = json!({"min": 1.0, "max": 2.0});
+    doc["nodes"]["2"]["group"]["published"] = json!([{"label": "Min", "node": 1, "param": "min"}, {"label": "Measure", "node": 1, "param": "measure"}]);
+    let (g, _) = load(&doc.to_string());
+    let published = &n(&g, 2).group().unwrap().published;
+    assert_eq!(published.iter().map(|p| p.param.as_deref()).collect::<Vec<_>>(), [Some("measure")]);
 }

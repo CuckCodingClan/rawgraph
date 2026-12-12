@@ -79,6 +79,7 @@ fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
     notes.extend(catalog_source(obj));
     notes.extend(catalog_vignette_grain(obj));
     notes.extend(catalog_metadata(obj));
+    notes.extend(catalog_metadata_filter(obj));
     obj.insert("format_version".into(), json!(current));
     notes
 }
@@ -2096,6 +2097,262 @@ fn catalog_metadata(obj: &mut Obj) -> Vec<String> {
     notes
 }
 // ===========================================================================================
+
+// ===== Metadata Filter merged into Split by Metadata (graph 10 / sub-graph 9) =================
+// #141: there is ONE filter node now, the old "Split by Metadata" (kind `MetadataSplit`, labelled
+// "Metadata Filter"), with up to 12 ranges and one output per range plus "Unmatched". This step
+//
+//  1. turns every old `MetadataFilter` node into a `MetadataSplit` node with ONE range, and rewires
+//     the wires that left it (see the table below);
+//  2. moves the wires of old `MetadataSplit` nodes: they had 6 range outputs and Unmatched on port 6,
+//     now 12 range outputs and Unmatched on port 12 (range ports 0..=5 stay). Output aliases that
+//     were added with "Add Output" sit behind the built-in ports (7.. before, 13.. now) and move
+//     with them: group output ports, aliases (`source_port`) and published controls follow.
+//
+// Old Metadata Filter -> one range [min, max] (name "": the output keeps the label "Range 1"):
+//
+//   invert  missing   consumers move to   new `missing`  exact?
+//   off     Exclude   Range 1 (port 0)    Exclude        yes: present values inside the range
+//   off     Include   Range 1 (port 0)    Exclude        NO, closest: images WITHOUT the value
+//                                                          (the old "also pass missing") are not
+//                                                          carried on; the note says so
+//   on      Exclude   Unmatched (12)      Exclude        yes: present values outside the range
+//   on      Include   Unmatched (12)      Unmatched      yes: outside the range plus missing
+//
+// A Keyword filter becomes one range named like the keyword text (cut to 40 characters); `keyword_op`
+// stays; "invert" moves the consumers to Unmatched (a Keyword filter never had missing values).
+// A range with min > max matched nothing before: it becomes NO range (everything unmatched).
+// Individual (per-image) values: `min` / `max` / `measure` / keyword text become the per-image ranges
+// of that image; per-image `missing` is translated like the node-wide one. The wiring cannot differ
+// per image, so a per-image Invert that differs from the node-wide one is dropped (with a note).
+// Published controls of the removed parameters (min, max, invert, missing) are dropped.
+
+const FILTER_PARAMS_GONE: [&str; 4] = ["min", "max", "invert", "missing"];
+/// Highest keyword text kept as a range name.
+const RANGE_NAME_CHARS: usize = 40;
+/// The Keyword measure's stored index.
+const KEYWORD_MEASURE: f64 = 5.0;
+
+/// Port of an old Split by Metadata (6 ranges, Unmatched = 6, aliases from 7) in the new one.
+fn old_split_port(p: u64) -> u64 {
+    match p {
+        0..=5 => p,
+        6 => 12,
+        _ => p + 6,
+    }
+}
+
+/// Port of an old Metadata Filter (one output, aliases from 1) in the new node (13 outputs).
+fn old_filter_port(p: u64, unmatched: bool) -> u64 {
+    match p {
+        0 if unmatched => 12,
+        0 => 0,
+        _ => p + 12,
+    }
+}
+
+/// What happens to a node: an old Split (`None`) or an old Filter whose consumers go to Unmatched (`Some(true)`).
+type PortPlan = BTreeMap<u64, Option<bool>>;
+
+fn map_port(plan: &PortPlan, node: u64, port: u64) -> u64 {
+    match plan.get(&node) {
+        Some(None) => old_split_port(port),
+        Some(Some(unmatched)) => old_filter_port(port, *unmatched),
+        None => port,
+    }
+}
+
+fn number_of(map: Option<&Obj>, key: &str) -> Option<f64> {
+    map?.get(key).and_then(Value::as_f64)
+}
+
+/// The keyword text of a `{"Keyword": "text"}` data value.
+fn keyword_text(data: Option<&Value>) -> Option<String> {
+    data?.get("Keyword")?.as_str().map(str::to_owned)
+}
+
+/// The one range (or none) an old filter scope becomes.
+fn filter_ranges(measure: f64, lo: f64, hi: f64, text: &str, cut: &mut bool) -> Value {
+    if (measure - KEYWORD_MEASURE).abs() < 0.5 {
+        let name: String = text.trim().chars().take(RANGE_NAME_CHARS).collect();
+        *cut |= text.trim().chars().count() > RANGE_NAME_CHARS;
+        return json!({"Ranges": [{"name": name, "min": 0.0, "max": 0.0}]});
+    }
+    // min > max matched nothing before: no range at all.
+    if lo <= hi {
+        json!({"Ranges": [{"name": "", "min": lo, "max": hi}]})
+    } else {
+        json!({"Ranges": []})
+    }
+}
+
+/// Rewrites one old Metadata Filter node (in place) into a Split node. Returns whether its consumers
+/// move to the Unmatched output, and the notes.
+fn convert_filter(node: &mut Obj, label: &str) -> (bool, Vec<String>) {
+    let all = node.get("all").and_then(Value::as_object).cloned().unwrap_or_default();
+    let individual = node.get("individual").and_then(Value::as_object).cloned().unwrap_or_default();
+    let individual_data = node.get("individual_data").and_then(Value::as_object).cloned().unwrap_or_default();
+    let all_text = keyword_text(node.get("data")).unwrap_or_default();
+    let invert = number_of(Some(&all), "invert").unwrap_or(0.0) >= 0.5;
+    let include_missing = number_of(Some(&all), "missing").unwrap_or(0.0) >= 0.5;
+    let (all_measure, all_lo, all_hi) = (number_of(Some(&all), "measure").unwrap_or(0.0), number_of(Some(&all), "min").unwrap_or(0.0), number_of(Some(&all), "max").unwrap_or(1_000_000.0));
+    let mut cut = false;
+    let mut notes = Vec::new();
+    // New `missing` for an old one: only the Unmatched output can carry the missing images.
+    let new_missing = |old_include: bool| json!(if invert && old_include { 0.0 } else { 1.0 });
+    let mut lost_missing = !invert && include_missing;
+    let mut dropped_invert = false;
+
+    // Node-wide data.
+    node.insert("data".into(), filter_ranges(all_measure, all_lo, all_hi, &all_text, &mut cut));
+    let mut new_all = all.clone();
+    for k in FILTER_PARAMS_GONE {
+        new_all.remove(k);
+    }
+    new_all.insert("missing".into(), new_missing(include_missing));
+    node.insert("all".into(), Value::Object(new_all));
+
+    // Per-image values: every image with its own params or data gets its own range.
+    let mut images: BTreeSet<String> = individual.keys().cloned().collect();
+    images.extend(individual_data.keys().cloned());
+    let mut new_individual = Obj::new();
+    let mut new_data = Obj::new();
+    for image in &images {
+        let own = individual.get(image).and_then(Value::as_object);
+        let measure = number_of(own, "measure").unwrap_or(all_measure);
+        let lo = number_of(own, "min").unwrap_or(all_lo);
+        let hi = number_of(own, "max").unwrap_or(all_hi);
+        let text = keyword_text(individual_data.get(image)).unwrap_or_else(|| all_text.clone());
+        new_data.insert(image.clone(), filter_ranges(measure, lo, hi, &text, &mut cut));
+        if let Some(own) = own {
+            if number_of(Some(own), "invert").is_some_and(|v| (v >= 0.5) != invert) {
+                dropped_invert = true;
+            }
+            let mut params = own.clone();
+            for k in FILTER_PARAMS_GONE {
+                params.remove(k);
+            }
+            if let Some(m) = number_of(Some(own), "missing") {
+                lost_missing |= !invert && m >= 0.5;
+                params.insert("missing".into(), new_missing(m >= 0.5));
+            }
+            if !params.is_empty() {
+                new_individual.insert(image.clone(), Value::Object(params));
+            }
+        }
+    }
+    if node.contains_key("individual") || !new_individual.is_empty() {
+        node.insert("individual".into(), Value::Object(new_individual));
+    }
+    node.remove("individual_data");
+    if !new_data.is_empty() {
+        node.insert("individual_data".into(), Value::Object(new_data));
+    }
+    set_kind(node, "MetadataSplit");
+
+    notes.push(format!("{label} \"Metadata Filter\" became a filter with one range; it passes on through {}", if invert { "its Unmatched output" } else { "its Range 1 output" }));
+    if lost_missing {
+        notes.push(format!("{label}: images without the metadata value used to pass this filter (Missing metadata: Include); a range cannot carry them, so they no longer pass"));
+    }
+    if dropped_invert {
+        notes.push(format!("{label}: a per-image Invert that differs from the node-wide one cannot be kept (the output a wire leaves from is the same for every image)"));
+    }
+    if cut {
+        notes.push(format!("{label}: a keyword text longer than {RANGE_NAME_CHARS} characters was cut"));
+    }
+    (invert, notes)
+}
+
+/// Rewrites `source_port` of the output aliases of a node whose ports moved.
+fn remap_aliases(node: &mut Obj, id: u64, plan: &PortPlan) {
+    let Some(Value::Array(aliases)) = node.get_mut("exposed_outputs") else { return };
+    for a in aliases.iter_mut().filter(|a| a.is_object()) {
+        if let Some(p) = a.get("source_port").and_then(Value::as_u64) {
+            a["source_port"] = json!(map_port(plan, id, p));
+        }
+    }
+}
+
+fn catalog_metadata_filter(obj: &mut Obj) -> Vec<String> {
+    // (node id or index, old Metadata Filter?)
+    let found: Vec<(u64, bool)> = match obj.get("nodes") {
+        Some(Value::Object(nodes)) => nodes
+            .iter()
+            .filter_map(|(key, node)| {
+                let filter = match node.get("kind")?.as_str()? {
+                    "MetadataFilter" => true,
+                    "MetadataSplit" => false,
+                    _ => return None,
+                };
+                Some((key.parse().ok()?, filter))
+            })
+            .collect(),
+        Some(Value::Array(nodes)) => nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| match node.get("kind")?.as_str()? {
+                "MetadataFilter" => Some((i as u64, true)),
+                "MetadataSplit" => Some((i as u64, false)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let mut notes = Vec::new();
+    let mut plan = PortPlan::new();
+    for &(id, filter) in &found {
+        let node = match obj.get_mut("nodes") {
+            Some(Value::Object(nodes)) => nodes.get_mut(&id.to_string()),
+            Some(Value::Array(nodes)) => nodes.get_mut(id as usize),
+            _ => None,
+        };
+        let Some(node) = node.and_then(Value::as_object_mut) else { continue };
+        if filter {
+            let (unmatched, n) = convert_filter(node, &format!("Node {id}"));
+            notes.extend(n);
+            plan.insert(id, Some(unmatched));
+        } else {
+            plan.insert(id, None);
+        }
+        remap_aliases(node, id, &plan);
+    }
+    if let Some(Value::Array(edges)) = obj.get_mut("edges") {
+        for e in edges.iter_mut() {
+            let Some(from) = e.get("from").and_then(Value::as_u64) else { continue };
+            if !plan.contains_key(&from) {
+                continue;
+            }
+            let port = e.get("from_port").and_then(Value::as_u64).unwrap_or(0);
+            let new = map_port(&plan, from, port);
+            if new != port {
+                e["from_port"] = json!(new);
+            }
+        }
+    }
+    let converted: BTreeSet<u64> = plan.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| *k).collect();
+    for_each_node(obj, |n| {
+        let Some(g) = n.get_mut("group").and_then(Value::as_object_mut) else { return };
+        if let Some(Value::Array(outputs)) = g.get_mut("outputs") {
+            for p in outputs.iter_mut() {
+                let (Some(node), Some(port)) = (p.get("node").and_then(Value::as_u64), p.get("port").and_then(Value::as_u64)) else { continue };
+                p["port"] = json!(map_port(&plan, node, port));
+            }
+        }
+        if let Some(Value::Array(published)) = g.get_mut("published") {
+            let gone = |node: Option<u64>, param: Option<&str>| node.is_some_and(|n| converted.contains(&n)) && param.is_some_and(|p| FILTER_PARAMS_GONE.contains(&p));
+            published.retain(|p| !gone(p.get("node").and_then(Value::as_u64), p.get("param").and_then(Value::as_str)));
+            for p in published.iter_mut() {
+                if let Some(Value::Array(fan)) = p.get_mut("fan") {
+                    fan.retain(|t| !gone(t.get("node").and_then(Value::as_u64), t.get("param").and_then(Value::as_str)));
+                }
+            }
+        }
+    });
+    notes
+}
 
 /// Parameters the White Balance (Develop) node used to have. They never reach the pixels any more, so
 /// older files that still store them load with the values ignored (silently dropped).
