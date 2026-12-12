@@ -13,9 +13,17 @@
 //! Only the main window moves here; the output windows keep the rule of `workspaces.rs` (never on the main
 //! window's display).
 
-use serde::{Deserialize, Serialize};
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
 
-use crate::display_profile::MonitorInfo;
+use serde::{Deserialize, Serialize};
+use slint::{ComponentHandle, PhysicalPosition, PhysicalSize};
+
+use crate::display_profile::{self, MonitorInfo};
+use crate::layout::LayoutState;
+use crate::{MainWindow, TitleState};
 
 /// How the main window stood when it was last closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +145,110 @@ pub fn next_state(prev: Option<&MainWindowState>, mode: WindowMode, display: Opt
             .map_or(now, default_normal)
     };
     MainWindowState { state: mode, display, position: g.pos, size: g.size }
+}
+
+// ------------------------------------------------------------------ the window itself
+
+/// Set once the window has had time to take its restored state; before that nothing is recorded (the first
+/// look at a window that is not shown yet would overwrite the saved state with the preferred size).
+pub type Armed = Rc<Cell<bool>>;
+
+fn apply(ui: &MainWindow, placement: Placement) {
+    let w = ui.window();
+    // The position comes first: moving to a display of another scale resizes the window (as in workspaces.rs).
+    let set_rect = |g: Geometry| {
+        w.set_position(PhysicalPosition::new(g.pos[0], g.pos[1]));
+        w.set_size(PhysicalSize::new(g.size[0], g.size[1]));
+    };
+    match placement {
+        Placement::Normal(g) => set_rect(g),
+        Placement::Maximized { normal } => {
+            if let Some(g) = normal {
+                set_rect(g);
+            }
+            w.set_maximized(true);
+            ui.global::<TitleState>().set_maximized(true);
+        }
+    }
+}
+
+fn settled(w: &slint::Window, placement: Placement) -> bool {
+    match placement {
+        Placement::Maximized { .. } => w.is_maximized(),
+        Placement::Normal(g) => {
+            let (p, s) = (w.position(), w.size());
+            [p.x, p.y] == g.pos && [s.width, s.height] == g.size
+        }
+    }
+}
+
+/// Puts the main window where it was left (or maximizes it on the first start). Call before `ui.run()`: the
+/// window is not shown yet, so the winit backend creates it with this state and the first frame is already
+/// right. If the backend did not take it before the window existed, the first turn of the event loop applies
+/// it again. Not for automated runs.
+pub fn restore_at_start(ui: &MainWindow, saved: Option<&MainWindowState>, armed: &Armed) {
+    let placement = decide(saved, &display_profile::monitors());
+    apply(ui, placement);
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        if let Some(ui) = weak.upgrade() {
+            if !settled(ui.window(), placement) {
+                apply(&ui, placement);
+            }
+        }
+    });
+    let armed = armed.clone();
+    slint::Timer::single_shot(Duration::from_millis(2000), move || armed.set(true));
+}
+
+/// The window as it is now, `None` while it is minimized or has no size yet.
+fn snapshot(w: &slint::Window, prev: Option<&MainWindowState>) -> Option<MainWindowState> {
+    if w.is_minimized() {
+        return None;
+    }
+    let mode = if w.is_fullscreen() {
+        WindowMode::Fullscreen
+    } else if w.is_maximized() {
+        WindowMode::Maximized
+    } else {
+        WindowMode::Normal
+    };
+    let (p, s) = (w.position(), w.size());
+    if s.width == 0 || s.height == 0 {
+        return None;
+    }
+    let monitors = display_profile::monitors();
+    let display = display_profile::monitor_of_window(w).and_then(|id| monitors.iter().find(|m| m.id == id)).map(display_id);
+    Some(next_state(prev, mode, display, Geometry { pos: [p.x, p.y], size: [s.width, s.height] }, &monitors))
+}
+
+/// Remembers the main window's state in `layout` and writes `layout.json` when it changed.
+pub fn record(ui: &MainWindow, layout: &RefCell<LayoutState>, path: &Path, armed: &Armed) {
+    if !armed.get() {
+        return;
+    }
+    let Ok(mut l) = layout.try_borrow_mut() else { return };
+    let Some(next) = snapshot(ui.window(), l.main_window.as_ref()) else { return };
+    if l.main_window.as_ref() != Some(&next) {
+        l.main_window = Some(next);
+        l.save(path);
+    }
+}
+
+/// Follows the window (state, display, normal rectangle) twice a second, except while a mouse button is held
+/// (a move or resize is under way). The timer must be kept alive.
+pub fn install_tracker(ui: &MainWindow, layout: Rc<RefCell<LayoutState>>, path: std::path::PathBuf, armed: Armed) -> slint::Timer {
+    let weak = ui.as_weak();
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
+        if display_profile::mouse_down() {
+            return;
+        }
+        if let Some(ui) = weak.upgrade() {
+            record(&ui, &layout, &path, &armed);
+        }
+    });
+    timer
 }
 
 #[cfg(test)]

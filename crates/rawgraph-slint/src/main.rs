@@ -1017,6 +1017,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let _clean_feed_timer = clean_feed::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
     let _workspaces_timer = workspaces::install(&ui, ctx.clone(), layout.clone(), layout_path.clone(), workspace, screenshot.is_some() || bench_args.automated());
+    // The main window opens maximized the first time and then the way it was left (src/main_window.rs).
+    // Automated runs keep the fixed size, never maximize and never record (`armed` stays false).
+    let window_armed: main_window::Armed = Rc::new(std::cell::Cell::new(false));
+    let _main_window_timer = (screenshot.is_none() && !bench_args.automated()).then(|| {
+        main_window::restore_at_start(&ui, layout.borrow().main_window.as_ref(), &window_armed);
+        main_window::install_tracker(&ui, layout.clone(), layout_path.clone(), window_armed.clone())
+    });
     recipes::set_root(path.parent().map(PathBuf::from));
     recipes::install(&ui, ctx.clone());
     menu::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
@@ -1405,7 +1412,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _recovery_timer = recovery::install(&ui, &ctx, &path);
     ui.window().on_close_requested({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        let (layout, layout_path, window_armed) = (layout.clone(), layout_path.clone(), window_armed.clone());
         move || {
+            // Last look at the window while it is still shown: the state the next start restores.
+            if let Some(ui) = weak.upgrade() {
+                main_window::record(&ui, &layout, &layout_path, &window_armed);
+            }
             workspaces::shutdown();
             // A running rename is stopped (every file is put back); the window stays until it has finished.
             if let Some(text) = rename::close_blocked() {
