@@ -244,7 +244,7 @@ fn point_op(op: &TailOp) -> Option<PointOp> {
 
 /// The tail as a GPU chain for a base of `size`: consecutive pointwise operations fuse into one
 /// pass, every neighbourhood operation is its own node. `grids` has one entry per operation, `Some`
-/// for [`TailOp::LocalTone`]. Pixel radii are per mille of the long edge, as on the CPU.
+/// for [`TailOp::LocalTone`]. Filter radii are per mille of the long edge, as on the CPU; the Sharpen radius is already in pixels.
 pub fn gpu_nodes(ops: &[TailOp], grids: &[Option<Arc<LocalToneGrid>>], size: (u32, u32)) -> Result<Vec<GpuNode>, GpuError> {
     let long = size.0.max(size.1) as f32;
     let mut nodes: Vec<GpuNode> = Vec::new();
@@ -273,8 +273,8 @@ pub fn gpu_nodes(ops: &[TailOp], grids: &[Option<Arc<LocalToneGrid>>], size: (u3
             TailOp::Filter { radius, box_kernel, high } => {
                 GpuNode::Filter(FilterOp { sigma: radius / 1000.0 * long, box_kernel: *box_kernel, high: *high })
             }
-            TailOp::Sharpen { amount, radius, threshold } => {
-                GpuNode::Sharpen(SharpenOp { amount: *amount, radius_px: radius / 1000.0 * long, threshold: *threshold })
+            TailOp::Sharpen { amount, radius, detail, masking } => {
+                GpuNode::Sharpen(SharpenOp { amount: *amount, radius_px: *radius, detail: *detail, masking: *masking })
             }
             _ => continue,
         });

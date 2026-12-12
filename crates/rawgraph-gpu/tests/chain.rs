@@ -172,13 +172,13 @@ fn sharpen_matches_the_cpu() {
     let (ctx, _g) = gpu!();
     let img = photo_like(300, 200);
     // radius < 4: true Gaussian; 4..16: box blur at full size; >= 16: low-resolution blur.
-    for (amount, radius, threshold) in [(0.8f32, 1.5f32, 0.0f32), (1.0, 3.9, 0.2), (-0.5, 5.0, 0.0), (1.0, 9.0, 0.3), (1.0, 20.0, 0.0), (0.6, 33.0, 0.1)] {
-        let cpu = rawgraph_fx::sharpen(&img, amount, radius, threshold, None);
-        check(ctx, &format!("sharpen {amount} r {radius} t {threshold}"), &img, &[GpuNode::Sharpen(SharpenOp { amount, radius_px: radius, threshold })], &cpu);
+    for (amount, radius, detail, masking) in [(40.0f32, 1.5f32, 25.0f32, 0.0f32), (100.0, 3.9, 100.0, 30.0), (150.0, 5.0, 0.0, 0.0), (80.0, 9.0, 50.0, 60.0), (60.0, 20.0, 25.0, 0.0), (40.0, 33.0, 25.0, 100.0)] {
+        let cpu = rawgraph_fx::sharpen(&img, amount, radius, detail, masking, None);
+        check(ctx, &format!("sharpen {amount} r {radius} d {detail} m {masking}"), &img, &[GpuNode::Sharpen(SharpenOp { amount, radius_px: radius, detail, masking })], &cpu);
     }
     // No-ops stay no-ops.
-    check(ctx, "sharpen amount 0", &img, &[GpuNode::Sharpen(SharpenOp { amount: 0.0, radius_px: 3.0, threshold: 0.0 })], &img);
-    check(ctx, "sharpen radius 0", &img, &[GpuNode::Sharpen(SharpenOp { amount: 1.0, radius_px: 0.0, threshold: 0.0 })], &img);
+    check(ctx, "sharpen amount 0", &img, &[GpuNode::Sharpen(SharpenOp { amount: 0.0, radius_px: 3.0, detail: 25.0, masking: 0.0 })], &img);
+    check(ctx, "sharpen radius 0", &img, &[GpuNode::Sharpen(SharpenOp { amount: 40.0, radius_px: 0.0, detail: 25.0, masking: 0.0 })], &img);
 }
 
 #[test]
@@ -193,14 +193,14 @@ fn chains_mixing_pointwise_and_neighbourhood_nodes_match_the_cpu() {
     ops::saturation(&mut cpu, 1.3);
     let cpu_before_high = cpu.clone();
     cpu = cpu_high(&cpu_before_high, 5.0, false);
-    cpu = rawgraph_fx::sharpen(&cpu, 0.7, 2.5, 0.1, None);
+    cpu = rawgraph_fx::sharpen(&cpu, 70.0, 2.5, 25.0, 40.0, None);
     ops::apply_gain(&mut cpu, 0.8);
     let nodes = vec![
         GpuNode::Point(vec![PointOp::Gain(1.4)]),
         grid_node,
         GpuNode::Point(vec![PointOp::Saturation(1.3)]),
         GpuNode::Filter(FilterOp { sigma: 5.0, box_kernel: false, high: true }),
-        GpuNode::Sharpen(SharpenOp { amount: 0.7, radius_px: 2.5, threshold: 0.1 }),
+        GpuNode::Sharpen(SharpenOp { amount: 70.0, radius_px: 2.5, detail: 25.0, masking: 40.0 }),
         GpuNode::Point(vec![PointOp::Gain(0.8)]),
     ];
     check(ctx, "mixed chain", &img, &nodes, &cpu);
@@ -209,11 +209,11 @@ fn chains_mixing_pointwise_and_neighbourhood_nodes_match_the_cpu() {
     let mut cpu2 = img.clone();
     ops::apply_gain(&mut cpu2, 0.7);
     cpu2 = ops::filter_low(&cpu2, 18.0, false);
-    cpu2 = rawgraph_fx::sharpen(&cpu2, 1.0, 6.0, 0.0, None);
+    cpu2 = rawgraph_fx::sharpen(&cpu2, 100.0, 6.0, 100.0, 0.0, None);
     let nodes2 = vec![
         GpuNode::Point(vec![PointOp::Gain(0.7)]),
         GpuNode::Filter(FilterOp { sigma: 18.0, box_kernel: false, high: false }),
-        GpuNode::Sharpen(SharpenOp { amount: 1.0, radius_px: 6.0, threshold: 0.0 }),
+        GpuNode::Sharpen(SharpenOp { amount: 100.0, radius_px: 6.0, detail: 100.0, masking: 0.0 }),
     ];
     check(ctx, "low-res filter chain", &img, &nodes2, &cpu2);
 }
@@ -321,10 +321,10 @@ fn small_and_negative_inputs_match_for_the_other_operations() {
     let (ctx, _g) = gpu!();
     for (w, h) in [(1u32, 40u32), (40, 1), (7, 5), (301, 203)] {
         let img = crop_to(&with_negatives(photo_like(301.max(w), 203.max(h))), w, h);
-        let cpu = rawgraph_fx::sharpen(&img, 0.9, 6.0, 0.1, None);
-        check(ctx, &format!("sharpen {w}x{h}"), &img, &[GpuNode::Sharpen(SharpenOp { amount: 0.9, radius_px: 6.0, threshold: 0.1 })], &cpu);
-        let cpu = rawgraph_fx::sharpen(&img, 0.9, 2.0, 0.0, None);
-        check(ctx, &format!("sharpen small radius {w}x{h}"), &img, &[GpuNode::Sharpen(SharpenOp { amount: 0.9, radius_px: 2.0, threshold: 0.0 })], &cpu);
+        let cpu = rawgraph_fx::sharpen(&img, 80.0, 6.0, 25.0, 40.0, None);
+        check(ctx, &format!("sharpen {w}x{h}"), &img, &[GpuNode::Sharpen(SharpenOp { amount: 80.0, radius_px: 6.0, detail: 25.0, masking: 40.0 })], &cpu);
+        let cpu = rawgraph_fx::sharpen(&img, 80.0, 2.0, 100.0, 0.0, None);
+        check(ctx, &format!("sharpen small radius {w}x{h}"), &img, &[GpuNode::Sharpen(SharpenOp { amount: 80.0, radius_px: 2.0, detail: 100.0, masking: 0.0 })], &cpu);
         let mut cpu = img.clone();
         ops::develop_local_tone(&mut cpu, -0.5, 0.6, 0.2, -0.3);
         check(ctx, &format!("local tone {w}x{h}"), &img, &[local_tone_node(unique_id(), &img, [-0.5, 0.6, 0.2, -0.3])], &cpu);
@@ -373,7 +373,7 @@ fn warm_up_compiles_the_neighbourhood_pipelines_once() {
     let nodes = [
         local_tone_node(unique_id(), &img, [0.3, 0.2, 0.1, 0.0]),
         GpuNode::Filter(FilterOp { sigma: 20.0, box_kernel: false, high: true }),
-        GpuNode::Sharpen(SharpenOp { amount: 0.5, radius_px: 6.0, threshold: 0.0 }),
+        GpuNode::Sharpen(SharpenOp { amount: 50.0, radius_px: 6.0, detail: 25.0, masking: 0.0 }),
     ];
     let after = ctx.pipelines_created();
     apply_chain_to_cpu(&ctx, &base, &nodes).unwrap();

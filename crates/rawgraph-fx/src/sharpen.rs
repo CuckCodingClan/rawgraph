@@ -107,9 +107,15 @@ pub fn edge_thresholds(masking: f32) -> Option<(f32, f32)> {
     Some((EDGE_START * full, full))
 }
 
+/// Unsharp gain for an Amount of 0..150: `amount / 100 * 1.2` (40 = 0.48, 150 = 1.8). Non-finite
+/// and negative amounts count as 0.
+pub fn sharpen_gain(amount: f32) -> f32 {
+    finite_or(amount, 0.0).max(0.0) / 100.0 * GAIN
+}
+
 /// Lightroom-like unsharp mask on luminance only, in linear light.
 ///
-/// * `amount` 0..150: `gain = amount / 100 * 1.2` (40 = 0.48). 0 returns a clone.
+/// * `amount` 0..150: `gain = amount / 100 * 1.2` ([`sharpen_gain`], 40 = 0.48). 0 returns a clone.
 /// * `radius_px` > 0: sigma of the Gaussian in pixels of THIS image. The caller scales the
 ///   Radius control (pixels of the full-size file) by the render's resolution factor, so a
 ///   reduced preview sharpens the same picture detail as the export. Below 4 px a true Gaussian,
@@ -135,7 +141,7 @@ pub fn sharpen(img: &ImageBuf, amount: f32, radius_px: f32, detail: f32, masking
     if amount == 0.0 || radius <= 0.0 || img.width() == 0 || img.height() == 0 {
         return img.clone();
     }
-    let gain = amount / 100.0 * GAIN;
+    let gain = sharpen_gain(amount);
     let damp = damping_threshold(detail);
     let edge = edge_thresholds(masking);
     let (w, h) = (img.width(), img.height());

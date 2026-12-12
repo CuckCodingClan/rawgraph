@@ -224,7 +224,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-/// `L = ln(max(Y, 0) + 0.02)` of every pixel in all four lanes (the sharpen guide plane).
+/// The luminance `Y = max(Y, 0)` of every pixel in all four lanes (the sharpen guide plane).
 pub(crate) const SHARPEN_LOG: &str = r#"
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var dst: texture_storage_2d<rgba32float, write>;
@@ -239,12 +239,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pos = vec2<i32>(gid.xy);
     let c = textureLoad(src, pos, 0).rgb;
     let y = LUMA.x * c.x + LUMA.y * c.y + LUMA.z * c.z;
-    textureStore(dst, pos, vec4<f32>(log(max(y, 0.0) + 0.02)));
+    textureStore(dst, pos, vec4<f32>(max(y, 0.0)));
 }
 "#;
 
-/// The gain of `rawgraph_fx::sharpen`. P[0] = (amount, threshold, 0.25 threshold, 0.75 threshold);
-/// P[1].x = bits of infinity; `src` is the original, binding 4 the blurred log plane.
+/// The luminance unsharp mask of `rawgraph_fx::sharpen`. P[0] = (gain, damping threshold, edge
+/// start, edge full); P[1] = (bits of infinity, radius in px, flags: bit 0 damping, bit 1 edge
+/// mask, 0); `src` is the original, binding 4 the blurred luminance plane.
 pub(crate) const SHARPEN_APPLY: &str = r#"
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var dst: texture_storage_2d<rgba32float, write>;
@@ -261,22 +262,33 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pos = vec2<i32>(gid.xy);
     let px = textureLoad(src, pos, 0);
     var c = px.rgb;
-    let amt = pf(P[0].x);
-    let threshold = pf(P[0].y);
-    let y = LUMA.x * c.x + LUMA.y * c.y + LUMA.z * c.z;
-    if (amt != 0.0 && y > 0.0) {
-        let l = log(max(y, 0.0) + 0.02);
-        let b = textureLoad(blurred, pos, 0).x;
-        let d = l - b;
-        var wt = 1.0;
-        if (threshold > 0.0) {
-            wt = sstep(pf(P[0].z), pf(P[0].w), abs(d));
+    let gain = pf(P[0].x);
+    let damp = pf(P[0].y);
+    let e0 = pf(P[0].z);
+    let e1 = pf(P[0].w);
+    let radius = pf(P[1].y);
+    let flags = P[1].z;
+    let y0 = LUMA.x * c.x + LUMA.y * c.y + LUMA.z * c.z;
+    if (gain != 0.0 && y0 > 0.000001) {
+        let g = textureLoad(blurred, pos, 0).x;
+        let b = max(g, 0.0) + 0.02;
+        var high = (y0 - g) / b;
+        if ((flags & 1u) != 0u) {
+            high = high * damp / (damp + abs(high));
         }
-        let scaled = 2.0 * d;
-        let limited = 0.4 * scaled / (0.4 + abs(scaled));
-        let gain = exp(amt * wt * limited);
-        if (finm(gain)) {
-            c = c * gain;
+        var amt = gain;
+        if ((flags & 2u) != 0u) {
+            let last = vec2<i32>(dims) - vec2<i32>(1, 1);
+            let xl = textureLoad(blurred, vec2<i32>(max(pos.x - 1, 0), pos.y), 0).x;
+            let xr = textureLoad(blurred, vec2<i32>(min(pos.x + 1, last.x), pos.y), 0).x;
+            let yu = textureLoad(blurred, vec2<i32>(pos.x, max(pos.y - 1, 0)), 0).x;
+            let yd = textureLoad(blurred, vec2<i32>(pos.x, min(pos.y + 1, last.y)), 0).x;
+            let grad = 0.5 * length(vec2<f32>(xr - xl, yd - yu));
+            amt = amt * sstep(e0, e1, grad * radius / b);
+        }
+        let scale = max(y0 + amt * high * b, 0.0) / y0;
+        if (finm(scale)) {
+            c = c * scale;
         }
     }
     textureStore(dst, pos, vec4<f32>(c, px.a));

@@ -87,7 +87,7 @@ fn cases() -> Vec<Case> {
     vec![
         Case { name: "Tone Lights", nodes: vec![(NodeKind::DevelopTone, &[("shadows", 0.3)])], moved: 1, param: "highlights", range: [-0.8, 0.8] },
         Case { name: "Filter radius", nodes: vec![(NodeKind::Blur, &[("radius", 8.0)])], moved: 1, param: "radius", range: [6.0, 24.0] },
-        Case { name: "Sharpen amount", nodes: vec![(NodeKind::Sharpen, &[("amount", 0.3), ("radius", 1.0)])], moved: 1, param: "amount", range: [0.2, 1.0] },
+        Case { name: "Sharpen amount", nodes: vec![(NodeKind::Sharpen, &[("amount", 30.0), ("radius", 1.0)])], moved: 1, param: "amount", range: [20.0, 100.0] },
     ]
 }
 

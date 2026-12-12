@@ -410,9 +410,9 @@ fn every_consumer_port_applies_the_map_like_the_old_port() {
     }
     assert!(max_diff(&eval(&g, 2), &want) < 0.001, "saturation");
 
-    // Sharpen: the old call with the mask.
-    let g = load(&consumer_doc("Sharpen", json!({"amount": 2.0, "radius": 1.0}), vec![gradient_node(3)], &[(3, 0, 2, 1)]));
-    let want = fx::sharpen(&src, 2.0, 1.0 / 1000.0 * W.max(H) as f32, 0.0, Some(&mask));
+    // Sharpen: the migrated values (Amount 0.6 -> 100, Radius 0.3 per mille -> 1.8 px, Detail 33) with the mask.
+    let g = load(&consumer_doc("Sharpen", json!({"amount": 0.6, "radius": 0.3}), vec![gradient_node(3)], &[(3, 0, 2, 1)]));
+    let want = fx::sharpen(&src, 100.0, 1.8, 33.0, 0.0, Some(&mask));
     assert!(max_diff(&eval(&g, 2), &want) < 1e-5, "sharpen");
 
     // Filter radius: the old modulated blur with the slider as the maximum.
