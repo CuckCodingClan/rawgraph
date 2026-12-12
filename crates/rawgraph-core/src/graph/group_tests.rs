@@ -1211,7 +1211,8 @@ fn mapped_values_respect_the_mode_and_bad_entries_are_refused() {
     g.set_published_value(&p, B, 1.0);
     assert_eq!(g.node(sharpen).unwrap().param("amount", B), 1.0);
     assert_eq!(g.node(denoise).unwrap().param("luma", B), 0.5);
-    assert_eq!(g.node(sharpen).unwrap().param("amount", A), 0.0, "other images keep their value");
+    let untouched = NodeKind::Sharpen.param_spec("amount").unwrap().default;
+    assert!((g.node(sharpen).unwrap().param("amount", A) - untouched).abs() < 1e-6, "other images keep their value");
     let outside = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
     let bad = Published::new("x".into(), outside, Some("ev".into()));
     assert!(g.publish_mapped(group, bad).is_err());
