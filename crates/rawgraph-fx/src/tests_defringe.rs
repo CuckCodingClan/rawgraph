@@ -115,7 +115,7 @@ fn amount_scales_and_green_range_is_separate() {
     // The green amount does not touch purple, and a green-only amount leaves it alone.
     assert!(close(chroma(&Defringe { green_amount: 20.0, ..Default::default() }), c0));
     // A green fringe is removed by the green amount.
-    let green = [0.2, 0.7, 0.2];
+    let green = [0.4, 0.7, 0.1]; // hue 90
     let img_g = edge_image(32, 8, 12, 2, green);
     let o = defringe(&img_g, &Defringe { green_amount: 20.0, ..Default::default() }).pixel(12, 4);
     assert!(hue_chroma(o[0], o[1], o[2]).1 < 0.05);

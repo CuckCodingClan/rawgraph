@@ -1729,6 +1729,11 @@ fn node_fingerprint_inner(
         provider.revision(image).hash(&mut hasher);
         provider_full_size(provider, image).hash(&mut hasher);
     }
+    if node.kind == NodeKind::Defringe {
+        // The edge radius is in full-resolution pixels: the ratio of the file to the proxy is part of the result.
+        provider.revision(image).hash(&mut hasher);
+        provider_full_size(provider, image).hash(&mut hasher);
+    }
     if node.kind == NodeKind::MetadataSplit {
         // Which range an image falls into depends on its metadata, not on the pixels.
         env.cat(|c| graph.split_port_in(id, image, c)).hash(&mut hasher);
