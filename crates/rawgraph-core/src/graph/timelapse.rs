@@ -166,9 +166,9 @@ pub(super) struct TimelapsePlan {
 }
 
 /// Capture-time order used everywhere a Timelapse lists images: time, untimed last, then id.
-pub(super) fn time_sorted(ctx: &Ctx, mut list: Vec<ImageId>) -> Vec<ImageId> {
+pub(super) fn time_sorted(g: &Graph, ctx: &Ctx, node: NodeId, mut list: Vec<ImageId>) -> Vec<ImageId> {
     list.sort_by_cached_key(|i| {
-        let t = ctx.cap(*i).and_then(|c| c.captured_unix_ms);
+        let t = g.cap_in(ctx, node, *i).and_then(|c| c.captured_unix_ms);
         (t.is_none(), t.unwrap_or(0), i.0)
     });
     list

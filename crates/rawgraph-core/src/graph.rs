@@ -1631,6 +1631,16 @@ pub struct Issue {
 /// against hand-built nonsense).
 const MAX_WALK: usize = 512;
 
+/// `base` with its capture time corrected by `fix` (unchanged when the time does not change).
+fn corrected(base: Option<Rc<CaptureInfo>>, fix: &crate::metadata_edit::TimeFix) -> Option<Rc<CaptureInfo>> {
+    let base = base?;
+    let new = fix.apply(&base);
+    if new == base.captured_unix_ms {
+        return Some(base);
+    }
+    Some(Rc::new(CaptureInfo { captured_unix_ms: new, ..base.as_ref().clone() }))
+}
+
 /// The last known state of the LUT file named by a LUT node's data, without touching the disk
 /// (see [`crate::lut::peek`]); `None` when no file is chosen.
 pub fn lut_file_status(path: &str) -> Option<crate::lut::LutState> {
@@ -1712,6 +1722,10 @@ type MergeEntries = Vec<(ImageId, usize)>;
 #[derive(Default)]
 pub struct QueryMemo {
     caps: RefCell<HashMap<ImageId, Option<Rc<CaptureInfo>>>>,
+    /// Capture info as seen at the output of a node behind Metadata time corrections, by (node, image).
+    timed: RefCell<HashMap<(NodeId, ImageId), Option<Rc<CaptureInfo>>>>,
+    /// Whether any Metadata node of the graph corrects capture times (none: every lookup is the raw one).
+    any_time_fix: Cell<Option<bool>>,
     members: RefCell<HashMap<(NodeId, usize), Listing>>,
     merges: RefCell<HashMap<NodeId, Rc<MergeEntries>>>,
     groups: RefCell<HashMap<NodeId, Rc<Vec<ImageGroup>>>>,
@@ -2446,6 +2460,80 @@ impl Graph {
         Some(lists.iter().map(|l| l.as_ref().filter(|l| !l.is_empty()).map(|l| l[k % l.len()])).collect())
     }
 
+    // ---- capture time as corrected by Metadata nodes ------------------------
+
+    fn has_time_fix(&self, ctx: &Ctx) -> bool {
+        if let Some(v) = ctx.m().any_time_fix.get() {
+            return v;
+        }
+        let timed = |d: &NodeData| matches!(d, NodeData::MetaEdits(m) if !m.time.is_noop());
+        let any = self.nodes.values().any(|n| {
+            n.kind == NodeKind::Metadata && !n.is_bypassed() && (n.data.as_ref().is_some_and(timed) || n.individual_data.values().any(timed))
+        });
+        ctx.m().any_time_fix.set(Some(any));
+        any
+    }
+
+    /// The capture info `image` has at the INPUT of `node`: the catalog's, with the time corrected by
+    /// every Metadata node upstream (nearest last). The raw catalog value when no node corrects times.
+    fn cap_in(&self, ctx: &Ctx, node: NodeId, image: ImageId) -> Option<Rc<CaptureInfo>> {
+        if !self.has_time_fix(ctx) {
+            return ctx.cap(image);
+        }
+        self.cap_upstream(ctx, node, image)
+    }
+
+    /// The capture info of `image` coming in through the input of `node` that holds it (Merge / Layer:
+    /// the first input whose collection contains the image; a bypassed node: its pass-through input).
+    fn cap_upstream(&self, ctx: &Ctx, node: NodeId, image: ImageId) -> Option<Rc<CaptureInfo>> {
+        let Some(n) = self.node(node) else { return ctx.cap(image) };
+        let ports: Vec<usize> = if n.is_bypassed() { self.bypass_input(node).into_iter().collect() } else { (0..n.builtin_input_len()).collect() };
+        let edges: Vec<&Edge> = ports.iter().flat_map(|&p| self.input_edges(node, p)).collect();
+        let Some(first) = edges.first() else { return ctx.cap(image) };
+        let pick = if edges.len() == 1 { first } else { edges.iter().find(|e| self.contains_output_ctx(ctx, e.from, e.from_port, image)).unwrap_or(first) };
+        self.cap_out(ctx, pick.from, image)
+    }
+
+    /// The capture info `image` has at the OUTPUT of `node` (including the node's own correction).
+    fn cap_out(&self, ctx: &Ctx, node: NodeId, image: ImageId) -> Option<Rc<CaptureInfo>> {
+        if !self.has_time_fix(ctx) {
+            return ctx.cap(image);
+        }
+        if let Some(v) = ctx.m().timed.borrow().get(&(node, image)) {
+            return v.clone();
+        }
+        if !ctx.enter() {
+            return ctx.cap(image);
+        }
+        let base = self.cap_upstream(ctx, node, image);
+        ctx.leave();
+        let out = match self.node(node) {
+            Some(n) if n.kind == NodeKind::Metadata && !n.is_bypassed() => match n.data(image) {
+                Some(NodeData::MetaEdits(m)) if !m.time.is_noop() => corrected(base, &m.time),
+                _ => base,
+            },
+            _ => base,
+        };
+        ctx.m().timed.borrow_mut().insert((node, image), out.clone());
+        out
+    }
+
+    /// The capture info of `image` as seen at the output of `node`: the catalog's record with the
+    /// capture time corrected by every Metadata node on the way (general offset, per-camera sync,
+    /// fixed time). Without such a node it is the catalog's own record.
+    pub fn cap_at(&self, catalog: &Catalog, node: NodeId, image: ImageId) -> Option<CaptureInfo> {
+        let ctx = Ctx::new(catalog);
+        self.cap_out(&ctx, node, image).map(|c| c.as_ref().clone())
+    }
+
+    /// For a Metadata node: the capture time of `image` at its input (camera time) and at its output.
+    pub fn time_before_after(&self, catalog: &Catalog, node: NodeId, image: ImageId) -> (Option<i64>, Option<i64>) {
+        let ctx = Ctx::new(catalog);
+        let before = self.cap_upstream(&ctx, node, image).and_then(|c| c.captured_unix_ms);
+        let after = self.cap_out(&ctx, node, image).and_then(|c| c.captured_unix_ms);
+        (before, after)
+    }
+
     // ---- collection queries -------------------------------------------------
 
     fn input_contains_ctx(&self, ctx: &Ctx, node: NodeId, port: usize, image: ImageId) -> bool {
@@ -2470,7 +2558,7 @@ impl Graph {
         if !self.input_contains_ctx(ctx, node, 0, image) {
             return None;
         }
-        let cap = ctx.cap(image);
+        let cap = self.cap_in(ctx, node, image);
         split_value(n, image, cap.as_deref())
     }
 
@@ -2514,7 +2602,7 @@ impl Graph {
             }
             NodeKind::MetadataFilter => {
                 self.input_contains_ctx(ctx, node, 0, image) && {
-                    let cap = ctx.cap(image);
+                    let cap = self.cap_in(ctx, node, image);
                     metadata_filter_matches(n, image, cap.as_deref())
                 }
             }
@@ -2604,15 +2692,15 @@ impl Graph {
                         .iter()
                         .copied()
                         .filter(|&i| {
-                            let cap = ctx.cap(i);
+                            let cap = self.cap_in(ctx, node, i);
                             split_value(n, i, cap.as_deref()) == Some(port)
                         })
                         .collect(),
                 )
             }
             _ if port != 0 => none(),
-            NodeKind::Timelapse => Rc::new(time_sorted(ctx, self.input_members(ctx, node, 0).to_vec())),
-            NodeKind::Source if n.all_choice("order") == 1 => Rc::new(time_sorted(ctx, self.source_members(ctx, n).to_vec())),
+            NodeKind::Timelapse => Rc::new(time_sorted(self, ctx, node, self.input_members(ctx, node, 0).to_vec())),
+            NodeKind::Source if n.all_choice("order") == 1 => Rc::new(time_sorted(self, ctx, node, self.source_members(ctx, n).to_vec())),
             NodeKind::Source => self.source_members(ctx, n),
             NodeKind::MetadataFilter => {
                 let input = self.input_members(ctx, node, 0);
@@ -2621,7 +2709,7 @@ impl Graph {
                         .iter()
                         .copied()
                         .filter(|&i| {
-                            let cap = ctx.cap(i);
+                            let cap = self.cap_in(ctx, node, i);
                             metadata_filter_matches(n, i, cap.as_deref())
                         })
                         .collect(),
@@ -2703,7 +2791,7 @@ impl Graph {
         // Behind an HDR Merge the frames of a panorama are brackets: they are placed by the span of
         // their bracket (first exposure start to last exposure end), not by the reference frame alone.
         let spans = if n.kind == NodeKind::Panorama { self.bracket_spans(ctx, node) } else { HashMap::new() };
-        let groups = group_images(&input, &|i| spans.get(&i).cloned().or_else(|| ctx.cap(i)), &manual, &settings, spec.reference);
+        let groups = group_images(&input, &|i| spans.get(&i).cloned().or_else(|| self.cap_in(ctx, node, i)), &manual, &settings, spec.reference);
         let out = Rc::new(groups);
         ctx.m().groups.borrow_mut().insert(node, Rc::clone(&out));
         out
@@ -2717,7 +2805,7 @@ impl Graph {
             return out;
         };
         for g in self.group_plan(ctx, hdr).iter().filter(|g| g.members.len() > 1) {
-            let caps: Vec<Option<Rc<CaptureInfo>>> = g.members.iter().map(|&m| ctx.cap(m)).collect();
+            let caps: Vec<Option<Rc<CaptureInfo>>> = g.members.iter().map(|&m| self.cap_in(ctx, hdr, m)).collect();
             let times: Option<Vec<(i64, i64)>> = caps
                 .iter()
                 .map(|c| {
@@ -2756,7 +2844,7 @@ impl Graph {
         }
         let ctx = Ctx::new(catalog);
         let mut frames = self.input_members(&ctx, node, 0).as_ref().clone();
-        let times: Vec<Option<i64>> = frames.iter().map(|&i| ctx.cap(i).and_then(|c| c.captured_unix_ms)).collect();
+        let times: Vec<Option<i64>> = frames.iter().map(|&i| self.cap_in(&ctx, node, i).and_then(|c| c.captured_unix_ms)).collect();
         if times.iter().all(Option::is_some) {
             let mut keyed: Vec<(i64, usize, ImageId)> = frames.iter().enumerate().map(|(k, &i)| (times[k].unwrap_or(0), k, i)).collect();
             keyed.sort();

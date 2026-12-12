@@ -31,6 +31,8 @@ mod wave8_tests;
 #[cfg(test)]
 mod hdr_tests;
 #[cfg(test)]
+mod time_fix_tests;
+#[cfg(test)]
 mod pano_tests;
 
 pub use capture::{normalize_path, path_in_folder, CaptureInfo, Measure};
