@@ -112,6 +112,31 @@ fn hdr_capture_time_groups_use_the_corrected_times() {
 }
 
 #[test]
+fn time_edit_for_an_export_carries_the_corrected_time() {
+    let lib = Lib::new(&[(1, "A", 10_000)]);
+    let (mut g, tl, _) = graph_with(NodeKind::Timelapse, Some(TimeFix { offset_ms: 5_000, ..TimeFix::default() }));
+    let export = g.add_node(NodeKind::Export, [600.0, 0.0]);
+    g.connect(tl, export, 0).unwrap();
+    let e = lib.with(|c| g.time_edit_for(c, export, id(1))).unwrap();
+    assert_eq!(e.get(&MetaKey::exif("DateTimeOriginal")), Some(&FieldEdit::Set("1970:01:01 00:00:15".into())));
+    assert!(e.get(&MetaKey::exif("DateTimeDigitized")).is_some() && e.get(&MetaKey::exif("DateTime")).is_some());
+    assert!(lib.with(|c| g.time_edit_for(c, tl, id(1))).is_none(), "not an Export");
+    // Without a correction there is nothing to write.
+    let (mut g, tl, _) = graph_with(NodeKind::Timelapse, None);
+    let export = g.add_node(NodeKind::Export, [600.0, 0.0]);
+    g.connect(tl, export, 0).unwrap();
+    assert!(lib.with(|c| g.time_edit_for(c, export, id(1))).is_none());
+}
+
+#[test]
+fn old_project_json_without_time_loads() {
+    let e: MetaEdits = serde_json::from_str(r#"{"fields":[],"strip_all":true}"#).unwrap();
+    assert!(e.time.is_noop() && e.strip_all);
+    let json = serde_json::to_string(&MetaEdits::default()).unwrap();
+    assert!(!json.contains("time"), "{json}");
+}
+
+#[test]
 fn cap_at_without_a_metadata_node_is_the_catalog_value() {
     let lib = Lib::new(&[(1, "A", 1_000)]);
     let (g, tl, _) = graph_with(NodeKind::Timelapse, None);

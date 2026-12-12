@@ -215,6 +215,9 @@ pub fn apply_meta_edits(md: ExportMetadata, edits: &[MetaEdits], source: &Path) 
                     };
                     decisions.insert(f, Decision::Set(t));
                 }
+                (None, FieldEdit::Set(_)) if matches!(key.name.as_str(), "DateTimeDigitized" | "DateTime") => {
+                    // Written by the corrected capture time with the full writer only; the reduced one has no such field.
+                }
                 (None, FieldEdit::Set(_)) => ignored.push(key.name.clone()),
                 (None, FieldEdit::Exclude) => {}
             }
@@ -406,6 +409,22 @@ mod tests {
         let (md, w) = run(e);
         assert_eq!((md.iso, md.datetime_original), (base().iso, base().datetime_original));
         assert_eq!(w.len(), 2);
+    }
+
+    #[test]
+    fn corrected_capture_time_edit_writes_the_dates_and_an_explicit_set_wins() {
+        let mut time = MetaEdits::default();
+        for n in ["DateTimeOriginal", "DateTimeDigitized", "DateTime"] {
+            time.set(MetaKey::exif(n), "2026:09:26 14:08:21");
+        }
+        let (md, w) = apply_meta_edits(base(), std::slice::from_ref(&time), Path::new("a.jpg"));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(md.datetime_original.as_deref(), Some("2026:09:26 14:08:21"));
+        // The user sets the date explicitly on a later (nearer) Metadata node: that wins.
+        let mut user = MetaEdits::default();
+        user.set(MetaKey::exif("DateTimeOriginal"), "2020:01:02 03:04:05");
+        let (md, _) = apply_meta_edits(base(), &[time, user], Path::new("a.jpg"));
+        assert_eq!(md.datetime_original.as_deref(), Some("2020:01:02 03:04:05"));
     }
 
     #[test]

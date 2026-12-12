@@ -57,6 +57,11 @@ pub fn format_datetime(ms: i64) -> String {
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
 
+/// `2024:05:01 10:00:00`, the EXIF form.
+pub fn format_exif(ms: i64) -> String {
+    format_datetime(ms).replacen('-', ":", 2)
+}
+
 /// `10:00:00`.
 pub fn format_time(ms: i64) -> String {
     let (_, _, _, h, mi, s) = civil(ms);
@@ -253,6 +258,7 @@ mod tests {
         assert!(from_civil(2024, 13, 1, 0, 0, 0).is_none());
         assert_eq!(format_datetime(at(2024, 5, 1, 9, 3, 7)), "2024-05-01 09:03:07");
         assert_eq!(format_time(at(2024, 5, 1, 9, 3, 7)), "09:03:07");
+        assert_eq!(format_exif(at(2024, 5, 1, 9, 3, 7)), "2024:05:01 09:03:07");
     }
 
     #[test]

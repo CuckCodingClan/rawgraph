@@ -836,7 +836,11 @@ fn run_item(ctx: &Ctx, ev: &mut Evaluator, provider: &CatalogProvider, job: &Job
         let images = provider.images();
         let capture = |i: ImageId| provider.capture(i);
         let catalog = rawgraph_core::Catalog { images: &images, capture: &capture, memo: None };
-        let edits = ctx.graph.metadata_edits_for(&catalog, ctx.node, item.id);
+        let mut edits = ctx.graph.metadata_edits_for(&catalog, ctx.node, item.id);
+        // The corrected capture time first, so a date field a Metadata node sets explicitly wins.
+        if let Some(time) = ctx.graph.time_edit_for(&catalog, ctx.node, item.id) {
+            edits.insert(0, time);
+        }
         build_metadata(&item.source, settings, &item.keywords, &edits, warnings)
     };
     if let (Some(m), ExportFormat::Jpeg { .. }) = (metadata.as_mut(), settings.format) {

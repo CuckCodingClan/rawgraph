@@ -2526,6 +2526,27 @@ impl Graph {
         self.cap_out(&ctx, node, image).map(|c| c.as_ref().clone())
     }
 
+    /// For an Export and an image: the edit that writes the corrected capture time (`DateTimeOriginal`,
+    /// `DateTimeDigitized`, `DateTime`), or `None` when no Metadata node upstream changes it. Put it FIRST
+    /// in the list of [`Graph::metadata_edits_for`] so a field the user set explicitly wins.
+    pub fn time_edit_for(&self, catalog: &Catalog, export: NodeId, image: ImageId) -> Option<crate::metadata_edit::MetaEdits> {
+        let ctx = Ctx::new(catalog);
+        if !self.has_time_fix(&ctx) || !self.node(export).is_some_and(|n| n.kind == NodeKind::Export) {
+            return None;
+        }
+        let raw = ctx.cap(image).and_then(|c| c.captured_unix_ms);
+        let fixed = self.cap_upstream(&ctx, export, image).and_then(|c| c.captured_unix_ms)?;
+        if raw == Some(fixed) {
+            return None;
+        }
+        let text = crate::metadata_edit::time_fix::text::format_exif(fixed);
+        let mut e = crate::metadata_edit::MetaEdits::default();
+        for name in ["DateTimeOriginal", "DateTimeDigitized", "DateTime"] {
+            e.set(crate::metadata_edit::MetaKey::exif(name), text.clone());
+        }
+        Some(e)
+    }
+
     /// For a Metadata node: the capture time of `image` at its input (camera time) and at its output.
     pub fn time_before_after(&self, catalog: &Catalog, node: NodeId, image: ImageId) -> (Option<i64>, Option<i64>) {
         let ctx = Ctx::new(catalog);
