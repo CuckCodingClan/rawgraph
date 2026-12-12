@@ -1,5 +1,6 @@
 # Changelog
 
+- 2026-12-12 — AI Mask node (Generators): subject / background / sky / person masks from downloaded ONNX models (BiRefNet lite, MODNet, EoMT-S), refine edges, invert, expand / contract, feather; outputs a 0..1 intensity map ([AI masks](docs/ai-masks.md)).
 - 2026-12-07 — Stabilize node (Geometry, TL-2): aligns every image of a sequence to a reference or a smoothed path (phase correlation + Gauss-Newton similarity registration, drift-free anchors), tracking points / guide lines as node data, uniform crop (not below half the width); the analysis is an explicit background job (progress, Cancel, Continue) at 1024 px that stores its poses in the node, so evaluation, preview and export only read them and a 300-image sequence costs the cache nothing per image; camera roll / pitch read from Canon, Panasonic, OM System / Olympus, Fujifilm (embedded JPEG) maker notes and DJI XMP, read once more for projects saved before (`angles_read`).
 - 2026-12-06 — Grain node (Effects): deterministic, resolution-independent film grain (amount, size, roughness, colour, seed); CPU only.
 - 2026-12-03 — Colour Range node (Generators): hue / saturation / luminance ranges with softness and invert, outputs a 0..1 intensity map evaluated on stored values.

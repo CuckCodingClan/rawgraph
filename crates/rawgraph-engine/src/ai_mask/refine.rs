@@ -100,8 +100,7 @@ pub(crate) fn refine(mask: &MaskBuf, guide: &[f32], radius: usize) -> MaskBuf {
 fn slide_extreme(line: &[f32], r: usize, max: bool, out: &mut [f32]) {
     let n = line.len();
     let mut dq: VecDeque<usize> = VecDeque::new();
-    let mut j = 0;
-    while j < n + r {
+    for j in 0..n + r {
         if j < n {
             while dq.back().is_some_and(|&b| if max { line[b] <= line[j] } else { line[b] >= line[j] }) {
                 dq.pop_back();
@@ -117,7 +116,6 @@ fn slide_extreme(line: &[f32], r: usize, max: bool, out: &mut [f32]) {
                 out[i] = line[f];
             }
         }
-        j += 1;
     }
 }
 

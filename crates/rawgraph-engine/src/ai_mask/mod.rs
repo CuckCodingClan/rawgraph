@@ -186,9 +186,10 @@ pub(crate) fn run_model(spec: &ModelSpec, cancel: &CancelToken, shape: [usize; 4
             Err(_) if cancel.is_cancelled() => return Err(ModelError::Cancelled),
             Err(e) => return Err(failed(format!("inference failed: {e}"))),
         };
-        (0..outputs)
+        let planes: Result<Vec<Vec<f32>>, ModelError> = (0..outputs)
             .map(|i| result[i].try_extract_tensor::<f32>().map(|(_, data)| data.to_vec()).map_err(|e| failed(format!("unexpected model output: {e}"))))
-            .collect()
+            .collect();
+        planes
     })
 }
 
