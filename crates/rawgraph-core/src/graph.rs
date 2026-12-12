@@ -547,6 +547,12 @@ const LENS_MANUAL_PARAMS: &[ParamSpec] = &[
     p("vignetting", "Vignetting", "EV at corner", 0.0, 3.0, 0.0),
     p("ca_red", "Red fringe", "\u{2030}", -5.0, 5.0, 0.0),
     p("ca_blue", "Blue fringe", "\u{2030}", -5.0, 5.0, 0.0),
+    // Profile (lensfun) mode: what to correct and how much.
+    toggle("lf_distortion", "Distortion", true),
+    toggle("lf_ca", "Chromatic aberration", true),
+    toggle("lf_vignetting", "Vignetting", true),
+    p("lf_distortion_amount", "Distortion amount", "%", 0.0, 200.0, 100.0),
+    p("lf_vignetting_amount", "Vignetting amount", "%", 0.0, 200.0, 100.0),
 ];
 const ROTATE_OPTIONS: &[&str] = &["0\u{b0}", "90\u{b0}", "180\u{b0}", "270\u{b0}"];
 const TRANSFORM_PARAMS: &[ParamSpec] = &[
@@ -2254,12 +2260,12 @@ impl Graph {
                         }
                     }
                 }
-                NodeKind::LensManual if node.all_choice("mode") == 1 && !self.lens_auto_usable(node.id) => {
-                    add!(
-                        "Lens Correction: Auto needs the uncropped frame of a source (no Crop / Rotate, Layer or \
+                NodeKind::LensManual if matches!(node.all_choice("mode"), 1 | 2) && !self.lens_auto_usable(node.id) => {
+                    let mode = if node.all_choice("mode") == 1 { "Auto" } else { "Profile" };
+                    add!(format!(
+                        "Lens Correction: {mode} needs the uncropped frame of a source (no Crop / Rotate, Layer or \
                          other Lens Correction in between)"
-                            .to_owned(),
-                    );
+                    ));
                 }
                 _ => {}
             }
@@ -4058,11 +4064,16 @@ mod tests {
         assert_eq!(
             table(NodeKind::LensManual),
             vec![
-                ("mode", 0.0, 1.0, 0.0),
+                ("mode", 0.0, 2.0, 0.0),
                 ("distortion", -0.5, 0.5, 0.0),
                 ("vignetting", 0.0, 3.0, 0.0),
                 ("ca_red", -5.0, 5.0, 0.0),
-                ("ca_blue", -5.0, 5.0, 0.0)
+                ("ca_blue", -5.0, 5.0, 0.0),
+                ("lf_distortion", 0.0, 1.0, 1.0),
+                ("lf_ca", 0.0, 1.0, 1.0),
+                ("lf_vignetting", 0.0, 1.0, 1.0),
+                ("lf_distortion_amount", 0.0, 200.0, 100.0),
+                ("lf_vignetting_amount", 0.0, 200.0, 100.0)
             ]
         );
         assert_eq!(NodeKind::LensManual.param_spec("vignetting").unwrap().unit, "EV at corner");

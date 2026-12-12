@@ -197,6 +197,12 @@ if ($stdNotes.Count -gt 0) {
     [void]$sb.AppendLine('Standard licence texts for the packages above (LICENSES\_standard):')
     foreach ($s in $stdNotes) { [void]$sb.AppendLine($s) }
 }
+# lensfun lens database (data only, CC BY-SA 3.0), embedded in RawGraph.exe
+$lfDir = Join-Path $LicDir 'lensfun-database'
+New-Item -ItemType Directory -Force -Path $lfDir | Out-Null
+Copy-Item -LiteralPath (Join-Path $RepoRoot 'assets\lensfun\LICENSE-CC-BY-SA-3.0.txt') -Destination $lfDir
+[void]$sb.AppendLine('')
+[void]$sb.AppendLine('lensfun lens database (data only, lens and camera profiles) | CC BY-SA 3.0 | https://lensfun.github.io  (text: LICENSES\lensfun-database)')
 [IO.File]::WriteAllText((Join-Path $Stage 'THIRD-PARTY-NOTICES.txt'), $sb.ToString(), (New-Object Text.UTF8Encoding($true)))
 
 # README

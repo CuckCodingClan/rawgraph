@@ -19,6 +19,7 @@ mod grain;
 mod hdr;
 mod layer;
 mod lens;
+mod lensfun;
 mod local;
 mod lut;
 mod masks;
@@ -42,6 +43,7 @@ pub use grain::{encode_noise, grain, grain_merge, grain_noise, GrainParams, NOIS
 pub use hdr::{merge_hdr, merge_hdr_ex, HdrError, HdrParams, HDR_MAX_FRAMES};
 pub use layer::{blend_layer, place_layer};
 pub use lens::{vignette_radial, warp_rectilinear};
+pub use lensfun::{lensfun_vignette, lensfun_warp};
 pub use local::local_contrast;
 pub use lut::{lut_apply, lut_apply_encoded};
 pub use masks::resize_mask;

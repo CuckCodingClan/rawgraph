@@ -1044,9 +1044,11 @@ fn lens_node_shape() {
     let k = NodeKind::LensManual;
     assert_eq!((k.label(), k.category()), ("Lens Correction", "Geometry"));
     let first = &k.params()[0];
-    assert_eq!((first.name, first.kind, first.default), ("mode", ParamKind::Choice(&["Manual", "Auto"]), 0.0));
-    assert_eq!(LENS_MODES, ["Manual", "Auto"]);
-    assert_eq!(k.params().len(), 5);
+    assert_eq!((first.name, first.kind, first.default), ("mode", ParamKind::Choice(&["Manual", "Auto (DNG)", "Profile (lensfun)"]), 0.0));
+    // Appended, never reordered: a saved index keeps its meaning.
+    assert_eq!(LENS_MODES, ["Manual", "Auto (DNG)", "Profile (lensfun)"]);
+    assert_eq!(crate::LENS_MODE_PROFILE, 2);
+    assert_eq!(k.params().len(), 10);
 }
 
 fn lens_chain(through: &[NodeKind]) -> (Graph, NodeId) {

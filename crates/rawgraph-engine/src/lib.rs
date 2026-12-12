@@ -871,7 +871,9 @@ impl Evaluator {
             self.compute_develop(graph, node, image, &inputs, env, memo)?
         } else {
             let lens = if node.kind == NodeKind::LensManual { lens_profile_for(graph, node, image, provider) } else { None };
-            compute(node, image, &inputs, provider, lens.as_ref(), env, cancel)?
+            // Profile (lensfun) mode needs the uncropped frame, like Auto.
+            let lens_usable = node.kind == NodeKind::LensManual && graph.lens_auto_usable(node.id);
+            compute(node, image, &inputs, provider, lens.as_ref(), lens_usable, env, cancel)?
         };
         self.misses += 1;
         self.cache.insert(key, Entry { fingerprint, value: value.clone() });
@@ -1436,6 +1438,32 @@ fn crop_scale(canvas: (u32, u32), canvas_full: Option<(u32, u32)>, layer: (u32, 
     }
 }
 
+/// The lensfun profile of `image`'s file for a Lens Correction node in Profile mode, from the
+/// capture metadata (lens name, body, focal length, aperture).
+fn lensfun_profile_for(provider: &dyn ImageProvider, image: ImageId) -> Option<rawgraph_core::LensfunProfile> {
+    let capture = provider.capture(image)?;
+    rawgraph_io::lensfun::resolve_cached(&capture).profile().cloned()
+}
+
+/// Lens Correction, Profile (lensfun) mode: vignetting first (it is measured on the uncorrected
+/// frame), then distortion and chromatic aberration in one warp. No profile, no data or a cropped
+/// frame (`usable` false) pass the picture through; the node card says why.
+fn lensfun_apply(node: &rawgraph_core::Node, image: ImageId, src: Arc<ImageBuf>, provider: &dyn ImageProvider, usable: bool) -> Arc<ImageBuf> {
+    let Some(profile) = usable.then(|| lensfun_profile_for(provider, image)).flatten() else { return src };
+    let on = |name: &str| node.param(name, image) >= 0.5;
+    let pct = |name: &str| f64::from(node.param(name, image)) / 100.0;
+    let mut cur = src;
+    if let Some(k) = profile.vignette.filter(|_| on("lf_vignetting")) {
+        cur = modified_arc(&cur, |img| fx::lensfun_vignette(img, k, pct("lf_vignetting_amount")));
+    }
+    let dist = profile.distortion.filter(|_| on("lf_distortion"));
+    let tca = profile.tca.filter(|_| on("lf_ca"));
+    if dist.is_some() || tca.is_some() {
+        cur = Arc::new(fx::lensfun_warp(&cur, dist, tca, pct("lf_distortion_amount")));
+    }
+    cur
+}
+
 /// The lens profile an Auto Lens Correction node applies to `image`, if any.
 fn lens_profile_for(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider: &dyn ImageProvider) -> Option<LensProfile> {
     if node.choice("mode", image) == 1 && graph.lens_auto_usable(node.id) {
@@ -1610,6 +1638,25 @@ fn hash_lens_profile(profile: Option<&LensProfile>, hasher: &mut DefaultHasher) 
     }
 }
 
+/// The lensfun profile: presence of each part and every number.
+fn hash_lensfun_profile(profile: Option<&rawgraph_core::LensfunProfile>, hasher: &mut DefaultHasher) {
+    let Some(p) = profile else {
+        hasher.write_u8(0);
+        return;
+    };
+    hasher.write_u8(1);
+    let mut part = |values: Option<Vec<f64>>| match values {
+        None => hasher.write_u8(0),
+        Some(v) => {
+            hasher.write_u8(1);
+            v.iter().for_each(|x| hasher.write_u64(x.to_bits()));
+        }
+    };
+    part(p.distortion.map(|d| d.to_vec()));
+    part(p.tca.map(|t| t.iter().flatten().copied().collect()));
+    part(p.vignette.map(|k| k.to_vec()));
+}
+
 /// Fingerprints computed during one evaluation (the image is fixed, so a node has one).
 type FingerprintMemo = HashMap<(NodeId, bool), u64>;
 
@@ -1761,6 +1808,10 @@ fn node_fingerprint_inner(
         let usable = graph.lens_auto_usable(id);
         usable.hash(&mut hasher);
         hash_lens_profile(lens_profile_for(graph, node, image, provider).as_ref(), &mut hasher);
+        // Profile (lensfun): the converted coefficients (they follow the lens name, body, focal length and aperture).
+        if node.choice("mode", image) == rawgraph_core::LENS_MODE_PROFILE {
+            hash_lensfun_profile(lensfun_profile_for(provider, image).as_ref(), &mut hasher);
+        }
     }
     if let Some(t) = node.timelapse() {
         // Only the exposure offset of this image changes what the node outputs.
@@ -2469,12 +2520,14 @@ fn with_port(fp: u64, port: Option<usize>) -> u64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute(
     node: &rawgraph_core::Node,
     image: ImageId,
     inputs: &[Option<Value>],
     provider: &dyn ImageProvider,
     lens: Option<&LensProfile>,
+    lens_usable: bool,
     env: &Env,
     cancel: &CancelToken,
 ) -> Result<Value, EvalError> {
@@ -2691,6 +2744,9 @@ fn compute(
         }
         NodeKind::LensManual => {
             let src = input_image(inputs, 0, id)?;
+            if node.choice("mode", image) == rawgraph_core::LENS_MODE_PROFILE {
+                return Ok(Value::Images(lensfun_apply(node, image, src, provider, lens_usable)));
+            }
             let (dist, vig, cr, cb) = (param("distortion"), param("vignetting"), param("ca_red"), param("ca_blue"));
             let manual = !(dist == 0.0 && vig == 0.0 && cr == 0.0 && cb == 0.0);
             let mut cur = src;
