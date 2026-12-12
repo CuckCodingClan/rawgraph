@@ -357,7 +357,7 @@ impl LayoutState {
         self.clamp_all();
     }
 
-    /// Flat JSON object (no serde in this crate): booleans and fractions by field name.
+    /// Flat JSON object (serde_json for the nested entries in this crate): booleans and fractions by field name.
     pub fn to_json(&self) -> String {
         format!(
             "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"cm_enabled\":{},\"zoom_percent\":{},\"click_zoom\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{},\"timeline\":{},\"timeline_frac\":{},\"clean_feed_monitor\":{},\"main_window\":{}}}\n",
@@ -374,16 +374,18 @@ impl LayoutState {
         // A missing, null or malformed entry is "never saved": the window opens maximized.
         let main_window = value.as_ref().and_then(|v| v.get("main_window")).and_then(|m| serde_json::from_value::<MainWindowState>(m.clone()).ok());
         let mut s = LayoutState { clean_feed_monitor, main_window, ..LayoutState::default() };
-        // The flat scan below only knows scalar fields: the nested main window entry is cut out first (its
-        // commas would split it, and a display path may hold a colon).
-        let flat = match text.find("\"main_window\"") {
-            Some(at) => &text[..at],
-            None => text,
+        // The scalar fields: from the parsed JSON when it parses (any key order, nested entries are fine),
+        // else the old flat scan of `key: value` pairs (cut before the nested main window entry).
+        let pairs: Vec<(String, String)> = match value.as_ref().and_then(|v| v.as_object()) {
+            Some(map) => map.iter().map(|(k, v)| (k.clone(), v.to_string())).collect(),
+            None => {
+                let flat = text.find("\"main_window\"").map_or(text, |at| &text[..at]);
+                let body = flat.trim().trim_start_matches('{').trim_end_matches('}');
+                body.split(',').filter_map(|pair| pair.split_once(':')).map(|(k, v)| (k.trim().trim_matches('"').to_owned(), v.trim().to_owned())).collect()
+            }
         };
-        let body = flat.trim().trim_start_matches('{').trim_end_matches('}');
-        for pair in body.split(',') {
-            let Some((k, v)) = pair.split_once(':') else { continue };
-            let (k, v) = (k.trim().trim_matches('"'), v.trim());
+        for (k, v) in &pairs {
+            let (k, v) = (k.as_str(), v.as_str());
             let b = v.parse::<bool>().ok();
             let f = v.parse::<f32>().ok();
             match k {
