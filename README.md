@@ -53,6 +53,10 @@ Versions are written **`YYMM.N`**: two-digit year and month, then the release nu
 - **`Cargo.toml` is the only exception.** Cargo requires SemVer, so the workspace version is the same three numbers with dots: `26.11.3`. Do not use that form anywhere else.
 - **A release** is its own small pull request that bumps the workspace version and adds the changelog line, followed by the tag on `main`.
 
+## Third-party data
+
+The Lens Correction node's Profile mode uses the [lensfun](https://lensfun.github.io) lens database (data only, no lensfun code): the XML files in `assets/lensfun/` are licensed under CC BY-SA 3.0 (`assets/lensfun/LICENSE-CC-BY-SA-3.0.txt`) and are built into the program. Software dependencies are listed in `THIRD-PARTY-NOTICES.txt` of every package.
+
 ## Documentation
 
 | Looking for | Start here |
