@@ -49,6 +49,7 @@ mod history;
 mod keywords;
 mod layout;
 mod live_save;
+mod main_window;
 mod menu;
 mod open_path;
 mod metadata;
