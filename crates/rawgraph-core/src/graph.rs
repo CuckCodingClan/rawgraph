@@ -1715,6 +1715,9 @@ type Listing32 = Rc<Vec<f32>>;
 /// The images of a Merge with the input port each comes from.
 type MergeEntries = Vec<(ImageId, usize)>;
 
+/// Capture info per (node, image) after the Metadata time corrections upstream.
+type TimedCaps = HashMap<(NodeId, ImageId), Option<Rc<CaptureInfo>>>;
+
 /// What collection queries have already worked out: captures, listings, Merge and group plans.
 /// Valid only while graph, catalog and capture data do not change: an evaluator creates one per
 /// evaluation (so a batch does not rebuild the group plan below an HDR Merge for every call) and
@@ -1723,7 +1726,7 @@ type MergeEntries = Vec<(ImageId, usize)>;
 pub struct QueryMemo {
     caps: RefCell<HashMap<ImageId, Option<Rc<CaptureInfo>>>>,
     /// Capture info as seen at the output of a node behind Metadata time corrections, by (node, image).
-    timed: RefCell<HashMap<(NodeId, ImageId), Option<Rc<CaptureInfo>>>>,
+    timed: RefCell<TimedCaps>,
     /// Whether any Metadata node of the graph corrects capture times (none: every lookup is the raw one).
     any_time_fix: Cell<Option<bool>>,
     members: RefCell<HashMap<(NodeId, usize), Listing>>,
