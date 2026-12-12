@@ -142,6 +142,8 @@ pub enum NodeKind {
     /// Images in, the same images out: carries the metadata edits (include / exclude / edit per field)
     /// that the Export node downstream writes. Pixels and members are unchanged.
     Metadata,
+    /// Removes purple and green colour fringes along high-contrast edges (see `rawgraph_fx::defringe`).
+    Defringe,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -390,6 +392,17 @@ const CLARITY_PARAMS: &[ParamSpec] = &[
     p("texture", "Texture", "", -1.0, 1.0, 0.0),
 ];
 const DEHAZE_PARAMS: &[ParamSpec] = &[p("amount", "Amount", "", -100.0, 100.0, 0.0)];
+// Defringe (Lightroom scale): amounts 0..20, hue ranges in degrees (start above end wraps around 360),
+// edge radius in pixels of the full-resolution picture.
+const DEFRINGE_PARAMS: &[ParamSpec] = &[
+    p("purple_amount", "Purple amount", "", 0.0, 20.0, 0.0),
+    p("purple_hue_lo", "Purple hue start", "deg", 0.0, 360.0, 260.0),
+    p("purple_hue_hi", "Purple hue end", "deg", 0.0, 360.0, 320.0),
+    p("green_amount", "Green amount", "", 0.0, 20.0, 0.0),
+    p("green_hue_lo", "Green hue start", "deg", 0.0, 360.0, 70.0),
+    p("green_hue_hi", "Green hue end", "deg", 0.0, 360.0, 130.0),
+    p("edge_radius", "Edge radius", "px", 0.0, 16.0, 2.0),
+];
 const MEASURE_OPTIONS: &[&str] = &Measure::LABELS;
 /// The two tests of the Keyword measure.
 pub const KEYWORD_OPS: [&str; 2] = ["contains", "does not contain"];
@@ -737,7 +750,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 36] = [
+    pub const ALL: [NodeKind; 37] = [
         NodeKind::Source,
         NodeKind::Exposure,
 
@@ -776,6 +789,7 @@ impl NodeKind {
         NodeKind::Stabilize,
         NodeKind::Timelapse,
         NodeKind::Metadata,
+        NodeKind::Defringe,
     ];
 
     /// A folder source: Source with a folder choice and "Include subfolders" option.
@@ -800,6 +814,7 @@ impl NodeKind {
             NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Timelapse => "Collection",
             NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange => "Generators",
             NodeKind::Group => "Structure",
+            NodeKind::Defringe => "Detail",
         }
     }
 
@@ -844,6 +859,7 @@ impl NodeKind {
             NodeKind::Stabilize => "Stabilize",
             NodeKind::Timelapse => "Timelapse",
             NodeKind::Metadata => "Metadata",
+            NodeKind::Defringe => "Defringe",
         }
     }
 
@@ -884,6 +900,7 @@ impl NodeKind {
             NodeKind::HdrMerge => HDR_MERGE_PARAMS,
             NodeKind::Panorama => PANORAMA_PARAMS,
             NodeKind::ColourRange => COLOUR_RANGE_PARAMS,
+            NodeKind::Defringe => DEFRINGE_PARAMS,
         }
     }
 
@@ -4073,6 +4090,7 @@ mod tests {
             (NodeKind::Dehaze, "Dehaze", "Detail"),
             (NodeKind::Timelapse, "Timelapse", "Collection"),
             (NodeKind::Metadata, "Metadata", "Input/Output"),
+            (NodeKind::Defringe, "Defringe", "Detail"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
         for (kind, label, category) in labels {
@@ -4144,6 +4162,32 @@ mod tests {
         let back = Graph::from_json(&g.to_json()).unwrap();
         assert_eq!(back.node(d).unwrap().kind, NodeKind::Dehaze);
         assert_eq!(back.node(d).unwrap().param("amount", A), 0.0);
+    }
+
+    #[test]
+    fn defringe_params_defaults_and_round_trip() {
+        let table: Vec<_> = NodeKind::Defringe.params().iter().map(|s| (s.name, s.min, s.max, s.default)).collect();
+        assert_eq!(
+            table,
+            [
+                ("purple_amount", 0.0, 20.0, 0.0),
+                ("purple_hue_lo", 0.0, 360.0, 260.0),
+                ("purple_hue_hi", 0.0, 360.0, 320.0),
+                ("green_amount", 0.0, 20.0, 0.0),
+                ("green_hue_lo", 0.0, 360.0, 70.0),
+                ("green_hue_hi", 0.0, 360.0, 130.0),
+                ("edge_radius", 0.0, 16.0, 2.0),
+            ]
+        );
+        assert_eq!(serde_json::to_string(&NodeKind::Defringe).unwrap(), "\"Defringe\"");
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0; 2]);
+        let d = g.add_node(NodeKind::Defringe, [1.0; 2]);
+        g.connect(src, d, 0).unwrap();
+        assert!(g.node_mut(d).unwrap().set_param("purple_amount", A, 12.0));
+        let back = Graph::from_json(&g.to_json()).unwrap();
+        assert_eq!(back.node(d).unwrap().kind, NodeKind::Defringe);
+        assert_eq!(back.node(d).unwrap().param("purple_amount", A), 12.0);
     }
 
     #[test]
@@ -4671,7 +4715,7 @@ mod tests {
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 36);
+        assert_eq!(NodeKind::ALL.len(), 37);
     }
 
     #[test]
