@@ -185,6 +185,46 @@ impl App {
 
     /// Images of the open project that pass the gallery filter, in the gallery's sort order.
     pub fn visible(&self) -> Vec<ImageId> {
+        let ids = self.visible_raw();
+        self.resorted_by_corrected_time(ids)
+    }
+
+    /// Gallery sort by capture date behind a Metadata node that corrects times: the corrected time orders
+    /// the list (images without one keep the modified date, then the file name), see #130. Unchanged for
+    /// every other sort and when no time is corrected at the viewed node.
+    fn resorted_by_corrected_time(&self, ids: Vec<ImageId>) -> Vec<ImageId> {
+        use rawgraph_project::SortKey;
+        let (Some(p), Some(node)) = (self.project.as_ref(), self.node) else { return ids };
+        if self.view.sort_key() != SortKey::CaptureDate || ids.len() < 2 {
+            return ids;
+        }
+        let caps = self.captures_at(Some(node), &ids);
+        let corrected = ids.iter().zip(&caps).any(|(id, c)| p.image(*id).is_some_and(|e| e.capture.captured_unix_ms != c.captured_unix_ms));
+        if !corrected {
+            return ids;
+        }
+        let mut keyed: Vec<(Option<i64>, String, ImageId)> = ids
+            .iter()
+            .zip(&caps)
+            .map(|(id, c)| {
+                let e = p.image(*id);
+                (c.captured_unix_ms.or(e.and_then(|e| e.modified_unix_ms)), e.map(|e| e.file_name().to_lowercase()).unwrap_or_default(), *id)
+            })
+            .collect();
+        let descending = self.view.descending;
+        keyed.sort_by(|a, b| match (a.0, b.0) {
+            (Some(x), Some(y)) => {
+                let ord = x.cmp(&y);
+                (if descending { ord.reverse() } else { ord }).then_with(|| a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+            }
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.1.cmp(&b.1).then(a.2.cmp(&b.2)),
+        });
+        keyed.into_iter().map(|k| k.2).collect()
+    }
+
+    fn visible_raw(&self) -> Vec<ImageId> {
         let Some(p) = self.project.as_ref() else { return Vec::new() };
         let Some(members) = self.collection.as_ref().filter(|(node, _)| Some(*node) == self.node).map(|(_, members)| members) else { return Vec::new() };
         // With a Source selected, the images left out of it stay listed (dimmed, empty tick box) so they
@@ -496,6 +536,28 @@ impl App {
         }
         let q = slot.as_ref()?;
         Some(f(&Catalog { images: &q.ids, capture: &capture, memo: Some(&q.memo) }))
+    }
+
+    /// The capture info of `image` as seen at the output of `node`: the project's record with the capture
+    /// time corrected by every Metadata node on the way (#130). The plain record without such a node.
+    pub fn capture_at(&self, node: Option<NodeId>, image: ImageId) -> Option<rawgraph_core::CaptureInfo> {
+        let own = self.project.as_ref()?.image(image).map(|e| e.capture.clone());
+        let (Some(g), Some(node)) = (self.graph(), node) else { return own };
+        self.with_catalog(|c| g.cap_at(c, node, image)).flatten().or(own)
+    }
+
+    /// The capture time (camera-local Unix ms) of `image` as seen at the output of `node`.
+    pub fn capture_time_at(&self, node: Option<NodeId>, image: ImageId) -> Option<i64> {
+        self.capture_at(node, image).and_then(|c| c.captured_unix_ms)
+    }
+
+    /// The capture info of every id of `ids` as seen at the output of `node` (index-aligned; an unknown
+    /// id gets the default record). One catalog query for the whole list.
+    pub fn captures_at(&self, node: Option<NodeId>, ids: &[ImageId]) -> Vec<rawgraph_core::CaptureInfo> {
+        let Some(p) = self.project.as_ref() else { return Vec::new() };
+        let own = |id: &ImageId| p.image(*id).map(|e| e.capture.clone()).unwrap_or_default();
+        let (Some(g), Some(node)) = (self.graph(), node) else { return ids.iter().map(own).collect() };
+        self.with_catalog(|c| ids.iter().map(|id| g.cap_at(c, node, *id).unwrap_or_else(|| own(id))).collect()).unwrap_or_default()
     }
 
     /// The images of a Timelapse node in capture order (empty for any other node).

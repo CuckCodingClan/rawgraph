@@ -67,6 +67,30 @@ pub fn format_focal(mm: Option<f32>, eq35: Option<f32>) -> Option<String> {
     }
 }
 
+/// The Date row of a summary when a Metadata node behind the viewed node corrected the capture time (#130):
+/// "2024-05-01 14:03:22 (camera 13:58:10, offset +5 min 12 s)". The camera's own time shows with its date when
+/// that differs. Rows stay as they are when nothing changed.
+pub fn apply_corrected_date(rows: &mut Vec<Row>, camera_ms: Option<i64>, corrected_ms: Option<i64>) {
+    use rawgraph_core::metadata_edit::time_fix::text::{format_datetime, format_time, offset_words};
+    let Some(fixed) = corrected_ms else { return };
+    if camera_ms == Some(fixed) {
+        return;
+    }
+    let value = match camera_ms {
+        Some(cam) => {
+            let same_day = cam.div_euclid(86_400_000) == fixed.div_euclid(86_400_000);
+            let shown = if same_day { format_time(cam) } else { format_datetime(cam) };
+            format!("{} (camera {shown}, offset {})", format_datetime(fixed), offset_words(fixed - cam))
+        }
+        None => format!("{} (set by a Metadata node)", format_datetime(fixed)),
+    };
+    let new = row("date", "Capture time", value, false);
+    match rows.iter().position(|r| r.icon == "date") {
+        Some(i) => rows[i] = new,
+        None => rows.push(new),
+    }
+}
+
 /// Camera-local capture time as "2024-05-01 14:03:22" (no time zone is known or assumed).
 pub fn format_date(unix_ms: i64) -> String {
     let secs = unix_ms.div_euclid(1000);
@@ -458,6 +482,21 @@ mod tests {
     use super::*;
     use rawgraph_core::ImageId;
     use rawgraph_io::MetadataField;
+
+    #[test]
+    fn corrected_date_row_names_camera_time_and_offset() {
+        let at = |h: u32, m: u32, s: u32| rawgraph_core::metadata_edit::time_fix::text::from_civil(2024, 5, 1, h, m, s).unwrap();
+        let mut rows = summary_rows(&entry(CaptureInfo { captured_unix_ms: Some(at(13, 58, 10)), ..CaptureInfo::default() }), None);
+        apply_corrected_date(&mut rows, Some(at(13, 58, 10)), Some(at(14, 3, 22)));
+        let date = rows.iter().find(|r| r.icon == "date").unwrap();
+        assert_eq!(date.label, "Capture time");
+        assert_eq!(date.value, "2024-05-01 14:03:22 (camera 13:58:10, offset +5 min 12 s)");
+        // Nothing corrected: the row stays the plain Date.
+        let mut plain = summary_rows(&entry(CaptureInfo { captured_unix_ms: Some(at(13, 58, 10)), ..CaptureInfo::default() }), None);
+        let before = plain.clone();
+        apply_corrected_date(&mut plain, Some(at(13, 58, 10)), Some(at(13, 58, 10)));
+        assert_eq!(plain, before);
+    }
 
     fn entry(capture: CaptureInfo) -> ImageEntry {
         ImageEntry {

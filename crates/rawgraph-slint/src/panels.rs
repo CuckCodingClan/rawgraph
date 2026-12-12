@@ -57,6 +57,14 @@ pub fn refresh(ui: &MainWindow, app: &App, st: &mut PanelState) {
     refresh_keywords(ui, app, st);
 }
 
+/// The summary rows of `entry`, the Date row corrected as seen at the viewed node (#130).
+fn summary_at(app: &App, entry: &rawgraph_project::ImageEntry, data: Option<&rawgraph_io::InspectedMetadata>) -> Vec<meta::Row> {
+    let mut rows = meta::summary_rows(entry, data);
+    let corrected = app.capture_time_at(app.node, entry.id);
+    meta::apply_corrected_date(&mut rows, entry.capture.captured_unix_ms, corrected);
+    rows
+}
+
 pub fn refresh_metadata(ui: &MainWindow, app: &App, st: &mut PanelState) {
     let g = ui.global::<MetadataState>();
     // New rows: a "Copied" index would point at another value.
@@ -74,7 +82,7 @@ pub fn refresh_metadata(ui: &MainWindow, app: &App, st: &mut PanelState) {
     let data = st.meta.cache.get_path(&entry.path);
     st.meta.request(&entry.path);
     // The summary shows the catalog's facts at once; the file's dimensions/GPS follow when read.
-    g.set_summary(rows_model(meta::summary_rows(entry, data.as_deref())));
+    g.set_summary(rows_model(summary_at(app, entry, data.as_deref())));
     match data.as_deref() {
         Some(d) => {
             g.set_status("".into());

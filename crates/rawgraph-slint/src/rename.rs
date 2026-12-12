@@ -125,8 +125,9 @@ pub fn load_sheet(f: &SheetFields, pattern: &str) -> Result<SheetBinding, String
 // ---- plan ----
 
 /// The chosen images as rename sources, in the given order (the counter follows it). Images the project does not
-/// know are left out.
-pub fn sources(project: &Project, ids: &[ImageId]) -> Vec<SourceFile> {
+/// know are left out. `times` are the capture times seen at the viewed node (by image; an image missing from it
+/// keeps the time of the file): the date tokens of a rename follow a Metadata node's correction (#130).
+pub fn sources_timed(project: &Project, ids: &[ImageId], times: &HashMap<ImageId, Option<i64>>) -> Vec<SourceFile> {
     ids.iter()
         .filter_map(|id| project.image(*id))
         .map(|e| {
@@ -135,7 +136,8 @@ pub fn sources(project: &Project, ids: &[ImageId]) -> Vec<SourceFile> {
                 (Some(make), _) if !make.trim().is_empty() => Some(make.clone()),
                 _ => None,
             };
-            SourceFile { key: e.id.0, path: e.path.clone(), capture_unix_ms: e.capture.captured_unix_ms, camera }
+            let capture_unix_ms = times.get(&e.id).copied().unwrap_or(e.capture.captured_unix_ms);
+            SourceFile { key: e.id.0, path: e.path.clone(), capture_unix_ms, camera }
         })
         .collect()
 }
@@ -147,8 +149,14 @@ pub struct Planned {
 }
 
 /// The preview: old -> new for every file, with every conflict. Touches nothing on disk (it only looks).
+#[cfg(test)]
 pub fn make_plan(project: &Project, ids: &[ImageId], rules: &RuleFields, sheet: Option<&CaptionSheet>) -> Result<Planned, String> {
-    let plan = build(&sources(project, ids), &rules.rules()?, sheet, &PlanOptions { pairs: rules.pairs })?;
+    make_plan_timed(project, ids, rules, sheet, &HashMap::new())
+}
+
+/// [`make_plan`] with the capture times of [`sources_timed`].
+pub fn make_plan_timed(project: &Project, ids: &[ImageId], rules: &RuleFields, sheet: Option<&CaptionSheet>, times: &HashMap<ImageId, Option<i64>>) -> Result<Planned, String> {
+    let plan = build(&sources_timed(project, ids, times), &rules.rules()?, sheet, &PlanOptions { pairs: rules.pairs })?;
     let blocks = sheet.map(|s| check_blocks(&plan, s));
     Ok(Planned { plan, blocks })
 }
@@ -651,8 +659,9 @@ fn replan(ui: &MainWindow, c: &Ctx) {
     let scope = ui.global::<RenameUi>().get_scope();
     let ids: Vec<ImageId> = if scope == 1 { c.app.selection() } else { c.rows.clone() };
     let rules = rule_fields(ui);
+    let times: HashMap<ImageId, Option<i64>> = c.app.captures_at(c.app.node, &ids).iter().zip(&ids).map(|(cap, id)| (*id, cap.captured_unix_ms)).collect();
     let result = match c.app.project.as_ref() {
-        Some(p) => ST.with(|s| make_plan(p, &ids, &rules, s.borrow().sheet.as_ref().map(|b| &b.sheet))),
+        Some(p) => ST.with(|s| make_plan_timed(p, &ids, &rules, s.borrow().sheet.as_ref().map(|b| &b.sheet), &times)),
         None => Err("Open a project first".to_owned()),
     };
     ST.with(|s| {

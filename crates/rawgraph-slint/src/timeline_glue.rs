@@ -44,15 +44,19 @@ fn collection_ids(c: &Ctx) -> Vec<ImageId> {
     view.select(p, members)
 }
 
-fn items<'a>(c: &'a Ctx, ids: &[ImageId]) -> Vec<(ImageId, &'a CaptureInfo)> {
-    let Some(p) = c.app.project.as_ref() else { return Vec::new() };
-    ids.iter().filter_map(|id| Some((*id, &p.image(*id)?.capture))).collect()
+/// The capture info of `ids` as seen at the viewed node (corrected by Metadata nodes upstream, #130).
+fn captures(c: &Ctx, ids: &[ImageId]) -> Vec<CaptureInfo> {
+    c.app.captures_at(c.app.node, ids)
 }
 
-/// Breakdown sources (rating, label, folder, keywords), index-aligned with `items(c, ids)`.
-fn z_sources<'a>(c: &'a Ctx, ids: &[ImageId]) -> Vec<ZSource<'a>> {
+fn items<'a>(ids: &[ImageId], caps: &'a [CaptureInfo]) -> Vec<(ImageId, &'a CaptureInfo)> {
+    ids.iter().copied().zip(caps).collect()
+}
+
+/// Breakdown sources (rating, label, folder, keywords), index-aligned with `items(ids, caps)`.
+fn z_sources<'a>(c: &'a Ctx, ids: &[ImageId], caps: &'a [CaptureInfo]) -> Vec<ZSource<'a>> {
     let Some(p) = c.app.project.as_ref() else { return Vec::new() };
-    ids.iter().filter_map(|id| p.image(*id)).map(|e| ZSource { cap: &e.capture, rating: e.rating, label: e.color_label, path: Some(e.path.as_path()), keywords: &e.keywords }).collect()
+    ids.iter().zip(caps).filter_map(|(id, cap)| p.image(*id).map(|e| ZSource { cap, rating: e.rating, label: e.color_label, path: Some(e.path.as_path()), keywords: &e.keywords })).collect()
 }
 
 /// Recomputes the chart and shows it. Call after every gallery list refresh; does nothing while the panel is hidden.
@@ -67,7 +71,8 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
         g.set_filter_text("".into());
     }
     let ids = collection_ids(c);
-    let list = items(c, &ids);
+    let caps = captures(c, &ids);
+    let list = items(&ids, &caps);
     let (x, z, style, width, view, aggregation) = LOCAL.with(|l| {
         let l = l.borrow();
         (l.x, l.z, l.style, l.width, l.view, l.aggregation)
@@ -76,7 +81,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     let steps = [0.0, 1.0, 10.0, 60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 86400.0, 604800.0, 2592000.0];
     let fixed = if x == XAxis::Time { steps.get(aggregation).copied().filter(|s| *s > 0.0) } else { None };
     let adjusted = if x != XAxis::Time { match aggregation { 1 => n_bins * 2, 2 => n_bins, 3 => (n_bins / 2).max(1), _ => n_bins } } else { n_bins };
-    let zs = z_sources(c, &ids);
+    let zs = z_sources(c, &ids, &caps);
     // The overview spans the whole collection; a zoom left over from an earlier collection or zoom step must stay
     // inside it, so the chart never shows empty time before the first or after the last image (#94).
     let overview = timeline::bins(&list, x, ZAxis::None, n_bins);
@@ -109,12 +114,12 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
         TmGap { x: x0 as f32, w: (x1 - x0) as f32, text: timeline::gap_duration(real).into(), short: timeline::gap_duration_short(real).into() }
     }).collect();
     g.set_gaps(ModelRc::new(VecModel::from(gaps)));
-    let marker = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)).and_then(|image| x.value(&image.capture)).and_then(|value| {
+    let marker = c.app.image.and_then(|id| c.app.capture_at(c.app.node, id)).and_then(|cap| x.value(&cap)).and_then(|value| {
         let t = if x.is_log() { value.ln() } else { value };
         (t >= tl.t0 && t <= tl.t1).then(|| map.x(tl.position_of(t)) as f32)
     }).unwrap_or(-1.0);
     g.set_marker(marker);
-    let marker_label = c.app.image.and_then(|id| c.app.project.as_ref()?.image(id)).and_then(|image| x.value(&image.capture)).map(|v| format!("Current: {}", x.fmt(v))).unwrap_or_default();
+    let marker_label = c.app.image.and_then(|id| c.app.capture_at(c.app.node, id)).and_then(|cap| x.value(&cap)).map(|v| format!("Current: {}", x.fmt(v))).unwrap_or_default();
     g.set_marker_label(marker_label.into());
     g.set_bins(tl.bins.len().max(1) as i32);
     let hidden = LOCAL.with(|l| l.borrow().hidden.clone());
@@ -387,7 +392,8 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 let l = l.borrow();
                 let tl = l.tl.as_ref()?;
                 let ids = collection_ids(&c);
-                let list = items(&c, &ids);
+                let caps = captures(&c, &ids);
+                let list = items(&ids, &caps);
                 Some((timeline::ids_in_bins(&list, tl, a, b), timeline::range_label(tl, a, b)))
             });
             let Some((ids, label)) = picked else { return };
@@ -412,8 +418,9 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 let l = l.borrow();
                 let tl = l.tl.as_ref()?;
                 let ids = collection_ids(&c);
-                let list = items(&c, &ids);
-                let zs = z_sources(&c, &ids);
+                let caps = captures(&c, &ids);
+                let list = items(&ids, &caps);
+                let zs = z_sources(&c, &ids, &caps);
                 Some((timeline::ids_in_box(&list, &zs, tl, bins, keys, &l.hidden), timeline::box_label(tl, bins, keys)))
             });
             let Some((ids, label)) = picked else { return };
