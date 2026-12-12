@@ -955,9 +955,10 @@ fn an_old_sharpen_at_its_defaults_stays_an_identity() {
 
 #[test]
 fn an_old_sharpen_keeps_its_amount_radius_and_threshold_as_new_values() {
-    let (g, _) = load(&sharpen_doc(8, json!({"amount": 1.2, "radius": 0.3, "threshold": 0.25})));
+    // Old 0.6 is inside the new range (0.6 * 100 * 2 / 1.2 = 100); old 0.9 and above reach the clamp below.
+    let (g, _) = load(&sharpen_doc(8, json!({"amount": 0.6, "radius": 0.3, "threshold": 0.25})));
     let s = n(&g, 2);
-    assert!((s.param("amount", A) - 1.2 * 100.0 * 2.0 / 1.2).abs() < 1e-3, "{}", s.param("amount", A));
+    assert!((s.param("amount", A) - 0.6 * 100.0 * 2.0 / 1.2).abs() < 1e-3, "{}", s.param("amount", A));
     assert!((s.param("radius", A) - 1.8).abs() < 1e-5);
     assert!((s.param("masking", A) - 25.0).abs() < 1e-4);
     // Out of the new ranges: clamped.
