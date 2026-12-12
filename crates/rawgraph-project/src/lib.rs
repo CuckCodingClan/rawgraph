@@ -120,6 +120,48 @@ impl ImageEntry {
     pub fn file_name(&self) -> String {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
+
+    /// The capture record as the graph's metadata nodes and filters see it: the stored capture plus what
+    /// lives in the project's own tables and is never part of the capture data (path, keywords, and the
+    /// library state rating 0..=5, flag 0 none / 1 pick / 2 reject, colour label 0 none / 1 red / 2 yellow /
+    /// 3 green / 4 blue / 5 purple). Every lookup copy (image provider, collection worker, export plan)
+    /// is built with this, so they cannot disagree.
+    pub fn lookup_capture(&self) -> CaptureInfo {
+        let mut c = self.capture.clone();
+        self.fill_lookup(&mut c);
+        c
+    }
+
+    /// Writes the lookup-time fields of [`ImageEntry::lookup_capture`] into `c` (a stored capture copy).
+    pub fn fill_lookup(&self, c: &mut CaptureInfo) {
+        c.keywords.clone_from(&self.keywords);
+        c.path = Some(self.path.to_string_lossy().into_owned());
+        self.fill_library_state(c);
+    }
+
+    /// Only rating, flag and label of [`ImageEntry::lookup_capture`] (what an edit in the gallery changes).
+    pub fn fill_library_state(&self, c: &mut CaptureInfo) {
+        (c.rating, c.flag, c.color_label) = self.library_state();
+    }
+
+    /// (rating 0..=5, flag 0 none / 1 pick / 2 reject, label 0 none / 1 red / 2 yellow / 3 green / 4 blue /
+    /// 5 purple): the numbers of `CaptureInfo::{rating, flag, color_label}`.
+    pub fn library_state(&self) -> (u8, u8, u8) {
+        let flag = match self.flag {
+            Flag::None => 0,
+            Flag::Pick => 1,
+            Flag::Reject => 2,
+        };
+        let label = match self.color_label {
+            None => 0,
+            Some(ColorLabel::Red) => 1,
+            Some(ColorLabel::Yellow) => 2,
+            Some(ColorLabel::Green) => 3,
+            Some(ColorLabel::Blue) => 4,
+            Some(ColorLabel::Purple) => 5,
+        };
+        (self.rating.min(5), flag, label)
+    }
 }
 
 /// A folder that was scanned into the project.

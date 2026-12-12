@@ -488,7 +488,7 @@ fn start(ui: &MainWindow, ctx: &Shared) {
     let plan = Plan {
         graph: graph.clone(),
         catalog: p.images().iter().map(|e| ExportItem { id: e.id, source: e.path.clone(), keywords: e.keywords.clone() }).collect(),
-        captures: p.images().iter().map(|e| (e.id, e.capture.clone())).collect(),
+        captures: p.images().iter().map(|e| (e.id, e.lookup_capture())).collect(),
         display: DisplayTransform { exposure_ev: 0.0, tone_map: crate::render::tone() },
         nodes,
         scope,

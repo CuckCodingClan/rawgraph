@@ -171,6 +171,15 @@ pub fn edit(ui: &MainWindow, c: &mut Ctx, cmd: gallery::Command) -> bool {
     if !c.app.apply(cmd) {
         return false;
     }
+    // The renderer's lookup copy follows (a filter on rating / flag / label sees the edit). Only a graph
+    // with a node that reads the state moves the provider revision and renders again.
+    let rerender = c.app.project.as_ref().is_some_and(|p| {
+        let bump = crate::collection::reads_library_state(&p.graph);
+        c.provider.set_library_state(ids.iter().filter_map(|id| p.image(*id)), bump) > 0 && bump
+    });
+    if rerender {
+        crate::request_render(c);
+    }
     if c.app.view.edit_changes_list() {
         crate::refresh_gallery(ui, c);
     } else {

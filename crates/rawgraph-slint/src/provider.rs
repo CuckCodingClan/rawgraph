@@ -331,15 +331,7 @@ impl Provider {
             if let Ok(mut d) = self.decoded_sizes.write() {
                 d.retain(|(id, _), _| same.contains(id));
             }
-            *p = images
-                .iter()
-                .map(|e| {
-                    let mut c = e.capture.clone();
-                    c.keywords = e.keywords.clone();
-                    c.path = Some(e.path.to_string_lossy().into_owned());
-                    (e.id, e.path.clone(), c)
-                })
-                .collect();
+            *p = images.iter().map(|e| (e.id, e.path.clone(), e.lookup_capture())).collect();
         }
         if let Ok(mut c) = self.cache.lock() {
             c.clear();
@@ -358,16 +350,14 @@ impl Provider {
         if let Ok(mut p) = self.paths.write() {
             for slot in p.iter_mut() {
                 if let Some(e) = fresh.get(&slot.0) {
-                    let mut c = e.capture.clone();
-                    c.keywords = e.keywords.clone();
-                    c.path = Some(e.path.to_string_lossy().into_owned());
-                    slot.2 = c;
+                    slot.2 = e.lookup_capture();
                 }
             }
         }
     }
 
-    /// Keywords of these images changed (the graph's Metadata nodes read them from the capture).
+    /// Keywords of these images changed (the graph's Metadata nodes read them from the capture); their
+    /// rating, flag and label are taken over too (an XMP import changes all of them at once).
     /// Bumps the revision so cached evaluations that read the keywords are recomputed.
     pub fn set_keywords<'a>(&self, images: impl IntoIterator<Item = &'a ImageEntry>) {
         self.file_rev.fetch_add(1, Ordering::Relaxed);
@@ -375,9 +365,33 @@ impl Provider {
             for e in images {
                 if let Some(slot) = p.iter_mut().find(|s| s.0 == e.id) {
                     slot.2.keywords = e.keywords.clone();
+                    e.fill_library_state(&mut slot.2);
                 }
             }
         }
+    }
+
+    /// Rating, flag or colour label of these images changed (a gallery edit): the lookup copy
+    /// (`capture().rating / flag / color_label`) follows. Returns how many images really changed.
+    /// The revision moves (cached evaluations that filter on the state are recomputed) only when
+    /// `bump` is set and something changed: a project without any node that reads the state passes
+    /// `false`, so culling with the number keys does not throw away the viewer's renders.
+    pub fn set_library_state<'a>(&self, images: impl IntoIterator<Item = &'a ImageEntry>, bump: bool) -> usize {
+        let mut changed = 0;
+        if let Ok(mut p) = self.paths.write() {
+            for e in images {
+                let Some(slot) = p.iter_mut().find(|s| s.0 == e.id) else { continue };
+                let before = (slot.2.rating, slot.2.flag, slot.2.color_label);
+                e.fill_library_state(&mut slot.2);
+                if before != (slot.2.rating, slot.2.flag, slot.2.color_label) {
+                    changed += 1;
+                }
+            }
+        }
+        if bump && changed > 0 {
+            self.file_rev.fetch_add(1, Ordering::Relaxed);
+        }
+        changed
     }
 
     /// How many project images the renderer knows (a mismatch with the project means a stale list).

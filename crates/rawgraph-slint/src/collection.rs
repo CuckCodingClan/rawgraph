@@ -38,14 +38,27 @@ fn membership_graph(graph: &Graph) -> serde_json::Value {
 
 fn key(p: &rawgraph_project::Project, node: Option<NodeId>) -> Key {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
+    // Rating / flag / label only matter to a graph with a node that filters on them: otherwise an edit in
+    // the gallery must not make the worker compute the membership again.
+    let state = reads_library_state(&p.graph);
     for e in p.images() {
         e.id.0.hash(&mut hash);
         e.path.hash(&mut hash);
         e.keywords.hash(&mut hash);
+        if state {
+            e.library_state().hash(&mut hash);
+        }
         // CaptureInfo's serialized representation covers metadata used by filters and grouping.
         serde_json::to_string(&e.capture).expect("capture is serializable").hash(&mut hash);
     }
     Key { graph: membership_graph(&p.graph), node, project: p.uuid().to_owned(), metadata: hash.finish(), count: p.images().len() }
+}
+
+/// True when a node of `graph` filters or splits by metadata, i.e. may read the rating / flag / colour label of
+/// the capture lookup copy (`CaptureInfo::{rating, flag, color_label}`). A Group counts too: its inner nodes are
+/// not listed by `Graph::nodes`.
+pub fn reads_library_state(graph: &Graph) -> bool {
+    graph.nodes().any(|n| matches!(n.kind, NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Group))
 }
 struct Request { generation: u64, graph: Graph, node: NodeId, ids: Vec<ImageId>, captures: HashMap<ImageId, CaptureInfo> }
 
@@ -98,12 +111,7 @@ impl Worker {
             self.generation += 1;
             if let Some(node) = node {
                 let ids = p.images().iter().map(|e| e.id).collect();
-                let captures = p.images().iter().map(|e| {
-                    let mut capture = e.capture.clone();
-                    capture.path = Some(e.path.to_string_lossy().into_owned());
-                    capture.keywords = e.keywords.clone();
-                    (e.id, capture)
-                }).collect();
+                let captures = p.images().iter().map(|e| (e.id, e.lookup_capture())).collect();
                 let _ = self.tx.send(Request { generation: self.generation, graph: p.graph.clone(), node, ids, captures });
             }
             self.key = Some(key);
