@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub mod time_fix;
+pub use time_fix::{CameraId, CameraSync, TimeFix};
+
 /// Groups of [`MetaKey::group`].
 pub const GROUP_EXIF: &str = "EXIF";
 pub const GROUP_IPTC: &str = "IPTC";
@@ -62,6 +65,9 @@ pub struct MetaEdits {
     pub fields: BTreeMap<MetaKey, FieldEdit>,
     /// Drop every original field that has no `Set` entry (strip everything, then add back what is set).
     pub strip_all: bool,
+    /// Capture-time correction applied to everything behind the node.
+    #[serde(skip_serializing_if = "TimeFix::is_noop")]
+    pub time: TimeFix,
 }
 
 mod fields_as_list {
@@ -90,7 +96,7 @@ mod fields_as_list {
 impl MetaEdits {
     /// True if the edits change nothing (the default: copy everything).
     pub fn is_noop(&self) -> bool {
-        !self.strip_all && self.fields.is_empty()
+        !self.strip_all && self.fields.is_empty() && self.time.is_noop()
     }
 
     /// The edit of `key`, if any.
@@ -119,6 +125,7 @@ impl MetaEdits {
 
     /// Checks the limits (value length, no NUL, field count, group and name not empty).
     pub fn validate(&self) -> Result<(), String> {
+        self.time.validate()?;
         if self.fields.len() > MAX_META_FIELDS {
             return Err(format!("{} edited metadata fields exceed the limit of {MAX_META_FIELDS}", self.fields.len()));
         }

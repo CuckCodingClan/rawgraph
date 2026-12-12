@@ -8,7 +8,7 @@
 //! no entry: the original passes through.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -161,7 +161,7 @@ pub fn summary_text(edits: &MetaEdits) -> String {
 pub fn edits_of(n: &Node, image: ImageId) -> MetaEdits {
     match n.data(image) {
         Some(NodeData::MetaEdits(e)) => e.clone(),
-        _ => MetaEdits { fields: BTreeMap::new(), strip_all: false },
+        _ => MetaEdits::default(),
     }
 }
 
@@ -471,7 +471,7 @@ mod tests {
     }
 
     fn none() -> MetaEdits {
-        MetaEdits { fields: BTreeMap::new(), strip_all: false }
+        MetaEdits::default()
     }
 
     fn names(rows: &[Line]) -> Vec<String> {
