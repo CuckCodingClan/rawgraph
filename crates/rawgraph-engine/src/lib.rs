@@ -2480,6 +2480,7 @@ fn with_port(fp: u64, port: Option<usize>) -> u64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute(
     node: &rawgraph_core::Node,
     image: ImageId,

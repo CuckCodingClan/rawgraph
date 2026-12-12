@@ -149,8 +149,8 @@ mod tests {
         let full = distortion_poly(m, 1.8).expect("poly");
         let apsc = distortion_poly(m, 1.8 / 1.6).expect("poly");
         // Corner of the smaller frame sees the same lens radius as 1/1.6 of the full-frame corner.
-        let d = 1.0 - 0.01 + 0.03 - 0.02;
-        let r_lens = 1.0 / 1.6;
+        let d: f64 = 1.0 - 0.01 + 0.03 - 0.02;
+        let r_lens: f64 = 1.0 / 1.6;
         let expect = (1.0 + 0.02 * 1.8 * r_lens / d.powi(2) + (-0.03) * (1.8 * r_lens).powi(2) / d.powi(3) + 0.01 * (1.8 * r_lens).powi(3) / d.powi(4)) - 1.0;
         assert!(close(f(apsc, 1.0) - 1.0, expect));
         assert!((f(full, 1.0) - f(apsc, 1.0)).abs() > 1e-6);
