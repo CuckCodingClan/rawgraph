@@ -34,6 +34,18 @@ function Fail([string]$msg) { Write-Host "ERROR: $msg" -ForegroundColor Red; thr
 if (-not (Test-Path $Cargo)) { Fail "cargo not found at $Cargo" }
 
 # ---- version -------------------------------------------------------------
+# The build number the app shows (About, status bar): YYMM.N with N = first-parent commits of that
+# month up to HEAD (same rule as crates/rawgraph-slint/build.rs). Cargo.toml's version is a fallback only.
+$Version = $null
+Push-Location $RepoRoot
+try {
+    $date = (git show -s --format=%cs HEAD 2>$null)
+    if ($date -match '^(\d{4})-(\d{2})-') {
+        $n = (git rev-list --count --first-parent "--since=$($Matches[1])-$($Matches[2])-01T00:00:00" HEAD 2>$null)
+        if ($n -match '^\d+$') { $Version = '{0}{1}.{2}' -f $Matches[1].Substring(2), $Matches[2], $n }
+    }
+} finally { Pop-Location }
+if (-not $Version) {
 $rootToml = Get-Content (Join-Path $RepoRoot 'Cargo.toml') -Raw
 $m = [regex]::Match($rootToml, '(?ms)\[workspace\.package\].*?^\s*version\s*=\s*"([^"]+)"')
 if (-not $m.Success) { $m = [regex]::Match($rootToml, '(?m)^\s*version\s*=\s*"([^"]+)"') }
@@ -42,6 +54,7 @@ if (-not $m.Success) { Fail 'cannot read version from Cargo.toml' }
 $parts = $m.Groups[1].Value.Split('.')
 if ($parts.Count -ne 3) { Fail "unexpected version '$($m.Groups[1].Value)' in Cargo.toml (want YY.M.N)" }
 $Version = '{0:00}{1:00}.{2}' -f [int]$parts[0], [int]$parts[1], [int]$parts[2]
+}
 $PkgName = "RawGraph-$Version-windows-x64"
 Write-Host "Version $Version -> $PkgName"
 
