@@ -46,7 +46,7 @@ pub fn iso_scale_line(iso: Option<f32>) -> String {
 }
 
 pub const ISO_NOTE: &str = "The strength is scaled with the capture ISO of this image (tuned at ISO 2500).";
-pub const SHARPEN_NOTE: &str = "Sharpening may appear weaker in a reduced preview than in the full-size export. Zoom in to inspect detail, and check the export.";
+pub const SHARPEN_NOTE: &str = "Radius is in pixels of the full-size file; a reduced preview scales it, so the picture is judged at the same detail as the export. Zoom to 100 % to check the result.";
 pub const CLARITY_NOTE: &str = "Clarity and Texture are calculated on the CPU; nodes after them still use the GPU.";
 pub const HIGH_PASS_NOTE: &str = "High pass: 0.5 + input \u{2212} low pass (unclipped RGB); alpha is unchanged.";
 pub const FILTER_INPUT_NOTE: &str = "Add Input can expose Radius as a full-range intensity map, or Direction (hue) for Motion blur.";

@@ -1,5 +1,7 @@
 # Changelog
 
+- 2026-12-12 — Sharpen (#135): Lightroom's controls and defaults (Amount 40 of 0-150, Radius 1.0 of 0.5-3.0 px, Detail 25, Masking 0), luminance-only unsharp mask in linear light with halo damping and an edge mask; the radius is in full-size pixels and scales with the preview. Graph format 9 / sub-graph format 8 convert saved Sharpen nodes (old defaults stay off).
+
 - 2026-12-12 — Lens Correction, Profile (lensfun) mode (#132): lens profiles for non-DNG RAWs (CR3 first) from the bundled lensfun database (distortion, lateral chromatic aberration, vignetting; lens name matching, focal / aperture interpolation, exact ptlens / poly3 / poly5 conversion); the mode list is now Manual / Auto (DNG) / Profile (lensfun), saved projects keep their meaning.
 - 2026-12-12 — Spot Removal node (Detail, #136): Heal and Clone spots placed in the viewer (click adds a spot with an automatically chosen source; drag the rings to move; right-click or Delete removes), size / feather / opacity, per image (Individual) or for all images; works behind crops.
 - 2026-12-12 — AI Mask node (Generators): subject / background / sky / person masks from downloaded ONNX models (BiRefNet lite, MODNet, EoMT-S), refine edges, invert, expand / contract, feather; outputs a 0..1 intensity map ([AI masks](docs/ai-masks.md)).

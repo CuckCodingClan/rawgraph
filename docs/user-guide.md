@@ -165,7 +165,7 @@ the CPU for that frame; the status bar then says why.
 | Develop (exposure, contrast, vibrance, saturation, Legacy tone, white/black, dynamic) | pointwise tail | the base part (white balance) is the cached CPU base |
 | Develop **Lights / Shadows / White / Black** (non-Legacy local tone) | neighbourhood node | the 512 px guided-filter grid is estimated on the CPU from the base with the exposure gain applied, cached by an id (16 grids, kept across images and also estimated for the neighbours that are preloaded) and uploaded once; the per-pixel part runs on the GPU. Dragging Lights, Shadows, White, Black, Contrast or Saturation re-runs the GPU chain but not the CPU estimate; changing Exposure or the base re-estimates the grid |
 | Filter: Gaussian and Box, low and high pass | neighbourhood node | separable passes; radii from 16 px on use the same box-downscaled approximation as the CPU |
-| Sharpen | neighbourhood node | log-luminance guide, true Gaussian below 4 px, box blur above, soft limiter |
+| Sharpen | neighbourhood node | luminance Gaussian (true below 4 px, box blur above), Detail damping and Masking edge mask in one apply pass |
 | Filter with a connected radius map, Filter Lens/Motion/Radial/Diamond/Median/Bilateral, Sharpen with an amount map | CPU base | |
 | Clarity, Dehaze, Defringe, Noise Reduction, Layer, Lens Correction, Transform, Depth Map, Normal Map, AI Mask, Colour Range, Pixel Sort, Grain, Stabilize, anything with a connected control map | CPU base | everything behind such a node still runs on the GPU |
 
@@ -196,6 +196,21 @@ starts, so the first drag of Lights, Filter or Sharpen does not stall on a shade
 Non-finite pixels: the CPU box blur keeps one running sum per row, so a NaN or infinite pixel
 spreads along the rest of its row (and then column); the GPU sums each window separately, so the
 damage stays within the blur radius. Finite pictures (all of them in practice) are not affected.
+
+## Sharpen
+
+The Sharpen node uses Lightroom's controls and defaults. A new node starts at **Amount 40, Radius 1.0, Detail 25, Masking 0**; double-click a slider to return it to its default.
+
+| Control | Range | What it does |
+| --- | --- | --- |
+| Amount | 0 to 150 | Strength of the unsharp mask: gain = Amount / 100 x 1.2 (40 = 0.48, 150 = 1.8). 0 does nothing. |
+| Radius | 0.5 to 3.0 px | Width of the blur the detail is taken from, **in pixels of the full-size file**. A reduced preview scales the radius with its size, so the preview shows the same detail as the export (it no longer looks weaker). |
+| Detail | 0 to 100 | Low values damp strong edges so halos stay small and mainly fine texture is sharpened; 100 is a plain unsharp mask with no damping. |
+| Masking | 0 to 100 | 0 sharpens everywhere; higher values restrict the effect to stronger edges and leave flat areas and noise alone. |
+
+How it works: only the luminance is changed (in linear light), then the colour channels are scaled by the same factor, so there are no colour fringes or hue shifts. Detail is `h = (Y - blur) / (blur + 0.02)` softly clipped to `h t / (t + |h|)`, with the threshold `t` growing from 0.05 (Detail 0) to unlimited (Detail 100); Masking is a smoothstep of the edge strength (gradient of the blurred luminance times the radius, relative to the local brightness) that opens at 6.25 % x Masking and is fully open at 25 % x Masking. A connected Amount map still scales the effect per pixel (CPU).
+
+Older projects: Amount 0..3 / Radius in per mille of the long edge / Threshold are converted when a file is opened (graph format 9): Amount x 166.7 (same small-detail gain), Radius x 6 px (for a 24 MP file), Threshold x 100 as Masking, Detail 33. A node that was at its old defaults (Amount 0) stays off. The look is close, not identical, because the algorithm changed.
 
 ## Keywords
 
@@ -387,7 +402,7 @@ original identity.
 
 - **Reset this image.** In Individual mode the line under the All | Individual switch has **Reset this image**: the image drops its own values (and curves, strokes and other data) and inherits the All values again. It is greyed out while the image has none. One undo step.
 - **White Balance.** Under the mode icons, "As shot: 5250 K, tint +8" shows the camera's values ("As shot: unknown — using 6500 K" without them). For JPEG / PNG / TIFF the card also says that the white balance is already baked in and shows the file's colour profile ("Colour profile: sRGB", "untagged — treated as sRGB", or a warning when an embedded profile cannot be used). A Source shows the same profile line for a rendered file.
-- **Notes.** Noise Reduction with ISO adaptive on shows "ISO 3200 -> strength x 1.13" for the image. Sharpen warns that sharpening looks weaker in a reduced preview; Clarity / Texture says it runs on the CPU; Filter explains High pass and the Add Input maps.
+- **Notes.** Noise Reduction with ISO adaptive on shows "ISO 3200 -> strength x 1.13" for the image. Sharpen shows a note that Radius is in full-size pixels and scaled in the preview; Clarity / Texture says it runs on the CPU; Filter explains High pass and the Add Input maps.
 - **Crop / Rotate sizes.** "Resulting size: W x H px (preview; source W x H px)" and "Full size: W x H px", both through every Crop / Rotate node upstream. They appear once the picture is decoded.
 - **Curves.** The L tab shows the luminance histogram of the picture entering the node behind the curve (on the curve's own axis; it is worked out on a background thread at preview size, the viewer render is not involved). A selected point gets **In** and **Out** fields (0..1; Enter or leaving the field applies, Esc restores).
 - **Colour picker.** Below the hex field: **R G B** (0..255) and **H S V** (H 0..360, S and V 0..100) fields. Enter or leaving the field applies; out-of-range values are clamped.

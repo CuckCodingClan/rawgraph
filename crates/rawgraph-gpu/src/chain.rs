@@ -58,12 +58,14 @@ pub struct FilterOp {
     pub high: bool,
 }
 
-/// `rawgraph_fx::sharpen` without a control map.
+/// `rawgraph_fx::sharpen` without a control map: Amount 0..150, `radius_px` already scaled to this
+/// image, Detail and Masking 0..100.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SharpenOp {
     pub amount: f32,
     pub radius_px: f32,
-    pub threshold: f32,
+    pub detail: f32,
+    pub masking: f32,
 }
 
 /// One node of a GPU chain.
@@ -384,12 +386,15 @@ impl Exec<'_> {
     }
 
     fn sharpen(&mut self, cur: Loc, s: &SharpenOp) -> Result<Loc, GpuError> {
-        let amount = if s.amount.is_finite() { s.amount } else { 0.0 };
+        let gain = rawgraph_fx::sharpen_gain(s.amount);
         let radius = if s.radius_px.is_finite() { s.radius_px } else { 0.0 };
-        if amount == 0.0 || radius <= 0.0 {
+        if gain == 0.0 || radius <= 0.0 {
             return Ok(cur);
         }
-        let threshold = if s.threshold.is_finite() { s.threshold.max(0.0) } else { 0.0 };
+        let damp = rawgraph_fx::damping_threshold(s.detail);
+        let edge = rawgraph_fx::edge_thresholds(s.masking);
+        let flags = u32::from(damp.is_some()) | (u32::from(edge.is_some()) << 1);
+        let (e0, e1) = edge.unwrap_or((0.0, 1.0));
         let log = self.pick(&[cur])?;
         self.dispatch(NeighKind::SharpenLog, self.image(cur).view(), self.image(log).view(), &[[0; 4]], &[], self.size)?;
         let blurred = if radius < GAUSS_MAX_SIGMA {
@@ -406,8 +411,8 @@ impl Exec<'_> {
         };
         let out = self.pick(&[cur, blurred])?;
         let slots = [
-            [u32s(amount), u32s(threshold), u32s(0.25 * threshold), u32s(0.75 * threshold)],
-            [u32s(f32::INFINITY), 0, 0, 0],
+            [u32s(gain), u32s(damp.unwrap_or(1.0)), u32s(e0), u32s(e1)],
+            [u32s(f32::INFINITY), u32s(radius), flags, 0],
         ];
         self.dispatch(
             NeighKind::SharpenApply,
