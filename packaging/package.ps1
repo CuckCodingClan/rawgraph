@@ -22,7 +22,10 @@ $Cargo    = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
 $TargetDir = Join-Path $env:LOCALAPPDATA 'rawgraph\target-dist'
 $BuiltExe = Join-Path $TargetDir 'release\rawgraph-slint.exe'
 # Virtual webcam media source: COM DLL loaded by the Windows Frame Server (static CRT, needs no runtime).
-$BuiltVcam = Join-Path $TargetDir 'release\rawgraph_vcam_source.dll'
+$VcamTargetDir = Join-Path $env:LOCALAPPDATA 'rawgraph\target-dist-vcam'
+$BuiltVcam = Join-Path $VcamTargetDir 'release\rawgraph_vcam_source.dll'
+# VC++ runtime DLLs RawGraph.exe needs (dynamic CRT, because of ONNX Runtime); shipped app-local.
+$VcRuntime = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')
 
 function Fail([string]$msg) { Write-Host "ERROR: $msg" -ForegroundColor Red; throw $msg }
 
@@ -188,19 +191,29 @@ Copy-Item -LiteralPath $readme -Destination (Join-Path $Stage 'README.txt')
 
 # ---- (a) build -----------------------------------------------------------
 if (-not $SkipBuild) {
-    Write-Host 'Building release with static CRT ...'
+    # RawGraph.exe links the prebuilt ONNX Runtime (Depth / Normal Map), which is built for the dynamic
+    # CRT: the exe uses the dynamic CRT and the VC++ runtime DLLs are shipped next to it (see (b2)).
+    # The camera DLL runs inside the Windows Frame Server and keeps the static CRT (own target dir, so
+    # the two RUSTFLAGS do not rebuild each other's dependencies).
     $oldFlags = $env:RUSTFLAGS; $oldTarget = $env:CARGO_TARGET_DIR
-    $env:RUSTFLAGS = '-C target-feature=+crt-static'
-    $env:CARGO_TARGET_DIR = $TargetDir
     $deadline = (Get-Date).AddMinutes($RetryMinutes)
     try {
         Push-Location $RepoRoot
-        while ($true) {
-            & $Cargo build --release -p rawgraph-slint -p rawgraph-vcam-source -j 8
-            if ($LASTEXITCODE -eq 0) { break }
-            if ((Get-Date) -ge $deadline) { Fail "cargo build failed (exit $LASTEXITCODE)" }
-            Write-Host 'Build failed, retrying in 60 s ...' -ForegroundColor Yellow
-            Start-Sleep -Seconds 60
+        $jobs = @(
+            @{ Name = 'RawGraph.exe (dynamic CRT)'; Flags = $null; Target = $TargetDir; Pkg = 'rawgraph-slint' },
+            @{ Name = 'virtual camera DLL (static CRT)'; Flags = '-C target-feature=+crt-static'; Target = $VcamTargetDir; Pkg = 'rawgraph-vcam-source' }
+        )
+        foreach ($j in $jobs) {
+            Write-Host "Building $($j.Name) ..."
+            if ($null -eq $j.Flags) { Remove-Item Env:\RUSTFLAGS -ErrorAction SilentlyContinue } else { $env:RUSTFLAGS = $j.Flags }
+            $env:CARGO_TARGET_DIR = $j.Target
+            while ($true) {
+                & $Cargo build --release -p $j.Pkg -j 8
+                if ($LASTEXITCODE -eq 0) { break }
+                if ((Get-Date) -ge $deadline) { Fail "cargo build failed (exit $LASTEXITCODE)" }
+                Write-Host 'Build failed, retrying in 60 s ...' -ForegroundColor Yellow
+                Start-Sleep -Seconds 60
+            }
         }
     } finally {
         Pop-Location
@@ -215,6 +228,27 @@ Copy-Item -LiteralPath $BuiltExe -Destination $Exe
 if (-not (Test-Path $BuiltVcam)) { Fail "no virtual camera DLL at $BuiltVcam (run without -SkipBuild first)." }
 $VcamDll = Join-Path $Stage 'rawgraph_vcam_source.dll'
 Copy-Item -LiteralPath $BuiltVcam -Destination $VcamDll
+
+# ---- (b2) VC++ runtime next to the exe -----------------------------------
+# From the Visual Studio redist folder (VC\Redist\MSVC\<ver>\x64\Microsoft.VC*.CRT), else System32.
+# The Universal CRT (ucrtbase / api-ms-win-crt-*) is part of Windows 10 and 11.
+$crtDir = $null
+$vswhereR = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (Test-Path $vswhereR) {
+    $vsPath = & $vswhereR -latest -products * -property installationPath 2>$null
+    if ($vsPath) {
+        $hit = Get-ChildItem -Path (Join-Path $vsPath 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+        if ($hit) { $crtDir = $hit.FullName }
+    }
+}
+foreach ($dll in $VcRuntime) {
+    $src = $null
+    if ($crtDir -and (Test-Path (Join-Path $crtDir $dll))) { $src = Join-Path $crtDir $dll }
+    elseif (Test-Path (Join-Path $env:WINDIR "System32\$dll")) { $src = Join-Path $env:WINDIR "System32\$dll" }
+    if (-not $src) { Fail "VC++ runtime $dll not found (install the Visual Studio C++ build tools or the VC++ redistributable)" }
+    Copy-Item -LiteralPath $src -Destination (Join-Path $Stage $dll)
+    Write-Host "Shipped $dll from $(Split-Path -Parent $src)"
+}
 
 # ---- (c) dumpbin check ---------------------------------------------------
 $dumpbin = $null
@@ -234,9 +268,10 @@ if ($dumpbin) {
     $out = & $dumpbin /dependents $Exe
     $deps = @($out | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' })
     Write-Host 'Imported DLLs:'; $deps | ForEach-Object { Write-Host "  $_" }
-    $bad = @($deps | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|api-ms-win-crt-|ucrtbase\.dll|VCOMP|CONCRT)' })
-    if ($bad.Count -gt 0) { Fail ("RawGraph.exe imports the C/C++ runtime ({0}); the static CRT link did not take effect. Check RUSTFLAGS / .cargo\config.toml." -f ($bad -join ', ')) }
-    Write-Host 'dumpbin: no VC runtime / UCRT imports.' -ForegroundColor Green
+    # VC++ runtime DLLs must be the ones shipped next to the exe; the UCRT comes with Windows.
+    $bad = @($deps | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|VCOMP|CONCRT)' -and ($VcRuntime -notcontains $_.ToLower()) })
+    if ($bad.Count -gt 0) { Fail ("RawGraph.exe imports runtime DLLs that are not shipped: {0}. Add them to `$VcRuntime." -f ($bad -join ', ')) }
+    Write-Host 'dumpbin: every VC++ runtime import is shipped next to the exe.' -ForegroundColor Green
     # The camera DLL runs inside the Frame Server service: same rule, and it must export the COM entry points.
     $vdeps = @(& $dumpbin /dependents $VcamDll | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' })
     $vbad = @($vdeps | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|api-ms-win-crt-|ucrtbase\.dll|VCOMP|CONCRT)' })
