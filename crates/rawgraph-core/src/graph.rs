@@ -638,14 +638,8 @@ const DRAW_PARAMS: &[ParamSpec] = &[
     p("width", "Width", "px", 1.0, 8192.0, 1024.0),
     p("height", "Height", "px", 1.0, 8192.0, 1024.0),
 ];
-/// Spot Removal: the settings new spots start with (the selected spot's own values live in the data).
-pub const SPOT_MODE_OPTIONS: &[&str] = &["Heal", "Clone"];
-const SPOT_REMOVAL_PARAMS: &[ParamSpec] = &[
-    choice("mode", "Mode", SPOT_MODE_OPTIONS, 0),
-    p("size", "Size", "%", 0.2, 25.0, 2.0),
-    p("feather", "Feather", "%", 0.0, 100.0, 50.0),
-    p("opacity", "Opacity", "%", 0.0, 100.0, 100.0),
-];
+/// Spot Removal has no parameter rows: the tool settings (mode, size, feather, opacity of new spots) live in
+/// the viewer tool and the card, the spots in the node data.
 const SPLIT_MISSING_OPTIONS: &[&str] = &["Unmatched", "Exclude"];
 const METADATA_SPLIT_PARAMS: &[ParamSpec] = &[
     choice("measure", "Measure", MEASURE_OPTIONS, 0),
@@ -900,7 +894,7 @@ impl NodeKind {
             NodeKind::HdrMerge => HDR_MERGE_PARAMS,
             NodeKind::Panorama => PANORAMA_PARAMS,
             NodeKind::ColourRange => COLOUR_RANGE_PARAMS,
-            NodeKind::SpotRemoval => SPOT_REMOVAL_PARAMS,
+            NodeKind::SpotRemoval => &[],
         }
     }
 
