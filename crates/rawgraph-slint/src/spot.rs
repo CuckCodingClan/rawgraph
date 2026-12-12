@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn the_overlay_draws_no_symbol_glyphs() {
         let ui = include_str!("../ui/spot.slint");
-        assert!(ui.chars().all(|c| c.is_ascii()), "circles are drawn, not typed");
+        assert!(ui.is_ascii(), "circles are drawn, not typed");
     }
 
     #[test]
