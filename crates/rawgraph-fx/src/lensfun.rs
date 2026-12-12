@@ -57,7 +57,7 @@ pub fn lensfun_warp(img: &ImageBuf, distortion: Option<[f64; 5]>, tca: Option<[[
     let mut out = transparent(img.width(), img.height());
     out.data_mut().par_chunks_exact_mut(w * 4).enumerate().for_each(|(y, row)| {
         let dy = y as f64 + 0.5 - cy;
-        for (x, o) in row.chunks_exact_mut(4).enumerate() {
+        for (x, o) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let dx = x as f64 + 0.5 - cx;
             let rho = dx.hypot(dy) / m;
             let s_g = dist.map_or(1.0, |c| 1.0 + amount * (poly4(&c, rho) - 1.0));
@@ -103,7 +103,7 @@ pub fn lensfun_vignette(img: &mut ImageBuf, k: [f64; 3], amount: f64) {
     let m = cx.hypot(cy);
     img.data_mut().par_chunks_exact_mut(w * 4).enumerate().for_each(|(y, row)| {
         let dy = (y as f64 + 0.5 - cy) / m;
-        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let dx = (x as f64 + 0.5 - cx) / m;
             let r2 = dx * dx + dy * dy;
             let den = 1.0 + r2 * (k[0] + r2 * (k[1] + r2 * k[2]));
@@ -162,7 +162,7 @@ mod tests {
         assert!((out.data()[mid] - 0.5).abs() < 1e-5 && out.data()[mid + 3] > 0.99);
         // Barrel correction `f < 1` samples inside: the whole picture stays opaque.
         let inward = lensfun_warp(&img, Some([1.0, 0.0, -0.1, 0.0, 0.0]), None, 1.0);
-        assert!(inward.data().chunks_exact(4).all(|p| p[3] > 0.99));
+        assert!(inward.data().as_chunks::<4>().0.iter().all(|p| p[3] > 0.99));
     }
 
     #[test]
@@ -170,7 +170,7 @@ mod tests {
         // A vertical edge at x = 20: red sampled from further out moves the edge.
         let (w, h) = (40u32, 30u32);
         let mut d = vec![0.0f32; (w * h * 4) as usize];
-        for (i, px) in d.chunks_exact_mut(4).enumerate() {
+        for (i, px) in d.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = (i as u32) % w;
             let v = if x >= 30 { 1.0 } else { 0.0 };
             px.copy_from_slice(&[v, v, v, 1.0]);
