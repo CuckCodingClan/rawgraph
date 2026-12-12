@@ -41,8 +41,10 @@ Push-Location $RepoRoot
 try {
     $date = (git show -s --format=%cs HEAD 2>$null)
     if ($date -match '^(\d{4})-(\d{2})-') {
-        $n = (git rev-list --count --first-parent "--since=$($Matches[1])-$($Matches[2])-01T00:00:00" HEAD 2>$null)
-        if ($n -match '^\d+$') { $Version = '{0}{1}.{2}' -f $Matches[1].Substring(2), $Matches[2], $n }
+        # Keep the captures: the -match below replaces $Matches.
+        $year = $Matches[1]; $month = $Matches[2]
+        $n = (git rev-list --count --first-parent "--since=$year-$month-01T00:00:00" HEAD 2>$null)
+        if ("$n" -match '^\d+$') { $Version = '{0}{1}.{2}' -f $year.Substring(2), $month, $n }
     }
 } finally { Pop-Location }
 if (-not $Version) {
