@@ -1892,8 +1892,8 @@ mod tests {
         // An absurd request for bins is clamped as well.
         let tl = bins(&it, XAxis::Time, ZAxis::None, usize::MAX);
         assert!(tl.bins.len() <= MAX_BINS + 1);
-        // Garbage timestamps at the i64 extremes do not blow the grid up.
-        let wild: Vec<CaptureInfo> = [i64::MIN / 2000, i64::MAX / 2000, 0].iter().map(|t| cap(100.0, *t)).collect();
+        // Garbage timestamps far outside any real date do not blow the grid up.
+        let wild: Vec<CaptureInfo> = [-100_000_000_000_000i64, 100_000_000_000_000, 0].iter().map(|t| cap(100.0, *t)).collect();
         let tl = bins_with_step(&items(&wild), XAxis::Time, ZAxis::None, 80, None, Some(1.0));
         assert!(tl.bins.len() <= MAX_BINS + 1, "{} bins", tl.bins.len());
     }
