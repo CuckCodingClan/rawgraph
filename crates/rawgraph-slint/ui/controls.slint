@@ -10,6 +10,7 @@ import { RgAngleDial } from "angle_dial.slint";
 import { CapturePanel, CaptureState } from "capture.slint";
 import { VcamPanel, VcamState } from "vcam.slint";
 import { IconButton, RgIcon, Icons } from "widgets.slint";
+import { SpotCard, SpotState } from "spot.slint";
 import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, FilterCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, WbCard, LayerItem, RangeItem, InfoRow } from "node_sections.slint";
 import { ExportCard, ExportNodesState } from "export_nodes.slint";
 import { TimelapseCard, TimelapseState } from "timelapse.slint";
@@ -597,6 +598,7 @@ export component Controls inherits Rectangle {
                     add => { ControlsState.layer-add(); }
                     gesture(g) => { root.gesture(g); }
                 }
+                if SpotState.card-shown: SpotCard { }
                 if ControlsState.draw-shown: DrawCard {
                     params: ControlsState.draw-params;
                     count: ControlsState.draw-count;

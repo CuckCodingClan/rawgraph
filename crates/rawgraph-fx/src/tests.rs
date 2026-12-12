@@ -453,55 +453,123 @@ fn step_edge(w: u32, h: u32, dark: f32, bright: f32) -> ImageBuf {
 #[test]
 fn sharpen_identity_cases() {
     let src = noise_img(20, 12);
-    assert_eq!(sharpen(&src, 0.0, 3.0, 0.1, None), src);
-    assert_eq!(sharpen(&src, 1.0, 0.0, 0.0, None), src);
+    assert_eq!(sharpen(&src, 0.0, 3.0, 25.0, 0.0, None), src);
+    assert_eq!(sharpen(&src, 40.0, 0.0, 25.0, 0.0, None), src);
     let zero = MaskBuf::new(20, 12, 0.0);
-    assert_eq!(sharpen(&src, 1.5, 2.0, 0.0, Some(&zero)), src);
+    assert_eq!(sharpen(&src, 150.0, 2.0, 25.0, 0.0, Some(&zero)), src);
     let flat_img = flat(16, 16, [0.3, 0.2, 0.1]);
-    let out = sharpen(&flat_img, 2.0, 2.0, 0.0, None);
+    let out = sharpen(&flat_img, 150.0, 2.0, 25.0, 0.0, None);
     for (p, q) in out.data().iter().zip(flat_img.data()) {
         assert!(close(*p, *q, 1e-5));
     }
 }
 
-#[test]
-fn sharpen_overshoot_is_monotonic_and_bounded() {
-    // The change is a multiplicative gain exp(amount * d'), |d'| <= 0.4 ln: overshoot grows
-    // monotonically with the amount (proportionally for small amounts) and never exceeds the bound.
-    let src = step_edge(64, 8, 0.5, 1.0);
-    let over = |amount: f32| {
-        let out = sharpen(&src, amount, 1.5, 0.0, None);
-        let bright = (32..64).map(|x| out.pixel(x, 4)[0]).fold(f32::MIN, f32::max) / 1.0 - 1.0;
-        let dark = 1.0 - (0..32).map(|x| out.pixel(x, 4)[0]).fold(f32::MAX, f32::min) / 0.5;
-        (bright, dark)
-    };
-    let amounts = [0.1f32, 0.2, 0.5, 1.0, 2.0, 4.0];
-    let mut prev = (0.0f32, 0.0f32);
-    for &a in &amounts {
-        let (b, d) = over(a);
-        assert!(b > prev.0 && d > prev.1, "amount {a}: {b} {d} after {prev:?}");
-        assert!(b <= (a * 0.4).exp() - 1.0 + 1e-4, "bright bound at {a}: {b}");
-        assert!(d <= 1.0 - (-a * 0.4).exp() + 1e-4, "dark bound at {a}: {d}");
-        prev = (b, d);
+/// Edge profile `0.2 + 0.8 * logistic((x - centre) / scale)` on every row (grey, alpha 1).
+fn soft_edge(w: u32, h: u32, centre: f32, scale: f32) -> ImageBuf {
+    let mut img = ImageBuf::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let v = 0.2 + 0.8 / (1.0 + (-(x as f32 + 0.5 - centre) / scale).exp());
+            img.set_pixel(x, y, [v, v, v, 1.0]);
+        }
     }
-    let (b1, d1) = over(0.1);
-    let (b2, d2) = over(0.2);
-    assert!((1.9..2.1).contains(&(b2 / b1)) && (1.9..2.1).contains(&(d2 / d1)), "{b1} {b2} / {d1} {d2}");
-    // Light and dark halos have a similar size in perceptual terms (log ratio).
-    let (b, d) = over(1.0);
-    let (lb, ld) = ((1.0 + b).ln(), -(1.0 - d).ln());
-    assert!(lb / ld > 0.5 && lb / ld < 2.0, "{lb} {ld}");
-    // Hue is kept (RGB ratios) and alpha untouched.
-    let out = sharpen(&src, 1.0, 1.5, 0.0, None);
+    img
+}
+
+/// Largest overshoot above the bright plateau and undershoot below the dark one in the middle row.
+fn halo(out: &ImageBuf) -> (f32, f32) {
+    let row = out.height() / 2;
+    let xs = 0..out.width();
+    let bright = xs.clone().map(|x| out.pixel(x, row)[0]).fold(f32::MIN, f32::max) - 1.0;
+    let dark = 0.2 - xs.map(|x| out.pixel(x, row)[0]).fold(f32::MAX, f32::min);
+    (bright, dark)
+}
+
+#[test]
+fn sharpen_amount_grows_the_halo_monotonically_and_keeps_hue() {
+    let src = step_edge(64, 8, 0.5, 1.0);
+    let mut prev = (0.0f32, 0.0f32);
+    for amount in [10.0f32, 20.0, 40.0, 80.0, 150.0] {
+        let out = sharpen(&src, amount, 1.5, 100.0, 0.0, None);
+        let bright = (32..64).map(|x| out.pixel(x, 4)[0]).fold(f32::MIN, f32::max) - 1.0;
+        let dark = 0.5 - (0..32).map(|x| out.pixel(x, 4)[0]).fold(f32::MAX, f32::min);
+        assert!(bright > prev.0 && dark > prev.1, "amount {amount}: {bright} {dark} after {prev:?}");
+        prev = (bright, dark);
+    }
+    let out = sharpen(&src, 40.0, 1.5, 25.0, 0.0, None);
     let p = out.pixel(33, 4);
     assert!(close(p[1] / p[0], 0.8, 1e-5) && close(p[2] / p[0], 0.6, 1e-5));
     assert!(alpha_same(&out, &src));
+    assert!(all_finite(&out));
+}
+
+#[test]
+fn sharpen_detail_damping_reduces_the_halo() {
+    let src = step_edge(64, 8, 0.2, 1.0);
+    let at = |detail: f32| halo(&sharpen(&src, 100.0, 1.5, detail, 0.0, None));
+    let (low, mid, high) = (at(0.0), at(50.0), at(100.0));
+    assert!(low.0 < mid.0 && mid.0 < high.0, "{low:?} {mid:?} {high:?}");
+    assert!(low.0 < 0.5 * high.0 && low.1 <= high.1, "{low:?} vs {high:?}");
+    assert!(damping_threshold(100.0).is_none());
+    assert!(damping_threshold(0.0).unwrap() < damping_threshold(25.0).unwrap());
+    // Fine texture (small relative detail) passes nearly undamped even at Detail 0.
+    let mut tex = flat(32, 32, [0.2; 3]);
+    for y in 0..32 {
+        for x in 0..32 {
+            let v = 0.2 + if (x + y) % 2 == 0 { 0.002 } else { -0.002 };
+            tex.set_pixel(x, y, [v, v, v, 1.0]);
+        }
+    }
+    let dev = |d: f32| sharpen(&tex, 100.0, 1.0, d, 0.0, None).data().iter().zip(tex.data()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(dev(0.0) > 0.6 * dev(100.0), "{} vs {}", dev(0.0), dev(100.0));
+}
+
+#[test]
+fn sharpen_masking_spares_flat_noise_and_keeps_strong_edges() {
+    let mut noisy = flat(32, 32, [0.2; 3]);
+    for y in 0..32 {
+        for x in 0..32 {
+            let v = 0.2 + if (x + y) % 2 == 0 { 0.004 } else { -0.004 };
+            noisy.set_pixel(x, y, [v, v, v, 1.0]);
+        }
+    }
+    let dev = |im: &ImageBuf| im.data().iter().zip(noisy.data()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let plain = sharpen(&noisy, 150.0, 1.0, 100.0, 0.0, None);
+    let masked = sharpen(&noisy, 150.0, 1.0, 100.0, 100.0, None);
+    assert!(dev(&plain) > 0.003, "{}", dev(&plain));
+    assert!(dev(&masked) < 0.02 * dev(&plain), "{} vs {}", dev(&masked), dev(&plain));
+    assert!(edge_thresholds(0.0).is_none());
+    let (a, b) = (edge_thresholds(30.0).unwrap(), edge_thresholds(100.0).unwrap());
+    assert!(a.1 < b.1 && a.0 < a.1 && b.0 < b.1);
+    // A strong edge still gets (nearly) the full effect at Masking 100.
+    let edge = step_edge(32, 8, 0.2, 1.0);
+    let change = |masking: f32| (sharpen(&edge, 100.0, 1.0, 100.0, masking, None).pixel(16, 4)[0] - edge.pixel(16, 4)[0]).abs();
+    assert!(change(100.0) > 0.8 * change(0.0), "{} vs {}", change(100.0), change(0.0));
+    // A weak edge is switched off by a high Masking.
+    let weak = step_edge(32, 8, 0.5, 0.52);
+    let weak_change = |masking: f32| (sharpen(&weak, 100.0, 1.0, 100.0, masking, None).pixel(16, 4)[0] - weak.pixel(16, 4)[0]).abs();
+    assert!(weak_change(100.0) < 0.5 * weak_change(0.0), "{} vs {}", weak_change(100.0), weak_change(0.0));
+}
+
+#[test]
+fn sharpen_is_resolution_consistent_when_the_radius_follows_the_size() {
+    // The same edge at full size and at half size (radius and edge width halved with the size) gives the
+    // same halo. The edge must be sharp compared with the radius (here a third of it): a softer edge
+    // (width = radius) never rises above its plateau, so there is no halo to compare.
+    let full = soft_edge(128, 16, 64.0, 1.0);
+    let half = soft_edge(64, 8, 32.0, 0.5);
+    for (detail, masking) in [(100.0f32, 0.0f32), (25.0, 0.0), (25.0, 40.0)] {
+        let (bf, df) = halo(&sharpen(&full, 100.0, 3.0, detail, masking, None));
+        let (bh, dh) = halo(&sharpen(&half, 100.0, 1.5, detail, masking, None));
+        assert!(bf > 0.01 && df > 0.01, "{bf} {df}");
+        assert!((bf - bh).abs() < 0.25 * bf && (df - dh).abs() < 0.25 * df, "detail {detail} masking {masking}: {bf} {df} vs {bh} {dh}");
+    }
 }
 
 #[test]
 fn sharpen_fractional_radii_work_smoothly() {
     let src = step_edge(64, 8, 0.5, 1.0);
-    let at = |r: f32| sharpen(&src, 1.0, r, 0.0, None);
+    let at = |r: f32| sharpen(&src, 100.0, r, 100.0, 0.0, None);
     let diff = |a: &ImageBuf, b: &ImageBuf| a.data().iter().zip(b.data()).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
     let (r03, r07, r075, r15) = (at(0.3), at(0.7), at(0.75), at(1.5));
     for out in [&r03, &r07, &r15] {
@@ -518,31 +586,13 @@ fn sharpen_fractional_radii_work_smoothly() {
 }
 
 #[test]
-fn sharpen_threshold_and_mask() {
-    let mut noisy = flat(32, 32, [0.2; 3]);
-    for y in 0..32 {
-        for x in 0..32 {
-            let v = 0.2 + if (x + y) % 2 == 0 { 0.004 } else { -0.004 };
-            noisy.set_pixel(x, y, [v, v, v, 1.0]);
-        }
-    }
-    let plain = sharpen(&noisy, 2.0, 1.0, 0.0, None);
-    let gated = sharpen(&noisy, 2.0, 1.0, 0.1, None);
-    let dev = |im: &ImageBuf| im.data().iter().zip(noisy.data()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-    assert!(dev(&plain) > 0.005);
-    assert!(dev(&gated) < dev(&plain) * 0.2, "{} vs {}", dev(&gated), dev(&plain));
-    // Strong detail passes the same threshold.
-    let edge = step_edge(32, 8, 0.2, 1.0);
-    let (e_plain, e_gated) = (sharpen(&edge, 1.0, 1.0, 0.0, None), sharpen(&edge, 1.0, 1.0, 0.2, None));
-    assert!(close(e_gated.pixel(16, 4)[0], e_plain.pixel(16, 4)[0], 1e-3));
-
-    // Half mask halves the amount (the gain is exp(amount * m * ...), so log gains halve).
+fn sharpen_control_map_scales_the_effect() {
+    // Half a control map halves the gain, so the change of the luminance halves (no damping, no masking).
     let src = step_edge(64, 8, 0.5, 1.0);
-    let full = sharpen(&src, 1.0, 3.0, 0.0, None);
-    let half = sharpen(&src, 1.0, 3.0, 0.0, Some(&MaskBuf::new(64, 8, 0.5)));
-    let l_full = (full.pixel(32, 4)[0] / 1.0).ln();
-    let l_half = (half.pixel(32, 4)[0] / 1.0).ln();
-    assert!(l_full > 0.0 && close(l_half, l_full * 0.5, 1e-3), "{l_full} {l_half}");
+    let full = sharpen(&src, 100.0, 3.0, 100.0, 0.0, None);
+    let half = sharpen(&src, 100.0, 3.0, 100.0, 0.0, Some(&MaskBuf::new(64, 8, 0.5)));
+    let (d_full, d_half) = (full.pixel(32, 4)[0] - src.pixel(32, 4)[0], half.pixel(32, 4)[0] - src.pixel(32, 4)[0]);
+    assert!(d_full > 0.0 && close(d_half, d_full * 0.5, 1e-3), "{d_full} {d_half}");
 }
 
 #[test]
@@ -550,7 +600,7 @@ fn sharpen_never_goes_negative_and_survives_hdr() {
     let masks = [None, Some(MaskBuf::new(3, 3, 1.0)), Some(MaskBuf::new(0, 0, 1.0))];
     for m in &masks {
         let src = hdr_img();
-        let out = sharpen(&src, 3.0, 2.0, 0.05, m.as_ref());
+        let out = sharpen(&src, 150.0, 2.0, 0.0, 50.0, m.as_ref());
         assert!(all_finite(&out) && alpha_same(&out, &src));
         for (a, b) in out.data().chunks_exact(4).zip(src.data().chunks_exact(4)) {
             if lum([b[0], b[1], b[2], 1.0]) > 0.0 {
@@ -566,7 +616,7 @@ fn sharpen_never_goes_negative_and_survives_hdr() {
             hard.set_pixel(x, y, [1.0e6, 1.0e6, 1.0e6, 1.0]);
         }
     }
-    let out = sharpen(&hard, 4.0, 3.0, 0.0, None);
+    let out = sharpen(&hard, 150.0, 3.0, 100.0, 0.0, None);
     assert!(all_finite(&out));
     assert!(out.data().chunks_exact(4).all(|p| p[0] >= 0.0));
     assert!(out.pixel(31, 1)[0] > 1.0e5);
@@ -933,10 +983,10 @@ fn timing_2560x1707() {
         let _ = ops::blur(&base, 2.0);
     });
     timed("sharpen (r=2)", || {
-        let _ = sharpen(&base, 0.8, 2.0, 0.02, None);
+        let _ = sharpen(&base, 40.0, 2.0, 25.0, 0.0, None);
     });
-    timed("sharpen (r=8, mask)", || {
-        let _ = sharpen(&base, 0.8, 8.0, 0.02, Some(&mask));
+    timed("sharpen (r=8, mask, masking 50)", || {
+        let _ = sharpen(&base, 40.0, 8.0, 25.0, 50.0, Some(&mask));
     });
     timed("transform rotate 3.5 deg", || {
         let _ = transform(&base, &TransformParams { angle_deg: 3.5, ..Default::default() });

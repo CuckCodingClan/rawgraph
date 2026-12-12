@@ -14,6 +14,8 @@ mod controls;
 mod crop;
 mod brush;
 mod brush_logic;
+mod spot;
+mod spot_logic;
 mod handles;
 mod handles_logic;
 mod idle_preview;
@@ -1390,6 +1392,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     editors::wire(&ui, &ctx);
     crop::wire(&ui, &ctx);
     brush::wire(&ui, &ctx);
+    spot::wire(&ui, &ctx);
     handles::wire(&ui, &ctx);
     overlay::wire(&ui, &ctx);
     viewer::wire(&ui);

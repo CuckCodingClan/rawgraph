@@ -254,11 +254,12 @@ GPU preview: Gaussian and Box, low and high pass, without a connected Radius map
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
-| Amount | `amount` | 0 | 0 to 3 |
-| Radius | `radius` | 0.15 | 0.05 to 2 ‰ of long edge |
-| Threshold | `threshold` | 0 | 0 to 1 |
+| Amount | `amount` | 40 | 0 to 150 |
+| Radius | `radius` | 1.0 | 0.5 to 3 px (of the full-size file) |
+| Detail | `detail` | 25 | 0 to 100 |
+| Masking | `masking` | 0 | 0 to 100 |
 
-GPU preview: runs in the GPU tail unless an Amount map is connected (then the node is a CPU base).
+Luminance-only unsharp mask in linear light (see the Sharpen section of the user guide). GPU preview: runs in the GPU tail unless an Amount map is connected (then the node is a CPU base).
 
 ### Clarity / Texture (`Clarity`)
 

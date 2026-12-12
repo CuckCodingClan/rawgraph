@@ -11,7 +11,11 @@ pub mod depth;
 pub mod normals;
 pub mod onnx;
 mod stabilize;
+mod spot;
+mod spot_auto;
 
+pub use spot::apply_spots;
+pub use spot_auto::auto_source;
 pub use stabilize::{analyze_stabilize, stabilize_data_image, stabilize_status, StabilizeState, StabilizeStatus};
 pub mod timelapse;
 
@@ -1498,6 +1502,16 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
         Some(NodeData::Timelapse(_)) => hasher.write_u8(12),
         // Metadata edits never touch pixels: the node passes them through.
         Some(NodeData::MetaEdits(_)) => hasher.write_u8(13),
+        Some(NodeData::Spots(spots)) => {
+            hasher.write_u8(14);
+            hasher.write_usize(spots.len());
+            for s in spots {
+                hasher.write_u8(s.mode as u8);
+                for v in s.dst.iter().chain(&s.src).chain([&s.radius, &s.feather, &s.opacity]) {
+                    hasher.write_u32(v.to_bits());
+                }
+            }
+        }
         Some(NodeData::GradientRamp(r)) => {
             hasher.write_u8(7);
             hasher.write_usize(r.colors.len());
@@ -1775,8 +1789,8 @@ fn node_fingerprint_inner(
         // The strengths are scaled by the capture ISO, so it is part of the result.
         provider.capture(image).and_then(|c| c.iso).map(f32::to_bits).hash(&mut hasher);
     }
-    if is_grain_noise(node, image) {
-        // The grain is laid out in full-resolution pixels: the ratio of the file to the proxy is part of the result.
+    if is_grain_noise(node, image) || node.kind == NodeKind::Sharpen {
+        // The grain is laid out in full-resolution pixels (and the Sharpen radius is given in them): the ratio of the file to the proxy is part of the result.
         provider.revision(image).hash(&mut hasher);
         provider_full_size(provider, image).hash(&mut hasher);
     }
@@ -1949,8 +1963,10 @@ pub enum TailOp {
     /// control map. `radius` is the parameter in per mille of the long edge (the pixel radius
     /// depends on the size of the image the operation sees); `high` is the high pass.
     Filter { radius: f32, box_kernel: bool, high: bool },
-    /// NEIGHBOURHOOD: the Sharpen node without a control map; `radius` in per mille of the long edge.
-    Sharpen { amount: f32, radius: f32, threshold: f32 },
+    /// NEIGHBOURHOOD: the Sharpen node without a control map; `radius` in pixels of the rendered picture
+    /// (the node's full-size pixels already scaled to the preview size); Amount 0..150, Detail and
+    /// Masking 0..100.
+    Sharpen { amount: f32, radius: f32, detail: f32, masking: f32 },
 }
 
 impl TailOp {
@@ -2169,7 +2185,12 @@ fn tail_step(graph: &Graph, node: &rawgraph_core::Node, image: ImageId, provider
             if amount == 0.0 {
                 TailStep::Through(Vec::new())
             } else {
-                TailStep::Through(vec![TailOp::Sharpen { amount, radius: param("radius"), threshold: param("threshold") }])
+                TailStep::Through(vec![TailOp::Sharpen {
+                    amount,
+                    radius: sharpen_radius_px(node, provider, image),
+                    detail: param("detail"),
+                    masking: param("masking"),
+                }])
             }
         }
         _ => TailStep::Base,
@@ -2230,9 +2251,9 @@ fn apply_op(img: &mut ImageBuf, op: &TailOp) {
             let low = ops::filter_low(img, sigma, box_kernel);
             *img = if high { high_pass(low, img) } else { low };
         }
-        TailOp::Sharpen { amount, radius, threshold } => {
+        TailOp::Sharpen { amount, radius, detail, masking } => {
             if amount != 0.0 {
-                *img = fx::sharpen(img, amount, radius / 1000.0 * long_edge(img), threshold, None);
+                *img = fx::sharpen(img, amount, radius, detail, masking, None);
             }
         }
     }
@@ -2665,6 +2686,13 @@ fn compute(
             }
             Ok(Value::Images(Arc::new(fx::local_contrast(&src, clarity, texture))))
         }
+        NodeKind::SpotRemoval => {
+            let src = input_image(inputs, 0, id)?;
+            match node.data(image) {
+                Some(NodeData::Spots(spots)) if !spots.is_empty() => Ok(modified(&src, |img| spot::apply_spots(img, spots))),
+                _ => Ok(Value::Images(src)),
+            }
+        }
         NodeKind::Dehaze => {
             let src = input_image(inputs, 0, id)?;
             let amount = param("amount");
@@ -2710,11 +2738,11 @@ fn compute(
         NodeKind::Sharpen => {
             let src = input_image(inputs, 0, id)?;
             let map = control_image(node, inputs, "amount").map(|map| control_plane(map, &src));
-            // Amount starts at zero, so the plane scales the slider amount (black = none, white = slider).
+            // The plane scales the slider amount (black = none, white = slider).
             let amount = param("amount");
             if amount == 0.0 { return Ok(Value::Images(src)); }
-            let radius_px = param("radius") / 1000.0 * long_edge(&src);
-            Ok(Value::Images(Arc::new(fx::sharpen(&src, amount, radius_px, param("threshold"), map.as_ref()))))
+            let radius_px = sharpen_radius_px(node, provider, image);
+            Ok(Value::Images(Arc::new(fx::sharpen(&src, amount, radius_px, param("detail"), param("masking"), map.as_ref()))))
         }
         NodeKind::BlackWhite => {
             let src = input_image(inputs, 0, id)?;
@@ -2800,6 +2828,28 @@ fn compute(
             Ok(Value::Images(Arc::new(high_pass(low, &src))))
         }
     }
+}
+
+/// Pixels of the picture the provider delivers for `image` per pixel of the full-resolution file
+/// (1 for the full file, 0.25 for a quarter-size preview; 1 when a size is unknown). The Sharpen
+/// Radius is given in pixels of the full-size file, so a reduced preview multiplies it by this to
+/// show the same picture detail as the export. Never decodes (only `full_size` and `proxy_size`),
+/// so the tail planner can use it; a crop upstream does not change it.
+fn sharpen_scale(provider: &dyn ImageProvider, image: ImageId) -> f32 {
+    let (Some((fw, fh)), Some((pw, ph))) = (provider_full_size(provider, image), provider.proxy_size(image).filter(|&(w, h)| w > 0 && h > 0)) else {
+        return 1.0;
+    };
+    let scale = pw.max(ph) as f32 / fw.max(fh).max(1) as f32;
+    if scale.is_finite() && scale > 0.0 {
+        scale.min(1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Radius of the Sharpen node in pixels of the picture rendered for `image`.
+fn sharpen_radius_px(node: &rawgraph_core::Node, provider: &dyn ImageProvider, image: ImageId) -> f32 {
+    node.param("radius", image) * sharpen_scale(provider, image)
 }
 
 /// Full-resolution pixels per pixel of the picture the provider delivers for `image` (1 when the
@@ -4250,7 +4300,6 @@ mod tests {
             NodeKind::Develop,
             NodeKind::PointCurve,
             NodeKind::HueSaturation,
-            NodeKind::Sharpen,
             NodeKind::LensManual,
             NodeKind::Transform,
         ] {
@@ -4259,6 +4308,11 @@ mod tests {
             let res = run(&g, n, A, &p, &mut ev);
             assert!(Arc::ptr_eq(&base, &res), "{kind:?} must return the input Arc at its defaults");
         }
+        // Sharpen starts at Lightroom's Amount 40: it changes the picture; at Amount 0 it is the identity.
+        let (mut g, src, n) = one(NodeKind::Sharpen);
+        assert_ne!(*run(&g, src, A, &p, &mut ev), *run(&g, n, A, &p, &mut ev));
+        set(&mut g, n, "amount", A, 0.0);
+        assert!(Arc::ptr_eq(&run(&g, src, A, &p, &mut ev), &run(&g, n, A, &p, &mut ev)));
         // BlackWhite has no identity: its default weights change the picture.
         let (g, src, n) = one(NodeKind::BlackWhite);
         assert!(*run(&g, src, A, &p, &mut ev) != *run(&g, n, A, &p, &mut ev));
@@ -4365,11 +4419,11 @@ mod tests {
         assert_eq!(*run(&g, n, A, &p, &mut ev), m);
 
         let (mut g, _, n) = one(NodeKind::Sharpen);
-        set(&mut g, n, "amount", A, 1.5);
+        set(&mut g, n, "amount", A, 150.0);
         set(&mut g, n, "radius", A, 2.0);
-        set(&mut g, n, "threshold", A, 0.1);
-        let radius_px = pv(&g, n, "radius") / 1000.0 * 64.0;
-        let expect = fx::sharpen(&base, 1.5, radius_px, pv(&g, n, "threshold"), None);
+        set(&mut g, n, "detail", A, 60.0);
+        set(&mut g, n, "masking", A, 20.0);
+        let expect = fx::sharpen(&base, 150.0, 2.0, 60.0, 20.0, None);
         assert_eq!(*run(&g, n, A, &p, &mut ev), expect);
 
         let (g, _, n) = one(NodeKind::BlackWhite);
@@ -4382,6 +4436,42 @@ mod tests {
         set(&mut g, n, "ca_red", A, 1.0);
         let expect = fx::lens_manual(&base, pv(&g, n, "distortion"), 0.0, pv(&g, n, "ca_red"), 0.0);
         assert_eq!(*run(&g, n, A, &p, &mut ev), expect);
+    }
+
+    /// `TestProvider` that also reports the size of its pictures without decoding (as the app's providers do).
+    struct SizedProvider(TestProvider);
+    impl ImageProvider for SizedProvider {
+        fn image(&self, id: ImageId) -> Result<Arc<ImageBuf>, String> {
+            self.0.image(id)
+        }
+        fn full_size(&self, id: ImageId) -> Option<(u32, u32)> {
+            self.0.full_size(id)
+        }
+        fn proxy_size(&self, _: ImageId) -> Option<(u32, u32)> {
+            *self.0.dims.lock().unwrap()
+        }
+    }
+
+    #[test]
+    fn sharpen_radius_follows_the_resolution_of_the_preview() {
+        // The file is 256 px wide, the preview 64 px: Radius 2 px (of the file) is 0.5 px of the preview.
+        let p = SizedProvider(TestProvider::default());
+        assert_eq!(sharpen_scale(&p, A), 1.0, "without sizes the radius is used as it is");
+        *p.0.dims.lock().unwrap() = Some((64, 32));
+        p.0.full.lock().unwrap().insert(A.0, (256, 128));
+        assert_eq!(sharpen_scale(&p, A), 0.25);
+        let (mut g, src, n) = one(NodeKind::Sharpen);
+        set(&mut g, n, "radius", A, 2.0);
+        set(&mut g, n, "amount", A, 100.0);
+        let mut ev = Evaluator::new();
+        let c = CancelToken::new();
+        let base = ev.eval_image(&g, src, A, &p, &c).unwrap();
+        let out = ev.eval_image(&g, n, A, &p, &c).unwrap();
+        assert_eq!(*out, fx::sharpen(&base, 100.0, 0.5, 25.0, 0.0, None));
+        assert_ne!(*out, fx::sharpen(&base, 100.0, 2.0, 25.0, 0.0, None));
+        // The tail plan carries the scaled radius too.
+        let tp = ev.plan_tail_gpu(&g, n, A, &p).unwrap();
+        assert_eq!(tp.ops, vec![TailOp::Sharpen { amount: 100.0, radius: 0.5, detail: 25.0, masking: 0.0 }]);
     }
 
     #[test]
@@ -4758,7 +4848,8 @@ mod tests {
             let mut ev = Evaluator::new();
             let key = if kind == NodeKind::HueSaturation { "saturation" } else { "amount" };
             let spec = kind.param_spec(key).unwrap();
-            set(&mut g, effect, key, A, spec.default);
+            let neutral = if kind == NodeKind::Sharpen { 0.0 } else { spec.default };
+            set(&mut g, effect, key, A, neutral);
             let black = run(&g, effect, A, &p, &mut ev);
             set(&mut g, effect, key, A, spec.max);
             let white = run(&g, effect, A, &p, &mut ev);
@@ -4774,7 +4865,7 @@ mod tests {
             assert_ne!(spatial, black);
             assert_ne!(spatial, white);
             // Lowering the slider lowers the white end: the map is intensity, not an absolute value.
-            let half = spec.default + 0.5 * (spec.max - spec.default);
+            let half = neutral + 0.5 * (spec.max - neutral);
             set(&mut g, effect, key, A, half);
             let half_spatial = run(&g, effect, A, &p, &mut ev);
             g.remove_exposed_input(effect, port);
@@ -6400,7 +6491,7 @@ mod tests {
         let p = big_provider();
         let (g, ids, out) = build(&[
             (NodeKind::Blur, &[("radius", 20.0)]),
-            (NodeKind::Sharpen, &[("amount", 0.8), ("radius", 2.0), ("threshold", 0.1)]),
+            (NodeKind::Sharpen, &[("amount", 80.0), ("radius", 2.0), ("detail", 40.0), ("masking", 10.0)]),
             (NodeKind::Exposure, &[("ev", 0.5)]),
         ]);
         let tp = check_invariant_gpu(&g, out, A, &p);
@@ -6409,7 +6500,7 @@ mod tests {
             tp.ops,
             vec![
                 TailOp::Filter { radius: 20.0, box_kernel: false, high: false },
-                TailOp::Sharpen { amount: 0.8, radius: 2.0, threshold: 0.1 },
+                TailOp::Sharpen { amount: 80.0, radius: 2.0, detail: 40.0, masking: 10.0 },
                 TailOp::Gain(2f32.powf(0.5)),
             ]
         );
@@ -6449,7 +6540,7 @@ mod tests {
             let (mut g, ids, out) = if kind == NodeKind::Blur {
                 build(&[(kind, &[("radius", 20.0)])])
             } else {
-                build(&[(kind, &[("radius", 20.0), ("amount", 0.5)])])
+                build(&[(kind, &[("radius", 2.0), ("amount", 50.0)])])
             };
             assert!(!plan_gpu(&g, out, A, &p).ops.is_empty(), "{kind:?}");
             let map = add(&mut g, NodeKind::Generator);
@@ -6484,21 +6575,21 @@ mod tests {
         let (g, ids, out) = build(&[
             (NodeKind::Blur, &[("radius", 20.0)]),
             (NodeKind::NoiseReduction, &[("luma", 0.3)]),
-            (NodeKind::Sharpen, &[("amount", 1.0), ("radius", 5.0)]),
+            (NodeKind::Sharpen, &[("amount", 100.0), ("radius", 2.0)]),
             (NodeKind::HueSaturation, &[("saturation", 1.2)]),
         ]);
         let tp = check_invariant_gpu(&g, out, A, &p);
         assert_eq!(tp.base, ids[2]);
-        assert_eq!(tp.ops, vec![TailOp::Sharpen { amount: 1.0, radius: 2.0, threshold: 0.0 }, TailOp::Saturation(1.2)]);
+        assert_eq!(tp.ops, vec![TailOp::Sharpen { amount: 100.0, radius: 2.0, detail: 25.0, masking: 0.0 }, TailOp::Saturation(1.2)]);
     }
 
     #[test]
     fn gpu_plan_base_fingerprint_follows_the_base_only() {
         let p = big_provider();
-        let (mut g, ids, out) = build(&[(NodeKind::Blur, &[("radius", 20.0)]), (NodeKind::Sharpen, &[("amount", 1.0), ("radius", 5.0)])]);
+        let (mut g, ids, out) = build(&[(NodeKind::Blur, &[("radius", 20.0)]), (NodeKind::Sharpen, &[("amount", 100.0), ("radius", 2.0)])]);
         let a = plan_gpu(&g, out, A, &p);
         // A tail parameter (sharpen amount, blur radius) never changes the base.
-        set(&mut g, ids[2], "amount", A, 0.2);
+        set(&mut g, ids[2], "amount", A, 20.0);
         set(&mut g, ids[1], "radius", A, 40.0);
         let b = plan_gpu(&g, out, A, &p);
         assert_eq!(a.base_fingerprint, b.base_fingerprint);
@@ -7278,6 +7369,8 @@ mod lut_tests {
 
 #[cfg(test)]
 mod pano_tests;
+#[cfg(test)]
+mod spot_tests;
 #[cfg(test)]
 mod stabilize_tests;
 

@@ -75,6 +75,7 @@ fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
     notes.extend(catalog_exposure(obj));
     notes.extend(catalog_colour(obj));
     notes.extend(catalog_white_balance(obj));
+    notes.extend(catalog_sharpen(obj));
     notes.extend(catalog_source(obj));
     notes.extend(catalog_vignette_grain(obj));
     notes.extend(catalog_metadata(obj));
@@ -585,6 +586,92 @@ fn catalog_colour(obj: &mut Obj) -> Vec<String> {
     }
     notes
 }
+
+// ===== Sharpen: Lightroom scales (graph 9 / sub-graph 8) ======================================
+// Old Sharpen: Amount 0..3 (default 0), Radius 0.05..2 per mille of the long edge (default 0.15),
+// Threshold 0..1. New: Amount 0..150 (default 40), Radius 0.5..3 px of the full-size file, Detail
+// 0..100 (default 25), Masking 0..100 (default 0). The defaults changed, so the step writes EVERY
+// new value of every Sharpen node explicitly (a missing old value counts as the OLD default):
+// an old node at its old defaults stays an identity (Amount 0) and does not start to sharpen.
+//
+// The old gain was `exp(amount * 0.8 d / (0.2 + |d|))` on `d = ln(Y + 0.02) - blur`, about
+// `2 * amount * d` for small detail; the new one is `Y' = Y + amount / 100 * 1.2 * (Y - blur)`,
+// about `amount / 100 * 1.2 * d`. Equal small-detail gain: `amount_new = amount_old * 100 * 2 / 1.2`.
+// Equal soft limit (old 0.2 on the relative detail) is Detail 33. The old radius depended on the
+// image size; it is converted for a 24 MP file (6000 px long edge: 1 per mille = 6 px). The old
+// threshold (coring of the detail) becomes the edge Masking 1:100. The look is close, not identical.
+
+const SHARPEN_AMOUNT_FACTOR: f64 = 100.0 * 2.0 / 1.2;
+const SHARPEN_PX_PER_MILLE: f64 = 6.0;
+const SHARPEN_MIGRATED_DETAIL: f64 = 33.0;
+
+/// Converts one parameter map. `explicit`: the `all` map, where missing values mean the old defaults and
+/// all four new values are written; otherwise (one image's overrides) only the values present are converted.
+fn sharpen_params(m: &mut Obj, explicit: bool) {
+    let read = |m: &Obj, key: &str, default: f64| m.get(key).and_then(Value::as_f64).or(explicit.then_some(default));
+    let (amount, radius, threshold) = (read(m, "amount", 0.0), read(m, "radius", 0.15), read(m, "threshold", 0.0));
+    m.remove("threshold");
+    if let Some(a) = amount {
+        m.insert("amount".into(), json!((a * SHARPEN_AMOUNT_FACTOR).clamp(0.0, 150.0)));
+    }
+    if let Some(r) = radius {
+        m.insert("radius".into(), json!((r * SHARPEN_PX_PER_MILLE).clamp(0.5, 3.0)));
+    }
+    if let Some(t) = threshold {
+        m.insert("masking".into(), json!((t * 100.0).clamp(0.0, 100.0)));
+    }
+    if explicit {
+        m.insert("detail".into(), json!(SHARPEN_MIGRATED_DETAIL));
+    }
+}
+
+fn catalog_sharpen(obj: &mut Obj) -> Vec<String> {
+    let mut ids: Vec<u64> = Vec::new();
+    let mut convert = |id: u64, node: &mut Value| {
+        let Some(n) = node.as_object_mut() else { return };
+        if kind_of(n) != Some("Sharpen") {
+            return;
+        }
+        ids.push(id);
+        if let Some(all) = n.entry("all").or_insert_with(|| json!({})).as_object_mut() {
+            sharpen_params(all, true);
+        }
+        if let Some(individual) = n.get_mut("individual").and_then(Value::as_object_mut) {
+            for values in individual.values_mut().filter_map(Value::as_object_mut) {
+                sharpen_params(values, false);
+            }
+        }
+    };
+    match obj.get_mut("nodes") {
+        Some(Value::Object(nodes)) => {
+            for (key, node) in nodes.iter_mut() {
+                let id = node.get("id").and_then(Value::as_u64).or_else(|| key.parse().ok());
+                if let Some(id) = id {
+                    convert(id, node);
+                }
+            }
+        }
+        Some(Value::Array(nodes)) => {
+            for (i, node) in nodes.iter_mut().enumerate() {
+                convert(i as u64, node);
+            }
+        }
+        _ => {}
+    }
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    // The retired Threshold can no longer be a published control.
+    for_each_node(obj, |n| {
+        let Some(published) = n.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) else { return };
+        published.retain(|p| {
+            let on_sharpen = p.get("node").and_then(Value::as_u64).is_some_and(|id| ids.contains(&id));
+            !(on_sharpen && p.get("param").and_then(Value::as_str) == Some("threshold"))
+        });
+    });
+    vec![format!("{} Sharpen node(s) were converted to the new Amount / Radius (px) / Detail / Masking scales (the look is close, not identical; Threshold became Masking)", ids.len())]
+}
+// ===========================================================================================
 
 fn remap_publications(node: &mut Value, converted: &[u64]) {
     let Some(published) = node.get_mut("group").and_then(|g| g.get_mut("published")).and_then(Value::as_array_mut) else { return };
