@@ -1309,6 +1309,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut c = ctx.borrow_mut();
             if c.app.toggle_group_section(index as usize) {
                 if let Some(ui) = weak.upgrade() {
+                    // The White Balance card follows the open state of its section.
+                    source_controls::refresh(&ui, &c.app);
                     refresh_group(&ui, &c.app);
                 }
             }
@@ -1331,6 +1333,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut c = ctx.borrow_mut();
             if c.app.toggle_group_edit() {
                 if let Some(ui) = weak.upgrade() {
+                    source_controls::refresh(&ui, &c.app);
                     refresh_group(&ui, &c.app);
                 }
             }

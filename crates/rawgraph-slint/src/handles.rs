@@ -339,7 +339,7 @@ fn arm(ui: &MainWindow, c: &mut Ctx) {
     if ST.with(|st| st.borrow().wb.is_some()) {
         return disarm(ui);
     }
-    let Some(node) = c.app.node.filter(|n| c.app.graph().and_then(|g| g.node(*n)).is_some_and(|n| n.kind == NodeKind::Develop)) else { return };
+    let Some(node) = c.app.wb_node() else { return };
     if frame_of(&c.app, node).is_none() {
         return crate::graph_glue::say(ui, c, "Pick neutral needs this node's picture in the viewer (unpin the viewer or view a node behind it)".to_owned());
     }

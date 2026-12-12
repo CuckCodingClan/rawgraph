@@ -132,6 +132,8 @@ pub enum Kind {
     Edit = 3,
     /// Edit mode: one slider of a published whole node that can take an intensity input.
     Input = 4,
+    /// Place of the White Balance card (icon row, Absolute | Relative, Pick neutral) of a Develop node.
+    Wb = 5,
 }
 
 pub struct GroupRow {
@@ -197,8 +199,18 @@ pub fn rows_resolved(g: &Graph, group: NodeId, image: ImageId, ui: &GroupState, 
                 if !open {
                     continue;
                 }
+                // A Develop node shows the White Balance card (icon row, Pick neutral) instead of the
+                // `wb` / `wb_relative` rows, like its own Controls; Temperature / Tint / the shifts stay rows.
+                let develop = node.kind == NodeKind::Develop;
+                if develop {
+                    out.push(row(Kind::Wb, &p.label, true, None));
+                }
+                let relative = develop && node.toggle("wb_relative", image);
                 let choice = |name: &str| node.choice(name, image);
                 for s in node.param_specs() {
+                    if develop && (controls::section_param(node.kind, s.name) || (relative && matches!(s.name, "temperature" | "tint")) || (!relative && matches!(s.name, "shift_temp" | "shift_tint"))) {
+                        continue;
+                    }
                     if (node.kind == NodeKind::PointCurve && s.name == "curve_mode") || !controls::hidden(node.kind, s.name, &choice) {
                         out.push(row(Kind::Param, &p.label, true, Some(param_row(node, s, image, None))));
                     }
@@ -274,6 +286,21 @@ pub fn addable_nodes(g: &Graph, group: NodeId) -> Vec<NodeId> {
     g.leaves_of(group).into_iter().filter(|n| *n != group && !def.published.iter().any(|p| p.node == *n && p.param.is_none())).collect()
 }
 
+/// The White Balance target node: the selected node when it is a Develop node, else the first
+/// published whole Develop node of the selected group whose section is open (none in edit mode).
+pub fn wb_target(g: &Graph, selected: Option<NodeId>, ui: &GroupState) -> Option<NodeId> {
+    let id = selected?;
+    let node = g.node(id)?;
+    if node.kind == NodeKind::Develop {
+        return Some(id);
+    }
+    let def = node.group()?;
+    if ui.editing(id) {
+        return None;
+    }
+    def.published.iter().find(|p| p.param.is_none() && g.node(p.node).is_some_and(|n| n.kind == NodeKind::Develop)).map(|p| p.node).filter(|n| ui.is_open(id, *n))
+}
+
 /// The name a node shows in the list: its own title, else its kind.
 pub fn node_label(n: &rawgraph_core::Node) -> String {
     n.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(|| n.kind.label().to_owned(), str::to_owned)
@@ -310,6 +337,11 @@ impl App {
         }
         let def = g.node(id)?.group()?;
         def.published.iter().find(|p| p.param.is_none() && g.node(p.node).is_some_and(|n| n.kind == NodeKind::PointCurve)).map(|p| p.node)
+    }
+
+    /// The node the White Balance card (`ControlsState.wb-*`, Pick neutral) edits, see [`wb_target`].
+    pub fn wb_node(&self) -> Option<NodeId> {
+        wb_target(self.graph()?, self.node, &self.group_state())
     }
 
     /// The Controls of the selected node when it is a group.
@@ -493,6 +525,45 @@ mod tests {
         // Curves: placeholder instead of the hidden channel choice.
         assert_eq!(rows.iter().filter(|r| r.kind == Kind::Curve).count(), 1);
         assert!(rows.iter().all(|r| r.param.as_ref().is_none_or(|p| p.name != "channel")));
+    }
+
+    #[test]
+    fn white_balance_section_has_the_card_row_and_no_wb_dropdown_rows() {
+        let (g, group) = develop();
+        let rows = rows(&g, group, IMG, &GroupState::default());
+        let at = rows.iter().position(|r| r.kind == Kind::Header && r.label == "White Balance").unwrap();
+        assert_eq!(rows[at + 1].kind, Kind::Wb);
+        assert_eq!(rows[at + 1].node, rows[at].node);
+        assert_eq!(rows.iter().filter(|r| r.kind == Kind::Wb).count(), 1);
+        assert!(rows.iter().all(|r| r.param.as_ref().is_none_or(|p| !matches!(p.name, "wb" | "wb_relative"))));
+        assert!(rows.iter().any(|r| r.param.as_ref().is_some_and(|p| p.name == "temperature")), "Temperature stays a row");
+    }
+
+    #[test]
+    fn a_closed_white_balance_section_has_no_card_row() {
+        let (g, group) = develop();
+        let mut ui = GroupState::default();
+        let wb = rows(&g, group, IMG, &ui).iter().find(|r| r.kind == Kind::Wb).unwrap().node;
+        ui.toggle_open(group, wb);
+        assert!(rows(&g, group, IMG, &ui).iter().all(|r| r.kind != Kind::Wb));
+        assert_eq!(wb_target(&g, Some(group), &ui), None);
+        ui.toggle_open(group, wb);
+        assert_eq!(wb_target(&g, Some(group), &ui), Some(wb));
+    }
+
+    #[test]
+    fn wb_target_is_the_selected_develop_node_else_the_groups_member() {
+        let (mut g, group) = develop();
+        let ui = GroupState::default();
+        let member = rows(&g, group, IMG, &ui).iter().find(|r| r.kind == Kind::Wb).unwrap().node;
+        assert_eq!(wb_target(&g, Some(member), &ui), Some(member));
+        assert_eq!(wb_target(&g, Some(group), &ui), Some(member));
+        assert_eq!(wb_target(&g, None, &ui), None);
+        let exposure = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        assert_eq!(wb_target(&g, Some(exposure), &ui), None);
+        let mut editing = GroupState::default();
+        editing.toggle_edit(group);
+        assert_eq!(wb_target(&g, Some(group), &editing), None, "edit mode lists entries only");
     }
 
     #[test]
