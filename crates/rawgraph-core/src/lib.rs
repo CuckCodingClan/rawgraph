@@ -60,5 +60,5 @@ pub use layer::{
 };
 pub use lut::{Lut, LutError, LutSpace, LutState};
 pub use stack::{exposure_ev, group_exposure_evs, group_images, group_kind, GroupKindSpec, GroupRule, GroupSettings, ImageGroup, Reference, GROUP_RULES, PANORAMA_GROUP_RULES};
-pub use lens::{LensProfile, VignetteRadial, WarpRectilinear, LENS_MODES};
+pub use lens::{LensProfile, LensfunProfile, VignetteRadial, WarpRectilinear, LENS_MODES, LENS_MODE_PROFILE};
 pub use metadata_edit::{resolve_tokens, resolve_tokens_with, CameraId, CameraSync, FieldEdit, MetaEdits, MetaKey, TimeFix};

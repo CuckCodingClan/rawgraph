@@ -6,12 +6,16 @@
 //!
 //! * [`model`]: the parsed data; [`parse`]: the XML reader (on top of the small tag scanner in `scan`);
 //! * `matching`: camera and lens lookup by lensfun's fuzzy name rule;
+//! * `convert`: the exact conversion to the engine's [`rawgraph_core::LensfunProfile`]; `resolve`: capture
+//!   metadata to profile and info line;
 //! * `interp`: coefficient interpolation over focal length and aperture, as lensfun does it.
 
+pub mod convert;
 mod interp;
 mod matching;
 pub mod model;
 pub mod parse;
+pub mod resolve;
 mod scan;
 #[cfg(test)]
 mod tests;
@@ -19,6 +23,7 @@ mod tests;
 pub use interp::{interpolate_distortion, interpolate_tca, interpolate_vignetting};
 pub use matching::{find_camera, find_lens, fuzzy_score, MIN_SCORE};
 pub use model::Database;
+pub use resolve::{resolve, LensfunResult};
 
 use std::sync::OnceLock;
 
