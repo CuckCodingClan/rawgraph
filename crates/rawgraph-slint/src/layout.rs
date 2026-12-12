@@ -4,6 +4,8 @@
 //! layout scales with the window. Slint only displays the values (`MainWindow` properties) and reports toggles and
 //! splitter drags; every rule lives here. The state is saved as `layout.json` in the data dir.
 
+use crate::main_window::MainWindowState;
+
 /// Writes `text` to a temporary file next to `path` and puts it in place in one step: a crash never leaves a
 /// half-written file behind.
 pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
@@ -213,6 +215,9 @@ pub struct LayoutState {
     pub scopes_frac: f32,
     pub timeline: bool,
     pub timeline_frac: f32,
+    /// How the main window was left (state, display, normal rectangle); `None` until it was saved once, which
+    /// is also what a `layout.json` from before this field holds (src/main_window.rs).
+    pub main_window: Option<MainWindowState>,
 }
 
 impl Default for LayoutState {
@@ -234,6 +239,7 @@ impl Default for LayoutState {
             scopes_frac: 0.0,
             timeline: false,
             timeline_frac: 0.25,
+            main_window: None,
         }
     }
 }
@@ -351,25 +357,35 @@ impl LayoutState {
         self.clamp_all();
     }
 
-    /// Flat JSON object (no serde in this crate): booleans and fractions by field name.
+    /// Flat JSON object (serde_json for the nested entries in this crate): booleans and fractions by field name.
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"cm_enabled\":{},\"zoom_percent\":{},\"click_zoom\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{},\"timeline\":{},\"timeline_frac\":{},\"clean_feed_monitor\":{}}}\n",
+            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"cm_enabled\":{},\"zoom_percent\":{},\"click_zoom\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{},\"timeline\":{},\"timeline_frac\":{},\"clean_feed_monitor\":{},\"main_window\":{}}}\n",
             self.gallery, self.scopes, self.metadata, self.controls, self.cm_enabled, self.zoom_percent, self.click_zoom, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac, self.timeline, self.timeline_frac,
-            serde_json::to_string(&self.clean_feed_monitor).expect("serializing a monitor id")
+            serde_json::to_string(&self.clean_feed_monitor).expect("serializing a monitor id"),
+            serde_json::to_string(&self.main_window).expect("serializing the main window state")
         )
     }
 
     /// Reads what `to_json` wrote; unknown or missing fields keep their defaults, values are clamped.
     pub fn from_json(text: &str) -> LayoutState {
-        let clean_feed_monitor = serde_json::from_str::<serde_json::Value>(text)
-            .ok()
-            .and_then(|v| v.get("clean_feed_monitor").and_then(|id| id.as_str()).map(str::to_owned));
-        let mut s = LayoutState { clean_feed_monitor, ..LayoutState::default() };
-        let body = text.trim().trim_start_matches('{').trim_end_matches('}');
-        for pair in body.split(',') {
-            let Some((k, v)) = pair.split_once(':') else { continue };
-            let (k, v) = (k.trim().trim_matches('"'), v.trim());
+        let value = serde_json::from_str::<serde_json::Value>(text).ok();
+        let clean_feed_monitor = value.as_ref().and_then(|v| v.get("clean_feed_monitor").and_then(|id| id.as_str()).map(str::to_owned));
+        // A missing, null or malformed entry is "never saved": the window opens maximized.
+        let main_window = value.as_ref().and_then(|v| v.get("main_window")).and_then(|m| serde_json::from_value::<MainWindowState>(m.clone()).ok());
+        let mut s = LayoutState { clean_feed_monitor, main_window, ..LayoutState::default() };
+        // The scalar fields: from the parsed JSON when it parses (any key order, nested entries are fine),
+        // else the old flat scan of `key: value` pairs (cut before the nested main window entry).
+        let pairs: Vec<(String, String)> = match value.as_ref().and_then(|v| v.as_object()) {
+            Some(map) => map.iter().map(|(k, v)| (k.clone(), v.to_string())).collect(),
+            None => {
+                let flat = text.find("\"main_window\"").map_or(text, |at| &text[..at]);
+                let body = flat.trim().trim_start_matches('{').trim_end_matches('}');
+                body.split(',').filter_map(|pair| pair.split_once(':')).map(|(k, v)| (k.trim().trim_matches('"').to_owned(), v.trim().to_owned())).collect()
+            }
+        };
+        for (k, v) in &pairs {
+            let (k, v) = (k.as_str(), v.as_str());
             let b = v.parse::<bool>().ok();
             let f = v.parse::<f32>().ok();
             match k {
@@ -644,6 +660,23 @@ mod tests {
         let l = LayoutState::from_json(old);
         assert!(!l.gallery && l.panels().graph_frac == 0.4);
         assert_eq!(serde_json::from_str::<PanelLayout>("{\"gallery\":false}").unwrap(), PanelLayout { gallery: false, ..PanelLayout::default() });
+    }
+
+    #[test]
+    fn main_window_state_round_trips_and_old_files_load() {
+        use crate::main_window::{MainWindowState, WindowMode};
+        let window = MainWindowState { state: WindowMode::Maximized, display: Some("\\\\?\\DISPLAY#X:1,2#{guid}".into()), position: [-1200, 40], size: [1400, 860] };
+        let mut s = LayoutState { main_window: Some(window), ..LayoutState::default() };
+        s.drag(Split::Graph, 0.1);
+        assert_eq!(LayoutState::from_json(&s.to_json()), s);
+        // A file from before the field (and a null or damaged entry) has no saved window: it opens maximized.
+        let old = "{\"gallery\":false,\"graph_frac\":0.4,\"clean_feed_monitor\":null}";
+        let l = LayoutState::from_json(old);
+        assert!(l.main_window.is_none() && !l.gallery && l.graph_frac == 0.4);
+        assert!(LayoutState::from_json("{\"main_window\":null}").main_window.is_none());
+        assert!(LayoutState::from_json("{\"main_window\":{\"state\":\"sideways\"}}").main_window.is_none());
+        let partial = LayoutState::from_json("{\"main_window\":{\"state\":\"normal\",\"position\":[1,2],\"size\":[300,200]}}");
+        assert_eq!(partial.main_window.map(|m| (m.state, m.display, m.position, m.size)), Some((WindowMode::Normal, None, [1, 2], [300, 200])));
     }
 
     #[test]

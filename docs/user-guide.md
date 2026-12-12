@@ -8,6 +8,8 @@ RawGraph opens with a small start window (logo, build and the current step such 
 
 The Windows GUI starts without creating a console. With command-line arguments, RawGraph attempts to attach to the parent console for help, errors and other output; GUI-subsystem programs may return the shell prompt before their output appears. A launch without a parent console does not create one. Debug builds (`cargo run` without `--release`) keep their console for development.
 
+RawGraph opens maximized the first time and then the way you left it (maximized or at its size and place, on the same display); if that display or place is gone it opens maximized or centred on the primary display. Full screen (F11) is not restored: the window comes back maximized.
+
 ## Graph workspace
 
 Click a node to preview its result. Pin the viewer (pin button bottom left in the viewer, "Following selection" / "Pinned") to keep that node and photo visible while you select and edit another node; click it again to unpin. The same bar has **Display exposure** (−6 to +6 EV): it brightens or darkens only the viewer picture and the scopes, never exports or thumbnails; drag along it, double-click to reset to 0 EV. A pill bottom right says **Preview** while the fast low-resolution stage is shown and **Rendering…** while the full picture is being made; a render error, or a photo that is not part of the viewed node's collection, is shown as a notice in the middle of the viewer. With no selected or pinned node, there is no preview. New graphs no longer include an Output node; old graphs can still be opened. Use an Export node to save files or Quick Export to write from the stage you are viewing.
