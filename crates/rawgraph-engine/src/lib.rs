@@ -10,7 +10,11 @@ pub mod depth;
 pub mod normals;
 pub mod onnx;
 mod stabilize;
+mod spot;
+mod spot_auto;
 
+pub use spot::apply_spots;
+pub use spot_auto::auto_source;
 pub use stabilize::{analyze_stabilize, stabilize_data_image, stabilize_status, StabilizeState, StabilizeStatus};
 pub mod timelapse;
 
@@ -1469,6 +1473,16 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
         Some(NodeData::Timelapse(_)) => hasher.write_u8(12),
         // Metadata edits never touch pixels: the node passes them through.
         Some(NodeData::MetaEdits(_)) => hasher.write_u8(13),
+        Some(NodeData::Spots(spots)) => {
+            hasher.write_u8(14);
+            hasher.write_usize(spots.len());
+            for s in spots {
+                hasher.write_u8(s.mode as u8);
+                for v in s.dst.iter().chain(&s.src).chain([&s.radius, &s.feather, &s.opacity]) {
+                    hasher.write_u32(v.to_bits());
+                }
+            }
+        }
         Some(NodeData::GradientRamp(r)) => {
             hasher.write_u8(7);
             hasher.write_usize(r.colors.len());
@@ -2584,6 +2598,13 @@ fn compute(
                 return Ok(Value::Images(src));
             }
             Ok(Value::Images(Arc::new(fx::local_contrast(&src, clarity, texture))))
+        }
+        NodeKind::SpotRemoval => {
+            let src = input_image(inputs, 0, id)?;
+            match node.data(image) {
+                Some(NodeData::Spots(spots)) if !spots.is_empty() => Ok(modified(&src, |img| spot::apply_spots(img, spots))),
+                _ => Ok(Value::Images(src)),
+            }
         }
         NodeKind::Dehaze => {
             let src = input_image(inputs, 0, id)?;
@@ -7156,6 +7177,8 @@ mod lut_tests {
 
 #[cfg(test)]
 mod pano_tests;
+#[cfg(test)]
+mod spot_tests;
 #[cfg(test)]
 mod stabilize_tests;
 
