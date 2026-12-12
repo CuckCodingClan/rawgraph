@@ -85,6 +85,30 @@ pub struct CaptureInfo {
     /// read again in the background once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extra_read: bool,
+    /// EXIF Orientation (1..=8; 5..=8 turn the picture by 90 degrees), when the file records it (#141).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<u16>,
+    /// Stored pixel size of the full image before orientation, when known (#141).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// The file carries a GPS position (`Some(false)` = read and none found) (#141).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_gps: Option<bool>,
+    /// The reader has looked for orientation / size / GPS (found or not). Older records lack the flag and
+    /// are read again in the background once (#141).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layout_read: bool,
+    /// Library state of the image, filled in by the image provider at lookup time like `path` (never
+    /// written to files; it lives in the project's image table): rating 0..=5, flag 0 none / 1 pick /
+    /// 2 reject, colour label 0 none / 1 red / 2 yellow / 3 green / 4 blue / 5 purple (#141).
+    #[serde(skip)]
+    pub rating: u8,
+    #[serde(skip)]
+    pub flag: u8,
+    #[serde(skip)]
+    pub color_label: u8,
     /// Absolute path of the source file. Filled in by the image provider at
     /// lookup time (it is the project's business, not the capture's), so it is
     /// never written to files.
