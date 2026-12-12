@@ -1,7 +1,7 @@
 // Release builds (also the `iter` profile of Ctrl+Shift+B) are Windows GUI programs: no console window
 // opens with RawGraph (#139). Debug and test builds keep the console. With command-line arguments the
 // process attaches to the console of the shell that started it, see `attach_parent_console`.
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 mod about;
 mod app;
