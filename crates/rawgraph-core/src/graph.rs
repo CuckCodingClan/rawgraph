@@ -22,7 +22,7 @@ use timelapse::time_sorted;
 pub use timelapse::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
 pub use group::{develop_preset, grain_preset, vignette_preset, GroupDef, GroupPort, MacroFile, Published, PublishedTarget, ValueMap, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
 pub use crate::capture::path_in_folder;
-use crate::capture::{name_key, normalize_path, CaptureInfo, Measure};
+use crate::capture::{name_key, normalize_path, CaptureInfo, KeyValue, Measure};
 use crate::color::OUTPUT_SPACES;
 use crate::export::{
     ExportText, EXPORT_COLLISIONS, EXPORT_FORMATS, EXPORT_MP_MAX, EXPORT_MP_MIN, EXPORT_PERCENT_MAX, EXPORT_PX_MAX,
@@ -38,8 +38,8 @@ use crate::stack::{group_images, group_kind, GroupSettings, ImageGroup, GROUP_MA
 /// "unknown variant" error.
 /// Version 2 added the Layer and Export kinds, Source folders, curve sets and
 /// the Develop tone parameters; version 1 files still load. Version 5 added the Export "Keywords"
-/// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are. Version 8 moved the Export metadata settings into a Metadata node (see `migrate`). Version 9 changed the Sharpen parameters to Amount 0..150, Radius in px, Detail and Masking (`migrate::catalog_sharpen`; sub-graph version 8).
-pub const GRAPH_FORMAT_VERSION: u32 = 9;
+/// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are. Version 8 moved the Export metadata settings into a Metadata node (see `migrate`). Version 9 changed the Sharpen parameters to Amount 0..150, Radius in px, Detail and Masking (`migrate::catalog_sharpen`; sub-graph version 8). Version 10 merged the Metadata Filter into Split by Metadata (kind `MetadataSplit`, now 12 ranges, Unmatched on port 12; `migrate::catalog_metadata_filter`; sub-graph version 9).
+pub const GRAPH_FORMAT_VERSION: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -76,8 +76,6 @@ pub enum NodeKind {
     Output,
     Contrast,
     NoiseReduction,
-    /// Decides which images of the incoming collection stay in it; pixels pass through.
-    MetadataFilter,
     /// Unites up to four collections; an image comes from the first input that has it.
     Merge,
     /// Absolute white balance (as shot / custom) plus baseline exposure.
@@ -96,8 +94,9 @@ pub enum NodeKind {
     /// Painted mask built from brush strokes. Created in Individual mode:
     /// a painted mask belongs to one image.
     Draw,
-    /// Splits the collection into up to six named metadata ranges plus an
-    /// "Unmatched" output.
+    /// The Metadata Filter (#141): tests one metadata key and sends every image of the collection out of
+    /// the output of the first range it falls into (up to [`SPLIT_RANGES`] ranges), or out of "Unmatched".
+    /// The kind keeps its stored name `MetadataSplit`; the old `MetadataFilter` kind is migrated into it.
     MetadataSplit,
     /// Lift / gamma / gain colour wheels (ASC-CDL style, see [`cdl_params`]).
     ColorWheels,
@@ -190,9 +189,10 @@ pub struct OutputSpec {
     pub ty: PortType,
 }
 
-/// Number of range outputs of a Metadata Split (ports 0..=5).
-pub const SPLIT_RANGES: usize = 6;
-/// Output port of a Metadata Split that carries everything no range matched.
+/// Number of range outputs of a Metadata Filter (ports 0..=11). Up to graph format 9 there were 6 and the
+/// Unmatched output was port 6 (the migration moves those wires to port 12).
+pub const SPLIT_RANGES: usize = 12;
+/// Output port of a Metadata Filter that carries everything no range matched.
 pub const SPLIT_UNMATCHED_PORT: usize = SPLIT_RANGES;
 
 /// Limits of the structured node data (enforced by `Node::set_data` and when loading).
@@ -202,6 +202,8 @@ pub const MAX_STROKES: usize = 2_000;
 pub const MAX_STROKE_POINTS: usize = 20_000;
 pub const MAX_RANGES: usize = SPLIT_RANGES;
 pub const MAX_RANGE_NAME_CHARS: usize = 40;
+/// Largest absolute `from` / `to` of a range (year 9999 in milliseconds is below this).
+const MAX_RANGE_TIME: u64 = 400_000_000_000_000;
 pub const BRUSH_RADIUS_MIN: f32 = 0.0005;
 pub const BRUSH_RADIUS_MAX: f32 = 0.5;
 
@@ -219,27 +221,32 @@ pub struct Catalog<'a> {
     /// Answers shared by every query made with this catalog (see [`QueryMemo`]); `None` = every query starts fresh.
     pub memo: Option<&'a QueryMemo>,
 }
-/// Whether a Metadata Filter node accepts `image`. A present value is tested
-/// against min..=max (inclusive) and then flipped by `invert`; a missing value
-/// (or no capture info) follows the `missing` option and is not flipped.
-pub fn metadata_filter_matches(node: &Node, image: ImageId, capture: Option<&CaptureInfo>) -> bool {
-    let measure = Measure::from_index(node.choice("measure", image)).unwrap_or(Measure::Iso);
-    if measure == Measure::Keyword {
-        // Text measure: an image without keywords is not "missing", it simply contains nothing.
-        let text = match node.data(image) {
-            Some(NodeData::Keyword(t)) => t.as_str(),
-            _ => "",
-        };
-        let has = capture.is_some_and(|c| crate::keywords::keywords_contain_text(&c.keywords, text));
-        let matches = has != (node.choice("keyword_op", image) == 1);
-        return matches != node.toggle("invert", image);
-    }
-    match capture.and_then(|c| c.measure(measure)) {
-        Some(v) => {
-            let inside = node.param("min", image) <= v && v <= node.param("max", image);
-            inside != node.toggle("invert", image)
+/// Case-insensitive "contains" of the Text keys (`/` and `\` are the same separator; an empty pattern
+/// matches every present value).
+fn text_contains(value: &str, pattern: &str) -> bool {
+    let norm = |s: &str| s.trim().to_lowercase().replace('\\', "/");
+    let needle = norm(pattern);
+    needle.is_empty() || norm(value).contains(&needle)
+}
+
+/// Whether `value` of a key falls into range `r`. Number: `min..=max`; Text: the name of the range is
+/// contained in the value (`negate` = does not contain); Choice: the option is one of `choices`; DateTime:
+/// `from..=to` (an open end is unbounded); TimeOfDay: `from..=to` in minutes of the day, a range whose
+/// `from` lies after its `to` wraps past midnight (22:00 to 02:00).
+pub fn range_matches(r: &NamedRange, value: &KeyValue<'_>, negate: bool) -> bool {
+    match value {
+        KeyValue::Num(v) => r.min <= *v && *v <= r.max,
+        KeyValue::Text(t) => text_contains(t, &r.name) != negate,
+        KeyValue::Choice(i) => u8::try_from(*i).is_ok_and(|i| r.choices.contains(&i)),
+        KeyValue::Time(ms) => r.from.is_none_or(|f| f <= *ms) && r.to.is_none_or(|t| *ms <= t),
+        KeyValue::Minute(m) => {
+            let (from, to) = (r.from.unwrap_or(0), r.to.unwrap_or(1439));
+            if from <= to {
+                from <= *m && *m <= to
+            } else {
+                *m >= from || *m <= to
+            }
         }
-        None => node.choice("missing", image) == 1,
     }
 }
 
@@ -422,19 +429,9 @@ const DEFRINGE_PARAMS: &[ParamSpec] = &[
     p("edge_radius", "Edge radius", "px", 0.0, 16.0, 2.0),
 ];
 const MEASURE_OPTIONS: &[&str] = &Measure::LABELS;
-/// The two tests of the Keyword measure.
+/// The two tests of the Text keys (the stored param is still called `keyword_op`).
 pub const KEYWORD_OPS: [&str; 2] = ["contains", "does not contain"];
 const KEYWORD_OP_OPTIONS: &[&str] = &KEYWORD_OPS;
-const MISSING_OPTIONS: &[&str] = &["Exclude", "Include"];
-const METADATA_FILTER_PARAMS: &[ParamSpec] = &[
-    choice("measure", "Measure", MEASURE_OPTIONS, 0),
-    plog("min", "Minimum", "", -100.0, 1_000_000.0, 0.0),
-    plog("max", "Maximum", "", -100.0, 1_000_000.0, 1_000_000.0),
-    toggle("invert", "Invert", false),
-    choice("missing", "Missing metadata", MISSING_OPTIONS, 0),
-    // Keyword measure only (appended): how the text is tested.
-    choice("keyword_op", "Keyword test", KEYWORD_OP_OPTIONS, 0),
-];
 const IMAGE_OUTPUTS: &[OutputSpec] = &[OutputSpec { label: "Images", ty: PortType::Images }];
 const NO_OUTPUTS: &[OutputSpec] = &[];
 const fn range_out(label: &'static str) -> OutputSpec {
@@ -447,6 +444,12 @@ const SPLIT_OUTPUTS: &[OutputSpec] = &[
     range_out("Range 4"),
     range_out("Range 5"),
     range_out("Range 6"),
+    range_out("Range 7"),
+    range_out("Range 8"),
+    range_out("Range 9"),
+    range_out("Range 10"),
+    range_out("Range 11"),
+    range_out("Range 12"),
     range_out("Unmatched"),
 ];
 const MERGE_INPUTS: &[InputSpec] = &[
@@ -678,10 +681,10 @@ const DRAW_PARAMS: &[ParamSpec] = &[
 /// the viewer tool and the card, the spots in the node data.
 const SPLIT_MISSING_OPTIONS: &[&str] = &["Unmatched", "Exclude"];
 const METADATA_SPLIT_PARAMS: &[ParamSpec] = &[
-    choice("measure", "Measure", MEASURE_OPTIONS, 0),
+    choice("measure", "Key", MEASURE_OPTIONS, 0),
     choice("missing", "Missing metadata", SPLIT_MISSING_OPTIONS, 0),
-    // Keyword measure only (appended): how each range name is tested.
-    choice("keyword_op", "Keyword test", KEYWORD_OP_OPTIONS, 0),
+    // Text keys only (appended): how the text of each range is tested.
+    choice("keyword_op", "Text test", KEYWORD_OP_OPTIONS, 0),
 ];
 
 /// ASC-CDL style parameters derived from a ColorWheels node for one image.
@@ -780,7 +783,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 39] = [
+    pub const ALL: [NodeKind; 38] = [
         NodeKind::Source,
         NodeKind::Exposure,
 
@@ -788,7 +791,6 @@ impl NodeKind {
         NodeKind::Output,
         NodeKind::Contrast,
         NodeKind::NoiseReduction,
-        NodeKind::MetadataFilter,
         NodeKind::Merge,
         NodeKind::Develop,
         NodeKind::DevelopTone,
@@ -843,7 +845,7 @@ impl NodeKind {
             NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity | NodeKind::Dehaze => "Detail",
             NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize => "Geometry",
             NodeKind::PixelSort => "Effects",
-            NodeKind::MetadataFilter | NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Timelapse => "Collection",
+            NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Timelapse => "Collection",
             NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange | NodeKind::AiMask => "Generators",
             NodeKind::Group => "Structure",
             NodeKind::Defringe => "Detail",
@@ -860,7 +862,6 @@ impl NodeKind {
             NodeKind::Output => "Output",
             NodeKind::Contrast => "Contrast",
             NodeKind::NoiseReduction => "Noise Reduction",
-            NodeKind::MetadataFilter => "Metadata Filter",
             NodeKind::Merge => "Merge",
             NodeKind::Develop => "White Balance",
             NodeKind::DevelopTone => "Tone",
@@ -872,7 +873,7 @@ impl NodeKind {
 
             NodeKind::PointCurve => "Curves",
             NodeKind::Draw => "Draw",
-            NodeKind::MetadataSplit => "Split by Metadata",
+            NodeKind::MetadataSplit => "Metadata Filter",
             NodeKind::ColorWheels => "Lift / Gamma / Gain",
             NodeKind::Clarity => "Clarity / Texture",
             NodeKind::Layer => "Layer",
@@ -891,7 +892,7 @@ impl NodeKind {
             NodeKind::Dehaze => "Dehaze",
             NodeKind::Stabilize => "Stabilize",
             NodeKind::Timelapse => "Timelapse",
-            NodeKind::Metadata => "Metadata",
+            NodeKind::Metadata => "Metadata Edit",
             NodeKind::Defringe => "Defringe",
             NodeKind::AiMask => "AI Mask",
             NodeKind::SpotRemoval => "Spot Removal",
@@ -911,7 +912,6 @@ impl NodeKind {
             NodeKind::Blur => BLUR_PARAMS,
             NodeKind::Contrast => CONTRAST_PARAMS,
             NodeKind::NoiseReduction => NOISE_REDUCTION_PARAMS,
-            NodeKind::MetadataFilter => METADATA_FILTER_PARAMS,
             NodeKind::Develop => DEVELOP_PARAMS,
             NodeKind::DevelopTone => DEVELOP_TONE_PARAMS,
             NodeKind::HueSaturation => HUE_SATURATION_PARAMS,
@@ -979,7 +979,6 @@ impl NodeKind {
             NodeKind::Generator => &[DataKind::GradientRamp],
             NodeKind::Draw => &[DataKind::Strokes],
             NodeKind::MetadataSplit => &[DataKind::Ranges],
-            NodeKind::MetadataFilter => &[DataKind::Keyword],
             NodeKind::Source => &[DataKind::Folder],
             NodeKind::Timelapse => &[DataKind::Timelapse],
             NodeKind::Export => &[DataKind::Export],
@@ -1068,13 +1067,33 @@ impl<'de> Deserialize<'de> for StrokePoints {
     }
 }
 
-/// A named inclusive value range of a Split by Metadata node.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One range of a Metadata Filter. What it tests depends on the key of the node (see [`KeyKind`](crate::capture::KeyKind)):
+/// Number `min..=max`; Text the `name` is the text to look for; Choice the set `choices` of option indices;
+/// DateTime `from..=to` in Unix milliseconds of the camera-local time (`None` = open end); TimeOfDay
+/// `from..=to` in minutes since midnight, wrapping past midnight when `from > to`. The `name` also labels
+/// the output port of the range. Files written before the new keys hold only `name`, `min` and `max`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NamedRange {
     pub name: String,
     pub min: f32,
     pub max: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
 }
+
+impl NamedRange {
+    /// A numeric range `min..=max`.
+    pub fn number(name: impl Into<String>, min: f32, max: f32) -> Self {
+        Self { name: name.into(), min, max, ..Default::default() }
+    }
+}
+
+/// Most option indices of a Choice range (the longest list has 9 entries).
+pub const MAX_CHOICE_INDEX: u8 = 31;
 
 /// Structured per-node data beyond numeric parameters. Follows the same
 /// All/Individual semantics as parameters.
@@ -1284,13 +1303,19 @@ fn validate_data(kind: NodeKind, data: &NodeData) -> Result<(), String> {
             }
             for (i, r) in ranges.iter().enumerate() {
                 let n = r.name.chars().count();
-                if n == 0 || n > MAX_RANGE_NAME_CHARS {
-                    return Err(format!("range {i}: the name must have 1..={MAX_RANGE_NAME_CHARS} characters"));
+                if n > MAX_RANGE_NAME_CHARS {
+                    return Err(format!("range {i}: the name must have at most {MAX_RANGE_NAME_CHARS} characters"));
                 }
                 if !r.min.is_finite() || !r.max.is_finite() || r.min > r.max {
                     return Err(format!("range \"{}\": min and max must be finite with min <= max", r.name));
                 }
-                if ranges[..i].iter().any(|o| o.name == r.name) {
+                if r.choices.len() > usize::from(MAX_CHOICE_INDEX) + 1 || r.choices.iter().any(|c| *c > MAX_CHOICE_INDEX) {
+                    return Err(format!("range \"{}\": option index above {MAX_CHOICE_INDEX}", r.name));
+                }
+                if r.from.is_some_and(|v| v.unsigned_abs() > MAX_RANGE_TIME) || r.to.is_some_and(|v| v.unsigned_abs() > MAX_RANGE_TIME) {
+                    return Err(format!("range \"{}\": time out of range", r.name));
+                }
+                if !r.name.is_empty() && ranges[..i].iter().any(|o| o.name == r.name) {
                     return Err(format!("range name \"{}\" is used twice", r.name));
                 }
             }
@@ -1744,29 +1769,27 @@ fn source_folder(n: &Node) -> Option<SourceSpec<'_>> {
     Some(SourceSpec { folder, recursive: n.all_toggle("subfolders"), excluded, extra })
 }
 
-/// The output port a Split by Metadata sends an image through, given the
-/// image's capture (see [`Graph::split_port`]).
+/// The output port a Metadata Filter sends an image through, given the image's capture (see
+/// [`Graph::split_port`]): the first range (in order) that the key's value falls into, else Unmatched.
+/// `None` = the image has no value for the key and "Missing metadata" is "Exclude".
 fn split_value(n: &Node, image: ImageId, cap: Option<&CaptureInfo>) -> Option<usize> {
     let measure = Measure::from_index(n.choice("measure", image)).unwrap_or(Measure::Iso);
+    let ranges: &[NamedRange] = match n.data(image) {
+        Some(NodeData::Ranges(r)) => r,
+        _ => &[],
+    };
+    let negate = n.choice("keyword_op", image) == 1;
     if measure == Measure::Keyword {
         // Each named range is a keyword test (first match wins); the rest is unmatched. "Missing
         // metadata" does not apply: an image without keywords contains nothing.
         let keywords: &[String] = cap.map_or(&[], |c| c.keywords.as_slice());
-        let negate = n.choice("keyword_op", image) == 1;
-        let port = match n.data(image) {
-            Some(NodeData::Ranges(ranges)) => ranges.iter().position(|r| crate::keywords::keywords_contain_text(keywords, &r.name) != negate),
-            _ => None,
-        };
+        let port = ranges.iter().position(|r| crate::keywords::keywords_contain_text(keywords, &r.name) != negate);
         return Some(port.unwrap_or(SPLIT_UNMATCHED_PORT));
     }
-    let Some(value) = cap.and_then(|c| c.measure(measure)) else {
+    let Some(value) = cap.and_then(|c| c.key_value(measure)) else {
         return if n.choice("missing", image) == 1 { None } else { Some(SPLIT_UNMATCHED_PORT) };
     };
-    let in_range = match n.data(image) {
-        Some(NodeData::Ranges(ranges)) => ranges.iter().position(|r| r.min <= value && value <= r.max),
-        _ => None,
-    };
-    Some(in_range.unwrap_or(SPLIT_UNMATCHED_PORT))
+    Some(ranges.iter().position(|r| range_matches(r, &value, negate)).unwrap_or(SPLIT_UNMATCHED_PORT))
 }
 
 /// State of one collection query: the capture of every image is fetched at
@@ -2162,7 +2185,7 @@ impl Graph {
         let Some(spec) = n.kind.outputs().get(port) else { return String::new() };
         if n.kind == NodeKind::MetadataSplit && port < SPLIT_RANGES {
             if let Some(NodeData::Ranges(ranges)) = n.data(image) {
-                if let Some(r) = ranges.get(port) {
+                if let Some(r) = ranges.get(port).filter(|r| !r.name.is_empty()) {
                     return r.name.clone();
                 }
             }
@@ -2687,12 +2710,6 @@ impl Graph {
                     self.group_plan(ctx, node).iter().any(|g| g.reference == image)
                 }
             }
-            NodeKind::MetadataFilter => {
-                self.input_contains_ctx(ctx, node, 0, image) && {
-                    let cap = self.cap_in(ctx, node, image);
-                    metadata_filter_matches(n, image, cap.as_deref())
-                }
-            }
             _ => self.input_contains_ctx(ctx, node, 0, image),
         };
         ctx.leave();
@@ -2789,19 +2806,6 @@ impl Graph {
             NodeKind::Timelapse => Rc::new(time_sorted(self, ctx, node, self.input_members(ctx, node, 0).to_vec())),
             NodeKind::Source if n.all_choice("order") == 1 => Rc::new(time_sorted(self, ctx, node, self.source_members(ctx, n).to_vec())),
             NodeKind::Source => self.source_members(ctx, n),
-            NodeKind::MetadataFilter => {
-                let input = self.input_members(ctx, node, 0);
-                Rc::new(
-                    input
-                        .iter()
-                        .copied()
-                        .filter(|&i| {
-                            let cap = self.cap_in(ctx, node, i);
-                            metadata_filter_matches(n, i, cap.as_deref())
-                        })
-                        .collect(),
-                )
-            }
             NodeKind::Merge => Rc::new(self.merge_entries(ctx, node).iter().map(|(i, _)| *i).collect()),
             NodeKind::HdrMerge | NodeKind::Panorama => Rc::new(self.group_plan(ctx, node).iter().map(|g| g.reference).collect()),
             NodeKind::Layer => match self.layer_plan(ctx, node) {
@@ -3217,7 +3221,7 @@ impl Graph {
 }
 
 /// Bumped whenever the serialized sub-graph layout changes incompatibly.
-pub const SUBGRAPH_FORMAT_VERSION: u32 = 8;
+pub const SUBGRAPH_FORMAT_VERSION: u32 = 9;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SubNode {
@@ -3875,15 +3879,15 @@ mod tests {
     #[test]
     fn parameter_kinds_round_clamp_and_expose_accessors() {
         let mut g = Graph::new();
-        let id = g.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        let id = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         let n = g.node_mut(id).unwrap();
 
         // Defaults.
-        assert_eq!((n.choice("measure", A), n.choice("missing", A), n.toggle("invert", A)), (0, 0, false));
-        assert_eq!((n.param("min", A), n.param("max", A)), (0.0, 1_000_000.0));
+        assert_eq!((n.choice("measure", A), n.choice("missing", A), n.choice("keyword_op", A)), (0, 0, 0));
 
         // Choice: nearest index, clamped into 0..len-1.
-        for (input, expect) in [(2.4, 2), (2.6, 3), (-3.0, 0), (99.0, 5), (f32::INFINITY, 0)] {
+        let last = Measure::LABELS.len() - 1;
+        for (input, expect) in [(2.4, 2), (2.6, 3), (-3.0, 0), (99.0, last), (f32::INFINITY, 0)] {
             n.set_param("measure", A, input);
             assert_eq!(n.choice("measure", A), expect, "input {input}");
         }
@@ -3895,23 +3899,10 @@ mod tests {
         n.set_param("missing", A, 5.0);
         assert_eq!(n.choice("missing", A), 1, "clamped to the last option");
 
-        // Toggle: 0.0 or 1.0.
-        for (input, expect) in [(0.7, true), (0.5, true), (0.49, false), (-4.0, false), (9.0, true)] {
-            n.set_param("invert", A, input);
-            assert_eq!(n.toggle("invert", A), expect, "input {input}");
-            assert_eq!(n.param("invert", A), if expect { 1.0 } else { 0.0 });
-        }
-
-        // Continuous parameters still clamp; wide ranges are flagged logarithmic.
-        n.set_param("min", A, -5000.0);
-        assert_eq!(n.param("min", A), -100.0);
-        n.set_param("max", A, 5e9);
-        assert_eq!(n.param("max", A), 1_000_000.0);
-        let spec = NodeKind::MetadataFilter.param_spec("measure").unwrap();
+        let spec = NodeKind::MetadataSplit.param_spec("measure").unwrap();
         assert_eq!(spec.kind, ParamKind::Choice(&Measure::LABELS));
-        assert!(NodeKind::MetadataFilter.param_spec("min").unwrap().logarithmic);
+        assert!(NodeKind::MetadataSplit.param_spec("min").is_none(), "the numbers live in the ranges now");
         assert!(NodeKind::Contrast.param_spec("pivot").unwrap().logarithmic);
-        assert_eq!(NodeKind::MetadataFilter.param_spec("invert").unwrap().kind, ParamKind::Toggle);
 
         assert_eq!(NodeKind::Blur.param_spec("radius").unwrap().kind, ParamKind::Continuous);
         assert_eq!(NodeKind::Blur.param_spec("pass").unwrap().default, 0.0);
@@ -3929,20 +3920,20 @@ mod tests {
     #[test]
     fn individual_choice_and_toggle_values_are_per_image() {
         let mut g = Graph::new();
-        let id = g.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        let id = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         let n = g.node_mut(id).unwrap();
         n.mode = Mode::Individual;
         n.set_param("measure", A, 3.0);
-        n.set_param("invert", A, 1.0);
-        assert_eq!((n.choice("measure", A), n.toggle("invert", A)), (3, true));
-        assert_eq!((n.choice("measure", B), n.toggle("invert", B)), (0, false));
+        n.set_param("missing", A, 1.0);
+        assert_eq!((n.choice("measure", A), n.choice("missing", A)), (3, 1));
+        assert_eq!((n.choice("measure", B), n.choice("missing", B)), (0, 0));
     }
 
     #[test]
     fn load_rejects_invalid_choice_and_toggle_values() {
         let filter_graph = || {
             let mut g = Graph::new();
-            let id = g.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+            let id = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
             g.node_mut(id).unwrap().set_param("measure", A, 2.0);
             serde_json::from_str::<serde_json::Value>(&g.to_json()).unwrap()
         };
@@ -3953,10 +3944,10 @@ mod tests {
         };
         assert!(load(&|_| {}).is_ok());
         assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(1.5)), "not a whole option");
-        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(6)), "outside 0..5");
-        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(-1)), "outside 0..5");
-        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["invert"] = serde_json::json!(0.5)), "not a whole option");
-        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["invert"] = serde_json::json!(2)), "outside 0..1");
+        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(28)), "outside 0..27");
+        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(-1)), "outside 0..27");
+        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["missing"] = serde_json::json!(0.5)), "not a whole option");
+        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["missing"] = serde_json::json!(2)), "outside 0..1");
         assert_rejected(
             load(&|v| v["nodes"]["1"]["individual"] = serde_json::json!({"1": {"missing": 2}})),
             "outside 0..1",
@@ -3984,8 +3975,8 @@ mod tests {
         let mut g = Graph::new();
         let ids: Vec<NodeId> = NodeKind::ALL.iter().map(|k| g.add_node(*k, [0.0, 0.0])).collect();
         let id = |k: NodeKind| ids[NodeKind::ALL.iter().position(|x| *x == k).unwrap()];
-        g.connect(id(NodeKind::Source), id(NodeKind::MetadataFilter), 0).unwrap();
-        g.connect(id(NodeKind::MetadataFilter), id(NodeKind::Merge), 1).unwrap();
+        g.connect(id(NodeKind::Source), id(NodeKind::MetadataSplit), 0).unwrap();
+        g.connect(id(NodeKind::MetadataSplit), id(NodeKind::Merge), 1).unwrap();
         g.connect(id(NodeKind::Source), id(NodeKind::Merge), 3).unwrap();
         g.connect(id(NodeKind::Merge), id(NodeKind::Contrast), 0).unwrap();
         g.connect(id(NodeKind::Contrast), id(NodeKind::NoiseReduction), 0).unwrap();
@@ -3997,7 +3988,7 @@ mod tests {
                 node.set_param(spec.name, A, spec.min + (spec.max - spec.min) * (i as f32 + 1.0) / 7.0);
             }
         }
-        let n = g.node_mut(id(NodeKind::MetadataFilter)).unwrap();
+        let n = g.node_mut(id(NodeKind::MetadataSplit)).unwrap();
         n.mode = Mode::Individual;
         n.set_param("measure", B, 4.0);
         assert_eq!(Graph::from_json(&g.to_json()), Ok(g));
@@ -4122,13 +4113,12 @@ mod tests {
             (NodeKind::Generator, "Generator", "Generators"),
             (NodeKind::Lut, "LUT", "Colour"),
             (NodeKind::DepthMap, "Depth Map", "Generators"),
-            (NodeKind::MetadataFilter, "Metadata Filter", "Collection"),
             (NodeKind::Merge, "Merge", "Collection"),
             (NodeKind::PointCurve, "Curves", "Tone"),
             (NodeKind::Layer, "Layer", "Collection"),
             (NodeKind::Export, "Export", "Input/Output"),
             (NodeKind::Draw, "Draw", "Generators"),
-            (NodeKind::MetadataSplit, "Split by Metadata", "Collection"),
+            (NodeKind::MetadataSplit, "Metadata Filter", "Collection"),
             (NodeKind::ColorWheels, "Lift / Gamma / Gain", "Colour"),
             (NodeKind::Clarity, "Clarity / Texture", "Detail"),
             (NodeKind::HdrMerge, "HDR Merge", "Collection"),
@@ -4140,7 +4130,7 @@ mod tests {
             (NodeKind::DevelopTone, "Tone", "Tone"),
             (NodeKind::Dehaze, "Dehaze", "Detail"),
             (NodeKind::Timelapse, "Timelapse", "Collection"),
-            (NodeKind::Metadata, "Metadata", "Input/Output"),
+            (NodeKind::Metadata, "Metadata Edit", "Input/Output"),
             (NodeKind::Defringe, "Defringe", "Detail"),
             (NodeKind::AiMask, "AI Mask", "Generators"),
             (NodeKind::SpotRemoval, "Spot Removal", "Detail"),
@@ -4362,13 +4352,17 @@ mod tests {
         (1..=7).filter(|i| g.contains(node, ImageId(*i), capture)).collect()
     }
 
+    /// A Metadata Filter (ISO key) with one range `min..=max` on input `input`; its range output is port 0.
     fn filter_node(g: &mut Graph, input: NodeId, min: f32, max: f32) -> NodeId {
-        let f = g.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        let f = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         g.connect(input, f, 0).unwrap();
-        let n = g.node_mut(f).unwrap();
-        n.set_param("min", A, min);
-        n.set_param("max", A, max);
+        assert!(g.node_mut(f).unwrap().set_data(A, Some(NodeData::Ranges(vec![NamedRange::number("r", min, max)]))));
         f
+    }
+
+    /// The images leaving range output 0 of a filter.
+    fn kept(g: &Graph, f: NodeId, capture: CaptureFn) -> Vec<u64> {
+        port_members(g, f, 0, capture)
     }
 
     #[test]
@@ -4389,43 +4383,38 @@ mod tests {
     }
 
     #[test]
-    fn iso_range_filter_with_and_without_invert() {
+    fn iso_range_filter_and_its_unmatched_output() {
         let capture = standard_caps();
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let f = filter_node(&mut g, src, 100.0, 400.0);
-        // Inclusive bounds; images 6 (no ISO) and 7 (no capture) are missing -> excluded.
-        assert_eq!(members(&g, f, &capture), vec![2, 3, 4]);
-        g.node_mut(f).unwrap().set_param("invert", A, 1.0);
-        // Invert flips present values only; missing metadata still follows "missing" (Exclude).
-        assert_eq!(members(&g, f, &capture), vec![1, 5]);
+        // Inclusive bounds; images 6 (no ISO) and 7 (no capture) are missing -> Unmatched (the default).
+        assert_eq!(kept(&g, f, &capture), vec![2, 3, 4]);
+        assert_eq!(port_members(&g, f, SPLIT_UNMATCHED_PORT, &capture), vec![1, 5, 6, 7], "what the old Invert kept, plus the missing ones");
     }
 
     #[test]
-    fn missing_metadata_follows_the_missing_option_and_ignores_invert() {
+    fn missing_metadata_goes_to_unmatched_or_is_excluded() {
         let capture = standard_caps();
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let f = filter_node(&mut g, src, 100.0, 400.0);
-        g.node_mut(f).unwrap().set_param("missing", A, 1.0); // Include
-        assert_eq!(members(&g, f, &capture), vec![2, 3, 4, 6, 7]);
-        g.node_mut(f).unwrap().set_param("invert", A, 1.0);
-        assert_eq!(members(&g, f, &capture), vec![1, 5, 6, 7]);
+        g.node_mut(f).unwrap().set_param("missing", A, 1.0); // Exclude
+        assert_eq!(kept(&g, f, &capture), vec![2, 3, 4]);
+        assert_eq!(port_members(&g, f, SPLIT_UNMATCHED_PORT, &capture), vec![1, 5], "6 and 7 have no ISO: on no output");
     }
 
     #[test]
-    fn flash_measure_selects_fired_unfired_and_unknown() {
+    fn flash_key_selects_fired_unfired_and_unknown() {
         let capture = standard_caps();
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let f = filter_node(&mut g, src, 1.0, 1.0);
         g.node_mut(f).unwrap().set_param("measure", A, 4.0);
-        assert_eq!(members(&g, f, &capture), vec![1], "fired only");
-        g.node_mut(f).unwrap().set_param("min", A, 0.0);
-        g.node_mut(f).unwrap().set_param("max", A, 0.0);
-        assert_eq!(members(&g, f, &capture), vec![2], "not fired only");
-        g.node_mut(f).unwrap().set_param("missing", A, 1.0);
-        assert_eq!(members(&g, f, &capture), vec![2, 3, 4, 5, 6, 7], "unknown flash is included");
+        assert_eq!(kept(&g, f, &capture), vec![1], "fired only");
+        assert!(g.node_mut(f).unwrap().set_data(A, Some(NodeData::Ranges(vec![NamedRange::number("off", 0.0, 0.0)]))));
+        assert_eq!(kept(&g, f, &capture), vec![2], "not fired only");
+        assert_eq!(port_members(&g, f, SPLIT_UNMATCHED_PORT, &capture), vec![3, 4, 5, 6, 7], "unknown flash is unmatched");
     }
 
     /// Images 1..=4 with keywords: 1 "Travel|Italy|Rome", 2 "travel" + "Food", 3 none, 4 "Ärger"; 5 and 6 have
@@ -4444,32 +4433,24 @@ mod tests {
     }
 
     #[test]
-    fn keyword_measure_of_the_filter_contains_and_does_not_contain() {
+    fn keyword_key_of_the_filter_contains_and_does_not_contain() {
         let capture = keyword_caps();
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let f = g.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
-        g.connect(src, f, 0).unwrap();
+        let f = split_node(&mut g, src, &[("TRAVEL", 0.0, 0.0)]);
         g.node_mut(f).unwrap().set_param("measure", A, 5.0);
-        assert!(g.node_mut(f).unwrap().set_data(A, Some(NodeData::Keyword("TRAVEL".into()))));
-        assert_eq!(members(&g, f, &capture), vec![1, 2], "case-insensitive, any level of the path");
+        assert_eq!(kept(&g, f, &capture), vec![1, 2], "case-insensitive, any level of the path");
         g.node_mut(f).unwrap().set_param("keyword_op", A, 1.0);
-        assert_eq!(members(&g, f, &capture), vec![3, 4, 5, 6, 7], "images without keywords do not contain it");
-        g.node_mut(f).unwrap().set_param("invert", A, 1.0);
-        assert_eq!(members(&g, f, &capture), vec![1, 2], "invert flips the test");
-        g.node_mut(f).unwrap().set_param("invert", A, 0.0);
-        assert!(g.node_mut(f).unwrap().set_data(A, Some(NodeData::Keyword("ärg".into()))));
-        assert_eq!(members(&g, f, &capture), vec![1, 2, 3, 5, 6, 7]);
-        // The numeric measures are unchanged and ignore the text.
-        g.node_mut(f).unwrap().set_param("measure", A, 0.0);
-        assert_eq!(members(&g, f, &capture), Vec::<u64>::new(), "no ISO anywhere, missing = exclude");
-        // Saved and loaded again (the text is node data).
+        assert_eq!(kept(&g, f, &capture), vec![3, 4, 5, 6, 7], "images without keywords do not contain it");
+        assert!(g.node_mut(f).unwrap().set_data(A, Some(ranges(&[("ärg", 0.0, 0.0)]))));
+        assert_eq!(kept(&g, f, &capture), vec![1, 2, 3, 5, 6, 7]);
+        // Saved and loaded again (the text is the range name).
         let again = Graph::from_json(&g.to_json()).unwrap();
         assert_eq!(again, g);
     }
 
     #[test]
-    fn keyword_measure_of_the_split_sends_images_to_the_first_matching_range() {
+    fn keyword_key_of_the_split_sends_images_to_the_first_matching_range() {
         let capture = keyword_caps();
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
@@ -4481,7 +4462,7 @@ mod tests {
         g.node_mut(s).unwrap().set_param("keyword_op", A, 1.0);
         assert_eq!(port_members(&g, s, 0, &capture), vec![1, 3, 4, 5, 6, 7], "does not contain food");
         assert_eq!(g.output_label(s, 0, A), "food");
-        // "Missing metadata: Exclude" does not drop untagged images for the text measure.
+        // "Missing metadata: Exclude" does not drop untagged images for the keyword key.
         g.node_mut(s).unwrap().set_param("missing", A, 1.0);
         assert!(g.split_port(s, ImageId(3), &capture).is_some());
     }
@@ -4493,8 +4474,8 @@ mod tests {
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let a = filter_node(&mut g, src, 100.0, 800.0);
         let b = filter_node(&mut g, a, 0.0, 400.0);
-        assert_eq!(members(&g, b, &capture), vec![2, 3, 4]);
-        let lonely = g.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        assert_eq!(kept(&g, b, &capture), vec![2, 3, 4]);
+        let lonely = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         assert_eq!(members(&g, lonely, &capture), Vec::<u64>::new());
     }
 
@@ -4547,10 +4528,10 @@ mod tests {
         let f = filter_node(&mut g, src, 100.0, 400.0);
         let n = g.node_mut(f).unwrap();
         n.mode = Mode::Individual;
-        n.set_param("max", ImageId(3), 150.0); // image 3 (ISO 200) now falls outside
-        n.set_param("invert", ImageId(4), 1.0); // image 4 (ISO 400) is inverted -> out
-        n.set_param("min", ImageId(1), 0.0); // image 1 (ISO 50) now inside
-        assert_eq!(members(&g, f, &capture), vec![1, 2]);
+        // Per-image ranges: image 3 (ISO 200) gets a range that no longer holds it, image 1 (ISO 50) one that does.
+        assert!(n.set_data(ImageId(3), Some(ranges(&[("r", 100.0, 150.0)]))));
+        assert!(n.set_data(ImageId(1), Some(ranges(&[("r", 0.0, 400.0)]))));
+        assert_eq!(kept(&g, f, &capture), vec![1, 2, 4]);
     }
 
     #[test]
@@ -4583,7 +4564,7 @@ mod tests {
     }
 
     fn range(name: &str, min: f32, max: f32) -> NamedRange {
-        NamedRange { name: name.to_owned(), min, max }
+        NamedRange::number(name, min, max)
     }
 
     fn ranges(list: &[(&str, f32, f32)]) -> NodeData {
@@ -4678,11 +4659,11 @@ mod tests {
         let out = g.add_node(NodeKind::Output, [0.0, 0.0]);
         g.connect(src, split, 0).unwrap();
 
-        assert_eq!(g.connect_ports(split, 7, exp, 0), Err(GraphError::NoSuchPort { node: split, port: 7 }));
+        assert_eq!(g.connect_ports(split, 13, exp, 0), Err(GraphError::NoSuchPort { node: split, port: 13 }));
         assert_eq!(g.connect_ports(src, 1, exp, 0), Err(GraphError::NoSuchPort { node: src, port: 1 }));
         assert_eq!(g.connect_ports(out, 0, exp, 0), Err(GraphError::NoOutput(out)));
         assert_eq!(g.connect_ports(brush, 1, sharpen, 1), Err(GraphError::NoSuchPort { node: brush, port: 1 }));
-        for port in 0..7 {
+        for port in 0..=SPLIT_UNMATCHED_PORT {
             assert_eq!(g.connect_ports(split, port, exp, 0), Ok(()), "port {port}");
             assert_eq!(g.input_edges(exp, 0).last().map(|e| (e.from, e.from_port)), Some((split, port)));
             assert_eq!(g.edges().len(), port + 2);
@@ -4693,9 +4674,9 @@ mod tests {
         assert_eq!(g.connect_ports(brush, 0, sharpen, 0), Ok(()));
         // Feeding a split from its own output loops.
         assert_eq!(g.connect_ports(split, 2, split, 0), Err(GraphError::WouldCycle));
-        g.connect_ports(split, 6, sharpen, 0).unwrap();
+        g.connect_ports(split, SPLIT_UNMATCHED_PORT, sharpen, 0).unwrap();
         assert_eq!(Graph::from_json(&g.to_json()), Ok(g.clone()));
-        assert!(g.to_json().contains("\"from_port\": 6"));
+        assert!(g.to_json().contains("\"from_port\": 12"));
     }
 
     #[test]
@@ -4716,7 +4697,7 @@ mod tests {
         };
         assert!(load(&|_| {}).is_ok());
         // Edge 1 is split(2) port 5 -> exposure(3); edge 2 is brush(4) -> exposure port 1.
-        assert_rejected(load(&|v| v["edges"][1]["from_port"] = json!(7)), "no output port 7");
+        assert_rejected(load(&|v| v["edges"][1]["from_port"] = json!(13)), "no output port 13");
         assert_rejected(load(&|v| v["edges"][0]["from_port"] = json!(1)), "no output port 1");
         assert_rejected(load(&|v| v["edges"][2]["from_port"] = json!(1)), "no output port 1");
         assert_rejected(load(&|v| v["edges"][1]["from_port"] = json!(-1)), "");
@@ -4730,9 +4711,11 @@ mod tests {
             match kind {
                 NodeKind::Output | NodeKind::Export | NodeKind::VirtualWebcam => assert!(outs.is_empty()),
                 NodeKind::MetadataSplit => {
-                    assert_eq!(outs.len(), 7);
-                    let labels: Vec<&str> = outs.iter().map(|o| o.label).collect();
-                    assert_eq!(labels, ["Range 1", "Range 2", "Range 3", "Range 4", "Range 5", "Range 6", "Unmatched"]);
+                    assert_eq!(outs.len(), 13);
+                    let labels: Vec<String> = outs.iter().map(|o| o.label.to_owned()).collect();
+                    let mut want: Vec<String> = (1..=12).map(|i| format!("Range {i}")).collect();
+                    want.push("Unmatched".to_owned());
+                    assert_eq!(labels, want);
                     assert!(outs.iter().all(|o| o.ty == PortType::Images));
                 }
                 _ => assert_eq!(outs.len(), 1, "{kind:?}"),
@@ -4754,7 +4737,6 @@ mod tests {
                 NodeKind::Timelapse => Some(DataKind::Timelapse),
                 NodeKind::Export => Some(DataKind::Export),
                 NodeKind::Lut => Some(DataKind::LutFile),
-                NodeKind::MetadataFilter => Some(DataKind::Keyword),
                 NodeKind::Stabilize => Some(DataKind::Tracking),
                 NodeKind::Metadata => Some(DataKind::MetaEdits),
                 NodeKind::SpotRemoval => Some(DataKind::Spots),
@@ -4791,14 +4773,14 @@ mod tests {
         assert_eq!(b.params(), DRAW_PARAMS);
 
         let s = NodeKind::MetadataSplit;
-        assert_eq!((s.label(), s.category()), ("Split by Metadata", "Collection"));
+        assert_eq!((s.label(), s.category()), ("Metadata Filter", "Collection"));
         assert_eq!(s.inputs().len(), 1);
         assert_eq!(s.param_spec("measure").unwrap().kind, ParamKind::Choice(&Measure::LABELS));
         assert_eq!(s.param_spec("missing").unwrap().kind, ParamKind::Choice(&["Unmatched", "Exclude"]));
         assert_eq!(s.params().len(), 3);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 39);
+        assert_eq!(NodeKind::ALL.len(), 38);
     }
 
     #[test]
@@ -4882,12 +4864,13 @@ mod tests {
         let n = g.node_mut(id).unwrap();
         assert!(n.set_data(A, Some(ranges(&[]))));
         assert!(n.set_data(A, Some(ranges(&[("a", 0.0, 0.0)]))), "min == max is a point range");
-        let six = [("a", 0.0, 1.0), ("b", 1.0, 2.0), ("c", 2.0, 3.0), ("d", 3.0, 4.0), ("e", 4.0, 5.0), ("f", 5.0, 6.0)];
-        assert!(n.set_data(A, Some(ranges(&six))));
-        let mut seven = six.to_vec();
-        seven.push(("g", 6.0, 7.0));
-        assert!(!n.set_data(A, Some(ranges(&seven))), "7 ranges");
-        assert!(!n.set_data(A, Some(ranges(&[("", 0.0, 1.0)]))), "empty name");
+        let twelve: Vec<(String, f32, f32)> = (0..12).map(|i| (format!("r{i}"), i as f32, i as f32 + 1.0)).collect();
+        let as_data = |v: &[(String, f32, f32)]| NodeData::Ranges(v.iter().map(|(n, lo, hi)| range(n, *lo, *hi)).collect());
+        assert!(n.set_data(A, Some(as_data(&twelve))), "12 ranges");
+        let mut thirteen = twelve.clone();
+        thirteen.push(("r12".to_owned(), 12.0, 13.0));
+        assert!(!n.set_data(A, Some(as_data(&thirteen))), "13 ranges");
+        assert!(n.set_data(A, Some(ranges(&[("", 0.0, 1.0), ("", 2.0, 3.0)]))), "unnamed ranges are fine (the output keeps its Range n label)");
         assert!(n.set_data(A, Some(ranges(&[(&"x".repeat(40), 0.0, 1.0)]))));
         assert!(!n.set_data(A, Some(ranges(&[(&"x".repeat(41), 0.0, 1.0)]))), "41 characters");
         let umlauts = "\u{e4}".repeat(40);
@@ -4896,6 +4879,15 @@ mod tests {
         assert!(!n.set_data(A, Some(ranges(&[("a", 2.0, 1.0)]))), "min > max");
         assert!(!n.set_data(A, Some(ranges(&[("a", f32::NAN, 1.0)]))));
         assert!(!n.set_data(A, Some(ranges(&[("a", 0.0, f32::INFINITY)]))));
+        let mut r = range("t", 0.0, 0.0);
+        r.choices = vec![1, 2];
+        r.from = Some(1_700_000_000_000);
+        assert!(n.set_data(A, Some(NodeData::Ranges(vec![r.clone()]))));
+        r.choices = vec![200];
+        assert!(!n.set_data(A, Some(NodeData::Ranges(vec![r.clone()]))), "option index out of range");
+        r.choices.clear();
+        r.to = Some(i64::MAX);
+        assert!(!n.set_data(A, Some(NodeData::Ranges(vec![r]))), "time out of range");
         assert!(!n.set_data(A, Some(NodeData::Curve(vec![[0.0, 0.0], [1.0, 1.0]]))), "wrong kind");
         // Kinds without data refuse everything.
         let e = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
@@ -4935,9 +4927,8 @@ mod tests {
             bad("2", field, image, json!({"Strokes": [stroke_json(1, 0.1, 0.5, -0.5)]}), "hardness or flow");
             bad("2", field, image, json!({"Curve": [[0.0, 0.0], [1.0, 1.0]]}), "takes Strokes data");
             let r = |name: &str, lo: f32, hi: f32| json!({"name": name, "min": lo, "max": hi});
-            bad("3", field, image, json!({"Ranges": (0..7).map(|i| r(&format!("r{i}"), 0.0, 1.0)).collect::<Vec<_>>()}), "7 ranges exceed");
-            bad("3", field, image, json!({"Ranges": [r("", 0.0, 1.0)]}), "1..=40 characters");
-            bad("3", field, image, json!({"Ranges": [r(&"y".repeat(41), 0.0, 1.0)]}), "1..=40 characters");
+            bad("3", field, image, json!({"Ranges": (0..13).map(|i| r(&format!("r{i}"), 0.0, 1.0)).collect::<Vec<_>>()}), "13 ranges exceed");
+            bad("3", field, image, json!({"Ranges": [r(&"y".repeat(41), 0.0, 1.0)]}), "at most 40 characters");
             bad("3", field, image, json!({"Ranges": [r("a", 0.0, 1.0), r("a", 1.0, 2.0)]}), "used twice");
             bad("3", field, image, json!({"Ranges": [r("a", 3.0, 1.0)]}), "min <= max");
             bad("3", field, image, json!({"Curve": [[0.0, 0.0], [1.0, 1.0]]}), "takes Ranges data");
@@ -5051,8 +5042,9 @@ mod tests {
         assert_eq!(g.output_label(split, 1, A), "High");
         assert_eq!(g.output_label(split, 2, A), "Range 3", "undefined ranges keep the static label");
         assert_eq!(g.output_label(split, 5, A), "Range 6");
-        assert_eq!(g.output_label(split, 6, A), "Unmatched");
-        assert_eq!(g.output_label(split, 7, A), "");
+        assert_eq!(g.output_label(split, 11, A), "Range 12");
+        assert_eq!(g.output_label(split, SPLIT_UNMATCHED_PORT, A), "Unmatched");
+        assert_eq!(g.output_label(split, 13, A), "");
         assert_eq!(g.output_label(NodeId(99), 0, A), "");
         assert_eq!(g.output_label(src, 0, A), "Images");
         let brush = g.add_node(NodeKind::Draw, [0.0, 0.0]);
@@ -5073,19 +5065,20 @@ mod tests {
         let split = split_node(&mut g, src, &[("low", 0.0, 100.0), ("mid", 250.0, 400.0)]);
         // 1 (50) and 2 (100) low; 3 (200) lies in no range; 4 (400) mid; 5 (800) none; 6, 7 have no ISO.
         let port = |i: u64| g.split_port(split, ImageId(i), &capture);
+        let u = SPLIT_UNMATCHED_PORT;
         assert_eq!(
             (port(1), port(2), port(3), port(4), port(5), port(6), port(7)),
-            (Some(0), Some(0), Some(6), Some(1), Some(6), Some(6), Some(6))
+            (Some(0), Some(0), Some(u), Some(1), Some(u), Some(u), Some(u))
         );
         assert_eq!(port_members(&g, split, 0, &capture), vec![1, 2]);
         assert_eq!(port_members(&g, split, 1, &capture), vec![4]);
-        assert_eq!(port_members(&g, split, 6, &capture), vec![3, 5, 6, 7]);
-        for dead in 2..6 {
+        assert_eq!(port_members(&g, split, u, &capture), vec![3, 5, 6, 7]);
+        for dead in 2..12 {
             assert!(port_members(&g, split, dead, &capture).is_empty(), "undefined range {dead}");
         }
-        assert!(port_members(&g, split, 7, &capture).is_empty(), "no such port");
+        assert!(port_members(&g, split, u + 1, &capture).is_empty(), "no such port");
         assert_eq!(members(&g, split, &capture), (1..=7).collect::<Vec<_>>(), "contains(split) = in the input");
-        let total: usize = (0..7).map(|p| port_members(&g, split, p, &capture).len()).sum();
+        let total: usize = (0..=u).map(|p| port_members(&g, split, p, &capture).len()).sum();
         assert_eq!(total, 7);
         assert_eq!(g.split_port(src, A, &capture), None, "not a split");
         assert_eq!(g.split_port(NodeId(99), A, &capture), None);
@@ -5112,14 +5105,14 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let split = split_node(&mut g, src, &[("all", 0.0, 1_000_000.0)]);
-        assert_eq!(port_members(&g, split, 6, &capture), vec![6, 7], "Unmatched is the default");
-        assert_eq!(g.split_port(split, ImageId(6), &capture), Some(6));
+        assert_eq!(port_members(&g, split, SPLIT_UNMATCHED_PORT, &capture), vec![6, 7], "Unmatched is the default");
+        assert_eq!(g.split_port(split, ImageId(6), &capture), Some(SPLIT_UNMATCHED_PORT));
         g.node_mut(split).unwrap().set_param("missing", A, 1.0); // Exclude
         assert_eq!(g.split_port(split, ImageId(6), &capture), None, "no ISO");
         assert_eq!(g.split_port(split, ImageId(7), &capture), None, "no capture info");
         assert_eq!(port_members(&g, split, 0, &capture), vec![1, 2, 3, 4, 5]);
-        assert!(port_members(&g, split, 6, &capture).is_empty());
-        assert!((0..7).all(|p| !port_members(&g, split, p, &capture).contains(&6)));
+        assert!(port_members(&g, split, SPLIT_UNMATCHED_PORT, &capture).is_empty());
+        assert!((0..=SPLIT_UNMATCHED_PORT).all(|p| !port_members(&g, split, p, &capture).contains(&6)));
     }
 
     #[test]
@@ -5131,7 +5124,7 @@ mod tests {
         let split = split_node(&mut g, filter, &[("a", 0.0, 200.0), ("b", 200.0, 1000.0)]);
         assert_eq!(port_members(&g, split, 0, &capture), vec![2, 3]);
         assert_eq!(port_members(&g, split, 1, &capture), vec![4]);
-        assert!(port_members(&g, split, 6, &capture).is_empty(), "6 and 7 are not in the input at all");
+        assert!(port_members(&g, split, SPLIT_UNMATCHED_PORT, &capture).is_empty(), "6 and 7 are not in the input at all");
         assert_eq!(g.split_port(split, ImageId(1), &capture), None);
         assert_eq!(g.split_port(split, ImageId(5), &capture), None);
         assert_eq!(members(&g, split, &capture), vec![2, 3, 4]);
@@ -5154,7 +5147,7 @@ mod tests {
         let out = g.add_node(NodeKind::Output, [0.0, 0.0]);
         g.connect_ports(split, 0, low, 0).unwrap();
         g.connect_ports(split, 1, high, 0).unwrap();
-        g.connect_ports(split, 6, rest, 0).unwrap();
+        g.connect_ports(split, SPLIT_UNMATCHED_PORT, rest, 0).unwrap();
         g.connect_ports(split, 4, undefined, 0).unwrap();
         g.connect(low, out, 0).unwrap();
         assert_eq!(members(&g, low, &capture), vec![1, 2]);
@@ -5181,7 +5174,7 @@ mod tests {
         g.connect_ports(split, 0, merge, 0).unwrap();
         g.connect_ports(split, 1, exp, 0).unwrap();
         g.connect(exp, merge, 1).unwrap();
-        g.connect_ports(split, 6, merge, 2).unwrap();
+        g.connect_ports(split, SPLIT_UNMATCHED_PORT, merge, 2).unwrap();
         assert_eq!(members(&g, merge, &capture), (1..=7).collect::<Vec<_>>());
         let mut seen = Vec::new();
         for i in 1..=7 {
@@ -5233,7 +5226,7 @@ mod tests {
         let split = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         g.connect(cap, split, 0).unwrap();
         let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
-        g.connect_ports(split, 6, exp, 0).unwrap();
+        g.connect_ports(split, SPLIT_UNMATCHED_PORT, exp, 0).unwrap();
         assert_eq!(g.capture_ev_delta(exp, A), 1.0);
     }
 
@@ -5435,7 +5428,7 @@ mod tests {
         let id = |k: NodeKind| ids[NodeKind::ALL.iter().position(|x| *x == k).unwrap()];
         g.connect(id(NodeKind::Source), id(NodeKind::MetadataSplit), 0).unwrap();
         g.connect_ports(id(NodeKind::MetadataSplit), 0, id(NodeKind::PointCurve), 0).unwrap();
-        g.connect_ports(id(NodeKind::MetadataSplit), 6, id(NodeKind::Merge), 1).unwrap();
+        g.connect_ports(id(NodeKind::MetadataSplit), SPLIT_UNMATCHED_PORT, id(NodeKind::Merge), 1).unwrap();
         g.connect(id(NodeKind::PointCurve), id(NodeKind::Merge), 0).unwrap();
         g.connect(id(NodeKind::Merge), id(NodeKind::Exposure), 0).unwrap();
         let ev = g.expose_parameter(id(NodeKind::Exposure), "ev", PortType::Images).unwrap();
@@ -5652,17 +5645,16 @@ mod tests {
     fn membership_of_wave_7_kinds_follows_the_image_input() {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
-        let filter = g.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+        let filter = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         let cw = g.add_node(NodeKind::ColorWheels, [0.0, 0.0]);
         let cl = g.add_node(NodeKind::Clarity, [0.0, 0.0]);
         let loose = g.add_node(NodeKind::Clarity, [0.0, 0.0]);
         g.connect(src, filter, 0).unwrap();
-        g.connect(filter, cw, 0).unwrap();
+        g.connect_ports(filter, 0, cw, 0).unwrap();
         g.connect(cw, cl, 0).unwrap();
         let f = g.node_mut(filter).unwrap();
         f.set_param("measure", A, 0.0);
-        f.set_param("min", A, 0.0);
-        f.set_param("max", A, 800.0);
+        assert!(f.set_data(A, Some(NodeData::Ranges(vec![NamedRange::number("r", 0.0, 800.0)]))));
         let iso = |i: ImageId| {
             Some(CaptureInfo { iso: Some(if i == A { 400.0 } else { 3200.0 }), ..Default::default() })
         };

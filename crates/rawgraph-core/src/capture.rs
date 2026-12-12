@@ -1,5 +1,7 @@
 //! Capture metadata and the capture-derived exposure value.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 /// Exposure-relevant metadata of one capture. Every field may be missing.
@@ -165,7 +167,57 @@ pub(crate) fn name_key(path: &str) -> Option<String> {
     (!last.is_empty()).then(|| last.to_lowercase())
 }
 
-/// A numeric capture measure that a metadata filter can test.
+/// Choice lists of the filter keys (the option index is what a range stores).
+pub const FLAG_CHOICES: &[&str] = &["No flag", "Pick", "Reject"];
+pub const LABEL_CHOICES: &[&str] = &["No label", "Red", "Yellow", "Green", "Blue", "Purple"];
+pub const FILE_TYPE_CHOICES: &[&str] = &["RAW", "Rendered (JPEG, PNG, ...)"];
+pub const ORIENTATION_CHOICES: &[&str] = &["Landscape", "Portrait", "Square"];
+pub const EXPOSURE_MODE_CHOICES: &[&str] = &["Auto", "Manual", "Auto bracket"];
+pub const EXPOSURE_PROGRAM_CHOICES: &[&str] = &[
+    "Not defined",
+    "Manual",
+    "Normal program",
+    "Aperture priority",
+    "Shutter priority",
+    "Creative (slow)",
+    "Action (fast)",
+    "Portrait",
+    "Landscape",
+];
+pub const METERING_CHOICES: &[&str] = &["Unknown", "Average", "Center-weighted", "Spot", "Multi-spot", "Pattern / matrix", "Partial", "Other"];
+pub const WB_MODE_CHOICES: &[&str] = &["Auto", "Manual"];
+pub const GPS_CHOICES: &[&str] = &["Has GPS position", "No GPS position"];
+
+/// How the ranges of a filter key are edited and tested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyKind {
+    /// A number; a range is `min..=max`.
+    Number,
+    /// Text; the name of a range is the text to look for (case-insensitive "contains").
+    Text,
+    /// One of a fixed list; a range is a set of option indices.
+    Choice(&'static [&'static str]),
+    /// Capture date and time; a range is `from..=to` in Unix milliseconds (camera-local time), open ends allowed.
+    DateTime,
+    /// Minutes since midnight of the camera-local time; a range is `from..=to` in minutes and may wrap midnight.
+    TimeOfDay,
+}
+
+/// The value of a key for one image (see [`CaptureInfo::key_value`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeyValue<'a> {
+    Num(f32),
+    Text(Cow<'a, str>),
+    /// Index into the choice list of the key.
+    Choice(usize),
+    /// Unix milliseconds on the camera-local timeline.
+    Time(i64),
+    /// Minute of the day, 0..1440.
+    Minute(i64),
+}
+
+/// A capture key that a metadata filter can test. The discriminants are the stored `measure` choice
+/// index: only ever append.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Measure {
     Iso,
@@ -173,30 +225,183 @@ pub enum Measure {
     Aperture,
     Ev100,
     Flash,
-    /// Text measure: the keywords of the image (no number; see `keywords_contain_text`).
+    /// Text measure: the keywords of the image (see `keywords_contain_text`).
     Keyword,
+    /// Make and model.
+    Camera,
+    Lens,
+    /// Real focal length in millimetres.
+    FocalLength,
+    FocalLength35,
+    /// Exposure compensation in EV.
+    ExposureBias,
+    CaptureTime,
+    TimeOfDay,
+    Rating,
+    Flag,
+    ColourLabel,
+    FileType,
+    Orientation,
+    FileName,
+    Folder,
+    BodySerial,
+    LensSerial,
+    ExposureMode,
+    ExposureProgram,
+    MeteringMode,
+    WbMode,
+    AsShotKelvin,
+    Gps,
 }
 
 impl Measure {
+    /// Every key in stored order (`ALL[i] as usize == i`).
+    pub const ALL: [Measure; 28] = [
+        Measure::Iso,
+        Measure::ShutterSeconds,
+        Measure::Aperture,
+        Measure::Ev100,
+        Measure::Flash,
+        Measure::Keyword,
+        Measure::Camera,
+        Measure::Lens,
+        Measure::FocalLength,
+        Measure::FocalLength35,
+        Measure::ExposureBias,
+        Measure::CaptureTime,
+        Measure::TimeOfDay,
+        Measure::Rating,
+        Measure::Flag,
+        Measure::ColourLabel,
+        Measure::FileType,
+        Measure::Orientation,
+        Measure::FileName,
+        Measure::Folder,
+        Measure::BodySerial,
+        Measure::LensSerial,
+        Measure::ExposureMode,
+        Measure::ExposureProgram,
+        Measure::MeteringMode,
+        Measure::WbMode,
+        Measure::AsShotKelvin,
+        Measure::Gps,
+    ];
+
     /// Display labels, indexed like [`Measure::from_index`].
-    pub const LABELS: [&'static str; 6] = ["ISO", "Shutter time (s)", "Aperture (f)", "EV100", "Flash", "Keyword"];
+    pub const LABELS: [&'static str; 28] = [
+        "ISO",
+        "Shutter time (s)",
+        "Aperture (f)",
+        "EV100",
+        "Flash",
+        "Keyword",
+        "Camera",
+        "Lens",
+        "Focal length (mm)",
+        "Focal length (35 mm eq.)",
+        "Exposure compensation (EV)",
+        "Capture date / time",
+        "Time of day",
+        "Rating",
+        "Pick / reject flag",
+        "Colour label",
+        "File type (RAW / rendered)",
+        "Orientation",
+        "File name",
+        "Folder",
+        "Body serial number",
+        "Lens serial number",
+        "Exposure mode",
+        "Exposure program",
+        "Metering mode",
+        "White balance mode",
+        "As-shot white balance (K)",
+        "GPS position",
+    ];
+
+    /// The order the dropdown lists the keys in: camera, lens and exposure first, then time, library,
+    /// file and technical keys.
+    pub const DISPLAY_ORDER: [Measure; 28] = [
+        Measure::Camera,
+        Measure::Lens,
+        Measure::FocalLength,
+        Measure::FocalLength35,
+        Measure::Iso,
+        Measure::ShutterSeconds,
+        Measure::Aperture,
+        Measure::ExposureBias,
+        Measure::Ev100,
+        Measure::Flash,
+        Measure::ExposureProgram,
+        Measure::ExposureMode,
+        Measure::MeteringMode,
+        Measure::CaptureTime,
+        Measure::TimeOfDay,
+        Measure::Rating,
+        Measure::Flag,
+        Measure::ColourLabel,
+        Measure::Keyword,
+        Measure::FileName,
+        Measure::Folder,
+        Measure::FileType,
+        Measure::Orientation,
+        Measure::WbMode,
+        Measure::AsShotKelvin,
+        Measure::BodySerial,
+        Measure::LensSerial,
+        Measure::Gps,
+    ];
 
     pub fn from_index(i: usize) -> Option<Measure> {
-        match i {
-            0 => Some(Measure::Iso),
-            1 => Some(Measure::ShutterSeconds),
-            2 => Some(Measure::Aperture),
-            3 => Some(Measure::Ev100),
-            4 => Some(Measure::Flash),
-            5 => Some(Measure::Keyword),
-            _ => None,
+        Self::ALL.get(i).copied()
+    }
+
+    pub fn label(self) -> &'static str {
+        Self::LABELS[self as usize]
+    }
+
+    /// How the ranges of this key are edited and tested.
+    pub fn kind(self) -> KeyKind {
+        match self {
+            Measure::Iso
+            | Measure::ShutterSeconds
+            | Measure::Aperture
+            | Measure::Ev100
+            | Measure::Flash
+            | Measure::FocalLength
+            | Measure::FocalLength35
+            | Measure::ExposureBias
+            | Measure::Rating
+            | Measure::AsShotKelvin => KeyKind::Number,
+            Measure::Keyword | Measure::Camera | Measure::Lens | Measure::FileName | Measure::Folder | Measure::BodySerial | Measure::LensSerial => KeyKind::Text,
+            Measure::CaptureTime => KeyKind::DateTime,
+            Measure::TimeOfDay => KeyKind::TimeOfDay,
+            Measure::Flag => KeyKind::Choice(FLAG_CHOICES),
+            Measure::ColourLabel => KeyKind::Choice(LABEL_CHOICES),
+            Measure::FileType => KeyKind::Choice(FILE_TYPE_CHOICES),
+            Measure::Orientation => KeyKind::Choice(ORIENTATION_CHOICES),
+            Measure::ExposureMode => KeyKind::Choice(EXPOSURE_MODE_CHOICES),
+            Measure::ExposureProgram => KeyKind::Choice(EXPOSURE_PROGRAM_CHOICES),
+            Measure::MeteringMode => KeyKind::Choice(METERING_CHOICES),
+            Measure::WbMode => KeyKind::Choice(WB_MODE_CHOICES),
+            Measure::Gps => KeyKind::Choice(GPS_CHOICES),
         }
     }
 }
 
+fn text_value(s: Option<&str>) -> Option<KeyValue<'_>> {
+    s.map(|s| KeyValue::Text(Cow::Borrowed(s)))
+}
+
+/// File name of a path with `/` or `\` separators.
+fn file_name_of(path: &str) -> Option<&str> {
+    let last = path.rsplit(['/', '\\']).next().unwrap_or("");
+    (!last.is_empty()).then_some(last)
+}
+
 impl CaptureInfo {
-    /// Value of one measure; `None` when the capture does not record it.
-    /// Flash is 1.0 when fired, 0.0 when not fired.
+    /// Value of one numeric measure; `None` when the capture does not record it or the key is not a
+    /// number. Flash is 1.0 when fired, 0.0 when not fired.
     pub fn measure(&self, m: Measure) -> Option<f32> {
         match m {
             Measure::Iso => self.iso,
@@ -204,7 +409,84 @@ impl CaptureInfo {
             Measure::Aperture => self.aperture,
             Measure::Ev100 => self.ev100(),
             Measure::Flash => self.flash_fired.map(|f| if f { 1.0 } else { 0.0 }),
+            Measure::FocalLength => self.focal_mm,
+            Measure::FocalLength35 => self.focal_35mm,
+            Measure::ExposureBias => self.exposure_bias,
+            Measure::Rating => Some(f32::from(self.rating)),
+            Measure::AsShotKelvin => self.as_shot_kelvin,
+            _ => None,
+        }
+    }
+
+    /// Make and model as one text ("Canon EOS R5"; the make is left out when the model already holds it).
+    fn camera_name(&self) -> Option<String> {
+        let clean = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        match (clean(&self.make), clean(&self.model)) {
+            (Some(make), Some(model)) => Some(if model.to_lowercase().contains(&make.to_lowercase()) { model } else { format!("{make} {model}") }),
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            (None, None) => None,
+        }
+    }
+
+    /// 0 landscape, 1 portrait, 2 square from the stored size turned by the EXIF orientation.
+    fn orientation_class(&self) -> Option<usize> {
+        let (mut w, mut h) = (self.width?, self.height?);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        if matches!(self.orientation, Some(5..=8)) {
+            std::mem::swap(&mut w, &mut h);
+        }
+        Some(match w.cmp(&h) {
+            std::cmp::Ordering::Greater => 0,
+            std::cmp::Ordering::Less => 1,
+            std::cmp::Ordering::Equal => 2,
+        })
+    }
+
+    /// Value of any key for the filter; `None` when the capture does not record it. The Keyword key
+    /// has no single value (the keywords are tested by `keywords_contain_text`), so it gives `None` here.
+    pub fn key_value(&self, m: Measure) -> Option<KeyValue<'_>> {
+        let text = text_value;
+        match m {
+            Measure::Iso
+            | Measure::ShutterSeconds
+            | Measure::Aperture
+            | Measure::Ev100
+            | Measure::Flash
+            | Measure::FocalLength
+            | Measure::FocalLength35
+            | Measure::ExposureBias
+            | Measure::Rating
+            | Measure::AsShotKelvin => self.measure(m).map(KeyValue::Num),
             Measure::Keyword => None,
+            Measure::Camera => self.camera_name().map(|s| KeyValue::Text(Cow::Owned(s))),
+            Measure::Lens => text(self.lens.as_deref().filter(|s| !s.trim().is_empty())),
+            Measure::BodySerial => text(self.body_serial.as_deref().filter(|s| !s.trim().is_empty())),
+            Measure::LensSerial => text(self.lens_serial.as_deref().filter(|s| !s.trim().is_empty())),
+            Measure::FileName => text(self.path.as_deref().and_then(file_name_of)),
+            Measure::Folder => {
+                let path = self.path.as_deref()?;
+                let folder = &path[..path.rfind(['/', '\\'])?];
+                if folder.is_empty() {
+                    None
+                } else if folder.contains('\\') {
+                    Some(KeyValue::Text(Cow::Owned(folder.replace('\\', "/"))))
+                } else {
+                    Some(KeyValue::Text(Cow::Borrowed(folder)))
+                }
+            }
+            Measure::CaptureTime => self.captured_unix_ms.map(KeyValue::Time),
+            Measure::TimeOfDay => self.captured_unix_ms.map(|ms| KeyValue::Minute(ms.div_euclid(60_000).rem_euclid(1440))),
+            Measure::Flag => Some(KeyValue::Choice(usize::from(self.flag.min(2)))),
+            Measure::ColourLabel => Some(KeyValue::Choice(usize::from(self.color_label.min(5)))),
+            Measure::FileType => self.raw.map(|raw| KeyValue::Choice(usize::from(!raw))),
+            Measure::Orientation => self.orientation_class().map(KeyValue::Choice),
+            Measure::ExposureMode => self.exposure_mode.filter(|v| *v <= 2).map(|v| KeyValue::Choice(usize::from(v))),
+            Measure::ExposureProgram => self.exposure_program.filter(|v| *v <= 8).map(|v| KeyValue::Choice(usize::from(v))),
+            Measure::MeteringMode => self.metering_mode.map(|v| KeyValue::Choice(if v <= 6 { usize::from(v) } else { 7 })),
+            Measure::WbMode => self.wb_mode.filter(|v| *v <= 1).map(|v| KeyValue::Choice(usize::from(v))),
+            Measure::Gps => self.has_gps.map(|g| KeyValue::Choice(usize::from(!g))),
         }
     }
 
@@ -300,12 +582,133 @@ mod tests {
     fn measure_indices_match_the_labels() {
         for i in 0..Measure::LABELS.len() {
             assert!(Measure::from_index(i).is_some());
+            assert_eq!(Measure::ALL[i] as usize, i, "the stored index is the discriminant");
+            assert_eq!(Measure::from_index(i).unwrap().label(), Measure::LABELS[i]);
         }
         assert_eq!(Measure::from_index(0), Some(Measure::Iso));
         assert_eq!(Measure::from_index(4), Some(Measure::Flash));
         assert_eq!(Measure::from_index(5), Some(Measure::Keyword));
-        assert_eq!(Measure::from_index(6), None);
+        assert_eq!(Measure::from_index(Measure::LABELS.len()), None);
         assert_eq!(CaptureInfo { iso: Some(100.0), ..Default::default() }.measure(Measure::Keyword), None, "text measure has no number");
+        // Saved projects store these indices: the first six never move.
+        assert_eq!(
+            [Measure::Iso, Measure::ShutterSeconds, Measure::Aperture, Measure::Ev100, Measure::Flash, Measure::Keyword].map(|m| m as usize),
+            [0, 1, 2, 3, 4, 5]
+        );
+        let mut display: Vec<usize> = Measure::DISPLAY_ORDER.iter().map(|m| *m as usize).collect();
+        display.sort_unstable();
+        assert_eq!(display, (0..Measure::LABELS.len()).collect::<Vec<_>>(), "the dropdown order lists every key once");
+    }
+
+    fn local(y: i64, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
+        crate::metadata_edit::time_fix::text::from_civil(y, mo, d, h, mi, 0).unwrap()
+    }
+
+    #[test]
+    fn key_values_of_every_kind() {
+        let c = CaptureInfo {
+            make: Some("Canon".into()),
+            model: Some("Canon EOS R5".into()),
+            lens: Some("RF 24-70mm".into()),
+            focal_mm: Some(35.0),
+            focal_35mm: Some(35.0),
+            exposure_bias: Some(-0.7),
+            captured_unix_ms: Some(local(2024, 5, 1, 22, 30)),
+            rating: 4,
+            flag: 1,
+            color_label: 3,
+            raw: Some(true),
+            path: Some("D:\\Photos\\2024\\IMG_0001.CR3".into()),
+            body_serial: Some("B123".into()),
+            lens_serial: Some(" ".into()),
+            exposure_mode: Some(1),
+            exposure_program: Some(3),
+            metering_mode: Some(255),
+            wb_mode: Some(0),
+            as_shot_kelvin: Some(5200.0),
+            has_gps: Some(false),
+            ..Default::default()
+        };
+        let text = |m| match c.key_value(m) {
+            Some(KeyValue::Text(t)) => Some(t.into_owned()),
+            _ => None,
+        };
+        assert_eq!(text(Measure::Camera).as_deref(), Some("Canon EOS R5"), "the make is not repeated");
+        assert_eq!(text(Measure::Lens).as_deref(), Some("RF 24-70mm"));
+        assert_eq!(text(Measure::FileName).as_deref(), Some("IMG_0001.CR3"));
+        assert_eq!(text(Measure::Folder).as_deref(), Some("D:/Photos/2024"));
+        assert_eq!(text(Measure::BodySerial).as_deref(), Some("B123"));
+        assert_eq!(text(Measure::LensSerial), None, "a blank serial is missing");
+        assert_eq!(c.key_value(Measure::FocalLength), Some(KeyValue::Num(35.0)));
+        assert_eq!(c.key_value(Measure::ExposureBias), Some(KeyValue::Num(-0.7)));
+        assert_eq!(c.key_value(Measure::Rating), Some(KeyValue::Num(4.0)));
+        assert_eq!(c.key_value(Measure::AsShotKelvin), Some(KeyValue::Num(5200.0)));
+        assert_eq!(c.key_value(Measure::CaptureTime), Some(KeyValue::Time(local(2024, 5, 1, 22, 30))));
+        assert_eq!(c.key_value(Measure::TimeOfDay), Some(KeyValue::Minute(22 * 60 + 30)));
+        assert_eq!(c.key_value(Measure::Flag), Some(KeyValue::Choice(1)));
+        assert_eq!(c.key_value(Measure::ColourLabel), Some(KeyValue::Choice(3)));
+        assert_eq!(c.key_value(Measure::FileType), Some(KeyValue::Choice(0)));
+        assert_eq!(c.key_value(Measure::ExposureMode), Some(KeyValue::Choice(1)));
+        assert_eq!(c.key_value(Measure::ExposureProgram), Some(KeyValue::Choice(3)));
+        assert_eq!(c.key_value(Measure::MeteringMode), Some(KeyValue::Choice(7)), "255 is Other");
+        assert_eq!(c.key_value(Measure::WbMode), Some(KeyValue::Choice(0)));
+        assert_eq!(c.key_value(Measure::Gps), Some(KeyValue::Choice(1)), "read, none found: no GPS");
+        assert_eq!(c.key_value(Measure::Keyword), None);
+        // Nothing known: only the library state (rating / flag / label) always has a value.
+        let none = CaptureInfo::default();
+        for m in Measure::ALL {
+            let always = matches!(m, Measure::Rating | Measure::Flag | Measure::ColourLabel);
+            assert_eq!(none.key_value(m).is_some(), always, "{m:?}");
+        }
+        let rendered = CaptureInfo { raw: Some(false), ..Default::default() };
+        assert_eq!(rendered.key_value(Measure::FileType), Some(KeyValue::Choice(1)));
+    }
+
+    #[test]
+    fn time_of_day_uses_the_local_timeline_also_before_1970() {
+        let c = |ms| CaptureInfo { captured_unix_ms: Some(ms), ..Default::default() };
+        assert_eq!(c(0).key_value(Measure::TimeOfDay), Some(KeyValue::Minute(0)));
+        assert_eq!(c(-60_000).key_value(Measure::TimeOfDay), Some(KeyValue::Minute(1439)));
+        assert_eq!(c(local(2024, 2, 29, 0, 5)).key_value(Measure::TimeOfDay), Some(KeyValue::Minute(5)));
+    }
+
+    #[test]
+    fn orientation_comes_from_the_size_turned_by_the_exif_orientation() {
+        let o = |w, h, orientation| CaptureInfo { width: Some(w), height: Some(h), orientation, ..Default::default() }.key_value(Measure::Orientation);
+        assert_eq!(o(6000, 4000, None), Some(KeyValue::Choice(0)), "landscape");
+        assert_eq!(o(6000, 4000, Some(1)), Some(KeyValue::Choice(0)));
+        assert_eq!(o(6000, 4000, Some(6)), Some(KeyValue::Choice(1)), "EXIF 6 turns it into a portrait");
+        assert_eq!(o(6000, 4000, Some(8)), Some(KeyValue::Choice(1)));
+        assert_eq!(o(6000, 4000, Some(3)), Some(KeyValue::Choice(0)), "180 degrees keeps the shape");
+        assert_eq!(o(4000, 6000, Some(6)), Some(KeyValue::Choice(0)), "a stored portrait turned back");
+        assert_eq!(o(4000, 4000, Some(6)), Some(KeyValue::Choice(2)), "square");
+        assert_eq!(o(0, 4000, None), None);
+        assert_eq!(CaptureInfo::default().key_value(Measure::Orientation), None, "no size known");
+    }
+
+    #[test]
+    fn folder_and_file_name_of_unusual_paths() {
+        let f = |p: &str| CaptureInfo { path: Some(p.into()), ..Default::default() };
+        assert_eq!(f("/a/b/c.jpg").key_value(Measure::Folder), Some(KeyValue::Text("/a/b".into())));
+        assert_eq!(f("c.jpg").key_value(Measure::Folder), None, "no folder part");
+        assert_eq!(f("c.jpg").key_value(Measure::FileName), Some(KeyValue::Text("c.jpg".into())));
+        assert_eq!(f("/a/b/").key_value(Measure::FileName), None);
+        assert_eq!(CaptureInfo::default().key_value(Measure::FileName), None);
+    }
+
+    #[test]
+    fn key_kinds_cover_the_classification() {
+        assert_eq!(Measure::Iso.kind(), KeyKind::Number);
+        assert_eq!(Measure::Camera.kind(), KeyKind::Text);
+        assert_eq!(Measure::Keyword.kind(), KeyKind::Text);
+        assert_eq!(Measure::CaptureTime.kind(), KeyKind::DateTime);
+        assert_eq!(Measure::TimeOfDay.kind(), KeyKind::TimeOfDay);
+        assert_eq!(Measure::Flag.kind(), KeyKind::Choice(FLAG_CHOICES));
+        for m in Measure::ALL {
+            if let KeyKind::Choice(options) = m.kind() {
+                assert!(options.len() >= 2 && options.len() <= usize::from(crate::graph::MAX_CHOICE_INDEX) + 1, "{m:?}");
+            }
+        }
     }
 
     #[test]

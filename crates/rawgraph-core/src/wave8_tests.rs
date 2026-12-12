@@ -356,12 +356,10 @@ fn merge_collision_images_without_a_path_never_collide() {
     let lib = Lib::new(&[(1, None, None), (2, None, None), (3, Some("/x/A.jpg"), None), (4, Some("/y/a.JPG"), None)]);
     let mut g = Graph::new();
     let all = source_in(&mut g, None, true);
-    let flt = g.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
-    g.connect(all, flt, 0).unwrap();
-    g.node_mut(flt).unwrap().set_param("missing", id(0), 1.0);
+    let all2 = source_in(&mut g, None, true);
     let m = g.add_node(NodeKind::Merge, [0.0, 0.0]);
     g.connect(all, m, 0).unwrap();
-    g.connect(flt, m, 1).unwrap();
+    g.connect(all2, m, 1).unwrap();
     for option in [0.0, 1.0, 2.0] {
         set_collision(&mut g, m, option);
         assert_eq!(lib.members(&g, m, 0), vec![1, 2, 3, 4], "option {option}");
@@ -443,11 +441,10 @@ fn iso_lib() -> Lib {
 }
 
 fn filter_between(g: &mut Graph, input: NodeId, min: f32, max: f32) -> NodeId {
-    let f = g.add_node(NodeKind::MetadataFilter, [0.0, 0.0]);
+    // One ISO range: its output (port 0) carries what the old Metadata Filter kept.
+    let f = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
     g.connect(input, f, 0).unwrap();
-    let n = g.node_mut(f).unwrap();
-    n.set_param("min", id(0), min);
-    n.set_param("max", id(0), max);
+    assert!(g.node_mut(f).unwrap().set_data(id(0), Some(NodeData::Ranges(vec![NamedRange::number("r", min, max)]))));
     f
 }
 
@@ -472,23 +469,21 @@ fn members_order_for_every_node_type() {
     // Filter keeps the input order, not the numeric order of the values.
     let f = filter_between(&mut g, exp, 100.0, 800.0);
     assert_eq!(lib.members(&g, f, 0), vec![1, 2, 3, 5, 6]);
-    g.node_mut(f).unwrap().set_param("invert", id(0), 1.0);
-    assert_eq!(lib.members(&g, f, 0), Vec::<u64>::new(), "all present values are inside; missing is excluded");
-    g.node_mut(f).unwrap().set_param("invert", id(0), 0.0);
+    assert_eq!(lib.members(&g, f, SPLIT_UNMATCHED_PORT), vec![4], "the image without ISO is unmatched");
 
     // Split: each port keeps the order.
     let sp = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
     g.connect(f, sp, 0).unwrap();
     let ranges = vec![
-        NamedRange { name: "low".into(), min: 0.0, max: 200.0 },
-        NamedRange { name: "mid".into(), min: 201.0, max: 500.0 },
+        NamedRange::number("low", 0.0, 200.0),
+        NamedRange::number("mid", 201.0, 500.0),
     ];
     assert!(g.node_mut(sp).unwrap().set_data(id(0), Some(NodeData::Ranges(ranges))));
     assert_eq!(lib.members(&g, sp, 0), vec![2, 5, 6]);
     assert_eq!(lib.members(&g, sp, 1), vec![3]);
     assert_eq!(lib.members(&g, sp, 2), Vec::<u64>::new());
     assert_eq!(lib.members(&g, sp, SPLIT_UNMATCHED_PORT), vec![1]);
-    assert_eq!(lib.members(&g, sp, 7), Vec::<u64>::new(), "no such port");
+    assert_eq!(lib.members(&g, sp, 13), Vec::<u64>::new(), "no such port");
 
     // Merge: port order, then input order; ids already listed are skipped.
     let m = g.add_node(NodeKind::Merge, [0.0, 0.0]);
@@ -537,7 +532,7 @@ fn contains_and_members_agree_across_a_busy_graph() {
     g.connect(f, sp, 0).unwrap();
     g.node_mut(sp)
         .unwrap()
-        .set_data(id(0), Some(NodeData::Ranges(vec![NamedRange { name: "x".into(), min: 0.0, max: 300.0 }])));
+        .set_data(id(0), Some(NodeData::Ranges(vec![NamedRange::number("x", 0.0, 300.0)])));
     let m = g.add_node(NodeKind::Merge, [0.0, 0.0]);
     g.connect_ports(sp, 0, m, 0).unwrap();
     g.connect(all, m, 1).unwrap();
@@ -1071,7 +1066,7 @@ fn lens_auto_usable_needs_an_uncropped_path_to_a_source() {
         vec![],
         vec![NodeKind::Develop],
         vec![NodeKind::Exposure, NodeKind::HueSaturation, NodeKind::Blur],
-        vec![NodeKind::MetadataFilter, NodeKind::MetadataSplit, NodeKind::Merge],
+        vec![NodeKind::MetadataSplit, NodeKind::Merge],
         vec![NodeKind::Sharpen, NodeKind::Clarity, NodeKind::PointCurve],
     ] {
         let (g, lens) = lens_chain(&chain);
@@ -1616,11 +1611,14 @@ fn version_3_fixture_round_trips_and_routes_images() {
     let brush = find(NodeKind::Draw);
     assert!(matches!(brush.data(a), Some(NodeData::Strokes(s)) if s.len() == 1 && s[0].points.len() == 2));
     assert!(brush.data(b).is_none());
-    let split = find(NodeKind::MetadataSplit);
+    let split = g.node(NodeId(6)).unwrap();
+    assert_eq!(split.kind, NodeKind::MetadataSplit);
     assert!(matches!(split.data(a), Some(NodeData::Ranges(r)) if r.len() == 2 && r[1].name == "high"));
-    let filt = find(NodeKind::MetadataFilter);
-    assert_eq!(filt.mode, Mode::Individual);
-    assert_eq!((filt.param("min", a), filt.param("min", b), filt.toggle("invert", b)), (100.0, 200.0, true));
+    // Node 5 was a Metadata Filter: it is a one-range filter now, with its per-image values as per-image ranges.
+    let filt = g.node(NodeId(5)).unwrap();
+    assert_eq!((filt.kind, filt.mode), (NodeKind::MetadataSplit, Mode::Individual));
+    assert!(matches!(filt.data(a), Some(NodeData::Ranges(r)) if r.len() == 1 && r[0].min == 100.0 && r[0].max == 1_000_000.0));
+    assert!(matches!(filt.data(b), Some(NodeData::Ranges(r)) if r.len() == 1 && r[0].min == 200.0));
     // New settings read as their defaults.
     let src = find(NodeKind::Source);
     assert!(src.data(a).is_none());
@@ -1631,9 +1629,9 @@ fn version_3_fixture_round_trips_and_routes_images() {
     let caps = |i: ImageId| Some(CaptureInfo { iso: Some(i.0 as f32 * 100.0), ..Default::default() });
     let out = find(NodeKind::Output).id;
     let reached: Vec<u64> = (1..=8).filter(|i| g.contains(out, id(*i), &caps)).collect();
-    // ISO 100 * n. Image 2 is turned away by its own inverted filter values, images 5 and up fall into
-    // the second range, whose port is not wired to the merge.
-    assert_eq!(reached, vec![1, 3, 4]);
+    // ISO 100 * n. The per-image Invert of image 2 cannot be kept by the merged filter (migration note), so it
+    // passes now; images 5 and up fall into the second range, whose port is not wired to the merge.
+    assert_eq!(reached, vec![1, 2, 3, 4]);
     let src_id = src.id;
     assert!((1..=8).all(|i| g.contains(src_id, id(i), &caps)));
 
@@ -1849,8 +1847,8 @@ fn members_of_four_thousand_images_through_ten_nodes_is_fast() {
     g.node_mut(split).unwrap().set_data(
         id(0),
         Some(NodeData::Ranges(vec![
-            NamedRange { name: "low".into(), min: 0.0, max: 1500.0 },
-            NamedRange { name: "high".into(), min: 1501.0, max: 5000.0 },
+            NamedRange::number("low", 0.0, 1500.0),
+            NamedRange::number("high", 1501.0, 5000.0),
         ])),
     );
     let merge = g.add_node(NodeKind::Merge, [0.0, 0.0]); // 5

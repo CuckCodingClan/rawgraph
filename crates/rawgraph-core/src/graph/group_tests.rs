@@ -194,7 +194,7 @@ fn boundary_ports_for_fan_in_fan_out_control_inputs_and_split_outputs() {
     // Labels are unique and readable.
     let labels: BTreeSet<&str> = d.inputs.iter().map(|p| p.label.as_str()).collect();
     assert_eq!(labels.len(), 4);
-    assert!(d.outputs.iter().any(|p| p.label.starts_with("Split by Metadata")));
+    assert!(d.outputs.iter().any(|p| p.label.starts_with("Metadata Filter")));
     // Everything crossing has a port: the structure is valid and ungrouping gives the original back.
     g.check_groups().unwrap();
     g.ungroup(grp).unwrap();
