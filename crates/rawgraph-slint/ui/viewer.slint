@@ -2,6 +2,7 @@ import { Theme } from "types.slint";
 import { Icons, IconButton } from "widgets.slint";
 import { CropOverlay, CropState, BrushState, BrushCursor, HandlesState, HandlesOverlay, ViewerState } from "viewer_overlay.slint";
 import { RefRectOverlay, TimelapseState } from "timelapse.slint";
+import { SpotOverlay, SpotState } from "spot.slint";
 
 // Rules that live in Rust (src/viewer.rs). Scales are logical px per photo pixel.
 export global ViewerLogic {
@@ -154,6 +155,10 @@ export component Viewer inherits Rectangle {
     property <bool> brush-alt;
     // Pointer position for the active tool: x, y, then the rectangle the photo is drawn in, then the picture size.
     function tool-event(kind: int) {
+        if SpotState.active {
+            SpotState.drag(kind, ta.mouse-x / 1px, ta.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px);
+            return;
+        }
         if BrushState.active {
             BrushState.drag(kind, ta.mouse-x / 1px, ta.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px);
             return;
@@ -245,6 +250,10 @@ export component Viewer inherits Rectangle {
             if (BrushState.active && BrushState.key(event.text)) {
                 return accept;
             }
+            // Spot Removal tool: [ ] size, Delete / Backspace removes the selected spot.
+            if (SpotState.active && SpotState.key(event.text)) {
+                return accept;
+            }
             // Timelapse node selected: K sets / toggles a keyframe, Shift+K removes it, Ctrl+Up / Down step through them.
             if (TimelapseState.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, event.modifiers.shift)) {
                 return accept;
@@ -317,7 +326,7 @@ export component Viewer inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: ViewerState.wb-armed || BrushState.active ? MouseCursor.crosshair : HandlesState.hot >= 0 ? MouseCursor.pointer : TimelapseState.rect-edit ? (TimelapseState.rect-hot >= 0 ? root.tool-cursor(TimelapseState.rect-hot) : MouseCursor.crosshair) : CropState.active && CropState.hot >= 0 ? root.tool-cursor(CropState.hot) : self.pressed && root.dragged ? MouseCursor.grabbing : root.fitted ? MouseCursor.default : MouseCursor.grab;
+        mouse-cursor: ViewerState.wb-armed || BrushState.active || SpotState.active ? MouseCursor.crosshair : HandlesState.hot >= 0 ? MouseCursor.pointer : TimelapseState.rect-edit ? (TimelapseState.rect-hot >= 0 ? root.tool-cursor(TimelapseState.rect-hot) : MouseCursor.crosshair) : CropState.active && CropState.hot >= 0 ? root.tool-cursor(CropState.hot) : self.pressed && root.dragged ? MouseCursor.grabbing : root.fitted ? MouseCursor.default : MouseCursor.grab;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
                 root.start-x = root.eff-pan-x;
@@ -340,6 +349,11 @@ export component Viewer inherits Rectangle {
                     root.tool-drag = true;
                     root.dragged = true;
                     root.brush-alt = event.modifiers.alt;
+                }
+                // The spot tool takes every left press on the photo (add / move) and the right press (remove).
+                if (event.button == PointerEventButton.left || event.button == PointerEventButton.right) && !root.wb-down && !root.tool-drag && SpotState.active && !event.modifiers.control && SpotState.grab(self.mouse-x / 1px, self.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px, event.button == PointerEventButton.right) {
+                    root.tool-drag = true;
+                    root.dragged = true;
                 }
                 // Handles of a Gradient / Vignette / Motion Blur node take a press on a knob.
                 if event.button == PointerEventButton.left && !root.wb-down && !root.tool-drag && HandlesState.points.length > 0 && HandlesState.grab(self.mouse-x / 1px, self.mouse-y / 1px, root.img-x / 1px, root.img-y / 1px, root.img-w / 1px, root.img-h / 1px) {
@@ -647,6 +661,16 @@ export component Viewer inherits Rectangle {
         ph: root.ph;
     }
     HandlesOverlay {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        ix: root.img-x;
+        iy: root.img-y;
+        iw: root.img-w;
+        ih: root.img-h;
+    }
+    SpotOverlay {
         x: 0px;
         y: 0px;
         width: root.width;

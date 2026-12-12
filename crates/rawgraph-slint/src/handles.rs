@@ -487,6 +487,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
                 push(&ui, &c.app);
                 // The brush works in the frame of the picture shown (known now).
                 crate::brush::refresh(&ui, &c.app);
+                crate::spot::refresh(&ui, &c.app);
             }
         }
     });

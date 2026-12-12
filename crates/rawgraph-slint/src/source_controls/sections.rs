@@ -447,7 +447,7 @@ fn lens_note(g: &Graph, n: &Node, id: NodeId, image: ImageId) -> (String, bool) 
 
 /// Replaces `rows` in `current` in place when the number of rows is the same (a slider that is
 /// being dragged lives in a row and must not be rebuilt); otherwise a new model is returned.
-fn put<T: Clone + PartialEq + 'static>(current: ModelRc<T>, rows: Vec<T>) -> Option<ModelRc<T>> {
+pub(crate) fn put<T: Clone + PartialEq + 'static>(current: ModelRc<T>, rows: Vec<T>) -> Option<ModelRc<T>> {
     if current.row_count() != rows.len() {
         return Some(ModelRc::new(VecModel::from(rows)));
     }
@@ -595,6 +595,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         None => s.set_draw_shown(false),
     }
     crate::brush::refresh(ui, app);
+    crate::spot::refresh(ui, app);
 
     match sel.filter(|(_, n, _, image)| n.kind == NodeKind::Exposure && n.choice("ev_mode", *image) == 1).and_then(|(g, n, id, image)| capture_view(app, g, n, id, image)) {
         Some(v) => {

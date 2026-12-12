@@ -107,6 +107,27 @@ mod tests {
     }
 
     #[test]
+    fn node_stores_spots_per_image_and_round_trips_in_the_graph() {
+        use crate::graph::{Graph, ImageId, Mode, NodeData, NodeKind};
+        let (a, b) = (ImageId(1), ImageId(2));
+        let mut g = Graph::new();
+        let id = g.add_node(NodeKind::SpotRemoval, [0.0; 2]);
+        assert_eq!(g.node(id).unwrap().mode, Mode::Individual);
+        let n = g.node_mut(id).unwrap();
+        assert!(n.set_data(a, Some(NodeData::Spots(vec![spot()]))));
+        assert!(n.data(a).is_some() && n.data(b).is_none(), "per image");
+        // Out-of-range values are clamped on the way in; non-finite ones refused.
+        assert!(n.set_data(b, Some(NodeData::Spots(vec![Spot { radius: 9.0, ..spot() }]))));
+        assert!(matches!(n.data(b), Some(NodeData::Spots(v)) if v[0].radius <= SPOT_RADIUS_MAX));
+        assert!(!n.set_data(b, Some(NodeData::Spots(vec![Spot { opacity: f32::NAN, ..spot() }]))));
+        // Another kind refuses spots, and Spot Removal refuses other data.
+        let other = g.add_node(NodeKind::Draw, [0.0; 2]);
+        assert!(!g.node_mut(other).unwrap().set_data(a, Some(NodeData::Spots(vec![spot()]))));
+        assert!(!g.node_mut(id).unwrap().set_data(a, Some(NodeData::Strokes(Vec::new()))));
+        assert_eq!(Graph::from_json(&g.to_json()), Ok(g));
+    }
+
+    #[test]
     fn serde_round_trip() {
         let v = vec![spot(), Spot { mode: SpotMode::Clone, ..spot() }];
         let json = serde_json::to_string(&v).unwrap();

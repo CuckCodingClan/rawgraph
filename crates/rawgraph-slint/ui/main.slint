@@ -8,6 +8,7 @@ import { ProjectManager, ProjectsState } from "projects.slint";
 import { Controls, ControlsState } from "controls.slint";
 import { DropdownLogic } from "dropdown.slint";
 import { Viewer, ViewerLogic } from "viewer.slint";
+import { SpotState, SpotShape } from "spot.slint";
 import { CropState, BrushState, HandlesState, HandlePoint, ViewerState } from "viewer_overlay.slint";
 import { ScopesPanel, ScopesState } from "scopes.slint";
 import { ScopeSlot, ReadoutSpan } from "scope_parts.slint";
@@ -42,6 +43,7 @@ import { FileCmdsState, ScanReportWindow, ClearThumbsDialog } from "file_cmds.sl
 export { FileCmdsState }
 
 export { MetaNodeState, MetaEditRow, MetaCamRow }
+export { SpotState, SpotShape }
 export { ViewerState, FeedMonitor, TitleState, WorkspaceState, MenuRow, BrushState, HandlesState, HandlePoint, WorkspaceRow, ScopesWindow, ViewerWindow, TopMenu, TopMenuItem, StatusState, SettingsState, ShortcutsState, ShortcutRow, AboutState, AboutField, ProjectRow, ProjectsState, ViewerLogic, CropState, GraphState, DropdownLogic, ScopesState, ScopeSlot, ReadoutSpan, MetadataState, MetaRow, KeywordsState, KeywordRow, EditorState, EditorLogic, CurvePt, PickerState, GradStop, CaptureState, VcamState, ControlsState, GalleryState, KwItem, ExportUi, ReportLine, ExportNodesState, ExportRow, XmpUi, RelinkUi, RecoveryUi, UnfinishedUi, HistoryUi, LibRow, RecoveryRow, HistoryRow, RenameUi, RenameRow, TimelapseState, TlLegend, TlTick, TlBand, TlKey, TimelineState, TmCell, TmGap, TmKey, TmTick }
 
 // Heights of the right column's panels (filled by `distribute-right`) and of the left column's (`split-left`);
