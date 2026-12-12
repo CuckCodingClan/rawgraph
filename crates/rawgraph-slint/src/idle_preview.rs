@@ -250,6 +250,11 @@ impl IdlePreview {
         self.jobs.load(Ordering::Acquire) == 0
     }
 
+    /// (warmed pictures, their bytes): `RAWGRAPH_DEBUG_MEM`.
+    pub fn stats(&self) -> (usize, usize) {
+        self.store.lock().map_or((0, 0), |s| (s.entries.len(), s.entries.iter().map(|e| e.pixels.bytes()).sum()))
+    }
+
     /// The warmed picture of `image` for `key`, if there is one (called on the UI thread).
     pub fn get(&self, key: &Key, image: ImageId) -> Option<Arc<Pixels>> {
         self.store.lock().ok()?.get(key, image)

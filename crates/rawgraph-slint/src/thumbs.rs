@@ -108,6 +108,14 @@ pub fn has_tile(id: u64) -> bool {
     TILES.with(|tiles| tiles.borrow().contains_key(&id))
 }
 
+/// (retained gallery tiles, their bytes): `RAWGRAPH_DEBUG_MEM`. UI thread only.
+pub fn tile_stats() -> (usize, usize) {
+    TILES.with(|tiles| {
+        let tiles = tiles.borrow();
+        (tiles.len(), tiles.values().map(|t| t.2.len()).sum())
+    })
+}
+
 /// Keep an edited render (made for graph signature `sig`) as the tile of `id`.
 pub fn edited_tile_image(id: u64, sig: u64, rgba: &Rgba) -> slint::Image {
     EDITED.with(|e| { e.borrow_mut().insert(id, sig); });
@@ -299,6 +307,11 @@ impl Pool {
         s.epoch += 1;
         s.sched.replace(jobs);
         self.shared.wake.notify_all();
+    }
+
+    /// Jobs waiting for a worker (`RAWGRAPH_DEBUG_MEM`).
+    pub fn queued(&self) -> usize {
+        lock(&self.shared).sched.pending.len()
     }
 
     /// The rows on screen changed: waiting jobs are re-prioritised.

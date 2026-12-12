@@ -71,6 +71,11 @@ impl LruBytes {
         self.map.clear();
         self.used = 0;
     }
+
+    /// (entries, bytes held, byte budget).
+    fn stats(&self) -> (usize, usize, usize) {
+        (self.map.len(), self.used, self.budget)
+    }
 }
 
 /// Separate provider identity and evaluator cache for the small first render.
@@ -250,6 +255,11 @@ impl Provider {
     /// Long edge the proxies are decoded to (Settings > Preview size).
     pub fn preview_size(&self) -> u32 {
         self.preview.load(Ordering::Relaxed)
+    }
+
+    /// (decoded proxies in memory, their bytes, the byte budget): `RAWGRAPH_DEBUG_MEM`.
+    pub fn cache_stats(&self) -> (usize, usize, usize) {
+        self.cache.lock().map_or((0, 0, 0), |c| c.stats())
     }
 
     /// Changes the proxy size (snapped to [`PREVIEW_SIZES`]). A real change drops the decoded proxies

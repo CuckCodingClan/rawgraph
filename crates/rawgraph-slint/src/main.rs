@@ -56,6 +56,7 @@ mod layout;
 mod live_save;
 mod main_window;
 mod menu;
+mod mem_diag;
 mod mem_guard;
 mod open_path;
 mod metadata;
@@ -863,6 +864,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let path = app::library_path(bench::data_dir(&bench_args, data_dir));
+    // RAWGRAPH_DEBUG_MEM=1: a memory line every 2 s on stderr and in mem.log next to the library (src/mem_diag.rs).
+    mem_diag::start(path.with_file_name("mem.log"));
     splash.stage(splash::Stage::Library);
     let library = Library::open(&path).map_err(|e| format!("Project library unavailable ({}): {e}", path.display()))?;
     // GPU first: our own wgpu device shared with Slint (femtovg-wgpu renderer) and rawgraph-gpu.
@@ -1484,6 +1487,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
                 refresh_thumbs(&ui, c);
                 statusbar::tick(&ui, c);
+                if mem_diag::active() {
+                    mem_diag::publish(c);
+                }
             }
         }
     });
