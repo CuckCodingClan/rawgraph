@@ -153,7 +153,7 @@ mod tests {
         let r_lens = 1.0 / 1.6;
         let expect = (1.0 + 0.02 * 1.8 * r_lens / d.powi(2) + (-0.03) * (1.8 * r_lens).powi(2) / d.powi(3) + 0.01 * (1.8 * r_lens).powi(3) / d.powi(4)) - 1.0;
         assert!(close(f(apsc, 1.0) - 1.0, expect));
-        assert!(f(full, 1.0) != f(apsc, 1.0));
+        assert!((f(full, 1.0) - f(apsc, 1.0)).abs() > 1e-6);
     }
 
     #[test]
@@ -181,7 +181,7 @@ mod tests {
         let p = profile(&lens, 1.0, 50.0, Some(4.0));
         let q2 = 1.5f64.hypot(1.0).powi(2);
         assert!(close(p.distortion.expect("distortion")[2], 0.1 * q2));
-        assert_eq!(p.tca.expect("tca")[0][0], 1.001);
+        assert!(close(p.tca.expect("tca")[0][0], 1.001));
         assert_eq!(p.vignette, Some([-0.5, 0.2, -0.1]));
         assert!(profile(&lens, 1.0, 50.0, None).vignette.is_none(), "no aperture, no vignetting");
         // Crop 1.5 body: the lens radius at the corner is 1 / 1.5 of the calibrated corner.

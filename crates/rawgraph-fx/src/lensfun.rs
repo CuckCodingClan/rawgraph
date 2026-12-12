@@ -157,7 +157,7 @@ mod tests {
         // f = 1 + 0.1 rho^2: the corner samples from 1.1 x its radius, outside the picture: transparent.
         let img = flat(40, 30, 0.5);
         let out = lensfun_warp(&img, Some([1.0, 0.0, 0.1, 0.0, 0.0]), None, 1.0);
-        assert_eq!(out.data()[3], 0.0, "the corner has no source");
+        assert!(out.data()[3].abs() < 1e-9, "the corner has no source");
         let mid = (15 * 40 + 20) * 4;
         assert!((out.data()[mid] - 0.5).abs() < 1e-5 && out.data()[mid + 3] > 0.99);
         // Barrel correction `f < 1` samples inside: the whole picture stays opaque.
@@ -179,7 +179,8 @@ mod tests {
         let out = lensfun_warp(&img, None, Some([[1.1, 0.0, 0.0], [1.0, 0.0, 0.0]]), 1.0);
         let row = 15 * w as usize;
         let px = |x: usize| &out.data()[(row + x) * 4..(row + x) * 4 + 4];
-        // x = 28: red looks at 20 + 8 * 1.1 = 28.8 -> still dark; x = 29: 29.9..: edge. Green is unchanged.
+        // Pixel centre x = 28 (dx 8.5): red samples at 20 + 8.5 * 1.1 = 29.35, still left of the edge (30);
+        // x = 29 (dx 9.5): 30.45, past it. Green and blue are unchanged.
         assert!(px(28)[0] < 0.2 && px(29)[0] > 0.4, "{:?} {:?}", px(28), px(29));
         assert!(px(29)[1] < 0.2 && px(29)[2] < 0.2, "green and blue keep the edge at 30");
     }

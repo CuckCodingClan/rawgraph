@@ -50,10 +50,12 @@ impl LensfunResult {
 /// Key of the lookup memo: everything `resolve` reads, floats as bits.
 type Key = (Option<String>, Option<String>, Option<String>, Option<u32>, Option<u32>);
 
+type Memo = Mutex<HashMap<Key, LensfunResult>>;
+
 /// [`resolve`] with a memo: the Lens Correction node asks on every evaluation, and the fuzzy lookup
 /// splits several hundred names. The memo is bounded (cleared when it grows past 256 entries).
 pub fn resolve_cached(info: &CaptureInfo) -> LensfunResult {
-    static MEMO: OnceLock<Mutex<HashMap<Key, LensfunResult>>> = OnceLock::new();
+    static MEMO: OnceLock<Memo> = OnceLock::new();
     let key: Key = (info.make.clone(), info.model.clone(), info.lens.clone(), info.focal_mm.map(f32::to_bits), info.aperture.map(f32::to_bits));
     let memo = MEMO.get_or_init(Mutex::default);
     if let Some(hit) = memo.lock().ok().and_then(|m| m.get(&key).cloned()) {
