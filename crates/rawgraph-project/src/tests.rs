@@ -883,7 +883,8 @@ fn a_project_with_an_old_mask_graph_opens_migrated_and_saves_format_3() {
     }
     let mut p = Project::load(&file).unwrap();
     assert!(p.graph.nodes().any(|n| n.kind == NodeKind::Draw) && !p.graph.nodes().any(|n| n.kind.label() == "Brush Mask"));
-    assert!(p.migration_notes().is_empty());
+    // The fixture's only notes are about its old Metadata Filter (node 5), now the merged filter.
+    assert!(!p.migration_notes().is_empty() && p.migration_notes().iter().all(|n| n.starts_with("Node 5")), "{:?}", p.migration_notes());
     let out = t.path("new.rawgraph");
     p.commit(&out, "migrated").unwrap();
     let conn = rusqlite::Connection::open(&out).unwrap();

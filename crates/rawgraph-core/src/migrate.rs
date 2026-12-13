@@ -56,7 +56,15 @@ fn kind_of(node: &Obj) -> Option<&str> { node.get("kind")?.as_str() }
 
 fn set_kind(node: &mut Obj, kind: &str) { node.insert("kind".into(), json!(kind)); }
 
-fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
+/// Graph / sub-graph formats that first had the Lightroom Sharpen scales and the merged Metadata Filter: the two
+/// steps are not idempotent (they rescale values and move ports), so they run only for files older than that.
+const SHARPEN_GRAPH_FORMAT: u64 = 9;
+const SHARPEN_SUBGRAPH_FORMAT: u64 = 8;
+const FILTER_GRAPH_FORMAT: u64 = 10;
+const FILTER_SUBGRAPH_FORMAT: u64 = 9;
+
+/// `from`: the format the document had when loading started; `sub`: a sub-graph document.
+fn catalog_step(obj: &mut Obj, current: u32, from: u64, sub: bool) -> Vec<String> {
     fn convert(value: &mut Value, fallback_id: &str, notes: &mut Vec<String>) {
         let Some(node) = value.as_object_mut() else { return };
         if kind_of(node) != Some("ToneCurve") { return; }
@@ -75,11 +83,15 @@ fn catalog_step(obj: &mut Obj, current: u32) -> Vec<String> {
     notes.extend(catalog_exposure(obj));
     notes.extend(catalog_colour(obj));
     notes.extend(catalog_white_balance(obj));
-    notes.extend(catalog_sharpen(obj));
+    if from < if sub { SHARPEN_SUBGRAPH_FORMAT } else { SHARPEN_GRAPH_FORMAT } {
+        notes.extend(catalog_sharpen(obj));
+    }
     notes.extend(catalog_source(obj));
     notes.extend(catalog_vignette_grain(obj));
     notes.extend(catalog_metadata(obj));
-    notes.extend(catalog_metadata_filter(obj));
+    if from < if sub { FILTER_SUBGRAPH_FORMAT } else { FILTER_GRAPH_FORMAT } {
+        notes.extend(catalog_metadata_filter(obj));
+    }
     obj.insert("format_version".into(), json!(current));
     notes
 }
@@ -2414,7 +2426,7 @@ pub(crate) fn migrate_graph(root: &mut Value) -> Result<Vec<String>, GraphError>
     if version >= MASK_FREE_GRAPH_FORMAT {
         groups_step(obj, version, GROUPS_GRAPH_FORMAT, GROUPS_GRAPH_FORMAT as u32);
         if version < u64::from(GRAPH_FORMAT_VERSION) {
-            tone_notes.extend(catalog_step(obj, GRAPH_FORMAT_VERSION));
+            tone_notes.extend(catalog_step(obj, GRAPH_FORMAT_VERSION, version, false));
         } else {
             // Format 7 files written while Vignette and Grain were still node kinds.
             tone_notes.extend(catalog_vignette_grain(obj));
@@ -2442,7 +2454,7 @@ pub(crate) fn migrate_graph(root: &mut Value) -> Result<Vec<String>, GraphError>
     obj.insert("next_id".into(), json!(w.next_id));
     obj.insert("format_version".into(), json!(GROUPS_GRAPH_FORMAT));
     tone_notes.extend(w.notes);
-    tone_notes.extend(catalog_step(obj, GRAPH_FORMAT_VERSION));
+    tone_notes.extend(catalog_step(obj, GRAPH_FORMAT_VERSION, version, false));
     Ok(tone_notes)
 }
 
@@ -2462,7 +2474,7 @@ pub(crate) fn migrate_subgraph(root: &mut Value) -> Result<Vec<String>, GraphErr
     if version >= MASK_FREE_SUBGRAPH_FORMAT {
         groups_step(obj, version, GROUPS_SUBGRAPH_FORMAT, GROUPS_SUBGRAPH_FORMAT as u32);
         if version < u64::from(SUBGRAPH_FORMAT_VERSION) {
-            tone_notes.extend(catalog_step(obj, SUBGRAPH_FORMAT_VERSION));
+            tone_notes.extend(catalog_step(obj, SUBGRAPH_FORMAT_VERSION, version, true));
         } else {
             tone_notes.extend(catalog_vignette_grain(obj));
         }
@@ -2499,6 +2511,6 @@ pub(crate) fn migrate_subgraph(root: &mut Value) -> Result<Vec<String>, GraphErr
     obj.insert("edges".into(), edges_json(&w.edges, &|i| index.get(&i).copied().unwrap_or(0)));
     obj.insert("format_version".into(), json!(GROUPS_SUBGRAPH_FORMAT));
     tone_notes.extend(w.notes);
-    tone_notes.extend(catalog_step(obj, SUBGRAPH_FORMAT_VERSION));
+    tone_notes.extend(catalog_step(obj, SUBGRAPH_FORMAT_VERSION, version, true));
     Ok(tone_notes)
 }

@@ -4414,7 +4414,7 @@ mod tests {
         assert_eq!(kept(&g, f, &capture), vec![1], "fired only");
         assert!(g.node_mut(f).unwrap().set_data(A, Some(NodeData::Ranges(vec![NamedRange::number("off", 0.0, 0.0)]))));
         assert_eq!(kept(&g, f, &capture), vec![2], "not fired only");
-        assert_eq!(port_members(&g, f, SPLIT_UNMATCHED_PORT, &capture), vec![3, 4, 5, 6, 7], "unknown flash is unmatched");
+        assert_eq!(port_members(&g, f, SPLIT_UNMATCHED_PORT, &capture), vec![1, 3, 4, 5, 6, 7], "fired and unknown flash are unmatched");
     }
 
     /// Images 1..=4 with keywords: 1 "Travel|Italy|Rome", 2 "travel" + "Food", 3 none, 4 "Ärger"; 5 and 6 have
@@ -5208,8 +5208,8 @@ mod tests {
         assert_eq!(port(1), Some(0), "inherits the shared range");
         assert_eq!(port(2), Some(0));
         assert_eq!(port(3), Some(1), "its own second range");
-        assert_eq!(port(4), Some(6), "outside the shared range");
-        assert_eq!(port(5), Some(6), "no aperture value, missing = Unmatched");
+        assert_eq!(port(4), Some(SPLIT_UNMATCHED_PORT), "outside the shared range");
+        assert_eq!(port(5), Some(SPLIT_UNMATCHED_PORT), "no aperture value, missing = Unmatched");
         assert_eq!(port_members(&g, split, 1, &capture), vec![3]);
         assert_eq!(g.output_label(split, 1, ImageId(3)), "own");
         assert_eq!(g.output_label(split, 1, ImageId(4)), "Range 2");
@@ -5416,7 +5416,7 @@ mod tests {
             }),
             "cycle",
         );
-        parse_err(load(&|v| v["nodes"][3]["data"] = json!({"Ranges": [{"name": "", "min": 0.0, "max": 1.0}]})), "characters");
+        parse_err(load(&|v| v["nodes"][3]["data"] = json!({"Ranges": [{"name": "y".repeat(41), "min": 0.0, "max": 1.0}]})), "characters");
         parse_err(load(&|v| v["nodes"][2]["data"] = json!({"Curve": [[0.0, 0.0], [1.0, 1.0]]})), "takes Strokes");
         parse_err(load(&|v| v["nodes"][0]["data"] = json!({"Curve": [[0.0, 0.0], [1.0, 1.0]]})), "takes no data");
     }

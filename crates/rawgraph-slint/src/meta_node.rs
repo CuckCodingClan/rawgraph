@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(geo.node(id).unwrap().rows[0].value, "1 edited \u{b7} 1 excluded");
         // The add-node search lists it by name and by category.
         assert!(crate::graph_view::search_kinds(&g, "metadata", None, None, None).contains(&NodeKind::Metadata));
-        assert_eq!(NodeKind::Metadata.label(), "Metadata");
+        assert_eq!(NodeKind::Metadata.label(), "Metadata Edit");
         assert_eq!(NodeKind::Metadata.category(), "Input/Output");
         assert!(crate::graph_view::search_kinds(&g, "Output", None, None, None).contains(&NodeKind::Metadata));
     }
