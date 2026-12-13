@@ -216,6 +216,19 @@ pub enum KeyValue<'a> {
     Minute(i64),
 }
 
+impl KeyValue<'_> {
+    /// The same value without a borrow of the capture.
+    pub fn into_owned(self) -> KeyValue<'static> {
+        match self {
+            KeyValue::Num(v) => KeyValue::Num(v),
+            KeyValue::Text(t) => KeyValue::Text(Cow::Owned(t.into_owned())),
+            KeyValue::Choice(c) => KeyValue::Choice(c),
+            KeyValue::Time(t) => KeyValue::Time(t),
+            KeyValue::Minute(m) => KeyValue::Minute(m),
+        }
+    }
+}
+
 /// A capture key that a metadata filter can test. The discriminants are the stored `measure` choice
 /// index: only ever append.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -674,7 +687,10 @@ mod tests {
 
     #[test]
     fn orientation_comes_from_the_size_turned_by_the_exif_orientation() {
-        let o = |w, h, orientation| CaptureInfo { width: Some(w), height: Some(h), orientation, ..Default::default() }.key_value(Measure::Orientation);
+        let o = |w, h, orientation| {
+            let c = CaptureInfo { width: Some(w), height: Some(h), orientation, ..Default::default() };
+            c.key_value(Measure::Orientation).map(KeyValue::into_owned)
+        };
         assert_eq!(o(6000, 4000, None), Some(KeyValue::Choice(0)), "landscape");
         assert_eq!(o(6000, 4000, Some(1)), Some(KeyValue::Choice(0)));
         assert_eq!(o(6000, 4000, Some(6)), Some(KeyValue::Choice(1)), "EXIF 6 turns it into a portrait");

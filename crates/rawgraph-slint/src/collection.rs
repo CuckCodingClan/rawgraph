@@ -58,7 +58,7 @@ fn key(p: &rawgraph_project::Project, node: Option<NodeId>) -> Key {
 /// the capture lookup copy (`CaptureInfo::{rating, flag, color_label}`). A Group counts too: its inner nodes are
 /// not listed by `Graph::nodes`.
 pub fn reads_library_state(graph: &Graph) -> bool {
-    graph.nodes().any(|n| matches!(n.kind, NodeKind::MetadataFilter | NodeKind::MetadataSplit | NodeKind::Group))
+    graph.nodes().any(|n| matches!(n.kind, NodeKind::MetadataSplit | NodeKind::Group))
 }
 struct Request { generation: u64, graph: Graph, node: NodeId, ids: Vec<ImageId>, captures: HashMap<ImageId, CaptureInfo> }
 
