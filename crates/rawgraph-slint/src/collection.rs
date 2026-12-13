@@ -136,7 +136,7 @@ pub struct Worker {
 }
 impl Worker {
     pub fn new() -> Self {
-        let mail = Arc::new(Mailbox::new());
+        let mail: Arc<Mailbox<Request>> = Arc::new(Mailbox::new());
         let (results, rx) = channel();
         let inbox = mail.clone();
         let _ = std::thread::Builder::new().name("slint-collection".into()).spawn(move || {
@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn a_closed_mailbox_ends_the_worker_after_the_last_item() {
-        let mail = Arc::new(Mailbox::new());
+        let mail = Arc::new(Mailbox::<u32>::new());
         mail.post(7u32);
         mail.close();
         assert_eq!(mail.take(), Some(7), "what was posted before the close is still delivered");
