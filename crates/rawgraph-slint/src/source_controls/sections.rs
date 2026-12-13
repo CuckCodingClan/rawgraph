@@ -91,7 +91,7 @@ fn profile_of(path: &Path) -> Option<rawgraph_io::InputProfile> {
     let owned = path.to_path_buf();
     let spawned = std::thread::Builder::new().name("rawgraph-profile".into()).spawn(move || {
         // A small decode: only the profile is kept.
-        let profile = rawgraph_io::load(&owned, Some(64)).map(|l| l.profile).unwrap_or(rawgraph_io::InputProfile::Untagged);
+        let profile = crate::mem_guard::load(&owned, Some(64)).map(|l| l.profile).unwrap_or(rawgraph_io::InputProfile::Untagged);
         PROFILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(owned, Some(profile));
     });
     if spawned.is_err() {

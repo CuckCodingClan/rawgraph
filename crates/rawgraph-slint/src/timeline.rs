@@ -548,6 +548,20 @@ pub fn bins_in_view(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bin
 const EXTENT_MARGIN: f64 = 0.02;
 /// ... but at least this fraction of a bin step.
 const MIN_MARGIN_STEPS: f64 = 0.05;
+/// Most bins any chart ever has, whatever the data, the step or the pixel width say (#142).
+pub const MAX_BINS: usize = 5000;
+
+/// The bin count actually used for a requested `n_bins`: at least 1, at most [`MAX_BINS`].
+pub fn clamp_bins(n_bins: usize) -> usize {
+    n_bins.clamp(1, MAX_BINS)
+}
+
+/// A bin step that cannot make more than [`MAX_BINS`] bins over `span`: a non-finite or non-positive
+/// `step` (or one smaller than `span / MAX_BINS`) is replaced by that smallest allowed step.
+pub fn bounded_step(step: f64, span: f64) -> f64 {
+    let least = (span / MAX_BINS as f64).max(f64::MIN_POSITIVE);
+    if step.is_finite() && step >= least { step } else { least }
+}
 
 pub fn bins_with_step(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>, fixed: Option<f64>) -> Timeline {
     bins_z(items, &[], x, z, n_bins, view, fixed)
@@ -555,7 +569,7 @@ pub fn bins_with_step(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_b
 
 /// Like `bins_with_step`; `zs[i]` describes `items[i]` for the breakdown (missing entries: capture data only).
 pub fn bins_z(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>, fixed: Option<f64>) -> Timeline {
-    let n = n_bins.max(1);
+    let n = clamp_bins(n_bins);
     let log = x.is_log();
     let mut pts: Vec<(ImageId, f64, String)> = Vec::new();
     let mut missing = 0;
@@ -597,6 +611,8 @@ pub fn bins_z(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], x: XAxis, z: ZA
     // the first and last bin are clipped to it. All bins are half-open, so selection and hit-testing agree.
     let raw = (t1 - t0) / n as f64;
     let step = fixed.map(|s| bin_step(x, s.max((t1 - t0) / 4998.0))).unwrap_or_else(|| bin_step(x, raw));
+    // Whatever the data and the view say, the grid never has more than MAX_BINS bins.
+    let step = bounded_step(step, t1 - t0);
     if view.is_none() && !degenerate {
         let margin = ((t1 - t0) * EXTENT_MARGIN).max(step * MIN_MARGIN_STEPS);
         t0 -= margin;
@@ -605,7 +621,7 @@ pub fn bins_z(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], x: XAxis, z: ZA
     let mut edges = vec![t0];
     let eps = step * 1e-9;
     let mut k = (t0 / step).floor() as i64 + 1;
-    while (k as f64) * step < t1 - eps {
+    while (k as f64) * step < t1 - eps && edges.len() <= MAX_BINS {
         let g = k as f64 * step;
         if g > t0 + eps {
             edges.push(g);
@@ -1848,5 +1864,37 @@ mod tests {
         assert_eq!(v.0, 1000.0);
         assert!(v.1 < 2000.0);
         assert_eq!(clamp_view(extent, (1200.0, 1300.0)), Some((1200.0, 1300.0)));
+    }
+
+    #[test]
+    fn bin_counts_and_steps_are_bounded() {
+        assert_eq!((clamp_bins(0), clamp_bins(80), clamp_bins(usize::MAX)), (1, 80, MAX_BINS));
+        let span = 5000.0 * 86400.0;
+        assert_eq!(bounded_step(86400.0, span), 86400.0, "a sane step is kept");
+        assert_eq!(bounded_step(1.0, span), span / MAX_BINS as f64, "a tiny step is raised");
+        for bad in [0.0, -3.0, f64::NAN, f64::INFINITY] {
+            let s = bounded_step(bad, span);
+            assert!(s.is_finite() && s > 0.0, "{bad} -> {s}");
+        }
+        assert!(bounded_step(0.0, 0.0) > 0.0, "an empty span still gives a positive step");
+    }
+
+    #[test]
+    fn a_fixed_step_over_a_huge_or_mixed_time_span_stays_within_max_bins() {
+        // Camera clocks at the epoch mixed with a 2026 shoot: a span of 56 years, asked in 1 s bins.
+        let caps: Vec<CaptureInfo> = [0, 86_400, 1_790_000_000, 1_790_003_600].iter().map(|t| cap(100.0, *t)).collect();
+        let it = items(&caps);
+        for fixed in [Some(1.0), Some(10.0), None] {
+            let tl = bins_with_step(&it, XAxis::Time, ZAxis::None, 80, None, fixed);
+            assert!(tl.bins.len() <= MAX_BINS + 1, "{fixed:?}: {} bins", tl.bins.len());
+            assert_eq!(tl.bins.iter().map(|b| b.total).sum::<u32>(), 4);
+        }
+        // An absurd request for bins is clamped as well.
+        let tl = bins(&it, XAxis::Time, ZAxis::None, usize::MAX);
+        assert!(tl.bins.len() <= MAX_BINS + 1);
+        // Garbage timestamps far outside any real date do not blow the grid up.
+        let wild: Vec<CaptureInfo> = [-100_000_000_000_000i64, 100_000_000_000_000, 0].iter().map(|t| cap(100.0, *t)).collect();
+        let tl = bins_with_step(&items(&wild), XAxis::Time, ZAxis::None, 80, None, Some(1.0));
+        assert!(tl.bins.len() <= MAX_BINS + 1, "{} bins", tl.bins.len());
     }
 }

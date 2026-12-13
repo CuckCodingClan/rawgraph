@@ -36,6 +36,16 @@ pub(crate) fn guard<T>(what: &str, f: impl FnOnce() -> Result<T, IoError>) -> Re
     }
 }
 
+/// Refuses a picture size read from a file header that is zero or larger than
+/// `rawgraph_core::MAX_IMAGE_PIXELS` (checked before any pixel buffer is allocated).
+pub(crate) fn check_dimensions((width, height): (u32, u32)) -> Result<(), IoError> {
+    if rawgraph_core::image_dims_ok(width, height) {
+        Ok(())
+    } else {
+        Err(IoError::Decode(format!("implausible picture size {width} x {height} (limit {} megapixels)", rawgraph_core::MAX_IMAGE_PIXELS / 1_000_000)))
+    }
+}
+
 fn open_reader(path: &Path) -> Result<ImageReader<BufReader<File>>, IoError> {
     let file = File::open(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => IoError::NotFound(path.to_path_buf()),
@@ -51,6 +61,9 @@ fn decode_oriented_with_icc(path: &Path) -> Result<(DynamicImage, Option<Vec<u8>
     let reader = open_reader(path)?;
     let is_tiff = reader.format() == Some(image::ImageFormat::Tiff);
     let mut decoder = reader.into_decoder().map_err(|e| IoError::Decode(e.to_string()))?;
+    // `open_reader` lifts the decoder's own limits: refuse a header that claims an absurd size
+    // before the decoder allocates it (a broken file must not take gigabytes of memory).
+    check_dimensions(decoder.dimensions())?;
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     // `image` loses a TIFF's ICC profile once decoding limits have been applied to the decoder, so
     // TIFF profiles are read through a decoder of their own.
@@ -186,7 +199,8 @@ fn read_capture_info_inner(path: &Path) -> Result<CaptureInfo, IoError> {
     let (width, height) = guard("image", || {
         let mut reader = ImageReader::with_format(&mut file, format);
         reader.no_limits();
-        reader.into_decoder().map(|d| d.dimensions()).map_err(|e| IoError::Decode(e.to_string()))
+        let dims = reader.into_decoder().map_err(|e| IoError::Decode(e.to_string()))?.dimensions();
+        check_dimensions(dims).map(|()| dims)
     })?;
 
     // Size, GPS and orientation are looked for from here on: a file without EXIF is "read, no GPS".

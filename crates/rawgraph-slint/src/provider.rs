@@ -71,6 +71,11 @@ impl LruBytes {
         self.map.clear();
         self.used = 0;
     }
+
+    /// (entries, bytes held, byte budget).
+    fn stats(&self) -> (usize, usize, usize) {
+        (self.map.len(), self.used, self.budget)
+    }
 }
 
 /// Separate provider identity and evaluator cache for the small first render.
@@ -90,7 +95,7 @@ impl ImageProvider for PreviewProvider<'_> {
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
-        let loaded = rawgraph_io::load(&path, Some(edge)).map_err(|e| e.to_string())?;
+        let loaded = crate::mem_guard::load(&path, Some(edge)).map_err(|e| e.to_string())?;
         self.0.note_full_size(id, generation, loaded.full_size);
         self.0.note_decoded_size(id, generation, edge, (loaded.image.width(), loaded.image.height()));
         Ok(Arc::new(loaded.image))
@@ -129,7 +134,7 @@ impl ImageProvider for SizedProvider<'_> {
         }
         *source = None;
         let (path, generation) = self.base.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
-        let loaded = rawgraph_io::load(&path, Some(self.size)).map_err(|e| e.to_string())?;
+        let loaded = crate::mem_guard::load(&path, Some(self.size)).map_err(|e| e.to_string())?;
         self.base.note_full_size(id, generation, loaded.full_size);
         self.base.note_decoded_size(id, generation, self.size, (loaded.image.width(), loaded.image.height()));
         let image = Arc::new(loaded.image);
@@ -168,7 +173,7 @@ impl ImageProvider for BackgroundProvider<'_> {
             return Err(format!("File not found: {}", path.display()));
         }
         let edge = self.0.preview_size();
-        let loaded = rawgraph_io::load(&path, Some(edge)).map_err(|e| e.to_string())?;
+        let loaded = crate::mem_guard::load(&path, Some(edge)).map_err(|e| e.to_string())?;
         self.0.note_full_size(id, generation, loaded.full_size);
         self.0.note_decoded_size(id, generation, edge, (loaded.image.width(), loaded.image.height()));
         Ok(Arc::new(loaded.image))
@@ -250,6 +255,11 @@ impl Provider {
     /// Long edge the proxies are decoded to (Settings > Preview size).
     pub fn preview_size(&self) -> u32 {
         self.preview.load(Ordering::Relaxed)
+    }
+
+    /// (decoded proxies in memory, their bytes, the byte budget): `RAWGRAPH_DEBUG_MEM`.
+    pub fn cache_stats(&self) -> (usize, usize, usize) {
+        self.cache.lock().map_or((0, 0, 0), |c| c.stats())
     }
 
     /// Changes the proxy size (snapped to [`PREVIEW_SIZES`]). A real change drops the decoded proxies
@@ -510,7 +520,7 @@ impl Provider {
             return Err(format!("File not found: {}", path.display()));
         }
         let edge = self.preview_size();
-        let loaded = rawgraph_io::load(&path, Some(edge)).map_err(|e| e.to_string())?;
+        let loaded = crate::mem_guard::load(&path, Some(edge)).map_err(|e| e.to_string())?;
         self.note_full_size(id, generation, loaded.full_size);
         let image = Arc::new(loaded.image);
         // Lock order: `paths` (inside if_current) before `cache`; nothing takes them the other way.
@@ -542,7 +552,7 @@ impl ImageProvider for Provider {
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
-        let loaded = rawgraph_io::load(&path, Some(max_edge)).map_err(|e| e.to_string())?;
+        let loaded = crate::mem_guard::load(&path, Some(max_edge)).map_err(|e| e.to_string())?;
         self.note_full_size(id, generation, loaded.full_size);
         Ok(reduce(Arc::new(loaded.image)))
     }

@@ -108,6 +108,14 @@ pub fn has_tile(id: u64) -> bool {
     TILES.with(|tiles| tiles.borrow().contains_key(&id))
 }
 
+/// (retained gallery tiles, their bytes): `RAWGRAPH_DEBUG_MEM`. UI thread only.
+pub fn tile_stats() -> (usize, usize) {
+    TILES.with(|tiles| {
+        let tiles = tiles.borrow();
+        (tiles.len(), tiles.values().map(|t| t.2.len()).sum())
+    })
+}
+
 /// Keep an edited render (made for graph signature `sig`) as the tile of `id`.
 pub fn edited_tile_image(id: u64, sig: u64, rgba: &Rgba) -> slint::Image {
     EDITED.with(|e| { e.borrow_mut().insert(id, sig); });
@@ -279,7 +287,7 @@ impl Pool {
     /// The real pool: files decoded by `rawgraph_io::load_thumbnail` behind the disk cache.
     pub fn new(cache: Option<Arc<ThumbCache>>, deliver: Deliver) -> Self {
         let decoder: Decoder = Arc::new(move |job| {
-            fetch(cache.as_deref(), &job.hash, || rawgraph_io::load_thumbnail_in(&job.path, SIZE, THUMB_SPACE).map_err(|e| e.to_string()))
+            fetch(cache.as_deref(), &job.hash, || crate::mem_guard::load_thumbnail(&job.path, SIZE, THUMB_SPACE).map_err(|e| e.to_string()))
         });
         Self::with_decoder(worker_count(), decoder, deliver)
     }
@@ -299,6 +307,11 @@ impl Pool {
         s.epoch += 1;
         s.sched.replace(jobs);
         self.shared.wake.notify_all();
+    }
+
+    /// Jobs waiting for a worker (`RAWGRAPH_DEBUG_MEM`).
+    pub fn queued(&self) -> usize {
+        lock(&self.shared).sched.pending.len()
     }
 
     /// The rows on screen changed: waiting jobs are re-prioritised.
@@ -350,7 +363,7 @@ impl rawgraph_engine::ImageProvider for SmallProvider {
             return self.0.image(id);
         }
         let (path, generation) = self.0.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
-        let loaded = rawgraph_io::load(&path, Some(SIZE)).map_err(|e| e.to_string())?;
+        let loaded = crate::mem_guard::load(&path, Some(SIZE)).map_err(|e| e.to_string())?;
         // The upright size of the file is known now (Source geometry, crops and lens math need it).
         self.0.note_full_size(id, generation, loaded.full_size);
         self.0.note_decoded_size(id, generation, SIZE, (loaded.image.width(), loaded.image.height()));

@@ -893,6 +893,12 @@ impl Renderer {
         self.generation.load(Ordering::SeqCst) > self.delivered.load(Ordering::SeqCst)
     }
 
+    /// Requests made but not delivered (or superseded) yet, and the warmed viewer pictures
+    /// (count, bytes): `RAWGRAPH_DEBUG_MEM`.
+    pub fn debug_stats(&self) -> (u64, (usize, usize)) {
+        (self.generation.load(Ordering::SeqCst).saturating_sub(self.delivered.load(Ordering::SeqCst)), self.warm.stats())
+    }
+
     #[allow(dead_code)] // Called by the clean-feed window when integrated.
     pub fn set_secondary(&self, profile: Option<DisplayProfile>) {
         *self.secondary.lock().unwrap_or_else(PoisonError::into_inner) = profile;
