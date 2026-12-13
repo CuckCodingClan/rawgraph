@@ -6,8 +6,6 @@ use rawgraph_core::graph::{MAX_RANGES, MAX_RANGE_NAME_CHARS};
 use rawgraph_core::metadata_edit::time_fix::text::{civil, from_civil};
 use rawgraph_core::{KeyKind, NamedRange};
 
-const MINUTE_MS: i64 = 60_000;
-
 /// Why a range table cannot be stored. The wording follows what the core checks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RangeProblem {
@@ -554,8 +552,7 @@ mod tests {
         for bad in ["24:00", "10:60", "10", "ab:cd", "-1:00"] {
             assert_eq!(parse_minute(bad), Err(()), "{bad}");
         }
-        let mut range = NamedRange::default();
-        range.from = Some(t);
+        let mut range = NamedRange { from: Some(t), ..NamedRange::default() };
         assert_eq!(datetime_range_text(&range), "2024-05-01 10:30 to open");
         (range.from, range.to) = (Some(22 * 60), Some(2 * 60));
         assert_eq!(time_range_text(&range), "22:00 to 02:00");
@@ -565,8 +562,7 @@ mod tests {
     #[test]
     fn date_fields_keep_the_old_value_when_unreadable_and_untouched_values_exactly() {
         let kind = KeyKind::DateTime;
-        let mut stored = NamedRange::default();
-        stored.from = Some(at(2024, 5, 1, 10, 0) + 17_000); // seconds the field cannot show
+        let stored = NamedRange { from: Some(at(2024, 5, 1, 10, 0) + 17_000), ..NamedRange::default() }; // seconds the field cannot show
         let mut b = RangeBuf::default();
         b.sync((1, 1, false, 6), kind, std::slice::from_ref(&stored));
         assert_eq!(b.rows[0].lo, "2024-05-01 10:00");

@@ -832,7 +832,7 @@ fn shown_ranges(graph: &Graph, id: NodeId, n: &rawgraph_core::Node, image: Image
         _ => 0,
     };
     let wired = graph.edges().iter().filter(|e| e.from == id && e.from_port < SPLIT_RANGES).map(|e| e.from_port + 1).max().unwrap_or(0);
-    defined.max(wired).max(1).min(SPLIT_RANGES)
+    defined.max(wired).clamp(1, SPLIT_RANGES)
 }
 
 fn node_geom(graph: &Graph, id: NodeId, image: ImageId, issues: &HashMap<NodeId, String>) -> Option<NodeGeom> {
