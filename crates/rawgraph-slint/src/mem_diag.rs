@@ -112,7 +112,7 @@ pub fn process_memory() -> Option<Process> {
     // SAFETY: `counters` is a properly sized PROCESS_MEMORY_COUNTERS_EX whose first fields are those of
     // PROCESS_MEMORY_COUNTERS, `cb` says how large it is, and the pseudo handle of the own process needs no closing.
     let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(), counters.cb) };
-    (ok != 0).then(|| Process { private: counters.PrivateUsage as u64, working_set: counters.WorkingSetSize as u64 })
+    (ok != 0).then_some(Process { private: counters.PrivateUsage as u64, working_set: counters.WorkingSetSize as u64 })
 }
 
 /// Resident memory of this process (`/proc/self/statm`, 4 KiB pages).
