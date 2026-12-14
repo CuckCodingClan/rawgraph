@@ -8,6 +8,7 @@
 //! gallery's visible rows first, collects the results and stores them. Nothing here touches the project
 //! from a worker.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::panic::AssertUnwindSafe;
@@ -16,11 +17,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use rawgraph_core::{analyse, ContentStats, ImageId, Small, CONTENT_EDGE};
+use rawgraph_core::{analyse, ContentStats, ImageId, Measure, Small, AI_CONTENT_VERSION, CONTENT_EDGE};
 use rawgraph_project::ImageEntry;
 use rawgraph_scopes::{DisplayTransform, ToneMap};
 
 use crate::app::App;
+use crate::gallery::ContentKey;
 use crate::prefetch::{wait_while_busy, Busy};
 use crate::{Ctx, MainWindow};
 
@@ -58,12 +60,191 @@ pub fn prioritise<T>(jobs: &mut [T], id: impl Fn(&T) -> ImageId, rows: &[ImageId
     jobs.sort_by_key(|j| position.get(&id(j)).map_or((1, 0), |p| (0, *p)));
 }
 
-/// \"Analysing 120 / 805\"; empty when nothing is being measured.
-pub fn status_text(done: usize, total: usize) -> String {
-    if total == 0 || done >= total {
-        return String::new();
+/// How far the content (and AI) values of the WHOLE project are (#146), images that still wait for the
+/// folder scan included: the status bar and the gallery header say this, not the size of a queued batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Images that get content values: every image whose file is not missing.
+    pub total: usize,
+    /// Of these, measured with the current maths (`content_read >= CONTENT_VERSION`).
+    pub done: usize,
+    /// Not measured yet because the folder scan has not read their metadata.
+    pub scan_waiting: usize,
+}
+
+/// One pass over the images (see [`counts`] for the cached form).
+pub fn count(images: &[ImageEntry]) -> Counts {
+    let mut n = Counts::default();
+    for e in images.iter().filter(|e| !e.missing) {
+        let c = &e.capture;
+        n.total += 1;
+        if !c.needs_content() {
+            n.done += 1;
+        } else if c.scan_pending {
+            n.scan_waiting += 1;
+        }
     }
-    format!("Analysing {} / {}", crate::statusbar::with_thousands(done), crate::statusbar::with_thousands(total))
+    n
+}
+
+/// Bumped whenever measured values are stored (the cached counts follow it; the AI pass touches the app).
+static STORED: AtomicU64 = AtomicU64::new(0);
+
+/// Changes whenever the content pass stored values (cache key for the gallery header).
+pub fn stored_generation() -> u64 {
+    STORED.load(Ordering::Relaxed)
+}
+
+/// (project, edit token, stored generation, image count) the cached counts belong to.
+type CountKey = (String, u64, u64, usize);
+
+thread_local! {
+    // UI thread only (the status bar and the gallery ask from the 250 ms timer).
+    static COUNTS: RefCell<Option<(CountKey, Counts)>> = const { RefCell::new(None) };
+}
+
+/// [`count`] of the open project, computed again only after an edit / a scan (the touch token), a stored
+/// value or a change of the image count. Zero without a project.
+pub fn counts(app: &App) -> Counts {
+    let Some(p) = app.project.as_ref() else { return Counts::default() };
+    let key: CountKey = (p.uuid().to_owned(), app.token, STORED.load(Ordering::Relaxed), p.images().len());
+    COUNTS.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some((_, n)) = slot.as_ref().filter(|(k, _)| *k == key) {
+            return *n;
+        }
+        let n = count(p.images());
+        *slot = Some((key, n));
+        n
+    })
+}
+
+/// (measured, total) content values of the whole project (#146).
+pub fn progress(app: &App) -> (usize, usize) {
+    let n = counts(app);
+    (n.done, n.total)
+}
+
+/// The status bar line of the content analysis and its bar (0..1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusLine {
+    pub text: String,
+    pub frac: f32,
+}
+
+/// Tooltip of the status bar line.
+pub const STATUS_TIP: &str = "Brightness, colour, contrast, sharpness, noise and similarity of every image are measured in the background from the files themselves (a small neutral decode without your edits), for the content sort, the Metadata Filter and the Timeline. The viewer always goes first. The analysis starts once the folder scan has read the metadata; the line disappears when every image is measured.";
+
+/// \"Analysing content 1,200 / 3,500\" while images are being measured, \"Content analysis waits for the folder
+/// scan: ...\" while the pass has nothing queued and the scan still runs (or only images whose metadata is
+/// not read yet are left). `measuring`: the pass has jobs queued or running. Images whose decode failed in
+/// this session count as finished (they are named). `None` once every image is measured.
+pub fn status_line(n: Counts, failed: usize, measuring: bool, settled: bool) -> Option<StatusLine> {
+    if n.total == 0 || n.done + failed >= n.total {
+        return None;
+    }
+    let counts = format!("{} / {}", crate::statusbar::with_thousands(n.done), crate::statusbar::with_thousands(n.total));
+    let waiting = !measuring && (!settled || n.scan_waiting > 0);
+    let text = if waiting { format!("Content analysis waits for the folder scan: {counts}") } else { format!("Analysing content {counts}") };
+    let text = if failed > 0 { format!("{text} ({} unreadable)", crate::statusbar::with_thousands(failed)) } else { text };
+    Some(StatusLine { text, frac: (n.done as f32 / n.total as f32).clamp(0.0, 1.0) })
+}
+
+/// The folder scan and its metadata reads are over (the pass plans only then).
+pub fn scan_settled(c: &Ctx) -> bool {
+    !c.folder_sync.busy && c.folder_sync.queued.is_empty() && c.folder_sync.progress.snapshot().is_none()
+}
+
+/// The status bar line of the open project (see [`status_line`]).
+pub fn status(c: &Ctx) -> Option<StatusLine> {
+    let (done, total) = progress(&c.app);
+    let n = Counts { done, total, scan_waiting: counts(&c.app).scan_waiting };
+    status_line(n, c.content.failed.len(), c.content.remaining() > 0, scan_settled(c))
+}
+
+// ---- gallery header line (#146) ----
+
+/// A content key the gallery header reports on: its label and whether the AI pass measures it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyProgress {
+    pub label: &'static str,
+    pub ai: bool,
+}
+
+/// The header key of a content sort.
+pub fn sort_key_progress(k: ContentKey) -> KeyProgress {
+    let (label, ai) = match k {
+        ContentKey::Brightness => ("Brightness", false),
+        ContentKey::Saturation => ("Saturation", false),
+        ContentKey::Hue => ("Hue", false),
+        ContentKey::Contrast => ("Contrast", false),
+        ContentKey::Warmth => ("Warmth", false),
+        ContentKey::Sharpness => ("Sharpness", false),
+        ContentKey::Noise => ("Noise", false),
+        ContentKey::Colourfulness => ("Colourfulness", false),
+        ContentKey::Persons => ("Persons", true),
+        ContentKey::SkyShare => ("Sky", true),
+        ContentKey::SubjectBrightness => ("Subject brightness", true),
+    };
+    KeyProgress { label, ai }
+}
+
+/// The header key of a Metadata Filter key; `None` for keys that are not measured in the background.
+pub fn measure_progress(m: Measure) -> Option<KeyProgress> {
+    let ai = match m {
+        Measure::Persons | Measure::Faces | Measure::SkyShare | Measure::SubjectBrightness | Measure::EyesClosed => true,
+        _ if rawgraph_core::edited_content::measures_on_edited(m) => false,
+        _ => return None,
+    };
+    Some(KeyProgress { label: m.label(), ai })
+}
+
+/// Why the AI values of a key may not be arriving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiState {
+    /// The AI pass runs (or will once the content values are there).
+    Running,
+    /// Settings > \"Analyse people and sky in the background\" is off.
+    Off,
+    /// The AI Mask models are not downloaded: the pass never downloads them itself.
+    NoModels,
+}
+
+/// (measured, listed) of the listed images `rows` for a content (`ai` false) or AI key; missing files are
+/// not counted (they can never be measured).
+pub fn listed_progress(images: impl Iterator<Item = Option<(bool, u8, u8)>>, ai: bool) -> (usize, usize) {
+    let (mut done, mut total) = (0, 0);
+    for (missing, content_read, ai_read) in images.flatten() {
+        if missing {
+            continue;
+        }
+        total += 1;
+        done += usize::from(if ai { ai_read >= AI_CONTENT_VERSION } else { content_read >= rawgraph_core::CONTENT_VERSION });
+    }
+    (done, total)
+}
+
+/// The gallery header line: \"Brightness: 1,200 / 3,500 measured\" while values of listed images are
+/// missing (with what blocks AI values), `None` when every listed image has its value.
+pub fn header_text(key: KeyProgress, done: usize, total: usize, ai: AiState) -> Option<String> {
+    if total == 0 || done >= total {
+        return None;
+    }
+    let base = format!("{}: {} / {} measured", key.label, crate::statusbar::with_thousands(done), crate::statusbar::with_thousands(total));
+    Some(match (key.ai, ai) {
+        (true, AiState::NoModels) => format!("{base}. Needs the AI models: use an AI Mask node once"),
+        (true, AiState::Off) => format!("{base}. Background AI analysis is off (Settings)"),
+        _ => base,
+    })
+}
+
+/// Tooltip of the gallery header line.
+pub fn header_tip(ai: bool) -> &'static str {
+    if ai {
+        "Persons, faces, closed eyes, sky and subject brightness are found by the AI models in the background, from the files themselves (a small neutral decode without your edits), after the content values. Images without a value yet sort last. The list keeps its order while values arrive: Re-sort puts the newly measured images in place."
+    } else {
+        "The content values are measured in the background from the RAW files themselves (a small neutral decode without your edits). Images without a value yet sort last. The list keeps its order while values arrive: Re-sort puts the newly measured images in place."
+    }
 }
 
 // ---- the measurement ----
@@ -187,11 +368,6 @@ impl Pass {
         self.total.saturating_sub(self.done)
     }
 
-    /// The status bar text while the pass runs.
-    pub fn label(&self) -> String {
-        status_text(self.done, self.total)
-    }
-
     fn submit(&mut self, jobs: Vec<(ImageId, PathBuf)>) {
         let generation = self.shared.generation.load(Ordering::SeqCst);
         self.total += jobs.len();
@@ -279,6 +455,9 @@ pub fn tick(ui: &MainWindow, c: &mut Ctx) {
             }
         }
     }
+    if !changed.is_empty() {
+        STORED.fetch_add(1, Ordering::Relaxed);
+    }
     let finished = c.content.total > 0 && c.content.remaining() == 0;
     // Live Save writes the values like any metadata: not on every tick.
     if c.folder_sync.dirty_due(!changed.is_empty(), finished) {
@@ -299,7 +478,7 @@ pub fn tick(ui: &MainWindow, c: &mut Ctx) {
         c.content.reprioritise(&c.rows, range);
         return;
     }
-    let settled = !c.folder_sync.busy && c.folder_sync.queued.is_empty() && c.folder_sync.progress.snapshot().is_none();
+    let settled = scan_settled(c);
     if !settled || !c.content.last_plan.is_none_or(|t| t.elapsed() >= PLAN_EVERY) {
         return;
     }
@@ -378,11 +557,76 @@ mod tests {
     }
 
     #[test]
-    fn the_status_text_counts_and_hides_when_done() {
-        assert_eq!(status_text(120, 805), "Analysing 120 / 805");
-        assert_eq!(status_text(1200, 20_000), "Analysing 1,200 / 20,000");
-        assert_eq!(status_text(0, 0), "");
-        assert_eq!(status_text(805, 805), "");
+    fn the_project_counts_cover_every_present_image_including_those_waiting_for_the_scan() {
+        let mut measured = CaptureInfo::default();
+        measured.set_content(&ContentStats::default());
+        let mut old = measured.clone();
+        old.content_read = rawgraph_core::CONTENT_VERSION - 1;
+        let mut ai = measured.clone();
+        ai.ai_read = AI_CONTENT_VERSION;
+        let images = vec![
+            entry(1, measured.clone(), false),
+            entry(2, CaptureInfo::default(), false),
+            entry(3, CaptureInfo { scan_pending: true, ..Default::default() }, false),
+            entry(4, measured, true),
+            entry(5, old, false),
+            entry(6, ai, false),
+        ];
+        let n = count(&images);
+        assert_eq!(n, Counts { total: 5, done: 2, scan_waiting: 1 }, "the missing file is not counted, older maths is not done");
+        assert_eq!(count(&[]), Counts::default());
+    }
+
+    #[test]
+    fn the_status_line_counts_the_project_says_when_it_waits_and_hides_when_done() {
+        let n = Counts { total: 3500, done: 1200, scan_waiting: 0 };
+        let line = status_line(n, 0, true, true).unwrap();
+        assert_eq!(line.text, "Analysing content 1,200 / 3,500");
+        assert!((line.frac - 1200.0 / 3500.0).abs() < 1e-6);
+        // Nothing queued while the scan runs: the pass waits for it.
+        assert_eq!(status_line(n, 0, false, false).unwrap().text, "Content analysis waits for the folder scan: 1,200 / 3,500");
+        let waiting = Counts { scan_waiting: 300, ..n };
+        assert_eq!(status_line(waiting, 0, false, true).unwrap().text, "Content analysis waits for the folder scan: 1,200 / 3,500", "metadata of some images not read yet");
+        assert_eq!(status_line(waiting, 0, true, false).unwrap().text, "Analysing content 1,200 / 3,500", "measuring wins");
+        assert_eq!(status_line(Counts { total: 10, done: 8, ..Counts::default() }, 1, true, true).unwrap().text, "Analysing content 8 / 10 (1 unreadable)");
+        assert_eq!(status_line(Counts { total: 10, done: 9, ..Counts::default() }, 1, false, true), None, "the unreadable image does not keep the line forever");
+        assert_eq!(status_line(Counts { total: 805, done: 805, ..Counts::default() }, 0, false, false), None);
+        assert_eq!(status_line(Counts::default(), 0, false, false), None);
+    }
+
+    #[test]
+    fn the_gallery_header_counts_listed_images_and_names_what_blocks_ai_values() {
+        let cv = rawgraph_core::CONTENT_VERSION;
+        // (missing, content_read, ai_read); None = an id the project no longer has.
+        let rows = [Some((false, cv, 0)), Some((false, 0, 0)), Some((true, 0, 0)), Some((false, cv, AI_CONTENT_VERSION)), None];
+        assert_eq!(listed_progress(rows.iter().copied(), false), (2, 3), "missing files and unknown ids are not counted");
+        assert_eq!(listed_progress(rows.iter().copied(), true), (1, 3));
+        let bright = sort_key_progress(ContentKey::Brightness);
+        assert_eq!(bright, KeyProgress { label: "Brightness", ai: false });
+        assert_eq!(header_text(bright, 1200, 3500, AiState::NoModels).as_deref(), Some("Brightness: 1,200 / 3,500 measured"), "content keys ignore the AI state");
+        assert_eq!(header_text(bright, 3500, 3500, AiState::Running), None, "complete: no line");
+        assert_eq!(header_text(bright, 0, 0, AiState::Running), None);
+        let persons = sort_key_progress(ContentKey::Persons);
+        assert!(persons.ai);
+        assert_eq!(header_text(persons, 3, 10, AiState::Running).as_deref(), Some("Persons: 3 / 10 measured"));
+        assert_eq!(header_text(persons, 3, 10, AiState::NoModels).as_deref(), Some("Persons: 3 / 10 measured. Needs the AI models: use an AI Mask node once"));
+        assert!(header_text(persons, 3, 10, AiState::Off).unwrap().contains("off"));
+        assert!(header_tip(false).contains("RAW files") && header_tip(true).contains("AI models"));
+    }
+
+    #[test]
+    fn metadata_filter_keys_map_to_content_or_ai_progress() {
+        assert_eq!(measure_progress(Measure::Brightness), Some(KeyProgress { label: "Brightness", ai: false }));
+        assert_eq!(measure_progress(Measure::ClipHigh).map(|k| k.ai), Some(false));
+        for m in [Measure::Persons, Measure::Faces, Measure::EyesClosed, Measure::SkyShare, Measure::SubjectBrightness] {
+            assert_eq!(measure_progress(m).map(|k| k.ai), Some(true), "{m:?}");
+        }
+        assert_eq!(measure_progress(Measure::Iso), None, "metadata keys are read by the scan, not measured");
+        assert_eq!(measure_progress(Measure::Keyword), None);
+        // Every content sort key has a header label.
+        for k in crate::gallery::CONTENT_KEYS {
+            assert!(!sort_key_progress(k).label.is_empty());
+        }
     }
 
     #[test]
@@ -400,7 +644,6 @@ mod tests {
         }
         assert_eq!(pass.remaining(), 0);
         assert!(pass.failed.contains(&ImageId(1)) && pass.failed.contains(&ImageId(2)));
-        assert_eq!(pass.label(), "");
         // A reset forgets the failures (another project).
         pass.reset(Some("q".into()));
         assert!(pass.failed.is_empty());

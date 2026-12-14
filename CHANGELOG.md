@@ -1,6 +1,7 @@
 # Changelog
 
 - 2026-12-14 — Remembered view settings (#147): the Timeline's options (Compress gaps, threshold, axes, style, bin size), the gallery's sort and all its filters, the Metadata panel's All fields / Raw tags and the mask overlay toggle are kept across restarts, globally for all projects (`layout.json`, written a second after the last change and on close); Compress gaps is now off by default.
+- 2026-12-14 — Content analysis progress (#146): the status bar shows the content analysis of the whole project with a bar ("Analysing content 1,200 / 3,500", also "waits for the folder scan"); the gallery header shows how many listed images have the value of the content sort / Metadata Filter key (AI keys say when the models are missing); a content sort no longer re-sorts every 2 s while values arrive, a "Re-sort (n new)" button does it on request.
 
 - 2026-12-14 — Content metadata (#143, core): every image gets measured values (brightness, saturation, dominant hue and its strength, contrast, highlights / shadows clipped, warmth, plus sharpness, noise, colourfulness, three dominant colours, a similarity hash, and the AI values persons / faces / closed eyes / sky / subject brightness) on a neutral small decode (as-shot white balance, default display transform, no node edits, long edge 1024 px; rendered files decoded the same way). A low-priority background pass computes them after the folder scan (status bar "Analysing 120 / 805") and stores them in the project; 16 new Metadata Filter keys, Hue ranges wrap through 360 (330 to 30 = reds).
 
