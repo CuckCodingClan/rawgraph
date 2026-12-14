@@ -309,7 +309,10 @@ export component Gallery inherits Rectangle {
         return l == 1 ? #e05555 : l == 2 ? #e0c040 : l == 3 ? #4cb860 : l == 4 ? #4c8ce0 : l == 5 ? #a060d8 : transparent;
     }
     pure function sort-name(i: int) -> string {
-        return i == 1 ? "Modified" : i == 2 ? "Captured" : i == 3 ? "ISO" : i == 4 ? "EV100" : i == 5 ? "Rating" : "Name";
+        return i == 1 ? "Modified" : i == 2 ? "Captured" : i == 3 ? "ISO" : i == 4 ? "EV100" : i == 5 ? "Rating"
+            : i == 6 ? "Brightness" : i == 7 ? "Saturation" : i == 8 ? "Hue" : i == 9 ? "Contrast" : i == 10 ? "Warmth"
+            : i == 11 ? "Sharpness" : i == 12 ? "Noise" : i == 13 ? "Colourfulness" : i == 14 ? "Persons" : i == 15 ? "Sky %"
+            : i == 16 ? "Subject brightness" : "Name";
     }
 
     background: Theme.panel;
@@ -566,22 +569,46 @@ export component Gallery inherits Rectangle {
     }
 
     // ---- popups (direct children of the root, never inside the tile repeater or a layout)
+    // Two columns with small group headers; the sort INDEX order (stored) is not the display order:
+    // File = 0 Name, 1 Modified, 5 Rating; Capture = 2 Captured, 3 ISO, 4 EV100; Content = 6..16.
     sort-popup := PopupWindow {
-        x: max(0px, root.width - 140px - Theme.s3);
+        x: max(0px, root.width - 290px - Theme.s3);
         y: Theme.header-h + root.bar-h - 2px;
-        width: 140px;
-        height: 6 * 22px + 8px;
+        width: 290px;
+        height: 12 * 22px + 8px;
         Rectangle {
             background: Theme.panel;
             border-width: 1px;
             border-color: Theme.line;
             border-radius: Theme.radius-m;
-            VerticalLayout {
+            HorizontalLayout {
                 padding: 3px;
-                for i in 6: PopRow {
-                    text: root.sort-name(i);
-                    checked: GalleryState.sort == i;
-                    clicked => { GalleryState.sort = i; root.changed(); sort-popup.close(); }
+                spacing: 4px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    Text { height: 22px; text: "File"; color: Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; horizontal-alignment: left; }
+                    for i in [0, 1, 5]: PopRow {
+                        text: root.sort-name(i);
+                        checked: GalleryState.sort == i;
+                        clicked => { GalleryState.sort = i; root.changed(); sort-popup.close(); }
+                    }
+                    Text { height: 22px; text: "Capture"; color: Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; horizontal-alignment: left; }
+                    for i in [2, 3, 4]: PopRow {
+                        text: root.sort-name(i);
+                        checked: GalleryState.sort == i;
+                        clicked => { GalleryState.sort = i; root.changed(); sort-popup.close(); }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    Text { height: 22px; text: "Content"; color: Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; horizontal-alignment: left; }
+                    for i in [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]: PopRow {
+                        text: root.sort-name(i);
+                        checked: GalleryState.sort == i;
+                        clicked => { GalleryState.sort = i; root.changed(); sort-popup.close(); }
+                    }
                 }
             }
         }
