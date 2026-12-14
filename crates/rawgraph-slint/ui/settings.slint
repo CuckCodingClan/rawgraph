@@ -18,12 +18,14 @@ export global SettingsState {
     in property <int> editable-gib;
     in property <string> editable-hint;
     in property <bool> always-rewrite;
+    in property <bool> ai-content;
     callback set-tone(int);
     callback set-renderer(int);
     callback set-thumb-gib(int);
     callback set-preview-index(int);
     callback set-editable-gib(int);
     callback set-always-rewrite(bool);
+    callback set-ai-content(bool);
 }
 
 component TabButton inherits Rectangle {
@@ -219,6 +221,12 @@ export component SettingsWindow inherits Rectangle {
                             label: "Editable thumbnail cache";
                             hint: SettingsState.editable-hint;
                             Stepper { minimum: 0; value: SettingsState.editable-gib; edited(n) => { SettingsState.set-editable-gib(n); } }
+                        }
+                        Heading { text: "BACKGROUND"; }
+                        SettingRow {
+                            label: "Analyse people and sky in the background";
+                            hint: "Counts people, faces and closed eyes and measures the sky share and the subject brightness of every image (Metadata filter, gallery sort). Runs at low priority and only once the AI Mask models are downloaded.";
+                            SwitchPill { on: SettingsState.ai-content; toggled(v) => { SettingsState.set-ai-content(v); } }
                         }
                         Heading { text: "SAVING"; }
                         SettingRow {

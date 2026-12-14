@@ -70,7 +70,7 @@ impl Crop {
     }
 
     /// Picture position of the crop position (`px`, `py`) in 0..SIDE (fractional pixel edges).
-    pub fn to_picture(&self, px: f32, py: f32) -> [f32; 2] {
+    pub fn map_point(&self, px: f32, py: f32) -> [f32; 2] {
         let (u, v) = ((px / SIDE as f32 - 0.5) * self.side, (py / SIDE as f32 - 0.5) * self.side);
         let (s, c) = self.angle.sin_cos();
         [self.cx + u * c - v * s, self.cy + u * s + v * c]
@@ -104,7 +104,7 @@ pub fn crop_input(picture: &Picture, crop: &Crop) -> Vec<f32> {
     }
     for y in 0..SIDE {
         for x in 0..SIDE {
-            let [sx, sy] = crop.to_picture(x as f32 + 0.5, y as f32 + 0.5);
+            let [sx, sy] = crop.map_point(x as f32 + 0.5, y as f32 + 0.5);
             out.extend_from_slice(&sample(&picture.rgb, w, h, sx, sy));
         }
     }
@@ -163,7 +163,7 @@ pub fn count_closed(picture: &Picture, faces: &[Face], cancel: &CancelToken, pau
             continue;
         }
         let Some(local) = parse_points(flat) else { continue };
-        let points: Vec<[f32; 2]> = local.iter().map(|p| crop.to_picture(p[0], p[1])).collect();
+        let points: Vec<[f32; 2]> = local.iter().map(|p| crop.map_point(p[0], p[1])).collect();
         if both_closed(&points) {
             closed = closed.saturating_add(1);
         }
@@ -239,14 +239,14 @@ mod tests {
         assert_eq!((c.cx, c.cy), (150.0, 160.0));
         assert!((c.side - 180.0).abs() < 1e-3 && c.angle.abs() < 1e-6);
         // Level eyes: the crop centre is the box centre, the corners are half a side away.
-        let centre = c.to_picture(128.0, 128.0);
+        let centre = c.map_point(128.0, 128.0);
         assert!((centre[0] - 150.0).abs() < 1e-3 && (centre[1] - 160.0).abs() < 1e-3);
-        let corner = c.to_picture(0.0, 0.0);
+        let corner = c.map_point(0.0, 0.0);
         assert!((corner[0] - 60.0).abs() < 1e-3 && (corner[1] - 70.0).abs() < 1e-3);
         // Eyes tilted by 90 degrees (second eye below the first): the crop's x axis points down.
         let tilted = Crop::of(&face([150.0, 100.0], [150.0, 160.0]));
         assert!((tilted.angle - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
-        let right = tilted.to_picture(256.0, 128.0);
+        let right = tilted.map_point(256.0, 128.0);
         assert!((right[0] - 150.0).abs() < 1e-2 && right[1] > tilted.cy + 89.0, "{right:?}");
     }
 
