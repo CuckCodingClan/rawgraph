@@ -232,10 +232,17 @@ fn text_contains(value: &str, pattern: &str) -> bool {
 /// Whether `value` of a key falls into range `r`. Number: `min..=max`; Text: the name of the range is
 /// contained in the value (`negate` = does not contain); Choice: the option is one of `choices`; DateTime:
 /// `from..=to` (an open end is unbounded); TimeOfDay: `from..=to` in minutes of the day, a range whose
-/// `from` lies after its `to` wraps past midnight (22:00 to 02:00).
+/// `from` lies after its `to` wraps past midnight (22:00 to 02:00). Num: `min..=max`; a range with
+/// `min > max` wraps through the top (Hue: 330 to 30 = reds), which only the Hue key's editor creates.
 pub fn range_matches(r: &NamedRange, value: &KeyValue<'_>, negate: bool) -> bool {
     match value {
-        KeyValue::Num(v) => r.min <= *v && *v <= r.max,
+        KeyValue::Num(v) => {
+            if r.min <= r.max {
+                r.min <= *v && *v <= r.max
+            } else {
+                *v >= r.min || *v <= r.max
+            }
+        }
         KeyValue::Text(t) => text_contains(t, &r.name) != negate,
         KeyValue::Choice(i) => u8::try_from(*i).is_ok_and(|i| r.choices.contains(&i)),
         KeyValue::Time(ms) => r.from.is_none_or(|f| f <= *ms) && r.to.is_none_or(|t| *ms <= t),
@@ -1306,8 +1313,8 @@ fn validate_data(kind: NodeKind, data: &NodeData) -> Result<(), String> {
                 if n > MAX_RANGE_NAME_CHARS {
                     return Err(format!("range {i}: the name must have at most {MAX_RANGE_NAME_CHARS} characters"));
                 }
-                if !r.min.is_finite() || !r.max.is_finite() || r.min > r.max {
-                    return Err(format!("range \"{}\": min and max must be finite with min <= max", r.name));
+                if !r.min.is_finite() || !r.max.is_finite() {
+                    return Err(format!("range \"{}\": min and max must be finite", r.name));
                 }
                 if r.choices.len() > usize::from(MAX_CHOICE_INDEX) + 1 || r.choices.iter().any(|c| *c > MAX_CHOICE_INDEX) {
                     return Err(format!("range \"{}\": option index above {MAX_CHOICE_INDEX}", r.name));
@@ -4876,7 +4883,7 @@ mod tests {
         let umlauts = "\u{e4}".repeat(40);
         assert!(n.set_data(A, Some(ranges(&[(&umlauts, 0.0, 1.0)]))), "40 characters, not bytes");
         assert!(!n.set_data(A, Some(ranges(&[("a", 0.0, 1.0), ("a", 2.0, 3.0)]))), "names are unique");
-        assert!(!n.set_data(A, Some(ranges(&[("a", 2.0, 1.0)]))), "min > max");
+        assert!(n.set_data(A, Some(ranges(&[("a", 2.0, 1.0)]))), "min > max is stored (a wrapping Hue range); the editors check it per key");
         assert!(!n.set_data(A, Some(ranges(&[("a", f32::NAN, 1.0)]))));
         assert!(!n.set_data(A, Some(ranges(&[("a", 0.0, f32::INFINITY)]))));
         let mut r = range("t", 0.0, 0.0);
@@ -4930,7 +4937,6 @@ mod tests {
             bad("3", field, image, json!({"Ranges": (0..13).map(|i| r(&format!("r{i}"), 0.0, 1.0)).collect::<Vec<_>>()}), "13 ranges exceed");
             bad("3", field, image, json!({"Ranges": [r(&"y".repeat(41), 0.0, 1.0)]}), "at most 40 characters");
             bad("3", field, image, json!({"Ranges": [r("a", 0.0, 1.0), r("a", 1.0, 2.0)]}), "used twice");
-            bad("3", field, image, json!({"Ranges": [r("a", 3.0, 1.0)]}), "min <= max");
             bad("3", field, image, json!({"Curve": [[0.0, 0.0], [1.0, 1.0]]}), "takes Ranges data");
             bad("4", field, image, json!({"Curve": [[0.0, 0.0], [1.0, 1.0]]}), "takes no data");
         }

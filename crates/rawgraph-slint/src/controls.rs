@@ -411,6 +411,7 @@ pub fn split_hint(kind: rawgraph_core::KeyKind) -> &'static str {
         KeyKind::Choice(_) => "Switch on the options a range takes. An image leaves through the first range that has its option on; the others go to Unmatched.",
         KeyKind::DateTime => "Dates are in the camera's local time, YYYY-MM-DD HH:MM. An empty field leaves that side open. The end includes its last minute.",
         KeyKind::TimeOfDay => "Times are HH:MM. A range that starts after its end runs through midnight (22:00 to 02:00). An empty field means the start or the end of the day.",
+        KeyKind::Hue => "Hues are degrees on the colour wheel (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta). A range whose start is above its end runs through 360 (330 to 30 = reds). Images without a dominant hue (greyish pictures) count as missing metadata.",
     }
 }
 
@@ -782,7 +783,7 @@ mod tests {
         assert_eq!(lut_line("1D 1024", None), "1D 1024");
         assert_eq!(lut_line("1D 1024", Some("  ")), "1D 1024");
         use rawgraph_core::KeyKind;
-        let kinds = [KeyKind::Number, KeyKind::Text, KeyKind::Choice(&["a"]), KeyKind::DateTime, KeyKind::TimeOfDay];
+        let kinds = [KeyKind::Number, KeyKind::Text, KeyKind::Choice(&["a"]), KeyKind::DateTime, KeyKind::TimeOfDay, KeyKind::Hue];
         let hints: std::collections::HashSet<&str> = kinds.iter().map(|k| split_hint(*k)).collect();
         assert_eq!(hints.len(), kinds.len(), "one hint per kind of key");
         assert_eq!(stroke_count_text(1), "1 stroke");

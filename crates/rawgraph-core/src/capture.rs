@@ -4,6 +4,17 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
+/// Version of the content statistics maths. Raise it when `content_stats` changes so that stored values
+/// are recomputed once.
+pub const CONTENT_VERSION: u8 = 1;
+
+/// A hue below this strength (0..100) is no real hue: the Hue filter key treats it as missing.
+pub const MIN_HUE_STRENGTH: f32 = 10.0;
+
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+
 /// Exposure-relevant metadata of one capture. Every field may be missing.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CaptureInfo {
@@ -102,6 +113,34 @@ pub struct CaptureInfo {
     /// are read again in the background once (#141).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub layout_read: bool,
+    /// Content statistics of the unedited preview (#143, see `content_stats`): mean L* lightness 0..100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<f32>,
+    /// Mean HSV saturation 0..100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<f32>,
+    /// Dominant hue in degrees 0..360 (meaningful when `hue_strength` is not small).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hue: Option<f32>,
+    /// How dominant the hue is, 0..100 (0 = grey or many colours).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hue_strength: Option<f32>,
+    /// Spread of the lightness (p95 - p5 of L*), 0..100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<f32>,
+    /// Share of pixels with a channel at 254/255 or more, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_high: Option<f32>,
+    /// Share of near-black pixels (luma <= 2/255), in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_low: Option<f32>,
+    /// Mean b* of Lab, -100 (cool / blue) .. 100 (warm / yellow).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmth: Option<f32>,
+    /// Version of the computation that produced the content statistics (0 = never computed). Values
+    /// older than [`CONTENT_VERSION`] are computed again in the background once.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub content_read: u8,
     /// Library state of the image, filled in by the image provider at lookup time like `path` (never
     /// written to files; it lives in the project's image table): rating 0..=5, flag 0 none / 1 pick /
     /// 2 reject, colour label 0 none / 1 red / 2 yellow / 3 green / 4 blue / 5 purple (#141).
@@ -201,6 +240,8 @@ pub enum KeyKind {
     DateTime,
     /// Minutes since midnight of the camera-local time; a range is `from..=to` in minutes and may wrap midnight.
     TimeOfDay,
+    /// Hue in degrees 0..360; a range is `min..=max` and wraps through 360 when `min > max` (330 to 30 = reds).
+    Hue,
 }
 
 /// The value of a key for one image (see [`CaptureInfo::key_value`]).
@@ -265,11 +306,21 @@ pub enum Measure {
     WbMode,
     AsShotKelvin,
     Gps,
+    // Content statistics of the unedited preview (#143), appended.
+    Brightness,
+    Saturation,
+    /// Dominant hue in degrees; images with a hue strength below [`MIN_HUE_STRENGTH`] have no hue.
+    Hue,
+    HueStrength,
+    Contrast,
+    ClipHigh,
+    ClipLow,
+    Warmth,
 }
 
 impl Measure {
     /// Every key in stored order (`ALL[i] as usize == i`).
-    pub const ALL: [Measure; 28] = [
+    pub const ALL: [Measure; 36] = [
         Measure::Iso,
         Measure::ShutterSeconds,
         Measure::Aperture,
@@ -298,10 +349,18 @@ impl Measure {
         Measure::WbMode,
         Measure::AsShotKelvin,
         Measure::Gps,
+        Measure::Brightness,
+        Measure::Saturation,
+        Measure::Hue,
+        Measure::HueStrength,
+        Measure::Contrast,
+        Measure::ClipHigh,
+        Measure::ClipLow,
+        Measure::Warmth,
     ];
 
     /// Display labels, indexed like [`Measure::from_index`].
-    pub const LABELS: [&'static str; 28] = [
+    pub const LABELS: [&'static str; 36] = [
         "ISO",
         "Shutter time (s)",
         "Aperture (f)",
@@ -330,11 +389,19 @@ impl Measure {
         "White balance mode",
         "As-shot white balance (K)",
         "GPS position",
+        "Brightness",
+        "Saturation",
+        "Hue (deg)",
+        "Hue strength",
+        "Contrast",
+        "Highlights clipped (%)",
+        "Shadows clipped (%)",
+        "Warmth",
     ];
 
     /// The order the dropdown lists the keys in: camera, lens and exposure first, then time, library,
-    /// file and technical keys.
-    pub const DISPLAY_ORDER: [Measure; 28] = [
+    /// file and technical keys, then the content group.
+    pub const DISPLAY_ORDER: [Measure; 36] = [
         Measure::Camera,
         Measure::Lens,
         Measure::FocalLength,
@@ -363,6 +430,14 @@ impl Measure {
         Measure::BodySerial,
         Measure::LensSerial,
         Measure::Gps,
+        Measure::Brightness,
+        Measure::Saturation,
+        Measure::Hue,
+        Measure::HueStrength,
+        Measure::Contrast,
+        Measure::ClipHigh,
+        Measure::ClipLow,
+        Measure::Warmth,
     ];
 
     pub fn from_index(i: usize) -> Option<Measure> {
@@ -386,6 +461,14 @@ impl Measure {
             | Measure::ExposureBias
             | Measure::Rating
             | Measure::AsShotKelvin => KeyKind::Number,
+            Measure::Brightness
+            | Measure::Saturation
+            | Measure::HueStrength
+            | Measure::Contrast
+            | Measure::ClipHigh
+            | Measure::ClipLow
+            | Measure::Warmth => KeyKind::Number,
+            Measure::Hue => KeyKind::Hue,
             Measure::Keyword | Measure::Camera | Measure::Lens | Measure::FileName | Measure::Folder | Measure::BodySerial | Measure::LensSerial => KeyKind::Text,
             Measure::CaptureTime => KeyKind::DateTime,
             Measure::TimeOfDay => KeyKind::TimeOfDay,
@@ -413,6 +496,24 @@ fn file_name_of(path: &str) -> Option<&str> {
 }
 
 impl CaptureInfo {
+    /// Stores the content statistics and marks them as computed by this version of the maths.
+    pub fn set_content(&mut self, s: &crate::content_stats::ContentStats) {
+        self.brightness = Some(s.brightness);
+        self.saturation = Some(s.saturation);
+        self.hue = Some(s.hue);
+        self.hue_strength = Some(s.hue_strength);
+        self.contrast = Some(s.contrast);
+        self.clip_high = Some(s.clip_high);
+        self.clip_low = Some(s.clip_low);
+        self.warmth = Some(s.warmth);
+        self.content_read = CONTENT_VERSION;
+    }
+
+    /// The content statistics have to be computed (again): never computed, or by older maths.
+    pub fn needs_content(&self) -> bool {
+        self.content_read < CONTENT_VERSION
+    }
+
     /// Value of one numeric measure; `None` when the capture does not record it or the key is not a
     /// number. Flash is 1.0 when fired, 0.0 when not fired.
     pub fn measure(&self, m: Measure) -> Option<f32> {
@@ -427,7 +528,14 @@ impl CaptureInfo {
             Measure::ExposureBias => self.exposure_bias,
             Measure::Rating => Some(f32::from(self.rating)),
             Measure::AsShotKelvin => self.as_shot_kelvin,
-            _ => None,
+            Measure::Brightness => self.brightness,
+            Measure::Saturation => self.saturation,
+            Measure::Hue => self.hue.filter(|_| self.hue_strength.is_some_and(|s| s >= MIN_HUE_STRENGTH)),
+            Measure::HueStrength => self.hue_strength,
+            Measure::Contrast => self.contrast,
+            Measure::ClipHigh => self.clip_high,
+            Measure::ClipLow => self.clip_low,
+            Measure::Warmth => self.warmth,
         }
     }
 
@@ -471,7 +579,15 @@ impl CaptureInfo {
             | Measure::FocalLength35
             | Measure::ExposureBias
             | Measure::Rating
-            | Measure::AsShotKelvin => self.measure(m).map(KeyValue::Num),
+            | Measure::AsShotKelvin
+            | Measure::Brightness
+            | Measure::Saturation
+            | Measure::Hue
+            | Measure::HueStrength
+            | Measure::Contrast
+            | Measure::ClipHigh
+            | Measure::ClipLow
+            | Measure::Warmth => self.measure(m).map(KeyValue::Num),
             Measure::Keyword => None,
             Measure::Camera => self.camera_name().map(|s| KeyValue::Text(Cow::Owned(s))),
             Measure::Lens => text(self.lens.as_deref().filter(|s| !s.trim().is_empty())),
@@ -725,6 +841,50 @@ mod tests {
                 assert!(options.len() >= 2 && options.len() <= usize::from(crate::graph::MAX_CHOICE_INDEX) + 1, "{m:?}");
             }
         }
+    }
+
+    #[test]
+    fn content_fields_round_trip_and_old_json_means_not_computed() {
+        let old: CaptureInfo = serde_json::from_str(r#"{"make":"X"}"#).unwrap();
+        assert_eq!(old.content_read, 0);
+        assert!(old.needs_content());
+        assert_eq!((old.brightness, old.hue, old.warmth), (None, None, None));
+        assert!(!serde_json::to_string(&CaptureInfo::default()).unwrap().contains("content_read"));
+        let mut c = CaptureInfo::default();
+        let s = crate::content_stats::ContentStats { brightness: 40.0, saturation: 30.0, hue: 28.0, hue_strength: 60.0, contrast: 50.0, clip_high: 1.5, clip_low: 0.5, warmth: 12.0 };
+        c.set_content(&s);
+        assert_eq!(c.content_read, CONTENT_VERSION);
+        assert!(!c.needs_content());
+        let back: CaptureInfo = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+        assert_eq!(back.measure(Measure::Brightness), Some(40.0));
+    }
+
+    #[test]
+    fn content_measures_are_appended_and_keep_old_indices() {
+        assert_eq!(Measure::Gps as usize, 27);
+        let new = [Measure::Brightness, Measure::Saturation, Measure::Hue, Measure::HueStrength, Measure::Contrast, Measure::ClipHigh, Measure::ClipLow, Measure::Warmth];
+        assert_eq!(new.map(|m| m as usize), [28, 29, 30, 31, 32, 33, 34, 35]);
+        assert_eq!(Measure::Hue.label(), "Hue (deg)");
+        assert_eq!(Measure::Warmth.label(), "Warmth");
+        assert_eq!(Measure::Hue.kind(), KeyKind::Hue);
+        assert_eq!(Measure::Contrast.kind(), KeyKind::Number);
+    }
+
+    #[test]
+    fn weak_hue_counts_as_missing_and_hue_ranges_wrap() {
+        let mut c = CaptureInfo { hue: Some(10.0), hue_strength: Some(9.9), ..Default::default() };
+        assert_eq!(c.key_value(Measure::Hue), None);
+        assert_eq!(c.key_value(Measure::HueStrength), Some(KeyValue::Num(9.9)));
+        c.hue_strength = Some(10.0);
+        assert_eq!(c.key_value(Measure::Hue), Some(KeyValue::Num(10.0)));
+        let reds = crate::graph::NamedRange::number("reds", 330.0, 30.0);
+        let m = |deg| crate::graph::range_matches(&reds, &KeyValue::Num(deg), false);
+        assert!(m(350.0) && m(0.0) && m(30.0) && m(330.0));
+        assert!(!m(31.0) && !m(180.0) && !m(329.0));
+        let greens = crate::graph::NamedRange::number("greens", 90.0, 150.0);
+        assert!(crate::graph::range_matches(&greens, &KeyValue::Num(120.0), false));
+        assert!(!crate::graph::range_matches(&greens, &KeyValue::Num(200.0), false));
     }
 
     #[test]
