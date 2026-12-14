@@ -5,8 +5,8 @@
 //! Models (all downloaded on first use through [`crate::onnx`], same folder / SHA-256 check as the
 //! AI Mask models, see `docs/onnx.md`):
 //! * sky share: the AI Mask sky model ([`crate::ai_mask::sky`]), % of mask pixels > 0.5;
-//! * persons: the AI Mask person model, connected components of the matte (> 0.5) that cover more
-//!   than [`MIN_PERSON_SHARE`] of the picture;
+//! * persons: the AI Mask person model, connected components of the matte (> 0.5) that cover at
+//!   least [`MIN_PERSON_SHARE`] of the picture;
 //! * subject brightness: the AI Mask subject model, mean L* weighted by the mask; when the mask is
 //!   (nearly) empty the OVERALL mean L* is stored instead;
 //! * faces: YuNet ([`face`]), run on tiles of the 2048 px picture so small faces in group shots are found;
@@ -72,13 +72,14 @@ pub fn sky_share(mask: &MaskBuf) -> f32 {
     sky as f32 * 100.0 / mask.data.len() as f32
 }
 
-/// Number of 4-connected components of `mask > 0.5` whose area is larger than `min_share` of the mask.
+/// Number of 4-connected components of `mask > 0.5` whose area is at least `min_share` of the mask
+/// (`0.0` counts every component, single pixels included).
 pub fn count_components(mask: &MaskBuf, min_share: f32) -> u16 {
     let (w, h) = (mask.width as usize, mask.height as usize);
     if w == 0 || h == 0 || mask.data.len() != w * h {
         return 0;
     }
-    let min_area = ((w * h) as f32 * min_share).max(1.0);
+    let min_area = (w * h) as f32 * min_share;
     let mut seen = vec![false; w * h];
     let mut stack: Vec<usize> = Vec::new();
     let mut count = 0_u16;
@@ -112,7 +113,7 @@ pub fn count_components(mask: &MaskBuf, min_share: f32) -> u16 {
                 }
             }
         }
-        if area as f32 > min_area {
+        if area as f32 >= min_area {
             count = count.saturating_add(1);
         }
     }
@@ -266,6 +267,11 @@ mod tests {
         assert_eq!(count_components(&m, MIN_PERSON_SHARE), 2);
         assert_eq!(count_components(&m, 0.0), 3);
         assert_eq!(count_components(&MaskBuf::new(10, 10, 0.0), MIN_PERSON_SHARE), 0);
+        // Exactly 0.5 % (50 of 10 000 px) counts, one pixel less does not.
+        let mut edge = MaskBuf::new(100, 100, 0.0);
+        block(&mut edge, 0, 0, 10, 5);
+        block(&mut edge, 50, 50, 7, 7); // 49 px
+        assert_eq!(count_components(&edge, MIN_PERSON_SHARE), 1);
     }
 
     #[test]

@@ -382,8 +382,15 @@ mod tests {
 
     #[test]
     fn padding_detections_are_ignored() {
-        let kept = inside(vec![face(10.0, 10.0, 30.0, 30.0, 0.9), face(10.0, 400.0, 30.0, 430.0, 0.9)], 640, 427);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(inside(vec![face(10.0, 400.0, 30.0, 430.0, 0.9)], 640, 300).len(), 0);
+        // A 640 x 427 picture padded to 640 x 640: content rows 0..427, padding below.
+        let content = face(10.0, 10.0, 30.0, 30.0, 0.9);
+        // Reaches into the padding but its centre (y 415) is in the picture: a real face at the edge.
+        let straddling = face(10.0, 400.0, 30.0, 430.0, 0.9);
+        let padding = face(10.0, 440.0, 30.0, 470.0, 0.9); // centre y 455
+        let right_padding = face(500.0, 10.0, 540.0, 50.0, 0.9); // centre x 520 of a 500 px wide tile
+        let kept = inside(vec![content, straddling, padding], 640, 427);
+        assert_eq!(kept, vec![content, straddling]);
+        assert_eq!(inside(vec![straddling], 640, 300).len(), 0);
+        assert_eq!(inside(vec![content, right_padding], 500, 640), vec![content]);
     }
 }
