@@ -17,6 +17,7 @@ pub enum RangeProblem {
     BadDateTime(String),
     BadTime(String),
     FromAfterTo(String),
+    BadHue(String),
 }
 
 impl std::fmt::Display for RangeProblem {
@@ -30,6 +31,7 @@ impl std::fmt::Display for RangeProblem {
             RangeProblem::BadDateTime(n) => write!(f, "{n}: write dates as YYYY-MM-DD HH:MM (empty: open end); the old value is kept"),
             RangeProblem::BadTime(n) => write!(f, "{n}: write times as HH:MM (empty: open end); the old value is kept"),
             RangeProblem::FromAfterTo(n) => write!(f, "{n}: the start is after the end"),
+            RangeProblem::BadHue(n) => write!(f, "{n}: write hues as degrees from 0 to 360 (a start above the end runs through 360); the old value is kept"),
         }
     }
 }
@@ -48,7 +50,12 @@ pub fn validate(rows: &[NamedRange], kind: KeyKind) -> Result<(), RangeProblem> 
         if !r.min.is_finite() || !r.max.is_finite() {
             return Err(RangeProblem::NotANumber(label));
         }
-        if r.min > r.max {
+        if kind == KeyKind::Hue {
+            // Degrees; a start above the end wraps through 360, so min > max is fine here.
+            if !hue_in_range(r.min) || !hue_in_range(r.max) {
+                return Err(RangeProblem::BadHue(label));
+            }
+        } else if r.min > r.max {
             return Err(RangeProblem::MinAboveMax(label));
         }
         if kind == KeyKind::DateTime && r.from.zip(r.to).is_some_and(|(f, t)| f > t) {
@@ -74,6 +81,11 @@ fn row_label(i: usize, name: &str) -> String {
 pub fn next_row(rows: &[NamedRange], kind: KeyKind) -> Option<NamedRange> {
     if rows.len() >= MAX_RANGES {
         return None;
+    }
+    if kind == KeyKind::Hue {
+        // The next arc of 60 degrees after the last one (it may wrap through 360).
+        let start = rows.last().map_or(0.0, |r| r.max.rem_euclid(360.0).floor());
+        return Some(NamedRange::number("", start, (start + 60.0) % 360.0));
     }
     if kind != KeyKind::Number {
         return Some(NamedRange::default());
@@ -183,10 +195,67 @@ pub fn time_range_text(r: &NamedRange) -> String {
     format!("{} to {}", minute_text(Some(r.from.unwrap_or(0))), minute_text(Some(r.to.unwrap_or(1439))))
 }
 
+/// Whether `v` is a hue angle: 0 to 360 degrees, both included.
+pub fn hue_in_range(v: f32) -> bool {
+    v.is_finite() && (0.0..=360.0).contains(&v)
+}
+
+/// What the user typed into a hue field: degrees from 0 to 360 (`,` is the decimal point, a trailing
+/// `deg` or degree sign is ignored). Anything else is `None`.
+pub fn parse_hue(text: &str) -> Option<f32> {
+    let t = text.trim();
+    let t = t.strip_suffix("deg").or_else(|| t.strip_suffix('\u{b0}')).unwrap_or(t);
+    parse_number(t).filter(|v| hue_in_range(*v))
+}
+
+/// Whether a hue range runs through 360 (its start is above its end).
+pub fn hue_wraps(r: &NamedRange) -> bool {
+    r.min > r.max
+}
+
+/// A hue range as a box row shows it: `10 to 50 deg`, `330 to 30 deg (wraps)`.
+pub fn hue_range_text(r: &NamedRange) -> String {
+    format!("{} to {} deg{}", number_text(r.min), number_text(r.max), if hue_wraps(r) { " (wraps)" } else { "" })
+}
+
+/// Width of a line of option chips in logical pixels that the layout aims for (the Controls column is
+/// narrower than a window; a longer line would overflow it).
+pub const CHIP_LINE_PX: f32 = 250.0;
+/// Gap between two chips of a line.
+pub const CHIP_GAP_PX: f32 = 4.0;
+
+/// Estimated width of the chip of `label`: about 6.6 px a character at the chip font size plus the
+/// padding of the button (Slint has no text measuring from Rust, so this is an estimate).
+pub fn chip_width(label: &str) -> f32 {
+    label.chars().count() as f32 * 6.6 + 18.0
+}
+
+/// Wraps the option chips into lines: `(first option, number of options)` per line, in order. A line
+/// takes options while their estimated widths and gaps fit `line_px`; an option wider than the line
+/// has a line of its own. Every option is in exactly one line.
+pub fn chip_lines(labels: &[&str], line_px: f32) -> Vec<(usize, usize)> {
+    let mut lines: Vec<(usize, usize)> = Vec::new();
+    let mut used = 0.0_f32;
+    for (i, l) in labels.iter().enumerate() {
+        let w = chip_width(l);
+        match lines.last_mut() {
+            Some((_, count)) if used + CHIP_GAP_PX + w <= line_px => {
+                *count += 1;
+                used += CHIP_GAP_PX + w;
+            }
+            _ => {
+                lines.push((i, 1));
+                used = w;
+            }
+        }
+    }
+    lines
+}
+
 /// The two value fields of a row as they are shown (empty for kinds without such fields).
 fn field_texts(kind: KeyKind, r: &NamedRange) -> (String, String) {
     match kind {
-        KeyKind::Number => (number_text(r.min), number_text(r.max)),
+        KeyKind::Number | KeyKind::Hue => (number_text(r.min), number_text(r.max)),
         KeyKind::DateTime => (datetime_text(r.from), datetime_text(r.to)),
         KeyKind::TimeOfDay => (minute_text(r.from), minute_text(r.to)),
         KeyKind::Text | KeyKind::Choice(_) => (String::new(), String::new()),
@@ -240,7 +309,21 @@ impl TextRow {
                 }
                 parse_minute(text).map(Parsed::Time)
             }
+            KeyKind::Hue => {
+                if untouched {
+                    return Ok(Parsed::Num(if end { self.base.max } else { self.base.min }));
+                }
+                parse_hue(text).map(Parsed::Num).ok_or(())
+            }
             KeyKind::Text | KeyKind::Choice(_) => Ok(Parsed::Time(None)),
+        }
+    }
+
+    /// The arc of a hue row for the colour bar: (from, to) in degrees, `None` while a field cannot be read.
+    pub fn hue_arc(&self, kind: KeyKind) -> Option<(f32, f32)> {
+        match (self.read(kind, 1), self.read(kind, 2)) {
+            (Ok(Parsed::Num(a)), Ok(Parsed::Num(b))) if kind == KeyKind::Hue => Some((a, b)),
+            _ => None,
         }
     }
 }
@@ -290,8 +373,9 @@ impl RangeBuf {
             let lo = t.read(self.kind, 1);
             let hi = t.read(self.kind, 2);
             match self.kind {
-                KeyKind::Number => match (lo, hi) {
+                KeyKind::Number | KeyKind::Hue => match (lo, hi) {
                     (Ok(Parsed::Num(a)), Ok(Parsed::Num(b))) => (r.min, r.max) = (a, b),
+                    _ if self.kind == KeyKind::Hue => return Err(RangeProblem::BadHue(label).to_string()),
                     _ => return Err(RangeProblem::NotANumber(label).to_string()),
                 },
                 KeyKind::DateTime => match (lo, hi) {
@@ -600,6 +684,81 @@ mod tests {
         assert_eq!(b.commit(), None);
         assert_eq!(b.rows[0].bad(kind), (false, true));
         assert!(b.message.as_deref().unwrap().contains("HH:MM"));
+    }
+
+    #[test]
+    fn hue_fields_parse_format_and_wrap() {
+        assert_eq!(parse_hue("330"), Some(330.0));
+        assert_eq!(parse_hue(" 12,5 deg "), Some(12.5));
+        assert_eq!(parse_hue("30\u{b0}"), Some(30.0));
+        assert_eq!(parse_hue("0"), Some(0.0));
+        assert_eq!(parse_hue("360"), Some(360.0));
+        for bad in ["-1", "361", "abc", "", "NaN", "inf", "1e9"] {
+            assert_eq!(parse_hue(bad), None, "{bad}");
+        }
+        let wrap = r("Reds", 330.0, 30.0);
+        assert!(hue_wraps(&wrap) && !hue_wraps(&r("Greens", 90.0, 150.0)));
+        assert_eq!(hue_range_text(&wrap), "330 to 30 deg (wraps)");
+        assert_eq!(hue_range_text(&r("", 10.0, 50.0)), "10 to 50 deg");
+        let h = KeyKind::Hue;
+        assert_eq!(validate(std::slice::from_ref(&wrap), h), Ok(()), "min above max wraps and is valid");
+        assert_eq!(validate(&[wrap], N), Err(RangeProblem::MinAboveMax("\"Reds\"".to_owned())), "numbers still refuse it");
+        assert!(matches!(validate(&[r("A", 0.0, 361.0)], h), Err(RangeProblem::BadHue(_))));
+        assert!(matches!(validate(&[r("A", -1.0, 10.0)], h), Err(RangeProblem::BadHue(_))));
+        assert!(matches!(validate(&[r("A", 0.0, f32::NAN)], h), Err(RangeProblem::NotANumber(_))));
+        // The buffer: typing 330 and 30 gives a wrapping range, 400 is red and keeps the old value.
+        let mut b = RangeBuf::default();
+        b.sync((1, 1, false, 30), h, &[]);
+        b.add();
+        b.edit(0, 1, "330");
+        b.edit(0, 2, "30");
+        let rows = b.commit().expect("wrapping range is stored");
+        assert_eq!((rows[0].min, rows[0].max), (330.0, 30.0));
+        assert_eq!(b.rows[0].hue_arc(h), Some((330.0, 30.0)));
+        b.applied(rows, true);
+        b.edit(0, 2, "400");
+        assert_eq!(b.commit(), None);
+        assert_eq!(b.rows[0].bad(h), (false, true));
+        assert_eq!(b.rows[0].hue_arc(h), None, "no bar while a field cannot be read");
+        assert!(b.message.as_deref().unwrap().contains("0 to 360"));
+        // A new row starts where the last one ended.
+        let next = next_row(&[r("", 330.0, 30.0)], h).unwrap();
+        assert_eq!((next.min, next.max), (30.0, 90.0));
+        let next = next_row(&[r("", 300.0, 350.0)], h).unwrap();
+        assert_eq!((next.min, next.max), (350.0, 50.0), "the new arc wraps through 360");
+        assert_eq!(validate(&[r("", 300.0, 350.0), next], h), Ok(()));
+    }
+
+    #[test]
+    fn option_chips_wrap_into_lines() {
+        let lines = |labels: &[&str], px: f32| chip_lines(labels, px);
+        assert!(lines(&[], 250.0).is_empty());
+        // Every option is in exactly one line, in order, whatever the width.
+        let labels = ["None", "Red", "Yellow", "Green", "Blue", "Purple", "Pattern / matrix", "Center-weighted", "Other"];
+        for px in [20.0, 100.0, 250.0, 1000.0] {
+            let l = lines(&labels, px);
+            let mut next = 0;
+            for (first, count) in &l {
+                assert_eq!(*first, next, "lines are contiguous");
+                assert!(*count >= 1);
+                next += count;
+            }
+            assert_eq!(next, labels.len(), "width {px}");
+        }
+        // A wide line holds everything, a tiny one gives one option per line.
+        assert_eq!(lines(&labels, 1000.0), [(0, 9)]);
+        assert_eq!(lines(&labels, 10.0).len(), 9);
+        // Short labels share lines (the old layout used one row each).
+        let colour = lines(&["None", "Red", "Yellow", "Green", "Blue", "Purple"], CHIP_LINE_PX);
+        assert!(colour.len() < 6, "{colour:?}");
+        // No line (with more than one chip) is wider than the limit.
+        for (first, count) in lines(&labels, CHIP_LINE_PX) {
+            if count > 1 {
+                let w: f32 = labels[first..first + count].iter().map(|l| chip_width(l)).sum::<f32>() + CHIP_GAP_PX * (count - 1) as f32;
+                assert!(w <= CHIP_LINE_PX, "{w}");
+            }
+        }
+        assert!(chip_width("Longer label") > chip_width("Red"));
     }
 
     #[test]

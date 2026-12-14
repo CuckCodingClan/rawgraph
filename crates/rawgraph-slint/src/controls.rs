@@ -573,6 +573,27 @@ mod tests {
     const GEN: &[&str] = &["type", "chart", "solid_r", "gradient_style", "gradient_angle", "gradient_scale", "gradient_scale_y", "gradient_frame_axes", "gradient_center_x", "gradient_reverse", "start_r", "end_b", "ramp_middle_color", "ramp_interpolation", "ramp_smoothness", "ramp_dither", "seed", "cell_size", "invert", "output"];
 
     #[test]
+    fn dropdown_group_headers_are_listed_but_never_picked() {
+        let h = |t: &str| format!("{HEADER_MARK}{t}");
+        let labels = [h("Camera"), "Camera".to_owned(), "Lens".to_owned(), h("Exposure"), "ISO".to_owned()];
+        assert!(is_header(&labels[0]) && !is_header(&labels[1]));
+        assert_eq!(header_title(&labels[0]), "Camera");
+        assert_eq!(header_title("ISO"), "ISO");
+        // No query: headers are rows; a query hides them and they never match.
+        assert!(row_shown(&labels[0], "") && !row_shown(&labels[0], "c"));
+        assert!(!matches(&labels[0], "") && !matches(&labels[0], "camera"));
+        assert_eq!(visible_index(&labels, 4, ""), 4);
+        assert_eq!(visible_index(&labels, 5, "i"), 1, "only ISO counts while typing i");
+        assert_eq!(visible_index(&labels, 5, "e"), 2, "Camera and Lens match, the headers do not");
+        // Keyboard: stepping and Enter skip the headers.
+        assert_eq!(first_match(&labels, ""), 1);
+        assert_eq!(step(&labels, 2, "", 1), 4);
+        assert_eq!(step(&labels, 4, "", -1), 2);
+        assert_eq!(step(&labels, 1, "", -1), 4, "wraps past the header");
+        assert_eq!(pick(&labels, 0, ""), 1, "a header is never the highlighted pick");
+    }
+
+    #[test]
     fn generator_type_selects_its_parameters() {
         let gradient = shown(NodeKind::Generator, GEN, &with(&[("type", 0)]));
         assert_eq!(gradient, ["type", "gradient_style", "gradient_angle", "gradient_scale", "gradient_center_x", "gradient_reverse", "ramp_interpolation", "ramp_dither", "output"]);

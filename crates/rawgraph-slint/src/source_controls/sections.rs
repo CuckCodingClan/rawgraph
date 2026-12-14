@@ -19,12 +19,12 @@ use rawgraph_core::{
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::after_change;
-use super::ranges_logic::RangeBuf;
+use super::ranges_logic::{chip_lines, RangeBuf, CHIP_LINE_PX};
 use crate::app::App;
 use crate::controls;
 use crate::develop_text;
 use crate::provider::Provider;
-use crate::{ControlsState, Ctx, InfoRow, LayerItem, MainWindow, ParamItem, RangeItem, Shared};
+use crate::{ChipLine, ControlsState, Ctx, InfoRow, LayerItem, MainWindow, ParamItem, RangeItem, Shared};
 
 /// Brush settings of the Draw panel (not part of the graph). The brush tool of the viewer reads
 /// them through [`brush`].
@@ -490,6 +490,7 @@ fn kind_code(kind: KeyKind) -> i32 {
         KeyKind::Choice(_) => 2,
         KeyKind::DateTime => 3,
         KeyKind::TimeOfDay => 4,
+        KeyKind::Hue => 5,
     }
 }
 
@@ -501,7 +502,8 @@ fn push_split(s: &ControlsState<'_>, buf: &RangeBuf, hint: &str) {
         .iter()
         .map(|r| {
             let (lo_bad, hi_bad) = r.bad(kind);
-            RangeItem { name: r.name.clone().into(), lo: r.lo.clone().into(), hi: r.hi.clone().into(), lo_bad, hi_bad, mask: mask(&r.choices) }
+            let (hue_from, hue_to) = r.hue_arc(kind).unwrap_or((-1.0, -1.0));
+            RangeItem { name: r.name.clone().into(), lo: r.lo.clone().into(), hi: r.hi.clone().into(), lo_bad, hi_bad, mask: mask(&r.choices), hue_from, hue_to }
         })
         .collect();
     if let Some(m) = put(s.get_split_rows(), rows) {
@@ -511,6 +513,11 @@ fn push_split(s: &ControlsState<'_>, buf: &RangeBuf, hint: &str) {
         KeyKind::Choice(o) => o.iter().map(|o| SharedString::from(*o)).collect(),
         _ => Vec::new(),
     };
+    let lines: Vec<ChipLine> = match kind {
+        KeyKind::Choice(o) => chip_lines(o, CHIP_LINE_PX).into_iter().map(|(first, count)| ChipLine { first: first as i32, count: count as i32 }).collect(),
+        _ => Vec::new(),
+    };
+    s.set_split_chip_lines(ModelRc::new(VecModel::from(lines)));
     s.set_split_options(ModelRc::new(VecModel::from(options)));
     s.set_split_kind(kind_code(kind));
     s.set_split_message(buf.message.clone().unwrap_or_default().into());
