@@ -237,7 +237,16 @@ fn metadata_rows(n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
         Some(rawgraph_core::NodeData::Ranges(r)) => r,
         _ => &[],
     };
-    let head = vec![BoxRow::new("Key", measure.label(), own)];
+    let mut head = vec![BoxRow::new("Key", measure.label(), own)];
+    if rawgraph_core::edited_content::node_uses_edited(n, image) {
+        head.push(BoxRow::new("Measured on", "edited picture", own));
+        // The values of the edited pictures arrive in the background (slow): say how far it is.
+        if let Some((done, total)) = crate::edited_measure::progress(n.id) {
+            if done < total {
+                head.push(BoxRow::new("Measuring", crate::edited_measure::progress_text(done, total), false));
+            }
+        }
+    }
     let text_op = if n.choice("keyword_op", image) == 1 { "not " } else { "" };
     let lines = ranges
         .iter()

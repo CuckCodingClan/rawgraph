@@ -18,7 +18,7 @@ pub fn collection_members(graph: &Graph, ids: &[ImageId], captures: &HashMap<Ima
 }
 
 #[derive(PartialEq, Debug)]
-struct Key { graph: serde_json::Value, node: Option<NodeId>, project: String, metadata: u64, count: usize }
+struct Key { graph: serde_json::Value, node: Option<NodeId>, project: String, metadata: u64, count: usize, edited: u64 }
 
 // Keep graph wiring, ports, groups and bypass state; only these kinds use parameter/data
 // values to calculate membership. HDR/Panorama grouping also depends on their settings.
@@ -52,7 +52,9 @@ fn key(p: &rawgraph_project::Project, node: Option<NodeId>) -> Key {
         // CaptureInfo's serialized representation covers metadata used by filters and grouping.
         serde_json::to_string(&e.capture).expect("capture is serializable").hash(&mut hash);
     }
-    Key { graph: membership_graph(&p.graph), node, project: p.uuid().to_owned(), metadata: hash.finish(), count: p.images().len() }
+    // `edited`: the values measured on the edited picture (Metadata Filter "Measure on: Edited", #143) arrive
+    // in the background; the revision the measuring thread published (at most once a second) re-queries.
+    Key { graph: membership_graph(&p.graph), node, project: p.uuid().to_owned(), metadata: hash.finish(), count: p.images().len(), edited: crate::edited_measure::published() }
 }
 
 /// True when a node of `graph` filters or splits by metadata, i.e. may read the rating / flag / colour label of
@@ -143,7 +145,7 @@ pub struct Worker {
     key: Option<Key>, result: Option<(NodeId, HashSet<ImageId>)>,
     /// (project, edit token, image count, node) of the last `key` computation: while it is
     /// unchanged the key cannot have changed, so the graph is not serialised again.
-    stamp: Option<(String, u64, usize, Option<NodeId>)>,
+    stamp: Option<(String, u64, usize, Option<NodeId>, u64)>,
     /// How often `key` was computed (tests).
     pub keys_computed: usize,
 }
@@ -170,7 +172,7 @@ impl Worker {
     /// `token` changes with every project edit (`App::token`); the key is only recomputed then.
     pub fn update(&mut self, project: Option<&rawgraph_project::Project>, node: Option<NodeId>, token: u64) -> bool {
         let Some(p) = project else { self.key = None; self.stamp = None; self.result = None; self.generation += 1; return false };
-        let stamp = (p.uuid().to_owned(), token, p.images().len(), node);
+        let stamp = (p.uuid().to_owned(), token, p.images().len(), node, crate::edited_measure::published());
         let mut changed = false;
         if self.stamp.as_ref() != Some(&stamp) {
             self.stamp = Some(stamp);
