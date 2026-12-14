@@ -871,6 +871,85 @@ fn manual_relink_of_a_pending_entry_checks_size_and_fills_the_hash() {
     assert_eq!(project.image(id).unwrap().content_hash, content_hash(&to).unwrap().0);
 }
 
+fn streamed(project: &mut Project, dir: &Path, files: usize) -> (crate::staged::CatalogScan, Vec<Vec<ImageEntry>>) {
+    use crate::staged::BatchRule;
+    let mut batches: Vec<Vec<ImageEntry>> = Vec::new();
+    let rule = BatchRule { files, every: std::time::Duration::from_secs(3600) };
+    let scan = project.list_catalog_streaming(dir, false, &supported, rule, &mut |_| true, &mut |b| {
+        batches.push(b);
+        true
+    });
+    (scan, batches)
+}
+
+#[test]
+fn streamed_listing_sends_batches_by_count_without_hashing() {
+    let t = Tmp::new();
+    let paths: Vec<_> = (0..7).map(|i| t.write(&format!("p{i}.raw"), &format!("photo {i}"))).collect();
+    let mut project = Project::new();
+    let (scan, batches) = streamed(&mut project, &t.0, 3);
+    assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 1], "closed every 3 files, the rest at the end");
+    assert!(batches.iter().flatten().all(|e| e.content_hash.is_empty() && e.capture.scan_pending));
+    assert_eq!((scan.hashes.len(), scan.report.added.len(), project.images().len()), (7, 7, 7));
+    assert!(scan.entries.is_empty(), "the entries went out in the batches");
+    assert!(paths.iter().all(|p| !util::HASHED.lock().unwrap().contains(p)), "listing opened no file");
+    assert_eq!(project.folders().len(), 1, "the folder is recorded with the first batch");
+    let fp = fingerprint_folder(&t.0, false, &supported).unwrap();
+    assert_eq!(scan.listed, Some(fp), "the listing's fingerprint equals a separate walk's");
+}
+
+#[test]
+fn streamed_listing_stops_when_emit_refuses_and_keeps_what_was_sent() {
+    use crate::staged::BatchRule;
+    let t = Tmp::new();
+    for i in 0..5 {
+        t.write(&format!("p{i}.raw"), &format!("photo {i}"));
+    }
+    let mut project = Project::new();
+    let mut sent = 0;
+    let rule = BatchRule { files: 2, every: std::time::Duration::from_secs(3600) };
+    let scan = project.list_catalog_streaming(&t.0, false, &supported, rule, &mut |_| true, &mut |b| {
+        sent += b.len();
+        false
+    });
+    assert!(scan.report.cancelled && scan.listed.is_none());
+    assert_eq!(sent, 2);
+    assert_eq!(project.images().len(), 2, "what was sent stays, pending");
+}
+
+#[test]
+fn streamed_listing_defers_relink_candidates_and_lists_other_same_size_files() {
+    let t = Tmp::new();
+    let from = t.write("a.raw", "photo");
+    let mut project = Project::new();
+    project.scan_folder(&t.0, false, &supported, &no_capture);
+    let id = project.images()[0].id;
+    project.image_mut(id).unwrap().rating = 3;
+    let to = t.path("b.raw");
+    fs::rename(from, &to).unwrap();
+    // A new file of another size is listed at once.
+    t.write("c.raw", "another picture");
+    let (mut scan, batches) = streamed(&mut project, &t.0, 1);
+    let listed: Vec<String> = batches.iter().flatten().map(ImageEntry::file_name).collect();
+    assert_eq!(listed, ["c.raw"], "the possible relink is held back, the other file is not");
+    let job = scan.hashes.iter().position(|j| j.id.is_none()).expect("deferred hash job of b.raw");
+    let relinked = scan.finish_hash(&mut project, job, content_hash(&to)).unwrap();
+    assert_eq!((relinked.id, relinked.rating, relinked.path.clone()), (id, 3, to));
+    assert_eq!(scan.report.relinked, [id]);
+    assert_eq!(project.images().len(), 2);
+
+    // Same size as a catalog image that is still on disk: no relink, listed when the walk ends.
+    let u = Tmp::new();
+    u.write("x.raw", "photo");
+    let mut project = Project::new();
+    project.scan_folder(&u.0, false, &supported, &no_capture);
+    u.write("y.raw", "PHOTO");
+    let (scan, batches) = streamed(&mut project, &u.0, 1);
+    let listed: Vec<String> = batches.iter().flatten().map(ImageEntry::file_name).collect();
+    assert!(listed.contains(&"y.raw".to_owned()), "{listed:?}");
+    assert!(scan.hashes.iter().all(|j| j.id.is_some()));
+}
+
 #[test]
 fn a_project_with_an_old_mask_graph_opens_migrated_and_saves_format_3() {
     let t = Tmp::new();
