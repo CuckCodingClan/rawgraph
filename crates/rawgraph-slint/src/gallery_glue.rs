@@ -150,8 +150,9 @@ fn toggle_best_of(ui: &MainWindow, c: &mut Ctx) {
     filter_edited(ui, c);
 }
 
-/// Shows the filter bar values of the view (after Clear filters or the menu toggled something).
-fn push_view(ui: &MainWindow, v: &gallery::View) {
+/// Shows the filter bar values of the view (after Clear filters or the menu toggled something; at start-up the
+/// remembered ones, src/ui_prefs_glue.rs).
+pub(crate) fn push_view(ui: &MainWindow, v: &gallery::View) {
     let g = ui.global::<GalleryState>();
     g.set_min_rating(v.min_rating);
     g.set_flag(v.flag);
