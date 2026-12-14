@@ -15,6 +15,7 @@ mod vcam;
 mod clean_feed;
 mod collection;
 mod content_pass;
+mod content_rows;
 mod compare;
 mod context_menu;
 mod controls;

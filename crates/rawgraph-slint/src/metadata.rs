@@ -19,10 +19,12 @@ pub struct Row {
     /// Computed by us, not stored in the file.
     pub derived: bool,
     pub header: bool,
+    /// Palette swatches drawn next to the value (the value holds their hex text).
+    pub swatches: Option<[[u8; 3]; 3]>,
 }
 
 fn row(icon: &str, label: &str, value: impl Into<String>, derived: bool) -> Row {
-    Row { icon: icon.into(), label: label.into(), value: value.into(), derived, header: false }
+    Row { icon: icon.into(), label: label.into(), value: value.into(), derived, header: false, swatches: None }
 }
 
 /// `v` with at most `decimals` decimals, trailing zeros removed ("2.8", "4").
