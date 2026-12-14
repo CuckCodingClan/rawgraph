@@ -18,8 +18,11 @@ pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> boo
         }
         // Only the Text keys have the contains / does not contain test; the ranges live in the node section.
         NodeKind::MetadataSplit => {
-            let text = Measure::from_index(choice("measure")).is_some_and(|m| m.kind() == rawgraph_core::KeyKind::Text);
-            name == "keyword_op" && !text
+            let measure = Measure::from_index(choice("measure"));
+            let text = measure.is_some_and(|m| m.kind() == rawgraph_core::KeyKind::Text);
+            // "Measure on" only matters for the content keys that can be measured on the edited picture.
+            let content = measure.is_some_and(rawgraph_core::edited_content::measures_on_edited);
+            (name == "keyword_op" && !text) || (name == "measure_on" && !content)
         }
         NodeKind::Generator => generator_hidden(name, choice),
         // The sky model has one fixed input size.
@@ -590,6 +593,14 @@ mod tests {
         assert!(!hidden(NodeKind::MetadataSplit, "keyword_op", &camera), "every text key has the test");
         let iso = with(&[("measure", Measure::Iso as usize)]);
         assert!(hidden(NodeKind::MetadataSplit, "keyword_op", &iso) && !hidden(NodeKind::MetadataSplit, "measure", &iso));
+    }
+
+    #[test]
+    fn measure_on_is_shown_for_the_content_keys_that_can_be_measured_on_the_edited_picture_only() {
+        for (m, shown) in [(Measure::Brightness, true), (Measure::Hue, true), (Measure::Noise, true), (Measure::Persons, false), (Measure::SubjectBrightness, false), (Measure::Iso, false), (Measure::Keyword, false)] {
+            let c = with(&[("measure", m as usize)]);
+            assert_eq!(!hidden(NodeKind::MetadataSplit, "measure_on", &c), shown, "{m:?}");
+        }
     }
 
     #[test]

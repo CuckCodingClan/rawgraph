@@ -33,6 +33,7 @@ mod develop_text;
 mod editor_logic;
 mod editors;
 mod edited_thumbs;
+mod edited_measure;
 mod export_nodes;
 mod drop_ghost;
 mod file_drop;
@@ -1493,6 +1494,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 panels::tick(&ui, &c.app, &mut c.panels);
                 ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
                 refresh_thumbs(&ui, c);
+                edited_measure::tick(&ui, c);
                 statusbar::tick(&ui, c);
                 if mem_diag::active() {
                     mem_diag::publish(c);
