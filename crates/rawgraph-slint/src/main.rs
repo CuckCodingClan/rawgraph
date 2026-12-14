@@ -383,7 +383,6 @@ fn gallery_row(app: &App, id: ImageId) -> Option<GalleryItem> {
         missing: e.missing,
         pickable: app.source_has_picks(),
         excluded: app.shown_excluded(id),
-        group: app.group_badges.get(&id).map_or(0, |n| *n as i32),
     })
 }
 
@@ -403,9 +402,8 @@ fn refresh_overlays(ui: &MainWindow, c: &Ctx) {
     let gallery = ui.get_gallery();
     for (index, id) in c.rows.iter().enumerate() {
         if let (Some(mut row), Some(fresh)) = (gallery.row_data(index), gallery_row(&c.app, *id)) {
-            if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name || row.missing != fresh.missing || row.pickable != fresh.pickable || row.excluded != fresh.excluded || row.group != fresh.group {
-                row.group = fresh.group;
-                row.selected = fresh.selected;
+            if row.selected != fresh.selected || row.rating != fresh.rating || row.flag != fresh.flag || row.label != fresh.label || row.name != fresh.name || row.missing != fresh.missing || row.pickable != fresh.pickable || row.excluded != fresh.excluded {
+                    row.selected = fresh.selected;
                 row.pickable = fresh.pickable;
                 row.excluded = fresh.excluded;
                 row.rating = fresh.rating;
@@ -432,8 +430,7 @@ fn refresh_gallery(ui: &MainWindow, c: &mut Ctx) {
 }
 
 fn refresh_gallery_rows(ui: &MainWindow, c: &mut Ctx) {
-    let (rows, grouping) = c.app.visible_grouped();
-    c.app.group_badges = similar_groups::badges(&rows, &grouping);
+    let rows = c.app.visible();
     let diff = gallery_diff(&c.rows, &rows);
     c.rows = rows;
     gallery::prune_selection(&mut c.app.sel, &c.rows);

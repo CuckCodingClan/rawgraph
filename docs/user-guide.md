@@ -121,7 +121,7 @@ RawGraph measures a few values from the picture itself for every image: how brig
 
 **Timeline.** The X axis picker has a *Content* group: Brightness, Saturation, Hue (0 to 360 degrees with a tick every 60), Contrast, Warmth (-100 to 100), Sharpness, Noise, Colourfulness, Sky % and Persons (whole numbers, one bin per count). Images without the value are counted as missing, as with the capture axes. Details: [Timeline](#timeline).
 
-**Show similar and duplicates.** **Show similar** in the gallery's context menu lists the images that look like the selected one, nearest first, using a perceptual hash of the small decode; it finds the same shot after exposure or size changes. Near-duplicates and bursts are grouped; in each group the sharpest image is marked as the best of the group, so you can keep it and review the rest.
+**Show similar and duplicates.** **Show similar** in the gallery's context menu lists the images that look like the selected one, nearest first, using a perceptual hash of the small decode; it finds the same shot after exposure or size changes. Near-duplicates and bursts (taken within 2 s, or looking nearly the same) form groups; the **Best of group** filter in the gallery keeps one image per group: the one with the fewest closed eyes, then the sharpest. The gallery shows no group numbers.
 
 ## Metadata Edit node
 
