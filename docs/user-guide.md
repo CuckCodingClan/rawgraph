@@ -26,7 +26,7 @@ MakerNotes and other undefined binary blobs are reported as present but not deco
 
 ## Gallery thumbnails
 
-The gallery keeps filenames, ratings and flag badges visible. Capture details such as ISO, shutter and aperture are in the **Metadata** panel. In the gallery filter row, the arrow changes sort direction and the circular arrow clears filters without changing the sort; hover either icon for its action. **Filter by name** keeps the images whose file name contains the typed text (any case). **ISO min** / **ISO max** keep the images whose ISO lies in that range (bounds included); an image without a recorded ISO is hidden while a bound is set, and a field that is empty or not a number sets no bound. Clear filters empties these fields too.
+The gallery keeps filenames, ratings and flag badges visible. Capture details such as ISO, shutter and aperture are in the **Metadata** panel. In the gallery filter row, the arrow changes sort direction and the circular arrow clears filters without changing the sort; hover either icon for its action. **Filter by name** keeps the images whose file name contains the typed text (any case). **ISO min** / **ISO max** keep the images whose ISO lies in that range (bounds included); an image without a recorded ISO is hidden while a bound is set, and a field that is empty or not a number sets no bound. Clear filters empties these fields too. The gallery can also sort by the [content values](#content-metadata) (brightness, sharpness and so on) and show similar pictures.
 
 Each tile uses the Primary viewer's stage and display settings, but renders its
 own photo even when the Primary viewer pins a different photo. Group edits update
@@ -63,6 +63,8 @@ size. Zooming in past the preview still loads more detail.
 
 In **Lanes** style, dragging in the plot selects a box, a time (or value) range across a range of lanes, and filters the gallery to the images inside it; a click selects one bin in one lane, and in **Stacked** style a drag still selects only the range.
 
+The **X** picker is grouped into *Capture* and *Content*; the content axes (brightness, saturation, hue, contrast, warmth, sharpness, noise, colourfulness, sky share, persons) are described under [Content metadata](#content-metadata).
+
 ## Metadata Filter node
 
 Add Node -> Collection -> **Metadata Filter** sorts the images that reach it by one piece of metadata. It replaces the old *Metadata Filter* and *Split by Metadata* nodes (older projects are converted when they open: a filter becomes a filter with one range, with the same result, see the node reference for the one case that differs).
@@ -78,6 +80,46 @@ Add Node -> Collection -> **Metadata Filter** sorts the images that reach it by 
 3. Every range has its **own output** (named like the range, or *Range n*), and the **Unmatched** output carries everything that falls in no range. An image leaves through the first range that matches. **Missing metadata** decides what happens to images that do not have the value: *Unmatched* or *Exclude* (on no output).
 
 For a plain filter use one range and connect its output; connect Unmatched to get the rest.
+
+The key list also has the [content values](#content-metadata) (brightness, hue, sharpness, persons and others), including the hue ranges that wrap through 360 degrees.
+
+## Content metadata
+
+RawGraph measures a few values from the picture itself for every image: how bright, colourful, sharp or noisy it is, which colour dominates, and (with the AI models) how many people and how much sky it shows. They appear in the Metadata panel, can be sorted in the gallery, filtered with the Metadata Filter and plotted in the Timeline.
+
+**How they are measured.** The values come from a neutral, small decode of the file: as-shot white balance, the default tone and display transform, no node edits, long edge 1024 px. A RAW file is decoded from the RAW data, not from the camera's JPEG preview, so values of different cameras and of the same shot as RAW and JPEG are comparable; rendered files (JPEG, PNG, TIFF) are decoded the same way. Because no edits are applied, the values describe the photo as shot, not as you edited it (see *Measure on: Edited* below for that).
+
+**When.** After a folder is imported, a background pass measures every image that has no values yet (or whose values come from an older version of the maths, which are recomputed once). It runs at low priority and the status bar shows its progress, for example "Analysing 120 / 805". You can keep working; the values appear as they are done, and images not measured yet count as *missing* in filters and the Timeline.
+
+**The values.**
+
+| Value | Range | Meaning |
+| --- | --- | --- |
+| Brightness | 0 to 100 | Mean lightness (CIE L*) of the picture. |
+| Saturation | 0 to 100 | Mean colour saturation. |
+| Hue | 0 to 360 degrees | The dominant colour (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta), the circular mean weighted by saturation. |
+| Hue strength | 0 to 100 | How clear that dominant colour is. Below 10 there is no dominant colour and Hue counts as missing. |
+| Contrast | 0 to 100 | Spread of lightness: the 95th minus the 5th percentile of L*. |
+| Highlights clipped / Shadows clipped | 0 to 100 % | Share of pixels at the white or black end. |
+| Warmth | -100 to 100 | Negative is cool (blue), positive is warm (orange). |
+| Sharpness | 0 to 100 | Focus and motion-blur score; higher is sharper. |
+| Noise | 0 to 100 | Estimated noise level. |
+| Colourfulness | 0 to 100 | Hasler-Suesstrunk colourfulness, scaled. |
+| Palette | 3 colours | The three dominant colours, most frequent first. |
+
+**AI values.** Persons, Faces, Sky (%) (the share of the picture that is sky) and Subject brightness need the AI models. They are only computed after the models are downloaded, which happens the first time you use an [AI Mask](#ai-mask); until then these values stay empty. Once the models are there the pass fills them in for all images in the background, the same way.
+
+**Metadata panel.** The **Content** section shows the values of the Primary photo with the palette as three colour swatches. Click a value to copy it like any other row.
+
+**Gallery sort.** The sort menu of the gallery has the content values; the arrow reverses the direction. Images without a value go last.
+
+**Metadata Filter.** The content values are keys of the [Metadata Filter](#metadata-filter-node): Brightness, Saturation, Hue (deg), Hue strength, Contrast, Highlights clipped (%), Shadows clipped (%), Warmth, Sharpness, Noise, Colourfulness, Persons, Faces, Sky (%) and Subject brightness. They are number keys with *Min* and *Max*. Hue is a circle, so a range whose *Min* is larger than its *Max* runs through 360: `330` to `30` takes the reds, `60` to `180` the yellows through cyan. Images without the value (not measured yet, no AI values, or no dominant hue) follow the **Missing metadata** setting.
+
+**Measure on: Edited.** A content key of the Metadata Filter has the option **Measure on**: *Source picture* (the values above, fast, stored) or *Edited (this node's input)*. The edited option renders the picture arriving at the filter and measures that, so a filter after your Develop node sees the brightness you actually made. This is slow, since every image has to be rendered, so the results are cached and appear progressively: images not measured yet are treated as missing until their value arrives, and the filter output updates as they come in.
+
+**Timeline.** The X axis picker has a *Content* group: Brightness, Saturation, Hue (0 to 360 degrees with a tick every 60), Contrast, Warmth (-100 to 100), Sharpness, Noise, Colourfulness, Sky % and Persons (whole numbers, one bin per count). Images without the value are counted as missing, as with the capture axes. Details: [Timeline](#timeline).
+
+**Show similar and duplicates.** **Show similar** in the gallery's context menu lists the images that look like the selected one, nearest first, using a perceptual hash of the small decode; it finds the same shot after exposure or size changes. Near-duplicates and bursts are grouped; in each group the sharpest image is marked as the best of the group, so you can keep it and review the rest.
 
 ## Metadata Edit node
 

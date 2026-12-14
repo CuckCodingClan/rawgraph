@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use rawgraph_core::{CaptureInfo, ImageId};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::timeline::{self, Style, Timeline, XAxis, ZAxis, ZRow, ZSource};
+use crate::timeline::{self, Style, Timeline, XAxis, XRow, ZAxis, ZRow, ZSource};
 use crate::{Ctx, MainWindow, Shared, TimelineState, TmCell, TmGap, TmKey, TmTick};
 
 /// The gap threshold in seconds while the pill switch is on, else None (true time scale). Not persisted: the
@@ -201,7 +201,9 @@ fn clear_filter(ui: &MainWindow, c: &mut Ctx) {
 
 pub fn install(ui: &MainWindow, ctx: &Shared) {
     let g = ui.global::<TimelineState>();
-    g.set_x_names(ModelRc::new(VecModel::from(timeline::X_AXES.iter().map(|a| a.label().into()).collect::<Vec<slint::SharedString>>())));
+    g.set_x_names(ModelRc::new(VecModel::from(timeline::X_MENU.iter().map(|r| match r { XRow::Header(h) => (*h).into(), XRow::Item(x) => x.label().into() }).collect::<Vec<slint::SharedString>>())));
+    g.set_x_headers(ModelRc::new(VecModel::from(timeline::X_MENU.iter().map(|r| matches!(r, XRow::Header(_))).collect::<Vec<bool>>())));
+    g.set_x_index(timeline::X_MENU.iter().position(|r| *r == XRow::Item(XAxis::Time)).unwrap_or(1) as i32);
     g.set_z_names(ModelRc::new(VecModel::from(timeline::Z_MENU.iter().map(|r| match r { ZRow::Header(h) => (*h).into(), ZRow::Item(z) => z.label().into() }).collect::<Vec<slint::SharedString>>())));
     g.set_z_headers(ModelRc::new(VecModel::from(timeline::Z_MENU.iter().map(|r| matches!(r, ZRow::Header(_))).collect::<Vec<bool>>())));
     g.set_bins(BINS as i32);
@@ -343,8 +345,9 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |i| {
             let Some(ui) = weak.upgrade() else { return };
+            let Some(x) = timeline::x_from_menu(i.max(0) as usize) else { return };
             let mut c = ctx.borrow_mut();
-            LOCAL.with(|l| { let mut l = l.borrow_mut(); l.x = XAxis::from_index(i.max(0) as usize); l.view = None; l.aggregation = 0; });
+            LOCAL.with(|l| { let mut l = l.borrow_mut(); l.x = x; l.view = None; l.aggregation = 0; });
             ui.global::<TimelineState>().set_bin_index(0);
             // A bin range of the old axis means nothing on the new one.
             clear_filter(&ui, &mut c);

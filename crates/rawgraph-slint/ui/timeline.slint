@@ -13,6 +13,8 @@ export struct TmGap { x: float, w: float, text: string, short: string }
 
 export global TimelineState {
     in property <[string]> x-names;
+    // Same length as x-names: true = section header (not selectable). x-index counts menu rows.
+    in property <[bool]> x-headers;
     in property <[string]> z-names;
     // Same length as z-names: true = section header (not selectable).
     in property <[bool]> z-headers;
@@ -146,6 +148,8 @@ component TmGroupPick inherits Rectangle {
     in property <[string]> choices;
     in property <[bool]> headers;
     in property <int> current;
+    // First row of the second column (a section header).
+    in property <int> split-at: 16;
     callback picked(int);
     property <length> row-h: 22px;
     height: 22px;
@@ -174,7 +178,7 @@ component TmGroupPick inherits Rectangle {
     // Same structure as TmPick (whose rows work): default close policy, rows are plain TouchAreas in layouts,
     // no Flickable / wrapping TouchArea / explicit close() in the row handler (#109). The 30 rows are split into
     // two columns so the menu fits without scrolling; column 2 starts at the "White balance" header (Z_MENU[16]).
-    property <int> split: 16;
+    property <int> split: root.split-at;
     property <length> col-w: 200px;
     gp-pop := PopupWindow {
         x: 0px;
@@ -392,9 +396,11 @@ export component TimelinePanel inherits Rectangle {
                 }
             }
         }
-        TmPick {
+        TmGroupPick {
             caption: "X";
             choices: TimelineState.x-names;
+            headers: TimelineState.x-headers;
+            split-at: 12;
             current: TimelineState.x-index;
             picked(i) => { TimelineState.x-index = i; TimelineState.set-x(i); }
         }
