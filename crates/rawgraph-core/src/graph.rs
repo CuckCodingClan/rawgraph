@@ -432,6 +432,9 @@ const MEASURE_OPTIONS: &[&str] = &Measure::LABELS;
 /// The two tests of the Text keys (the stored param is still called `keyword_op`).
 pub const KEYWORD_OPS: [&str; 2] = ["contains", "does not contain"];
 const KEYWORD_OP_OPTIONS: &[&str] = &KEYWORD_OPS;
+/// Where a Metadata Filter measures the content keys (Brightness ...): on the stored values of the source
+/// picture, or on the edited picture at the filter's input (rendered in the background, see `edited_content`).
+pub const MEASURE_ON_OPTIONS: &[&str] = &["Source picture", "Edited (this node's input)"];
 const IMAGE_OUTPUTS: &[OutputSpec] = &[OutputSpec { label: "Images", ty: PortType::Images }];
 const NO_OUTPUTS: &[OutputSpec] = &[];
 const fn range_out(label: &'static str) -> OutputSpec {
@@ -685,6 +688,8 @@ const METADATA_SPLIT_PARAMS: &[ParamSpec] = &[
     choice("missing", "Missing metadata", SPLIT_MISSING_OPTIONS, 0),
     // Text keys only (appended): how the text of each range is tested.
     choice("keyword_op", "Text test", KEYWORD_OP_OPTIONS, 0),
+    // Content keys only (appended, #143): the picture the values are measured on.
+    choice("measure_on", "Measure on", MEASURE_ON_OPTIONS, 0),
 ];
 
 /// ASC-CDL style parameters derived from a ColorWheels node for one image.
@@ -1773,6 +1778,13 @@ fn source_folder(n: &Node) -> Option<SourceSpec<'_>> {
 /// [`Graph::split_port`]): the first range (in order) that the key's value falls into, else Unmatched.
 /// `None` = the image has no value for the key and "Missing metadata" is "Exclude".
 fn split_value(n: &Node, image: ImageId, cap: Option<&CaptureInfo>) -> Option<usize> {
+    split_value_with(n, image, cap, crate::edited_content::global())
+}
+
+/// [`split_value`] reading the edited-picture values from `edited`. With "Measure on: Edited" a content key
+/// takes the value measured on the filter's input; an image whose value is not measured yet is pending and
+/// follows the "Missing metadata" rule until it arrives.
+fn split_value_with(n: &Node, image: ImageId, cap: Option<&CaptureInfo>, edited: &crate::edited_content::EditedStore) -> Option<usize> {
     let measure = Measure::from_index(n.choice("measure", image)).unwrap_or(Measure::Iso);
     let ranges: &[NamedRange] = match n.data(image) {
         Some(NodeData::Ranges(r)) => r,
@@ -1786,7 +1798,12 @@ fn split_value(n: &Node, image: ImageId, cap: Option<&CaptureInfo>) -> Option<us
         let port = ranges.iter().position(|r| crate::keywords::keywords_contain_text(keywords, &r.name) != negate);
         return Some(port.unwrap_or(SPLIT_UNMATCHED_PORT));
     }
-    let Some(value) = cap.and_then(|c| c.key_value(measure)) else {
+    let value = if crate::edited_content::node_uses_edited(n, image) {
+        edited.value(n.id, image, measure).map(KeyValue::Num)
+    } else {
+        cap.and_then(|c| c.key_value(measure))
+    };
+    let Some(value) = value else {
         return if n.choice("missing", image) == 1 { None } else { Some(SPLIT_UNMATCHED_PORT) };
     };
     Some(ranges.iter().position(|r| range_matches(r, &value, negate)).unwrap_or(SPLIT_UNMATCHED_PORT))
@@ -4447,6 +4464,43 @@ mod tests {
         // Saved and loaded again (the text is the range name).
         let again = Graph::from_json(&g.to_json()).unwrap();
         assert_eq!(again, g);
+    }
+
+    #[test]
+    fn edited_measure_reads_the_store_and_pending_images_follow_the_missing_rule() {
+        use crate::content::ContentStats;
+        use crate::edited_content::EditedStore;
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        let f = split_node(&mut g, src, &[("dark", 0.0, 40.0), ("bright", 60.0, 100.0)]);
+        {
+            let n = g.node_mut(f).unwrap();
+            n.set_param("measure", A, Measure::Brightness as usize as f32);
+            n.set_param("measure_on", A, 1.0);
+        }
+        let store = EditedStore::new();
+        let node = g.node(f).unwrap();
+        // The source values must not be used: the capture says 90 but the store decides.
+        let cap = CaptureInfo { brightness: Some(90.0), ..Default::default() };
+        assert_eq!(split_value_with(node, A, Some(&cap), &store), Some(SPLIT_UNMATCHED_PORT), "pending: missing rule, Unmatched");
+        store.put(f, A, 1, ContentStats { brightness: 20.0, ..Default::default() });
+        assert_eq!(split_value_with(node, A, Some(&cap), &store), Some(0), "edited value 20 is in the first range");
+        store.put(f, A, 2, ContentStats { brightness: 70.0, ..Default::default() });
+        assert_eq!(split_value_with(node, A, Some(&cap), &store), Some(1), "a newer measurement replaces it");
+        // Source picture: the capture's value (90) is used and the store is ignored.
+        g.node_mut(f).unwrap().set_param("measure_on", A, 0.0);
+        let node = g.node(f).unwrap();
+        assert_eq!(split_value_with(node, B, Some(&CaptureInfo { brightness: Some(10.0), ..Default::default() }), &store), Some(0));
+        // Missing metadata = Exclude: a pending image leaves the filter.
+        g.node_mut(f).unwrap().set_param("measure_on", A, 1.0);
+        g.node_mut(f).unwrap().set_param("missing", A, 1.0);
+        let node = g.node(f).unwrap();
+        assert_eq!(split_value_with(node, B, Some(&cap), &store), None, "pending + Exclude");
+        // An AI key is never measured on the edited picture.
+        g.node_mut(f).unwrap().set_param("measure", A, Measure::Persons as usize as f32);
+        let node = g.node(f).unwrap();
+        let ai = CaptureInfo { persons: Some(2), ..Default::default() };
+        assert_eq!(split_value_with(node, B, Some(&ai), &store), split_value_with(node, B, Some(&ai), &EditedStore::new()), "the store is not consulted");
     }
 
     #[test]

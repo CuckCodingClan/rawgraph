@@ -9,6 +9,7 @@
 pub mod capture;
 pub mod color;
 pub mod develop;
+pub mod edited_content;
 pub mod export;
 pub mod graph;
 pub mod generator;
