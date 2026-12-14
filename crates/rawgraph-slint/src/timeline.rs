@@ -24,9 +24,22 @@ pub enum XAxis {
     BaselineExposure,
     Roll,
     Pitch,
+    // Content values (#143), measured on the neutral small decode; appended so older indices keep their meaning.
+    Brightness,
+    Saturation,
+    Hue,
+    Contrast,
+    Warmth,
+    Sharpness,
+    Noise,
+    Colourfulness,
+    SkyShare,
+    Persons,
 }
 
-pub const X_AXES: [XAxis; 11] = [
+/// Every X axis in a STABLE order (new axes are only appended). The picker's display order is `X_MENU`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const X_AXES: [XAxis; 21] = [
     XAxis::Time,
     XAxis::Iso,
     XAxis::Aperture,
@@ -38,11 +51,72 @@ pub const X_AXES: [XAxis; 11] = [
     XAxis::BaselineExposure,
     XAxis::Roll,
     XAxis::Pitch,
+    XAxis::Brightness,
+    XAxis::Saturation,
+    XAxis::Hue,
+    XAxis::Contrast,
+    XAxis::Warmth,
+    XAxis::Sharpness,
+    XAxis::Noise,
+    XAxis::Colourfulness,
+    XAxis::SkyShare,
+    XAxis::Persons,
 ];
 
+/// One row of the X picker: a non-selectable section header or an axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XRow {
+    Header(&'static str),
+    Item(XAxis),
+}
+
+/// Display order of the X picker (grouped like the gallery's sort menu; headers are not selectable).
+pub const X_MENU: [XRow; 23] = [
+    XRow::Header("Capture"),
+    XRow::Item(XAxis::Time),
+    XRow::Item(XAxis::Iso),
+    XRow::Item(XAxis::Aperture),
+    XRow::Item(XAxis::Shutter),
+    XRow::Item(XAxis::Focal),
+    XRow::Item(XAxis::Focal35),
+    XRow::Item(XAxis::Kelvin),
+    XRow::Item(XAxis::Tint),
+    XRow::Item(XAxis::BaselineExposure),
+    XRow::Item(XAxis::Roll),
+    XRow::Item(XAxis::Pitch),
+    XRow::Header("Content"),
+    XRow::Item(XAxis::Brightness),
+    XRow::Item(XAxis::Saturation),
+    XRow::Item(XAxis::Hue),
+    XRow::Item(XAxis::Contrast),
+    XRow::Item(XAxis::Warmth),
+    XRow::Item(XAxis::Sharpness),
+    XRow::Item(XAxis::Noise),
+    XRow::Item(XAxis::Colourfulness),
+    XRow::Item(XAxis::SkyShare),
+    XRow::Item(XAxis::Persons),
+];
+
+/// The axis of picker row `i` (`None` for a header or an index past the end).
+pub fn x_from_menu(i: usize) -> Option<XAxis> {
+    match X_MENU.get(i)? {
+        XRow::Item(x) => Some(*x),
+        XRow::Header(_) => None,
+    }
+}
+
+/// Hue values below this strength (0..100) are "no dominant hue" and count as missing.
+const HUE_MIN_STRENGTH: f32 = 10.0;
+
 impl XAxis {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_index(i: usize) -> XAxis {
         X_AXES.get(i).copied().unwrap_or(XAxis::Time)
+    }
+
+    /// Whole-number axis (bins of at least 1, integer ticks).
+    pub fn is_integer(self) -> bool {
+        self == XAxis::Persons
     }
 
     pub fn label(self) -> &'static str {
@@ -58,6 +132,16 @@ impl XAxis {
             XAxis::BaselineExposure => "Baseline exposure",
             XAxis::Roll => "Camera roll",
             XAxis::Pitch => "Camera pitch",
+            XAxis::Brightness => "Brightness",
+            XAxis::Saturation => "Saturation",
+            XAxis::Hue => "Hue (deg)",
+            XAxis::Contrast => "Contrast",
+            XAxis::Warmth => "Warmth",
+            XAxis::Sharpness => "Sharpness",
+            XAxis::Noise => "Noise",
+            XAxis::Colourfulness => "Colourfulness",
+            XAxis::SkyShare => "Sky (%)",
+            XAxis::Persons => "Persons",
         }
     }
 
@@ -80,6 +164,17 @@ impl XAxis {
             XAxis::BaselineExposure => c.baseline_exposure.map(f64::from),
             XAxis::Roll => c.roll_deg.map(f64::from),
             XAxis::Pitch => c.pitch_deg.map(f64::from),
+            XAxis::Brightness => c.brightness.map(f64::from),
+            XAxis::Saturation => c.saturation.map(f64::from),
+            // Without a dominant hue (strength below 10) the hue is not meaningful: missing.
+            XAxis::Hue => c.hue.filter(|_| c.hue_strength.is_none_or(|s| s >= HUE_MIN_STRENGTH)).map(f64::from),
+            XAxis::Contrast => c.contrast.map(f64::from),
+            XAxis::Warmth => c.warmth.map(f64::from),
+            XAxis::Sharpness => c.sharpness.map(f64::from),
+            XAxis::Noise => c.noise.map(f64::from),
+            XAxis::Colourfulness => c.colourfulness.map(f64::from),
+            XAxis::SkyShare => c.sky_share.map(f64::from),
+            XAxis::Persons => c.persons.map(f64::from),
         }?;
         if !v.is_finite() || (self.is_log() && v <= 0.0) {
             return None;
@@ -103,7 +198,18 @@ impl XAxis {
             XAxis::Kelvin => format!("{} K", fmt_num(v)),
             XAxis::BaselineExposure => format!("{} EV", fmt_num(v)),
             XAxis::Roll | XAxis::Pitch => format!("{}°", fmt_num(v)),
-            XAxis::Iso | XAxis::Tint => fmt_num(v),
+            XAxis::Hue => format!("{}°", fmt_num(v)),
+            XAxis::SkyShare => format!("{} %", fmt_num(v)),
+            XAxis::Persons => format!("{}", v.round() as i64),
+            XAxis::Iso
+            | XAxis::Tint
+            | XAxis::Brightness
+            | XAxis::Saturation
+            | XAxis::Contrast
+            | XAxis::Warmth
+            | XAxis::Sharpness
+            | XAxis::Noise
+            | XAxis::Colourfulness => fmt_num(v),
         }
     }
 }
@@ -1071,6 +1177,8 @@ fn ticks(tl: &Timeline) -> Vec<Tick> {
             lo,
             hi,
         )),
+        XAxis::Hue => thin((0..=6).map(|k| f64::from(k) * 60.0).filter(|v| *v >= lo - 1e-9 && *v <= hi + 1e-9).collect()),
+        XAxis::Persons => thin(integer_ticks(lo, hi)),
         _ => linear_ticks(lo, hi, 6),
     };
     let values = if values.is_empty() { vec![lo, hi] } else { values };
@@ -1099,9 +1207,23 @@ fn bin_step(x: XAxis, raw: f64) -> f64 {
     if x == XAxis::Time {
         const STEPS: [f64; 17] = [1.0, 10.0, 60.0, 120.0, 300.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
         STEPS.iter().copied().find(|step| *step >= raw).unwrap_or_else(|| nice_step(raw))
+    } else if x.is_integer() {
+        nice_step(raw).max(1.0)
+    } else if x == XAxis::Hue {
+        // Divides 60, so the 60 degree ticks fall on bin edges.
+        const HUE_STEPS: [f64; 6] = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0];
+        HUE_STEPS.iter().copied().find(|s| *s >= raw).unwrap_or(60.0)
     } else {
         nice_step(raw)
     }
+}
+
+/// Whole numbers in `lo..=hi` (at most 64).
+fn integer_ticks(lo: f64, hi: f64) -> Vec<f64> {
+    if !lo.is_finite() || !hi.is_finite() || hi < lo {
+        return Vec::new();
+    }
+    ((lo.ceil() as i64)..=(hi.floor() as i64)).take(64).map(|k| k as f64).collect()
 }
 
 fn nice_step(raw: f64) -> f64 {
@@ -1746,6 +1868,112 @@ mod tests {
         // The Slint picker shows rows 0..16 in its first column and 16.. in the second; the second column must
         // start with a section header (TmGroupPick `split` in ui/timeline.slint).
         assert!(matches!(Z_MENU[16], ZRow::Header("White balance")));
+    }
+
+    #[test]
+    fn x_menu_covers_every_axis_once_and_keeps_old_indices() {
+        for (i, x) in X_AXES.iter().enumerate().take(11) {
+            assert_eq!(XAxis::from_index(i), *x);
+        }
+        assert_eq!(XAxis::from_index(11), XAxis::Brightness);
+        assert_eq!(XAxis::from_index(20), XAxis::Persons);
+        assert_eq!(XAxis::from_index(99), XAxis::Time);
+        for x in X_AXES {
+            assert_eq!(X_MENU.iter().filter(|r| **r == XRow::Item(x)).count(), 1, "{x:?}");
+        }
+        assert_eq!(x_from_menu(0), None);
+        assert_eq!(x_from_menu(1), Some(XAxis::Time));
+        assert_eq!(x_from_menu(X_MENU.len()), None);
+        // The picker's second column starts at the "Content" header (`split-at: 12` in ui/timeline.slint).
+        assert!(matches!(X_MENU[12], XRow::Header("Content")));
+    }
+
+    #[test]
+    fn content_axes_read_values_and_missing() {
+        let c = CaptureInfo {
+            brightness: Some(42.0),
+            saturation: Some(30.0),
+            hue: Some(200.0),
+            hue_strength: Some(55.0),
+            contrast: Some(60.0),
+            warmth: Some(-20.0),
+            sharpness: Some(70.0),
+            noise: Some(5.0),
+            colourfulness: Some(33.0),
+            sky_share: Some(12.5),
+            persons: Some(3),
+            ..CaptureInfo::default()
+        };
+        let want = [
+            (XAxis::Brightness, 42.0),
+            (XAxis::Saturation, 30.0),
+            (XAxis::Hue, 200.0),
+            (XAxis::Contrast, 60.0),
+            (XAxis::Warmth, -20.0),
+            (XAxis::Sharpness, 70.0),
+            (XAxis::Noise, 5.0),
+            (XAxis::Colourfulness, 33.0),
+            (XAxis::SkyShare, 12.5),
+            (XAxis::Persons, 3.0),
+        ];
+        for (x, v) in want {
+            assert_eq!(x.value(&c), Some(v), "{x:?}");
+            assert_eq!(x.value(&CaptureInfo::default()), None, "{x:?}");
+            assert!(!x.is_log(), "{x:?}");
+        }
+    }
+
+    #[test]
+    fn hue_without_dominant_hue_is_missing() {
+        let weak = CaptureInfo { hue: Some(120.0), hue_strength: Some(9.0), ..CaptureInfo::default() };
+        let strong = CaptureInfo { hue: Some(120.0), hue_strength: Some(10.0), ..CaptureInfo::default() };
+        assert_eq!(XAxis::Hue.value(&weak), None);
+        assert_eq!(XAxis::Hue.value(&strong), Some(120.0));
+        let caps = vec![weak, strong];
+        let tl = bins(&items(&caps), XAxis::Hue, ZAxis::None, 20);
+        assert_eq!((tl.used, tl.missing), (1, 1));
+    }
+
+    #[test]
+    fn hue_ticks_every_sixty_degrees_and_degree_labels() {
+        let caps: Vec<CaptureInfo> = [5.0f32, 100.0, 355.0].iter().map(|h| CaptureInfo { hue: Some(*h), hue_strength: Some(50.0), ..CaptureInfo::default() }).collect();
+        let tl = bins(&items(&caps), XAxis::Hue, ZAxis::None, 36);
+        let labels: Vec<&str> = tl.ticks.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["0°", "60°", "120°", "180°", "240°", "300°", "360°"]);
+        assert_eq!(XAxis::Hue.fmt(330.0), "330°");
+        // Bin steps divide 60 so a tick never falls inside a bin.
+        for raw in [0.5, 3.0, 8.0, 12.0, 25.0, 100.0] {
+            assert_eq!(60.0 % bin_step(XAxis::Hue, raw), 0.0, "raw {raw}");
+        }
+    }
+
+    #[test]
+    fn warmth_axis_spans_negative_values() {
+        let caps: Vec<CaptureInfo> = [-80.0f32, -10.0, 40.0].iter().map(|w| CaptureInfo { warmth: Some(*w), ..CaptureInfo::default() }).collect();
+        let tl = bins(&items(&caps), XAxis::Warmth, ZAxis::None, 20);
+        assert_eq!(tl.used, 3);
+        assert!(tl.t0 < -80.0 && tl.t1 > 40.0);
+        assert!(tl.ticks.iter().any(|t| t.label == "0"));
+        assert_eq!(tl.bins.iter().map(|b| b.total).sum::<u32>(), 3);
+    }
+
+    #[test]
+    fn persons_use_whole_number_bins_and_ticks() {
+        let caps: Vec<CaptureInfo> = [0u16, 0, 1, 2, 2, 2, 5].iter().map(|p| CaptureInfo { persons: Some(*p), ..CaptureInfo::default() }).collect();
+        let tl = bins(&items(&caps), XAxis::Persons, ZAxis::None, 600);
+        assert!(XAxis::Persons.is_integer());
+        assert_eq!(bin_step(XAxis::Persons, 0.01), 1.0);
+        assert_eq!(tl.used, 7);
+        assert_eq!(tl.bins.iter().map(|b| b.total).sum::<u32>(), 7);
+        let labels: Vec<&str> = tl.ticks.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["0", "1", "2", "3", "4", "5"]);
+        assert_eq!(XAxis::Persons.fmt(2.0), "2");
+    }
+
+    #[test]
+    fn sky_share_label_has_percent() {
+        assert_eq!(XAxis::SkyShare.fmt(12.5), "12.5 %");
+        assert_eq!(XAxis::Brightness.fmt(42.0), "42");
     }
 
     #[test]
