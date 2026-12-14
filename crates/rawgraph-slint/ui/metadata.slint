@@ -6,7 +6,8 @@ import { KeywordsState, KeywordsSection } from "keywords.slint";
 // icon: camera lens focal exposure ev flash date size aspect orientation gps file.
 // label: short caption column (Camera, Lens, Focal, ...); note: small tag after the value ("derived").
 // header: group title of the full list.
-export struct MetaRow { icon: string, label: string, value: string, note: string, header: bool }
+// swatch: the row also draws three colour chips (c1..c3; the Content palette, its value is the hex text).
+export struct MetaRow { icon: string, label: string, value: string, note: string, header: bool, swatch: bool, c1: color, c2: color, c3: color }
 
 // State of the metadata panel. Filled by src/panels.rs (logic in src/metadata.rs).
 export global MetadataState {
@@ -47,6 +48,7 @@ component MetaIcon inherits Rectangle {
             : n == "size" ? "M3 7 v-4 h4 M13 9 v4 h-4 M3 3 l10 10"
             : n == "aspect" ? "M2 4 h12 v8 h-12 z M5 7 h6"
             : n == "orientation" ? "M3 5 h10 v6 h-10 z M7 13 h2"
+            : n == "content" ? "M3 13 v-4 M8 13 v-9 M13 13 v-6"
             : n == "gps" ? "M8 14 l-4 -6 a4.5 4.5 0 1 1 8 0 z M8 6 a1 1 0 1 0 0.01 0 z"
             : "M4 2 h5 l3 3 v9 h-8 z M9 2 v3 h3";
     }
@@ -138,10 +140,11 @@ export component MetadataPanel inherits Rectangle {
                     spacing: 4px;
                     for r[i] in MetadataState.summary: HorizontalLayout {
                         spacing: 8px;
-                        MetaIcon { name: r.icon; }
-                        Text { text: r.label; color: Theme.dim; font-size: 11px; width: 74px; vertical-alignment: center; overflow: elide; }
+                        if r.header: Text { text: r.label; color: Theme.accent; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+                        if !r.header: MetaIcon { name: r.icon; }
+                        if !r.header: Text { text: r.label; color: Theme.dim; font-size: 11px; width: 74px; vertical-alignment: center; overflow: elide; }
                         // The value, then the small "derived" tag right after it (not at the far edge).
-                        HorizontalLayout {
+                        if !r.header: HorizontalLayout {
                             horizontal-stretch: 1;
                             alignment: start;
                             spacing: 6px;
@@ -155,6 +158,13 @@ export component MetadataPanel inherits Rectangle {
                                     padding-left: 3px;
                                     padding-right: 3px;
                                     spacing: 6px;
+                                    // Palette: three small chips before the hex text.
+                                    if r.swatch: Rectangle {
+                                        width: 42px;
+                                        Rectangle { x: 0px; y: (parent.height - 12px) / 2; width: 12px; height: 12px; background: r.c1; border-radius: 2px; border-width: 1px; border-color: Theme.line; }
+                                        Rectangle { x: 15px; y: (parent.height - 12px) / 2; width: 12px; height: 12px; background: r.c2; border-radius: 2px; border-width: 1px; border-color: Theme.line; }
+                                        Rectangle { x: 30px; y: (parent.height - 12px) / 2; width: 12px; height: 12px; background: r.c3; border-radius: 2px; border-width: 1px; border-color: Theme.line; }
+                                    }
                                     Text { text: r.value; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
                                     if MetadataState.copied == i: Text { text: "Copied"; color: Theme.accent; font-size: 10px; vertical-alignment: center; }
                                 }

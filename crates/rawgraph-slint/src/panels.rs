@@ -24,7 +24,18 @@ pub struct PanelState {
 
 fn meta_row(r: meta::Row) -> MetaRow {
     let note = if r.derived { "derived" } else { "" };
-    MetaRow { icon: r.icon.into(), label: r.label.into(), value: r.value.into(), note: note.into(), header: r.header }
+    let [c1, c2, c3] = r.swatches.unwrap_or_default().map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2]));
+    MetaRow {
+        icon: r.icon.into(),
+        label: r.label.into(),
+        value: r.value.into(),
+        note: note.into(),
+        header: r.header,
+        swatch: r.swatches.is_some(),
+        c1,
+        c2,
+        c3,
+    }
 }
 
 fn rows_model(rows: Vec<meta::Row>) -> ModelRc<MetaRow> {
@@ -62,6 +73,8 @@ fn summary_at(app: &App, entry: &rawgraph_project::ImageEntry, data: Option<&raw
     let mut rows = meta::summary_rows(entry, data);
     let corrected = app.capture_time_at(app.node, entry.id);
     meta::apply_corrected_date(&mut rows, entry.capture.captured_unix_ms, corrected);
+    // The measured picture content (#143) of the one selected image.
+    rows.extend(crate::content_rows::content_rows(&[&entry.capture]));
     rows
 }
 
@@ -213,7 +226,11 @@ pub fn wire(ui: &MainWindow, ctx: &Rc<RefCell<Ctx>>) {
             let data = c.panels.meta.cache.get(&meta::key_of(&e.path));
             let rows = match data.as_deref() {
                 Some(d) if c.panels.meta.show_all => meta::detail_rows(d, &c.panels.meta.search, c.panels.meta.include_raw),
-                other => meta::summary_rows(e, other),
+                other => {
+                    let mut rows = meta::summary_rows(e, other);
+                    rows.extend(crate::content_rows::content_rows(&[&e.capture]));
+                    rows
+                }
             };
             let text = meta::copy_text(&rows);
             let note = match meta::copy_to_clipboard(&text) {
