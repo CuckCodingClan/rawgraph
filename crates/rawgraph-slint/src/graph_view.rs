@@ -255,7 +255,6 @@ fn metadata_rows(n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
             let title = if r.name.is_empty() || measure.kind() == KeyKind::Text { format!("Range {}", i + 1) } else { r.name.clone() };
             let value = match measure.kind() {
                 KeyKind::Number => format!("{} \u{2026} {}", compact(r.min), compact(r.max)),
-                KeyKind::Hue => format!("{} \u{2026} {} deg", compact(r.min), compact(r.max)),
                 KeyKind::Text => format!("{text_op}\"{}\"", r.name),
                 KeyKind::Choice(options) => r.choices.iter().filter_map(|c| options.get(usize::from(*c)).copied()).collect::<Vec<_>>().join(", "),
                 KeyKind::DateTime => datetime_range_text(r),

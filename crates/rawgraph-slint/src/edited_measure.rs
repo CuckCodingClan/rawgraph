@@ -351,8 +351,11 @@ pub struct Job {
     /// The graph of the last request: an edit that did not change it (a selection) posts nothing.
     graph: Option<Graph>,
     /// When the node boxes were last redrawn for the progress.
-    shown: Option<(Instant, Vec<(NodeId, usize, usize)>)>,
+    shown: Option<Shown>,
 }
+
+/// When the progress was last drawn and what it was: (filter node, measured, total) per filter.
+type Shown = (Instant, Vec<(NodeId, usize, usize)>);
 
 impl Job {
     fn new(provider: Arc<Provider>, busy: Busy) -> Self {
