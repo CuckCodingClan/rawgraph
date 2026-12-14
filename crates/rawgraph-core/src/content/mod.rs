@@ -55,7 +55,7 @@ impl Small {
             x * (1.0 + x / 64.0) / (1.0 + x)
         };
         let mut rgba = Vec::with_capacity(img.data().len());
-        for p in img.data().chunks_exact(4) {
+        for p in img.data().as_chunks::<4>().0 {
             for row in &m {
                 let lin = row[0] * p[0] + row[1] * p[1] + row[2] * p[2];
                 rgba.push((srgb_oetf(soft(lin)).clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
