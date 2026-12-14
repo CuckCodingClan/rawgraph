@@ -213,16 +213,6 @@ component Tile inherits Rectangle {
             height: 8px;
         }
     }
-    // Burst / near-duplicate group size on the first image of each group (0 = none), bottom right.
-    if root.item.group > 1: Rectangle {
-        x: root.width - self.width - 3px;
-        y: root.height - 17px - (ta.has-hover && root.item.has-thumb ? 16px : 0px);
-        width: max(18px, grp-text.preferred-width + 8px);
-        height: 14px;
-        background: #000000a0;
-        border-radius: 3px;
-        grp-text := Text { text: "\{root.item.group}"; color: white; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-    }
     if root.item.flag != 0: Rectangle {
         x: 3px;
         y: 3px;
