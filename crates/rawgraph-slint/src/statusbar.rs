@@ -244,6 +244,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     });
     let s = ui.global::<StatusState>();
     s.set_cache_tip(CACHE_TIP.into());
+    s.set_content_tip(crate::content_pass::STATUS_TIP.into());
     s.on_cancel_scan(move || progress.cancel());
     // Build identity: title bar, status bar (click opens About).
     ui.set_window_title(format!("RawGraph {}", crate::build_info::short()).into());
@@ -283,7 +284,14 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
     s.set_image_name(name.into());
     s.set_rendering(c.renderer.pending());
     s.set_export_text(crate::export::status_text().into());
-    s.set_content_text(c.content.label().into());
+    // The content analysis of the whole project (#146): text and bar while any image is not measured.
+    match crate::content_pass::status(c) {
+        Some(line) => {
+            s.set_content_text(line.text.into());
+            s.set_content_frac(line.frac);
+        }
+        None => s.set_content_text(SharedString::default()),
+    }
 
     match c.folder_sync.progress.snapshot() {
         Some((done, total)) => {

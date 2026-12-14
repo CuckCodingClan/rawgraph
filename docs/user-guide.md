@@ -89,7 +89,9 @@ RawGraph measures a few values from the picture itself for every image: how brig
 
 **How they are measured.** The values come from a neutral, small decode of the file: as-shot white balance, the default tone and display transform, no node edits, long edge 1024 px. A RAW file is decoded from the RAW data, not from the camera's JPEG preview, so values of different cameras and of the same shot as RAW and JPEG are comparable; rendered files (JPEG, PNG, TIFF) are decoded the same way. Because no edits are applied, the values describe the photo as shot, not as you edited it (see *Measure on: Edited* below for that).
 
-**When.** After a folder is imported, a background pass measures every image that has no values yet (or whose values come from an older version of the maths, which are recomputed once). It runs at low priority and the status bar shows its progress, for example "Analysing 120 / 805". You can keep working; the values appear as they are done, and images not measured yet count as *missing* in filters and the Timeline.
+**When.** After a folder is imported, a background pass measures every image that has no values yet (or whose values come from an older version of the maths, which are recomputed once). It runs at low priority and you can keep working; the values appear as they are done, and images not measured yet count as *missing* in filters and the Timeline.
+
+**Progress.** The status bar shows how far the whole project is, with a small bar like the folder scan's: "Analysing content 1,200 / 3,500". While the folder scan is still reading metadata it says "Content analysis waits for the folder scan: 1,200 / 3,500", and images the pass could not read are named ("(2 unreadable)"). The line disappears when every image is measured. When the gallery is sorted by a content value, or the selected node is a Metadata Filter with a content key, a thin line under the gallery header says how many of the listed images already have that value, for example "Brightness: 1,200 / 3,500 measured", and disappears once all of them have it. For the AI values it also says when they cannot arrive: "Needs the AI models: use an AI Mask node once", or that the background AI analysis is switched off in Settings.
 
 **The values.**
 
@@ -111,7 +113,7 @@ RawGraph measures a few values from the picture itself for every image: how brig
 
 **Metadata panel.** The **Content** section shows the values of the Primary photo with the palette as three colour swatches. Click a value to copy it like any other row.
 
-**Gallery sort.** The sort menu of the gallery has the content values; the arrow reverses the direction. Images without a value go last.
+**Gallery sort.** The sort menu of the gallery has the content values; the arrow reverses the direction. Images without a value go last. The order is set when you pick the sort or change a filter and then stays put: values that the background analysis delivers later do not move any thumbnail. Instead a **Re-sort (12 new)** button appears next to the sort; click it to put the newly measured images in their place. The button stays until you click it, also after the analysis has finished, so the gallery never jumps by itself.
 
 **Metadata Filter.** The content values are keys of the [Metadata Filter](#metadata-filter-node): Brightness, Saturation, Hue (deg), Hue strength, Contrast, Highlights clipped (%), Shadows clipped (%), Warmth, Sharpness, Noise, Colourfulness, Persons, Faces, Sky (%) and Subject brightness. They are number keys with *Min* and *Max*. Hue is a circle, so a range whose *Min* is larger than its *Max* runs through 360: `330` to `30` takes the reds, `60` to `180` the yellows through cyan. Images without the value (not measured yet, no AI values, or no dominant hue) follow the **Missing metadata** setting.
 
@@ -326,6 +328,10 @@ The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, 
 ## Saving
 
 Live Save is always on; there is no switch for it. Edits are written to the project library about 1.5 s after you stop (at most every 10 s while you keep editing, never during a slider drag). Switching projects and closing write pending edits first, and **Ctrl+S** saves immediately. Hover the save label in the status bar for the last write and unsaved edits. View → Settings → Saving only has **Always rewrite the whole project file**. An old `live_save` entry in `settings.json` is ignored and dropped the next time settings are written.
+
+## What RawGraph remembers
+
+View settings are remembered across restarts and are the same in every project (they are stored in `layout.json` in the app's data folder, `%LOCALAPPDATA%\rawgraph` on Windows, about a second after the last change and when the window closes). Remembered: the panel layout (which panels are open, splitter positions, the main window's size and display), viewer zoom options and colour management, the Scopes setup, workspaces; the **Timeline**'s Compress gaps switch and its threshold, X axis, breakdown, Stacked / Lanes style and bin size; the **gallery**'s sort and direction and every filter (stars, flag, colour label, flash, name, ISO from / to, keywords with Any / All and No keywords, Best of each group, View → Show missing files only); the **Metadata** panel's All fields and Raw tags switches; View → Show mask overlay. Because the gallery filters are global, a keyword filter can name keywords the open project does not have; the gallery is then empty and shows the filter as active, and **Clear filters** brings everything back. Not remembered (they start fresh each time): the selection and the viewed image (each project remembers its own), the Timeline's range filter, zoom and hidden legend keys, Show similar, the Metadata search text, the viewer's display exposure (starts at 0 EV) and compare mode, and the options of dialogs such as Export, Rename and XMP import. Compress gaps is off until you turn it on.
 
 ## Panel buttons
 

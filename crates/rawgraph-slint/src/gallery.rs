@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use rawgraph_core::keywords::{keyword_depth, keyword_key, keyword_leaf, keywords_equal, tree_paths};
 use rawgraph_core::{CaptureInfo, ImageId};
@@ -66,22 +65,21 @@ pub const CONTENT_KEYS: [ContentKey; 11] = [
 /// Hue strength (0..100) below which an image has no dominant hue and sorts as missing.
 pub const HUE_MIN_STRENGTH: f32 = 10.0;
 
-/// While the sort key is a content key, the order is only recomputed from fresh values when the user
-/// picks a sort/filter again ([`resort_now`]) or at most this often ([`resort_due`] polled by the UI
-/// timer). In between the list keeps the values it was last sorted with, so thumbnails do not jump
-/// while the background pass delivers values.
-pub const CONTENT_RESORT: Duration = Duration::from_secs(2);
-
-/// The values a content sort used last (frozen until [`CONTENT_RESORT`] passed or [`resort_now`]).
+/// While the sort key is a content key, the order is computed from the values the images had when the user
+/// picked the sort or changed a filter ([`resort_now`]) and then stays: values that the background pass
+/// delivers later never move a thumbnail by themselves (#146). [`new_values`] counts them for the gallery's
+/// \"Re-sort (n new)\" button, whose click calls [`resort_now`].
 struct Snapshot {
     key: ContentKey,
-    taken: Instant,
+    /// Project the values belong to (image ids are per project).
+    project: String,
     values: HashMap<ImageId, Option<f32>>,
 }
 
 thread_local! {
     // UI thread only (the gallery list is built there).
     static SNAPSHOT: RefCell<Option<Snapshot>> = const { RefCell::new(None) };
+    static SORTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The sortable value of `c` for `key`; `None` = missing (pending, unknown, or no dominant hue).
@@ -121,16 +119,15 @@ fn order_values(mut items: Vec<(ImageId, String, Option<f32>)>, descending: bool
     items.into_iter().map(|i| i.0).collect()
 }
 
-/// Sorts `ids` by a content value using the frozen snapshot (see [`CONTENT_RESORT`]); images that
-/// were not in the snapshot yet are added with their current value.
-fn sort_content(p: &Project, ids: &[ImageId], key: ContentKey, descending: bool, now: Instant) -> Vec<ImageId> {
+/// Sorts `ids` by a content value using the frozen snapshot (see [`Snapshot`]); images that were not in
+/// the snapshot yet (new in the list) are added with their current value.
+fn sort_content(p: &Project, ids: &[ImageId], key: ContentKey, descending: bool) -> Vec<ImageId> {
     let items = SNAPSHOT.with(|cell| {
         let mut slot = cell.borrow_mut();
-        let fresh = slot.as_ref().is_some_and(|s| s.key == key && now.saturating_duration_since(s.taken) < CONTENT_RESORT);
-        if !fresh {
-            *slot = None;
+        if slot.as_ref().is_none_or(|s| s.key != key || s.project != p.uuid()) {
+            *slot = Some(Snapshot { key, project: p.uuid().to_owned(), values: HashMap::new() });
         }
-        let snap = slot.get_or_insert_with(|| Snapshot { key, taken: now, values: HashMap::new() });
+        let Some(snap) = slot.as_mut() else { return Vec::new() };
         ids.iter()
             .filter_map(|id| {
                 let e = p.image(*id)?;
@@ -142,24 +139,38 @@ fn sort_content(p: &Project, ids: &[ImageId], key: ContentKey, descending: bool,
     order_values(items, descending)
 }
 
-/// The next content sort uses fresh values (the user picked a sort key or changed the filter).
+/// The next content sort uses fresh values (the user picked a sort key, changed the filter or clicked
+/// \"Re-sort\").
 pub fn resort_now() {
     SNAPSHOT.with(|cell| *cell.borrow_mut() = None);
+    SORTS.with(|n| n.set(n.get() + 1));
 }
 
-/// True when the content sort `key` is active, its snapshot is older than [`CONTENT_RESORT`] and a
-/// value has arrived since: the UI timer then refreshes the list once (the trailing re-sort, so the
-/// final order is reached even when no other refresh happens). O(images) but only every 2 s.
-pub fn resort_due(p: &Project, key: Option<ContentKey>, now: Instant) -> bool {
-    let Some(key) = key else { return false };
+/// Changes with every [`resort_now`] (the gallery header caches its counts by it).
+pub fn sort_generation() -> u64 {
+    SORTS.with(std::cell::Cell::get)
+}
+
+/// How many of the listed images `rows` have another value for the content sort `key` now than the list
+/// was sorted with (values the background analysis delivered since): the count of the \"Re-sort (n new)\"
+/// button. 0 for a non-content key or before the first content sort. O(rows); the caller caches it.
+pub fn new_values(p: &Project, key: Option<ContentKey>, rows: &[ImageId]) -> usize {
+    let Some(key) = key else { return 0 };
     SNAPSHOT.with(|cell| {
         let slot = cell.borrow();
-        let Some(s) = slot.as_ref() else { return false };
-        if s.key != key || now.saturating_duration_since(s.taken) < CONTENT_RESORT {
-            return false;
-        }
-        s.values.iter().any(|(id, v)| p.image(*id).is_some_and(|e| content_value(&e.capture, key) != *v))
+        let Some(s) = slot.as_ref().filter(|s| s.key == key && s.project == p.uuid()) else { return 0 };
+        rows.iter()
+            .filter(|id| {
+                let (Some(sorted), Some(e)) = (s.values.get(*id), p.image(**id)) else { return false };
+                content_value(&e.capture, key) != *sorted
+            })
+            .count()
     })
+}
+
+/// \"Re-sort (12 new)\"; empty (no button) when nothing new arrived.
+pub fn resort_text(new: usize) -> String {
+    if new == 0 { String::new() } else { format!("Re-sort ({} new)", crate::statusbar::with_thousands(new)) }
 }
 
 /// An edit of the selected images.
@@ -279,7 +290,7 @@ impl View {
             ids.retain(|id| keep.contains(id));
         }
         let mut ids = match self.content_key() {
-            Some(key) => sort_content(p, &ids, key, self.descending, Instant::now()),
+            Some(key) => sort_content(p, &ids, key, self.descending),
             None => p.sorted(&ids, self.sort_key(), self.descending),
         };
         if let Some(s) = &self.similar {
@@ -798,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn content_sort_does_not_jump_while_values_arrive() {
+    fn content_sort_never_reshuffles_by_itself_while_values_arrive() {
         let mut p = project_with(3);
         p.image_mut(ImageId(1)).unwrap().capture.sharpness = Some(10.0);
         p.image_mut(ImageId(2)).unwrap().capture.sharpness = Some(20.0);
@@ -806,31 +817,68 @@ mod tests {
         let first = |p: &Project| v.select(p, &all(p)).iter().map(|i| i.0).collect::<Vec<_>>();
         resort_now();
         assert_eq!(first(&p), [1, 2, 3]);
-        // A value arrives that would move image 3 to the front.
+        // A value arrives that would move image 3 to the front; refreshes of the list (any number) keep the order.
         p.image_mut(ImageId(3)).unwrap().capture.sharpness = Some(1.0);
-        assert_eq!(first(&p), [1, 2, 3], "the list keeps the values it was sorted with");
-        let now = Instant::now();
-        assert!(!resort_due(&p, v.content_key(), now), "not due before 2 s");
-        assert!(resort_due(&p, v.content_key(), now + CONTENT_RESORT), "due after 2 s with a new value");
-        assert!(!resort_due(&p, None, now + CONTENT_RESORT), "never for a non-content key");
-        // Picking the key again re-sorts at once.
-        resort_now();
-        assert_eq!(first(&p), [3, 1, 2]);
-        assert!(!resort_due(&p, v.content_key(), now + CONTENT_RESORT * 3), "nothing changed since the sort");
+        for _ in 0..5 {
+            assert_eq!(first(&p), [1, 2, 3], "the list keeps the values it was sorted with");
+        }
+        // Even a changed value of an image that had one does not move it.
+        p.image_mut(ImageId(2)).unwrap().capture.sharpness = Some(0.5);
+        assert_eq!(first(&p), [1, 2, 3]);
     }
 
     #[test]
-    fn content_sort_after_the_interval_uses_fresh_values() {
-        let mut p = project_with(2);
+    fn the_resort_button_counts_new_values_of_listed_images() {
+        let mut p = project_with(4);
         p.image_mut(ImageId(1)).unwrap().capture.noise = Some(5.0);
+        let v = View { sort: 12, ..View::default() };
+        let key = v.content_key();
         resort_now();
-        let ids: Vec<ImageId> = (1..=2).map(ImageId).collect();
-        let order = |p: &Project, t: Instant| sort_content(p, &ids, ContentKey::Noise, false, t);
-        let t0 = Instant::now();
-        assert_eq!(order(&p, t0), [ImageId(1), ImageId(2)]);
+        let rows = v.select(&p, &all(&p));
+        assert_eq!(new_values(&p, key, &rows), 0, "nothing new right after the sort");
         p.image_mut(ImageId(2)).unwrap().capture.noise = Some(1.0);
-        assert_eq!(order(&p, t0 + Duration::from_secs(1)), [ImageId(1), ImageId(2)]);
-        assert_eq!(order(&p, t0 + CONTENT_RESORT), [ImageId(2), ImageId(1)]);
+        p.image_mut(ImageId(3)).unwrap().capture.noise = Some(9.0);
+        assert_eq!(new_values(&p, key, &rows), 2);
+        assert_eq!(new_values(&p, key, &rows[..2]), 1, "only listed images count");
+        assert_eq!(new_values(&p, None, &rows), 0, "never for a non-content key");
+        assert_eq!(new_values(&p, Some(ContentKey::Brightness), &rows), 0, "another key than the sorted one");
+        assert_eq!(resort_text(0), "");
+        assert_eq!(resort_text(2), "Re-sort (2 new)");
+        assert_eq!(resort_text(1200), "Re-sort (1,200 new)");
+    }
+
+    #[test]
+    fn a_click_on_resort_puts_the_new_values_in_place_and_clears_the_count() {
+        let mut p = project_with(3);
+        p.image_mut(ImageId(1)).unwrap().capture.noise = Some(5.0);
+        let v = View { sort: 12, ..View::default() };
+        let list = |p: &Project| v.select(p, &all(p));
+        resort_now();
+        assert_eq!(list(&p), ids(&[1, 2, 3]));
+        p.image_mut(ImageId(3)).unwrap().capture.noise = Some(1.0);
+        let before = sort_generation();
+        let rows = list(&p);
+        assert_eq!((rows.clone(), new_values(&p, v.content_key(), &rows)), (ids(&[1, 2, 3]), 1));
+        // The click (gallery_glue: resort_now + refresh).
+        resort_now();
+        assert_ne!(sort_generation(), before, "the header recounts after the click");
+        let rows = list(&p);
+        assert_eq!(rows, ids(&[3, 1, 2]), "measured images in place, the one without a value last");
+        assert_eq!(new_values(&p, v.content_key(), &rows), 0);
+    }
+
+    #[test]
+    fn images_new_in_the_list_take_their_current_value() {
+        let mut p = project_with(3);
+        p.image_mut(ImageId(1)).unwrap().capture.noise = Some(5.0);
+        p.image_mut(ImageId(3)).unwrap().capture.noise = Some(1.0);
+        resort_now();
+        let two: Vec<ImageId> = ids(&[1, 2]);
+        assert_eq!(sort_content(&p, &two, ContentKey::Noise, false), ids(&[1, 2]));
+        // Image 3 joins the list later (a filter was relaxed without resort_now): sorted by its value.
+        assert_eq!(sort_content(&p, &ids(&[1, 2, 3]), ContentKey::Noise, false), ids(&[3, 1, 2]));
+        p.image_mut(ImageId(2)).unwrap().capture.noise = Some(0.1);
+        assert_eq!(sort_content(&p, &ids(&[1, 2, 3]), ContentKey::Noise, false), ids(&[3, 1, 2]), "2 stays frozen");
     }
 
     #[test]

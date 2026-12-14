@@ -25,8 +25,11 @@ export global StatusState {
     // 0..1; negative while the folder is still being listed
     in property <float> scan-frac: -1;
     in property <bool> scan-cancelling;
-    // "Analysing 120 / 805": the background pass that measures the content values (#143); empty when idle.
+    // Content analysis of the whole project (#146): "Analysing content 1,200 / 3,500" or "Content analysis
+    // waits for the folder scan: ..."; empty once every image is measured. Bar fraction 0..1 and tooltip.
     in property <string> content-text;
+    in property <float> content-frac: 0;
+    in property <string> content-tip;
     // Migrated-graph notes or the first graph problem; shown when there is no message.
     in property <string> hint-text;
     in property <string> hint-tip;
@@ -83,6 +86,30 @@ component Info inherits Text {
     font-size: Theme.font-s;
     vertical-alignment: center;
     horizontal-stretch: 0;
+}
+
+// Thin progress bar (the scan's and the content analysis', also the gallery header line): a 4 px track
+// centred in its height, filled to `frac` (0..1; negative or 0 = empty track).
+export component ThinBar inherits Rectangle {
+    in property <float> frac;
+    in property <length> track: 4px;
+    width: 90px;
+    Rectangle {
+        x: 0px;
+        y: (parent.height - root.track) / 2;
+        width: parent.width;
+        height: root.track;
+        border-radius: root.track / 2;
+        background: Theme.line;
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * max(0, min(1, root.frac));
+            height: parent.height;
+            border-radius: root.track / 2;
+            background: Theme.accent;
+        }
+    }
 }
 
 export component StatusBar inherits Rectangle {
@@ -159,30 +186,21 @@ export component StatusBar inherits Rectangle {
             horizontal-stretch: 0;
             max-width: 360px;
         }
-        if StatusState.content-text != "": Info { text: StatusState.content-text; }
+        // Content analysis of the whole project (#146): text plus the same bar as the scan; tooltip explains it.
+        if StatusState.content-text != "": Tip {
+            tip: StatusState.content-tip;
+            bar-w: root.width;
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Info { text: StatusState.content-text; }
+                ThinBar { frac: StatusState.content-frac; }
+            }
+        }
         if StatusState.scan-text != "": HorizontalLayout {
             spacing: Theme.s3;
             horizontal-stretch: 0;
             Info { text: StatusState.scan-text; color: Theme.text; }
-            Rectangle {
-                width: 90px;
-                Rectangle {
-                    x: 0px;
-                    y: (parent.height - 4px) / 2;
-                    width: parent.width;
-                    height: 4px;
-                    border-radius: 2px;
-                    background: Theme.line;
-                    Rectangle {
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width * max(0, min(1, StatusState.scan-frac));
-                        height: parent.height;
-                        border-radius: 2px;
-                        background: Theme.accent;
-                    }
-                }
-            }
+            ThinBar { frac: StatusState.scan-frac; }
             if !StatusState.scan-cancelling: Rectangle {
                 min-width: cancel-label.preferred-width + 8px;
                 cancel-label := Text {

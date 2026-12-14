@@ -48,6 +48,11 @@ pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
+/// Whether the background AI analysis is switched on (the gallery header says when it is not).
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
 /// Status bar text while the pass has work: "Analysing people / sky 12 / 805"; empty otherwise.
 pub fn status_text() -> String {
     status_label(DONE.load(Ordering::Relaxed), TOTAL.load(Ordering::Relaxed))

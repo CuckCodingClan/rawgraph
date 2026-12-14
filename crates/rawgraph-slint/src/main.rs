@@ -90,6 +90,8 @@ mod titlebar;
 mod timeline_glue;
 mod timelapse;
 mod timelapse_graph;
+mod ui_prefs;
+mod ui_prefs_glue;
 mod viewer;
 mod recipes;
 mod workspace_model;
@@ -1015,6 +1017,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     Box::leak(Box::new(detail_timer));
 
+    // Window layout (panel toggles, splitters) and the remembered view options (#147), saved as layout.json next
+    // to the library. Loaded before the last project reopens, so its gallery opens with the remembered sort and
+    // filters.
+    let layout_path = path.with_file_name("layout.json");
+    let layout = Rc::new(RefCell::new(LayoutState::load(&layout_path)));
+    push_layout(&ui, &layout.borrow());
+    {
+        let prefs = layout.borrow().view_prefs.clone();
+        ui_prefs_glue::apply_gallery_and_metadata(&ui, &mut ctx.borrow_mut(), &prefs);
+    }
+
     // The rename logs' home is known before the last project is reopened (its interrupted-run check needs it).
     rename::set_root(path.parent().map(PathBuf::from));
     // Reopen the last project (the library's "last opened").
@@ -1033,10 +1046,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Window layout (panel toggles, splitters), saved as layout.json next to the library.
-    let layout_path = path.with_file_name("layout.json");
-    let layout = Rc::new(RefCell::new(LayoutState::load(&layout_path)));
-    push_layout(&ui, &layout.borrow());
     ui.on_zoom_settings_changed({
         let (layout, path) = (layout.clone(), layout_path.clone());
         move |percent, zoom| {
@@ -1228,6 +1237,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     gallery_glue::install(&ui, &ctx);
     timeline_glue::install(&ui, &ctx);
+    // The remembered Timeline options replace the pickers' defaults set by `install` (#147).
+    ui_prefs_glue::apply_timeline(&ui, &layout.borrow().view_prefs.timeline);
+    timeline_glue::recompute(&ui, &ctx.borrow());
+    let _ui_prefs_timer = ui_prefs_glue::install(&ui, ctx.clone(), layout.clone(), layout_path.clone());
     {
         let gs = ui.global::<GraphState>();
         gs.on_pointer({
@@ -1485,6 +1498,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Last look at the window while it is still shown: the state the next start restores.
             if let Some(ui) = weak.upgrade() {
                 main_window::record(&ui, &layout, &layout_path, &window_armed);
+                ui_prefs_glue::flush(&ui, &ctx, &layout, &layout_path);
             }
             workspaces::shutdown();
             // A running rename is stopped (every file is put back); the window stays until it has finished.
@@ -1528,11 +1542,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     refresh_gallery(&ui, c);
                 }
                 panels::tick(&ui, &c.app, &mut c.panels);
-                // Content sort (#143): values arrive from the background pass; re-sort at most every 2 s.
-                let resort = c.app.project.as_ref().is_some_and(|p| gallery::resort_due(p, c.app.view.content_key(), std::time::Instant::now()));
-                if resort && !c.app.gesture {
-                    refresh_gallery(&ui, c);
-                }
+                // Content sort / filter progress line and the "Re-sort (n new)" button (#146); the list never
+                // re-sorts by itself while values arrive.
+                gallery_glue::tick_progress(&ui, c);
                 ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
                 refresh_thumbs(&ui, c);
                 edited_measure::tick(&ui, c);
