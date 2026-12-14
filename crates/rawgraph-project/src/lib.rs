@@ -543,7 +543,11 @@ impl Project {
                     current.content_hash.clone_from(&entry.content_hash);
                     current.file_size = entry.file_size;
                     current.modified_unix_ms = entry.modified_unix_ms;
+                    let before_capture = std::mem::take(&mut current.capture);
                     current.capture = entry.capture.clone();
+                    if old.content_hash == entry.content_hash {
+                        current.capture.keep_content_of(&before_capture);
+                    }
                     current.missing = entry.missing;
                     changed.push(current.id);
                 }

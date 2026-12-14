@@ -514,6 +514,22 @@ impl CaptureInfo {
         self.content_read < CONTENT_VERSION
     }
 
+    /// Takes over the content statistics of `old` when they are newer than this record's (a metadata
+    /// read replaces the whole capture, but knows nothing about the picture's content).
+    pub fn keep_content_of(&mut self, old: &CaptureInfo) {
+        if old.content_read > self.content_read {
+            self.brightness = old.brightness;
+            self.saturation = old.saturation;
+            self.hue = old.hue;
+            self.hue_strength = old.hue_strength;
+            self.contrast = old.contrast;
+            self.clip_high = old.clip_high;
+            self.clip_low = old.clip_low;
+            self.warmth = old.warmth;
+            self.content_read = old.content_read;
+        }
+    }
+
     /// Value of one numeric measure; `None` when the capture does not record it or the key is not a
     /// number. Flash is 1.0 when fired, 0.0 when not fired.
     pub fn measure(&self, m: Measure) -> Option<f32> {

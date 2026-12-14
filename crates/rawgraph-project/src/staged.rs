@@ -204,10 +204,14 @@ impl Project {
     /// scan, and what an earlier read found is kept (an old record that is read again keeps its values).
     pub fn finish_capture(&mut self, id: ImageId, capture: Option<CaptureInfo>) -> Option<ImageEntry> {
         let e = self.image_mut(id)?;
+        let before = std::mem::take(&mut e.capture);
         e.capture = match capture {
-            Some(read) => read,
+            Some(mut read) => {
+                read.keep_content_of(&before);
+                read
+            }
             None => {
-                let mut kept = if e.capture.scan_pending { CaptureInfo::default() } else { std::mem::take(&mut e.capture) };
+                let mut kept = if before.scan_pending { CaptureInfo::default() } else { before };
                 (kept.focal_read, kept.angles_read, kept.extra_read, kept.layout_read) = (true, true, true, true);
                 kept
             }
@@ -305,8 +309,13 @@ impl Project {
             if let Some(i) = self.locate(entry, listed) {
                 let live = &mut self.images[i];
                 listed.insert(entry.uuid.clone(), live.id);
+                // Content statistics are computed by the UI from the picture: a scan snapshot may predate them.
+                let mut capture = entry.capture.clone();
+                if live.content_hash == entry.content_hash || entry.content_hash.is_empty() {
+                    capture.keep_content_of(&live.capture);
+                }
                 let same = live.path == entry.path && live.content_hash == entry.content_hash && live.file_size == entry.file_size
-                    && live.modified_unix_ms == entry.modified_unix_ms && live.capture == entry.capture && live.missing == entry.missing;
+                    && live.modified_unix_ms == entry.modified_unix_ms && live.capture == capture && live.missing == entry.missing;
                 if same || (!live.content_hash.is_empty() && entry.content_hash.is_empty()) {
                     continue;
                 }
@@ -319,7 +328,7 @@ impl Project {
                 live.content_hash.clone_from(&entry.content_hash);
                 live.file_size = entry.file_size;
                 live.modified_unix_ms = entry.modified_unix_ms;
-                live.capture.clone_from(&entry.capture);
+                live.capture = capture;
                 live.missing = entry.missing;
             } else if !listed.contains_key(&entry.uuid) {
                 let known = paths.get_or_insert_with(|| self.images.iter().map(|e| util::path_key(&e.path)).collect());
@@ -346,12 +355,29 @@ impl Project {
         for entry in entries {
             let Some(i) = self.locate(entry, listed) else { continue };
             let live = &mut self.images[i];
-            if live.capture != entry.capture {
-                live.capture.clone_from(&entry.capture);
+            // The metadata read knows nothing about the picture's content: computed statistics stay.
+            let mut capture = entry.capture.clone();
+            capture.keep_content_of(&live.capture);
+            if live.capture != capture {
+                live.capture = capture;
                 changed.push(live.id);
             }
         }
         changed
+    }
+
+    /// Stores content statistics computed from the unedited preview of `id` (#143). Marks the project
+    /// changed like a capture merge does (the caller touches the app when this returns `true`); `false` =
+    /// unknown image or nothing changed.
+    pub fn set_content_stats(&mut self, id: ImageId, stats: &rawgraph_core::ContentStats) -> bool {
+        let Some(e) = self.image_mut(id) else { return false };
+        let mut next = e.capture.clone();
+        next.set_content(stats);
+        if next == e.capture {
+            return false;
+        }
+        e.capture = next;
+        true
     }
 }
 
