@@ -262,7 +262,8 @@ pub fn tick(ui: &MainWindow, c: &mut Ctx) {
     if uuid.is_none() {
         return;
     }
-    c.content.busy_flag.store(c.renderer.pending() || c.app.gesture, Ordering::Relaxed);
+    // A folder scan reads the same disks: measurements already queued wait for it too.
+    c.content.busy_flag.store(c.renderer.pending() || c.app.gesture || c.folder_sync.progress.snapshot().is_some(), Ordering::Relaxed);
 
     let outcomes = c.content.take_outcomes();
     let mut changed: Vec<ImageId> = Vec::new();

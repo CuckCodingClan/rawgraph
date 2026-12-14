@@ -169,7 +169,8 @@ pub fn install(ctx: &Shared) -> slint::Timer {
     let mut state = State::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
         let Ok(mut c) = ctx.try_borrow_mut() else { return };
-        BUSY.store(c.renderer.pending() || c.app.gesture, Ordering::Relaxed);
+        // A folder scan reads the same disks: a running batch waits for it too.
+        BUSY.store(c.renderer.pending() || c.app.gesture || c.folder_sync.progress.snapshot().is_some(), Ordering::Relaxed);
         let c = &mut *c;
         let project = c.app.project.as_ref().map(|p| p.uuid().to_owned());
         if state.project != project || !ENABLED.load(Ordering::Relaxed) {

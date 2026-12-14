@@ -351,6 +351,20 @@ impl Provider {
         }
     }
 
+    /// New images of a running folder scan (their ids are new to the project): appended to the list
+    /// without touching what is decoded or measured for the others, so a scan that streams thousands of
+    /// files in small batches does not throw away the viewer's pictures with every batch.
+    pub fn add_images<'a>(&self, images: impl IntoIterator<Item = &'a ImageEntry>) {
+        if let Ok(mut p) = self.paths.write() {
+            let known: HashSet<ImageId> = p.iter().map(|o| o.0).collect();
+            let before = p.len();
+            p.extend(images.into_iter().filter(|e| !known.contains(&e.id)).map(|e| (e.id, e.path.clone(), e.lookup_capture())));
+            if p.len() != before {
+                self.file_rev.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Capture metadata of these images arrived (a background scan read it): the graph's Metadata
     /// and filter nodes see the new values. Leaves decoded pictures, paths and sizes alone, so a
     /// scan that streams metadata does not throw away what the viewer has decoded.
@@ -772,6 +786,23 @@ mod tests {
             keywords: Vec::new(),
             missing: false,
         }
+    }
+
+    #[test]
+    fn scanned_images_are_appended_without_dropping_decoded_pictures() {
+        let provider = Provider::default();
+        provider.set_images(&[entry(1)]);
+        let generation = provider.generation();
+        provider.note_full_size(ImageId(1), generation, (6000, 4000));
+        let rev = provider.file_revision();
+        provider.add_images(&[entry(1), entry(2), entry(3)]);
+        assert_eq!(provider.image_count(), 3, "known ids are not added twice");
+        assert_eq!(provider.full_size(ImageId(1)), Some((6000, 4000)), "what is known of the others stays");
+        assert_eq!(provider.generation(), generation, "not a project switch");
+        assert_ne!(provider.file_revision(), rev, "filters see the new images");
+        let rev = provider.file_revision();
+        provider.add_images(&[entry(2)]);
+        assert_eq!(provider.file_revision(), rev, "nothing new, nothing moves");
     }
 
     #[test]

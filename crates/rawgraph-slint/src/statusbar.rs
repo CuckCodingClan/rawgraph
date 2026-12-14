@@ -123,9 +123,10 @@ pub fn scan_label(done: usize, total: usize, cancelling: bool) -> ScanLabel {
     ScanLabel { text, frac }
 }
 
-/// "Listing Photos… 1,200 files" while the directory is read (nothing is hashed yet).
+/// "Listing Photos: 1,200 files…" while the directory is read (nothing is hashed yet; the files found so
+/// far are in the gallery already).
 pub fn listing_label(folder: &str, files: usize, cancelling: bool) -> ScanLabel {
-    let text = if cancelling { "Stopping scan…".to_owned() } else { format!("Listing {folder}… {} files", with_thousands(files)) };
+    let text = if cancelling { "Stopping scan…".to_owned() } else { format!("Listing {folder}: {} files…", with_thousands(files)) };
     ScanLabel { text, frac: -1.0 }
 }
 
@@ -406,7 +407,7 @@ mod tests {
         assert_eq!(scan_label(250, 1000, false), ScanLabel { text: "Indexing 250 / 1,000".into(), frac: 0.25 });
         assert_eq!(scan_label(5, 4, false).frac, 1.0, "never past the end");
         assert_eq!(scan_label(250, 1000, true).text, "Stopping scan…");
-        assert_eq!(listing_label("Photos", 1200, false), ScanLabel { text: "Listing Photos… 1,200 files".into(), frac: -1.0 });
+        assert_eq!(listing_label("Photos", 1200, false), ScanLabel { text: "Listing Photos: 1,200 files…".into(), frac: -1.0 });
         assert_eq!(listing_label("Photos", 1200, true).text, "Stopping scan…");
     }
 
