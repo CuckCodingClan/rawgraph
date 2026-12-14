@@ -2,12 +2,14 @@
 //! crate's `Filter`/`SortKey`, keyboard shortcuts, navigation, the
 //! multi-selection rules (Ctrl/Shift click, Ctrl+A) and the keyword filter list.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rawgraph_core::keywords::{keyword_depth, keyword_key, keyword_leaf, keywords_equal, tree_paths};
-use rawgraph_core::ImageId;
-use rawgraph_project::{ColorLabel, Filter, Flag, KeywordCount, KeywordMatch, Project, SortKey};
+use rawgraph_core::{CaptureInfo, ImageId};
+use rawgraph_project::{natural_cmp, ColorLabel, Filter, Flag, KeywordCount, KeywordMatch, Project, SortKey};
 
 /// Slint `Key` characters (private use area) as delivered in `KeyEvent.text`.
 pub const KEY_LEFT: &str = "\u{F702}";
@@ -18,10 +20,145 @@ pub const KEY_END: &str = "\u{F72B}";
 /// Index 1..=5 of `GalleryItem.label` -> label.
 pub const LABELS: [ColorLabel; 5] = [ColorLabel::Red, ColorLabel::Yellow, ColorLabel::Green, ColorLabel::Blue, ColorLabel::Purple];
 
-/// Sort index of the UI -> key (the names are in gallery.slint).
+/// Sort index of the UI -> key (the names are in gallery.slint). Indices 0..6 are the original
+/// order and keep their meaning; the content keys are APPENDED after them ([`CONTENT_KEYS`], index
+/// `SORT_KEYS.len() + n`). The popup groups the entries (File / Capture / Content) independently of
+/// the index order, so a stored index never changes meaning.
 pub const SORT_KEYS: [SortKey; 6] = [SortKey::FileName, SortKey::ModifiedDate, SortKey::CaptureDate, SortKey::Iso, SortKey::Ev100, SortKey::Rating];
 /// Index of `SortKey::Rating` in [`SORT_KEYS`] (a rating edit reorders the list then).
 pub const SORT_RATING: i32 = 5;
+
+/// Content values (#143) the gallery can sort by. Images without the value (not yet analysed, or no
+/// person data) always sort last, in both directions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentKey {
+    Brightness,
+    Saturation,
+    /// Hue angle in degrees; images without a dominant hue (strength below [`HUE_MIN_STRENGTH`]) count as missing.
+    Hue,
+    Contrast,
+    Warmth,
+    Sharpness,
+    Noise,
+    Colourfulness,
+    Persons,
+    SkyShare,
+    SubjectBrightness,
+}
+
+/// Sort indices `SORT_KEYS.len()..` in this order (append only).
+pub const CONTENT_KEYS: [ContentKey; 11] = [
+    ContentKey::Brightness,
+    ContentKey::Saturation,
+    ContentKey::Hue,
+    ContentKey::Contrast,
+    ContentKey::Warmth,
+    ContentKey::Sharpness,
+    ContentKey::Noise,
+    ContentKey::Colourfulness,
+    ContentKey::Persons,
+    ContentKey::SkyShare,
+    ContentKey::SubjectBrightness,
+];
+
+/// Hue strength (0..100) below which an image has no dominant hue and sorts as missing.
+pub const HUE_MIN_STRENGTH: f32 = 10.0;
+
+/// While the sort key is a content key, the order is only recomputed from fresh values when the user
+/// picks a sort/filter again ([`resort_now`]) or at most this often ([`resort_due`] polled by the UI
+/// timer). In between the list keeps the values it was last sorted with, so thumbnails do not jump
+/// while the background pass delivers values.
+pub const CONTENT_RESORT: Duration = Duration::from_secs(2);
+
+/// The values a content sort used last (frozen until [`CONTENT_RESORT`] passed or [`resort_now`]).
+struct Snapshot {
+    key: ContentKey,
+    taken: Instant,
+    values: HashMap<ImageId, Option<f32>>,
+}
+
+thread_local! {
+    // UI thread only (the gallery list is built there).
+    static SNAPSHOT: RefCell<Option<Snapshot>> = const { RefCell::new(None) };
+}
+
+/// The sortable value of `c` for `key`; `None` = missing (pending, unknown, or no dominant hue).
+pub fn content_value(c: &CaptureInfo, key: ContentKey) -> Option<f32> {
+    let v = match key {
+        ContentKey::Brightness => c.brightness,
+        ContentKey::Saturation => c.saturation,
+        ContentKey::Hue => c.hue.filter(|_| c.hue_strength.is_some_and(|s| s >= HUE_MIN_STRENGTH)),
+        ContentKey::Contrast => c.contrast,
+        ContentKey::Warmth => c.warmth,
+        ContentKey::Sharpness => c.sharpness,
+        ContentKey::Noise => c.noise,
+        ContentKey::Colourfulness => c.colourfulness,
+        ContentKey::Persons => c.persons.map(f32::from),
+        ContentKey::SkyShare => c.sky_share,
+        ContentKey::SubjectBrightness => c.subject_brightness,
+    };
+    v.filter(|x| x.is_finite())
+}
+
+/// Orders `(id, file name, value)` by value; missing values last in both directions; ties by
+/// natural file name ascending (also when descending), then id.
+fn order_values(mut items: Vec<(ImageId, String, Option<f32>)>, descending: bool) -> Vec<ImageId> {
+    use std::cmp::Ordering;
+    items.sort_by(|a, b| {
+        let by_name = natural_cmp(&a.1, &b.1).then(a.0.cmp(&b.0));
+        match (a.2, b.2) {
+            (Some(x), Some(y)) => {
+                let ord = x.total_cmp(&y);
+                (if descending { ord.reverse() } else { ord }).then(by_name)
+            }
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => by_name,
+        }
+    });
+    items.into_iter().map(|i| i.0).collect()
+}
+
+/// Sorts `ids` by a content value using the frozen snapshot (see [`CONTENT_RESORT`]); images that
+/// were not in the snapshot yet are added with their current value.
+fn sort_content(p: &Project, ids: &[ImageId], key: ContentKey, descending: bool, now: Instant) -> Vec<ImageId> {
+    let items = SNAPSHOT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let fresh = slot.as_ref().is_some_and(|s| s.key == key && now.saturating_duration_since(s.taken) < CONTENT_RESORT);
+        if !fresh {
+            *slot = None;
+        }
+        let snap = slot.get_or_insert_with(|| Snapshot { key, taken: now, values: HashMap::new() });
+        ids.iter()
+            .filter_map(|id| {
+                let e = p.image(*id)?;
+                let v = *snap.values.entry(*id).or_insert_with(|| content_value(&e.capture, key));
+                Some((*id, e.file_name(), v))
+            })
+            .collect::<Vec<_>>()
+    });
+    order_values(items, descending)
+}
+
+/// The next content sort uses fresh values (the user picked a sort key or changed the filter).
+pub fn resort_now() {
+    SNAPSHOT.with(|cell| *cell.borrow_mut() = None);
+}
+
+/// True when the content sort `key` is active, its snapshot is older than [`CONTENT_RESORT`] and a
+/// value has arrived since: the UI timer then refreshes the list once (the trailing re-sort, so the
+/// final order is reached even when no other refresh happens). O(images) but only every 2 s.
+pub fn resort_due(p: &Project, key: Option<ContentKey>, now: Instant) -> bool {
+    let Some(key) = key else { return false };
+    SNAPSHOT.with(|cell| {
+        let slot = cell.borrow();
+        let Some(s) = slot.as_ref() else { return false };
+        if s.key != key || now.saturating_duration_since(s.taken) < CONTENT_RESORT {
+            return false;
+        }
+        s.values.iter().any(|(id, v)| p.image(*id).is_some_and(|e| content_value(&e.capture, key) != *v))
+    })
+}
 
 /// An edit of the selected images.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,8 +236,14 @@ impl View {
         label_from_index(self.label)
     }
 
+    /// The project-level sort key; a content key (see [`View::content_key`]) maps to `FileName` here.
     pub fn sort_key(&self) -> SortKey {
         usize::try_from(self.sort).ok().and_then(|i| SORT_KEYS.get(i)).copied().unwrap_or(SortKey::FileName)
+    }
+
+    /// The content value the list is sorted by, for the appended sort indices.
+    pub fn content_key(&self) -> Option<ContentKey> {
+        usize::try_from(self.sort).ok().and_then(|i| i.checked_sub(SORT_KEYS.len())).and_then(|i| CONTENT_KEYS.get(i)).copied()
     }
 
     /// The images of `members` that pass the filters, in sort order.
@@ -116,7 +259,10 @@ impl View {
         if let Some(keep) = &self.ids {
             ids.retain(|id| keep.contains(id));
         }
-        p.sorted(&ids, self.sort_key(), self.descending)
+        match self.content_key() {
+            Some(key) => sort_content(p, &ids, key, self.descending, Instant::now()),
+            None => p.sorted(&ids, self.sort_key(), self.descending),
+        }
     }
 
     /// A filter other than the sort is set (enables "Clear filters").
@@ -562,6 +708,96 @@ mod tests {
         assert!(View { text: "a".into(), ..View::default() }.is_active());
         assert!(View { iso_max: "6400".into(), ..View::default() }.is_active());
         assert!(!View { text: " ".into(), ..View::default() }.is_active());
+    }
+
+    #[test]
+    fn old_sort_indices_keep_their_meaning_and_content_keys_are_appended() {
+        let old = [SortKey::FileName, SortKey::ModifiedDate, SortKey::CaptureDate, SortKey::Iso, SortKey::Ev100, SortKey::Rating];
+        for (i, key) in old.iter().enumerate() {
+            let v = View { sort: i as i32, ..View::default() };
+            assert_eq!((v.sort_key(), v.content_key()), (*key, None), "index {i}");
+        }
+        assert_eq!(View { sort: 6, ..View::default() }.content_key(), Some(ContentKey::Brightness));
+        assert_eq!(View { sort: 8, ..View::default() }.content_key(), Some(ContentKey::Hue));
+        assert_eq!(View { sort: 16, ..View::default() }.content_key(), Some(ContentKey::SubjectBrightness));
+        assert_eq!(View { sort: 17, ..View::default() }.content_key(), None, "past the end");
+        assert_eq!(View { sort: 17, ..View::default() }.sort_key(), SortKey::FileName);
+        assert_eq!(View { sort: -1, ..View::default() }.content_key(), None);
+        assert!(!View { sort: 6, ..View::default() }.edit_changes_list());
+    }
+
+    fn ids_by(sort: i32, descending: bool, p: &Project) -> Vec<u64> {
+        resort_now();
+        View { sort, descending, ..View::default() }.select(p, &all(p)).iter().map(|i| i.0).collect()
+    }
+
+    #[test]
+    fn content_sort_puts_missing_last_in_both_directions_and_ties_by_name() {
+        // 1: 50, 2: missing, 3: 20, 4: 50 (tie with 1), 5: missing
+        let mut p = project_with(5);
+        for (id, v) in [(1, 50.0), (3, 20.0), (4, 50.0)] {
+            p.image_mut(ImageId(id)).unwrap().capture.brightness = Some(v);
+        }
+        assert_eq!(ids_by(6, false, &p), [3, 1, 4, 2, 5]);
+        assert_eq!(ids_by(6, true, &p), [1, 4, 3, 2, 5], "ties keep ascending name order when descending");
+    }
+
+    #[test]
+    fn hue_sorts_by_angle_and_weak_hue_counts_as_missing() {
+        let mut p = project_with(4);
+        for (id, hue, strength) in [(1, 200.0, 40.0), (2, 10.0, 9.9), (3, 30.0, 10.0)] {
+            let c = &mut p.image_mut(ImageId(id)).unwrap().capture;
+            c.hue = Some(hue);
+            c.hue_strength = Some(strength);
+        }
+        // 2 has hue_strength < 10 (missing), 4 has nothing.
+        assert_eq!(ids_by(8, false, &p), [3, 1, 2, 4]);
+        assert_eq!(ids_by(8, true, &p), [1, 3, 2, 4]);
+    }
+
+    #[test]
+    fn persons_sort_numerically() {
+        let mut p = project_with(3);
+        p.image_mut(ImageId(1)).unwrap().capture.persons = Some(3);
+        p.image_mut(ImageId(2)).unwrap().capture.persons = Some(0);
+        assert_eq!(ids_by(14, false, &p), [2, 1, 3]);
+        assert_eq!(ids_by(14, true, &p), [1, 2, 3]);
+    }
+
+    #[test]
+    fn content_sort_does_not_jump_while_values_arrive() {
+        let mut p = project_with(3);
+        p.image_mut(ImageId(1)).unwrap().capture.sharpness = Some(10.0);
+        p.image_mut(ImageId(2)).unwrap().capture.sharpness = Some(20.0);
+        let v = View { sort: 11, ..View::default() };
+        let first = |p: &Project| v.select(p, &all(p)).iter().map(|i| i.0).collect::<Vec<_>>();
+        resort_now();
+        assert_eq!(first(&p), [1, 2, 3]);
+        // A value arrives that would move image 3 to the front.
+        p.image_mut(ImageId(3)).unwrap().capture.sharpness = Some(1.0);
+        assert_eq!(first(&p), [1, 2, 3], "the list keeps the values it was sorted with");
+        let now = Instant::now();
+        assert!(!resort_due(&p, v.content_key(), now), "not due before 2 s");
+        assert!(resort_due(&p, v.content_key(), now + CONTENT_RESORT), "due after 2 s with a new value");
+        assert!(!resort_due(&p, None, now + CONTENT_RESORT), "never for a non-content key");
+        // Picking the key again re-sorts at once.
+        resort_now();
+        assert_eq!(first(&p), [3, 1, 2]);
+        assert!(!resort_due(&p, v.content_key(), now + CONTENT_RESORT * 3), "nothing changed since the sort");
+    }
+
+    #[test]
+    fn content_sort_after_the_interval_uses_fresh_values() {
+        let mut p = project_with(2);
+        p.image_mut(ImageId(1)).unwrap().capture.noise = Some(5.0);
+        resort_now();
+        let ids: Vec<ImageId> = (1..=2).map(ImageId).collect();
+        let order = |p: &Project, t: Instant| sort_content(p, &ids, ContentKey::Noise, false, t);
+        let t0 = Instant::now();
+        assert_eq!(order(&p, t0), [ImageId(1), ImageId(2)]);
+        p.image_mut(ImageId(2)).unwrap().capture.noise = Some(1.0);
+        assert_eq!(order(&p, t0 + Duration::from_secs(1)), [ImageId(1), ImageId(2)]);
+        assert_eq!(order(&p, t0 + CONTENT_RESORT), [ImageId(2), ImageId(1)]);
     }
 
     #[test]
