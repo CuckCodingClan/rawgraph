@@ -38,7 +38,7 @@ pub const GROUPS: &[Group] = &[
     Group { title: "Library", keys: &[Measure::Rating, Measure::Flag, Measure::ColourLabel, Measure::Keyword] },
     Group { title: "File", keys: &[Measure::FileName, Measure::Folder, Measure::FileType, Measure::Orientation] },
     Group { title: "Technical", keys: &[Measure::WbMode, Measure::AsShotKelvin, Measure::BodySerial, Measure::LensSerial, Measure::Gps] },
-    // The content keys of #143, in the order of the contract.
+    // The content keys of #143, in the order of the contract (and of `Measure::DISPLAY_ORDER`).
     Group {
         title: "Content",
         keys: &[
@@ -57,6 +57,7 @@ pub const GROUPS: &[Group] = &[
             Measure::Faces,
             Measure::SkyShare,
             Measure::SubjectBrightness,
+            Measure::EyesClosed,
         ],
     },
 ];
@@ -167,7 +168,8 @@ mod tests {
                 "Persons",
                 "Faces",
                 "Sky (%)",
-                "Subject brightness"
+                "Subject brightness",
+                "Closed eyes (faces)"
             ]
         );
     }

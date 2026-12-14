@@ -509,8 +509,13 @@ mod tests {
         let mut g = Graph::new();
         let id = g.add_node(NodeKind::MetadataSplit, [0.0, 0.0]);
         let many: Vec<NamedRange> = (0..13).map(|i| r(&format!("R{i}"), 0.0, 1.0)).collect();
+        // min > max is valid data for the core (it wraps, see `range_matches`; the core does not know
+        // the key), so only the editor refuses it, and only for Number keys.
+        let inverted = vec![r("A", 5.0, 1.0)];
+        assert!(g.node_mut(id).unwrap().set_data(ImageId(1), Some(NodeData::Ranges(inverted.clone()))), "the core keeps wrapping ranges");
+        assert!(matches!(validate(&inverted, N), Err(RangeProblem::MinAboveMax(_))), "a Number key refuses min above max");
+        assert_eq!(validate(&inverted, KeyKind::Hue), Ok(()), "a Hue key wraps");
         let cases = [
-            vec![r("A", 5.0, 1.0)],
             vec![r("A", 0.0, 1.0), r("A", 2.0, 3.0)],
             many,
             vec![r(&"x".repeat(41), 0.0, 1.0)],
