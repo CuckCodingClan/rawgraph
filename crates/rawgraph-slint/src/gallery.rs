@@ -830,6 +830,9 @@ mod tests {
         p.image_mut(ImageId(2)).unwrap().capture.noise = Some(1.0);
         assert_eq!(order(&p, t0 + Duration::from_secs(1)), [ImageId(1), ImageId(2)]);
         assert_eq!(order(&p, t0 + CONTENT_RESORT), [ImageId(2), ImageId(1)]);
+    }
+
+    #[test]
     fn show_similar_lists_close_images_nearest_first_and_best_of_thins_groups() {
         let mut p = project_with(5);
         let hashes = [0u64, 0b1, u64::MAX, 0b11, 0];

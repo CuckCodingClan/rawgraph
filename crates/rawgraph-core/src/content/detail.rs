@@ -110,7 +110,7 @@ mod tests {
 
     fn checker(w: usize, h: usize, cell: usize) -> Vec<f32> {
         (0..w * h)
-            .map(|i| if ((i % w) / cell + (i / w) / cell) % 2 == 0 { 90.0 } else { 10.0 })
+            .map(|i| if ((i % w) / cell + (i / w) / cell).is_multiple_of(2) { 90.0 } else { 10.0 })
             .collect()
     }
 
