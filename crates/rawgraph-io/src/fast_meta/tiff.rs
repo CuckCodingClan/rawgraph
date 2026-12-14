@@ -72,7 +72,7 @@ impl Tiff {
             return None;
         }
         let raw = src.bytes(at.checked_add(2)?, n.checked_mul(12)?)?;
-        raw.chunks_exact(12)
+        raw.as_chunks::<12>().0.iter()
             .map(|e| {
                 Some(Entry {
                     tag: self.u16(e.get(0..2)?)?,
@@ -122,7 +122,7 @@ impl Tiff {
         }
         let one = Entry { count: e.count.min(u32::try_from(max).ok()?), ..*e };
         let raw = self.data(src, &one)?;
-        raw.chunks_exact(8).map(|r| Some((self.u32(r.get(0..4)?)?, self.u32(r.get(4..8)?)?))).collect()
+        raw.as_chunks::<8>().0.iter().map(|r| Some((self.u32(r.get(0..4)?)?, self.u32(r.get(4..8)?)?))).collect()
     }
 
     fn rational(&self, src: &mut dyn Bytes, e: &Entry) -> Option<(u32, u32)> {
