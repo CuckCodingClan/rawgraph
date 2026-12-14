@@ -17,11 +17,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use rawgraph_core::{analyse, ContentStats, ImageId, Small, AI_CONTENT_VERSION, CONTENT_EDGE};
+use rawgraph_core::{analyse, ContentStats, ImageId, Measure, Small, AI_CONTENT_VERSION, CONTENT_EDGE};
 use rawgraph_project::ImageEntry;
 use rawgraph_scopes::{DisplayTransform, ToneMap};
 
 use crate::app::App;
+use crate::gallery::ContentKey;
 use crate::prefetch::{wait_while_busy, Busy};
 use crate::{Ctx, MainWindow};
 
@@ -69,8 +70,6 @@ pub struct Counts {
     pub done: usize,
     /// Not measured yet because the folder scan has not read their metadata.
     pub scan_waiting: usize,
-    /// AI values current (`ai_read >= AI_CONTENT_VERSION`).
-    pub ai_done: usize,
 }
 
 /// One pass over the images (see [`counts`] for the cached form).
@@ -84,7 +83,6 @@ pub fn count(images: &[ImageEntry]) -> Counts {
         } else if c.scan_pending {
             n.scan_waiting += 1;
         }
-        n.ai_done += usize::from(c.ai_read >= AI_CONTENT_VERSION);
     }
     n
 }
@@ -159,7 +157,94 @@ pub fn scan_settled(c: &Ctx) -> bool {
 
 /// The status bar line of the open project (see [`status_line`]).
 pub fn status(c: &Ctx) -> Option<StatusLine> {
-    status_line(counts(&c.app), c.content.failed.len(), c.content.remaining() > 0, scan_settled(c))
+    let (done, total) = progress(&c.app);
+    let n = Counts { done, total, scan_waiting: counts(&c.app).scan_waiting };
+    status_line(n, c.content.failed.len(), c.content.remaining() > 0, scan_settled(c))
+}
+
+// ---- gallery header line (#146) ----
+
+/// A content key the gallery header reports on: its label and whether the AI pass measures it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyProgress {
+    pub label: &'static str,
+    pub ai: bool,
+}
+
+/// The header key of a content sort.
+pub fn sort_key_progress(k: ContentKey) -> KeyProgress {
+    let (label, ai) = match k {
+        ContentKey::Brightness => ("Brightness", false),
+        ContentKey::Saturation => ("Saturation", false),
+        ContentKey::Hue => ("Hue", false),
+        ContentKey::Contrast => ("Contrast", false),
+        ContentKey::Warmth => ("Warmth", false),
+        ContentKey::Sharpness => ("Sharpness", false),
+        ContentKey::Noise => ("Noise", false),
+        ContentKey::Colourfulness => ("Colourfulness", false),
+        ContentKey::Persons => ("Persons", true),
+        ContentKey::SkyShare => ("Sky", true),
+        ContentKey::SubjectBrightness => ("Subject brightness", true),
+    };
+    KeyProgress { label, ai }
+}
+
+/// The header key of a Metadata Filter key; `None` for keys that are not measured in the background.
+pub fn measure_progress(m: Measure) -> Option<KeyProgress> {
+    let ai = match m {
+        Measure::Persons | Measure::Faces | Measure::SkyShare | Measure::SubjectBrightness | Measure::EyesClosed => true,
+        _ if rawgraph_core::edited_content::measures_on_edited(m) => false,
+        _ => return None,
+    };
+    Some(KeyProgress { label: m.label(), ai })
+}
+
+/// Why the AI values of a key may not be arriving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiState {
+    /// The AI pass runs (or will once the content values are there).
+    Running,
+    /// Settings > \"Analyse people and sky in the background\" is off.
+    Off,
+    /// The AI Mask models are not downloaded: the pass never downloads them itself.
+    NoModels,
+}
+
+/// (measured, listed) of the listed images `rows` for a content (`ai` false) or AI key; missing files are
+/// not counted (they can never be measured).
+pub fn listed_progress(images: impl Iterator<Item = Option<(bool, u8, u8)>>, ai: bool) -> (usize, usize) {
+    let (mut done, mut total) = (0, 0);
+    for (missing, content_read, ai_read) in images.flatten() {
+        if missing {
+            continue;
+        }
+        total += 1;
+        done += usize::from(if ai { ai_read >= AI_CONTENT_VERSION } else { content_read >= rawgraph_core::CONTENT_VERSION });
+    }
+    (done, total)
+}
+
+/// The gallery header line: \"Brightness: 1,200 / 3,500 measured\" while values of listed images are
+/// missing (with what blocks AI values), `None` when every listed image has its value.
+pub fn header_text(key: KeyProgress, done: usize, total: usize, ai: AiState) -> Option<String> {
+    if total == 0 || done >= total {
+        return None;
+    }
+    let base = format!("{}: {} / {} measured", key.label, crate::statusbar::with_thousands(done), crate::statusbar::with_thousands(total));
+    Some(match (key.ai, ai) {
+        (true, AiState::NoModels) => format!("{base}. Needs the AI models: use an AI Mask node once"),
+        (true, AiState::Off) => format!("{base}. Background AI analysis is off (Settings)"),
+        _ => base,
+    })
+}
+
+/// Tooltip of the gallery header line.
+pub fn header_tip(ai: bool) -> &'static str {
+    if ai {
+        "Persons, faces, closed eyes, sky and subject brightness are found by the AI models in the background, from the files themselves (a small neutral decode without your edits), after the content values. Images without a value yet sort last. The list keeps its order while values arrive: Re-sort puts the newly measured images in place."
+    } else {
+        "The content values are measured in the background from the RAW files themselves (a small neutral decode without your edits). Images without a value yet sort last. The list keeps its order while values arrive: Re-sort puts the newly measured images in place."
+    }
 }
 
 // ---- the measurement ----
@@ -488,13 +573,13 @@ mod tests {
             entry(6, ai, false),
         ];
         let n = count(&images);
-        assert_eq!(n, Counts { total: 5, done: 2, scan_waiting: 1, ai_done: 1 }, "the missing file is not counted, older maths is not done");
+        assert_eq!(n, Counts { total: 5, done: 2, scan_waiting: 1 }, "the missing file is not counted, older maths is not done");
         assert_eq!(count(&[]), Counts::default());
     }
 
     #[test]
     fn the_status_line_counts_the_project_says_when_it_waits_and_hides_when_done() {
-        let n = Counts { total: 3500, done: 1200, scan_waiting: 0, ai_done: 0 };
+        let n = Counts { total: 3500, done: 1200, scan_waiting: 0 };
         let line = status_line(n, 0, true, true).unwrap();
         assert_eq!(line.text, "Analysing content 1,200 / 3,500");
         assert!((line.frac - 1200.0 / 3500.0).abs() < 1e-6);
@@ -507,6 +592,41 @@ mod tests {
         assert_eq!(status_line(Counts { total: 10, done: 9, ..Counts::default() }, 1, false, true), None, "the unreadable image does not keep the line forever");
         assert_eq!(status_line(Counts { total: 805, done: 805, ..Counts::default() }, 0, false, false), None);
         assert_eq!(status_line(Counts::default(), 0, false, false), None);
+    }
+
+    #[test]
+    fn the_gallery_header_counts_listed_images_and_names_what_blocks_ai_values() {
+        let cv = rawgraph_core::CONTENT_VERSION;
+        // (missing, content_read, ai_read); None = an id the project no longer has.
+        let rows = [Some((false, cv, 0)), Some((false, 0, 0)), Some((true, 0, 0)), Some((false, cv, AI_CONTENT_VERSION)), None];
+        assert_eq!(listed_progress(rows.iter().copied(), false), (2, 3), "missing files and unknown ids are not counted");
+        assert_eq!(listed_progress(rows.iter().copied(), true), (1, 3));
+        let bright = sort_key_progress(ContentKey::Brightness);
+        assert_eq!(bright, KeyProgress { label: "Brightness", ai: false });
+        assert_eq!(header_text(bright, 1200, 3500, AiState::NoModels).as_deref(), Some("Brightness: 1,200 / 3,500 measured"), "content keys ignore the AI state");
+        assert_eq!(header_text(bright, 3500, 3500, AiState::Running), None, "complete: no line");
+        assert_eq!(header_text(bright, 0, 0, AiState::Running), None);
+        let persons = sort_key_progress(ContentKey::Persons);
+        assert!(persons.ai);
+        assert_eq!(header_text(persons, 3, 10, AiState::Running).as_deref(), Some("Persons: 3 / 10 measured"));
+        assert_eq!(header_text(persons, 3, 10, AiState::NoModels).as_deref(), Some("Persons: 3 / 10 measured. Needs the AI models: use an AI Mask node once"));
+        assert!(header_text(persons, 3, 10, AiState::Off).unwrap().contains("off"));
+        assert!(header_tip(false).contains("RAW files") && header_tip(true).contains("AI models"));
+    }
+
+    #[test]
+    fn metadata_filter_keys_map_to_content_or_ai_progress() {
+        assert_eq!(measure_progress(Measure::Brightness), Some(KeyProgress { label: "Brightness", ai: false }));
+        assert_eq!(measure_progress(Measure::ClipHigh).map(|k| k.ai), Some(false));
+        for m in [Measure::Persons, Measure::Faces, Measure::EyesClosed, Measure::SkyShare, Measure::SubjectBrightness] {
+            assert_eq!(measure_progress(m).map(|k| k.ai), Some(true), "{m:?}");
+        }
+        assert_eq!(measure_progress(Measure::Iso), None, "metadata keys are read by the scan, not measured");
+        assert_eq!(measure_progress(Measure::Keyword), None);
+        // Every content sort key has a header label.
+        for k in crate::gallery::CONTENT_KEYS {
+            assert!(!sort_key_progress(k).label.is_empty());
+        }
     }
 
     #[test]

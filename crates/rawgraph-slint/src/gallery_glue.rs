@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rawgraph_core::ImageId;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::edited_thumbs::{self, Change, Delivery, EditedJob};
 use crate::gallery::{self, MenuAction};
-use crate::{panels, thumbs, Ctx, GalleryState, KwItem, MainWindow, Shared};
+use crate::{content_pass, panels, thumbs, Ctx, GalleryState, KwItem, MainWindow, Shared};
 
 /// Shows a finished edited tile on its gallery row (UI thread). Dropped when the project or the
 /// plan changed while the tile was in flight, or when the row no longer shows that image.
@@ -185,10 +185,75 @@ fn refresh_keyword_rows(ui: &MainWindow, c: &Ctx) {
     }
 }
 
-/// The filter changed: re-list incrementally (kept thumbnails stay).
+/// The filter changed: re-list incrementally (kept thumbnails stay). A content sort takes the values that
+/// have arrived so far (#146: the order is fixed when the user changes the view, never by the analysis).
 fn filter_edited(ui: &MainWindow, c: &mut Ctx) {
     refresh_keyword_rows(ui, c);
+    gallery::resort_now();
     crate::refresh_gallery(ui, c);
+}
+
+/// The key the gallery header reports the analysis of: the content sort key, else the key of the selected
+/// Metadata Filter when it is a content / AI key.
+fn progress_key(c: &Ctx) -> Option<content_pass::KeyProgress> {
+    if let Some(k) = c.app.view.content_key() {
+        return Some(content_pass::sort_key_progress(k));
+    }
+    let n = c.app.graph()?.node(c.app.node?)?;
+    if n.kind != rawgraph_core::NodeKind::MetadataSplit {
+        return None;
+    }
+    let image = c.app.image.unwrap_or(ImageId(0));
+    rawgraph_core::Measure::from_index(n.choice("measure", image)).and_then(content_pass::measure_progress)
+}
+
+/// What the header line was computed for: (key, rows, first and last row, edit token, stored values,
+/// sorts); the counts are O(rows) and only recomputed when one of these moves.
+type ProgressKey = (Option<content_pass::KeyProgress>, usize, Option<ImageId>, Option<ImageId>, u64, u64, u64);
+
+thread_local! {
+    static PROGRESS: std::cell::RefCell<Option<ProgressKey>> = const { std::cell::RefCell::new(None) };
+}
+
+/// From the 250 ms timer: the gallery header line \"Brightness: 1,200 / 3,500 measured\" with its bar while
+/// listed images lack the value of the content sort / filter key, and the \"Re-sort (n new)\" button while
+/// values arrived since the list was sorted (#146). Never re-sorts by itself.
+pub fn tick_progress(ui: &MainWindow, c: &Ctx) {
+    let key = progress_key(c);
+    let stamp: ProgressKey = (key, c.rows.len(), c.rows.first().copied(), c.rows.last().copied(), c.app.token, content_pass::stored_generation(), gallery::sort_generation());
+    if PROGRESS.with(|p| p.borrow().as_ref() == Some(&stamp)) {
+        return;
+    }
+    PROGRESS.with(|p| *p.borrow_mut() = Some(stamp));
+    let g = ui.global::<GalleryState>();
+    let Some(p) = c.app.project.as_ref() else {
+        g.set_progress_text(SharedString::default());
+        g.set_resort_text(SharedString::default());
+        return;
+    };
+    let line = key.and_then(|k| {
+        let (done, total) = content_pass::listed_progress(c.rows.iter().map(|id| p.image(*id).map(|e| (e.missing, e.capture.content_read, e.capture.ai_read))), k.ai);
+        let ai = if !k.ai {
+            content_pass::AiState::Running
+        } else if !crate::ai_content_pass::enabled() {
+            content_pass::AiState::Off
+        } else if !rawgraph_engine::ai_content::mask_models_present() {
+            content_pass::AiState::NoModels
+        } else {
+            content_pass::AiState::Running
+        };
+        let text = content_pass::header_text(k, done, total, ai)?;
+        Some((text, done as f32 / total.max(1) as f32, content_pass::header_tip(k.ai)))
+    });
+    match line {
+        Some((text, frac, tip)) => {
+            g.set_progress_text(text.into());
+            g.set_progress_frac(frac);
+            g.set_progress_tip(tip.into());
+        }
+        None => g.set_progress_text(SharedString::default()),
+    }
+    g.set_resort_text(gallery::resort_text(gallery::new_values(p, c.app.view.content_key(), &c.rows)).into());
 }
 
 /// Rating / flag / label edit of the selection (keys and context menu). True when something changed.
@@ -331,6 +396,17 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             c.app.view = c.app.view.cleared();
             push_view(&ui, &c.app.view);
             filter_edited(&ui, &mut c);
+        }
+    });
+    // "Re-sort (n new)" (#146): the content sort takes the values that arrived since it was sorted.
+    g.on_resort({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            gallery::resort_now();
+            crate::refresh_gallery(&ui, &mut c);
+            tick_progress(&ui, &c);
         }
     });
     g.on_toggle_best_of({

@@ -31,6 +31,15 @@ export global GalleryState {
     callback toggle-best-of();
     // Whether any filter (not the sort) is set: enables "Clear filters".
     in property <bool> filters-active;
+    // Analysis progress of the content sort / Metadata Filter key over the listed images (#146):
+    // "Brightness: 1,200 / 3,500 measured" (empty when every listed image has its value), bar 0..1, tooltip.
+    in property <string> progress-text;
+    in property <float> progress-frac;
+    in property <string> progress-tip;
+    // "Re-sort (12 new)" next to the sort chip while values arrived since the list was sorted (empty = no
+    // button); the list never re-sorts by itself. `resort` re-sorts it with the current values.
+    in property <string> resort-text;
+    callback resort();
     // Keyword filter.
     in property <string> keyword-summary: "Keywords";
     in property <bool> keyword-active;

@@ -3,6 +3,7 @@ import { Theme, GalleryItem } from "types.slint";
 import { CheckMark, IconButton, Icons, PanelHeader, RgIcon, StarMark } from "widgets.slint";
 import { GalleryState } from "gallery_state.slint";
 import { TimelapseState } from "timelapse.slint";
+import { ThinBar } from "statusbar.slint";
 
 component Chip inherits Rectangle {
     in property <string> text;
@@ -308,6 +309,10 @@ export component Gallery inherits Rectangle {
     property <length> bar-h: 4 * 24px + 3 * Theme.s2 + 2 * Theme.s2;
     // "Show similar" banner above the filter bar (0 high while there is no similarity restriction).
     property <length> banner-h: GalleryState.similar-text != "" ? 26px : 0px;
+    // Analysis progress line under the header (#146; 0 high while the sort / filter key is complete).
+    property <length> progress-h: GalleryState.progress-text != "" ? 20px : 0px;
+    // The pointer is over the progress line (its tooltip is drawn at component level, on top).
+    property <bool> progress-hover;
     // Context menu state (set when it opens).
     property <length> menu-x: 0px;
     property <length> menu-y: 0px;
@@ -400,6 +405,31 @@ export component Gallery inherits Rectangle {
                 title: "Gallery";
                 icon: Icons.gallery;
                 Text { text: root.count-text; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+            }
+            // Content / AI analysis of the sort or Metadata Filter key over the listed images (#146): text and a
+            // thin bar; the tooltip explains where the values come from. Gone once every listed image has its value.
+            if GalleryState.progress-text != "": Rectangle {
+                height: root.progress-h;
+                background: Theme.panel-header;
+                HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    spacing: Theme.s2;
+                    Text {
+                        text: GalleryState.progress-text;
+                        color: Theme.dim;
+                        font-size: Theme.font-xs;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    ThinBar { width: 60px; track: 3px; frac: GalleryState.progress-frac; }
+                }
+                progress-ta := TouchArea {
+                    init => { root.progress-hover = false; }
+                    changed has-hover => { root.progress-hover = self.has-hover; }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
             }
             // "Show similar" banner: removable, text button instead of a glyph.
             if GalleryState.similar-text != "": Rectangle {
@@ -515,7 +545,31 @@ export component Gallery inherits Rectangle {
                             edited => { root.changed(); }
                         }
                         Rectangle { horizontal-stretch: 1; }
-                        if root.width >= 280px: Text { text: "Sort"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
+                        // "Re-sort (12 new)" (#146): values arrived since the list was sorted; the list keeps its
+                        // order until this is clicked (no surprise jumps).
+                        if GalleryState.resort-text != "": Rectangle {
+                            min-width: resort-label.preferred-width + 8px;
+                            border-radius: Theme.radius-s;
+                            background: resort-ta.has-hover ? Theme.hover : transparent;
+                            resort-label := Text {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: parent.height;
+                                text: GalleryState.resort-text;
+                                color: resort-ta.has-hover ? Theme.text : Theme.accent;
+                                font-size: Theme.font-s;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            resort-ta := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                accessible-role: button;
+                                accessible-label: GalleryState.resort-text;
+                                clicked => { GalleryState.resort(); }
+                            }
+                        }
+                        if root.width >= 280px && GalleryState.resort-text == "": Text { text: "Sort"; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
                         Chip {
                             text: root.sort-name(GalleryState.sort);
                             min-width: 70px;
@@ -601,12 +655,33 @@ export component Gallery inherits Rectangle {
         }
     }
 
+    // Tooltip of the progress line (#146): a later sibling so it paints over the filter bar and the tiles.
+    if root.progress-hover && GalleryState.progress-text != "": Rectangle {
+        x: Theme.s3;
+        y: Theme.header-h + root.progress-h + 2px;
+        width: max(120px, min(320px, root.width - 2 * Theme.s3));
+        height: progress-tip-text.preferred-height + 14px;
+        background: Theme.panel-header;
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: Theme.line;
+        progress-tip-text := Text {
+            x: 8px;
+            y: 7px;
+            width: parent.width - 16px;
+            text: GalleryState.progress-tip;
+            wrap: word-wrap;
+            color: Theme.text;
+            font-size: Theme.font-s;
+        }
+    }
+
     // ---- popups (direct children of the root, never inside the tile repeater or a layout)
     // Two columns with small group headers; the sort INDEX order (stored) is not the display order:
     // File = 0 Name, 1 Modified, 5 Rating; Capture = 2 Captured, 3 ISO, 4 EV100; Content = 6..16.
     sort-popup := PopupWindow {
         x: max(0px, root.width - 290px - Theme.s3);
-        y: Theme.header-h + root.banner-h + root.bar-h - 2px;
+        y: Theme.header-h + root.progress-h + root.banner-h + root.bar-h - 2px;
         width: 290px;
         height: 12 * 22px + 8px;
         Rectangle {
@@ -650,9 +725,9 @@ export component Gallery inherits Rectangle {
     kw-popup := PopupWindow {
         close-policy: close-on-click-outside;
         x: Theme.s3;
-        y: Theme.header-h + root.banner-h + root.bar-h - 2px;
+        y: Theme.header-h + root.progress-h + root.banner-h + root.bar-h - 2px;
         width: min(240px, max(160px, root.width - 2 * Theme.s3));
-        height: min(330px, max(160px, root.height - Theme.header-h - root.banner-h - root.bar-h - 4px));
+        height: min(330px, max(160px, root.height - Theme.header-h - root.progress-h - root.banner-h - root.bar-h - 4px));
         Rectangle {
             background: Theme.panel;
             border-width: 1px;
