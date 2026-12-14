@@ -3968,8 +3968,11 @@ mod tests {
         };
         assert!(load(&|_| {}).is_ok());
         assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(1.5)), "not a whole option");
-        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(44)), "outside 0..43");
-        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(-1)), "outside 0..27");
+        // The key list grows with every new key (#143 added the content keys): derive the range from it.
+        let keys = Measure::LABELS.len();
+        let measure_range = format!("outside 0..{}", keys - 1);
+        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(keys)), &measure_range);
+        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(-1)), &measure_range);
         assert_rejected(load(&|v| v["nodes"]["1"]["all"]["missing"] = serde_json::json!(0.5)), "not a whole option");
         assert_rejected(load(&|v| v["nodes"]["1"]["all"]["missing"] = serde_json::json!(2)), "outside 0..1");
         assert_rejected(
@@ -4838,8 +4841,12 @@ mod tests {
         assert_eq!(s.inputs().len(), 1);
         assert_eq!(s.param_spec("measure").unwrap().kind, ParamKind::Choice(&Measure::LABELS));
         assert_eq!(s.param_spec("missing").unwrap().kind, ParamKind::Choice(&["Unmatched", "Exclude"]));
-        assert_eq!(s.params().len(), 3);
+        // Appended params keep their place: keyword_op (#141), then measure_on (#143, content keys).
+        let names: Vec<&str> = s.params().iter().map(|p| p.name).collect();
+        assert_eq!(names, ["measure", "missing", "keyword_op", "measure_on"]);
         assert_eq!(s.param_spec("keyword_op").unwrap().kind, ParamKind::Choice(&["contains", "does not contain"]));
+        let on = s.param_spec("measure_on").unwrap();
+        assert_eq!((on.kind, on.default), (ParamKind::Choice(MEASURE_ON_OPTIONS), 0.0));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
         assert_eq!(NodeKind::ALL.len(), 38);
     }

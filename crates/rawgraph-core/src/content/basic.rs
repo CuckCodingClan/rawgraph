@@ -255,9 +255,10 @@ mod tests {
     }
 
     #[test]
-    fn orange_is_warm_with_a_hue_near_28() {
+    fn orange_is_warm_with_a_hue_of_30() {
+        // HSV hue of (200, 120, 40): max = R, so 60 * (G - B) / (max - min) = 60 * 80 / 160 = 30 degrees.
         let s = measure(&solid(30, 20, [200, 120, 40]));
-        assert!(near(s.hue, 28.0, 1.0), "{}", s.hue);
+        assert!(near(s.hue, 30.0, 0.01), "{}", s.hue);
         assert!(s.warmth > 20.0);
     }
 
