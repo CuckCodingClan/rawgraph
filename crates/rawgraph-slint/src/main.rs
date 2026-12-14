@@ -1493,6 +1493,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     refresh_gallery(&ui, c);
                 }
                 panels::tick(&ui, &c.app, &mut c.panels);
+                // Content sort (#143): values arrive from the background pass; re-sort at most every 2 s.
+                let resort = c.app.project.as_ref().is_some_and(|p| gallery::resort_due(p, c.app.view.content_key(), std::time::Instant::now()));
+                if resort && !c.app.gesture {
+                    refresh_gallery(&ui, c);
+                }
                 ui.set_save_state(if c.app.dirty { "Unsaved".into() } else { c.app.status.clone().into() });
                 refresh_thumbs(&ui, c);
                 edited_measure::tick(&ui, c);

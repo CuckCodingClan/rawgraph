@@ -292,6 +292,8 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             v.text = g.get_name_text().to_string();
             v.iso_min = g.get_iso_min().to_string();
             v.iso_max = g.get_iso_max().to_string();
+            // A user action: a content sort takes the values that have arrived so far (#143).
+            gallery::resort_now();
             crate::refresh_gallery(&ui, &mut c);
         }
     });
