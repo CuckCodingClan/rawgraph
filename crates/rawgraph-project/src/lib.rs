@@ -1156,9 +1156,33 @@ fn collect_files_with(
     counting: &mut dyn FnMut(usize) -> bool,
 ) -> Vec<(PathBuf, std::fs::Metadata)> {
     let mut files = Vec::new();
+    walk_files(folder, recursive, is_supported, failed, &mut |found| match found {
+        Some((path, meta, _)) => {
+            files.push((path, meta));
+            true
+        }
+        None => counting(files.len()),
+    });
+    files
+}
+
+/// One supported file found by [`walk_files`] (path, metadata with symlinks followed, whether the
+/// directory entry is a symlink), or `None` for a periodic tick (at the start and every 256 directory
+/// entries) at which the caller may publish progress or stop the walk.
+pub(crate) type Found = Option<(PathBuf, std::fs::Metadata, bool)>;
+
+/// Walks `folder` and hands every supported file to `visit` as soon as it is found (unsorted). `visit`
+/// returning false stops the walk. Symlinked directories are not followed.
+pub(crate) fn walk_files(
+    folder: &Path,
+    recursive: bool,
+    is_supported: &(dyn Fn(&Path) -> bool + Sync),
+    failed: &mut Vec<(PathBuf, String)>,
+    visit: &mut dyn FnMut(Found) -> bool,
+) {
     let mut stack = vec![folder.to_path_buf()];
     let mut checked = 0;
-    if !counting(0) { return files; }
+    if !visit(None) { return; }
     while let Some(dir) = stack.pop() {
         let entries = match std::fs::read_dir(&dir) {
             Ok(rd) => rd,
@@ -1169,7 +1193,7 @@ fn collect_files_with(
         };
         for entry in entries {
             checked += 1;
-            if checked % 256 == 0 && !counting(files.len()) { return files; }
+            if checked % 256 == 0 && !visit(None) { return; }
             let entry = match entry {
                 Ok(e) => e,
                 Err(e) => {
@@ -1199,10 +1223,9 @@ fn collect_files_with(
                     continue;
                 }
             };
-            if meta.is_file() && is_supported(&path) {
-                files.push((path, meta));
+            if meta.is_file() && is_supported(&path) && !visit(Some((path, meta, file_type.is_symlink()))) {
+                return;
             }
         }
     }
-    files
 }

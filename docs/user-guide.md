@@ -89,7 +89,9 @@ RawGraph measures a few values from the picture itself for every image: how brig
 
 **How they are measured.** The values come from a neutral, small decode of the file: as-shot white balance, the default tone and display transform, no node edits, long edge 1024 px. A RAW file is decoded from the RAW data, not from the camera's JPEG preview, so values of different cameras and of the same shot as RAW and JPEG are comparable; rendered files (JPEG, PNG, TIFF) are decoded the same way. Because no edits are applied, the values describe the photo as shot, not as you edited it (see *Measure on: Edited* below for that).
 
-**When.** After a folder is imported, a background pass measures every image that has no values yet (or whose values come from an older version of the maths, which are recomputed once). It runs at low priority and the status bar shows its progress, for example "Analysing 120 / 805". You can keep working; the values appear as they are done, and images not measured yet count as *missing* in filters and the Timeline.
+**When.** After a folder is imported, a background pass measures every image that has no values yet (or whose values come from an older version of the maths, which are recomputed once). It runs at low priority and you can keep working; the values appear as they are done, and images not measured yet count as *missing* in filters and the Timeline.
+
+**Progress.** The status bar shows how far the whole project is, with a small bar like the folder scan's: "Analysing content 1,200 / 3,500". While the folder scan is still reading metadata it says "Content analysis waits for the folder scan: 1,200 / 3,500", and images the pass could not read are named ("(2 unreadable)"). The line disappears when every image is measured. When the gallery is sorted by a content value, or the selected node is a Metadata Filter with a content key, a thin line under the gallery header says how many of the listed images already have that value, for example "Brightness: 1,200 / 3,500 measured", and disappears once all of them have it. For the AI values it also says when they cannot arrive: "Needs the AI models: use an AI Mask node once", or that the background AI analysis is switched off in Settings.
 
 **The values.**
 
@@ -111,7 +113,7 @@ RawGraph measures a few values from the picture itself for every image: how brig
 
 **Metadata panel.** The **Content** section shows the values of the Primary photo with the palette as three colour swatches. Click a value to copy it like any other row.
 
-**Gallery sort.** The sort menu of the gallery has the content values; the arrow reverses the direction. Images without a value go last.
+**Gallery sort.** The sort menu of the gallery has the content values; the arrow reverses the direction. Images without a value go last. The order is set when you pick the sort or change a filter and then stays put: values that the background analysis delivers later do not move any thumbnail. Instead a **Re-sort (12 new)** button appears next to the sort; click it to put the newly measured images in their place. The button stays until you click it, also after the analysis has finished, so the gallery never jumps by itself.
 
 **Metadata Filter.** The content values are keys of the [Metadata Filter](#metadata-filter-node): Brightness, Saturation, Hue (deg), Hue strength, Contrast, Highlights clipped (%), Shadows clipped (%), Warmth, Sharpness, Noise, Colourfulness, Persons, Faces, Sky (%) and Subject brightness. They are number keys with *Min* and *Max*. Hue is a circle, so a range whose *Min* is larger than its *Max* runs through 360: `330` to `30` takes the reds, `60` to `180` the yellows through cyan. Images without the value (not measured yet, no AI values, or no dominant hue) follow the **Missing metadata** setting.
 
@@ -119,7 +121,7 @@ RawGraph measures a few values from the picture itself for every image: how brig
 
 **Timeline.** The X axis picker has a *Content* group: Brightness, Saturation, Hue (0 to 360 degrees with a tick every 60), Contrast, Warmth (-100 to 100), Sharpness, Noise, Colourfulness, Sky % and Persons (whole numbers, one bin per count). Images without the value are counted as missing, as with the capture axes. Details: [Timeline](#timeline).
 
-**Show similar and duplicates.** **Show similar** in the gallery's context menu lists the images that look like the selected one, nearest first, using a perceptual hash of the small decode; it finds the same shot after exposure or size changes. Near-duplicates and bursts are grouped; in each group the sharpest image is marked as the best of the group, so you can keep it and review the rest.
+**Show similar and duplicates.** **Show similar** in the gallery's context menu lists the images that look like the selected one, nearest first, using a perceptual hash of the small decode; it finds the same shot after exposure or size changes. Near-duplicates and bursts (taken within 2 s, or looking nearly the same) form groups; the **Best of group** filter in the gallery keeps one image per group: the one with the fewest closed eyes, then the sharpest. The gallery shows no group numbers.
 
 ## Metadata Edit node
 
@@ -327,6 +329,10 @@ The right end of the status bar shows the build (`2612.14 · b1d36cf`: version, 
 
 Live Save is always on; there is no switch for it. Edits are written to the project library about 1.5 s after you stop (at most every 10 s while you keep editing, never during a slider drag). Switching projects and closing write pending edits first, and **Ctrl+S** saves immediately. Hover the save label in the status bar for the last write and unsaved edits. View → Settings → Saving only has **Always rewrite the whole project file**. An old `live_save` entry in `settings.json` is ignored and dropped the next time settings are written.
 
+## What RawGraph remembers
+
+View settings are remembered across restarts and are the same in every project (they are stored in `layout.json` in the app's data folder, `%LOCALAPPDATA%\rawgraph` on Windows, about a second after the last change and when the window closes). Remembered: the panel layout (which panels are open, splitter positions, the main window's size and display), viewer zoom options and colour management, the Scopes setup, workspaces; the **Timeline**'s Compress gaps switch and its threshold, X axis, breakdown, Stacked / Lanes style and bin size; the **gallery**'s sort and direction and every filter (stars, flag, colour label, flash, name, ISO from / to, keywords with Any / All and No keywords, Best of each group, View → Show missing files only); the **Metadata** panel's All fields and Raw tags switches; View → Show mask overlay. Because the gallery filters are global, a keyword filter can name keywords the open project does not have; the gallery is then empty and shows the filter as active, and **Clear filters** brings everything back. Not remembered (they start fresh each time): the selection and the viewed image (each project remembers its own), the Timeline's range filter, zoom and hidden legend keys, Show similar, the Metadata search text, the viewer's display exposure (starts at 0 EV) and compare mode, and the options of dialogs such as Export, Rename and XMP import. Compress gaps is off until you turn it on.
+
 ## Panel buttons
 
 The right end of the menu bar has four toggle buttons: **Gallery**, **Scopes**, **Metadata** and **Controls** (the node's parameters, formerly called the Inspector). A button is bright while its panel is open; a click opens or closes it, and a closed panel gives its space back. The buttons never move.
@@ -446,12 +452,20 @@ The inset blue **+** tab at the left of the title bar adds supported input maps 
 
 A new Source, including the starter Source, supplies no images until you choose a folder. Clearing the folder makes it empty again. **File → Open folder** assigns the path to a Source before scanning; it does not create an input shared by all nodes. Older saved Sources with no folder setting retain their catalog-wide behavior so saved graphs keep their inputs.
 
-The Source count updates as files are discovered. Once enumeration finishes,
-the gallery gets the list together; thumbnails and capture details fill in
-later. **Capture date** uses file modification time until an EXIF date is
-available. Cancelling keeps the listed images and a subsequent scan can finish
-pending work. A file that might be a renamed catalog image only joins the
-gallery after its hash is checked, so edits and graph references keep the
+The Source count updates as files are discovered. Images appear in the gallery
+while the folder is still being read, a few hundred at a time, so the first
+thumbnails show within a fraction of a second even for thousands of files on a
+network drive; the status bar says "Listing *folder*: 1,200 files…". The folder
+of the Source you are looking at is read first, then the folders of the other
+Sources, then the project's older folders, and every folder is read before any
+file is opened. Content hashes and capture details follow in the background
+("Indexing 304 / 6,785"), at low priority and visible rows first; the content
+analysis ("Analysing …") waits until that is done. **Capture date** uses file
+modification time until an EXIF date is available. Cancelling keeps the listed
+images and a subsequent scan can finish pending work. A file with exactly the
+byte size of a catalog image might be that image renamed or moved: it joins the
+gallery only when the folder has been read to the end, and if the catalog image
+is gone, only after its hash is checked, so edits and graph references keep the
 original identity.
 
 **Picking single images.** Select a Source and the gallery shows its images. Hover a tile to get a tick box at its top left; click it (or right-click and choose **Exclude from this Source**) to leave that image out. With several tiles selected, the menu entry and the box act on all of them. **Space** toggles the selected images (when one of them is excluded, Space takes them back in). An excluded image stays in the gallery while the Source is selected, dimmed with an empty box, so you can take it back in with a click on the box, Space or **Include in this Source**; nodes downstream no longer get it. The card reads "12 images · 3 excluded · 2 added files"; **Include all again** takes every excluded image back in. The node box shows the folder name followed by " − 3" for 3 excluded images. Each action is one undo step.

@@ -124,9 +124,10 @@ pub fn scan_label(verb: &str, done: usize, total: usize, cancelling: bool) -> Sc
     ScanLabel { text, frac }
 }
 
-/// "Listing Photos… 1,200 files" while the directory is read (nothing is hashed yet).
+/// "Listing Photos: 1,200 files…" while the directory is read (nothing is hashed yet; the files found so
+/// far are in the gallery already).
 pub fn listing_label(folder: &str, files: usize, cancelling: bool) -> ScanLabel {
-    let text = if cancelling { "Stopping scan…".to_owned() } else { format!("Listing {folder}… {} files", with_thousands(files)) };
+    let text = if cancelling { "Stopping scan…".to_owned() } else { format!("Listing {folder}: {} files…", with_thousands(files)) };
     ScanLabel { text, frac: -1.0 }
 }
 
@@ -244,6 +245,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     });
     let s = ui.global::<StatusState>();
     s.set_cache_tip(CACHE_TIP.into());
+    s.set_content_tip(crate::content_pass::STATUS_TIP.into());
     s.on_cancel_scan(move || progress.cancel());
     // Build identity: title bar, status bar (click opens About).
     ui.set_window_title(format!("RawGraph {}", crate::build_info::short()).into());
@@ -283,7 +285,14 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
     s.set_image_name(name.into());
     s.set_rendering(c.renderer.pending());
     s.set_export_text(crate::export::status_text().into());
-    s.set_content_text(c.content.label().into());
+    // The content analysis of the whole project (#146): text and bar while any image is not measured.
+    match crate::content_pass::status(c) {
+        Some(line) => {
+            s.set_content_text(line.text.into());
+            s.set_content_frac(line.frac);
+        }
+        None => s.set_content_text(SharedString::default()),
+    }
 
     match c.folder_sync.progress.snapshot() {
         Some((done, total)) => {
@@ -406,9 +415,10 @@ mod tests {
         assert_eq!(scan_label("Indexing", 0, 0, false), ScanLabel { text: "Indexing…".into(), frac: -1.0 });
         assert_eq!(scan_label("Indexing", 250, 1000, false), ScanLabel { text: "Indexing 250 / 1,000".into(), frac: 0.25 });
         assert_eq!(scan_label("Reading capture data", 1200, 3500, false).text, "Reading capture data 1,200 / 3,500");
+        assert_eq!(scan_label("Reading metadata", 3, 7, false).text, "Reading metadata 3 / 7");
         assert_eq!(scan_label("Indexing", 5, 4, false).frac, 1.0, "never past the end");
         assert_eq!(scan_label("Indexing", 250, 1000, true).text, "Stopping scan…");
-        assert_eq!(listing_label("Photos", 1200, false), ScanLabel { text: "Listing Photos… 1,200 files".into(), frac: -1.0 });
+        assert_eq!(listing_label("Photos", 1200, false), ScanLabel { text: "Listing Photos: 1,200 files…".into(), frac: -1.0 });
         assert_eq!(listing_label("Photos", 1200, true).text, "Stopping scan…");
     }
 
