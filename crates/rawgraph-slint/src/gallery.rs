@@ -257,10 +257,11 @@ impl View {
         self.select_inner(p, members, false).0
     }
 
-    /// [`View::select`] plus the burst / near-duplicate grouping of the listed images (for the tile badges).
+    /// [`View::select`] plus the burst / near-duplicate grouping of the listed images (tests check the groups).
     /// Order of the steps: filters, Timeline range, sort, "Show similar" (re-orders by distance), grouping,
     /// "Best of each group" (drops the other images of every group). The grouping covers the list before
     /// the last step, so a survivor still knows the size of its group.
+    #[cfg(test)]
     pub fn select_grouped(&self, p: &Project, members: &HashSet<ImageId>) -> (Vec<ImageId>, Grouping) {
         self.select_inner(p, members, true)
     }
@@ -855,9 +856,8 @@ mod tests {
         let (rows, grouping) = View { best_of: true, ..View::default() }.select_grouped(&p, &members);
         assert_eq!(rows, ids(&[2, 3]));
         assert_eq!(grouping.members[&ImageId(2)], (0, 4), "the survivor keeps the size of its group");
-        let (all_rows, g) = View::default().select_grouped(&p, &members);
+        let (all_rows, _) = View::default().select_grouped(&p, &members);
         assert_eq!(all_rows, ids(&[1, 2, 3, 4, 5]));
-        assert_eq!(similar_groups::badges(&all_rows, &g).into_iter().collect::<Vec<_>>(), vec![(ImageId(1), 4)]);
     }
 
     #[test]
