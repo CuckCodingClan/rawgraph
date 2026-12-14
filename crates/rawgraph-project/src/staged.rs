@@ -213,6 +213,8 @@ impl Project {
             None => {
                 let mut kept = if before.scan_pending { CaptureInfo::default() } else { before };
                 (kept.focal_read, kept.angles_read, kept.extra_read, kept.layout_read) = (true, true, true, true);
+                // A failed full read after a header-only one keeps the header values and is not repeated.
+                kept.header_only = false;
                 kept
             }
         };
@@ -397,8 +399,9 @@ impl Project {
 /// the record was saved before the reader looked for the focal length, camera angles, extra EXIF fields or
 /// orientation / size / GPS (`layout_read`, #141). One pass reads all of them, so an old project is re-read
 /// once, not once per field. A read that fails sets every flag (`finish_capture`), so it is not repeated.
+/// A record filled by the fast header reader only (`header_only`, #145) still needs the full read.
 pub fn needs_metadata(c: &CaptureInfo) -> bool {
-    c.scan_pending || !(c.focal_read && c.angles_read && c.extra_read && c.layout_read)
+    c.scan_pending || c.header_only || !(c.focal_read && c.angles_read && c.extra_read && c.layout_read)
 }
 
 fn pending_capture() -> CaptureInfo {

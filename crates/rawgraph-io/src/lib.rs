@@ -16,6 +16,8 @@ use rawgraph_core::{CaptureInfo, ImageBuf};
 mod angles;
 mod avif;
 mod export;
+mod fast_meta;
+pub use fast_meta::read_header_capture;
 mod heic;
 // The HEIF box editing is only called by the Windows HEIC encoder; its tests run everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]

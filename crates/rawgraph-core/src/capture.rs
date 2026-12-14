@@ -112,6 +112,11 @@ pub struct CaptureInfo {
     /// are read again in the background once (#141).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub layout_read: bool,
+    /// Filled by the fast header reader only (`rawgraph_io::read_header_capture`, #145): the EXIF fields are
+    /// there, white balance, baseline exposure, camera angles and the developed size are not. The full read
+    /// follows in the background and clears the flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub header_only: bool,
     /// Content values (#143, see `content`), measured on a neutral small decode of the picture: mean L* lightness 0..100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brightness: Option<f32>,
