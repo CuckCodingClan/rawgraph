@@ -446,12 +446,20 @@ The inset blue **+** tab at the left of the title bar adds supported input maps 
 
 A new Source, including the starter Source, supplies no images until you choose a folder. Clearing the folder makes it empty again. **File → Open folder** assigns the path to a Source before scanning; it does not create an input shared by all nodes. Older saved Sources with no folder setting retain their catalog-wide behavior so saved graphs keep their inputs.
 
-The Source count updates as files are discovered. Once enumeration finishes,
-the gallery gets the list together; thumbnails and capture details fill in
-later. **Capture date** uses file modification time until an EXIF date is
-available. Cancelling keeps the listed images and a subsequent scan can finish
-pending work. A file that might be a renamed catalog image only joins the
-gallery after its hash is checked, so edits and graph references keep the
+The Source count updates as files are discovered. Images appear in the gallery
+while the folder is still being read, a few hundred at a time, so the first
+thumbnails show within a fraction of a second even for thousands of files on a
+network drive; the status bar says "Listing *folder*: 1,200 files…". The folder
+of the Source you are looking at is read first, then the folders of the other
+Sources, then the project's older folders, and every folder is read before any
+file is opened. Content hashes and capture details follow in the background
+("Indexing 304 / 6,785"), at low priority and visible rows first; the content
+analysis ("Analysing …") waits until that is done. **Capture date** uses file
+modification time until an EXIF date is available. Cancelling keeps the listed
+images and a subsequent scan can finish pending work. A file with exactly the
+byte size of a catalog image might be that image renamed or moved: it joins the
+gallery only when the folder has been read to the end, and if the catalog image
+is gone, only after its hash is checked, so edits and graph references keep the
 original identity.
 
 **Picking single images.** Select a Source and the gallery shows its images. Hover a tile to get a tick box at its top left; click it (or right-click and choose **Exclude from this Source**) to leave that image out. With several tiles selected, the menu entry and the box act on all of them. **Space** toggles the selected images (when one of them is excluded, Space takes them back in). An excluded image stays in the gallery while the Source is selected, dimmed with an empty box, so you can take it back in with a click on the box, Space or **Include in this Source**; nodes downstream no longer get it. The card reads "12 images · 3 excluded · 2 added files"; **Include all again** takes every excluded image back in. The node box shows the folder name followed by " − 3" for 3 excluded images. Each action is one undo step.
