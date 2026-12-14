@@ -411,6 +411,7 @@ pub fn split_hint(kind: rawgraph_core::KeyKind) -> &'static str {
         KeyKind::Choice(_) => "Switch on the options a range takes. An image leaves through the first range that has its option on; the others go to Unmatched.",
         KeyKind::DateTime => "Dates are in the camera's local time, YYYY-MM-DD HH:MM. An empty field leaves that side open. The end includes its last minute.",
         KeyKind::TimeOfDay => "Times are HH:MM. A range that starts after its end runs through midnight (22:00 to 02:00). An empty field means the start or the end of the day.",
+        KeyKind::Hue => "Hues are degrees from 0 to 360 (red 0, yellow 60, green 120, blue 240). A range that starts above its end runs through 360 (330 to 30 is red). Images without a dominant hue are missing.",
     }
 }
 
@@ -481,9 +482,32 @@ pub fn source_count_text(folder_set: bool, legacy: bool, count: usize) -> String
 
 // ---- dropdown type-ahead ----
 
+/// A dropdown entry that starts with this character is a group header (not selectable, only shown
+/// while no query is typed). The shown text is the rest ([`header_title`]).
+pub const HEADER_MARK: char = '\u{1}';
+
+pub fn is_header(label: &str) -> bool {
+    label.starts_with(HEADER_MARK)
+}
+
+/// The text a dropdown row shows: the label, or the title of a group header.
+pub fn header_title(label: &str) -> &str {
+    label.strip_prefix(HEADER_MARK).unwrap_or(label)
+}
+
 /// A label matches when it contains the query, ignoring case. The empty query matches all.
+/// A group header never matches: it cannot be picked or stepped onto.
 pub fn matches(label: &str, query: &str) -> bool {
-    query.is_empty() || label.to_lowercase().contains(&query.to_lowercase())
+    !is_header(label) && (query.is_empty() || label.to_lowercase().contains(&query.to_lowercase()))
+}
+
+/// Whether the row of `label` is listed: matching labels, and the group headers while there is no query.
+pub fn row_shown(label: &str, query: &str) -> bool {
+    if is_header(label) {
+        query.is_empty()
+    } else {
+        matches(label, query)
+    }
 }
 
 /// First label that matches the query (`-1` if none).
@@ -515,9 +539,10 @@ pub fn pick(labels: &[impl AsRef<str>], active: i32, query: &str) -> i32 {
     }
 }
 
-/// Number of matching labels before `index`: the row of `index` in the filtered list.
+/// Number of listed rows (matching labels and visible group headers) before `index`: the row of
+/// `index` in the filtered list.
 pub fn visible_index(labels: &[impl AsRef<str>], index: i32, query: &str) -> i32 {
-    labels.iter().take(index.max(0) as usize).filter(|l| matches(l.as_ref(), query)).count() as i32
+    labels.iter().take(index.max(0) as usize).filter(|l| row_shown(l.as_ref(), query)).count() as i32
 }
 
 /// The query after a key press: printable text is appended, Backspace removes the last character,
@@ -782,7 +807,7 @@ mod tests {
         assert_eq!(lut_line("1D 1024", None), "1D 1024");
         assert_eq!(lut_line("1D 1024", Some("  ")), "1D 1024");
         use rawgraph_core::KeyKind;
-        let kinds = [KeyKind::Number, KeyKind::Text, KeyKind::Choice(&["a"]), KeyKind::DateTime, KeyKind::TimeOfDay];
+        let kinds = [KeyKind::Number, KeyKind::Text, KeyKind::Choice(&["a"]), KeyKind::DateTime, KeyKind::TimeOfDay, KeyKind::Hue];
         let hints: std::collections::HashSet<&str> = kinds.iter().map(|k| split_hint(*k)).collect();
         assert_eq!(hints.len(), kinds.len(), "one hint per kind of key");
         assert_eq!(stroke_count_text(1), "1 stroke");

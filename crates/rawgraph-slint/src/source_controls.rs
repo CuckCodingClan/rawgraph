@@ -5,6 +5,7 @@
 //! `ranges_logic.rs`. UI state is
 //! `ControlsState`.
 
+pub(crate) mod key_order;
 pub(crate) mod ranges_logic;
 pub(crate) mod sections;
 mod stabilize;

@@ -269,6 +269,15 @@ pub fn set_row(g: &mut Graph, row: &GroupRow, image: ImageId, shown: f32) -> boo
         return g.set_published_value(p, image, shown);
     }
     let scale = if pr.scale == 0.0 { 1.0 } else { pr.scale };
+    // The Metadata Filter key row carries the dropdown position (see source_controls::key_order).
+    let shown = if crate::source_controls::key_order::is_key_row(g.node(row.node).map_or(NodeKind::Source, |n| n.kind), pr.name) {
+        match crate::source_controls::key_order::stored_value(shown) {
+            Some(stored) => stored,
+            None => return false,
+        }
+    } else {
+        shown
+    };
     g.node_mut(row.node).is_some_and(|n| n.set_param(pr.name, image, shown / scale))
 }
 

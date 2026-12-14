@@ -77,6 +77,28 @@ pub fn param_row(n: &rawgraph_core::Node, s: &'static rawgraph_core::ParamSpec, 
         ParamKind::Toggle => (2, String::new(), Vec::new()),
     };
     let shown = value * scale;
+    // The Metadata Filter key lists its keys in groups: the row carries the dropdown position.
+    if crate::source_controls::key_order::is_key_row(kind, s.name) {
+        let labels = crate::source_controls::key_order::dropdown_labels();
+        let shown = crate::source_controls::key_order::shown_value(value);
+        let choice = labels.get(shown.round().max(0.0) as usize).cloned().unwrap_or_default();
+        return ParamRow {
+            name: s.name,
+            label: label.map_or_else(|| controls::label(kind, s), str::to_owned),
+            unit: s.unit,
+            kind: 1,
+            value: shown,
+            min: 0.0,
+            max: labels.len().saturating_sub(1) as f32,
+            default: crate::source_controls::key_order::shown_value(s.default),
+            choice,
+            text: controls::format_value_for(shown, s.unit),
+            choices: labels,
+            logarithmic: false,
+            scale: 1.0,
+            interpolated: false,
+        };
+    }
     ParamRow {
         name: s.name,
         label: label.map_or_else(|| controls::label(kind, s), str::to_owned),
@@ -647,6 +669,13 @@ impl App {
         let rows = self.params();
         let row = rows.get(index)?;
         let scale = if row.scale == 0.0 { 1.0 } else { row.scale };
+        // The Metadata Filter key row carries the dropdown position (groups with headers): store the key's index.
+        let key_row = self.node.and_then(|n| self.graph()?.node(n)).is_some_and(|n| crate::source_controls::key_order::is_key_row(n.kind, row.name));
+        if key_row {
+            let stored = crate::source_controls::key_order::stored_value(shown)?;
+            self.set_param(row.name, stored)?;
+            return Some(self.params().into_iter().nth(index));
+        }
         match self.node.and_then(|node| self.controls_image(node)).and_then(|_| self.wb_state()).filter(|_| matches!(row.name, "temperature" | "tint")) {
             // White Balance outside Custom: the shown values become the node's own, the mode becomes
             // Custom, then the edit applies (one undo step).
