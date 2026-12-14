@@ -13,6 +13,7 @@ mod clock;
 mod vcam;
 mod clean_feed;
 mod collection;
+mod content_rows;
 mod compare;
 mod context_menu;
 mod controls;
