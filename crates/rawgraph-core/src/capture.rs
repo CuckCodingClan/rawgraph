@@ -687,6 +687,8 @@ impl CaptureInfo {
             Measure::SkyShare => self.sky_share,
             Measure::SubjectBrightness => self.subject_brightness,
             Measure::EyesClosed => self.eyes_closed.map(f32::from),
+            // Text, choice and time keys have no single number (see `key_value`).
+            _ => None,
         }
     }
 
