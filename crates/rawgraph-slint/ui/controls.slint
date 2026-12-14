@@ -11,7 +11,7 @@ import { CapturePanel, CaptureState } from "capture.slint";
 import { VcamPanel, VcamState } from "vcam.slint";
 import { IconButton, RgIcon, Icons } from "widgets.slint";
 import { SpotCard, SpotState } from "spot.slint";
-import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, WbCard, LayerItem, RangeItem, InfoRow } from "node_sections.slint";
+import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, WbCard, LayerItem, RangeItem, ChipLine, InfoRow } from "node_sections.slint";
 import { ExportCard, ExportNodesState } from "export_nodes.slint";
 import { TimelapseCard, TimelapseState } from "timelapse.slint";
 import { MetaNodeCard, MetaNodeState } from "meta_node.slint";
@@ -70,6 +70,7 @@ export global ControlsState {
     in property <bool> split-shown;
     in property <int> split-kind;
     in property <[string]> split-options;
+    in property <[ChipLine]> split-chip-lines;
     in property <[RangeItem]> split-rows;
     in property <string> split-message;
     in property <string> split-hint;
@@ -622,6 +623,7 @@ export component Controls inherits Rectangle {
                 if ControlsState.split-shown: SplitCard {
                     kind: ControlsState.split-kind;
                     options: ControlsState.split-options;
+                    chip-lines: ControlsState.split-chip-lines;
                     rows: ControlsState.split-rows;
                     message: ControlsState.split-message;
                     hint: ControlsState.split-hint;

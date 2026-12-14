@@ -15,7 +15,11 @@ import { ViewerState } from "viewer_overlay.slint";
 // Layer stack row (src/node_sections.rs). `pos` is the layer's position (0 is the bottom).
 export struct LayerItem { pos: int, title: string, active: bool, blend: int, fit: int, filter: int, opacity: float, opacity-text: string, modified: bool, bottom: bool, removable: bool }
 // Metadata Filter range row: lo / hi are the text of the minimum / maximum (or from / to); mask has a bit per option picked.
-export struct RangeItem { name: string, lo: string, hi: string, lo-bad: bool, hi-bad: bool, mask: int }
+export struct RangeItem { name: string, lo: string, hi: string, lo-bad: bool, hi-bad: bool, mask: int,
+    // Hue keys: the arc in degrees for the colour bar (hue-from > hue-to wraps through 360); hue-from < 0 while a field cannot be read.
+    hue-from: float, hue-to: float }
+// One line of option chips of a Choice range: the first option and how many follow (src/source_controls/ranges_logic.rs `chip_lines`).
+export struct ChipLine { first: int, count: int }
 // Key / value line of the capture info card.
 export struct InfoRow { key: string, value: string }
 
@@ -384,12 +388,14 @@ export component StabilizeCard inherits Rectangle {
 }
 
 // Metadata Filter: the ranges of the key. `kind`: 0 number (min / max), 1 text (the name is the text to
-// look for), 2 choice (a toggle per option), 3 date-time and 4 time of day (two text fields; a field that
-// cannot be read is shown red and the old value stays).
+// look for), 2 choice (a toggle chip per option, wrapped into lines), 3 date-time and 4 time of day (two text
+// fields; a field that cannot be read is shown red and the old value stays), 5 hue (two degree fields and a colour bar
+// with the selected arc; a start above the end wraps through 360).
 export component SplitCard inherits Rectangle {
     in property <int> kind;
     in property <[RangeItem]> rows;
     in property <[string]> options;
+    in property <[ChipLine]> chip-lines;
     in property <string> message;
     in property <string> hint;
     in property <bool> can-add;
@@ -416,7 +422,7 @@ export component SplitCard inherits Rectangle {
                 }
                 DeleteButton { clicked => { root.remove(i); } }
             }
-            if root.kind == 0 || root.kind == 3 || root.kind == 4: HorizontalLayout {
+            if root.kind == 0 || root.kind == 3 || root.kind == 4 || root.kind == 5: HorizontalLayout {
                 spacing: 0.3rem;
                 Text { text: root.kind == 0 ? "Min" : "From"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
                 Rectangle {
@@ -425,7 +431,7 @@ export component SplitCard inherits Rectangle {
                     border-width: r.lo-bad ? 1px : 0px;
                     border-color: Theme.warn;
                     border-radius: 0.25rem;
-                    CommitEdit { width: parent.width; text: r.lo; placeholder: root.kind == 3 ? "YYYY-MM-DD HH:MM" : root.kind == 4 ? "HH:MM" : ""; committed(t) => { root.edit(i, 1, t); } }
+                    CommitEdit { width: parent.width; text: r.lo; placeholder: root.kind == 3 ? "YYYY-MM-DD HH:MM" : root.kind == 4 ? "HH:MM" : root.kind == 5 ? "0 to 360" : ""; committed(t) => { root.edit(i, 1, t); } }
                 }
                 Text { text: root.kind == 0 ? "Max" : "To"; color: Theme.dim; font-size: 0.85rem; vertical-alignment: center; }
                 Rectangle {
@@ -434,18 +440,32 @@ export component SplitCard inherits Rectangle {
                     border-width: r.hi-bad ? 1px : 0px;
                     border-color: Theme.warn;
                     border-radius: 0.25rem;
-                    CommitEdit { width: parent.width; text: r.hi; placeholder: root.kind == 3 ? "YYYY-MM-DD HH:MM" : root.kind == 4 ? "HH:MM" : ""; committed(t) => { root.edit(i, 2, t); } }
+                    CommitEdit { width: parent.width; text: r.hi; placeholder: root.kind == 3 ? "YYYY-MM-DD HH:MM" : root.kind == 4 ? "HH:MM" : root.kind == 5 ? "0 to 360" : ""; committed(t) => { root.edit(i, 2, t); } }
                 }
             }
-            // Slint has no wrapping row: one toggle button per option, stacked (at most 9 options).
+            // Hue: the colour wheel unrolled, everything outside the selected arc dimmed (a wrapping arc dims the middle).
+            if root.kind == 5 && r.hue-from >= 0: Rectangle {
+                height: 0.5rem;
+                border-radius: 0.15rem;
+                clip: true;
+                background: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.67%, #00ff00 33.33%, #00ffff 50%, #0000ff 66.67%, #ff00ff 83.33%, #ff0000 100%);
+                // Not wrapping: dim [0, from] and [to, 360].
+                if r.hue-from <= r.hue-to: Rectangle { x: 0px; y: 0px; width: parent.width * r.hue-from / 360; height: parent.height; background: #000000b8; }
+                if r.hue-from <= r.hue-to: Rectangle { x: parent.width * r.hue-to / 360; y: 0px; width: parent.width - self.x; height: parent.height; background: #000000b8; }
+                // Wrapping: dim [to, from].
+                if r.hue-from > r.hue-to: Rectangle { x: parent.width * r.hue-to / 360; y: 0px; width: parent.width * (r.hue-from - r.hue-to) / 360; height: parent.height; background: #000000b8; }
+            }
+            // Slint has no wrapping row: the chips are wrapped into lines in Rust (chip-lines) and each line is a row.
             if root.kind == 2: VerticalLayout {
                 spacing: 0.15rem;
-                for o[k] in root.options: HorizontalLayout {
+                for line in root.chip-lines: HorizontalLayout {
                     alignment: start;
-                    TextButton {
-                        text: o;
-                        on: Math.mod(Math.floor(r.mask / Math.pow(2, k)), 2) == 1;
-                        clicked => { root.edit(i, 3, "\{k}"); }
+                    spacing: 0.25rem;
+                    for n in line.count: TextButton {
+                        height: 1.4rem;
+                        text: root.options[line.first + n];
+                        on: Math.mod(Math.floor(r.mask / Math.pow(2, line.first + n)), 2) == 1;
+                        clicked => { root.edit(i, 3, "\{line.first + n}"); }
                     }
                 }
             }

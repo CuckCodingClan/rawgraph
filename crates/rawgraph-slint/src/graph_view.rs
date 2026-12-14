@@ -229,7 +229,7 @@ fn limit_rows(mut fixed: Vec<BoxRow>, other: Vec<BoxRow>) -> Vec<BoxRow> {
 
 /// Rows of a Metadata Filter: the key, then one line per range (what it tests, by the key's kind).
 fn metadata_rows(n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
-    use crate::source_controls::ranges_logic::{datetime_range_text, time_range_text};
+    use crate::source_controls::ranges_logic::{datetime_range_text, hue_range_text, time_range_text};
     use rawgraph_core::{KeyKind, Measure};
     let own = own_values(n, image);
     let measure = Measure::from_index(n.choice("measure", image)).unwrap_or(Measure::Iso);
@@ -260,6 +260,7 @@ fn metadata_rows(n: &rawgraph_core::Node, image: ImageId) -> Vec<BoxRow> {
                 KeyKind::Choice(options) => r.choices.iter().filter_map(|c| options.get(usize::from(*c)).copied()).collect::<Vec<_>>().join(", "),
                 KeyKind::DateTime => datetime_range_text(r),
                 KeyKind::TimeOfDay => time_range_text(r),
+                KeyKind::Hue => hue_range_text(r),
             };
             BoxRow::new(title, value, own)
         })

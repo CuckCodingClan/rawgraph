@@ -485,9 +485,32 @@ pub fn source_count_text(folder_set: bool, legacy: bool, count: usize) -> String
 
 // ---- dropdown type-ahead ----
 
+/// A dropdown entry that starts with this character is a group header (not selectable, only shown
+/// while no query is typed). The shown text is the rest ([`header_title`]).
+pub const HEADER_MARK: char = '\u{1}';
+
+pub fn is_header(label: &str) -> bool {
+    label.starts_with(HEADER_MARK)
+}
+
+/// The text a dropdown row shows: the label, or the title of a group header.
+pub fn header_title(label: &str) -> &str {
+    label.strip_prefix(HEADER_MARK).unwrap_or(label)
+}
+
 /// A label matches when it contains the query, ignoring case. The empty query matches all.
+/// A group header never matches: it cannot be picked or stepped onto.
 pub fn matches(label: &str, query: &str) -> bool {
-    query.is_empty() || label.to_lowercase().contains(&query.to_lowercase())
+    !is_header(label) && (query.is_empty() || label.to_lowercase().contains(&query.to_lowercase()))
+}
+
+/// Whether the row of `label` is listed: matching labels, and the group headers while there is no query.
+pub fn row_shown(label: &str, query: &str) -> bool {
+    if is_header(label) {
+        query.is_empty()
+    } else {
+        matches(label, query)
+    }
 }
 
 /// First label that matches the query (`-1` if none).
@@ -519,9 +542,10 @@ pub fn pick(labels: &[impl AsRef<str>], active: i32, query: &str) -> i32 {
     }
 }
 
-/// Number of matching labels before `index`: the row of `index` in the filtered list.
+/// Number of listed rows (matching labels and visible group headers) before `index`: the row of
+/// `index` in the filtered list.
 pub fn visible_index(labels: &[impl AsRef<str>], index: i32, query: &str) -> i32 {
-    labels.iter().take(index.max(0) as usize).filter(|l| matches(l.as_ref(), query)).count() as i32
+    labels.iter().take(index.max(0) as usize).filter(|l| row_shown(l.as_ref(), query)).count() as i32
 }
 
 /// The query after a key press: printable text is appended, Backspace removes the last character,
@@ -550,6 +574,27 @@ mod tests {
     }
 
     const GEN: &[&str] = &["type", "chart", "solid_r", "gradient_style", "gradient_angle", "gradient_scale", "gradient_scale_y", "gradient_frame_axes", "gradient_center_x", "gradient_reverse", "start_r", "end_b", "ramp_middle_color", "ramp_interpolation", "ramp_smoothness", "ramp_dither", "seed", "cell_size", "invert", "output"];
+
+    #[test]
+    fn dropdown_group_headers_are_listed_but_never_picked() {
+        let h = |t: &str| format!("{HEADER_MARK}{t}");
+        let labels = [h("Camera"), "Camera".to_owned(), "Lens".to_owned(), h("Exposure"), "ISO".to_owned()];
+        assert!(is_header(&labels[0]) && !is_header(&labels[1]));
+        assert_eq!(header_title(&labels[0]), "Camera");
+        assert_eq!(header_title("ISO"), "ISO");
+        // No query: headers are rows; a query hides them and they never match.
+        assert!(row_shown(&labels[0], "") && !row_shown(&labels[0], "c"));
+        assert!(!matches(&labels[0], "") && !matches(&labels[0], "camera"));
+        assert_eq!(visible_index(&labels, 4, ""), 4);
+        assert_eq!(visible_index(&labels, 5, "i"), 1, "only ISO counts while typing i");
+        assert_eq!(visible_index(&labels, 5, "e"), 2, "Camera and Lens match, the headers do not");
+        // Keyboard: stepping and Enter skip the headers.
+        assert_eq!(first_match(&labels, ""), 1);
+        assert_eq!(step(&labels, 2, "", 1), 4);
+        assert_eq!(step(&labels, 4, "", -1), 2);
+        assert_eq!(step(&labels, 1, "", -1), 4, "wraps past the header");
+        assert_eq!(pick(&labels, 0, ""), 1, "a header is never the highlighted pick");
+    }
 
     #[test]
     fn generator_type_selects_its_parameters() {

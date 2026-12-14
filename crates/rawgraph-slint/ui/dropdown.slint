@@ -8,6 +8,11 @@ export global DropdownLogic {
     pure callback step([string], int, string, int) -> int;
     pure callback edit-query(string, string) -> string;
     pure callback visible-index([string], int, string) -> int;
+    // Group headers (a label that starts with a marker character, see controls.rs): never picked,
+    // listed only while nothing is typed.
+    pure callback is-header(string) -> bool;
+    pure callback row-shown(string, string) -> bool;
+    pure callback title(string) -> string;
 }
 
 // Choice parameter: the current label; click or Enter/Space/Down opens the list below it.
@@ -22,7 +27,7 @@ export component RgDropdown inherits Rectangle {
     property <string> query;
     property <int> active: -1;
     property <length> row-height: 1.7rem;
-    property <string> current-label: root.current >= 0 && root.current < root.choices.length ? root.choices[root.current] : "";
+    property <string> current-label: root.current >= 0 && root.current < root.choices.length ? DropdownLogic.title(root.choices[root.current]) : "";
 
     function open-list() {
         root.query = "";
@@ -98,20 +103,23 @@ export component RgDropdown inherits Rectangle {
             list := Flickable {
                 VerticalLayout {
                     for c[i] in root.choices: Rectangle {
-                        property <bool> shown: DropdownLogic.matches(c, root.query);
+                        property <bool> shown: DropdownLogic.row-shown(c, root.query);
+                        property <bool> header: DropdownLogic.is-header(c);
                         height: self.shown ? root.row-height : 0px;
                         visible: self.shown;
-                        background: i == root.active ? #2a3550 : transparent;
+                        background: self.header ? Theme.line : i == root.active ? #2a3550 : transparent;
                         Text {
-                            x: 0.5rem;
+                            x: parent.header ? 0.4rem : 0.5rem;
                             width: parent.width - 1rem;
-                            text: c;
-                            color: i == root.current ? Theme.accent : Theme.text;
-                            font-size: 0.95rem;
+                            text: DropdownLogic.title(c);
+                            color: parent.header ? Theme.dim : i == root.current ? Theme.accent : Theme.text;
+                            font-size: parent.header ? 0.8rem : 0.95rem;
+                            font-weight: parent.header ? 700 : 400;
                             vertical-alignment: center;
                             overflow: elide;
                         }
                         row-area := TouchArea {
+                            enabled: !parent.header;
                             moved => { root.active = i; }
                             clicked => {
                                 root.active = i;

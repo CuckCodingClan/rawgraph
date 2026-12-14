@@ -1426,6 +1426,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         logic.on_step(move |m, active, query, dir| controls::step(&labels(m), active, &query, dir));
         logic.on_edit_query(|query, key| controls::edit_query(&query, &key).into());
         logic.on_visible_index(move |m, index, query| controls::visible_index(&labels(m), index, &query));
+        logic.on_is_header(|label| controls::is_header(&label));
+        logic.on_row_shown(|label, query| controls::row_shown(&label, &query));
+        logic.on_title(|label| controls::header_title(&label).into());
     }
     ui.on_gesture({
         let ctx = ctx.clone();
