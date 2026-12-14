@@ -856,7 +856,7 @@ mod tests {
         let (rows, grouping) = View { best_of: true, ..View::default() }.select_grouped(&p, &members);
         assert_eq!(rows, ids(&[2, 3]));
         assert_eq!(grouping.members[&ImageId(2)], (0, 4), "the survivor keeps the size of its group");
-        let (all_rows, g) = View::default().select_grouped(&p, &members);
+        let (all_rows, _) = View::default().select_grouped(&p, &members);
         assert_eq!(all_rows, ids(&[1, 2, 3, 4, 5]));
     }
 
