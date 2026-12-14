@@ -37,7 +37,8 @@ export global TimelineState {
     in property <[TmTick]> ticks;
     in property <[float]> edges;
     in property <[TmGap]> gaps;
-    in-out property <bool> compress: true;
+    // "Compress gaps" starts off (#147); the Rust side restores the remembered value at start-up (src/ui_prefs_glue.rs).
+    in-out property <bool> compress: false;
     // Gap threshold in seconds (1 s .. 7 d): only empty stretches longer than this are compressed (while `compress`
     // is on). Changed by the Rust side (`threshold-typed` / `threshold-step`), which also sets `threshold-label`.
     in-out property <float> compress-threshold: 3600;

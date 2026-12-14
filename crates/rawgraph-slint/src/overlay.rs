@@ -47,9 +47,15 @@ thread_local! {
     static MASK: Cell<bool> = const { Cell::new(false) };
 }
 
-/// View > Show mask overlay (UI thread only; not saved).
+/// View > Show mask overlay (UI thread only; remembered across restarts, src/ui_prefs.rs).
 pub fn mask_enabled() -> bool {
     MASK.with(Cell::get)
+}
+
+/// Restores the remembered toggle at start-up (before the first frame) and shows it.
+pub fn set_mask(ui: &crate::MainWindow, on: bool) {
+    MASK.with(|m| m.set(on));
+    ui.set_mask_on(on);
 }
 
 /// Flips the toggle and returns the new state.

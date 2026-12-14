@@ -5,6 +5,7 @@
 //! splitter drags; every rule lives here. The state is saved as `layout.json` in the data dir.
 
 use crate::main_window::MainWindowState;
+use crate::ui_prefs::UiPrefs;
 
 /// Writes `text` to a temporary file next to `path` and puts it in place in one step: a crash never leaves a
 /// half-written file behind.
@@ -218,6 +219,9 @@ pub struct LayoutState {
     /// How the main window was left (state, display, normal rectangle); `None` until it was saved once, which
     /// is also what a `layout.json` from before this field holds (src/main_window.rs).
     pub main_window: Option<MainWindowState>,
+    /// Timeline, gallery and Metadata panel options (src/ui_prefs.rs, #147): global, the same in every project.
+    /// A file from before the entry loads the defaults.
+    pub view_prefs: UiPrefs,
 }
 
 impl Default for LayoutState {
@@ -240,6 +244,7 @@ impl Default for LayoutState {
             timeline: false,
             timeline_frac: 0.25,
             main_window: None,
+            view_prefs: UiPrefs::default(),
         }
     }
 }
@@ -360,10 +365,11 @@ impl LayoutState {
     /// Flat JSON object (serde_json for the nested entries in this crate): booleans and fractions by field name.
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"cm_enabled\":{},\"zoom_percent\":{},\"click_zoom\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{},\"timeline\":{},\"timeline_frac\":{},\"clean_feed_monitor\":{},\"main_window\":{}}}\n",
+            "{{\"gallery\":{},\"scopes\":{},\"metadata\":{},\"controls\":{},\"cm_enabled\":{},\"zoom_percent\":{},\"click_zoom\":{},\"gallery_frac\":{},\"right_frac\":{},\"graph_frac\":{},\"meta_max_frac\":{},\"scopes_frac\":{},\"timeline\":{},\"timeline_frac\":{},\"clean_feed_monitor\":{},\"main_window\":{},\"view_prefs\":{}}}\n",
             self.gallery, self.scopes, self.metadata, self.controls, self.cm_enabled, self.zoom_percent, self.click_zoom, self.gallery_frac, self.right_frac, self.graph_frac, self.meta_max_frac, self.scopes_frac, self.timeline, self.timeline_frac,
             serde_json::to_string(&self.clean_feed_monitor).expect("serializing a monitor id"),
-            serde_json::to_string(&self.main_window).expect("serializing the main window state")
+            serde_json::to_string(&self.main_window).expect("serializing the main window state"),
+            serde_json::to_string(&self.view_prefs).expect("serializing the view options")
         )
     }
 
@@ -373,7 +379,9 @@ impl LayoutState {
         let clean_feed_monitor = value.as_ref().and_then(|v| v.get("clean_feed_monitor").and_then(|id| id.as_str()).map(str::to_owned));
         // A missing, null or malformed entry is "never saved": the window opens maximized.
         let main_window = value.as_ref().and_then(|v| v.get("main_window")).and_then(|m| serde_json::from_value::<MainWindowState>(m.clone()).ok());
-        let mut s = LayoutState { clean_feed_monitor, main_window, ..LayoutState::default() };
+        // Missing (a file from before #147) or damaged: the defaults; each section is validated on its own.
+        let view_prefs = value.as_ref().and_then(|v| v.get("view_prefs")).map(UiPrefs::from_value).unwrap_or_default();
+        let mut s = LayoutState { clean_feed_monitor, main_window, view_prefs, ..LayoutState::default() };
         // The scalar fields: from the parsed JSON when it parses (any key order, nested entries are fine),
         // else the old flat scan of `key: value` pairs (cut before the nested main window entry).
         let pairs: Vec<(String, String)> = match value.as_ref().and_then(|v| v.as_object()) {
@@ -677,6 +685,33 @@ mod tests {
         assert!(LayoutState::from_json("{\"main_window\":{\"state\":\"sideways\"}}").main_window.is_none());
         let partial = LayoutState::from_json("{\"main_window\":{\"state\":\"normal\",\"position\":[1,2],\"size\":[300,200]}}");
         assert_eq!(partial.main_window.map(|m| (m.state, m.display, m.position, m.size)), Some((WindowMode::Normal, None, [1, 2], [300, 200])));
+    }
+
+    #[test]
+    fn view_prefs_round_trip_and_old_files_load_the_defaults() {
+        use crate::ui_prefs::{GalleryPrefs, MetadataPrefs, TimelinePrefs, UiPrefs, ViewerPrefs};
+        let prefs = UiPrefs {
+            timeline: TimelinePrefs { compress: true, threshold_s: 600.0, x: "Aperture".into(), z: "Camera".into(), style: "Lanes".into(), bin: 3 },
+            gallery: GalleryPrefs { sort: 2, descending: true, min_rating: 4, keywords: vec!["A|B".into()], best_of: true, ..GalleryPrefs::default() },
+            metadata: MetadataPrefs { show_all: true, include_raw: false },
+            viewer: ViewerPrefs { mask_overlay: true },
+        };
+        let mut s = LayoutState { view_prefs: prefs.clone(), ..LayoutState::default() };
+        s.toggle(Panel::Timeline);
+        let back = LayoutState::from_json(&s.to_json());
+        assert_eq!(back, s);
+        // The nested `timeline` section never touches the top-level Timeline panel switch.
+        assert!(back.timeline && back.view_prefs.timeline.compress);
+        // A layout.json from before #147 (no entry), a null and a damaged entry: the defaults (Compress gaps off).
+        let old = "{\"gallery\":false,\"timeline\":true,\"graph_frac\":0.4,\"clean_feed_monitor\":null,\"main_window\":null}";
+        let l = LayoutState::from_json(old);
+        assert!(!l.gallery && l.timeline && l.view_prefs == UiPrefs::default() && !l.view_prefs.timeline.compress);
+        assert_eq!(LayoutState::from_json("{\"view_prefs\":null}").view_prefs, UiPrefs::default());
+        assert_eq!(LayoutState::from_json("{\"view_prefs\":[1,2]}").view_prefs, UiPrefs::default());
+        // Applying a workspace keeps the view options.
+        let mut w = s.clone();
+        w.apply_panels(&PanelLayout::default());
+        assert_eq!(w.view_prefs, prefs);
     }
 
     #[test]

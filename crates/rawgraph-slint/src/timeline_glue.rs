@@ -10,11 +10,16 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::timeline::{self, Style, Timeline, XAxis, XRow, ZAxis, ZRow, ZSource};
 use crate::{Ctx, MainWindow, Shared, TimelineState, TmCell, TmGap, TmKey, TmTick};
 
-/// The gap threshold in seconds while the pill switch is on, else None (true time scale). Not persisted: the
-/// Timeline's other settings (axes, style, bin) are not either.
+/// The gap threshold in seconds while the pill switch is on, else None (true time scale). The switch, the
+/// threshold, the axes, the style and the bin choice are remembered across restarts (src/ui_prefs.rs, #147).
 fn threshold(g: &TimelineState<'_>) -> Option<f64> {
     g.get_compress().then(|| f64::from(g.get_compress_threshold()))
 }
+
+/// Bin choices of the time axis (index = `TimelineState.bin-index`; append only, the index is remembered).
+pub const TIME_BINS: [&str; 12] = ["Auto", "1 s", "10 s", "1 min", "5 min", "15 min", "30 min", "1 h", "3 h", "1 d", "1 w", "1 month"];
+/// Bin choices of the value axes (append only).
+pub const VALUE_BINS: [&str; 4] = ["Auto", "Fine", "Medium", "Coarse"];
 
 /// Bins across the plot (the Slint side reads the same number from `TimelineState.bins`).
 const BINS: usize = 80;
@@ -33,6 +38,27 @@ struct Local {
 
 thread_local! {
     static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, hidden: Vec::new(), aggregation: 0, view: None, overview: None, tl: None }) };
+}
+
+/// The remembered options as the chart uses them: x axis, breakdown, style, bin choice (src/ui_prefs.rs).
+pub fn view_options() -> (XAxis, ZAxis, Style, usize) {
+    LOCAL.with(|l| {
+        let l = l.borrow();
+        (l.x, l.z, l.style, l.aggregation)
+    })
+}
+
+/// Restores remembered options (start-up, before the first frame): a fresh chart, no zoom, all keys shown.
+pub fn set_view_options(x: XAxis, z: ZAxis, style: Style, aggregation: usize) {
+    LOCAL.with(|l| {
+        let mut l = l.borrow_mut();
+        l.x = x;
+        l.z = z;
+        l.style = style;
+        l.aggregation = aggregation;
+        l.view = None;
+        l.hidden.clear();
+    });
 }
 
 /// The images the gallery shows, without the Timeline's own range filter (the chart keeps the whole collection).
@@ -88,7 +114,7 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     let view = view.and_then(|v| timeline::clamp_view((overview.t0, overview.t1), v));
     LOCAL.with(|l| l.borrow_mut().view = view);
     let tl = timeline::bins_z(&list, &zs, x, z, adjusted, view, fixed);
-    let mut names: Vec<String> = if x == XAxis::Time { ["Auto", "1 s", "10 s", "1 min", "5 min", "15 min", "30 min", "1 h", "3 h", "1 d", "1 w", "1 month"].iter().map(|s| s.to_string()).collect() } else { ["Auto", "Fine", "Medium", "Coarse"].iter().map(|s| s.to_string()).collect() };
+    let mut names: Vec<String> = if x == XAxis::Time { TIME_BINS.iter().map(|s| s.to_string()).collect() } else { VALUE_BINS.iter().map(|s| s.to_string()).collect() };
     if let (Some(requested), Some(bin)) = (fixed, tl.bins.first()) {
         let actual = bin.hi - bin.lo;
         if actual > requested * 1.001 { names[aggregation] = format!("{} (limited to {})", names[aggregation], timeline::gap_duration(actual)); }
