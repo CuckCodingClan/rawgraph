@@ -3,10 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use rawgraph_core::{CaptureInfo, ImageBuf, ImageId, LensProfile};
+use rawgraph_core::{AiContent, CaptureInfo, ContentStats, ImageBuf, ImageId, LensProfile};
 use rawgraph_engine::ImageProvider;
 use rawgraph_project::ImageEntry;
 
@@ -215,6 +215,8 @@ pub struct Provider {
     live: RwLock<HashMap<ImageId, Arc<ImageBuf>>>,
     live_rev: AtomicU64,
     file_rev: AtomicU64,
+    /// Content values moving the file revision (see `set_content_bump`).
+    content_bump: AtomicBool,
     /// Lens profiles being read by `request_lens` right now.
     lens_inflight: Mutex<HashSet<ImageId>>,
     /// Bumped by `set_images` (a project switch): a decode that started before it must not store
@@ -244,6 +246,7 @@ impl Provider {
             live: RwLock::default(),
             live_rev: AtomicU64::new(0),
             file_rev: AtomicU64::new(0),
+            content_bump: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             lens_inflight: Mutex::default(),
             preview: AtomicU32::new(PROXY),
@@ -402,6 +405,37 @@ impl Provider {
             self.file_rev.fetch_add(1, Ordering::Relaxed);
         }
         changed
+    }
+
+    /// Whether a change of content values moves the file revision: only a graph with a Metadata Filter (or
+    /// a Group, which may hold one) reads them, so otherwise the viewer's renders stay valid while the
+    /// background pass measures (#143). Set by the pass before it stores results.
+    pub fn set_content_bump(&self, on: bool) {
+        self.content_bump.store(on, Ordering::Relaxed);
+    }
+
+    /// Content values of `id` arrived (the background pass measured them): the lookup copy follows.
+    pub fn set_content(&self, id: ImageId, stats: &ContentStats) {
+        self.update_lookup(id, |c| c.set_content(stats));
+    }
+
+    /// AI values of `id` arrived (always measured on the source picture): the lookup copy follows.
+    pub fn set_ai_content(&self, id: ImageId, ai: &AiContent) {
+        self.update_lookup(id, |c| c.set_ai_content(ai));
+    }
+
+    fn update_lookup(&self, id: ImageId, edit: impl FnOnce(&mut CaptureInfo)) {
+        let mut changed = false;
+        if let Ok(mut p) = self.paths.write() {
+            if let Some(slot) = p.iter_mut().find(|s| s.0 == id) {
+                let before = slot.2.clone();
+                edit(&mut slot.2);
+                changed = before != slot.2;
+            }
+        }
+        if changed && self.content_bump.load(Ordering::Relaxed) {
+            self.file_rev.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// How many project images the renderer knows (a mismatch with the project means a stale list).
@@ -773,6 +807,28 @@ mod tests {
         images[1].rating = 1;
         provider.set_keywords(images.iter().skip(1));
         assert_eq!(state(2), Some((1, 2, 5)));
+    }
+
+    #[test]
+    fn content_values_reach_the_lookup_copy_and_move_the_revision_only_when_read() {
+        let provider = Provider::default();
+        provider.set_images(&[entry(1), entry(2)]);
+        let stats = ContentStats { brightness: 33.0, ..Default::default() };
+        let rev = provider.file_revision();
+        provider.set_content(ImageId(1), &stats);
+        assert_eq!(provider.capture(ImageId(1)).and_then(|c| c.brightness), Some(33.0));
+        assert_eq!(provider.capture(ImageId(2)).and_then(|c| c.brightness), None);
+        assert_eq!(provider.file_revision(), rev, "no filter reads the values");
+        provider.set_content_bump(true);
+        provider.set_content(ImageId(1), &stats);
+        assert_eq!(provider.file_revision(), rev, "nothing changed");
+        provider.set_content(ImageId(2), &stats);
+        assert_ne!(provider.file_revision(), rev, "a filter reads them");
+        let rev = provider.file_revision();
+        provider.set_ai_content(ImageId(2), &AiContent { faces: 2, eyes_closed: 1, ..Default::default() });
+        assert_eq!(provider.capture(ImageId(2)).map(|c| (c.faces, c.eyes_closed)), Some((Some(2), Some(1))));
+        assert_ne!(provider.file_revision(), rev);
+        provider.set_content(ImageId(99), &stats);
     }
 
     #[test]

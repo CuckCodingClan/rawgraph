@@ -366,13 +366,25 @@ impl Project {
         changed
     }
 
-    /// Stores content statistics computed from the unedited preview of `id` (#143). Marks the project
-    /// changed like a capture merge does (the caller touches the app when this returns `true`); `false` =
-    /// unknown image or nothing changed.
+    /// Stores the content values measured on the neutral small decode of `id` (#143). The caller touches
+    /// the app when this returns `true`; `false` = unknown image or nothing changed.
     pub fn set_content_stats(&mut self, id: ImageId, stats: &rawgraph_core::ContentStats) -> bool {
         let Some(e) = self.image_mut(id) else { return false };
         let mut next = e.capture.clone();
         next.set_content(stats);
+        if next == e.capture {
+            return false;
+        }
+        e.capture = next;
+        true
+    }
+
+    /// Stores the AI values (persons, faces, closed eyes, sky, subject) of the source picture of `id`.
+    /// Same contract as [`Project::set_content_stats`].
+    pub fn set_ai_content(&mut self, id: ImageId, ai: &rawgraph_core::AiContent) -> bool {
+        let Some(e) = self.image_mut(id) else { return false };
+        let mut next = e.capture.clone();
+        next.set_ai_content(ai);
         if next == e.capture {
             return false;
         }

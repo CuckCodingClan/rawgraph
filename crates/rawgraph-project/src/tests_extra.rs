@@ -259,6 +259,38 @@ fn refresh_capture_counts_changes_only() {
     assert_eq!(p.image(d).unwrap().capture.iso, None);
 }
 
+// ---- content metadata (#143) ----
+
+#[test]
+fn content_values_round_trip_and_survive_a_metadata_read() {
+    let t = Tmp::new();
+    let mut p = project_with(&t, &[("a.raw", "a")]);
+    let a = id_of(&p, "a.raw");
+    assert!(p.image(a).unwrap().capture.needs_content());
+    let stats = rawgraph_core::ContentStats { brightness: 42.0, hue: 200.0, hue_strength: 30.0, sharpness: 61.0, sim_hash: 7, ..Default::default() };
+    assert!(p.set_content_stats(a, &stats));
+    assert!(!p.set_content_stats(a, &stats), "same values: nothing changed");
+    assert!(!p.set_content_stats(ImageId(777), &stats), "unknown image");
+    let ai = rawgraph_core::AiContent { persons: 2, faces: 2, eyes_closed: 1, sky_share: 12.5, subject_brightness: 40.0 };
+    assert!(p.set_ai_content(a, &ai));
+    assert!(!p.set_ai_content(a, &ai));
+    let c = &p.image(a).unwrap().capture;
+    assert!(!c.needs_content());
+    assert_eq!(c.content(), Some(stats.clone()));
+    assert_eq!((c.persons, c.eyes_closed), (Some(2), Some(1)));
+    // A metadata read replaces the record but must not lose what the pass measured.
+    let reader = |_: &Path| -> Option<CaptureInfo> { Some(CaptureInfo { iso: Some(100.0), ..Default::default() }) };
+    assert_eq!(p.refresh_capture(&[a], &reader), 1);
+    let c = &p.image(a).unwrap().capture;
+    assert_eq!(c.iso, Some(100.0));
+    assert_eq!(c.content(), Some(stats));
+    assert_eq!(c.faces, Some(2));
+    // The project file keeps the values.
+    let json = serde_json::to_string(c).unwrap();
+    let back: CaptureInfo = serde_json::from_str(&json).unwrap();
+    assert_eq!(&back, c);
+}
+
 // ---- relink ----
 
 #[test]

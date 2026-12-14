@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(s.rgb[0], [0, 0, 0]);
         assert_eq!(s.rgb[1023], [255, 255, 255]);
         // A checkerboard of black and white averages to mid grey.
-        let rgba: Vec<u8> = (0..2).flat_map(|y| (0..2048u32).flat_map(move |x| if (x + y) % 2 == 0 { [0, 0, 0, 255] } else { [255, 255, 255, 255] })).collect();
+        let rgba: Vec<u8> = (0..2).flat_map(|y| (0..2048u32).flat_map(move |x| if (x + y).is_multiple_of(2) { [0, 0, 0, 255] } else { [255, 255, 255, 255] })).collect();
         let s = Small::from_rgba8(2048, 2, &rgba);
         assert_eq!(s.rgb[0], [128, 128, 128]);
     }

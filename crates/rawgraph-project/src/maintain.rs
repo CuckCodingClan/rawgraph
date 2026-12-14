@@ -63,8 +63,10 @@ impl Project {
         });
         let results = results.into_inner().unwrap_or_default();
         let mut changed = 0;
-        for (id, info) in results {
+        for (id, mut info) in results {
             if let Some(entry) = self.image_mut(id) {
+                // A metadata read knows nothing about the picture's content (#143).
+                info.keep_content_of(&entry.capture);
                 if entry.capture != info {
                     entry.capture = info;
                     changed += 1;

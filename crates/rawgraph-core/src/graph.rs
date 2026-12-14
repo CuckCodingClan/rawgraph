@@ -3951,7 +3951,7 @@ mod tests {
         };
         assert!(load(&|_| {}).is_ok());
         assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(1.5)), "not a whole option");
-        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(28)), "outside 0..27");
+        assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(44)), "outside 0..43");
         assert_rejected(load(&|v| v["nodes"]["1"]["all"]["measure"] = serde_json::json!(-1)), "outside 0..27");
         assert_rejected(load(&|v| v["nodes"]["1"]["all"]["missing"] = serde_json::json!(0.5)), "not a whole option");
         assert_rejected(load(&|v| v["nodes"]["1"]["all"]["missing"] = serde_json::json!(2)), "outside 0..1");

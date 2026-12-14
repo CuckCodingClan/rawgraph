@@ -282,6 +282,7 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
     s.set_image_name(name.into());
     s.set_rendering(c.renderer.pending());
     s.set_export_text(crate::export::status_text().into());
+    s.set_content_text(c.content.label().into());
 
     match c.folder_sync.progress.snapshot() {
         Some((done, total)) => {

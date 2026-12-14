@@ -25,6 +25,8 @@ export global StatusState {
     // 0..1; negative while the folder is still being listed
     in property <float> scan-frac: -1;
     in property <bool> scan-cancelling;
+    // "Analysing 120 / 805": the background pass that measures the content values (#143); empty when idle.
+    in property <string> content-text;
     // Migrated-graph notes or the first graph problem; shown when there is no message.
     in property <string> hint-text;
     in property <string> hint-tip;
@@ -157,6 +159,7 @@ export component StatusBar inherits Rectangle {
             horizontal-stretch: 0;
             max-width: 360px;
         }
+        if StatusState.content-text != "": Info { text: StatusState.content-text; }
         if StatusState.scan-text != "": HorizontalLayout {
             spacing: Theme.s3;
             horizontal-stretch: 0;

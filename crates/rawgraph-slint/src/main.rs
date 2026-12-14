@@ -13,6 +13,7 @@ mod clock;
 mod vcam;
 mod clean_feed;
 mod collection;
+mod content_pass;
 mod compare;
 mod context_menu;
 mod controls;
@@ -116,6 +117,8 @@ struct Ctx {
     collection: collection::Worker,
     folder_sync: folder_sync::Worker,
     folder_check: std::time::Instant,
+    /// Background measurement of the content values (src/content_pass.rs, driven by its `tick`).
+    content: content_pass::Pass,
     renderer: Renderer,
     provider: Arc<Provider>,
     /// Background thumbnail generation (cache first, then the file); `replace` on every gallery rebuild.
@@ -895,6 +898,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         collection: collection::Worker::new(),
         folder_sync: folder_sync::Worker::new(),
         folder_check: std::time::Instant::now() - Duration::from_secs(3),
+        content: content_pass::Pass::new(),
         renderer,
         provider,
         pool: pool.clone(),
@@ -1477,6 +1481,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let c = &mut *c;
                 timelapse::reconcile_auto_keyframe(&ui, c);
                 sync_folders(&ui, c);
+                content_pass::tick(&ui, c);
                 // The membership key serialises the graph and every image's metadata (O(images)): not on every
                 // drag tick. The tick after the release catches up (the edit token has moved).
                 if !c.app.gesture && c.collection.update(c.app.project.as_ref(), c.app.node, c.app.token) {
