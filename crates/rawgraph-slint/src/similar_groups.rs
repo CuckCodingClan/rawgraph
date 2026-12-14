@@ -1,5 +1,5 @@
 //! Near-duplicate / burst grouping and "Show similar" for the gallery (#143, part G). Pure logic, no Slint
-//! types: `gallery.rs` (`View::select_grouped`) calls it, `main.rs` turns the result into tile badges.
+//! types: `gallery.rs` (`View::select_grouped`) calls it, the gallery filter "Best of group" keeps the best image of each group.
 //!
 //! * Group = images linked by capture time (within [`BURST_MS`]) OR by perceptual hash
 //!   (`distance <= NEAR_DUPLICATE`), transitively (union-find): a burst is a chain, not a clique.
@@ -173,20 +173,6 @@ pub fn analyse(shots: &[Shot], best_only: bool) -> Grouping {
     out
 }
 
-/// Tile badges: the group size on the first image of each group in `rows` (the order shown).
-pub fn badges(rows: &[ImageId], grouping: &Grouping) -> HashMap<ImageId, usize> {
-    let mut seen = HashSet::new();
-    let mut out = HashMap::new();
-    for id in rows {
-        if let Some(&(group, size)) = grouping.members.get(id) {
-            if seen.insert(group) {
-                out.insert(*id, size);
-            }
-        }
-    }
-    out
-}
-
 /// Text of the "Show similar" banner: `Similar to IMG_1234 (14)`.
 pub fn banner_text(stem: &str, count: usize) -> String {
     format!("Similar to {stem} ({count})")
@@ -286,18 +272,6 @@ mod tests {
         let mut rejected: Vec<u64> = g.rejected.iter().map(|i| i.0).collect();
         rejected.sort_unstable();
         assert_eq!(rejected, vec![1, 2], "3 has open eyes and is the sharpest of those; the single image 4 is never dropped");
-    }
-
-    #[test]
-    fn badge_sits_on_the_first_listed_image_of_each_group() {
-        let g = analyse(&burst(), false);
-        let b = badges(&ids(&[3, 4, 1, 2]), &g);
-        assert_eq!((b.get(&id(3)), b.get(&id(1)), b.get(&id(2)), b.get(&id(4))), (Some(&3), None, None, None));
-        // With best-of the survivor is the only listed image of its group and still shows the full size.
-        let best = analyse(&burst(), true);
-        let rows: Vec<ImageId> = ids(&[1, 2, 3, 4]).into_iter().filter(|i| !best.rejected.contains(i)).collect();
-        assert_eq!(rows, ids(&[3, 4]));
-        assert_eq!(badges(&rows, &best).get(&id(3)), Some(&3));
     }
 
     #[test]
