@@ -213,6 +213,16 @@ component Tile inherits Rectangle {
             height: 8px;
         }
     }
+    // Burst / near-duplicate group size on the first image of each group (0 = none), bottom right.
+    if root.item.group > 1: Rectangle {
+        x: root.width - self.width - 3px;
+        y: root.height - 17px - (ta.has-hover && root.item.has-thumb ? 16px : 0px);
+        width: max(18px, grp-text.preferred-width + 8px);
+        height: 14px;
+        background: #000000a0;
+        border-radius: 3px;
+        grp-text := Text { text: "\{root.item.group}"; color: white; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+    }
     if root.item.flag != 0: Rectangle {
         x: 3px;
         y: 3px;
@@ -296,6 +306,8 @@ export component Gallery inherits Rectangle {
     property <int> last-visible: min(root.items.length, (root.first-row + root.shown-rows) * root.columns);
     // Filter bar: four rows of 24 px.
     property <length> bar-h: 4 * 24px + 3 * Theme.s2 + 2 * Theme.s2;
+    // "Show similar" banner above the filter bar (0 high while there is no similarity restriction).
+    property <length> banner-h: GalleryState.similar-text != "" ? 26px : 0px;
     // Context menu state (set when it opens).
     property <length> menu-x: 0px;
     property <length> menu-y: 0px;
@@ -386,6 +398,21 @@ export component Gallery inherits Rectangle {
                 icon: Icons.gallery;
                 Text { text: root.count-text; color: Theme.dim; font-size: Theme.font-s; vertical-alignment: center; }
             }
+            // "Show similar" banner: removable, text button instead of a glyph.
+            if GalleryState.similar-text != "": Rectangle {
+                height: root.banner-h;
+                background: Theme.selected;
+                HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    spacing: Theme.s2;
+                    Text { text: GalleryState.similar-text; color: Theme.accent; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    Chip { text: "Clear"; arrow: false; clicked => { GalleryState.clear-similar(); } }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            }
             // Filter bar: name; stars + flash + clear; flag / label / keywords; ISO range + sort key + direction.
             if root.show-filters: Rectangle {
                 height: root.bar-h;
@@ -426,6 +453,12 @@ export component Gallery inherits Rectangle {
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
+                        Chip {
+                            text: "Best of group";
+                            arrow: false;
+                            on: GalleryState.best-of;
+                            clicked => { GalleryState.toggle-best-of(); }
+                        }
                         Chip {
                             text: GalleryState.flash == 1 ? "Flash" : GalleryState.flash == 2 ? "No flash" : "Flash: any";
                             arrow: false;
@@ -568,7 +601,7 @@ export component Gallery inherits Rectangle {
     // ---- popups (direct children of the root, never inside the tile repeater or a layout)
     sort-popup := PopupWindow {
         x: max(0px, root.width - 140px - Theme.s3);
-        y: Theme.header-h + root.bar-h - 2px;
+        y: Theme.header-h + root.banner-h + root.bar-h - 2px;
         width: 140px;
         height: 6 * 22px + 8px;
         Rectangle {
@@ -590,9 +623,9 @@ export component Gallery inherits Rectangle {
     kw-popup := PopupWindow {
         close-policy: close-on-click-outside;
         x: Theme.s3;
-        y: Theme.header-h + root.bar-h - 2px;
+        y: Theme.header-h + root.banner-h + root.bar-h - 2px;
         width: min(240px, max(160px, root.width - 2 * Theme.s3));
-        height: min(330px, max(160px, root.height - Theme.header-h - root.bar-h - 4px));
+        height: min(330px, max(160px, root.height - Theme.header-h - root.banner-h - root.bar-h - 4px));
         Rectangle {
             background: Theme.panel;
             border-width: 1px;
@@ -642,7 +675,7 @@ export component Gallery inherits Rectangle {
         x: root.menu-x;
         y: root.menu-y;
         width: 196px;
-        height: 8px + 22px + 3 * 28px + 9px + 2 * 22px + (root.menu-missing ? 2 * 22px : 0px) + (root.menu-pickable ? 22px + 9px : 0px);
+        height: 8px + 22px + 3 * 28px + 9px + 2 * 22px + (root.menu-missing ? 2 * 22px : 0px) + (root.menu-pickable ? 22px + 9px : 0px) + 22px;
         Rectangle {
             background: Theme.panel;
             border-width: 1px;
@@ -698,6 +731,7 @@ export component Gallery inherits Rectangle {
                     clicked => { GalleryState.menu-action(root.menu-excluded ? 241 : 240); ctx-popup.close(); }
                 }
                 if root.menu-pickable: Rectangle { height: 9px; Rectangle { y: 4px; height: 1px; background: Theme.line; } }
+                PopRow { text: "Show similar"; clicked => { GalleryState.menu-action(250); ctx-popup.close(); } }
                 PopRow { text: "Set as reference"; clicked => { GalleryState.menu-action(230); ctx-popup.close(); } }
                 PopRow { text: "Show in file manager"; clicked => { GalleryState.menu-action(200); ctx-popup.close(); } }
                 if root.menu-missing: PopRow { text: "Locate file…"; clicked => { GalleryState.menu-action(220); ctx-popup.close(); } }

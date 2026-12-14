@@ -19,6 +19,14 @@ pub const BURST_MS: u64 = 2000;
 /// "Show similar" keeps images up to this hash distance from the clicked one.
 pub const SIMILAR_RADIUS: u32 = 2 * NEAR_DUPLICATE;
 
+/// The gallery's "Show similar" restriction: the clicked image and its hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SimilarTo {
+    pub hash: u64,
+    /// File name without extension, for the banner.
+    pub stem: String,
+}
+
 /// What grouping and best-of need to know about one image.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shot {
@@ -72,10 +80,9 @@ pub fn near_duplicate_groups(images: &[(ImageId, Option<u64>, Option<i64>)]) -> 
         }
     }
     // Hash: every pair (cheap popcount; pairs already in one group are skipped).
-    for i in 0..n {
-        let Some(a) = images[i].1 else { continue };
-        for j in i + 1..n {
-            let Some(b) = images[j].1 else { continue };
+    let hashed: Vec<(usize, u64)> = images.iter().enumerate().filter_map(|(i, im)| im.1.map(|h| (i, h))).collect();
+    for (k, &(i, a)) in hashed.iter().enumerate() {
+        for &(j, b) in &hashed[k + 1..] {
             if distance(a, b) <= NEAR_DUPLICATE && dsu.find(i) != dsu.find(j) {
                 dsu.union(i, j);
             }
@@ -117,6 +124,25 @@ pub fn similar_to(anchor: u64, candidates: &[(ImageId, Option<u64>)]) -> Vec<(Im
         .collect();
     out.sort_by_key(|(_, d)| *d);
     out
+}
+
+/// `ids` in the order of `sorted` restricted to the similar images, closest first. `sorted` is the list in the
+/// user's sort order, so images at the same distance keep that order.
+pub fn similar_order(sorted: &[ImageId], order: &[(ImageId, u32)]) -> Vec<ImageId> {
+    let rank: HashMap<ImageId, u32> = order.iter().copied().collect();
+    let mut out: Vec<ImageId> = sorted.iter().copied().filter(|id| rank.contains_key(id)).collect();
+    out.sort_by_key(|id| rank[id]);
+    out
+}
+
+/// The grouping inputs of `ids` read from the project (unknown images are skipped).
+pub fn shots(p: &rawgraph_project::Project, ids: &[ImageId]) -> Vec<Shot> {
+    ids.iter()
+        .filter_map(|id| {
+            let c = &p.image(*id)?.capture;
+            Some(Shot { id: *id, hash: c.sim_hash, time_ms: c.captured_unix_ms, eyes_closed: c.eyes_closed, sharpness: c.sharpness })
+        })
+        .collect()
 }
 
 /// Result of [`analyse`] for one list of images.
@@ -288,6 +314,14 @@ mod tests {
         let got = similar_to(anchor, &cands);
         assert_eq!(got, vec![(id(5), 0), (id(4), 1), (id(6), 1), (id(1), 2 * NEAR_DUPLICATE)]);
         assert!(similar_to(anchor, &[]).is_empty());
+    }
+
+    #[test]
+    fn similar_order_follows_distance_then_the_user_sort() {
+        let sorted = ids(&[1, 2, 3, 4, 5]);
+        let order = [(id(4), 0), (id(2), 3), (id(5), 3), (id(9), 1)];
+        assert_eq!(similar_order(&sorted, &order), ids(&[4, 2, 5]), "9 is not listed, 1 and 3 are not similar; 2 before 5 as sorted");
+        assert!(similar_order(&sorted, &[]).is_empty());
     }
 
     #[test]

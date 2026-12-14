@@ -122,6 +122,32 @@ pub fn sync(ui: &MainWindow, c: &Ctx) {
     g.set_keyword_active(v.keyword_filter_active());
     g.set_keyword_all(v.keyword_all);
     g.set_no_keywords(v.no_keywords);
+    g.set_similar_text(v.similar.as_ref().map(|s| crate::similar_groups::banner_text(&s.stem, c.rows.len())).unwrap_or_default().into());
+    g.set_best_of(v.best_of);
+}
+
+/// "Show similar" on the right-clicked tile: restricts the gallery to images close to it (UI thread).
+fn show_similar(ui: &MainWindow, c: &mut Ctx, image: ImageId) {
+    let found = c.app.project.as_ref().and_then(|p| p.image(image)).map(|e| (e.capture.sim_hash, e.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| e.file_name())));
+    let Some((hash, stem)) = found else { return };
+    let Some(hash) = hash else {
+        crate::graph_glue::say(ui, c, "No similarity data for this image yet (the content analysis has not reached it)".to_owned());
+        return;
+    };
+    c.app.view.similar = Some(crate::similar_groups::SimilarTo { hash, stem });
+    filter_edited(ui, c);
+}
+
+/// The banner's Clear button.
+fn clear_similar(ui: &MainWindow, c: &mut Ctx) {
+    c.app.view.similar = None;
+    filter_edited(ui, c);
+}
+
+/// The "Best of each group" toggle.
+fn toggle_best_of(ui: &MainWindow, c: &mut Ctx) {
+    c.app.view.best_of = !c.app.view.best_of;
+    filter_edited(ui, c);
 }
 
 /// Shows the filter bar values of the view (after Clear filters or the menu toggled something).
@@ -305,6 +331,20 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             filter_edited(&ui, &mut c);
         }
     });
+    g.on_toggle_best_of({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            toggle_best_of(&ui, &mut ctx.borrow_mut());
+        }
+    });
+    g.on_clear_similar({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            clear_similar(&ui, &mut ctx.borrow_mut());
+        }
+    });
     g.on_toggle_missing_only({
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move || {
@@ -370,6 +410,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 }
                 Some(MenuAction::Reveal) => reveal(&ui, &mut c),
                 Some(MenuAction::SetReference) => crate::compare::set_reference_tile(&ui, &c, image),
+                Some(MenuAction::ShowSimilar) => show_similar(&ui, &mut c, image),
                 Some(MenuAction::ExcludeFromSource) => set_inclusion(&ui, &mut c, image, false),
                 Some(MenuAction::IncludeInSource) => set_inclusion(&ui, &mut c, image, true),
                 Some(MenuAction::Remove) => remove_selected(&ui, &mut c),
