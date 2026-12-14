@@ -101,6 +101,11 @@ impl HashQueue {
         }
         None
     }
+
+    /// Jobs not taken yet.
+    pub fn remaining(&self) -> usize {
+        self.remaining.len()
+    }
 }
 
 impl Project {

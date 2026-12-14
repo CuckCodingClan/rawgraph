@@ -1,14 +1,17 @@
 //! Background source-folder sync, staged (`rawgraph_project::staged`): the
 //! user sees the files first, the slow work follows in the background.
-//! 1. `check`: the worker fingerprints the folders (names, sizes, mtimes; no file is opened) and
-//!    reports which ones changed since they were last scanned. The UI sends only folder paths,
-//!    so the periodic check costs the UI nothing even for a large project.
+//! 1. `check`: folders never scanned are reported at once (their listing is the only walk they get);
+//!    once every folder is known, the worker fingerprints them (names, sizes, mtimes; no file is
+//!    opened) and reports which ones changed since they were last scanned. The UI sends only folder
+//!    paths, in priority order (the viewed Source's folder, the other Sources, the project folders).
 //! 2. `scan`, only for changed folders (the UI sends a snapshot of the project):
-//!    a. listing: the directory is read, no file is opened. The entries (hash and metadata still
-//!    pending) are sent at once (`Reply::Listed`) and merged into the live project, so tiles
-//!    and the viewer work immediately;
-//!    b. hashing in visible-first order (`Progress::prioritize`), results streamed in small
-//!    batches (`Reply::Hashed`; renamed files are relinked there);
+//!    a. listing of EVERY folder first, in that order: the directories are read, no file is opened.
+//!    The entries (hash and metadata still pending) are streamed while a folder is read, in small
+//!    batches (`Reply::Listed`, 200 files or 100 ms) and merged into the live project, so the count,
+//!    tiles and the viewer work within a fraction of a second, even for a folder on a network drive;
+//!    b. then, folder by folder, hashing in visible-first order (`Progress::prioritize`), results
+//!    streamed in small batches (`Reply::Hashed`; renamed files are relinked there). The hash threads
+//!    run at low priority, and only two of them while gallery thumbnails are waiting;
 //!    c. deferred capture metadata, streamed the same way (`Reply::Metadata`);
 //!    d. `Reply::Finished` with the folders that may be remembered as scanned.
 //!
@@ -22,20 +25,24 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rawgraph_core::ImageId;
-use rawgraph_project::staged::{CatalogScan, HashQueue, Listing};
+use rawgraph_project::staged::{BatchRule, CatalogScan, HashQueue, Listing};
 use rawgraph_project::{fingerprint_folder, FolderFingerprint, ImageEntry, Project};
 
 pub type Folder = (PathBuf, bool);
 type Known = HashMap<(String, Folder), FolderFingerprint>;
+/// A folder to scan with its fingerprint; `None` for a folder never scanned (not walked by the check).
+pub type ToScan = (Folder, Option<FolderFingerprint>);
 
 /// Results of a running scan are published at most this often (the first one at once).
 const BATCH: Duration = Duration::from_millis(150);
 /// Metadata and hash-only changes mark the project dirty (and refresh the filters) at most this often.
 const DIRTY_EVERY: Duration = Duration::from_secs(2);
+/// Hash threads allowed while gallery thumbnails wait for a decode (both read the same disk).
+const HASH_THREADS_BESIDE_THUMBS: usize = 2;
 
 enum Request {
     Check { project: String, folders: Vec<Folder> },
-    Scan { project: Box<Project>, folders: Vec<(Folder, FolderFingerprint)> },
+    Scan { project: Box<Project>, folders: Vec<ToScan> },
     /// Hash and read the metadata of single files added by hand (dropped or chosen).
     Index { project: Box<Project>, ids: Vec<ImageId> },
 }
@@ -48,8 +55,8 @@ pub struct Batch {
 
 pub enum Reply {
     /// These folders differ from their last scan (or were never scanned).
-    Changed { project: String, folders: Vec<(Folder, FolderFingerprint)> },
-    /// A folder was listed: its files, hash and metadata still pending.
+    Changed { project: String, folders: Vec<ToScan> },
+    /// Files found while a folder is read (a small batch): hash and metadata still pending.
     Listed(Batch),
     /// Files whose content hash is known now (relinked files included).
     Hashed(Batch),
@@ -92,6 +99,51 @@ pub fn changed_folders(known: &Known, project: &str, measured: Vec<(Folder, Fold
     measured.into_iter().filter(|(f, fp)| known.get(&(project.to_owned(), f.clone())) != Some(fp)).collect()
 }
 
+/// What a check reports, in the order of `folders`. Folders never scanned (that exist) are reported at
+/// once, without a walk: their listing is the walk, so a new Source folder shows its files without
+/// waiting for the other folders to be walked. Only when every folder is known are they fingerprinted
+/// (a directory walk each) and the changed ones reported.
+fn check_folders(known: &Mutex<Known>, project: &str, folders: Vec<Folder>, supported: &dyn Fn(&Path) -> bool) -> Vec<ToScan> {
+    let unknown: Vec<ToScan> = {
+        let known = lock(known);
+        folders.iter().filter(|f| !known.contains_key(&(project.to_owned(), (*f).clone())) && f.0.is_dir()).map(|f| (f.clone(), None)).collect()
+    };
+    if !unknown.is_empty() {
+        return unknown;
+    }
+    let measured = folders
+        .into_iter()
+        .filter_map(|f| {
+            let fp = fingerprint_folder(&f.0, f.1, supported).ok()?;
+            Some((f, fp))
+        })
+        .collect();
+    changed_folders(&lock(known), project, measured).into_iter().map(|(f, fp)| (f, Some(fp))).collect()
+}
+
+/// The folders to keep in sync, most urgent first: the folder of the viewed Source, then the folders of
+/// the other Sources in the graph, then the project's other folders. Duplicates are dropped.
+pub fn prioritized_folders(viewed: Option<Folder>, sources: Vec<Folder>, project: Vec<Folder>) -> Vec<Folder> {
+    let mut out: Vec<Folder> = Vec::new();
+    for f in viewed.into_iter().chain(sources).chain(project) {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// The same folders, whatever their order (a new priority alone is no reason for an early check).
+pub fn same_folders(a: &[Folder], b: &[Folder]) -> bool {
+    a.len() == b.len() && a.iter().all(|f| b.contains(f))
+}
+
+/// Hash thread `worker` may take a file now: the first two always, the others only while no gallery
+/// thumbnail waits for a decode.
+fn may_hash(worker: usize, thumbs_waiting: bool) -> bool {
+    worker < HASH_THREADS_BESIDE_THUMBS || !thumbs_waiting
+}
+
 /// "Source folders updated: 3 new, 1 renamed or moved"; empty when nothing changed.
 pub fn summary(r: &ScanResult) -> String {
     let mut parts = Vec::new();
@@ -129,6 +181,11 @@ pub struct Progress {
     folder: Mutex<String>,
     /// (version, images) the UI wants hashed first (the gallery's visible rows, the viewed image).
     wanted: Mutex<(u64, Vec<ImageId>)>,
+    /// Gallery thumbnails wait for a decode: hashing keeps to two threads (UI thread, every tick).
+    thumbs_waiting: AtomicBool,
+    /// Folders the user added while the scan runs (a new Source): listed before the hashing goes on.
+    extra: Mutex<Vec<Folder>>,
+    has_extra: AtomicBool,
 }
 
 impl Progress {
@@ -140,7 +197,41 @@ impl Progress {
         self.listing.store(true, Ordering::Relaxed);
         self.listed.store(0, Ordering::Relaxed);
         *lock(&self.wanted) = (0, Vec::new());
+        lock(&self.extra).clear();
+        self.has_extra.store(false, Ordering::Relaxed);
         self.active.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether gallery thumbnails are waiting for a decode (UI thread, every tick).
+    pub fn set_thumbs_waiting(&self, waiting: bool) {
+        self.thumbs_waiting.store(waiting, Ordering::Relaxed);
+    }
+
+    fn thumbs_waiting(&self) -> bool {
+        self.thumbs_waiting.load(Ordering::Relaxed)
+    }
+
+    /// Asks the running scan to list `folders` as soon as possible (before hashing on).
+    fn push_extra(&self, folders: Vec<Folder>) {
+        let mut extra = lock(&self.extra);
+        for f in folders {
+            if !extra.contains(&f) {
+                extra.push(f);
+            }
+        }
+        self.has_extra.store(!extra.is_empty(), Ordering::Relaxed);
+    }
+
+    /// Folders added while the scan runs; empties the list.
+    fn take_extra(&self) -> Vec<Folder> {
+        let mut extra = lock(&self.extra);
+        self.has_extra.store(false, Ordering::Relaxed);
+        std::mem::take(&mut *extra)
+    }
+
+    /// Folders are waiting to be listed: the hashing stops after the files in progress.
+    fn extra_waiting(&self) -> bool {
+        self.has_extra.load(Ordering::Relaxed)
     }
 
     /// The scan ended.
@@ -223,40 +314,58 @@ fn due(last: Option<Instant>) -> bool {
     last.is_none_or(|t| t.elapsed() >= BATCH)
 }
 
-/// Phases 2 and 3 of one listed folder: hashes (visible-first, several threads), then the
-/// capture metadata of the files that need it. Returns `(done, total)` of this folder.
-fn index(project: &mut Project, scan: &mut CatalogScan, uuid: &str, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool, base: (usize, usize)) -> (usize, usize) {
-    let jobs = scan.hashes.len();
+/// Phases 2 and 3 of one listed folder: hashes (visible-first, several low-priority threads, two while
+/// gallery thumbnails wait), then the capture metadata of the files that need it. Returns `(done, total)`
+/// of this folder. Stops early (unfinished jobs stay in `scan`) when the scan is cancelled or folders
+/// added meanwhile are waiting to be listed; `finished` tells.
+fn index(project: &mut Project, scan: &mut CatalogScan, queue: &mut HashQueue, uuid: &str, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool, base: (usize, usize)) -> Indexed {
+    let jobs = queue.remaining();
     // One hash and one metadata read per file; corrected once the metadata list is known.
     let mut total = jobs * 2 + scan.metadata.len();
     let mut done = 0usize;
     progress.set(base.0, base.1 + total);
     let mut batch: Vec<ImageEntry> = Vec::new();
     let mut last: Option<Instant> = None;
+    let stop = || progress.is_cancelled() || progress.extra_waiting();
     if jobs > 0 {
         let paths: Vec<PathBuf> = scan.hashes.iter().map(|j| j.path.clone()).collect();
-        let shared = Mutex::new((HashQueue::new(&scan.hashes), 0u64));
+        let shared = Mutex::new((queue, 0u64));
         let threads = project.scan_threads().clamp(1, 8).min(jobs);
         let (tx, rx) = mpsc::channel();
         std::thread::scope(|s| {
-            for _ in 0..threads {
+            for worker in 0..threads {
                 let tx = tx.clone();
-                let (shared, paths) = (&shared, &paths);
-                s.spawn(move || loop {
-                    if progress.is_cancelled() {
-                        break;
-                    }
-                    let next = {
-                        let mut guard = lock(shared);
-                        if let Some((version, wanted)) = progress.wanted_since(guard.1) {
-                            guard.1 = version;
-                            guard.0.prioritize(&wanted);
+                let (shared, paths, stop) = (&shared, &paths, &stop);
+                s.spawn(move || {
+                    // Thumbnails, the viewer and the UI always win.
+                    crate::idle_preview::lower_priority();
+                    loop {
+                        if stop() {
+                            break;
                         }
-                        guard.0.take()
-                    };
-                    let Some(i) = next else { break };
-                    if tx.send((i, rawgraph_project::content_hash(&paths[i]))).is_err() {
-                        break;
+                        let throttled = !may_hash(worker, progress.thumbs_waiting());
+                        let next = {
+                            let mut guard = lock(shared);
+                            if guard.0.remaining() == 0 {
+                                break;
+                            }
+                            if throttled {
+                                None
+                            } else {
+                                if let Some((version, wanted)) = progress.wanted_since(guard.1) {
+                                    guard.1 = version;
+                                    guard.0.prioritize(&wanted);
+                                }
+                                guard.0.take()
+                            }
+                        };
+                        let Some(i) = next else {
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        };
+                        if tx.send((i, rawgraph_project::content_hash(&paths[i]))).is_err() {
+                            break;
+                        }
                     }
                 });
             }
@@ -274,16 +383,21 @@ fn index(project: &mut Project, scan: &mut CatalogScan, uuid: &str, progress: &P
             }
         });
         publish(send, progress, uuid, &mut batch, false);
+        if lock(&shared).0.remaining() > 0 {
+            return Indexed { done, total, finished: false };
+        }
     }
-    if progress.is_cancelled() {
-        return (done, total);
+    if stop() {
+        return Indexed { done, total, finished: false };
     }
     let ids = std::mem::take(&mut scan.metadata);
     total = done + ids.len();
     let count = ids.len();
-    for (n, id) in ids.into_iter().enumerate() {
-        if progress.is_cancelled() {
-            break;
+    for (n, id) in ids.iter().copied().enumerate() {
+        if stop() {
+            scan.metadata = ids[n..].to_vec();
+            publish(send, progress, uuid, &mut batch, true);
+            return Indexed { done, total, finished: false };
         }
         let Some(path) = project.image(id).map(|e| e.path.clone()) else { continue };
         let result = rawgraph_io::read_capture_info(&path);
@@ -298,7 +412,15 @@ fn index(project: &mut Project, scan: &mut CatalogScan, uuid: &str, progress: &P
         }
     }
     publish(send, progress, uuid, &mut batch, true);
-    (done, total)
+    Indexed { done, total, finished: true }
+}
+
+/// What `index` got through.
+struct Indexed {
+    done: usize,
+    total: usize,
+    /// Every hash and metadata job ran (false: cancelled, or stopped for folders to list).
+    finished: bool,
 }
 
 /// Hash and metadata of single files added by hand (their entries are in the project already,
@@ -310,7 +432,8 @@ fn index_files(mut project: Project, ids: &[ImageId], progress: &Progress, send:
     let mut failed = 0;
     let mut report = LastScan::default();
     if !scan.hashes.is_empty() || !scan.metadata.is_empty() {
-        index(&mut project, &mut scan, &uuid, progress, send, (0, 0));
+        let mut queue = HashQueue::new(&scan.hashes);
+        index(&mut project, &mut scan, &mut queue, &uuid, progress, send, (0, 0));
         failed = scan.report.failed.len();
         report.failed = scan.report.failed.clone();
     }
@@ -318,38 +441,92 @@ fn index_files(mut project: Project, ids: &[ImageId], progress: &Progress, send:
     ScanResult { project: uuid, added: 0, relinked: 0, updated: 0, failed, confirmed: Vec::new(), missing: Vec::new(), report }
 }
 
-fn scan(mut project: Project, folders: Vec<(Folder, FolderFingerprint)>, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> ScanResult {
-    let uuid = project.uuid().to_owned();
-    let (mut added, mut relinked, mut updated, mut failed) = (0, 0, 0, 0);
-    let mut confirmed = Vec::new();
-    let mut last = LastScan::default();
-    // Files of the folders finished so far, so one bar covers all folders of the request.
-    let (mut done_before, mut total_before) = (0usize, 0usize);
-    for ((folder, recursive), fp) in folders {
-        if progress.is_cancelled() {
-            // Cancelled: the remaining folders count as seen, or the next check would start them again.
-            confirmed.push(((folder, recursive), fp));
-            continue;
+/// One folder of a running scan.
+struct FolderScan {
+    folder: Folder,
+    /// What the check measured, or what the listing saw (a folder never scanned).
+    fingerprint: Option<FolderFingerprint>,
+    scan: CatalogScan,
+    queue: HashQueue,
+    /// Every hash and metadata job of the folder ran.
+    indexed: bool,
+}
+
+/// Phase 1 for one folder: reads the directory and streams what it finds (`Reply::Listed`, small
+/// batches). No file is opened.
+fn list(project: &mut Project, folder: &Folder, uuid: &str, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> CatalogScan {
+    progress.start_listing(&folder.0);
+    let mut notify = |event: Listing| {
+        let (Listing::Counting(n) | Listing::Count(n)) = event;
+        progress.listed.store(n, Ordering::Relaxed);
+        !progress.is_cancelled()
+    };
+    let mut emit = |entries: Vec<ImageEntry>| {
+        // A closed channel (the UI is gone) ends the scan like a cancel.
+        if !send(Reply::Listed(Batch { project: uuid.to_owned(), entries })) {
+            progress.cancel();
         }
-        progress.start_listing(&folder);
-        let mut scan = project.list_catalog(&folder, recursive, &rawgraph_io::is_supported, &mut |event| {
-            let (Listing::Counting(n) | Listing::Count(n)) = event;
-            progress.listed.store(n, Ordering::Relaxed);
-            !progress.is_cancelled()
-        });
-        progress.start_indexing();
-        if !scan.report.cancelled {
-            let entries = std::mem::take(&mut scan.entries);
-            let alive = entries.is_empty() || send(Reply::Listed(Batch { project: uuid.clone(), entries }));
-            if alive {
-                let (done, total) = index(&mut project, &mut scan, &uuid, progress, &mut *send, (done_before, total_before));
-                done_before += done;
-                total_before += total;
-            } else {
-                progress.cancel();
+        !progress.is_cancelled()
+    };
+    project.list_catalog_streaming(&folder.0, folder.1, &rawgraph_io::is_supported, BatchRule::default(), &mut notify, &mut emit)
+}
+
+/// Hash and metadata jobs left in the folders other than `except` (for one progress bar over all).
+fn pending_elsewhere(folders: &[FolderScan], except: usize) -> usize {
+    folders.iter().enumerate().filter(|(i, f)| *i != except && !f.indexed).map(|(_, f)| f.queue.remaining() * 2 + f.scan.metadata.len()).sum()
+}
+
+/// Phase 1 for every folder of the request (and those added meanwhile), then phase 2 folder by folder.
+/// A folder added while hashing runs (a new Source) is listed as soon as the hash threads stopped.
+fn scan(mut project: Project, folders: Vec<ToScan>, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> ScanResult {
+    let uuid = project.uuid().to_owned();
+    let mut todo: std::collections::VecDeque<ToScan> = folders.into();
+    let mut scans: Vec<FolderScan> = Vec::new();
+    // Folders not listed because of a cancel: they count as seen, or the next check would start them again.
+    let mut skipped: Vec<(Folder, FolderFingerprint)> = Vec::new();
+    // Files of the folders indexed so far, so one bar covers all folders of the request.
+    let (mut done_before, mut total_before) = (0usize, 0usize);
+    loop {
+        for extra in progress.take_extra() {
+            if !scans.iter().any(|f| f.folder == extra) && !todo.iter().any(|t| t.0 == extra) {
+                todo.push_back((extra, None));
             }
         }
-        let report = &scan.report;
+        while let Some((folder, fp)) = todo.pop_front() {
+            if progress.is_cancelled() {
+                if let Some(fp) = fp.or_else(|| fingerprint_folder(&folder.0, folder.1, &rawgraph_io::is_supported).ok()) {
+                    skipped.push((folder, fp));
+                }
+                continue;
+            }
+            let scan = list(&mut project, &folder, &uuid, progress, &mut *send);
+            let fingerprint = fp.or_else(|| scan.listed.clone());
+            let queue = HashQueue::new(&scan.hashes);
+            scans.push(FolderScan { folder, fingerprint, indexed: scan.report.cancelled, scan, queue });
+        }
+        if progress.is_cancelled() {
+            break;
+        }
+        progress.start_indexing();
+        let Some(i) = scans.iter().position(|f| !f.indexed) else {
+            if progress.extra_waiting() {
+                continue;
+            }
+            break;
+        };
+        let others = pending_elsewhere(&scans, i);
+        let f = &mut scans[i];
+        let r = index(&mut project, &mut f.scan, &mut f.queue, &uuid, progress, &mut *send, (done_before, total_before + others));
+        done_before += r.done;
+        // An interrupted folder counts again with what is left when it goes on.
+        total_before += if r.finished { r.total } else { r.done };
+        f.indexed = r.finished;
+    }
+    let (mut added, mut relinked, mut updated, mut failed) = (0, 0, 0, 0);
+    let mut confirmed = skipped;
+    let mut last = LastScan::default();
+    for f in &scans {
+        let report = &f.scan.report;
         added += report.added.len();
         relinked += report.relinked.len();
         updated += report.updated.len();
@@ -359,10 +536,14 @@ fn scan(mut project: Project, folders: Vec<(Folder, FolderFingerprint)>, progres
         last.failed.extend(report.failed.iter().cloned());
         // Only a clean (or user-cancelled) scan of a folder that did not change meanwhile is
         // remembered; otherwise the next check scans it again.
-        let still = fingerprint_folder(&folder, recursive, &rawgraph_io::is_supported).ok();
         // (They are marked known only when the UI applies the result: `Worker::accept`.)
-        if (report.failed.is_empty() || report.cancelled || progress.is_cancelled()) && still.as_ref() == Some(&fp) {
-            confirmed.push(((folder, recursive), fp));
+        let (folder, recursive) = &f.folder;
+        let still = fingerprint_folder(folder, *recursive, &rawgraph_io::is_supported).ok();
+        let stopped = report.cancelled || progress.is_cancelled();
+        // A folder never scanned whose listing was cancelled: remembered as it is now.
+        let Some(fp) = f.fingerprint.clone().or_else(|| still.clone().filter(|_| stopped)) else { continue };
+        if (report.failed.is_empty() || stopped) && still.as_ref() == Some(&fp) {
+            confirmed.push((f.folder.clone(), fp));
         }
     }
     let was: Vec<bool> = project.images().iter().map(|e| e.missing).collect();
@@ -380,6 +561,8 @@ pub struct Worker {
     pub queued: Vec<ImageId>,
     /// A request is out; the next one waits (folders dropped meanwhile are picked up then).
     pub busy: bool,
+    /// The request out is a folder scan (folders added meanwhile can join it: `add_while_scanning`).
+    scanning: bool,
     /// The folder list of the last check: a different list (a folder dropped or chosen) is checked at once.
     pub last: Vec<Folder>,
     /// Fingerprints of folders as they were when last scanned completely and applied.
@@ -409,14 +592,8 @@ impl Worker {
                 while let Ok(request) = requests.recv() {
                     let sent = match request {
                         Request::Check { project, folders } => {
-                            let measured = folders
-                                .into_iter()
-                                .filter_map(|f| {
-                                    let fp = fingerprint_folder(&f.0, f.1, &rawgraph_io::is_supported).ok()?;
-                                    Some((f, fp))
-                                })
-                                .collect();
-                            replies.send(Reply::Changed { folders: changed_folders(&lock(&shared), &project, measured), project }).is_ok()
+                            let folders = check_folders(&shared, &project, folders, &rawgraph_io::is_supported);
+                            replies.send(Reply::Changed { folders, project }).is_ok()
                         }
                         Request::Scan { project, folders } => {
                             let result = scan(*project, folders, &thread_progress, &mut |r| replies.send(r).is_ok());
@@ -433,7 +610,7 @@ impl Worker {
                 }
             })
             .expect("spawn folder sync thread");
-        Self { tx, rx, queued: Vec::new(), busy: false, last: Vec::new(), known, progress, listed: HashMap::new(), unsaved: false, last_dirty: None, last_report: None }
+        Self { tx, rx, queued: Vec::new(), busy: false, scanning: false, last: Vec::new(), known, progress, listed: HashMap::new(), unsaved: false, last_dirty: None, last_report: None }
     }
 
     /// Asks which of `folders` changed (cheap for the UI: only paths are sent).
@@ -445,11 +622,27 @@ impl Worker {
         self.busy = self.tx.send(Request::Check { project: project.to_owned(), folders }).is_ok();
     }
 
-    /// Scans the changed folders of a snapshot.
-    pub fn scan(&mut self, project: &Project, folders: Vec<(Folder, FolderFingerprint)>) {
+    /// A folder list that changed while a scan runs (a Source got a folder): the folders the scan does
+    /// not know are listed by it as soon as its hash threads stop, not after the whole scan. Folders it
+    /// has seen already are ignored (the scan skips them), so this may be called with the full list.
+    pub fn add_while_scanning(&mut self, folders: &[Folder]) {
+        if !self.scanning {
+            return;
+        }
+        let new: Vec<Folder> = folders.iter().filter(|f| !self.last.contains(f)).cloned().collect();
+        if new.is_empty() {
+            return;
+        }
+        self.last.extend(new.iter().cloned());
+        self.progress.push_extra(new);
+    }
+
+    /// Scans the changed folders of a snapshot, in the given order.
+    pub fn scan(&mut self, project: &Project, folders: Vec<ToScan>) {
         self.progress.begin();
         self.listed.clear();
         self.busy = self.tx.send(Request::Scan { project: Box::new(project.clone()), folders }).is_ok();
+        self.scanning = self.busy;
         if !self.busy {
             self.progress.end();
         }
@@ -501,6 +694,7 @@ impl Worker {
                 Reply::Changed { .. } => self.busy = false,
                 Reply::Finished(result) => {
                     self.busy = false;
+                    self.scanning = false;
                     self.progress.end();
                     self.last_report = Some(result.report.clone());
                 }
@@ -605,9 +799,12 @@ mod tests {
         progress.begin();
         progress.cancel();
         let project = Project::default();
-        let r = scan(project.clone(), vec![(folder.clone(), fp.clone())], &progress, &mut |_| true);
+        let r = scan(project.clone(), vec![(folder.clone(), Some(fp.clone()))], &progress, &mut |_| true);
         assert_eq!(r.added, 0);
-        assert_eq!(r.confirmed, vec![(folder, fp)], "remembered once applied, so the next check does not start it again");
+        assert_eq!(r.confirmed, vec![(folder.clone(), fp.clone())], "remembered once applied, so the next check does not start it again");
+        // The same for a folder never scanned (no fingerprint from the check).
+        let r = scan(project, vec![(folder.clone(), None)], &progress, &mut |_| true);
+        assert_eq!(r.confirmed, vec![(folder, fp)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -620,11 +817,13 @@ mod tests {
         let progress = Progress::default();
         progress.begin();
         let mut replies: Vec<Reply> = Vec::new();
-        let finished = scan(project, vec![(folder, fingerprint(dir.path()))], &progress, &mut |r| {
+        let finished = scan(project, vec![(folder, Some(fingerprint(dir.path())))], &progress, &mut |r| {
             if let Reply::Listed(b) = &r {
-                assert!(replies.is_empty(), "the listing comes first");
+                assert!(replies.iter().all(|r| matches!(r, Reply::Listed(_))), "the listing comes first");
                 assert!(b.entries.iter().all(|e| e.content_hash.is_empty() && e.capture.scan_pending), "tiles first: nothing hashed yet");
-                progress.prioritize(&[b.entries[4].id]);
+                if let Some(e) = b.entries.get(4) {
+                    progress.prioritize(&[e.id]);
+                }
             }
             replies.push(r);
             true
@@ -651,12 +850,102 @@ mod tests {
         let progress = Progress::default();
         progress.begin();
         let mut replies: Vec<Reply> = Vec::new();
-        scan(Project::default(), vec![(folder, fingerprint(dir.path()))], &progress, &mut |r| {
+        scan(Project::default(), vec![(folder, Some(fingerprint(dir.path())))], &progress, &mut |r| {
             replies.push(r);
             false
         });
         assert!(matches!(replies.as_slice(), [Reply::Listed(b)] if b.entries.len() == 3), "nothing after the listing");
         assert!(progress.cancelling());
+    }
+
+    fn listed_paths(replies: &[Reply]) -> Vec<PathBuf> {
+        replies.iter().filter_map(|r| if let Reply::Listed(b) = r { Some(b) } else { None }).flat_map(|b| b.entries.iter().map(|e| e.path.clone())).collect()
+    }
+
+    #[test]
+    fn every_folder_is_listed_before_any_file_is_hashed_in_request_order() {
+        let (a, b) = (fake_folder(3), fake_folder(4));
+        let progress = Progress::default();
+        progress.begin();
+        let mut replies: Vec<Reply> = Vec::new();
+        // `b` first (the viewed Source), never scanned; `a` a known project folder that changed.
+        let folders = vec![((b.path().to_owned(), false), None), ((a.path().to_owned(), false), Some(fingerprint(a.path())))];
+        let finished = scan(Project::default(), folders, &progress, &mut |r| {
+            replies.push(r);
+            true
+        });
+        let last_listed = replies.iter().rposition(|r| matches!(r, Reply::Listed(_))).expect("listed");
+        let first_hashed = replies.iter().position(|r| matches!(r, Reply::Hashed(_))).expect("hashed");
+        assert!(last_listed < first_hashed, "both folders are listed before the first hash");
+        let paths = listed_paths(&replies);
+        assert_eq!(paths.len(), 7);
+        assert!(paths[..4].iter().all(|p| p.starts_with(b.path())), "the first folder of the request is listed first");
+        assert_eq!(finished.added, 7);
+        assert_eq!(finished.confirmed.len(), 2, "the folder never scanned is remembered with the listing's fingerprint");
+    }
+
+    #[test]
+    fn a_folder_added_while_hashing_is_listed_before_the_hashing_goes_on() {
+        let (a, b) = (fake_folder(6), fake_folder(2));
+        let mut project = Project::default();
+        project.set_scan_threads(1);
+        let progress = Progress::default();
+        progress.begin();
+        let mut replies: Vec<Reply> = Vec::new();
+        let added = (b.path().to_owned(), false);
+        let finished = scan(project, vec![((a.path().to_owned(), false), None)], &progress, &mut |r| {
+            // A Source gets a folder while the first hashes arrive.
+            if matches!(r, Reply::Hashed(_)) && replies.iter().all(|r| !matches!(r, Reply::Hashed(_))) {
+                progress.push_extra(vec![added.clone()]);
+            }
+            replies.push(r);
+            true
+        });
+        let listed_b = replies.iter().position(|r| matches!(r, Reply::Listed(l) if l.entries.iter().any(|e| e.path.starts_with(b.path())))).expect("b listed");
+        // Hashes already running finish (and are published); everything after them waits for b's listing.
+        let first_metadata_a = replies.iter().position(|r| matches!(r, Reply::Metadata(m) if m.entries.iter().any(|e| e.path.starts_with(a.path())))).expect("a read");
+        assert!(listed_b < first_metadata_a, "b did not wait for the rest of a");
+        let hashed: usize = replies.iter().map(|r| if let Reply::Hashed(h) = r { h.entries.len() } else { 0 }).sum();
+        assert_eq!(hashed, 8, "a is finished after the interruption, b too");
+        assert_eq!(finished.added, 8);
+    }
+
+    #[test]
+    fn the_viewed_source_comes_first_then_sources_then_project_folders() {
+        let f = |name: &str| -> Folder { (PathBuf::from(name), false) };
+        let order = prioritized_folders(Some(f("viewed")), vec![f("s1"), f("viewed"), f("s2")], vec![f("p1"), f("s1"), f("p2")]);
+        assert_eq!(order, [f("viewed"), f("s1"), f("s2"), f("p1"), f("p2")]);
+        assert_eq!(prioritized_folders(None, vec![f("s1")], vec![f("p1")]), [f("s1"), f("p1")]);
+        assert!(same_folders(&order, &[f("p2"), f("p1"), f("s2"), f("s1"), f("viewed")]), "a new order alone is not a new list");
+        assert!(!same_folders(&order, &[f("viewed")]));
+    }
+
+    #[test]
+    fn folders_never_scanned_are_reported_at_once_without_a_walk() {
+        let (a, b) = (fake_folder(1), fake_folder(1));
+        let known = Mutex::new(Known::new());
+        let fa: Folder = (a.path().to_owned(), false);
+        let fb: Folder = (b.path().to_owned(), false);
+        let missing: Folder = (a.path().join("gone"), false);
+        lock(&known).insert(("p".to_owned(), fa.clone()), fingerprint(a.path()));
+        let walked = std::sync::atomic::AtomicUsize::new(0);
+        let supported = |p: &Path| {
+            walked.fetch_add(1, Ordering::Relaxed);
+            rawgraph_io::is_supported(p)
+        };
+        let out = check_folders(&known, "p", vec![fb.clone(), fa.clone(), missing], &supported);
+        assert_eq!(out, vec![(fb.clone(), None)], "only the unknown folder that exists, nothing walked");
+        assert_eq!(walked.load(Ordering::Relaxed), 0);
+        lock(&known).insert(("p".to_owned(), fb.clone()), fingerprint(b.path()));
+        assert!(check_folders(&known, "p", vec![fb, fa], &supported).is_empty(), "all known and unchanged");
+        assert!(walked.load(Ordering::Relaxed) > 0, "known folders are fingerprinted");
+    }
+
+    #[test]
+    fn hashing_keeps_to_two_threads_while_thumbnails_wait() {
+        assert!(may_hash(0, true) && may_hash(1, true));
+        assert!(!may_hash(2, true) && !may_hash(7, true));
+        assert!(may_hash(7, false));
     }
 
     #[test]
