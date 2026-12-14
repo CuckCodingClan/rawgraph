@@ -4,9 +4,8 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
-/// Version of the content statistics maths. Raise it when `content_stats` changes so that stored values
-/// are recomputed once.
-pub const CONTENT_VERSION: u8 = 1;
+pub use crate::content::{AI_CONTENT_VERSION, CONTENT_VERSION};
+use crate::content::{AiContent, ContentStats};
 
 /// A hue below this strength (0..100) is no real hue: the Hue filter key treats it as missing.
 pub const MIN_HUE_STRENGTH: f32 = 10.0;
@@ -113,7 +112,7 @@ pub struct CaptureInfo {
     /// are read again in the background once (#141).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub layout_read: bool,
-    /// Content statistics of the unedited preview (#143, see `content_stats`): mean L* lightness 0..100.
+    /// Content values (#143, see `content`), measured on a neutral small decode of the picture: mean L* lightness 0..100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brightness: Option<f32>,
     /// Mean HSV saturation 0..100.
@@ -141,6 +140,39 @@ pub struct CaptureInfo {
     /// older than [`CONTENT_VERSION`] are computed again in the background once.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub content_read: u8,
+    /// Sharpness 0..100 (focus / motion blur score).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpness: Option<f32>,
+    /// Estimated noise level 0..100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise: Option<f32>,
+    /// Colourfulness 0..100 (Hasler-Suesstrunk, scaled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colourfulness: Option<f32>,
+    /// The three dominant colours, most frequent first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<[[u8; 3]; 3]>,
+    /// Perceptual hash for near-duplicate search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sim_hash: Option<u64>,
+    /// Number of persons found (AI, source picture).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persons: Option<u16>,
+    /// Number of faces found (AI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<u16>,
+    /// Faces with closed eyes (AI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eyes_closed: Option<u16>,
+    /// Share of the picture that is sky, 0..100 (AI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky_share: Option<f32>,
+    /// Mean L* of the main subject (AI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_brightness: Option<f32>,
+    /// Version of the AI content values (0 = never computed).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ai_read: u8,
     /// Library state of the image, filled in by the image provider at lookup time like `path` (never
     /// written to files; it lives in the project's image table): rating 0..=5, flag 0 none / 1 pick /
     /// 2 reject, colour label 0 none / 1 red / 2 yellow / 3 green / 4 blue / 5 purple (#141).
@@ -316,11 +348,24 @@ pub enum Measure {
     ClipHigh,
     ClipLow,
     Warmth,
+    Sharpness,
+    Noise,
+    Colourfulness,
+    /// AI: number of persons (source picture).
+    Persons,
+    /// AI: number of faces.
+    Faces,
+    /// AI: share of sky in percent.
+    SkyShare,
+    /// AI: mean L* of the main subject.
+    SubjectBrightness,
+    /// AI: faces with closed eyes.
+    EyesClosed,
 }
 
 impl Measure {
     /// Every key in stored order (`ALL[i] as usize == i`).
-    pub const ALL: [Measure; 36] = [
+    pub const ALL: [Measure; 44] = [
         Measure::Iso,
         Measure::ShutterSeconds,
         Measure::Aperture,
@@ -357,10 +402,18 @@ impl Measure {
         Measure::ClipHigh,
         Measure::ClipLow,
         Measure::Warmth,
+        Measure::Sharpness,
+        Measure::Noise,
+        Measure::Colourfulness,
+        Measure::Persons,
+        Measure::Faces,
+        Measure::SkyShare,
+        Measure::SubjectBrightness,
+        Measure::EyesClosed,
     ];
 
     /// Display labels, indexed like [`Measure::from_index`].
-    pub const LABELS: [&'static str; 36] = [
+    pub const LABELS: [&'static str; 44] = [
         "ISO",
         "Shutter time (s)",
         "Aperture (f)",
@@ -397,11 +450,19 @@ impl Measure {
         "Highlights clipped (%)",
         "Shadows clipped (%)",
         "Warmth",
+        "Sharpness",
+        "Noise",
+        "Colourfulness",
+        "Persons",
+        "Faces",
+        "Sky (%)",
+        "Subject brightness",
+        "Closed eyes (faces)",
     ];
 
     /// The order the dropdown lists the keys in: camera, lens and exposure first, then time, library,
     /// file and technical keys, then the content group.
-    pub const DISPLAY_ORDER: [Measure; 36] = [
+    pub const DISPLAY_ORDER: [Measure; 44] = [
         Measure::Camera,
         Measure::Lens,
         Measure::FocalLength,
@@ -438,6 +499,14 @@ impl Measure {
         Measure::ClipHigh,
         Measure::ClipLow,
         Measure::Warmth,
+        Measure::Sharpness,
+        Measure::Noise,
+        Measure::Colourfulness,
+        Measure::Persons,
+        Measure::Faces,
+        Measure::SkyShare,
+        Measure::SubjectBrightness,
+        Measure::EyesClosed,
     ];
 
     pub fn from_index(i: usize) -> Option<Measure> {
@@ -467,7 +536,15 @@ impl Measure {
             | Measure::Contrast
             | Measure::ClipHigh
             | Measure::ClipLow
-            | Measure::Warmth => KeyKind::Number,
+            | Measure::Warmth
+            | Measure::Sharpness
+            | Measure::Noise
+            | Measure::Colourfulness
+            | Measure::Persons
+            | Measure::Faces
+            | Measure::SkyShare
+            | Measure::SubjectBrightness
+            | Measure::EyesClosed => KeyKind::Number,
             Measure::Hue => KeyKind::Hue,
             Measure::Keyword | Measure::Camera | Measure::Lens | Measure::FileName | Measure::Folder | Measure::BodySerial | Measure::LensSerial => KeyKind::Text,
             Measure::CaptureTime => KeyKind::DateTime,
@@ -496,8 +573,8 @@ fn file_name_of(path: &str) -> Option<&str> {
 }
 
 impl CaptureInfo {
-    /// Stores the content statistics and marks them as computed by this version of the maths.
-    pub fn set_content(&mut self, s: &crate::content_stats::ContentStats) {
+    /// Stores the content values and marks them as computed by this version of the maths.
+    pub fn set_content(&mut self, s: &ContentStats) {
         self.brightness = Some(s.brightness);
         self.saturation = Some(s.saturation);
         self.hue = Some(s.hue);
@@ -506,15 +583,52 @@ impl CaptureInfo {
         self.clip_high = Some(s.clip_high);
         self.clip_low = Some(s.clip_low);
         self.warmth = Some(s.warmth);
+        self.sharpness = Some(s.sharpness);
+        self.noise = Some(s.noise);
+        self.colourfulness = Some(s.colourfulness);
+        self.palette = Some(s.palette);
+        self.sim_hash = Some(s.sim_hash);
         self.content_read = CONTENT_VERSION;
     }
 
-    /// The content statistics have to be computed (again): never computed, or by older maths.
+    /// Stores the AI values and marks them as computed by this version.
+    pub fn set_ai_content(&mut self, a: &AiContent) {
+        self.persons = Some(a.persons);
+        self.faces = Some(a.faces);
+        self.eyes_closed = Some(a.eyes_closed);
+        self.sky_share = Some(a.sky_share);
+        self.subject_brightness = Some(a.subject_brightness);
+        self.ai_read = AI_CONTENT_VERSION;
+    }
+
+    /// The stored content values, `None` while they were never computed.
+    pub fn content(&self) -> Option<ContentStats> {
+        if self.content_read == 0 {
+            return None;
+        }
+        Some(ContentStats {
+            brightness: self.brightness.unwrap_or_default(),
+            saturation: self.saturation.unwrap_or_default(),
+            hue: self.hue.unwrap_or_default(),
+            hue_strength: self.hue_strength.unwrap_or_default(),
+            contrast: self.contrast.unwrap_or_default(),
+            clip_high: self.clip_high.unwrap_or_default(),
+            clip_low: self.clip_low.unwrap_or_default(),
+            warmth: self.warmth.unwrap_or_default(),
+            sharpness: self.sharpness.unwrap_or_default(),
+            noise: self.noise.unwrap_or_default(),
+            colourfulness: self.colourfulness.unwrap_or_default(),
+            palette: self.palette.unwrap_or_default(),
+            sim_hash: self.sim_hash.unwrap_or_default(),
+        })
+    }
+
+    /// The content values have to be computed (again): never computed, or by older maths.
     pub fn needs_content(&self) -> bool {
         self.content_read < CONTENT_VERSION
     }
 
-    /// Takes over the content statistics of `old` when they are newer than this record's (a metadata
+    /// Takes over the content and AI values of `old` when they are newer than this record's (a metadata
     /// read replaces the whole capture, but knows nothing about the picture's content).
     pub fn keep_content_of(&mut self, old: &CaptureInfo) {
         if old.content_read > self.content_read {
@@ -526,7 +640,20 @@ impl CaptureInfo {
             self.clip_high = old.clip_high;
             self.clip_low = old.clip_low;
             self.warmth = old.warmth;
+            self.sharpness = old.sharpness;
+            self.noise = old.noise;
+            self.colourfulness = old.colourfulness;
+            self.palette = old.palette;
+            self.sim_hash = old.sim_hash;
             self.content_read = old.content_read;
+        }
+        if old.ai_read > self.ai_read {
+            self.persons = old.persons;
+            self.faces = old.faces;
+            self.eyes_closed = old.eyes_closed;
+            self.sky_share = old.sky_share;
+            self.subject_brightness = old.subject_brightness;
+            self.ai_read = old.ai_read;
         }
     }
 
@@ -552,6 +679,14 @@ impl CaptureInfo {
             Measure::ClipHigh => self.clip_high,
             Measure::ClipLow => self.clip_low,
             Measure::Warmth => self.warmth,
+            Measure::Sharpness => self.sharpness,
+            Measure::Noise => self.noise,
+            Measure::Colourfulness => self.colourfulness,
+            Measure::Persons => self.persons.map(f32::from),
+            Measure::Faces => self.faces.map(f32::from),
+            Measure::SkyShare => self.sky_share,
+            Measure::SubjectBrightness => self.subject_brightness,
+            Measure::EyesClosed => self.eyes_closed.map(f32::from),
         }
     }
 
@@ -603,7 +738,15 @@ impl CaptureInfo {
             | Measure::Contrast
             | Measure::ClipHigh
             | Measure::ClipLow
-            | Measure::Warmth => self.measure(m).map(KeyValue::Num),
+            | Measure::Warmth
+            | Measure::Sharpness
+            | Measure::Noise
+            | Measure::Colourfulness
+            | Measure::Persons
+            | Measure::Faces
+            | Measure::SkyShare
+            | Measure::SubjectBrightness
+            | Measure::EyesClosed => self.measure(m).map(KeyValue::Num),
             Measure::Keyword => None,
             Measure::Camera => self.camera_name().map(|s| KeyValue::Text(Cow::Owned(s))),
             Measure::Lens => text(self.lens.as_deref().filter(|s| !s.trim().is_empty())),
@@ -867,20 +1010,41 @@ mod tests {
         assert_eq!((old.brightness, old.hue, old.warmth), (None, None, None));
         assert!(!serde_json::to_string(&CaptureInfo::default()).unwrap().contains("content_read"));
         let mut c = CaptureInfo::default();
-        let s = crate::content_stats::ContentStats { brightness: 40.0, saturation: 30.0, hue: 28.0, hue_strength: 60.0, contrast: 50.0, clip_high: 1.5, clip_low: 0.5, warmth: 12.0 };
+        let s = ContentStats { brightness: 40.0, saturation: 30.0, hue: 28.0, hue_strength: 60.0, contrast: 50.0, clip_high: 1.5, clip_low: 0.5, warmth: 12.0, sharpness: 70.0, noise: 5.0, colourfulness: 33.0, palette: [[1, 2, 3], [4, 5, 6], [7, 8, 9]], sim_hash: 0xDEAD_BEEF };
         c.set_content(&s);
         assert_eq!(c.content_read, CONTENT_VERSION);
         assert!(!c.needs_content());
         let back: CaptureInfo = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(back, c);
         assert_eq!(back.measure(Measure::Brightness), Some(40.0));
+        assert_eq!(back.content(), Some(s));
+        assert_eq!(CaptureInfo::default().content(), None);
+    }
+
+    #[test]
+    fn ai_values_round_trip_and_survive_a_metadata_read() {
+        let mut c = CaptureInfo::default();
+        c.set_ai_content(&AiContent { persons: 2, faces: 3, eyes_closed: 1, sky_share: 40.0, subject_brightness: 55.0 });
+        assert_eq!(c.ai_read, AI_CONTENT_VERSION);
+        assert_eq!((c.measure(Measure::Persons), c.measure(Measure::Faces), c.measure(Measure::EyesClosed)), (Some(2.0), Some(3.0), Some(1.0)));
+        assert_eq!((c.measure(Measure::SkyShare), c.measure(Measure::SubjectBrightness)), (Some(40.0), Some(55.0)));
+        let back: CaptureInfo = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+        let mut fresh = CaptureInfo::default();
+        fresh.keep_content_of(&c);
+        assert_eq!((fresh.persons, fresh.ai_read, fresh.content_read), (Some(2), AI_CONTENT_VERSION, 0));
     }
 
     #[test]
     fn content_measures_are_appended_and_keep_old_indices() {
         assert_eq!(Measure::Gps as usize, 27);
-        let new = [Measure::Brightness, Measure::Saturation, Measure::Hue, Measure::HueStrength, Measure::Contrast, Measure::ClipHigh, Measure::ClipLow, Measure::Warmth];
-        assert_eq!(new.map(|m| m as usize), [28, 29, 30, 31, 32, 33, 34, 35]);
+        let new = [
+            Measure::Brightness, Measure::Saturation, Measure::Hue, Measure::HueStrength, Measure::Contrast, Measure::ClipHigh, Measure::ClipLow, Measure::Warmth,
+            Measure::Sharpness, Measure::Noise, Measure::Colourfulness, Measure::Persons, Measure::Faces, Measure::SkyShare, Measure::SubjectBrightness, Measure::EyesClosed,
+        ];
+        assert_eq!(new.map(|m| m as usize), [28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);
+        assert_eq!(Measure::EyesClosed.label(), "Closed eyes (faces)");
+        assert_eq!(Measure::SkyShare.label(), "Sky (%)");
         assert_eq!(Measure::Hue.label(), "Hue (deg)");
         assert_eq!(Measure::Warmth.label(), "Warmth");
         assert_eq!(Measure::Hue.kind(), KeyKind::Hue);

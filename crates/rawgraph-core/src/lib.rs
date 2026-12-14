@@ -7,7 +7,7 @@
 //! scopes in `rawgraph-scopes`.
 
 pub mod capture;
-pub mod content_stats;
+pub mod content;
 pub mod color;
 pub mod develop;
 pub mod export;
@@ -37,7 +37,7 @@ mod time_fix_tests;
 mod pano_tests;
 
 pub use capture::{normalize_path, path_in_folder, CaptureInfo, KeyKind, KeyValue, Measure, CONTENT_VERSION, MIN_HUE_STRENGTH};
-pub use content_stats::{content_stats, ContentStats};
+pub use content::{analyse, lightness_of, AiContent, ContentStats, Small, AI_CONTENT_VERSION};
 pub use color::{OutputSpace, Transfer, OUTPUT_SPACES};
 pub use develop::{develop_settings, wb_target, DevelopSettings};
 pub use graph::WB_PRESETS;
