@@ -39,7 +39,7 @@ export global Theme {
 export struct ProjectRow { id: string, name: string, meta: string, active: bool, selected: bool, has-thumb: bool, thumb: image }
 // id: ImageId (project images are numbered from 1, so it fits an int). rating 0..5, flag -1 reject / 0 / 1 pick,
 // label 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
-export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool, id: int, rating: int, flag: int, label: int, missing: bool, pickable: bool, excluded: bool }
+export struct GalleryItem { thumb: image, has-thumb: bool, name: string, selected: bool, id: int, rating: int, flag: int, label: int, missing: bool, pickable: bool, excluded: bool, group: int }
 // Node graph canvas (screen-space, built by graph_view.rs). role: 0 normal, 1 source, 2 sink, 3 group.
 // A parameter row of a box: label left, value right (`own`: the shown image's own value, warm colour).
 export struct GRow { label: string, value: string, own: bool }

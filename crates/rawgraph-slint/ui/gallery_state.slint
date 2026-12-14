@@ -23,6 +23,12 @@ export global GalleryState {
     in property <int> selected-count: 1;
     // View > Show missing files only.
     in property <bool> missing-only;
+    // "Show similar" banner text ("Similar to IMG_1234 (14)"; empty = no similarity restriction) and the
+    // "Best of each group" toggle.
+    in property <string> similar-text;
+    in property <bool> best-of;
+    callback clear-similar();
+    callback toggle-best-of();
     // Whether any filter (not the sort) is set: enables "Clear filters".
     in property <bool> filters-active;
     // Keyword filter.

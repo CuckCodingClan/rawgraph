@@ -170,11 +170,13 @@ pub struct App {
     /// Pin viewer (`viewed_node` of the egui app): the node / image the viewer keeps while the selection
     /// changes; the renderer follows `viewer::publish`ed copies of it (session only).
     pub pin: crate::viewer::Pin,
+    /// Group size per image that heads a burst / near-duplicate group in the gallery (tile badge, #143).
+    pub group_badges: std::collections::HashMap<ImageId, usize>,
 }
 
 impl App {
     pub fn new(library: Library) -> Self {
-        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None, pin: Default::default() }
+        Self { library, project: None, name: String::new(), image: None, sel: Default::default(), node: None, live: LiveSave::default(), dirty: false, resume_dirty: false, token: 0, gesture: false, status: String::new(), view: View::default(), collection: None, groups: Default::default(), last_save: None, queries: RefCell::new(None), baseline: None, auto_keyframe: None, pin: Default::default(), group_badges: Default::default() }
     }
 
     /// True while the members of the viewer's node are not known yet (a node was just selected and
@@ -185,8 +187,13 @@ impl App {
 
     /// Images of the open project that pass the gallery filter, in the gallery's sort order.
     pub fn visible(&self) -> Vec<ImageId> {
-        let ids = self.visible_raw();
-        self.resorted_by_corrected_time(ids)
+        self.visible_grouped().0
+    }
+
+    /// [`App::visible`] plus the burst / near-duplicate grouping of the listed images (tile badges, #143).
+    pub fn visible_grouped(&self) -> (Vec<ImageId>, crate::similar_groups::Grouping) {
+        let (ids, grouping) = self.visible_raw();
+        (self.resorted_by_corrected_time(ids), grouping)
     }
 
     /// Gallery sort by capture date behind a Metadata node that corrects times: the corrected time orders
@@ -195,7 +202,7 @@ impl App {
     fn resorted_by_corrected_time(&self, ids: Vec<ImageId>) -> Vec<ImageId> {
         use rawgraph_project::SortKey;
         let (Some(p), Some(node)) = (self.project.as_ref(), self.node) else { return ids };
-        if self.view.sort_key() != SortKey::CaptureDate || ids.len() < 2 {
+        if self.view.sort_key() != SortKey::CaptureDate || ids.len() < 2 || self.view.similar.is_some() {
             return ids;
         }
         let caps = self.captures_at(Some(node), &ids);
@@ -224,17 +231,17 @@ impl App {
         keyed.into_iter().map(|k| k.2).collect()
     }
 
-    fn visible_raw(&self) -> Vec<ImageId> {
-        let Some(p) = self.project.as_ref() else { return Vec::new() };
-        let Some(members) = self.collection.as_ref().filter(|(node, _)| Some(*node) == self.node).map(|(_, members)| members) else { return Vec::new() };
+    fn visible_raw(&self) -> (Vec<ImageId>, crate::similar_groups::Grouping) {
+        let Some(p) = self.project.as_ref() else { return Default::default() };
+        let Some(members) = self.collection.as_ref().filter(|(node, _)| Some(*node) == self.node).map(|(_, members)| members) else { return Default::default() };
         // With a Source selected, the images left out of it stay listed (dimmed, empty tick box) so they
         // can be taken back in; nodes downstream don't get them (#125).
         if self.source_has_picks() {
             let mut all = members.clone();
             all.extend(self.excluded_ids());
-            return self.view.select(p, &all);
+            return self.view.select_grouped(p, &all);
         }
-        self.view.select(p, members)
+        self.view.select_grouped(p, members)
     }
 
     /// The images edits and the keyword panel work on: the Ctrl/Shift selection while the viewed

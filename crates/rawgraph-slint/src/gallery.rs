@@ -11,6 +11,8 @@ use rawgraph_core::keywords::{keyword_depth, keyword_key, keyword_leaf, keywords
 use rawgraph_core::{CaptureInfo, ImageId};
 use rawgraph_project::{natural_cmp, ColorLabel, Filter, Flag, KeywordCount, KeywordMatch, Project, SortKey};
 
+use crate::similar_groups::{self, Grouping, SimilarTo};
+
 /// Slint `Key` characters (private use area) as delivered in `KeyEvent.text`.
 pub const KEY_LEFT: &str = "\u{F702}";
 pub const KEY_RIGHT: &str = "\u{F703}";
@@ -196,6 +198,10 @@ pub struct View {
     /// ISO bounds as typed; empty or not a number = no bound.
     pub iso_min: String,
     pub iso_max: String,
+    /// "Show similar" (#143): only images close to this one, closest first (replaces the sort while set).
+    pub similar: Option<SimilarTo>,
+    /// "Best of each group" (#143): of every burst / near-duplicate group only the best image is listed.
+    pub best_of: bool,
 }
 
 /// A typed ISO bound: a finite number >= 0, else no bound.
@@ -248,6 +254,18 @@ impl View {
 
     /// The images of `members` that pass the filters, in sort order.
     pub fn select(&self, p: &Project, members: &HashSet<ImageId>) -> Vec<ImageId> {
+        self.select_inner(p, members, false).0
+    }
+
+    /// [`View::select`] plus the burst / near-duplicate grouping of the listed images (for the tile badges).
+    /// Order of the steps: filters, Timeline range, sort, "Show similar" (re-orders by distance), grouping,
+    /// "Best of each group" (drops the other images of every group). The grouping covers the list before
+    /// the last step, so a survivor still knows the size of its group.
+    pub fn select_grouped(&self, p: &Project, members: &HashSet<ImageId>) -> (Vec<ImageId>, Grouping) {
+        self.select_inner(p, members, true)
+    }
+
+    fn select_inner(&self, p: &Project, members: &HashSet<ImageId>, want_groups: bool) -> (Vec<ImageId>, Grouping) {
         let mut ids = p.filter(&self.filter());
         ids.retain(|id| members.contains(id));
         if let Some(label) = self.label_filter() {
@@ -259,15 +277,26 @@ impl View {
         if let Some(keep) = &self.ids {
             ids.retain(|id| keep.contains(id));
         }
-        match self.content_key() {
+        let mut ids = match self.content_key() {
             Some(key) => sort_content(p, &ids, key, self.descending, Instant::now()),
             None => p.sorted(&ids, self.sort_key(), self.descending),
+        };
+        if let Some(s) = &self.similar {
+            let candidates: Vec<(ImageId, Option<u64>)> = ids.iter().map(|id| (*id, p.image(*id).and_then(|e| e.capture.sim_hash))).collect();
+            ids = similar_groups::similar_order(&ids, &similar_groups::similar_to(s.hash, &candidates));
         }
+        let grouping = if want_groups || self.best_of { similar_groups::analyse(&similar_groups::shots(p, &ids), self.best_of) } else { Grouping::default() };
+        if self.best_of {
+            ids.retain(|id| !grouping.rejected.contains(id));
+        }
+        (ids, grouping)
     }
 
     /// A filter other than the sort is set (enables "Clear filters").
     pub fn is_active(&self) -> bool {
-        self.min_rating > 0
+        self.similar.is_some()
+            || self.best_of
+            || self.min_rating > 0
             || self.flag != 0
             || self.label != 0
             || self.flash != 0
@@ -521,6 +550,8 @@ pub enum MenuAction {
     Locate,
     RelinkFolder,
     SetReference,
+    /// 250: "Show similar" to the right-clicked image.
+    ShowSimilar,
     /// 240 / 241: leave the selection out of the selected Source / take it back in.
     ExcludeFromSource,
     IncludeInSource,
@@ -529,6 +560,7 @@ pub enum MenuAction {
 pub fn menu_action(code: i32) -> Option<MenuAction> {
     Some(match code {
         240 => MenuAction::ExcludeFromSource,
+        250 => MenuAction::ShowSimilar,
         241 => MenuAction::IncludeInSource,
         100..=105 => MenuAction::Command(Command::Rating((code - 100) as u8)),
         110 => MenuAction::Command(Command::Flag(Flag::Pick)),
@@ -798,6 +830,31 @@ mod tests {
         p.image_mut(ImageId(2)).unwrap().capture.noise = Some(1.0);
         assert_eq!(order(&p, t0 + Duration::from_secs(1)), [ImageId(1), ImageId(2)]);
         assert_eq!(order(&p, t0 + CONTENT_RESORT), [ImageId(2), ImageId(1)]);
+    fn show_similar_lists_close_images_nearest_first_and_best_of_thins_groups() {
+        let mut p = project_with(5);
+        let hashes = [0u64, 0b1, u64::MAX, 0b11, 0];
+        for (i, h) in hashes.iter().enumerate() {
+            let c = &mut p.image_mut(ImageId(i as u64 + 1)).unwrap().capture;
+            c.sim_hash = Some(*h);
+            c.captured_unix_ms = Some(i as i64 * 3_600_000);
+        }
+        p.image_mut(ImageId(1)).unwrap().capture.sharpness = Some(10.0);
+        p.image_mut(ImageId(2)).unwrap().capture.sharpness = Some(50.0);
+        p.image_mut(ImageId(5)).unwrap().capture.sharpness = Some(30.0);
+        p.image_mut(ImageId(5)).unwrap().capture.eyes_closed = Some(1);
+        let members = all(&p);
+        let similar = SimilarTo { hash: 0, stem: "img1".into() };
+        let v = View { similar: Some(similar), ..View::default() };
+        assert_eq!(v.select(&p, &members), ids(&[1, 5, 2, 4]), "distance 0 (name order), 1, 2; the far image 3 is out");
+        assert!(v.is_active());
+        assert_eq!(v.cleared().similar, None);
+        // Best of each group: 1, 2, 4, 5 are one near-duplicate group (3 stands alone); 5 has a closed eye, 2 is the sharpest.
+        let (rows, grouping) = View { best_of: true, ..View::default() }.select_grouped(&p, &members);
+        assert_eq!(rows, ids(&[2, 3]));
+        assert_eq!(grouping.members[&ImageId(2)], (0, 4), "the survivor keeps the size of its group");
+        let (all_rows, g) = View::default().select_grouped(&p, &members);
+        assert_eq!(all_rows, ids(&[1, 2, 3, 4, 5]));
+        assert_eq!(similar_groups::badges(&all_rows, &g).into_iter().collect::<Vec<_>>(), vec![(ImageId(1), 4)]);
     }
 
     #[test]
@@ -832,7 +889,7 @@ mod tests {
 
     #[test]
     fn clear_filters_keeps_only_the_sort() {
-        let v = View { min_rating: 2, flag: 1, label: 3, flash: 2, sort: 3, descending: true, keywords: vec!["a".into()], keyword_all: true, no_keywords: false, missing_only: true, ids: None, text: "img".into(), iso_min: "100".into(), iso_max: "800".into() };
+        let v = View { min_rating: 2, flag: 1, label: 3, flash: 2, sort: 3, descending: true, keywords: vec!["a".into()], keyword_all: true, no_keywords: false, missing_only: true, ids: None, text: "img".into(), iso_min: "100".into(), iso_max: "800".into(), similar: Some(SimilarTo { hash: 0, stem: "a".into() }), best_of: true };
         assert!(v.is_active());
         let c = v.cleared();
         assert_eq!(c, View { sort: 3, descending: true, ..View::default() });
@@ -874,6 +931,7 @@ mod tests {
         assert_eq!((menu_action(200), menu_action(210)), (Some(MenuAction::Reveal), Some(MenuAction::Remove)));
         assert_eq!((menu_action(220), menu_action(221)), (Some(MenuAction::Locate), Some(MenuAction::RelinkFolder)));
         assert_eq!((menu_action(106), menu_action(126), menu_action(0), menu_action(-1)), (None, None, None, None));
+        assert_eq!(menu_action(250), Some(MenuAction::ShowSimilar));
     }
 
     #[test]
