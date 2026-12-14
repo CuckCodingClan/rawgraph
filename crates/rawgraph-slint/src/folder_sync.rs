@@ -9,23 +9,30 @@
 //!    The entries (hash and metadata still pending) are streamed while a folder is read, in small
 //!    batches (`Reply::Listed`, 200 files or 100 ms) and merged into the live project, so the count,
 //!    tiles and the viewer work within a fraction of a second, even for a folder on a network drive;
-//!    b. then, folder by folder, hashing in visible-first order (`Progress::prioritize`), results
+//!    b. the capture data of every listed file never read, from the file header only (#145,
+//!    `rawgraph_io::read_header_capture`, many reads in flight, visible-first, streamed as
+//!    `Reply::Metadata`), for all listed folders before any of them is hashed, because the timeline
+//!    and sorting wait for it;
+//!    c. then, folder by folder, hashing in visible-first order (`Progress::prioritize`), results
 //!    streamed in small batches (`Reply::Hashed`; renamed files are relinked there). The hash threads
 //!    run at low priority, and only two of them while gallery thumbnails are waiting;
-//!    c. deferred capture metadata, streamed the same way (`Reply::Metadata`);
-//!    d. `Reply::Finished` with the folders that may be remembered as scanned.
+//!    d. once every folder is hashed, the full metadata read (white balance, size, camera angles) of
+//!    every file that needs it, header-read ones included, on two low-priority threads
+//!    (`Reply::Metadata`). A folder added meanwhile (a new Source) interrupts b to d: it is listed
+//!    and its capture data read before the work goes on;
+//!    e. `Reply::Finished` with the folders that may be remembered as scanned.
 //!
 //! The UI merges every batch with `Project::merge_scanned` / `merge_capture` (edits made
 //! meanwhile are kept).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use rawgraph_core::ImageId;
-use rawgraph_project::staged::{BatchRule, CatalogScan, HashQueue, Listing};
+use rawgraph_core::{CaptureInfo, ImageId};
+use rawgraph_project::staged::{needs_metadata, BatchRule, CatalogScan, HashQueue, Listing};
 use rawgraph_project::{fingerprint_folder, FolderFingerprint, ImageEntry, Project};
 
 pub type Folder = (PathBuf, bool);
@@ -37,6 +44,42 @@ pub type ToScan = (Folder, Option<FolderFingerprint>);
 const BATCH: Duration = Duration::from_millis(150);
 /// Metadata and hash-only changes mark the project dirty (and refresh the filters) at most this often.
 const DIRTY_EVERY: Duration = Duration::from_secs(2);
+/// Header reads in flight (#145). Each read is a few hundred kilobytes and mostly waits for the network,
+/// so a network drive gets more of them than a local disk.
+const HEADER_THREADS_NETWORK: usize = 8;
+const HEADER_THREADS_LOCAL: usize = 4;
+/// Full metadata reads (the RAW decoder) after the header pass, at low priority.
+const FULL_THREADS: usize = 2;
+
+/// What the running scan is doing (status bar).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Hashing (and listing, see `Progress::listing`).
+    Indexing,
+    /// Capture data from the file headers.
+    Capture,
+    /// The full metadata read.
+    Details,
+}
+
+impl Stage {
+    /// Status bar text in front of the counts.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Stage::Indexing => "Indexing",
+            Stage::Capture => "Reading capture data",
+            Stage::Details => "Reading metadata",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Stage::Capture,
+            2 => Stage::Details,
+            _ => Stage::Indexing,
+        }
+    }
+}
 /// Hash threads allowed while gallery thumbnails wait for a decode (both read the same disk).
 const HASH_THREADS_BESIDE_THUMBS: usize = 2;
 
@@ -181,6 +224,8 @@ pub struct Progress {
     folder: Mutex<String>,
     /// (version, images) the UI wants hashed first (the gallery's visible rows, the viewed image).
     wanted: Mutex<(u64, Vec<ImageId>)>,
+    /// `Stage` as a number: what `done` / `total` count.
+    stage: AtomicU8,
     /// Gallery thumbnails wait for a decode: hashing keeps to two threads (UI thread, every tick).
     thumbs_waiting: AtomicBool,
     /// Folders the user added while the scan runs (a new Source): listed before the hashing goes on.
@@ -196,10 +241,22 @@ impl Progress {
         self.cancel.store(false, Ordering::Relaxed);
         self.listing.store(true, Ordering::Relaxed);
         self.listed.store(0, Ordering::Relaxed);
+        self.stage.store(0, Ordering::Relaxed);
         *lock(&self.wanted) = (0, Vec::new());
         lock(&self.extra).clear();
         self.has_extra.store(false, Ordering::Relaxed);
         self.active.store(true, Ordering::Relaxed);
+    }
+
+    /// The counts are about `stage` now (the listing is over: the status bar shows the counts).
+    fn set_stage(&self, stage: Stage) {
+        self.listing.store(false, Ordering::Relaxed);
+        self.stage.store(stage as u8, Ordering::Relaxed);
+    }
+
+    /// What the counts of [`Progress::snapshot`] are about.
+    pub fn stage(&self) -> Stage {
+        Stage::from_u8(self.stage.load(Ordering::Relaxed))
     }
 
     /// Whether gallery thumbnails are waiting for a decode (UI thread, every tick).
@@ -253,11 +310,17 @@ impl Progress {
     }
 
     fn start_indexing(&self) {
-        self.listing.store(false, Ordering::Relaxed);
+        self.set_stage(Stage::Indexing);
     }
 
     fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// The running stage should stop after the files in progress: a cancel, or folders added
+    /// meanwhile wait to be listed (their unfinished jobs are kept and go on afterwards).
+    fn should_stop(&self) -> bool {
+        self.is_cancelled() || self.extra_waiting()
     }
 
     /// `(files done, files in total)` while a scan runs; the total is 0 until the folder is listed.
@@ -314,19 +377,152 @@ fn due(last: Option<Instant>) -> bool {
     last.is_none_or(|t| t.elapsed() >= BATCH)
 }
 
-/// Phases 2 and 3 of one listed folder: hashes (visible-first, several low-priority threads, two while
-/// gallery thumbnails wait), then the capture metadata of the files that need it. Returns `(done, total)`
-/// of this folder. Stops early (unfinished jobs stay in `scan`) when the scan is cancelled or folders
-/// added meanwhile are waiting to be listed; `finished` tells.
+/// Capture data from the file header, the full read where the header reader has nothing (other
+/// containers, damaged headers); `None` when neither can read the file.
+fn header_or_full(path: &Path) -> Option<CaptureInfo> {
+    rawgraph_io::read_header_capture(path).or_else(|_| rawgraph_io::read_capture_info(path)).ok()
+}
+
+fn full_read(path: &Path) -> Option<CaptureInfo> {
+    rawgraph_io::read_capture_info(path).ok()
+}
+
+/// How one metadata pass runs: threads, their priority and the reader.
+struct Pass<'a> {
+    threads: usize,
+    low_priority: bool,
+    read: &'a (dyn Fn(&Path) -> Option<CaptureInfo> + Sync),
+}
+
+/// Reads the capture data of `jobs` on `pass.threads` threads in visible-first order (the UI's wanted
+/// list, re-read before every file), merges each result with `Project::finish_capture` (content
+/// values and library state are kept) and streams the entries in batches (`BATCH`).
+/// Stops after the files in progress on a cancel or when folders added meanwhile wait to be listed (the
+/// files not reached keep their pending state). Returns how many results arrived.
+fn read_captures(project: &mut Project, jobs: &[(ImageId, PathBuf)], pass: &Pass, progress: &Progress, uuid: &str, send: &mut dyn FnMut(Reply) -> bool) -> usize {
+    let total = jobs.len();
+    let mut done = 0usize;
+    progress.set(0, total);
+    if total == 0 {
+        return 0;
+    }
+    let ids: Vec<ImageId> = jobs.iter().map(|j| j.0).collect();
+    let shared = Mutex::new((HashQueue::for_ids(&ids), 0u64));
+    let threads = pass.threads.clamp(1, 16).min(total);
+    let (tx, rx) = mpsc::channel::<(usize, Option<CaptureInfo>)>();
+    let mut batch: Vec<ImageEntry> = Vec::new();
+    let mut last: Option<Instant> = None;
+    let (read, low) = (pass.read, pass.low_priority);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            let tx = tx.clone();
+            let shared = &shared;
+            s.spawn(move || {
+                if low {
+                    crate::idle_preview::lower_priority();
+                }
+                loop {
+                    if progress.should_stop() {
+                        break;
+                    }
+                    let next = {
+                        let mut guard = lock(shared);
+                        if let Some((version, wanted)) = progress.wanted_since(guard.1) {
+                            guard.1 = version;
+                            guard.0.prioritize(&wanted);
+                        }
+                        guard.0.take()
+                    };
+                    let Some(i) = next else { break };
+                    let Some((_, path)) = jobs.get(i) else { break };
+                    if tx.send((i, read(path))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for (i, result) in rx {
+            done += 1;
+            if let Some(entry) = jobs.get(i).and_then(|(id, _)| project.finish_capture(*id, result)) {
+                batch.push(entry);
+            }
+            progress.set(done, total);
+            if due(last) && !batch.is_empty() {
+                publish(send, progress, uuid, &mut batch, true);
+                last = Some(Instant::now());
+            }
+        }
+    });
+    publish(send, progress, uuid, &mut batch, true);
+    done
+}
+
+/// `ids` (in order, each once) with their paths, keeping only those `keep` accepts.
+fn metadata_jobs(project: &Project, ids: impl IntoIterator<Item = ImageId>, keep: impl Fn(&CaptureInfo) -> bool) -> Vec<(ImageId, PathBuf)> {
+    let mut seen = HashSet::new();
+    ids.into_iter()
+        .filter(|id| seen.insert(*id))
+        .filter_map(|id| project.image(id).filter(|e| keep(&e.capture)).map(|e| (id, e.path.clone())))
+        .collect()
+}
+
+/// Header reads in flight for these files: more on a network drive (latency-bound), fewer locally.
+fn header_threads(jobs: &[(ImageId, PathBuf)]) -> usize {
+    let network = jobs.first().is_some_and(|(_, p)| rawgraph_project::on_network_drive(p));
+    if network { HEADER_THREADS_NETWORK } else { HEADER_THREADS_LOCAL }
+}
+
+/// Capture data from the file headers for every file of `ids` never read (`scan_pending`); see the module
+/// documentation (stage b). Files already read are skipped, so running it again after an interruption
+/// only reads what is left.
+fn header_pass(project: &mut Project, ids: impl IntoIterator<Item = ImageId>, progress: &Progress, uuid: &str, send: &mut dyn FnMut(Reply) -> bool) {
+    let jobs = metadata_jobs(project, ids, |c| c.scan_pending);
+    if jobs.is_empty() {
+        return;
+    }
+    progress.set_stage(Stage::Capture);
+    let pass = Pass { threads: header_threads(&jobs), low_priority: false, read: &header_or_full };
+    read_captures(project, &jobs, &pass, progress, uuid, send);
+}
+
+/// The full metadata read (stage d): white balance, developed size, camera angles, maker-note lens names
+/// of every file of `ids` that needs it, header-read ones included, on few low-priority threads (the
+/// viewer, the thumbnails and the content pass keep the cores and the network). Files the header pass
+/// did not reach (relinked or added during the hashing) get their capture data from the header first.
+/// Files not reached because of a stop keep `needs_metadata`, so a second call goes on with them.
+fn details_pass(project: &mut Project, ids: &[ImageId], progress: &Progress, uuid: &str, send: &mut dyn FnMut(Reply) -> bool) {
+    header_pass(project, ids.iter().copied(), progress, uuid, send);
+    if progress.should_stop() {
+        return;
+    }
+    let jobs = metadata_jobs(project, ids.iter().copied(), needs_metadata);
+    if !jobs.is_empty() {
+        progress.set_stage(Stage::Details);
+        let pass = Pass { threads: FULL_THREADS, low_priority: true, read: &full_read };
+        read_captures(project, &jobs, &pass, progress, uuid, send);
+    }
+}
+
+/// The images of `scan` known so far (hash jobs of known files, files waiting for metadata).
+fn known_ids(scan: &CatalogScan) -> impl Iterator<Item = ImageId> + '_ {
+    scan.hashes.iter().filter_map(|j| j.id).chain(scan.metadata.iter().copied())
+}
+
+/// The hashing of one listed folder (stage c): visible-first, several low-priority threads, two while
+/// gallery thumbnails wait. Files that need metadata afterwards collect in `scan.metadata` (stage d runs
+/// once for all folders). Returns `(done, total)` of the hashes of this folder. Stops early (unfinished
+/// jobs stay in `queue`) when the scan is cancelled or folders added meanwhile are waiting to be listed;
+/// `finished` tells.
 fn index(project: &mut Project, scan: &mut CatalogScan, queue: &mut HashQueue, uuid: &str, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool, base: (usize, usize)) -> Indexed {
+    progress.set_stage(Stage::Indexing);
     let jobs = queue.remaining();
-    // One hash and one metadata read per file; corrected once the metadata list is known.
-    let mut total = jobs * 2 + scan.metadata.len();
+    let total = jobs;
     let mut done = 0usize;
     progress.set(base.0, base.1 + total);
     let mut batch: Vec<ImageEntry> = Vec::new();
     let mut last: Option<Instant> = None;
-    let stop = || progress.is_cancelled() || progress.extra_waiting();
+    let stop = || progress.should_stop();
     if jobs > 0 {
         let paths: Vec<PathBuf> = scan.hashes.iter().map(|j| j.path.clone()).collect();
         let shared = Mutex::new((queue, 0u64));
@@ -387,31 +583,7 @@ fn index(project: &mut Project, scan: &mut CatalogScan, queue: &mut HashQueue, u
             return Indexed { done, total, finished: false };
         }
     }
-    if stop() {
-        return Indexed { done, total, finished: false };
-    }
-    let ids = std::mem::take(&mut scan.metadata);
-    total = done + ids.len();
-    let count = ids.len();
-    for (n, id) in ids.iter().copied().enumerate() {
-        if stop() {
-            scan.metadata = ids[n..].to_vec();
-            publish(send, progress, uuid, &mut batch, true);
-            return Indexed { done, total, finished: false };
-        }
-        let Some(path) = project.image(id).map(|e| e.path.clone()) else { continue };
-        let result = rawgraph_io::read_capture_info(&path);
-        if let Some(entry) = project.finish_capture(id, result.ok()) {
-            batch.push(entry);
-        }
-        done += 1;
-        progress.set(base.0 + done, base.1 + total);
-        if n + 1 == count || due(last) {
-            publish(send, progress, uuid, &mut batch, true);
-            last = Some(Instant::now());
-        }
-    }
-    publish(send, progress, uuid, &mut batch, true);
+    // Every hash of the folder ran; its files that need metadata wait in `scan.metadata` (stage d).
     Indexed { done, total, finished: true }
 }
 
@@ -419,7 +591,7 @@ fn index(project: &mut Project, scan: &mut CatalogScan, queue: &mut HashQueue, u
 struct Indexed {
     done: usize,
     total: usize,
-    /// Every hash and metadata job ran (false: cancelled, or stopped for folders to list).
+    /// Every hash job ran (false: cancelled, or stopped for folders to list).
     finished: bool,
 }
 
@@ -432,8 +604,17 @@ fn index_files(mut project: Project, ids: &[ImageId], progress: &Progress, send:
     let mut failed = 0;
     let mut report = LastScan::default();
     if !scan.hashes.is_empty() || !scan.metadata.is_empty() {
-        let mut queue = HashQueue::new(&scan.hashes);
-        index(&mut project, &mut scan, &mut queue, &uuid, progress, send, (0, 0));
+        // The same stages as a folder scan: capture data from the headers, hashes, the full read.
+        let early: Vec<ImageId> = known_ids(&scan).collect();
+        header_pass(&mut project, early, progress, &uuid, send);
+        if !progress.is_cancelled() {
+            let mut queue = HashQueue::new(&scan.hashes);
+            index(&mut project, &mut scan, &mut queue, &uuid, progress, send, (0, 0));
+        }
+        if !progress.is_cancelled() {
+            let ids = std::mem::take(&mut scan.metadata);
+            details_pass(&mut project, &ids, progress, &uuid, send);
+        }
         failed = scan.report.failed.len();
         report.failed = scan.report.failed.clone();
     }
@@ -448,7 +629,9 @@ struct FolderScan {
     fingerprint: Option<FolderFingerprint>,
     scan: CatalogScan,
     queue: HashQueue,
-    /// Every hash and metadata job of the folder ran.
+    /// The capture data of the folder's known files was read from the headers (stage b).
+    headers_read: bool,
+    /// Every hash job of the folder ran.
     indexed: bool,
 }
 
@@ -471,21 +654,25 @@ fn list(project: &mut Project, folder: &Folder, uuid: &str, progress: &Progress,
     project.list_catalog_streaming(&folder.0, folder.1, &rawgraph_io::is_supported, BatchRule::default(), &mut notify, &mut emit)
 }
 
-/// Hash and metadata jobs left in the folders other than `except` (for one progress bar over all).
+/// Hash jobs left in the folders other than `except` (for one progress bar over all).
 fn pending_elsewhere(folders: &[FolderScan], except: usize) -> usize {
-    folders.iter().enumerate().filter(|(i, f)| *i != except && !f.indexed).map(|(_, f)| f.queue.remaining() * 2 + f.scan.metadata.len()).sum()
+    folders.iter().enumerate().filter(|(i, f)| *i != except && !f.indexed).map(|(_, f)| f.queue.remaining()).sum()
 }
 
-/// Phase 1 for every folder of the request (and those added meanwhile), then phase 2 folder by folder.
-/// A folder added while hashing runs (a new Source) is listed as soon as the hash threads stopped.
+/// Phase 1 for every folder of the request (and those added meanwhile), then the capture data from the
+/// file headers of every listed folder, then the hashing folder by folder, then the full metadata read of
+/// all of them. A folder added meanwhile (a new Source) is listed as soon as the running stage stopped;
+/// its capture data is read before the work goes on.
 fn scan(mut project: Project, folders: Vec<ToScan>, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> ScanResult {
     let uuid = project.uuid().to_owned();
     let mut todo: std::collections::VecDeque<ToScan> = folders.into();
     let mut scans: Vec<FolderScan> = Vec::new();
     // Folders not listed because of a cancel: they count as seen, or the next check would start them again.
     let mut skipped: Vec<(Folder, FolderFingerprint)> = Vec::new();
-    // Files of the folders indexed so far, so one bar covers all folders of the request.
+    // Files of the folders hashed so far, so one bar covers all folders of the request.
     let (mut done_before, mut total_before) = (0usize, 0usize);
+    // Files of every hashed folder that need the full read (stage d, once for all folders).
+    let mut details: Vec<ImageId> = Vec::new();
     loop {
         for extra in progress.take_extra() {
             if !scans.iter().any(|f| f.folder == extra) && !todo.iter().any(|t| t.0 == extra) {
@@ -502,25 +689,44 @@ fn scan(mut project: Project, folders: Vec<ToScan>, progress: &Progress, send: &
             let scan = list(&mut project, &folder, &uuid, progress, &mut *send);
             let fingerprint = fp.or_else(|| scan.listed.clone());
             let queue = HashQueue::new(&scan.hashes);
-            scans.push(FolderScan { folder, fingerprint, indexed: scan.report.cancelled, scan, queue });
+            let cancelled = scan.report.cancelled;
+            scans.push(FolderScan { folder, fingerprint, headers_read: cancelled, indexed: cancelled, scan, queue });
         }
         if progress.is_cancelled() {
             break;
         }
         progress.start_indexing();
-        let Some(i) = scans.iter().position(|f| !f.indexed) else {
-            if progress.extra_waiting() {
-                continue;
-            }
-            break;
-        };
-        let others = pending_elsewhere(&scans, i);
-        let f = &mut scans[i];
-        let r = index(&mut project, &mut f.scan, &mut f.queue, &uuid, progress, &mut *send, (done_before, total_before + others));
-        done_before += r.done;
-        // An interrupted folder counts again with what is left when it goes on.
-        total_before += if r.finished { r.total } else { r.done };
-        f.indexed = r.finished;
+        // Capture times first (#145), for every listed folder before any is hashed: the timeline, sorting
+        // and grouping wait for them, the hashes only feed the thumbnail cache and relinking. One bar over
+        // all folders; files read before an interruption are not read again.
+        let unread: Vec<ImageId> = scans.iter().filter(|f| !f.headers_read).flat_map(|f| known_ids(&f.scan)).collect();
+        header_pass(&mut project, unread, progress, &uuid, &mut *send);
+        if progress.should_stop() {
+            continue;
+        }
+        for f in &mut scans {
+            f.headers_read = true;
+        }
+        if let Some(i) = scans.iter().position(|f| !f.indexed) {
+            let others = pending_elsewhere(&scans, i);
+            let f = &mut scans[i];
+            let r = index(&mut project, &mut f.scan, &mut f.queue, &uuid, progress, &mut *send, (done_before, total_before + others));
+            done_before += r.done;
+            // An interrupted folder counts again with what is left when it goes on.
+            total_before += if r.finished { r.total } else { r.done };
+            f.indexed = r.finished;
+            continue;
+        }
+        // Every folder is hashed: the full read of everything that needs it (files not reached before an
+        // interruption still need it and are read when the scan goes on).
+        for f in &mut scans {
+            details.append(&mut f.scan.metadata);
+        }
+        details_pass(&mut project, &details, progress, &uuid, &mut *send);
+        if progress.extra_waiting() {
+            continue;
+        }
+        break;
     }
     let (mut added, mut relinked, mut updated, mut failed) = (0, 0, 0, 0);
     let mut confirmed = skipped;
@@ -834,9 +1040,11 @@ mod tests {
         assert_eq!(first_hashed.entries[0].id, listed.entries[4].id, "the wanted image is hashed first");
         let hashed: usize = replies.iter().map(|r| if let Reply::Hashed(b) = r { b.entries.len() } else { 0 }).sum();
         assert_eq!(hashed, 5);
+        // #145: the capture data comes before the hashes (these fake files have no header and fail the
+        // full read too: settled as "read, nothing found"), and nothing is read twice.
         let first_metadata = replies.iter().position(|r| matches!(r, Reply::Metadata(_))).expect("metadata batch");
-        let last_hashed = replies.iter().rposition(|r| matches!(r, Reply::Hashed(_))).expect("hash batch");
-        assert!(last_hashed < first_metadata, "metadata follows the hashes");
+        let first_hashed = replies.iter().position(|r| matches!(r, Reply::Hashed(_))).expect("hash batch");
+        assert!(first_metadata < first_hashed, "capture data before the hashes");
         let captured: usize = replies.iter().map(|r| if let Reply::Metadata(b) = r { b.entries.iter().filter(|e| !e.capture.scan_pending).count() } else { 0 }).sum();
         assert_eq!(captured, 5);
         assert_eq!(finished.added, 5);
@@ -858,6 +1066,108 @@ mod tests {
         assert!(progress.cancelling());
     }
 
+    /// A project with `n` pending entries named `p-<i>.cr3` (the test readers never open them).
+    fn pending_project(n: u64) -> (Project, Vec<(ImageId, PathBuf)>) {
+        let mut project = Project::default();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let files: Vec<PathBuf> = (0..n).map(|i| dir.path().join(format!("p-{i}.cr3"))).collect();
+        for f in &files {
+            std::fs::write(f, b"x").expect("scratch file");
+        }
+        let added = project.add_files_pending(&files);
+        (project, added.into_iter().map(|(p, id)| (id, p)).collect())
+    }
+
+    fn header_reader(path: &Path) -> Option<CaptureInfo> {
+        let n: i64 = path.file_stem()?.to_str()?.rsplit('-').next()?.parse().ok()?;
+        Some(CaptureInfo { captured_unix_ms: Some(n), header_only: true, focal_read: true, angles_read: true, extra_read: true, layout_read: true, ..Default::default() })
+    }
+
+    #[test]
+    fn capture_reads_fan_out_visible_first_and_stream_every_result_once() {
+        let (mut project, jobs) = pending_project(40);
+        let progress = Progress::default();
+        progress.begin();
+        // The UI wants the last two first.
+        let wanted = [jobs[39].0, jobs[38].0];
+        progress.prioritize(&wanted);
+        let mut batches: Vec<Vec<ImageEntry>> = Vec::new();
+        let pass = Pass { threads: 1, low_priority: false, read: &header_reader };
+        let uuid = project.uuid().to_owned();
+        let n = read_captures(&mut project, &jobs, &pass, &progress, &uuid, &mut |r| {
+            if let Reply::Metadata(b) = r {
+                batches.push(b.entries);
+            }
+            true
+        });
+        assert_eq!(n, 40);
+        let order: Vec<ImageId> = batches.iter().flatten().map(|e| e.id).collect();
+        assert_eq!(order.get(..2), Some(&wanted[..]), "one thread: the wanted images come first, in the UI's order");
+        let unique: HashSet<ImageId> = order.iter().copied().collect();
+        assert_eq!((order.len(), unique.len()), (40, 40), "every file exactly once");
+        assert!(batches.first().is_some_and(|b| b.len() == 1), "the first result is published at once");
+        assert_eq!(progress.snapshot(), Some((40, 40)));
+        for (id, path) in &jobs {
+            let c = &project.image(*id).expect("entry").capture;
+            assert_eq!(c.captured_unix_ms, header_reader(path).and_then(|h| h.captured_unix_ms));
+            assert!(!c.scan_pending && c.header_only && needs_metadata(c), "the full read is still due");
+        }
+    }
+
+    #[test]
+    fn many_threads_read_everything_and_a_cancel_stops_early() {
+        let (mut project, jobs) = pending_project(64);
+        let progress = Progress::default();
+        progress.begin();
+        let uuid = project.uuid().to_owned();
+        let pass = Pass { threads: 8, low_priority: false, read: &header_reader };
+        let mut seen = 0usize;
+        assert_eq!(read_captures(&mut project, &jobs, &pass, &progress, &uuid, &mut |r| {
+            if let Reply::Metadata(b) = r {
+                seen += b.entries.len();
+            }
+            true
+        }), 64);
+        assert_eq!(seen, 64);
+        // A closed channel cancels: the threads stop after the files in progress.
+        let (mut project, jobs) = pending_project(64);
+        let slow = |p: &Path| {
+            std::thread::sleep(Duration::from_millis(5));
+            header_reader(p)
+        };
+        let pass = Pass { threads: 2, low_priority: false, read: &slow };
+        let n = read_captures(&mut project, &jobs, &pass, &progress, &uuid, &mut |_| false);
+        assert!(progress.is_cancelled());
+        assert!(n < 64, "stopped early ({n})");
+    }
+
+    #[test]
+    fn header_pass_reads_only_never_read_files_and_the_full_pass_only_what_needs_it() {
+        let (mut project, jobs) = pending_project(3);
+        let (a, b, c) = (jobs[0].0, jobs[1].0, jobs[2].0);
+        let done = CaptureInfo { focal_read: true, angles_read: true, extra_read: true, layout_read: true, ..Default::default() };
+        project.image_mut(b).expect("b").capture = done.clone();
+        project.image_mut(c).expect("c").capture = CaptureInfo { header_only: true, ..done };
+        let ids = [a, b, c, a];
+        let header: Vec<ImageId> = metadata_jobs(&project, ids, |cap| cap.scan_pending).into_iter().map(|j| j.0).collect();
+        assert_eq!(header, [a], "only the never-read file, once");
+        let full: Vec<ImageId> = metadata_jobs(&project, ids, needs_metadata).into_iter().map(|j| j.0).collect();
+        assert_eq!(full, [a, c], "pending and header-only files get the full read, finished ones not");
+    }
+
+    #[test]
+    fn stages_name_the_status_bar_text() {
+        let p = Progress::default();
+        p.begin();
+        assert_eq!(p.stage(), Stage::Indexing);
+        p.set_stage(Stage::Capture);
+        assert_eq!(p.stage().verb(), "Reading capture data");
+        p.set_stage(Stage::Details);
+        assert_eq!(p.stage(), Stage::Details);
+        p.begin();
+        assert_eq!(p.stage(), Stage::Indexing, "a new scan starts over");
+    }
+
     fn listed_paths(replies: &[Reply]) -> Vec<PathBuf> {
         replies.iter().filter_map(|r| if let Reply::Listed(b) = r { Some(b) } else { None }).flat_map(|b| b.entries.iter().map(|e| e.path.clone())).collect()
     }
@@ -877,6 +1187,9 @@ mod tests {
         let last_listed = replies.iter().rposition(|r| matches!(r, Reply::Listed(_))).expect("listed");
         let first_hashed = replies.iter().position(|r| matches!(r, Reply::Hashed(_))).expect("hashed");
         assert!(last_listed < first_hashed, "both folders are listed before the first hash");
+        // #145: the capture data of both folders is read before any folder is hashed.
+        let captured_before: usize = replies[..first_hashed].iter().map(|r| if let Reply::Metadata(b) = r { b.entries.len() } else { 0 }).sum();
+        assert_eq!(captured_before, 7, "capture data of every listed folder before the first hash");
         let paths = listed_paths(&replies);
         assert_eq!(paths.len(), 7);
         assert!(paths[..4].iter().all(|p| p.starts_with(b.path())), "the first folder of the request is listed first");
@@ -901,10 +1214,18 @@ mod tests {
             replies.push(r);
             true
         });
-        let listed_b = replies.iter().position(|r| matches!(r, Reply::Listed(l) if l.entries.iter().any(|e| e.path.starts_with(b.path())))).expect("b listed");
-        // Hashes already running finish (and are published); everything after them waits for b's listing.
-        let first_metadata_a = replies.iter().position(|r| matches!(r, Reply::Metadata(m) if m.entries.iter().any(|e| e.path.starts_with(a.path())))).expect("a read");
-        assert!(listed_b < first_metadata_a, "b did not wait for the rest of a");
+        let in_dir = |batch: &Batch, dir: &Path| batch.entries.iter().any(|e| e.path.starts_with(dir));
+        let listed_b = replies.iter().position(|r| matches!(r, Reply::Listed(l) if in_dir(l, b.path()))).expect("b listed");
+        // #145: b's capture data is read right after its listing, before any of its hashes.
+        let captured_b = replies.iter().position(|r| matches!(r, Reply::Metadata(m) if in_dir(m, b.path()))).expect("b read");
+        let first_hashed_b = replies.iter().position(|r| matches!(r, Reply::Hashed(h) if in_dir(h, b.path()))).expect("b hashed");
+        assert!(listed_b < captured_b && captured_b < first_hashed_b, "b: listed, capture data, then hashes");
+        // Hashes already running finish (and are published); whatever is left of a waits for b's listing
+        // and capture data (a may be done already when the hash thread was faster than the request).
+        let hashed_a = |rs: &[Reply]| -> usize { rs.iter().map(|r| if let Reply::Hashed(h) = r { h.entries.iter().filter(|e| e.path.starts_with(a.path())).count() } else { 0 }).sum() };
+        let between = hashed_a(&replies[listed_b..captured_b]);
+        assert_eq!(between, 0, "a does not go on between b's listing and b's capture data");
+        assert_eq!(hashed_a(&replies), 6, "a is finished after the interruption");
         let hashed: usize = replies.iter().map(|r| if let Reply::Hashed(h) = r { h.entries.len() } else { 0 }).sum();
         assert_eq!(hashed, 8, "a is finished after the interruption, b too");
         assert_eq!(finished.added, 8);

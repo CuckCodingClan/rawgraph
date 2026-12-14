@@ -185,3 +185,37 @@ fn export_metadata_and_xmp_of_samples() {
     }
     println!("{} of {} samples carry an XMP packet, {with_rating} with xmp:Rating", with_xmp, files.len());
 }
+
+#[test]
+fn header_capture_matches_the_full_read_on_samples() {
+    // #145: the fast header reader must agree with the full read on every field it fills.
+    let Some(files) = sample_files() else { return };
+    let mut fast = 0;
+    for path in &files {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let full = read_capture_info(path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let Ok(h) = read_header_capture(path) else {
+            println!("{name}: no header reader, the full read is used");
+            continue;
+        };
+        fast += 1;
+        assert!(h.header_only && !full.header_only, "{name}");
+        assert_eq!((&h.make, &h.model), (&full.make, &full.model), "{name}: names");
+        // The full RAW read may name the lens from the maker notes (Sony / Nikon lens ids); the header
+        // reader has only the EXIF name. The full read replaces it a moment later.
+        if h.lens != full.lens {
+            println!("{name}: lens {:?} (header) vs {:?} (full read)", h.lens, full.lens);
+        }
+        assert_eq!((h.iso, h.shutter_s, h.aperture, h.flash_fired), (full.iso, full.shutter_s, full.aperture, full.flash_fired), "{name}: exposure");
+        assert_eq!(h.captured_unix_ms, full.captured_unix_ms, "{name}: capture time");
+        assert_eq!((h.focal_mm, h.focal_35mm), (full.focal_mm, full.focal_35mm), "{name}: focal length");
+        assert_eq!((&h.body_serial, &h.lens_serial, &h.software), (&full.body_serial, &full.lens_serial, &full.software), "{name}: serials, software");
+        assert_eq!(
+            (h.exposure_program, h.exposure_mode, h.metering_mode, h.wb_mode, h.light_source, h.exposure_bias),
+            (full.exposure_program, full.exposure_mode, full.metering_mode, full.wb_mode, full.light_source, full.exposure_bias),
+            "{name}: modes"
+        );
+        assert_eq!((h.orientation, h.has_gps, h.raw), (full.orientation, full.has_gps, full.raw), "{name}: layout");
+    }
+    println!("{fast} of {} samples read by the header reader", files.len());
+}

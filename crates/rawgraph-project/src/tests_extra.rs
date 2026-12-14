@@ -638,6 +638,46 @@ fn a_failed_read_settles_the_flags_and_keeps_what_the_record_had() {
     assert!(!c.scan_pending && !staged::needs_metadata(c));
 }
 
+// ------------------------------------------------------------------ #145: header-only records, full read later
+
+#[test]
+fn a_header_only_record_still_needs_the_full_read() {
+    let header = CaptureInfo { header_only: true, captured_unix_ms: Some(7), ..all_read() };
+    assert!(staged::needs_metadata(&header), "the header reader sets every *_read flag, but not the full values");
+    assert!(!staged::needs_metadata(&CaptureInfo { header_only: false, ..header.clone() }));
+    // Saved without the flag when false, read back as false from older files.
+    assert!(!serde_json::to_string(&all_read()).unwrap().contains("header_only"));
+    let back: CaptureInfo = serde_json::from_str(&serde_json::to_string(&header).unwrap()).unwrap();
+    assert!(back.header_only);
+}
+
+#[test]
+fn the_full_read_replaces_the_header_values_and_keeps_content_and_library_state() {
+    let t = Tmp::new();
+    let mut p = project_with(&t, &[("a.raw", "a"), ("b.raw", "b")]);
+    let (a, b) = (id_of(&p, "a.raw"), id_of(&p, "b.raw"));
+    p.image_mut(a).unwrap().capture = CaptureInfo { scan_pending: true, ..Default::default() };
+    let header = CaptureInfo { header_only: true, captured_unix_ms: Some(1_000), iso: Some(400.0), ..all_read() };
+    p.finish_capture(a, Some(header.clone())).unwrap();
+    assert!(p.image(a).unwrap().capture.header_only && staged::needs_metadata(&p.image(a).unwrap().capture), "stage A leaves the full read pending");
+    assert_eq!(p.index_pending(&[a]).metadata, [a]);
+    // Content values computed meanwhile, and the user's rating, survive the full read.
+    p.image_mut(a).unwrap().capture.content_read = rawgraph_core::CONTENT_VERSION;
+    p.image_mut(a).unwrap().capture.brightness = Some(42.0);
+    p.image_mut(a).unwrap().rating = 5;
+    let full = CaptureInfo { captured_unix_ms: Some(1_000), iso: Some(400.0), as_shot_kelvin: Some(5200.0), width: Some(8192), ..all_read() };
+    let entry = p.finish_capture(a, Some(full)).unwrap();
+    let c = &entry.capture;
+    assert!(!c.header_only && !staged::needs_metadata(c), "the full read clears the flag");
+    assert_eq!((c.as_shot_kelvin, c.width, c.brightness, entry.rating), (Some(5200.0), Some(8192), Some(42.0), 5));
+    // A full read that fails after a header-only one keeps the header values and is not repeated.
+    p.image_mut(b).unwrap().capture = header;
+    p.finish_capture(b, None).unwrap();
+    let c = &p.image(b).unwrap().capture;
+    assert_eq!((c.captured_unix_ms, c.iso), (Some(1_000), Some(400.0)));
+    assert!(!c.header_only && !staged::needs_metadata(c));
+}
+
 #[test]
 fn lookup_capture_carries_path_keywords_and_the_library_state() {
     let t = Tmp::new();
