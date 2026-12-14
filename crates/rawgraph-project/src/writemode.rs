@@ -347,23 +347,61 @@ pub(crate) fn drive_kind(code: u32) -> Option<String> {
 
 #[cfg(windows)]
 fn network_or_removable(real: &Path) -> Option<String> {
-    use std::os::windows::ffi::OsStrExt;
     use std::path::{Component, Prefix};
+
+    let Some(Component::Prefix(p)) = real.components().next() else { return Some("unknown drive".to_owned()) };
+    match p.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => Some("network share (UNC path)".to_owned()),
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => drive_kind(drive_type(letter)),
+        _ => Some("unknown drive".to_owned()),
+    }
+}
+
+/// `GetDriveTypeW` of the drive with this letter.
+#[cfg(windows)]
+fn drive_type(letter: u8) -> u32 {
+    use std::os::windows::ffi::OsStrExt;
 
     #[link(name = "kernel32")]
     extern "system" {
         fn GetDriveTypeW(root: *const u16) -> u32;
     }
 
-    let Some(Component::Prefix(p)) = real.components().next() else { return Some("unknown drive".to_owned()) };
-    match p.kind() {
-        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => Some("network share (UNC path)".to_owned()),
-        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
-            let root: Vec<u16> = std::ffi::OsString::from(format!("{}:\\", char::from(letter))).encode_wide().chain(std::iter::once(0)).collect();
-            // SAFETY: `root` is a NUL-terminated wide string that outlives the call.
-            drive_kind(unsafe { GetDriveTypeW(root.as_ptr()) })
+    let root: Vec<u16> = std::ffi::OsString::from(format!("{}:\\", char::from(letter))).encode_wide().chain(std::iter::once(0)).collect();
+    // SAFETY: `root` is a NUL-terminated wide string that outlives the call.
+    unsafe { GetDriveTypeW(root.as_ptr()) }
+}
+
+/// Whether `path` lies on a network drive: a UNC path or a mapped network drive (Windows), a network
+/// file system mount (Linux), a mounted volume (macOS). Nothing is opened; used to size the number of
+/// parallel reads of a scan (#145), where many requests in flight hide the network latency.
+pub fn on_network_drive(path: &Path) -> bool {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        const DRIVE_REMOTE: u32 = 4;
+        match path.components().next() {
+            Some(Component::Prefix(p)) => match p.kind() {
+                Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => drive_type(letter) == DRIVE_REMOTE,
+                _ => false,
+            },
+            _ => false,
         }
-        _ => Some("unknown drive".to_owned()),
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/self/mounts").ok().is_some_and(|m| network_fs_of(&m, &path).is_some())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        path.starts_with("/Volumes")
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = path;
+        false
     }
 }
 

@@ -59,7 +59,7 @@ pub use keywords::{add_to_list as add_keywords_to_list, count_keywords, remove_f
 pub use recovery::{discard_recovery, list_recoveries, load_recovery, recovery_file_for, RecoveryInfo};
 pub use thumbs::ThumbCache;
 pub use util::{content_hash, natural_cmp};
-pub use writemode::{always_rewrite, set_always_rewrite, write_mode, WriteChoice, WriteMode};
+pub use writemode::{always_rewrite, on_network_drive, set_always_rewrite, write_mode, WriteChoice, WriteMode};
 pub use xmp::{parse_xmp_culling, xmp_sidecar_path, XmpCulling};
 
 /// File extension of project files (without the dot).

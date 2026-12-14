@@ -47,6 +47,16 @@ impl HashQueue {
         }
     }
 
+    /// The same order for a plain list of images (index i = `ids[i]`), e.g. the capture metadata reads.
+    pub fn for_ids(ids: &[ImageId]) -> Self {
+        Self {
+            remaining: (0..ids.len()).collect(),
+            natural: (0..ids.len()).collect(),
+            priority: VecDeque::new(),
+            by_id: ids.iter().enumerate().map(|(i, id)| (*id, i)).collect(),
+        }
+    }
+
     pub fn prioritize(&mut self, wanted: &[ImageId]) {
         self.priority = wanted.iter().filter_map(|id| self.by_id.get(id).copied()).collect();
     }

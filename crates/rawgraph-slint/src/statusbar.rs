@@ -111,14 +111,15 @@ pub struct ScanLabel {
     pub frac: f32,
 }
 
-pub fn scan_label(done: usize, total: usize, cancelling: bool) -> ScanLabel {
+/// "Indexing 250 / 1,000", "Reading capture data 1,200 / 3,500": `verb` names the stage of the scan.
+pub fn scan_label(verb: &str, done: usize, total: usize, cancelling: bool) -> ScanLabel {
     let frac = if total == 0 { -1.0 } else { (done as f32 / total as f32).clamp(0.0, 1.0) };
     let text = if cancelling {
         "Stopping scan…".to_owned()
     } else if total == 0 {
-        "Indexing…".to_owned()
+        format!("{verb}…")
     } else {
-        format!("Indexing {} / {}", with_thousands(done), with_thousands(total))
+        format!("{verb} {} / {}", with_thousands(done), with_thousands(total))
     };
     ScanLabel { text, frac }
 }
@@ -289,7 +290,7 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
             let cancelling = c.folder_sync.progress.cancelling();
             let label = match c.folder_sync.progress.listing() {
                 Some((folder, files)) => listing_label(&folder, files, cancelling),
-                None => scan_label(done, total, cancelling),
+                None => scan_label(c.folder_sync.progress.stage().verb(), done, total, cancelling),
             };
             s.set_scan_text(label.text.into());
             s.set_scan_frac(label.frac);
@@ -402,10 +403,11 @@ mod tests {
 
     #[test]
     fn scan_label_counts_lists_and_stops() {
-        assert_eq!(scan_label(0, 0, false), ScanLabel { text: "Indexing…".into(), frac: -1.0 });
-        assert_eq!(scan_label(250, 1000, false), ScanLabel { text: "Indexing 250 / 1,000".into(), frac: 0.25 });
-        assert_eq!(scan_label(5, 4, false).frac, 1.0, "never past the end");
-        assert_eq!(scan_label(250, 1000, true).text, "Stopping scan…");
+        assert_eq!(scan_label("Indexing", 0, 0, false), ScanLabel { text: "Indexing…".into(), frac: -1.0 });
+        assert_eq!(scan_label("Indexing", 250, 1000, false), ScanLabel { text: "Indexing 250 / 1,000".into(), frac: 0.25 });
+        assert_eq!(scan_label("Reading capture data", 1200, 3500, false).text, "Reading capture data 1,200 / 3,500");
+        assert_eq!(scan_label("Indexing", 5, 4, false).frac, 1.0, "never past the end");
+        assert_eq!(scan_label("Indexing", 250, 1000, true).text, "Stopping scan…");
         assert_eq!(listing_label("Photos", 1200, false), ScanLabel { text: "Listing Photos… 1,200 files".into(), frac: -1.0 });
         assert_eq!(listing_label("Photos", 1200, true).text, "Stopping scan…");
     }
