@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 mod about;
+mod ai_content_pass;
 mod app;
 mod aux_window;
 mod bench;
@@ -1464,6 +1465,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             CloseRequestResponse::HideWindow
         }
     });
+    let _ai_content_timer = ai_content_pass::install(&ctx);
     let _capture_timer = capture::install(&ui, &ctx);
     let _vcam_timer = vcam::install(&ui, &ctx);
     let _export_timer = export::install(&ui, &ctx);

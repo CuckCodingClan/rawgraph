@@ -56,6 +56,8 @@ pub struct Settings {
     /// Disk budget of the edited gallery thumbnails, GiB; 0 = memory only.
     pub editable_gib: u32,
     pub always_rewrite: bool,
+    /// Background analysis of persons, faces, sky and subject brightness (#143, `ai_content_pass`).
+    pub ai_content: bool,
     /// View tone: 0 Clip, 1 Soft highlights, 2 ACES 2.0. Session only, never written.
     pub tone: u8,
 }
@@ -68,6 +70,7 @@ impl Default for Settings {
             preview: crate::provider::PROXY,
             editable_gib: DEFAULT_EDITABLE_GIB,
             always_rewrite: false,
+            ai_content: true,
             tone: crate::render::TONE_ACES,
         }
     }
@@ -97,6 +100,9 @@ impl Settings {
         if let Some(b) = map.get("always_rewrite").and_then(Value::as_bool) {
             s.always_rewrite = b;
         }
+        if let Some(b) = map.get("ai_content").and_then(Value::as_bool) {
+            s.ai_content = b;
+        }
         s
     }
 
@@ -108,6 +114,7 @@ impl Settings {
             "preview_size": self.preview,
             "editable_thumb_gib": self.editable_gib,
             "always_rewrite": self.always_rewrite,
+            "ai_content": self.ai_content,
         });
         serde_json::to_string_pretty(&v).unwrap_or_default()
     }
@@ -144,6 +151,7 @@ fn push(ui: &MainWindow, s: &Settings) {
     w.set_editable_gib(s.editable_gib as i32);
     w.set_editable_hint(editable_hint(s.editable_gib).into());
     w.set_always_rewrite(s.always_rewrite);
+    w.set_ai_content(s.ai_content);
 }
 
 /// Puts `now` into effect. `before`: what was in effect (`None` at start-up: everything is applied).
@@ -157,6 +165,9 @@ fn apply(env: &Env, before: Option<&Settings>, now: &Settings) {
     if differs(|a, b| a.tone != b.tone) {
         crate::render::set_tone(now.tone);
         rerender = true;
+    }
+    if differs(|a, b| a.ai_content != b.ai_content) {
+        crate::ai_content_pass::set_enabled(now.ai_content);
     }
     if differs(|a, b| a.always_rewrite != b.always_rewrite) {
         rawgraph_project::set_always_rewrite(now.always_rewrite);
@@ -232,6 +243,10 @@ pub fn install(ui: &MainWindow, ctx: &Shared, path: &Path, cache: Option<Arc<Thu
         let env = env.clone();
         move |n| update(&env, |s| s.editable_gib = n.clamp(0, MAX_GIB as i32) as u32)
     });
+    w.on_set_ai_content({
+        let env = env.clone();
+        move |on| update(&env, |s| s.ai_content = on)
+    });
     w.on_set_always_rewrite(move |on| update(&env, |s| s.always_rewrite = on));
 }
 
@@ -242,7 +257,7 @@ mod tests {
     #[test]
     fn defaults_match_the_egui_defaults() {
         let s = Settings::default();
-        assert!(!s.cpu_only && !s.always_rewrite);
+        assert!(!s.cpu_only && !s.always_rewrite && s.ai_content, "the AI analysis is on by default");
         assert_eq!(s.thumb_gib, 1);
         assert_eq!(s.tone, 2, "ACES 2.0 like the egui session default");
         assert_eq!((s.preview, s.editable_gib), (2560, 8));
@@ -251,7 +266,7 @@ mod tests {
 
     #[test]
     fn round_trips_and_never_writes_the_session_tone() {
-        let s = Settings { cpu_only: true, thumb_gib: 16, preview: 3840, editable_gib: 0, always_rewrite: true, tone: 0 };
+        let s = Settings { cpu_only: true, thumb_gib: 16, preview: 3840, editable_gib: 0, always_rewrite: true, ai_content: false, tone: 0 };
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back, Settings { tone: Settings::default().tone, ..s });
         assert!(!s.to_json().contains("tone"));

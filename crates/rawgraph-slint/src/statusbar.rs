@@ -306,7 +306,11 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
             s.set_model_text(text.into());
             s.set_model_warn(failed);
         }
-        None => s.set_model_text(SharedString::default()),
+        // The background AI analysis shares the model line (a model download or failure wins).
+        None => {
+            s.set_model_warn(false);
+            s.set_model_text(crate::ai_content_pass::status_text().into());
+        }
     }
 
     let uuid = project.map(|p| p.uuid().to_owned());
