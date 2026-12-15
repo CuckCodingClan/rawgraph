@@ -62,8 +62,8 @@ fn every_key_with_a_timeline_axis_maps_to_it_and_the_rest_is_decided() {
 
 #[test]
 fn range_colours_are_stable_per_index_and_distinct() {
-    for i in 0..MAX_RANGES {
-        assert_eq!(range_colour(i), RANGE_COLOURS[i]);
+    for (i, colour) in RANGE_COLOURS.iter().enumerate().take(MAX_RANGES) {
+        assert_eq!(range_colour(i), *colour);
         assert_ne!(range_colour(i), UNMATCHED_COLOUR, "Unmatched stays grey");
         for j in 0..i {
             assert_ne!(range_colour(i), range_colour(j), "{i} and {j}");

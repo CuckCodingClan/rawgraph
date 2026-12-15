@@ -28,6 +28,9 @@ pub const VALUE_BINS: [&str; 4] = ["Auto", "Fine", "Medium", "Coarse"];
 /// Bins across the plot (the Slint side reads the same number from `TimelineState.bins`).
 const BINS: usize = 80;
 
+/// The user's zoom (time range) and hidden legend keys, put aside during Metadata Filter mode.
+type Stash = (Option<(f64, f64)>, Vec<String>);
+
 struct Local {
     x: XAxis,
     /// Y axis of the Scatter style.
@@ -48,7 +51,7 @@ struct Local {
     shown_threshold: Option<f64>,
     /// Metadata Filter mode: the user's zoom and hidden legend keys, put aside while filter mode shows its own
     /// chart and given back when it ends (`None`: not in filter mode).
-    stash: Option<(Option<(f64, f64)>, Vec<String>)>,
+    stash: Option<Stash>,
     /// Metadata Filter mode with a Choice key: the hover text of each option bar (the chart has no `tl`).
     choice_hover: Option<Vec<String>>,
 }
