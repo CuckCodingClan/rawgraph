@@ -2778,6 +2778,11 @@ fn compute(
         NodeKind::Transform => {
             let src = input_image(inputs, 0, id)?;
             let params = transform_params(node, image);
+            // The crop tool's view (set only on the viewer's copy of the graph): the whole rotated picture.
+            if node.toggle("show_all", image) {
+                let p = fx::TransformParams { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0, ..params };
+                return Ok(Value::Images(Arc::new(fx::transform_expanded(&src, &p))));
+            }
             if params.is_identity() {
                 return Ok(Value::Images(src));
             }

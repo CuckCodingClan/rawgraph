@@ -212,21 +212,51 @@ fn remap_exact(img: &ImageBuf, ow: u32, oh: u32, src: impl Fn(u32, u32) -> (u32,
     ImageBuf::from_rgba(ow, oh, out).expect("size matches")
 }
 
-/// Crop, rotate and flip, in this order: flips; quarter turns (clockwise); fine
-/// rotation by `angle_deg` (positive = clockwise) about the centre, shrunk to the
-/// largest axis-aligned rectangle of the same aspect ratio that contains no empty
-/// corner; then the crop fractions applied to that result (right > left and
-/// bottom > top are enforced, at least 1 px remains). The fine rotation samples
-/// bilinearly in linear light; flips, quarter turns and crops copy pixels exactly.
-/// Identity parameters return a clone. The output size is [`transform_size`].
-pub fn transform(img: &ImageBuf, p: &TransformParams) -> ImageBuf {
-    if p.is_identity() || img.width() == 0 || img.height() == 0 {
-        return img.clone();
+/// Size of the picture [`transform_expanded`] makes of a `width` x `height` input: the whole
+/// picture after flips, quarter turns and the fine rotation (its bounding box; nothing is cut).
+pub fn expanded_size(width: u32, height: u32, p: &TransformParams) -> (u32, u32) {
+    let (w1, h1) = if p.quarter_turns % 2 == 1 { (height, width) } else { (width, height) };
+    let angle = p.fine_angle();
+    if angle == 0.0 || w1 == 0 || h1 == 0 {
+        return (w1, h1);
     }
-    let pl = plan(img.width(), img.height(), p);
-    let (w, h) = (img.width(), img.height());
+    let (s, c) = angle.to_radians().sin_cos();
+    let (s, c) = (s.abs(), c.abs());
+    let side = |a: u32, b: u32| ((a as f32 * c + b as f32 * s - 1e-3).ceil() as u32).max(1);
+    (side(w1, h1), side(h1, w1))
+}
 
-    // Flips and quarter turns (exact).
+/// The rectangle [`transform`] keeps before applying its crop (the largest upright rectangle of
+/// the turned picture's aspect inside the rotated picture), as fractions `[left, top, right,
+/// bottom]` of a `bw` x `bh` picture made by [`transform_expanded`] with fine angle `angle_deg`.
+/// Works from the expanded size alone (the viewer only knows the picture it shows). Without a
+/// rotation (or at 45 degrees, where the size does not tell the sides apart) the whole picture.
+pub fn expanded_inner(bw: f32, bh: f32, angle_deg: f32) -> [f32; 4] {
+    let full = [0.0, 0.0, 1.0, 1.0];
+    let a = finite_or(angle_deg, 0.0);
+    if a.abs() < ANGLE_EPS || !(bw > 0.0 && bh > 0.0) {
+        return full;
+    }
+    let (s, c) = a.to_radians().sin_cos();
+    let (s, c) = (s.abs(), c.abs());
+    let det = c * c - s * s;
+    if det < 1e-3 {
+        return full;
+    }
+    // Undo the bounding box: bw = w1 c + h1 s, bh = w1 s + h1 c.
+    let w1 = (bw * c - bh * s) / det;
+    let h1 = (bh * c - bw * s) / det;
+    if !(w1 > 0.0 && h1 > 0.0) {
+        return full;
+    }
+    let k = inscribed_scale(w1, h1, a);
+    let (iw, ih) = ((k * w1 / bw).min(1.0), (k * h1 / bh).min(1.0));
+    [(1.0 - iw) * 0.5, (1.0 - ih) * 0.5, (1.0 + iw) * 0.5, (1.0 + ih) * 0.5]
+}
+
+/// The input with the flips and quarter turns of `p` applied (`None`: nothing to do).
+fn turned(img: &ImageBuf, p: &TransformParams) -> Option<ImageBuf> {
+    let (w, h) = (img.width(), img.height());
     let mut owned: Option<ImageBuf> = None;
     if p.flip_h {
         let src = owned.as_ref().unwrap_or(img);
@@ -251,6 +281,61 @@ pub fn transform(img: &ImageBuf, p: &TransformParams) -> ImageBuf {
         }
         _ => {}
     }
+    owned
+}
+
+/// The whole picture as [`transform`] rotates it, without the crop and without shrinking the fine
+/// rotation to the inscribed rectangle: flips, quarter turns, then the fine rotation onto its
+/// bounding box ([`expanded_size`]). The corners the rotated picture does not cover are empty
+/// (all channels 0, alpha 0). [`expanded_inner`] tells where [`transform`]'s crop frame lies on it.
+/// The Crop / Rotate tool shows this while its node is selected.
+pub fn transform_expanded(img: &ImageBuf, p: &TransformParams) -> ImageBuf {
+    if img.width() == 0 || img.height() == 0 {
+        return img.clone();
+    }
+    let owned = turned(img, p);
+    let base: &ImageBuf = owned.as_ref().unwrap_or(img);
+    let angle = p.fine_angle();
+    if angle == 0.0 {
+        return owned.unwrap_or_else(|| img.clone());
+    }
+    let (bw, bh) = expanded_size(img.width(), img.height(), p);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let (w1, h1) = (base.width() as usize, base.height() as usize);
+    let (scx, scy) = (w1 as f32 * 0.5, h1 as f32 * 0.5);
+    let (rcx, rcy) = (bw as f32 * 0.5, bh as f32 * 0.5);
+    let data = base.data();
+    let mut out = vec![0.0f32; bw as usize * bh as usize * 4];
+    out.par_chunks_exact_mut(bw as usize * 4).enumerate().for_each(|(y, row)| {
+        let py = y as f32 + 0.5 - rcy;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let pxo = x as f32 + 0.5 - rcx;
+            // Source position in pixel-edge coordinates of the turned picture.
+            let sx = cos * pxo + sin * py + scx;
+            let sy = -sin * pxo + cos * py + scy;
+            if sx >= 0.0 && sy >= 0.0 && sx <= w1 as f32 && sy <= h1 as f32 {
+                px.copy_from_slice(&bilinear(data, w1, h1, sx - 0.5, sy - 0.5));
+            }
+        }
+    });
+    ImageBuf::from_rgba(bw, bh, out).expect("size matches")
+}
+
+/// Crop, rotate and flip, in this order: flips; quarter turns (clockwise); fine
+/// rotation by `angle_deg` (positive = clockwise) about the centre, shrunk to the
+/// largest axis-aligned rectangle of the same aspect ratio that contains no empty
+/// corner; then the crop fractions applied to that result (right > left and
+/// bottom > top are enforced, at least 1 px remains). The fine rotation samples
+/// bilinearly in linear light; flips, quarter turns and crops copy pixels exactly.
+/// Identity parameters return a clone. The output size is [`transform_size`].
+pub fn transform(img: &ImageBuf, p: &TransformParams) -> ImageBuf {
+    if p.is_identity() || img.width() == 0 || img.height() == 0 {
+        return img.clone();
+    }
+    let pl = plan(img.width(), img.height(), p);
+
+    // Flips and quarter turns (exact).
+    let owned = turned(img, p);
     let base: &ImageBuf = owned.as_ref().unwrap_or(img);
     debug_assert_eq!((base.width(), base.height()), (pl.w1, pl.h1));
 
