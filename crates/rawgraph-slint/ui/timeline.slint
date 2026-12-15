@@ -10,18 +10,23 @@ export struct TmTick { frac: float, text: string }
 // A collapsed empty stretch (gap compression): its band on the plot (fractions of the width) and the time it hides
 // (`text`: e.g. "3 d 4 h"; `short`: only the largest unit, for a band too short for `text`).
 export struct TmGap { x: float, w: float, text: string, short: string }
+// A Scatter bubble: centre in fractions of the plot (y from the TOP), radius in pixels, breakdown key (colour).
+export struct TmBubble { x: float, y: float, r: float, z: int }
 
 export global TimelineState {
     in property <[string]> x-names;
     // Same length as x-names: true = section header (not selectable). x-index counts menu rows.
     in property <[bool]> x-headers;
+    // Scatter style: the Y axis, a row of the same menu as X (x-names / x-headers).
+    in-out property <int> y-index: 0;
+    callback set-y(int);
     in property <[string]> z-names;
     // Same length as z-names: true = section header (not selectable).
     in property <[bool]> z-headers;
     in property <[string]> bin-names;
     in-out property <int> bin-index: 0;
     callback set-bin(int);
-    in property <[string]> style-names: ["Stacked", "Lanes"];
+    in property <[string]> style-names: ["Stacked", "Lanes", "Scatter"];
     in-out property <int> x-index: 0;
     in-out property <int> z-index: 0;
     in-out property <int> style: 0;
@@ -37,7 +42,7 @@ export global TimelineState {
     in property <[TmTick]> ticks;
     in property <[float]> edges;
     in property <[TmGap]> gaps;
-    // "Compress gaps" starts off (#147); the Rust side restores the remembered value at start-up (src/ui_prefs_glue.rs).
+    // "Gap compression" starts off (#147); the Rust side restores the remembered value at start-up (src/ui_prefs_glue.rs).
     in-out property <bool> compress: false;
     // Gap threshold in seconds (1 s .. 7 d): only empty stretches longer than this are compressed (while `compress`
     // is on). Changed by the Rust side (`threshold-typed` / `threshold-step`), which also sets `threshold-label`.
@@ -78,6 +83,21 @@ export global TimelineState {
     callback box-select(int, int, int, int);
     callback bin-click(int);
     callback clear();
+    // Scatter style (index 2): bubbles, horizontal grid / Y labels (frac 0 = bottom), the current image's Y
+    // (fraction from the top, -1 = none), the bubble under the pointer (-1 = none).
+    in property <[TmBubble]> bubbles;
+    in property <[TmTick]> y-grid;
+    in property <float> marker-y: -1;
+    in-out property <int> hover-bubble: -1;
+    // True while the gallery is filtered to a dragged Scatter box (the box stays drawn).
+    in-out property <bool> scatter-box: false;
+    // Pointer in plot pixels (y from the top) and the plot size: Rust finds the bubble under it.
+    callback scatter-hover(float, float, float, float);
+    // Press and release point (fractions of the plot, y from the top) and the plot size in pixels: a click picks
+    // the bubble under it, a drag every image inside the box.
+    callback scatter-select(float, float, float, float, float, float);
+    // Plot height in pixels (bubble sizes, Scatter grid).
+    callback resized-height(float);
 
     public pure function palette(i: int) -> color {
         return i == 0 ? #5b8def
@@ -235,11 +255,20 @@ export component TimelinePanel inherits Rectangle {
     property <bool> thr-editing: false;
     property <int> hover-bin: -1;
     property <int> lo-bin: min(TimelineState.sel-a, TimelineState.sel-b);
-    init => { TimelineState.resized(root.plot-w / 1px); TimelineState.opened(); }
+    init => { TimelineState.resized(root.plot-w / 1px); TimelineState.resized-height(root.plot-h / 1px); TimelineState.opened(); }
     changed plot-w => { TimelineState.resized(root.plot-w / 1px); }
+    changed plot-h => { TimelineState.resized-height(root.plot-h / 1px); }
     property <int> hi-bin: max(TimelineState.sel-a, TimelineState.sel-b);
     // Lanes with more than one key: a drag selects a box (bins x lanes) instead of a bin range.
     property <bool> box-mode: TimelineState.style == 1 && TimelineState.keys.length > 1;
+    // Scatter (bubble) style: X against the Y picker's axis.
+    property <bool> scatter: TimelineState.style == 2;
+    // Scatter drag box, fractions of the plot (y from the top).
+    property <float> box-x0: 0;
+    property <float> box-y0: 0;
+    property <float> box-x1: 0;
+    property <float> box-y1: 0;
+    property <bool> box-dragging: false;
     property <int> lo-key: min(TimelineState.sel-lane-a, TimelineState.sel-lane-b);
     property <int> hi-key: max(TimelineState.sel-lane-a, TimelineState.sel-lane-b);
 
@@ -282,7 +311,7 @@ export component TimelinePanel inherits Rectangle {
                         animate x { duration: 120ms; }
                     }
                 }
-                Text { text: "Compress gaps"; color: TimelineState.compress ? Theme.text : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+                Text { text: "Gap compression"; color: TimelineState.compress ? Theme.text : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
             }
             gap-toggle := TouchArea { clicked => { TimelineState.compress = !TimelineState.compress; TimelineState.toggle-compress(); } }
             if gap-toggle.has-hover: Rectangle {
@@ -291,7 +320,7 @@ export component TimelinePanel inherits Rectangle {
                 background: Theme.panel; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.line;
                 gap-tip := Text {
                     x: 7px; y: 5px;
-                    text: "Long stretches without photos shrink to a hatched band\nthat shows how much time it hides. Off: true time scale.";
+                    text: "Gap compression: stretches without photos longer than the\nthreshold (box on the right) shrink to a hatched band that\nshows how much time it hides. Off: true time scale.";
                     color: Theme.text; font-size: Theme.font-xs;
                 }
             }
@@ -299,12 +328,11 @@ export component TimelinePanel inherits Rectangle {
         // Gap threshold: only empty stretches longer than this are compressed. A value box: click to type
         // ("30s", "5m", "1h30m", "90"), drag sideways or use the wheel to step through 1 s .. 7 d.
         Rectangle {
-            horizontal-stretch: 0; width: 124px; height: 22px;
+            horizontal-stretch: 0; width: 60px; height: 22px;
             HorizontalLayout {
-                x: 6px;
+                x: 3px;
                 spacing: 6px;
                 alignment: start;
-                Text { text: "longer than"; color: TimelineState.compress ? Theme.text : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
                 Rectangle {
                     width: 54px; height: 22px;
                     border-radius: Theme.radius-s;
@@ -392,7 +420,7 @@ export component TimelinePanel inherits Rectangle {
                 background: Theme.panel; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.line;
                 thr-tip := Text {
                     x: 7px; y: 5px;
-                    text: "Only empty stretches longer than this are compressed.\nType e.g. 30s, 5m, 2h — or drag.";
+                    text: "Gap compression threshold: only empty stretches longer\nthan this are compressed. Type e.g. 30s, 5m, 2h, or drag.";
                     color: Theme.text; font-size: Theme.font-xs;
                 }
             }
@@ -401,9 +429,17 @@ export component TimelinePanel inherits Rectangle {
             caption: "X";
             choices: TimelineState.x-names;
             headers: TimelineState.x-headers;
-            split-at: 12;
+            split-at: 13;
             current: TimelineState.x-index;
             picked(i) => { TimelineState.x-index = i; TimelineState.set-x(i); }
+        }
+        if root.scatter: TmGroupPick {
+            caption: "Y";
+            choices: TimelineState.x-names;
+            headers: TimelineState.x-headers;
+            split-at: 13;
+            current: TimelineState.y-index;
+            picked(i) => { TimelineState.y-index = i; TimelineState.set-y(i); }
         }
         TmPick {
             caption: "Bin";
@@ -420,7 +456,7 @@ export component TimelinePanel inherits Rectangle {
         }
         Rectangle {
             horizontal-stretch: 0;
-            width: 2 * 62px;
+            width: 3 * 62px;
             height: 22px;
             border-radius: Theme.radius-s;
             border-width: 1px;
@@ -447,7 +483,7 @@ export component TimelinePanel inherits Rectangle {
         // Vertical grid at the axis ticks.
         for t in TimelineState.ticks: Rectangle { x: t.frac * parent.width; y: 0px; width: 1px; height: parent.height; background: Theme.line.with-alpha(0.2); }
         // Lane separators.
-        if TimelineState.style != 0 && TimelineState.keys.length > 1: Rectangle {
+        if TimelineState.style == 1 && TimelineState.keys.length > 1: Rectangle {
             for k in TimelineState.keys: Rectangle {
                 x: 0px;
                 y: k.z * parent.height / TimelineState.keys.length;
@@ -457,14 +493,14 @@ export component TimelinePanel inherits Rectangle {
             }
         }
         // Dragged range and hover bin.
-        if root.hover-bin >= 0 && TimelineState.sel-a < 0: Rectangle {
+        if !root.scatter && root.hover-bin >= 0 && TimelineState.sel-a < 0: Rectangle {
             x: TimelineState.edges[root.hover-bin] * parent.width;
             y: 0px;
             width: max(1px, (TimelineState.edges[root.hover-bin + 1] - TimelineState.edges[root.hover-bin]) * parent.width);
             height: parent.height;
             background: Theme.text.with-alpha(0.08);
         }
-        if TimelineState.sel-a >= 0: Rectangle {
+        if !root.scatter && TimelineState.sel-a >= 0: Rectangle {
             property <bool> lanes: root.box-mode && TimelineState.sel-lane-a >= 0;
             property <length> lane-h: parent.height / max(1, TimelineState.keys.length);
             x: TimelineState.edges[root.lo-bin] * parent.width;
@@ -538,6 +574,51 @@ export component TimelinePanel inherits Rectangle {
             border-width: root.hover-bin >= 0 && c.x >= TimelineState.edges[root.hover-bin] && c.x < TimelineState.edges[root.hover-bin + 1] ? 1px : 0px;
             border-color: Theme.text;
         }
+        // Scatter: light horizontal grid at the Y ticks (the vertical one is the X ticks' grid above), labelled at
+        // the left edge inside the plot (the side gutter is too narrow for "1/250" or "EV 12.5").
+        if root.scatter: Rectangle {
+            for t in TimelineState.y-grid: Rectangle {
+                x: 0px; y: (1 - t.frac) * parent.height; width: parent.width; height: 1px;
+                background: Theme.line.with-alpha(0.2);
+            }
+            for t in TimelineState.y-grid: Text {
+                x: 3px;
+                y: max(0px, min(parent.height - 13px, (1 - t.frac) * parent.height - 13px));
+                height: 12px;
+                text: t.text;
+                color: Theme.dim;
+                font-size: Theme.font-xs;
+                vertical-alignment: center;
+            }
+        }
+        // Scatter bubbles (largest first, so small ones stay on top): area = images, colour = breakdown key.
+        for b[i] in TimelineState.bubbles: Rectangle {
+            x: b.x * parent.width - b.r * 1px;
+            y: b.y * parent.height - b.r * 1px;
+            width: 2 * b.r * 1px;
+            height: 2 * b.r * 1px;
+            border-radius: b.r * 1px;
+            background: TimelineState.palette(b.z).with-alpha(0.55);
+            border-width: i == TimelineState.hover-bubble ? 2px : 1px;
+            border-color: i == TimelineState.hover-bubble ? Theme.text : TimelineState.palette(b.z);
+        }
+        // Scatter: the dragged box (kept while the gallery is filtered to it).
+        if root.scatter && (root.box-dragging || TimelineState.scatter-box): Rectangle {
+            x: min(root.box-x0, root.box-x1) * parent.width;
+            y: min(root.box-y0, root.box-y1) * parent.height;
+            width: max(1px, abs(root.box-x1 - root.box-x0) * parent.width);
+            height: max(1px, abs(root.box-y1 - root.box-y0) * parent.height);
+            background: Theme.accent.with-alpha(0.12);
+            border-width: 1px;
+            border-color: Theme.accent;
+        }
+        // Scatter: the current image's point (a ring where its X marker line meets its Y value).
+        if root.scatter && TimelineState.marker >= 0 && TimelineState.marker-y >= 0: Rectangle {
+            x: TimelineState.marker * parent.width - 6px;
+            y: TimelineState.marker-y * parent.height - 6px;
+            width: 12px; height: 12px; border-radius: 6px;
+            border-width: 2px; border-color: Theme.accent;
+        }
         if TimelineState.marker >= 0: Rectangle {
             x: TimelineState.marker * parent.width; y: 0px; width: 2px; height: parent.height;
             for dash[i] in 100: Rectangle { x: 0px; y: i * 8px; width: 2px; height: 4px; background: Theme.accent; }
@@ -555,7 +636,7 @@ export component TimelinePanel inherits Rectangle {
             hover-label := Text { x: 6px; width: parent.width - 12px; text: TimelineState.hover-text; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; overflow: elide; }
         }
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
-        if TimelineState.cells.length == 0: Text {
+        if TimelineState.cells.length == 0 && TimelineState.bubbles.length == 0: Text {
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -567,7 +648,7 @@ export component TimelinePanel inherits Rectangle {
             vertical-alignment: center;
         }
         Rectangle {
-            x: 3px; y: 1px;
+            x: root.scatter ? parent.width - self.width - 3px : 3px; y: 1px;
             width: scale-label.preferred-width + 6px; height: scale-label.preferred-height + 4px;
             background: Theme.viewer.with-alpha(0.9);
             scale-label := Text { x: 3px; y: 2px; text: TimelineState.scale-text; color: Theme.text; font-size: Theme.font-xs; }
@@ -580,15 +661,42 @@ export component TimelinePanel inherits Rectangle {
             property <int> key: TimelineState.keys.length - 1 - clamp(floor(self.mouse-y / max(1px, self.height) * TimelineState.keys.length), 0, max(0, TimelineState.keys.length - 1));
             property <bool> panning: false;
             property <length> pan-x: 0px;
-            double-clicked => { root.dragging = false; TimelineState.clear(); TimelineState.fit(); }
+            double-clicked => { root.dragging = false; root.box-dragging = false; TimelineState.clear(); TimelineState.fit(); }
             scroll-event(e) => { TimelineState.zoom(clamp(self.mouse-x / max(1px, self.width), 0, 1), e.delta-y / 1px); return accept; }
-            changed mouse-x => { self.bin = TimelineState.hit(clamp(self.mouse-x / max(1px, self.width), 0, 1)); }
+            changed mouse-x => {
+                self.bin = TimelineState.hit(clamp(self.mouse-x / max(1px, self.width), 0, 1));
+                if (root.scatter) { TimelineState.scatter-hover(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px, self.height / 1px); }
+            }
+            changed mouse-y => {
+                if (root.scatter) { TimelineState.scatter-hover(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px, self.height / 1px); }
+                if (root.box-dragging) {
+                    root.box-x1 = clamp(self.mouse-x / max(1px, self.width), 0, 1);
+                    root.box-y1 = clamp(self.mouse-y / max(1px, self.height), 0, 1);
+                }
+            }
             pointer-event(e) => {
                 if (e.button == PointerEventButton.middle) {
                     if (e.kind == PointerEventKind.down) { self.panning = true; self.pan-x = self.mouse-x; }
                     else if (e.kind == PointerEventKind.up) { self.panning = false; }
                 }
-                if (e.button == PointerEventButton.left) {
+                // Scatter: a click picks the bubble under the pointer, a drag a box (X and Y range).
+                if (root.scatter && e.button == PointerEventButton.left) {
+                    if (e.kind == PointerEventKind.down) {
+                        root.box-dragging = true;
+                        TimelineState.scatter-box = false;
+                        root.box-x0 = clamp(self.mouse-x / max(1px, self.width), 0, 1);
+                        root.box-y0 = clamp(self.mouse-y / max(1px, self.height), 0, 1);
+                        root.box-x1 = root.box-x0;
+                        root.box-y1 = root.box-y0;
+                        fs.focus();
+                    } else if (e.kind == PointerEventKind.up && root.box-dragging) {
+                        root.box-dragging = false;
+                        root.box-x1 = clamp(self.mouse-x / max(1px, self.width), 0, 1);
+                        root.box-y1 = clamp(self.mouse-y / max(1px, self.height), 0, 1);
+                        TimelineState.scatter-select(root.box-x0, root.box-y0, root.box-x1, root.box-y1, self.width / 1px, self.height / 1px);
+                    }
+                }
+                if (!root.scatter && e.button == PointerEventButton.left) {
                     if (e.kind == PointerEventKind.down) {
                         root.dragging = true;
                         TimelineState.sel-a = self.bin;
@@ -615,6 +723,10 @@ export component TimelinePanel inherits Rectangle {
             }
             moved => {
                 if (self.panning) { TimelineState.pan((self.mouse-x - self.pan-x) / max(1px, self.width)); self.pan-x = self.mouse-x; }
+                if (root.box-dragging) {
+                    root.box-x1 = clamp(self.mouse-x / max(1px, self.width), 0, 1);
+                    root.box-y1 = clamp(self.mouse-y / max(1px, self.height), 0, 1);
+                }
                 if (root.dragging) {
                     TimelineState.sel-b = self.bin;
                     if (TimelineState.sel-lane-a >= 0) { TimelineState.sel-lane-b = self.key; }
@@ -624,7 +736,7 @@ export component TimelinePanel inherits Rectangle {
             changed bin => {
                 if (root.hover-bin != self.bin) {
                     root.hover-bin = self.bin;
-                    TimelineState.hover(self.bin);
+                    if (!root.scatter) { TimelineState.hover(self.bin); }
                 }
                 if (root.dragging) {
                     TimelineState.sel-b = self.bin;
@@ -634,6 +746,7 @@ export component TimelinePanel inherits Rectangle {
                 if (!self.has-hover) {
                     root.hover-bin = -1;
                     TimelineState.hover(-1);
+                    TimelineState.hover-bubble = -1;
                 }
             }
         }
