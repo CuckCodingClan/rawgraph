@@ -35,11 +35,13 @@ pub enum XAxis {
     Colourfulness,
     SkyShare,
     Persons,
+    /// Exposure value EV100 from aperture, shutter time and ISO (#154), appended.
+    Ev,
 }
 
 /// Every X axis in a STABLE order (new axes are only appended). The picker's display order is `X_MENU`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const X_AXES: [XAxis; 21] = [
+pub const X_AXES: [XAxis; 22] = [
     XAxis::Time,
     XAxis::Iso,
     XAxis::Aperture,
@@ -61,6 +63,7 @@ pub const X_AXES: [XAxis; 21] = [
     XAxis::Colourfulness,
     XAxis::SkyShare,
     XAxis::Persons,
+    XAxis::Ev,
 ];
 
 /// One row of the X picker: a non-selectable section header or an axis.
@@ -71,12 +74,13 @@ pub enum XRow {
 }
 
 /// Display order of the X picker (grouped like the gallery's sort menu; headers are not selectable).
-pub const X_MENU: [XRow; 23] = [
+pub const X_MENU: [XRow; 24] = [
     XRow::Header("Capture"),
     XRow::Item(XAxis::Time),
     XRow::Item(XAxis::Iso),
     XRow::Item(XAxis::Aperture),
     XRow::Item(XAxis::Shutter),
+    XRow::Item(XAxis::Ev),
     XRow::Item(XAxis::Focal),
     XRow::Item(XAxis::Focal35),
     XRow::Item(XAxis::Kelvin),
@@ -142,6 +146,7 @@ impl XAxis {
             XAxis::Colourfulness => "Colourfulness",
             XAxis::SkyShare => "Sky (%)",
             XAxis::Persons => "Persons",
+            XAxis::Ev => "EV",
         }
     }
 
@@ -175,6 +180,8 @@ impl XAxis {
             XAxis::Colourfulness => c.colourfulness.map(f64::from),
             XAxis::SkyShare => c.sky_share.map(f64::from),
             XAxis::Persons => c.persons.map(f64::from),
+            // The same EV100 as the Metadata panel and the Metadata Filter (`CaptureInfo::ev100`).
+            XAxis::Ev => c.ev100().map(f64::from),
         }?;
         if !v.is_finite() || (self.is_log() && v <= 0.0) {
             return None;
@@ -201,6 +208,7 @@ impl XAxis {
             XAxis::Hue => format!("{}°", fmt_num(v)),
             XAxis::SkyShare => format!("{} %", fmt_num(v)),
             XAxis::Persons => format!("{}", v.round() as i64),
+            XAxis::Ev => format!("EV {}", fmt_num(v)),
             XAxis::Iso
             | XAxis::Tint
             | XAxis::Brightness
@@ -1877,6 +1885,7 @@ mod tests {
         }
         assert_eq!(XAxis::from_index(11), XAxis::Brightness);
         assert_eq!(XAxis::from_index(20), XAxis::Persons);
+        assert_eq!(XAxis::from_index(21), XAxis::Ev);
         assert_eq!(XAxis::from_index(99), XAxis::Time);
         for x in X_AXES {
             assert_eq!(X_MENU.iter().filter(|r| **r == XRow::Item(x)).count(), 1, "{x:?}");
@@ -1884,8 +1893,31 @@ mod tests {
         assert_eq!(x_from_menu(0), None);
         assert_eq!(x_from_menu(1), Some(XAxis::Time));
         assert_eq!(x_from_menu(X_MENU.len()), None);
-        // The picker's second column starts at the "Content" header (`split-at: 12` in ui/timeline.slint).
-        assert!(matches!(X_MENU[12], XRow::Header("Content")));
+        // The picker's second column starts at the "Content" header (`split-at: 13` in ui/timeline.slint).
+        assert!(matches!(X_MENU[13], XRow::Header("Content")));
+    }
+
+    #[test]
+    fn ev_axis_is_the_metadata_ev100() {
+        // f/16, 1/125 s, ISO 100 = EV100 ~14.97 (sunny 16); one stop more ISO = one EV less.
+        let c = CaptureInfo { iso: Some(100.0), shutter_s: Some(1.0 / 125.0), aperture: Some(16.0), ..CaptureInfo::default() };
+        let v = XAxis::Ev.value(&c).unwrap();
+        assert!((v - 14.966).abs() < 1e-2, "{v}");
+        assert_eq!(v, f64::from(c.ev100().unwrap()));
+        let c2 = CaptureInfo { iso: Some(200.0), ..c.clone() };
+        assert!((XAxis::Ev.value(&c2).unwrap() - (v - 1.0)).abs() < 1e-4);
+        // Any part missing: no value (counted as missing). EV can be negative (night), so it is a linear axis.
+        assert_eq!(XAxis::Ev.value(&CaptureInfo { aperture: None, ..c.clone() }), None);
+        assert!(!XAxis::Ev.is_log());
+        let night = CaptureInfo { iso: Some(6400.0), shutter_s: Some(30.0), aperture: Some(2.8), ..CaptureInfo::default() };
+        assert!(XAxis::Ev.value(&night).unwrap() < 0.0);
+        assert_eq!(XAxis::Ev.fmt(14.97), "EV 14.97");
+        assert_eq!(XAxis::Ev.label(), "EV");
+        // In the Capture group of the picker, before the Content header.
+        let row = X_MENU.iter().position(|r| *r == XRow::Item(XAxis::Ev)).unwrap();
+        assert!(row < 13);
+        let tl = bins(&items(&[c, c2, night]), XAxis::Ev, ZAxis::None, 20);
+        assert_eq!((tl.used, tl.missing), (3, 0));
     }
 
     #[test]
