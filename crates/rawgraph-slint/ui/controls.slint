@@ -30,6 +30,14 @@ export global ControlsState {
     in property <bool> source-has-excluded;
     callback source-add-files();
     callback source-include-all();
+    // Images of this Source whose file is missing: the remove button (hidden at 0) and its inline confirm.
+    in property <int> source-missing;
+    in property <string> source-missing-label;
+    in property <bool> source-missing-confirm;
+    in property <string> source-missing-question;
+    callback source-remove-missing();
+    callback source-remove-missing-yes();
+    callback source-remove-missing-cancel();
     in property <int> source-order;
     in property <string> note;
     // Line above the parameters (Merge rule, Lens status).
@@ -231,6 +239,20 @@ component SourceCard inherits Rectangle {
             alignment: start;
             TextButton { text: "Add files…"; clicked => { ControlsState.source-add-files(); } }
             TextButton { text: "Include all again"; enabled: ControlsState.source-has-excluded; clicked => { ControlsState.source-include-all(); } }
+        }
+        if ControlsState.source-missing > 0 && !ControlsState.source-missing-confirm: HorizontalLayout {
+            alignment: start;
+            TextButton { text: ControlsState.source-missing-label; danger: true; clicked => { ControlsState.source-remove-missing(); } }
+        }
+        if ControlsState.source-missing > 0 && ControlsState.source-missing-confirm: VerticalLayout {
+            spacing: 0.25rem;
+            Text { text: ControlsState.source-missing-question; color: Theme.warn; font-size: 0.85rem; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 0.3rem;
+                alignment: start;
+                TextButton { text: "Remove"; danger: true; clicked => { ControlsState.source-remove-missing-yes(); } }
+                TextButton { text: "Cancel"; clicked => { ControlsState.source-remove-missing-cancel(); } }
+            }
         }
         HorizontalLayout {
             spacing: 0.7rem;

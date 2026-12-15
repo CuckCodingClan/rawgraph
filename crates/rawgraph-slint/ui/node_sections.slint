@@ -49,6 +49,8 @@ export component TextButton inherits Rectangle {
     in property <bool> enabled: true;
     // The chosen one of a row of exclusive choices: accent border and text (instead of a check-mark glyph).
     in property <bool> on: false;
+    // Destructive action (removes something from the project): red text.
+    in property <bool> danger: false;
     callback clicked;
     height: 1.5rem;
     preferred-width: lbl.preferred-width + 1rem;
@@ -59,7 +61,7 @@ export component TextButton inherits Rectangle {
     background: root.enabled && ta.has-hover ? Theme.line : transparent;
     lbl := Text {
         text: root.text;
-        color: !root.enabled ? Theme.dim : root.on ? Theme.accent : Theme.text;
+        color: !root.enabled ? Theme.dim : root.danger ? #e07070 : root.on ? Theme.accent : Theme.text;
         font-size: 0.85rem;
         horizontal-alignment: center;
         vertical-alignment: center;

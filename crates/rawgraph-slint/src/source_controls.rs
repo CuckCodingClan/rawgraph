@@ -98,6 +98,22 @@ pub fn source_summary(data: Option<&NodeData>) -> String {
     s
 }
 
+/// The Source card's remove button: "Remove 15 missing images".
+pub fn missing_label(n: usize) -> String {
+    format!("Remove {n} missing image{}", if n == 1 { "" } else { "s" })
+}
+
+/// The inline confirmation of the remove button (removal is not undoable).
+pub fn missing_question(n: usize) -> String {
+    let (img, these) = if n == 1 { ("image", "this image") } else { ("images", "these images") };
+    format!("Remove {n} missing {img} from the project? Ratings and edits of {these} are lost.")
+}
+
+thread_local! {
+    /// The Source whose "Remove n missing images" waits for Remove / Cancel.
+    static MISSING_CONFIRM: std::cell::Cell<Option<NodeId>> = const { std::cell::Cell::new(None) };
+}
+
 /// Last component of a folder path (`D:\Photos\Wedding` -> `Wedding`).
 pub fn folder_name(folder: &str) -> String {
     let t = folder.trim_end_matches(['/', '\\']);
@@ -325,6 +341,12 @@ pub fn refresh(ui: &MainWindow, app: &App) {
             s.set_source_recursive(app.graph().zip(app.node).and_then(|(g, id)| g.node(id)).is_some_and(folder_of_recursive));
             s.set_source_picks(v.picks);
             s.set_source_has_excluded(v.excluded > 0);
+            let missing = app.node.map_or(0, |id| app.source_missing_ids(id).len());
+            let confirm = missing > 0 && MISSING_CONFIRM.with(std::cell::Cell::get).is_some_and(|id| app.node == Some(id));
+            s.set_source_missing(i32::try_from(missing).unwrap_or(i32::MAX));
+            s.set_source_missing_label(missing_label(missing).into());
+            s.set_source_missing_confirm(confirm);
+            s.set_source_missing_question(missing_question(missing).into());
             s.set_source_order(app.graph().zip(app.node).and_then(|(g, id)| g.node(id)).map_or(0, |n| { let mut n = n.clone(); n.mode = rawgraph_core::Mode::All; n.choice("order", rawgraph_core::ImageId(0)) as i32 }));
         }
         None => s.set_source_shown(false),
@@ -403,6 +425,39 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
             let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
             if c.app.set_source_folder(None) {
                 after_change(&ui, &mut c);
+            }
+        }
+    });
+    // "Remove n missing images": asks first (catalog removal is not an undo step).
+    s.on_source_remove_missing({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) else { return };
+            MISSING_CONFIRM.with(|m| m.set(c.app.node));
+            refresh(&ui, &c.app);
+        }
+    });
+    s.on_source_remove_missing_cancel({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) else { return };
+            MISSING_CONFIRM.with(|m| m.set(None));
+            refresh(&ui, &c.app);
+        }
+    });
+    s.on_source_remove_missing_yes({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move || {
+            let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
+            let asked = MISSING_CONFIRM.with(std::cell::Cell::take);
+            let Some(node) = c.app.node.filter(|n| asked == Some(*n)) else {
+                refresh(&ui, &c.app);
+                return;
+            };
+            // The missing images as they are now (a folder check may have found some again).
+            let ids = c.app.source_missing_ids(node);
+            if crate::gallery_glue::remove_images(&ui, &mut c, &ids, true) == 0 {
+                refresh(&ui, &c.app);
             }
         }
     });

@@ -1117,6 +1117,67 @@ mod tests {
     }
 
     #[test]
+    fn missing_images_are_counted_per_source_and_removed_only_from_that_source() {
+        let dir = scratch("source-missing");
+        let photos = dir.join("photos");
+        let (a, sub, b) = (photos.join("A"), photos.join("A").join("sub"), photos.join("B"));
+        for d in [&sub, &b] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let png = |p: std::path::PathBuf| rawgraph_io::save_srgb8(&p, 8, 6, &[128u8; 8 * 6 * 3], 90, true).unwrap();
+        for f in [a.join("a1.png"), a.join("a2.png"), sub.join("s1.png"), b.join("b1.png"), b.join("b2.png")] {
+            png(f);
+        }
+        let (lib, id) = seeded(&dir, &a);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        {
+            let p = app.project.as_mut().unwrap();
+            p.scan_folder(&sub, false, &|_| true, &|_| None);
+            p.scan_folder(&b, false, &|_| true, &|_| None);
+        }
+        let src_a = app.graph().unwrap().nodes().find(|n| n.kind == NodeKind::Source).unwrap().id;
+        let src_b = app.add_node(NodeKind::Source, [0.0, 200.0]).unwrap();
+        assert!(app.set_source_folder_for(src_a, Some(a.to_string_lossy().into_owned())));
+        assert!(app.set_source_folder_for(src_b, Some(b.to_string_lossy().into_owned())));
+        // One missing file in A, one in A's subfolder, one in B.
+        for f in [a.join("a2.png"), sub.join("s1.png"), b.join("b1.png")] {
+            std::fs::remove_file(f).unwrap();
+        }
+        app.project.as_mut().unwrap().refresh_missing();
+        let name = |app: &App, ids: &[ImageId]| -> Vec<String> {
+            let mut v: Vec<String> = ids.iter().map(|i| app.project.as_ref().unwrap().image(*i).unwrap().file_name()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(name(&app, &app.source_missing_ids(src_a)), ["a2.png"], "B's missing image is not counted; subfolders are off");
+        assert_eq!(name(&app, &app.source_missing_ids(src_b)), ["b1.png"]);
+        app.node = Some(src_a);
+        assert!(app.set_param("subfolders", 1.0).is_some());
+        let missing_a = app.source_missing_ids(src_a);
+        assert_eq!(name(&app, &missing_a), ["a2.png", "s1.png"], "subfolder images are members");
+        // Blocked (a rename runs): nothing is removed.
+        let before = app.project.as_ref().unwrap().images().len();
+        assert_eq!(app.remove_missing_checked(&missing_a, Some("A rename is running".to_owned())), Err("A rename is running".to_owned()));
+        assert_eq!(app.project.as_ref().unwrap().images().len(), before);
+        // Removed: exactly A's missing images; B's missing image and present files stay.
+        let removed = app.remove_missing_checked(&missing_a, None).unwrap();
+        assert_eq!(name(&app, &app.source_missing_ids(src_a)), Vec::<String>::new());
+        assert_eq!(removed.len(), 2);
+        assert_eq!(app.project.as_ref().unwrap().images().len(), before - 2);
+        assert_eq!(name(&app, &app.source_missing_ids(src_b)), ["b1.png"]);
+        // A present file is never removed, even when asked for.
+        let present: Vec<ImageId> = app.project.as_ref().unwrap().images().iter().filter(|e| !e.missing).map(|e| e.id).collect();
+        assert!(app.remove_missing_checked(&present, None).is_err());
+        assert_eq!(app.project.as_ref().unwrap().images().len(), before - 2);
+        assert_eq!(crate::source_controls::missing_label(15), "Remove 15 missing images");
+        assert_eq!(crate::source_controls::missing_label(1), "Remove 1 missing image");
+        assert_eq!(crate::gallery_glue::removed_message(15, true), "Removed 15 missing images from the project (files untouched)");
+        assert_eq!(crate::gallery_glue::removed_message(1, false), "Removed 1 image from the project (files untouched)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn generator_with_foreign_image_uses_shared_controls() {
         let dir = scratch("generator-foreign-image-controls");
         let (lib, id) = three_photos(&dir);
