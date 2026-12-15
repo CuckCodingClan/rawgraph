@@ -184,6 +184,19 @@ pub fn load(path: &Path, max_dim: Option<u32>) -> Result<Loaded, IoError> {
     load_with(path, &LoadOptions { max_dim, ..Default::default() })
 }
 
+/// [`load`] whose `capture` is the complete record of [`read_capture_info`] (white balance, baseline
+/// exposure, developed size and the camera angles), read from the same file open as the picture (#148).
+/// A plain decode skips the angles (`angles_read` false); this one looks for them in the head of the source
+/// the decoder has open already, so a background pass that decodes anyway needs no second metadata read.
+pub fn load_with_capture(path: &Path, max_dim: Option<u32>) -> Result<Loaded, IoError> {
+    let options = LoadOptions { max_dim, ..Default::default() };
+    match kind_or_err(path)? {
+        SourceKind::Raw => raw::load_reading_angles(path, &options),
+        // A rendered file's decode carries the full record already (`rendered::load`).
+        SourceKind::Rendered => rendered::load(path, max_dim),
+    }
+}
+
 /// Metadata only; no pixel decoding.
 pub fn read_capture_info(path: &Path) -> Result<CaptureInfo, IoError> {
     match kind_or_err(path)? {

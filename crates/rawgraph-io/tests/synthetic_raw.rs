@@ -492,3 +492,20 @@ fn loaded_capture(p: &std::path::Path) -> rawgraph_core::CaptureInfo {
     c.angles_read = true;
     c
 }
+
+#[test]
+fn a_decode_with_capture_gives_the_full_metadata_record_from_the_same_open() {
+    // #148: the content analysis decodes small and takes the full metadata from that one open.
+    let t = Tmp::new("with-capture");
+    for (name, extras) in [
+        ("plain.dng", Extras::default()),
+        ("warm.dng", Extras { neutral: Some([1.0, 0.8, 0.5]), baseline: Some(0.5), ..Default::default() }),
+    ] {
+        let p = write_extras(&t, name, &extras);
+        let full = read_capture_info(&p).unwrap();
+        let l = load_with_capture(&p, Some(32)).unwrap();
+        assert_eq!(l.capture, full, "{name}: one open gives what read_capture_info gives");
+        assert!(l.capture.angles_read && !l.capture.header_only, "{name}");
+        assert!(l.image.width().max(l.image.height()) <= 32, "{name}: still the small decode");
+    }
+}
