@@ -277,7 +277,6 @@ pub fn note(kind: NodeKind) -> Option<&'static str> {
     Some(match kind {
         NodeKind::Output => "Nothing to adjust: this node shows the final result.",
         NodeKind::DepthMap => "Depth comes from the configured local worker. This node has no settings.",
-        NodeKind::Transform => "Drag the crop rectangle in the viewer. Aspect, orientation and reset are in the bar over the picture.",
         NodeKind::Draw => "Paint the mask in the viewer. Width and height set the mask size.",
         _ => return None,
     })
@@ -758,6 +757,8 @@ mod tests {
         // Parameter-less kinds without a section of their own say why.
         assert!(note(NodeKind::Output).is_some() && note(NodeKind::DepthMap).is_some());
         assert!(note(NodeKind::Exposure).is_none());
+        // Crop / Rotate: no tool explanation in the Controls (the tools are on screen).
+        assert!(note(NodeKind::Transform).is_none());
     }
 
     #[test]

@@ -155,7 +155,7 @@ export global ControlsState {
     in property <string> wb-rendered;
     in property <string> wb-profile;
     in property <bool> wb-profile-warn;
-    // Lines under the parameters: values (ISO factor, Crop / Rotate sizes) and a note.
+    // Lines under the parameters: values (ISO factor) and a note.
     in property <[string]> info-lines;
     in property <string> info-note;
     in property <bool> info-warn;
@@ -590,7 +590,7 @@ export component Controls inherits Rectangle {
                     gesture(g) => { root.gesture(g); }
                     reset => { ControlsState.wheel-reset(i); }
                 }
-                // ISO factor, Crop / Rotate sizes; then the node's note (Sharpen, Clarity, Filter, profile).
+                // ISO factor; then the node's note (Sharpen, Clarity, Filter, profile).
                 if !root.group-shown && ControlsState.info-lines.length > 0: VerticalLayout {
                     spacing: 0.1rem;
                     for l in ControlsState.info-lines: Text { text: l; color: Theme.text; font-size: 0.85rem; overflow: elide; }
