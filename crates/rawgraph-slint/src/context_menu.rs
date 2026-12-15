@@ -244,6 +244,24 @@ pub enum Cmd {
     ExposeOutput(String),
     /// Canvas menu: per-node CPU timing pills on / off.
     Timing,
+    /// Align or distribute the selected boxes.
+    Arrange(crate::graph_edit::Arrange),
+}
+
+/// The Align submenu of the canvas and node menus for `selected` boxes (rows greyed out with too few).
+pub fn align_menu(selected: usize) -> Entry {
+    use crate::graph_edit::Arrange;
+    let row = |how: Arrange, label: &str, shortcut: &str, id: &str| Entry::when(selected >= how.min_boxes(), label, shortcut, id);
+    Entry::sub(
+        "Align",
+        vec![
+            row(Arrange::AlignH, "Align horizontally", "Shift+H", "align-h"),
+            row(Arrange::AlignV, "Align vertically", "Shift+V", "align-v"),
+            Entry::sep(),
+            row(Arrange::DistributeH, "Distribute horizontally", "", "distribute-h"),
+            row(Arrange::DistributeV, "Distribute vertically", "", "distribute-v"),
+        ],
+    )
 }
 
 fn add_id(kind: NodeKind) -> String {
@@ -301,6 +319,10 @@ pub fn parse(id: &str) -> Option<Cmd> {
         "port-remove" => Cmd::PortRemoveExposed,
         "port-expose" => Cmd::PortExpose,
         "timing" => Cmd::Timing,
+        "align-h" => Cmd::Arrange(crate::graph_edit::Arrange::AlignH),
+        "align-v" => Cmd::Arrange(crate::graph_edit::Arrange::AlignV),
+        "distribute-h" => Cmd::Arrange(crate::graph_edit::Arrange::DistributeH),
+        "distribute-v" => Cmd::Arrange(crate::graph_edit::Arrange::DistributeV),
         _ => return None,
     })
 }
@@ -330,6 +352,8 @@ pub fn add_node_groups() -> Vec<(&'static str, Vec<NodeKind>)> {
 pub struct CanvasCtx {
     pub can_paste: bool,
     pub has_selection: bool,
+    /// Number of selected boxes (the Align submenu needs two or three).
+    pub selected: usize,
     pub inside_group: bool,
     /// Per-node CPU timing pills are shown (the Debug entry reads Hide then).
     pub timing: bool,
@@ -375,6 +399,7 @@ pub fn canvas_menu(ctx: &CanvasCtx) -> Vec<Entry> {
         Entry::when(ctx.can_paste, "Paste here", "Ctrl+V", "paste"),
         Entry::item("Select all", "Ctrl+A", "select-all"),
         Entry::when(ctx.has_selection, "Group selection", "Ctrl+G", "group"),
+        if ctx.selected >= 2 { align_menu(ctx.selected) } else { Entry::sep() },
         if ctx.inside_group { Entry::item("Up one level", "Esc", "up") } else { Entry::sep() },
         Entry::sep(),
         Entry::item("Frame all", "", "frame"),
@@ -434,6 +459,9 @@ pub fn node_menu(graph: &Graph, id: NodeId, selected: usize) -> Vec<Entry> {
     }
     out.push(Entry::item(if graph.is_bypassed(id) { "Enable" } else { "Bypass" }, "Ctrl+D", "bypass"));
     out.push(Entry::item("Group selection", "Ctrl+G", "group"));
+    if selected >= 2 {
+        out.push(align_menu(selected));
+    }
     out.push(Entry::sep());
     out.push(Entry::item("Copy", "Ctrl+C", "copy"));
     out.push(Entry::item("Cut", "Ctrl+X", "cut"));
@@ -516,7 +544,27 @@ mod tests {
     }
 
     fn ctx() -> CanvasCtx {
-        CanvasCtx { can_paste: true, has_selection: true, inside_group: true, timing: false, custom: vec![("Warm".into(), "Warm".into())], recipes: vec!["Film".into()] }
+        CanvasCtx { can_paste: true, has_selection: true, selected: 1, inside_group: true, timing: false, custom: vec![("Warm".into(), "Warm".into())], recipes: vec!["Film".into()] }
+    }
+
+    #[test]
+    fn the_align_submenu_needs_two_boxes_and_distribute_three() {
+        let none = canvas_menu(&ctx());
+        assert!(none.iter().all(|e| e.label != "Align"), "one box: no Align submenu");
+        let two = canvas_menu(&CanvasCtx { selected: 2, ..ctx() });
+        let align = find(&two, "Align");
+        assert_eq!(find(&align.children, "Align horizontally").shortcut, "Shift+H");
+        assert_eq!(find(&align.children, "Align vertically").shortcut, "Shift+V");
+        assert_eq!(find(&align.children, "Align horizontally").kind, Kind::Item);
+        assert_eq!(find(&align.children, "Distribute horizontally").kind, Kind::Disabled, "distribute needs three");
+        let three = align_menu(3);
+        assert_eq!(find(&three.children, "Distribute vertically").kind, Kind::Item);
+        assert_eq!(parse("align-h"), Some(Cmd::Arrange(crate::graph_edit::Arrange::AlignH)));
+        assert_eq!(parse("distribute-v"), Some(Cmd::Arrange(crate::graph_edit::Arrange::DistributeV)));
+        let mut g = Graph::new();
+        let a = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        assert!(node_menu(&g, a, 2).iter().any(|e| e.label == "Align"));
+        assert!(node_menu(&g, a, 1).iter().all(|e| e.label != "Align"));
     }
 
     fn walk<'a>(entries: &'a [Entry], out: &mut Vec<&'a Entry>) {

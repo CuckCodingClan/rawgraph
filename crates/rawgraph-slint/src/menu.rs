@@ -112,6 +112,11 @@ pub static MENUS: &[Menu] = &[
             act("graph.up", "Up one level", "Esc"),
             act("graph.bypass", "Bypass / enable selection", "Ctrl+D"),
             SEP,
+            act("graph.align-h", "Align selected horizontally", "Shift+H"),
+            act("graph.align-v", "Align selected vertically", "Shift+V"),
+            act("graph.distribute-h", "Distribute selected horizontally", ""),
+            act("graph.distribute-v", "Distribute selected vertically", ""),
+            SEP,
             act("graph.save-macro", "Save group as custom node…", ""),
             act("graph.save-recipe", "Save selection as recipe…", ""),
             act("graph.recipes", "Recipes (insert, manage)…", ""),
@@ -216,6 +221,7 @@ pub enum Action {
     ScanReport,
     ViewSelected,
     Fit,
+    Arrange(crate::graph_edit::Arrange),
 }
 
 /// The pure dispatch table: menu id -> command (`None` for disabled or unknown ids).
@@ -240,6 +246,10 @@ pub fn parse(id: &str) -> Option<Action> {
         "graph.up" => Action::UpOneLevel,
         "graph.bypass" => Action::Bypass,
         "graph.frame-all" => Action::FrameAll,
+        "graph.align-h" => Action::Arrange(crate::graph_edit::Arrange::AlignH),
+        "graph.align-v" => Action::Arrange(crate::graph_edit::Arrange::AlignV),
+        "graph.distribute-h" => Action::Arrange(crate::graph_edit::Arrange::DistributeH),
+        "graph.distribute-v" => Action::Arrange(crate::graph_edit::Arrange::DistributeV),
         "view.gallery" => Action::TogglePanel(Panel::Gallery),
         "view.controls" => Action::TogglePanel(Panel::Controls),
         "view.metadata" => Action::TogglePanel(Panel::Metadata),
@@ -509,6 +519,7 @@ fn run(ui: &MainWindow, ctx: &Shared, layout: &Rc<RefCell<LayoutState>>, path: &
         Action::UpOneLevel => graph_glue::up_one_level(ui, c),
         Action::Bypass => graph_glue::bypass_selection(ui, c),
         Action::FrameAll => graph_glue::fit_now(ui, c),
+        Action::Arrange(how) => graph_glue::arrange_selection(ui, c, how),
         Action::TogglePanel(panel) => {
             // While the Scopes are in a window, the toggle closes it and docks the panel again.
             if panel == Panel::Scopes && workspaces::intercept_scopes_toggle() {

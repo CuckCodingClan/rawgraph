@@ -540,7 +540,8 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
             ST.with(|st| st.borrow_mut().size = [pw, ph]);
             if let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) {
                 push(&ui, &c.app);
-                // The brush works in the frame of the picture shown (known now).
+                // The crop rectangle is placed on the picture shown (its frame depends on the size).
+                crate::crop::push(&ui, &c.app);
                 crate::brush::refresh(&ui, &c.app);
                 crate::spot::refresh(&ui, &c.app);
             }

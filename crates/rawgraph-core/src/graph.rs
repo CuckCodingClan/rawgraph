@@ -572,15 +572,26 @@ const LENS_MANUAL_PARAMS: &[ParamSpec] = &[
     p("lf_vignetting_amount", "Vignetting amount", "%", 0.0, 200.0, 100.0),
 ];
 const ROTATE_OPTIONS: &[&str] = &["0\u{b0}", "90\u{b0}", "180\u{b0}", "270\u{b0}"];
+/// Crop aspect presets of a Crop / Rotate node, in the stored order (index = stored value). Ratios are
+/// written 1:x (long side / short side); the common ratio follows in brackets, oriented as stored
+/// (unswapped). The viewer bar and the node card show the same list (`crop_logic::Aspect`).
+pub const CROP_ASPECTS: &[&str] = &["Free", "Original", "1:1", "1:1.5 (3:2)", "1:1.33 (4:3)", "1:1.78 (16:9)", "1:1.25 (4:5)"];
+// Names are stored in project files and never change; labels, units and order are display only.
+// `aspect` / `aspect_swap` are the crop tool's ratio lock (shown as the card's Aspect row, not as rows).
+// `show_all` is never set in a project: the viewer sets it on its own copy of the graph while the node
+// is selected, so the whole rotated picture is shown around the crop (see `rawgraph_fx::transform_expanded`).
 const TRANSFORM_PARAMS: &[ParamSpec] = &[
+    p("angle", "Rotate", "", -45.0, 45.0, 0.0),
+    choice("rotate", "Orientation", ROTATE_OPTIONS, 0),
+    toggle("flip_h", "Flip horizontal", false),
+    toggle("flip_v", "Flip vertical", false),
+    choice("aspect", "Aspect", CROP_ASPECTS, 0),
+    toggle("aspect_swap", "Aspect swapped", false),
     p("left", "Crop left", "", 0.0, 1.0, 0.0),
     p("top", "Crop top", "", 0.0, 1.0, 0.0),
     p("right", "Crop right", "", 0.0, 1.0, 1.0),
     p("bottom", "Crop bottom", "", 0.0, 1.0, 1.0),
-    p("angle", "Straighten", "deg", -45.0, 45.0, 0.0),
-    choice("rotate", "Rotate", ROTATE_OPTIONS, 0),
-    toggle("flip_h", "Flip horizontal", false),
-    toggle("flip_v", "Flip vertical", false),
+    toggle("show_all", "Show the whole picture", false),
 ];
 
 /// Channels a Curves node can edit, indexed by [`CurveEntry::channel`].
@@ -4108,14 +4119,17 @@ mod tests {
         assert_eq!(
             t,
             vec![
+                ("angle", -45.0, 45.0, 0.0),
+                ("rotate", 0.0, 3.0, 0.0),
+                ("flip_h", 0.0, 1.0, 0.0),
+                ("flip_v", 0.0, 1.0, 0.0),
+                ("aspect", 0.0, (CROP_ASPECTS.len() - 1) as f32, 0.0),
+                ("aspect_swap", 0.0, 1.0, 0.0),
                 ("left", 0.0, 1.0, 0.0),
                 ("top", 0.0, 1.0, 0.0),
                 ("right", 0.0, 1.0, 1.0),
                 ("bottom", 0.0, 1.0, 1.0),
-                ("angle", -45.0, 45.0, 0.0),
-                ("rotate", 0.0, 3.0, 0.0),
-                ("flip_h", 0.0, 1.0, 0.0),
-                ("flip_v", 0.0, 1.0, 0.0)
+                ("show_all", 0.0, 1.0, 0.0)
             ]
         );
         assert_eq!(
@@ -4123,6 +4137,12 @@ mod tests {
             ParamKind::Choice(&["0\u{b0}", "90\u{b0}", "180\u{b0}", "270\u{b0}"])
         );
         assert_eq!(NodeKind::Transform.param_spec("flip_h").unwrap().kind, ParamKind::Toggle);
+        // Labels: the fine angle is "Rotate" without a unit, the quarter turns "Orientation".
+        let label = |name: &str| NodeKind::Transform.param_spec(name).unwrap();
+        assert_eq!((label("angle").label, label("angle").unit), ("Rotate", ""));
+        assert_eq!(label("rotate").label, "Orientation");
+        // Ratios are written 1:x first, the common ratio only in brackets.
+        assert!(CROP_ASPECTS[2..].iter().all(|a| a.starts_with("1:")), "{CROP_ASPECTS:?}");
     }
 
     #[test]

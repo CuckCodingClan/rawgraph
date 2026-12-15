@@ -11,7 +11,8 @@ import { CapturePanel, CaptureState } from "capture.slint";
 import { VcamPanel, VcamState } from "vcam.slint";
 import { IconButton, RgIcon, Icons } from "widgets.slint";
 import { SpotCard, SpotState } from "spot.slint";
-import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, WbCard, LayerItem, RangeItem, ChipLine, InfoRow } from "node_sections.slint";
+import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, WbCard, CropCard, LayerItem, RangeItem, ChipLine, InfoRow } from "node_sections.slint";
+import { CropState } from "viewer_overlay.slint";
 import { ExportCard, ExportNodesState } from "export_nodes.slint";
 import { TimelapseCard, TimelapseState } from "timelapse.slint";
 import { MetaNodeCard, MetaNodeState } from "meta_node.slint";
@@ -160,7 +161,7 @@ export global ControlsState {
     in property <string> wb-rendered;
     in property <string> wb-profile;
     in property <bool> wb-profile-warn;
-    // Lines under the parameters: values (ISO factor, Crop / Rotate sizes) and a note.
+    // Lines under the parameters: values (ISO factor) and a note.
     in property <[string]> info-lines;
     in property <string> info-note;
     in property <bool> info-warn;
@@ -322,7 +323,6 @@ component IconButton inherits Rectangle {
 export component Controls inherits Rectangle {
     in property <string> node-title;
     in property <[ParamItem]> params;
-    in property <string> save-state;
     in property <bool> mode-shown;
     in property <bool> individual;
     in property <string> mode-note;
@@ -588,6 +588,15 @@ export component Controls inherits Rectangle {
                         }
                     }
                 }
+                if CropState.card-shown && !root.group-shown: CropCard {
+                    gesture(g) => { root.gesture(g); }
+                }
+                // The crop edges (the viewer is the main crop tool): a small heading over the four rows.
+                if CropState.card-shown && !root.group-shown && root.params.length > 0: Text {
+                    text: "Crop";
+                    color: Theme.dim;
+                    font-size: 0.85rem;
+                }
                 for p[i] in root.params: ParamView {
                     p: p;
                     allow-picker: true;
@@ -596,7 +605,7 @@ export component Controls inherits Rectangle {
                     gesture(g) => { root.gesture(g); }
                     reset => { ControlsState.wheel-reset(i); }
                 }
-                // ISO factor, Crop / Rotate sizes; then the node's note (Sharpen, Clarity, Filter, profile).
+                // ISO factor; then the node's note (Sharpen, Clarity, Filter, profile).
                 if !root.group-shown && ControlsState.info-lines.length > 0: VerticalLayout {
                     spacing: 0.1rem;
                     for l in ControlsState.info-lines: Text { text: l; color: Theme.text; font-size: 0.85rem; overflow: elide; }
@@ -675,7 +684,6 @@ export component Controls inherits Rectangle {
                 if ControlsState.note != "": Text { text: ControlsState.note; color: Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
             }
         }
-        Text { text: root.save-state; color: Theme.dim; font-size: 0.8rem; }
     }
     // Tooltip of the info icon (node count, macro origin); drawn over the panel, outside the layout.
     if root.info-hover && root.group-shown: Rectangle {

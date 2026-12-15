@@ -469,9 +469,19 @@ Drop a folder onto the graph to create a Source there and scan that folder. The 
 
 Connect multiple Sources or edit branches to the same ordinary image input. The node processes their combined collection; if an image arrives more than once, the first connected branch carrying it supplies its pixels. Use Merge for explicit filename collision rules. Exposed control inputs and the individual Merge and Layer ports accept one wire each.
 
-Drag a node with a free main image input and a single main output over a wire. The target wire highlights green; release to insert the node into that exact connection. Other wires stay intact, and one Undo restores both the wire and the node's original position. A multi-node drag only moves the selection. If the inserted node does not fit with a normal gap before the node it now feeds, that node and everything downstream of it on the same level shift right together (each once); upstream nodes never move, and unrelated nodes move only to avoid overlapping the shifted ones. The same applies to inserting from **Ctrl+Space**. The shift is part of the same Undo step.
+Drag a node with a free main image input and a single main output over a wire. The target wire highlights green; release to insert the node into that exact connection. Other wires stay intact, and one Undo restores both the wire and the node's original position. A multi-node drag only moves the selection. **Inserted nodes make room:** if the inserted node does not fit with a normal gap before the node it now feeds, that node and everything downstream of it on the same level shift right together (each once, so the chain keeps its spacing); a node dropped on top of the node feeding it moves right until it clears it; upstream nodes never move, and unrelated nodes move right or down, whichever is shorter, only to avoid overlapping the shifted ones. The same applies to every insert from the add-node prompt into a wire or after a node (**Ctrl+Space**). The shift is part of the same Undo step.
 
 To insert a new node instead, click a wire and press **Ctrl+Space** to search for a compatible node. Escape cancels the search without changing the graph. Double-click a wire to disconnect it.
+
+**Append after a node.** Select a node and press **Ctrl+Space**: the add-node prompt offers the kinds that accept that node's output, and the chosen node is placed right of it, wired from the output you last dragged a wire from (else its first image output) to its first matching input. Whatever that output fed before now hangs off the new node's output instead (insert after); a node without a matching output, such as Export, is added next to them. With nothing selected Ctrl+Space works like **Tab** (add at the pointer). Plain **Space** still pans.
+
+**Ghost of the node to add.** While the add-node prompt is open (Tab, Ctrl+Space, double-click on empty canvas, or a wire dragged into empty space), a translucent box with a dashed outline shows where the highlighted entry will be placed, with its name and the wires it will get; nodes it would push aside show a dashed outline at their new place. Up / Down moves the highlight and the ghost follows; the prompt opens just below the ghost. Escape or a click outside removes it without changing the graph. Custom nodes and recipes show a plain box at the place.
+
+**Search words.** The prompt also finds nodes by other common names: *split*, *filter*, *range* or *sort out* find **Metadata Filter**; *crop*, *rotate*, *straighten* or *flip* find **Crop / Rotate**; *brightness* finds **Exposure**, *blur* finds **Filter**, *temperature* finds **White Balance**, *denoise*, *monochrome*, *texture*, *blend*, *heal* and others find their nodes. Name matches come first.
+
+**Align and distribute.** With two or more nodes selected, **Shift+H** puts them in one row (on the horizontal centre line of the primary selected node, the one clicked last) and **Shift+V** in one column (its vertical centre line). Right-click → *Align* and the Graph menu also have *Distribute horizontally / vertically* (three or more nodes): equal spacing between the outermost two, which stay. Each is one Undo step.
+
+**Which wires march.** The wires that bring data to the viewed node show marching dashes. With an image selected, only the wires that carry *that image* march; the other wires into the viewed node are drawn dimmer and do not move. A Metadata Filter sends each image through one output only (a range or Unmatched), a Merge takes it from the input that supplies it, a Layer takes each layer's picture from its own input, a bypassed node only from its pass-through input, and mask inputs carry the same image (or the one picture a single-image source makes). Without a selected image, or when the viewed node does not show it, every wire into the viewed node marches.
 
 **Take a node out of a chain.** Hold **Shift** and drag a node (or a selection) to pull it out of its wires: the nodes before and after it are joined at once, and you can drop it on another wire to insert it there (a plain Shift+click still toggles the selection). Only the main image input is bridged; mask and control inputs are just disconnected. **Backspace** deletes the selected nodes and joins their neighbours (right-click → *Delete, keep connection*, or Edit → *Delete, keep connections*); **Del** deletes them and leaves the wires open. Each gesture is one Undo step.
 
@@ -539,7 +549,6 @@ are deleted or moved away are marked missing, as before.
 - **Reset this image.** In Individual mode the line under the All | Individual switch has **Reset this image**: the image drops its own values (and curves, strokes and other data) and inherits the All values again. It is greyed out while the image has none. One undo step.
 - **White Balance.** Under the mode icons, "As shot: 5250 K, tint +8" shows the camera's values ("As shot: unknown — using 6500 K" without them). For JPEG / PNG / TIFF the card also says that the white balance is already baked in and shows the file's colour profile ("Colour profile: sRGB", "untagged — treated as sRGB", or a warning when an embedded profile cannot be used). A Source shows the same profile line for a rendered file.
 - **Notes.** Noise Reduction with ISO adaptive on shows "ISO 3200 -> strength x 1.13" for the image. Sharpen shows a note that Radius is in full-size pixels and scaled in the preview; Clarity / Texture says it runs on the CPU; Filter explains High pass and the Add Input maps.
-- **Crop / Rotate sizes.** "Resulting size: W x H px (preview; source W x H px)" and "Full size: W x H px", both through every Crop / Rotate node upstream. They appear once the picture is decoded.
 - **Curves.** The L tab shows the luminance histogram of the picture entering the node behind the curve (on the curve's own axis; it is worked out on a background thread at preview size, the viewer render is not involved). A selected point gets **In** and **Out** fields (0..1; Enter or leaving the field applies, Esc restores).
 - **Colour picker.** Below the hex field: **R G B** (0..255) and **H S V** (H 0..360, S and V 0..100) fields. Enter or leaving the field applies; out-of-range values are clamped.
 - **Group edit mode.** Drag an entry by its handle onto another entry to move it there (the arrows still move one step). **Add node section…** lists the nodes inside the group that are not published as a whole section yet. Open / closed sections and edit mode are remembered per project and group (`group-controls.json` in the data folder).
@@ -707,7 +716,7 @@ consumer of a standalone Generator connected to one control input. Handles follo
 Crop / Rotate stages. Each Split Viewer pane applies these rules to its own picture and pin;
 starting a drag in one pane keeps that pane's mapping until release. Unrelated views, multiple
 consumers and unsupported geometry do not provide this control mapping. Brush painting, the crop
-frame and its straighten knob remain available only in the single viewer. Drag a handle to change the setting live; each drag is one
+frame remain available only in the single viewer. Drag a handle to change the setting live; each drag is one
 undo step. Double-click a handle to reset what it controls. In Individual mode a drag changes the photos selected in the gallery
 (the photo on screen when only one is selected), and only the setting that moved. Space+drag and the middle button still pan.
 
@@ -718,10 +727,27 @@ undo step. Double-click a handle to reset what it controls. In Individual mode a
   hollow centre knob moves the whole gradient (new **Gradient center X / Y** settings,
   default 50 % / 50 %, so older graphs look the same). Double-click the centre to recentre;
   double-click an end to reset angle and scale.
-- **Crop / Rotate:** besides the crop frame, a knob above the top edge straightens: drag it
-  around the picture to turn the image (−45° to 45°, the fine grid shows while turning).
-  Double-click it for 0°. Scale and move are the crop frame itself (corners and inside);
-  there are no separate scale or offset settings.
+- **Crop / Rotate:** while the node is selected the viewer shows its whole picture, turned and
+  rotated, with the parts outside the crop darkened (about 45 %) and the corners the rotation
+  leaves empty in the viewer background, so you see what you are cutting away (like Lightroom).
+  Drag the corners, edges or the inside of the crop frame; the bar over the picture has the
+  aspect menu, portrait / landscape and **Reset**.
+  - The node card, top to bottom: **Orientation** (four buttons: upright, 90° clockwise, 180°,
+    90° counter-clockwise) with the **Flip horizontal** / **Flip vertical** toggles next to them;
+    **Rotate** (−45° to 45°, double-click for 0°) with **Auto** and **Level** under it; **Aspect**
+    (the same presets as the bar, written 1:x with the common ratio in brackets: Free, Original,
+    1:1, 1:1.5 (3:2), 1:1.33 (4:3), 1:1.78 (16:9), 1:1.25 (4:5)), the portrait / landscape switch
+    and **Reset**; then the four crop edges under a small "Crop" heading.
+  - The aspect is stored in the node, so it survives reselecting the node and the bar and the card
+    always show the same choice. Older projects open with Free.
+  - **Auto** levels the picture: it uses the camera's level sensor when the file records the roll
+    (Canon, Fujifilm, OM System / Olympus, Panasonic, DJI) and no other geometry node sits before
+    the node; otherwise it looks for the strongest near-horizontal or near-vertical lines (within
+    20°) in the picture entering the node. One undo step; the status bar says by how much it
+    rotated ("Rotated by -1.7° (horizon)") or "No clear horizon found".
+  - **Level** arms a line tool (amber while armed): drag along something that should be horizontal
+    or vertical; on release the picture is rotated so the line becomes level (the nearer of the
+    two). Esc or a second click on **Level** cancels.
 - **Vignette:** three rings at the exact distances the effect uses (the same
   centre-to-half-diagonal metric): the bright ring is the midpoint, the faint inner and
   outer rings are where the feather starts and reaches full strength. Drag the midpoint

@@ -50,6 +50,7 @@ mod graph_edit;
 mod graph_clip;
 mod graph_glue;
 mod graph_input;
+mod insert_ghost;
 mod export;
 mod graph_nav;
 #[cfg(test)]
@@ -474,6 +475,7 @@ fn refresh_gallery_rows(ui: &MainWindow, c: &mut Ctx) {
         c.app.select_image(c.rows.first().copied());
         refresh_params(ui, &c.app);
         panels::refresh(ui, &c.app, &mut c.panels);
+        graph_glue::image_changed(ui, c);
         request_render(c);
     }
     let total = c.app.collection.as_ref().filter(|(node, _)| Some(*node) == c.app.node).map_or(0, |(_, members)| members.len());
@@ -608,6 +610,7 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
     timeline_glue::recompute(ui, c);
     refresh_params(ui, &c.app);
     panels::refresh(ui, &c.app, &mut c.panels);
+    graph_glue::image_changed(ui, c);
     request_render(c);
 }
 
@@ -1371,6 +1374,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             move |index| {
                 let Some(ui) = weak.upgrade() else { return };
                 graph_glue::choose(&ui, &mut ctx.borrow_mut(), index.max(0) as usize);
+            }
+        });
+        gs.on_highlight({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |index| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::highlight(&ui, &mut ctx.borrow_mut(), index);
             }
         });
         gs.on_menu_pick({

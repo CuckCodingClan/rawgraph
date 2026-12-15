@@ -5,7 +5,7 @@
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use rawgraph_core::{Edge, NodeId, NodeKind};
+use rawgraph_core::{NodeId, NodeKind};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::context_menu::{self, CanvasCtx, Cmd, Entry};
@@ -15,7 +15,7 @@ use crate::graph_input::{ctrl_letter, Action, Button, Drag, Mods};
 use crate::graph_view::{self, Conn, MenuTarget};
 use crate::{capture, refresh_params, request_render, Ctx, GNode, GPort, GRow, GStub, GWire, GraphState, MainWindow, MenuRow};
 
-pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nShift+drag a node: pull it out of its wire (drop on another wire to insert)\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: menu (canvas, node, group, port)\nBlue + in a title bar: add an image input · red +: add a channel output\nCtrl+D bypass · Ctrl+G group · F2 rename\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nBackspace: remove, keep the chain connected · Delete: remove\nEsc: leave group\nMarching wires feed the viewed node";
+pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab: add node (type to search, Up/Down, Enter; a ghost shows where it goes)\nCtrl+Space: add a node after the selected node (its consumers move behind it)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nShift+H / Shift+V: align the selected nodes\nDrag empty space: box select\nShift+drag a node: pull it out of its wire (drop on another wire to insert)\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: menu (canvas, node, group, port)\nBlue + in a title bar: add an image input · red +: add a channel output\nCtrl+D bypass · Ctrl+G group · F2 rename\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nBackspace: remove, keep the chain connected · Delete: remove\nEsc: leave group\nMarching wires bring the viewed image to the viewed node; dim wires feed it other images";
 
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -57,9 +57,35 @@ pub fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
     c.graph.viewed = c.app.node;
     c.graph.image = c.app.image;
     c.graph.rebuild(g);
+    update_carrying(c);
+    let Some(g) = c.app.graph() else { return };
     let crumbs = c.graph.nav.crumbs(g);
     ui.global::<GraphState>().set_crumbs(strings(crumbs));
     push_visuals(ui, c);
+}
+
+/// Works out which wires carry the viewed image to the viewed node (the others on its path are drawn
+/// muted), once per edit, image and node. Returns whether the answer changed.
+fn update_carrying(c: &mut Ctx) -> bool {
+    let key = (c.app.token, c.app.image, c.app.node);
+    if c.graph.carrying_key == Some(key) {
+        return false;
+    }
+    c.graph.carrying_key = Some(key);
+    let carrying = match (c.app.graph(), c.app.node, c.app.image) {
+        (Some(g), Some(node), Some(image)) => c.app.with_catalog(|cat| graph_view::image_path_edges(g, node, image, cat)).flatten(),
+        _ => None,
+    };
+    let changed = carrying != c.graph.carrying;
+    c.graph.carrying = carrying;
+    changed
+}
+
+/// Another image was selected: only the image's own path into the viewed node marches.
+pub fn image_changed(ui: &MainWindow, c: &mut Ctx) {
+    if update_carrying(c) {
+        push_visuals(ui, c);
+    }
 }
 
 /// Rebuilds the geometry for the open level without touching any model (the caller pushes the visuals).
@@ -68,6 +94,7 @@ fn rebuild_geometry(c: &mut Ctx) {
     c.graph.viewed = c.app.node;
     c.graph.image = c.app.image;
     c.graph.rebuild(g);
+    update_carrying(c);
 }
 
 /// Copies the screen-space visuals into the canvas models (no geometry rebuild: pan, zoom, band).
@@ -120,7 +147,7 @@ pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
             .collect::<Vec<_>>(),
     )));
     gs.set_wires(ModelRc::new(VecModel::from(
-        v.wires.into_iter().map(|w| GWire { commands: w.commands.into(), selected: w.selected, target: w.target, active: w.active }).collect::<Vec<_>>(),
+        v.wires.into_iter().map(|w| GWire { commands: w.commands.into(), selected: w.selected, target: w.target, active: w.active, muted: w.muted }).collect::<Vec<_>>(),
     )));
     gs.set_stubs(ModelRc::new(VecModel::from(
         v.stubs.into_iter().map(|s| GStub { x: s.x, y: s.y, w: s.w, h: s.h, font: s.font, label: s.label.into(), output: s.output }).collect::<Vec<_>>(),
@@ -131,6 +158,17 @@ pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
     gs.set_band_y(v.band[1]);
     gs.set_band_w(v.band[2]);
     gs.set_band_h(v.band[3]);
+    let gh = &v.ghost;
+    gs.set_ins_ghost_x(gh.x);
+    gs.set_ins_ghost_y(gh.y);
+    gs.set_ins_ghost_w(gh.w);
+    gs.set_ins_ghost_h(gh.h);
+    gs.set_ins_ghost_title_h(gh.title_h);
+    gs.set_ins_ghost_font(gh.font);
+    gs.set_ins_ghost_label(gh.label.as_str().into());
+    gs.set_ins_ghost_outline(gh.outline.as_str().into());
+    gs.set_ins_ghost_wires(gh.wires.as_str().into());
+    gs.set_ins_ghost_moved(gh.moved.as_str().into());
     gs.set_hint(HINT.into());
 }
 
@@ -168,17 +206,19 @@ pub fn commit(c: &mut Ctx) {
 }
 
 pub fn close_menu(ui: &MainWindow, c: &mut Ctx) {
-    c.graph.menu_at = None;
+    c.graph.search = None;
     c.graph.menu_target = MenuTarget::None;
     c.graph.choices.clear();
-    c.graph.search_conn = None;
-    c.graph.search_splice = None;
+    let had_ghost = c.graph.insert_ghost.take().is_some();
     ui.global::<GraphState>().set_menu_open(false);
+    if had_ghost {
+        push_visuals(ui, c);
+    }
 }
 
 pub fn set_choices(ui: &MainWindow, c: &mut Ctx, query: &str) {
     let level = c.graph.nav.level();
-    let (conn, splice) = (c.graph.search_conn, c.graph.search_splice);
+    let (conn, splice) = c.graph.search.map_or((None, None), |p| (p.conn(), p.splice()));
     c.graph.choices = c.app.graph().map_or_else(Vec::new, |g| graph_view::search_choices_with(g, query, conn, splice, level, &crate::recipes::custom_choices(), &crate::recipes::recipe_stems()));
     if query.trim().is_empty() {
         // The full list reads as category groups; a typed query keeps its relevance order.
@@ -190,16 +230,42 @@ pub fn set_choices(ui: &MainWindow, c: &mut Ctx, query: &str) {
     gs.set_choices(strings(labels));
     gs.set_choice_cats(strings(cats));
     gs.set_menu_sel(0);
+    update_ghost(ui, c, 0);
 }
 
-/// Opens the add-node prompt (the only search UI) at screen point `p`; the node lands at graph point `at`.
-/// `conn` is a dragged connection the new node is wired to, `splice` a wire it is inserted into, `seed` the
-/// text the field starts with (a letter typed in the canvas menu).
-fn open_search_with(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>, seed: &str) {
-    c.graph.menu_at = Some(at);
+/// The ghost of the add-node prompt for its row `index`: where that node would go, its wires and the
+/// nodes it would push aside (see `insert_ghost.rs`). Read-only: the graph is not changed.
+fn update_ghost(ui: &MainWindow, c: &mut Ctx, index: usize) {
+    let level = c.graph.nav.level();
+    let ghost = match (c.app.graph(), c.graph.search, c.graph.choices.get(index)) {
+        (Some(g), Some(place), Some(choice)) => crate::insert_ghost::insert_ghost(g, level, place, choice),
+        _ => None,
+    };
+    if ghost != c.graph.insert_ghost {
+        c.graph.insert_ghost = ghost;
+        push_visuals(ui, c);
+    }
+}
+
+/// The highlighted row of the add-node prompt changed (Up / Down): its ghost follows.
+pub fn highlight(ui: &MainWindow, c: &mut Ctx, index: i32) {
+    if c.graph.search.is_some() {
+        update_ghost(ui, c, index.max(0) as usize);
+    }
+}
+
+/// Screen point of the add-node prompt for `place`: just under the ghost, so the ghost stays visible.
+fn prompt_at(c: &Ctx, place: graph_edit::Place) -> [f32; 2] {
+    let pos = c.app.graph().map_or([0.0, 0.0], |g| place.pos(g));
+    c.graph.inter.view.to_screen([pos[0], pos[1] + graph_view::node_size(1, 1, true)[1] + 12.0])
+}
+
+/// Opens the add-node prompt (the only search UI); the chosen node is placed and wired as `place` says.
+/// `seed` is the text the field starts with (a letter typed in the canvas menu).
+fn open_search_with(ui: &MainWindow, c: &mut Ctx, place: graph_edit::Place, seed: &str) {
+    c.graph.search = Some(place);
     c.graph.menu_target = MenuTarget::None;
-    c.graph.search_conn = conn;
-    c.graph.search_splice = splice;
+    let p = prompt_at(c, place);
     set_choices(ui, c, seed);
     let gs = ui.global::<GraphState>();
     gs.set_search_seed(seed.into());
@@ -209,8 +275,8 @@ fn open_search_with(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], at: [f32; 2], con
     gs.set_menu_open(true);
 }
 
-fn open_search(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>) {
-    open_search_with(ui, c, p, at, conn, splice, "");
+fn open_search(ui: &MainWindow, c: &mut Ctx, place: graph_edit::Place) {
+    open_search_with(ui, c, place, "");
 }
 
 /// Shows the right-click menu `entries` at screen point `p` for `target`.
@@ -234,7 +300,7 @@ fn show_menu(ui: &MainWindow, c: &mut Ctx, p: [f32; 2], entries: &[Entry], targe
             child_h: r.child_h,
         })
         .collect();
-    c.graph.menu_at = None;
+    c.graph.search = None;
     c.graph.menu_target = target;
     let gs = ui.global::<GraphState>();
     gs.set_menu_rows(ModelRc::new(VecModel::from(rows)));
@@ -251,6 +317,7 @@ fn open_canvas_menu(ui: &MainWindow, c: &mut Ctx, p: [f32; 2]) {
     let ctx = CanvasCtx {
         can_paste: c.graph.clip.is_some() || c.graph.last_copy.is_some() || graph_clip::read().is_some_and(|t| t.trim_start().starts_with('{')),
         has_selection: !c.graph.sel.ids().is_empty(),
+        selected: c.graph.sel.ids().len(),
         inside_group: c.graph.nav.depth() > 0,
         timing: c.graph.timing_on,
         custom: crate::recipes::custom_choices(),
@@ -300,20 +367,27 @@ fn key_anchor(c: &Ctx) -> [f32; 2] {
     c.graph.mouse.filter(|m| m[0] >= 0.0 && m[1] >= 0.0 && m[0] <= size[0] && m[1] <= size[1]).unwrap_or([size[0] / 2.0, size[1] / 2.0])
 }
 
-/// Tab / Ctrl+Space: add-node search at the cursor; Ctrl+Space with a selected wire splices into it.
+/// Tab: add-node search at the cursor. Ctrl+Space: on a selected wire the new node is spliced into it;
+/// with a selected node it is appended after it (from the output last dragged from, else its first image
+/// output; its consumers move behind the new node); with neither, like Tab.
 fn search_from_key(ui: &MainWindow, c: &mut Ctx, ctrl: bool) {
     if ctrl {
         if let Some(edge) = c.graph.wire {
             let mid = c.graph.geo.wires.iter().position(|w| w.edge == edge).and_then(|i| c.graph.geo.wire_curve(i)).map(|cv| graph_view::bezier_at(&cv, 0.5));
             if let Some(mid) = mid {
-                let screen = c.graph.inter.view.to_screen(mid);
-                open_search(ui, c, screen, mid, None, Some(edge));
+                open_search(ui, c, graph_edit::Place::Splice { mid, edge });
                 return;
             }
         }
+        let last = c.graph.last_port;
+        let after = c.graph.sel.primary().and_then(|node| c.app.graph().and_then(|g| graph_edit::append_port(g, node, last)).map(|port| (node, port)));
+        if let Some((node, port)) = after {
+            open_search(ui, c, graph_edit::Place::After { node, port });
+            return;
+        }
     }
     let p = key_anchor(c);
-    open_search(ui, c, p, c.graph.inter.view.to_graph(p), None, None);
+    open_search(ui, c, graph_edit::Place::At(c.graph.inter.view.to_graph(p)));
 }
 
 pub fn say(ui: &MainWindow, c: &mut Ctx, text: String) {
@@ -485,14 +559,23 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
             let target = c.graph.drop_target.take();
             c.app.touch();
             if let (Some(edge), [id]) = (target, ids.as_slice()) {
-                if let Err(e) = c.app.edit_graph(|g| graph_edit::insert_on_wire(g, edge, *id)) {
+                let level = c.graph.nav.level();
+                let result = c.app.edit_graph(|g| {
+                    graph_edit::insert_on_wire(g, edge, *id)?;
+                    graph_edit::make_room(g, level, *id);
+                    Ok(())
+                });
+                if let Err(e) = result {
                     say(ui, c, e);
                 }
             }
             graph_edited(ui, c);
         }
         Action::Connect { from, from_port, to, to_port } => match c.app.connect(from, from_port, to, to_port) {
-            Ok(()) => graph_edited(ui, c),
+            Ok(()) => {
+                c.graph.last_port = Some((from, from_port));
+                graph_edited(ui, c)
+            }
             Err(e) => say(ui, c, e),
         },
         Action::Open(id) => open_group(ui, c, id),
@@ -506,12 +589,15 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
         }
         Action::Search(p) => {
             let at = c.graph.inter.view.to_graph(p);
-            open_search(ui, c, p, at, None, None);
+            open_search(ui, c, graph_edit::Place::At(at));
         }
         Action::WireToBlank { node, port, output, at } => {
             let conn = if output { Conn::FromOutput { node, port } } else { Conn::FromInput { node, port } };
+            if output {
+                c.graph.last_port = Some((node, port));
+            }
             let g = c.graph.inter.view.to_graph(at);
-            open_search(ui, c, at, g, Some(conn), None);
+            open_search(ui, c, graph_edit::Place::Wire { at: g, conn });
             push_visuals(ui, c);
         }
         Action::Menu(p) => open_canvas_menu(ui, c, p),
@@ -631,6 +717,11 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
         }
     } else if text == "\n" || text == "\r" {
         open_selected_group(ui, c);
+    } else if !ctrl && shift && text.eq_ignore_ascii_case("h") {
+        // Shift+H: align the selected nodes in one row (Shift+V: one column).
+        arrange_selection(ui, c, graph_edit::Arrange::AlignH);
+    } else if !ctrl && shift && text.eq_ignore_ascii_case("v") {
+        arrange_selection(ui, c, graph_edit::Arrange::AlignV);
     } else if !ctrl && !shift && text.eq_ignore_ascii_case("v") {
         // V: view the selected node (viewer and Controls follow it).
         match c.graph.sel.primary() {
@@ -654,6 +745,16 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
             Some('a') => select_all(ui, c),
             _ => {}
         }
+    }
+}
+
+/// Aligns or distributes the selected boxes (Shift+H / Shift+V, Graph menu, node menu): one undo step.
+pub fn arrange_selection(ui: &MainWindow, c: &mut Ctx, how: graph_edit::Arrange) {
+    let ids = c.graph.sel.ids().to_vec();
+    let primary = c.graph.sel.primary();
+    match c.app.edit_graph(|g| graph_edit::arrange(g, &ids, primary, how)) {
+        Ok(_) => graph_edited(ui, c),
+        Err(e) => say(ui, c, e),
     }
 }
 
@@ -867,7 +968,7 @@ pub fn menu_pick(ui: &MainWindow, c: &mut Ctx, id: &str) {
     match (cmd, target) {
         (Cmd::Add(kind), MenuTarget::Canvas(at)) => add_kind_at(ui, c, kind, at),
         (Cmd::AddDevelop, MenuTarget::Canvas(at)) => add_develop_at(ui, c, at),
-        (Cmd::AddPreset(p), MenuTarget::Canvas(at)) => add_preset_linked(ui, c, p, at, None, None),
+        (Cmd::AddPreset(p), MenuTarget::Canvas(at)) => add_preset_placed(ui, c, p, graph_edit::Place::At(at)),
         (Cmd::Custom(stem), MenuTarget::Canvas(at)) => {
             crate::recipes::insert_node_at(ui, c, &stem, [at[0].round(), at[1].round()]);
             sync_primary(ui, c);
@@ -886,6 +987,7 @@ pub fn menu_pick(ui: &MainWindow, c: &mut Ctx, id: &str) {
         (Cmd::SaveRecipe, _) => crate::recipes::open_save(ui, c),
         (Cmd::SaveNode, _) => crate::recipes::open_save_node(ui, c),
         (Cmd::Timing, _) => toggle_timing(ui, c),
+        (Cmd::Arrange(how), _) => arrange_selection(ui, c, how),
         (cmd, MenuTarget::Node(node)) => node_command(ui, c, cmd, node, p),
         (cmd, MenuTarget::Port { node, port, output }) => port_command(ui, c, cmd, node, port, output),
         _ => {}
@@ -969,10 +1071,8 @@ fn port_command(ui: &MainWindow, c: &mut Ctx, cmd: Cmd, node: NodeId, port: usiz
 pub fn menu_typed(ui: &MainWindow, c: &mut Ctx, text: &str) {
     let MenuTarget::Canvas(at) = c.graph.menu_target else { return };
     let Some(seed) = context_menu::typed_query(text, true) else { return };
-    let gs = ui.global::<GraphState>();
-    let p = [gs.get_menu_x(), gs.get_menu_y()];
     close_menu(ui, c);
-    open_search_with(ui, c, p, at, None, None, &seed);
+    open_search_with(ui, c, graph_edit::Place::At(at), &seed);
 }
 
 /// Opens the small rename prompt of group `id` at screen point `p`.
@@ -1029,30 +1129,33 @@ pub fn view_node(ui: &MainWindow, c: &mut Ctx, id: NodeId) {
 
 /// Adds the built-in Develop group at graph point `at` (inside the open group), selected: one undo step.
 fn add_develop_at(ui: &MainWindow, c: &mut Ctx, at: [f32; 2]) {
-    add_develop_linked(ui, c, at, None, None);
-}
-
-fn add_develop_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>) {
-    add_group_linked(ui, c, at, conn, splice, graph_edit::add_develop_group);
+    add_group_placed(ui, c, graph_edit::Place::At(at), graph_edit::add_develop_group);
 }
 
 /// Adds a built-in Grain or Vignette group like the Develop group.
-fn add_preset_linked(ui: &MainWindow, c: &mut Ctx, preset: graph_view::Preset, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>) {
+fn add_preset_placed(ui: &MainWindow, c: &mut Ctx, preset: graph_view::Preset, place: graph_edit::Place) {
     match preset {
-        graph_view::Preset::Grain => add_group_linked(ui, c, at, conn, splice, graph_edit::add_grain_group),
-        graph_view::Preset::Vignette => add_group_linked(ui, c, at, conn, splice, graph_edit::add_vignette_group),
+        graph_view::Preset::Grain => add_group_placed(ui, c, place, graph_edit::add_grain_group),
+        graph_view::Preset::Vignette => add_group_placed(ui, c, place, graph_edit::add_vignette_group),
     }
 }
 
 /// Adds a built-in group (Grain, Vignette) to a graph at a position and level.
 type AddGroup = fn(&mut rawgraph_core::Graph, [f32; 2], Option<NodeId>) -> Result<NodeId, String>;
 
-fn add_group_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>, add: AddGroup) {
+fn add_group_placed(ui: &MainWindow, c: &mut Ctx, place: graph_edit::Place, add: AddGroup) {
     let level = c.graph.nav.level();
-    let pos = [at[0].round(), at[1].round()];
     match c.app.edit_graph(|g| {
+        let backup = g.clone();
+        let pos = place.pos(g);
         let id = add(g, pos, level)?;
-        let linked = graph_edit::link_group(g, id, conn, splice);
+        let linked = graph_edit::link_group(g, id, place.conn(), place.splice());
+        if linked {
+            if let Err(e) = place.finish(g, level, id) {
+                *g = backup;
+                return Err(e);
+            }
+        }
         Ok((id, linked))
     }) {
         Ok((id, linked)) => {
@@ -1068,18 +1171,13 @@ fn add_group_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Con
 
 /// Adds a node of `kind` at graph point `at` (plain add from the canvas menu), selected: one undo step.
 fn add_kind_at(ui: &MainWindow, c: &mut Ctx, kind: NodeKind, at: [f32; 2]) {
-    add_kind_linked(ui, c, kind, at, None, None);
+    add_kind_placed(ui, c, kind, graph_edit::Place::At(at));
 }
 
-fn add_kind_linked(ui: &MainWindow, c: &mut Ctx, kind: NodeKind, at: [f32; 2], conn: Option<Conn>, splice: Option<Edge>) {
+/// Adds a node of `kind` placed and wired as `place` says (making room for it), selected: one undo step.
+fn add_kind_placed(ui: &MainWindow, c: &mut Ctx, kind: NodeKind, place: graph_edit::Place) {
     let level = c.graph.nav.level();
-    let pos = match (splice, conn) {
-        (Some(_), _) => graph_view::splice_drop_pos(at),
-        (None, Some(cn)) => graph_view::blank_drop_pos(at, matches!(cn, Conn::FromOutput { .. })),
-        _ => at,
-    };
-    let pos = [pos[0].round(), pos[1].round()];
-    match c.app.edit_graph(|g| graph_edit::add_linked(g, kind, pos, level, conn, splice)) {
+    match c.app.edit_graph(|g| graph_edit::insert_kind(g, kind, place, level)) {
         Ok(id) => {
             c.graph.wire = None;
             c.graph.sel.replace(id);
@@ -1090,23 +1188,23 @@ fn add_kind_linked(ui: &MainWindow, c: &mut Ctx, kind: NodeKind, at: [f32; 2], c
     }
 }
 
-/// Adds the kind chosen in the add-node prompt at the position it was opened (inside the open
-/// group); a dragged connection or a selected wire wires the new node in (one undo step).
+/// Adds the entry chosen in the add-node prompt where its ghost showed it (inside the open group); a
+/// dragged connection, a selected wire or the node appended to wires it in (one undo step).
 pub fn choose(ui: &MainWindow, c: &mut Ctx, index: usize) {
-    let (choice, at) = (c.graph.choices.get(index).cloned(), c.graph.menu_at);
-    let (conn, splice) = (c.graph.search_conn, c.graph.search_splice);
+    let (choice, place) = (c.graph.choices.get(index).cloned(), c.graph.search);
     close_menu(ui, c);
-    let (Some(choice), Some(at)) = (choice, at) else { return };
+    let (Some(choice), Some(place)) = (choice, place) else { return };
     match choice {
-        graph_view::Choice::Kind(k) => add_kind_linked(ui, c, k, at, conn, splice),
-        graph_view::Choice::DevelopGroup => add_develop_linked(ui, c, at, conn, splice),
-        graph_view::Choice::Preset(p) => add_preset_linked(ui, c, p, at, conn, splice),
+        graph_view::Choice::Kind(k) => add_kind_placed(ui, c, k, place),
+        graph_view::Choice::DevelopGroup => add_group_placed(ui, c, place, graph_edit::add_develop_group),
+        graph_view::Choice::Preset(p) => add_preset_placed(ui, c, p, place),
         graph_view::Choice::Custom { stem, .. } => {
-            crate::recipes::insert_node_linked(ui, c, &stem, [at[0].round(), at[1].round()], conn, splice);
+            crate::recipes::insert_node_placed(ui, c, &stem, place);
             sync_primary(ui, c);
         }
         graph_view::Choice::Recipe { stem } => {
-            crate::recipes::insert_recipe_linked(ui, c, &stem, [at[0].round(), at[1].round()], conn, splice);
+            let at = c.app.graph().map_or([0.0, 0.0], |g| place.pos(g));
+            crate::recipes::insert_recipe_linked(ui, c, &stem, at, place.conn(), place.splice());
             sync_primary(ui, c);
         }
     }

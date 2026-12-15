@@ -68,12 +68,7 @@ struct State {
     lut_gen: u64,
     /// Group edit mode: the nodes the "Add node section" list offers (entry 0 is its heading).
     group_add: Vec<NodeId>,
-    /// Crop / Rotate sizes still unknown for (node, image): polls left before giving up.
-    size_wait: Option<(NodeId, ImageId, u8)>,
 }
-
-/// Polls (350 ms apart) while the sizes of a Crop / Rotate node wait for the decoded picture.
-const SIZE_POLLS: u8 = 12;
 
 type ProfileMap = std::collections::BTreeMap<std::path::PathBuf, Option<rawgraph_io::InputProfile>>;
 
@@ -127,8 +122,9 @@ fn wb_lines(app: &App, id: NodeId) -> Option<WbLines> {
 }
 
 /// The lines under the parameters of the selected node: (value lines, note, note is a warning).
-/// Noise Reduction ISO factor, Sharpen / Clarity / Filter notes, Crop / Rotate sizes.
-fn info_lines(app: &App, g: &Graph, n: &Node, id: NodeId, image: ImageId) -> (Vec<String>, String, bool) {
+/// Noise Reduction ISO factor, Sharpen / Clarity / Filter notes. (Crop / Rotate shows no sizes: the
+/// viewer shows the result.)
+fn info_lines(app: &App, n: &Node, id: NodeId, image: ImageId) -> (Vec<String>, String, bool) {
     let valid = app.controls_image(id);
     match n.kind {
         NodeKind::NoiseReduction if n.toggle("iso_adaptive", image) => {
@@ -138,20 +134,6 @@ fn info_lines(app: &App, g: &Graph, n: &Node, id: NodeId, image: ImageId) -> (Ve
         NodeKind::Sharpen => (Vec::new(), develop_text::SHARPEN_NOTE.to_owned(), true),
         NodeKind::Clarity => (Vec::new(), develop_text::CLARITY_NOTE.to_owned(), false),
         NodeKind::Blur => (Vec::new(), format!("{}\n{}", develop_text::HIGH_PASS_NOTE, develop_text::FILTER_INPUT_NOTE), false),
-        NodeKind::Transform => {
-            let sizes = match valid {
-                Some(img) if !g.has_upstream_kind(id, NodeKind::Panorama) => {
-                    let provider = ENV.with(|e| e.borrow().as_ref().map(|e| e.provider.clone()));
-                    let proxy = provider.as_ref().and_then(|p| rawgraph_engine::ImageProvider::proxy_size(&**p, img));
-                    let full = provider.as_ref().and_then(|p| rawgraph_engine::ImageProvider::full_size(&**p, img));
-                    let s = develop_text::result_sizes(g, id, img, proxy, full);
-                    wait_for_sizes(id, img, s.preview.is_none() || s.full.is_none());
-                    s
-                }
-                _ => develop_text::ResultSizes::default(),
-            };
-            (develop_text::size_lines(&sizes), String::new(), false)
-        }
         NodeKind::Source => match valid.and_then(|i| app.project.as_ref()?.image(i)).filter(|e| rawgraph_io::source_kind(&e.path) == Some(rawgraph_io::SourceKind::Rendered)) {
             Some(e) => match profile_of(&e.path) {
                 Some(p) => {
@@ -166,26 +148,6 @@ fn info_lines(app: &App, g: &Graph, n: &Node, id: NodeId, image: ImageId) -> (Ve
             None => (Vec::new(), String::new(), false),
         },
         _ => (Vec::new(), String::new(), false),
-    }
-}
-
-/// Looks again shortly (a bounded number of times) while the sizes wait for the decoded picture.
-fn wait_for_sizes(id: NodeId, image: ImageId, missing: bool) {
-    let again = ST.with(|st| {
-        let mut st = st.borrow_mut();
-        if !missing {
-            st.size_wait = None;
-            return false;
-        }
-        let left = match st.size_wait {
-            Some((n, i, left)) if n == id && i == image => left,
-            _ => SIZE_POLLS,
-        };
-        st.size_wait = Some((id, image, left.saturating_sub(1)));
-        left > 0
-    });
-    if again {
-        poll();
     }
 }
 
@@ -670,8 +632,8 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         None => s.set_wb_shown(false),
     }
 
-    // Lines under the parameters (ISO factor, notes, Crop / Rotate sizes, Source colour profile).
-    let (lines, note, warn) = sel.map(|(g, n, id, image)| info_lines(app, g, n, id, image)).unwrap_or_default();
+    // Lines under the parameters (ISO factor, notes, Source colour profile).
+    let (lines, note, warn) = sel.map(|(_, n, id, image)| info_lines(app, n, id, image)).unwrap_or_default();
     let rows: Vec<SharedString> = lines.into_iter().map(SharedString::from).collect();
     if let Some(m) = put(s.get_info_lines(), rows) {
         s.set_info_lines(m);
@@ -707,7 +669,7 @@ pub fn refresh(ui: &MainWindow, app: &App) {
 
 pub fn after_row(ui: &MainWindow, app: &App) {
     update_headings(ui, app);
-    // Crop / Rotate sizes and the ISO factor follow their sliders; the White Balance lines its mode.
+    // The ISO factor follows its slider, the White Balance lines their mode, the Crop / Rotate card its params.
     if app.node.and_then(|id| app.graph()?.node(id)).is_some_and(|n| matches!(n.kind, NodeKind::Exposure | NodeKind::Develop | NodeKind::Transform | NodeKind::NoiseReduction)) {
         refresh(ui, app);
     } else {

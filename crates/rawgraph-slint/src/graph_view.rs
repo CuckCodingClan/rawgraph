@@ -619,9 +619,10 @@ fn port_layout(n: &rawgraph_core::Node, ranges: Option<usize>) -> (Vec<Option<f3
     (ins, outs, rows)
 }
 
-/// Stored wires that carry data to `viewed` (it and everything upstream of it): the active path.
+/// Stored wires that carry data to `viewed` (it and everything upstream of it): the active path. A
+/// viewed group stands for the node behind its first output.
 pub fn active_edges(graph: &Graph, viewed: Option<NodeId>) -> Vec<Edge> {
-    let Some(v) = viewed else { return Vec::new() };
+    let Some(v) = viewed.and_then(|v| graph.view_target(v)).map(|(n, _)| n) else { return Vec::new() };
     let mut seen = vec![v];
     let mut out: Vec<Edge> = Vec::new();
     let mut i = 0;
@@ -635,6 +636,72 @@ pub fn active_edges(graph: &Graph, viewed: Option<NodeId>) -> Vec<Edge> {
             if !seen.contains(&e.from) {
                 seen.push(e.from);
             }
+        }
+    }
+    out
+}
+
+/// The wires on the path into `viewed` that carry `image` there, following the routing the renderer
+/// uses: of the wires into one image input the first whose source holds the image; a Metadata Filter
+/// sends it through one output only; a Merge takes it from the input that supplies it; a Layer takes
+/// each layer's own picture from its input; a bypassed node only from its pass-through input; a mask
+/// or intensity-map input carries the same image or the one picture its source makes. `None` when the
+/// viewed node does not show `image` (the caller then marches every wire of the path, as without an image).
+pub fn image_path_edges(graph: &Graph, viewed: NodeId, image: ImageId, catalog: &rawgraph_core::Catalog) -> Option<Vec<Edge>> {
+    let (target, port) = graph.view_target(viewed)?;
+    let shown = if port == 0 { graph.contains_in(target, image, catalog) } else { graph.contains_output_in(target, port, image, catalog) };
+    if !shown {
+        return None;
+    }
+    let mut out: Vec<Edge> = Vec::new();
+    let mut seen: Vec<(NodeId, ImageId)> = Vec::new();
+    let mut stack = vec![(target, image)];
+    while let Some((node, img)) = stack.pop() {
+        if seen.contains(&(node, img)) || seen.len() > 4096 {
+            continue;
+        }
+        seen.push((node, img));
+        for (edge, carried) in carrying_inputs(graph, node, img, catalog) {
+            if !out.contains(&edge) {
+                out.push(edge);
+            }
+            stack.push((edge.from, carried));
+        }
+    }
+    Some(out)
+}
+
+/// The wires into `node` that bring it what it needs for `image`, each with the image it carries.
+fn carrying_inputs(graph: &Graph, node: NodeId, image: ImageId, catalog: &rawgraph_core::Catalog) -> Vec<(Edge, ImageId)> {
+    let Some(n) = graph.node(node) else { return Vec::new() };
+    let holds = |e: &Edge, img: ImageId| graph.contains_output_in(e.from, e.from_port, img, catalog);
+    let first = |port: usize, img: ImageId| graph.input_edges(node, port).find(|e| holds(e, img)).map(|e| (*e, img));
+    if graph.is_bypassed(node) {
+        return graph.bypass_input(node).and_then(|p| first(p, image)).into_iter().collect();
+    }
+    let builtin = n.builtin_input_len();
+    let mut out: Vec<(Edge, ImageId)> = Vec::new();
+    match n.kind {
+        NodeKind::Merge => out.extend(graph.merge_source_in(node, image, catalog).and_then(|p| first(p, image))),
+        NodeKind::Layer => match graph.layer_sources(node, image, catalog) {
+            Some(layers) => {
+                for (port, shown) in layers.iter().enumerate() {
+                    if let Some(img) = shown {
+                        out.extend(first(port, *img));
+                    }
+                }
+            }
+            None => out.extend((0..builtin).filter_map(|port| first(port, image))),
+        },
+        _ => out.extend((0..builtin).filter_map(|port| first(port, image))),
+    }
+    // Masks and intensity maps: the same image, else the one picture a single-image source makes.
+    for port in builtin..n.input_len() {
+        let Some(e) = graph.input_edges(node, port).next().copied() else { continue };
+        if holds(&e, image) {
+            out.push((e, image));
+        } else if let [only] = graph.members(e.from, e.from_port, catalog).as_slice() {
+            out.push((e, *only));
         }
     }
     out
@@ -896,6 +963,17 @@ fn node_geom(graph: &Graph, id: NodeId, image: ImageId, issues: &HashMap<NodeId,
     })
 }
 
+/// Size of box `id` (graph units) as the canvas draws it (image 0's rows); a plain card size when the
+/// node is unknown.
+pub fn box_size(graph: &Graph, id: NodeId) -> P {
+    node_geom(graph, id, ImageId(0), &HashMap::new()).map_or_else(|| node_size(1, 1, false), |n| n.size())
+}
+
+/// Graph position of output `port` of box `id` as the canvas draws it.
+pub fn output_port_at(graph: &Graph, id: NodeId, port: usize) -> Option<P> {
+    node_geom(graph, id, ImageId(0), &HashMap::new())?.port_opt(true, port)
+}
+
 impl Geometry {
     /// [`Geometry::from_graph_at`] for image 0 (the All values).
     #[cfg(test)]
@@ -1140,6 +1218,57 @@ pub fn dash_path(c: &[P; 4], phase: f32) -> String {
 
 // ------------------------------------------------------------------ add-node search
 
+/// Other words the add-node search finds a kind by (what other editors call the tool, or what it is
+/// used for): "split" finds the Metadata Filter, "crop" the Crop / Rotate node. Lower case.
+pub fn kind_aliases(kind: NodeKind) -> &'static [&'static str] {
+    match kind {
+        NodeKind::Source => &["folder", "import", "files", "input"],
+        NodeKind::Exposure => &["brightness", "ev", "stops", "lighten", "darken"],
+        NodeKind::Blur => &["blur", "gaussian", "soften", "smooth"],
+        NodeKind::Contrast => &["punch"],
+        NodeKind::NoiseReduction => &["denoise", "grain removal"],
+        NodeKind::Merge => &["combine", "union", "join"],
+        NodeKind::Develop => &["temperature", "tint", "wb", "kelvin"],
+        NodeKind::DevelopTone => &["highlights", "shadows", "whites", "blacks"],
+        NodeKind::HueSaturation => &["saturation", "vibrance", "hue", "color"],
+        NodeKind::Sharpen => &["unsharp mask", "crisp"],
+        NodeKind::BlackWhite => &["monochrome", "greyscale", "grayscale", "b&w", "bw"],
+        NodeKind::LensManual => &["distortion", "vignetting", "chromatic aberration", "lens profile"],
+        NodeKind::Transform => &["crop", "rotate", "straighten", "flip", "level", "orientation"],
+        NodeKind::PointCurve => &["curve", "rgb curve"],
+        NodeKind::Draw => &["brush", "paint"],
+        NodeKind::MetadataSplit => &["split", "filter", "range", "sort out", "sort", "route", "iso", "rating"],
+        NodeKind::ColorWheels => &["colour wheels", "color wheels", "grade", "grading"],
+        NodeKind::Clarity => &["texture", "local contrast", "structure"],
+        NodeKind::Layer => &["blend", "composite", "overlay", "mask"],
+        NodeKind::Export => &["save", "write", "render", "jpeg", "tiff"],
+        NodeKind::PixelSort => &["glitch"],
+        NodeKind::NormalMap => &["normals", "relief"],
+        NodeKind::DepthMap => &["depth"],
+        NodeKind::Generator => &["gradient", "solid colour", "solid color", "pattern"],
+        NodeKind::Lut => &["cube", "look"],
+        NodeKind::HdrMerge => &["bracket", "hdr"],
+        NodeKind::Panorama => &["stitch", "pano"],
+        NodeKind::ColourRange => &["color range", "select colour", "select color", "key"],
+        NodeKind::LiveCapture => &["webcam", "camera", "tether", "monitor"],
+        NodeKind::VirtualWebcam => &["obs", "stream"],
+        NodeKind::Dehaze => &["haze", "fog"],
+        NodeKind::Stabilize => &["stabilise", "deshake", "align"],
+        NodeKind::Timelapse => &["deflicker", "holy grail", "ramp"],
+        NodeKind::Metadata => &["exif", "iptc", "xmp", "keywords", "time offset", "camera sync"],
+        NodeKind::Defringe => &["fringe", "purple fringe"],
+        NodeKind::AiMask => &["subject", "sky", "person", "segmentation"],
+        NodeKind::SpotRemoval => &["heal", "clone", "dust"],
+        NodeKind::Output | NodeKind::Group => &[],
+    }
+}
+
+/// Whether an alias of `kind` matches the lower-cased trimmed query `q` (one letter only as a word
+/// start, so a single typed letter does not pull in every alias that contains it).
+fn alias_matches(kind: NodeKind, q: &str) -> bool {
+    !q.is_empty() && kind_aliases(kind).iter().any(|a| if q.chars().count() < 2 { a.starts_with(q) } else { a.contains(q) })
+}
+
 /// Kinds the add-node list offers: every kind except Output (Export is the sink).
 pub fn filter_kinds(query: &str) -> Vec<NodeKind> {
     let q = query.trim().to_lowercase();
@@ -1153,7 +1282,7 @@ pub fn filter_kinds(query: &str) -> Vec<NodeKind> {
                 0
             } else if label.contains(&q) {
                 1
-            } else if k.category().to_lowercase().contains(&q) {
+            } else if alias_matches(k, &q) || k.category().to_lowercase().contains(&q) {
                 2
             } else {
                 return None;
@@ -1408,14 +1537,14 @@ pub struct GraphUi {
     pub fit_pending: bool,
     /// The user zoomed or panned: a resize no longer re-fits.
     pub view_touched: bool,
-    /// Where the add-node list was opened, in graph units.
-    pub menu_at: Option<P>,
+    /// Where the open add-node prompt puts the chosen node and how it wires it (`None`: no prompt open).
+    pub search: Option<crate::graph_edit::Place>,
     /// Current add-node search result.
     pub choices: Vec<Choice>,
-    /// The connection the open add-node list will wire the new node to.
-    pub search_conn: Option<Conn>,
-    /// The wire the open add-node list will splice the new node into.
-    pub search_splice: Option<Edge>,
+    /// The output a wire was last dragged from (Ctrl+Space appends after it when its node is selected).
+    pub last_port: Option<(NodeId, usize)>,
+    /// Ghost of the highlighted add-node entry while the prompt is open.
+    pub insert_ghost: Option<crate::insert_ghost::InsertGhost>,
     /// Last pointer position over the canvas (screen), for paste.
     pub mouse: Option<P>,
     /// What the open right-click menu (or the group rename prompt) belongs to.
@@ -1426,6 +1555,12 @@ pub struct GraphUi {
     pub viewed: Option<NodeId>,
     /// Stored wires on the path into the viewed node: they march, the rest are dim and solid.
     pub active: Vec<Edge>,
+    /// The wires of `active` that carry the viewed image (see [`image_path_edges`]); `None` without a
+    /// viewed image (or when the viewed node does not show it): every active wire marches. Active
+    /// wires not in it are drawn muted and do not march.
+    pub carrying: Option<Vec<Edge>>,
+    /// (edit token, image, node) `carrying` was worked out for.
+    pub carrying_key: Option<(u64, Option<ImageId>, Option<NodeId>)>,
     /// Box whose folder summary line was pressed while it was already selected (a click on it opens the folder).
     pub link_press: Option<NodeId>,
     /// The image whose values the parameter rows show (set from the app before `rebuild`; `None`: image 0).
@@ -1564,6 +1699,8 @@ pub struct VisWire {
     pub target: bool,
     /// Carries data to the viewed node (marching dashes, bright).
     pub active: bool,
+    /// On the path into the viewed node but does not carry the viewed image (dim, no dashes).
+    pub muted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1588,6 +1725,59 @@ pub struct Visuals {
     pub preview: String,
     /// Rubber band `[x, y, w, h]`, zero size when none.
     pub band: [f32; 4],
+    /// Ghost of the add-node prompt's highlighted entry (screen px; zero width: none).
+    pub ghost: VisGhost,
+}
+
+/// The insert ghost as drawn: a translucent box with a dashed outline and the entry's name, its wires,
+/// and dashed outlines where pushed nodes would go (all SVG path data in canvas px).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VisGhost {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub title_h: f32,
+    pub font: f32,
+    pub label: String,
+    pub outline: String,
+    pub wires: String,
+    pub moved: String,
+}
+
+/// Dash and gap of the ghost outlines at zoom 1 (screen px).
+const GHOST_DASH: f32 = 6.0;
+const GHOST_PERIOD: f32 = 10.0;
+
+impl VisGhost {
+    fn of(g: &crate::insert_ghost::InsertGhost, view: &View) -> VisGhost {
+        use crate::insert_ghost::dashed_rect;
+        let z = view.zoom;
+        let p = view.to_screen(g.pos);
+        let (w, h) = (g.size[0] * z, g.size[1] * z);
+        let wires = g.wires.iter().map(|c| svg(&c.map(|q| view.to_screen(q)))).collect::<Vec<_>>().join(" ");
+        let moved = g
+            .moved
+            .iter()
+            .map(|(pos, size)| {
+                let s = view.to_screen(*pos);
+                dashed_rect(s[0], s[1], size[0] * z, size[1] * z, GHOST_DASH, GHOST_PERIOD)
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        VisGhost {
+            x: p[0],
+            y: p[1],
+            w,
+            h,
+            title_h: TITLE_H * z,
+            font: (LABEL_FONT * z).max(MIN_FONT),
+            label: g.label.clone(),
+            outline: dashed_rect(p[0], p[1], w, h, GHOST_DASH, GHOST_PERIOD),
+            wires,
+            moved,
+        }
+    }
 }
 
 impl GraphUi {
@@ -1598,7 +1788,13 @@ impl GraphUi {
         let mut out = Visuals::default();
         for (i, w) in self.geo.wires.iter().enumerate() {
             if let Some(c) = self.geo.wire_curve(i) {
-                out.wires.push(VisWire { commands: svg(&c.map(|q| view.to_screen(q))), selected: self.wire == Some(w.edge), target: self.drop_target == Some(w.edge), active: self.active.contains(&w.edge) });
+                out.wires.push(VisWire {
+                    commands: svg(&c.map(|q| view.to_screen(q))),
+                    selected: self.wire == Some(w.edge),
+                    target: self.drop_target == Some(w.edge),
+                    active: self.marches(&w.edge),
+                    muted: self.active.contains(&w.edge) && !self.marches(&w.edge),
+                });
                 if let Ep::Node(id, port) = w.from {
                     connected.insert((id, port, true));
                 }
@@ -1682,7 +1878,13 @@ impl GraphUi {
         }
         out.preview = self.inter.preview(&self.geo).unwrap_or_default();
         out.band = self.inter.band().unwrap_or([0.0; 4]);
+        out.ghost = self.insert_ghost.as_ref().map(|g| VisGhost::of(g, view)).unwrap_or_default();
         out
+    }
+
+    /// Whether wire `edge` marches: it feeds the viewed node and, with a viewed image, carries that image.
+    pub fn marches(&self, edge: &Edge) -> bool {
+        self.active.contains(edge) && self.carrying.as_ref().is_none_or(|c| c.contains(edge))
     }
 
     /// Dash paths of the wires at the current phase (screen units), one string per wire.
@@ -1690,8 +1892,7 @@ impl GraphUi {
         let view = &self.inter.view;
         (0..self.geo.wires.len())
             .map(|i| {
-                let active = self.active.contains(&self.geo.wires[i].edge);
-                if !active {
+                if !self.marches(&self.geo.wires[i].edge) {
                     return String::new();
                 }
                 self.geo.wire_curve(i).map_or_else(String::new, |c| dash_path(&c.map(|q| view.to_screen(q)), self.phase))
@@ -1701,7 +1902,7 @@ impl GraphUi {
 
     /// Whether any wire marches (nothing to animate otherwise).
     pub fn has_flow(&self) -> bool {
-        self.geo.wires.iter().any(|w| self.active.contains(&w.edge))
+        self.geo.wires.iter().any(|w| self.marches(&w.edge))
     }
 
     /// The timing pill of box `n` (timing on, zoom large enough, the box was evaluated).

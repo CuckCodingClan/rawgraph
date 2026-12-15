@@ -6,7 +6,7 @@ import { EditorState } from "editor_types.slint";
 import { RgColorPicker } from "color_picker.slint";
 import { RgAngleDial } from "angle_dial.slint";
 import { Icons, RgIcon } from "widgets.slint";
-import { ViewerState } from "viewer_overlay.slint";
+import { ViewerState, CropState } from "viewer_overlay.slint";
 
 // Node-specific Controls sections (LUT, Layer, Metadata Filter / Split, Draw, capture info, publish).
 // Pure views: every value comes in as a property and every edit leaves as a callback; the wiring
@@ -349,6 +349,152 @@ export component WbCard inherits VerticalLayout {
         color: Theme.dim;
         font-size: 0.8rem;
         overflow: elide;
+    }
+}
+
+// Icon button of a selection row (Orientation, flips): the selected / toggled one is highlighted like a
+// White Balance mode slot.
+component SlotIcon inherits Rectangle {
+    in property <image> icon;
+    in property <bool> on;
+    in property <string> tip;
+    callback clicked;
+    height: 1.9rem;
+    horizontal-stretch: 1;
+    border-radius: 0.25rem;
+    background: root.on ? Theme.line : ta.has-hover ? Theme.bg : transparent;
+    border-width: root.on ? 1px : 0px;
+    border-color: Theme.accent;
+    accessible-role: button;
+    accessible-label: root.tip;
+    RgIcon {
+        source: root.icon;
+        tint: root.on ? Theme.accent : ta.has-hover ? Theme.text : Theme.dim;
+        width: 1.2rem;
+        height: 1.2rem;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Small bordered button with an icon and a word (Auto, Level); `armed` draws it amber (a transient mode).
+component IconTextButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> armed;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 1.5rem;
+    horizontal-stretch: 0;
+    preferred-width: row.preferred-width;
+    min-width: row.min-width;
+    border-radius: 0.25rem;
+    border-width: 1px;
+    border-color: root.armed ? Theme.warn : Theme.line;
+    background: root.enabled && ta.has-hover ? Theme.line : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    row := HorizontalLayout {
+        padding-left: 0.4rem;
+        padding-right: 0.5rem;
+        spacing: 0.3rem;
+        RgIcon {
+            source: root.icon;
+            tint: root.armed ? Theme.warn : !root.enabled ? Theme.dim : ta.has-hover ? Theme.text : Theme.dim;
+            width: 0.95rem;
+        }
+        Text {
+            text: root.text;
+            color: root.armed ? Theme.warn : root.enabled ? Theme.text : Theme.dim;
+            font-size: 0.85rem;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Crop / Rotate node: Orientation (quarter turns) and the flips as icon buttons, the Rotate slider with
+// Auto (auto level) and Level (draw a line in the viewer), and the crop Aspect with portrait / landscape
+// and Reset. The same aspect state as the bar over the picture (both read the node; src/crop.rs). The
+// four crop edges stay generic rows below the card; the viewer is the main crop tool.
+export component CropCard inherits VerticalLayout {
+    callback gesture(bool);
+    property <[image]> turns: [Icons.orient-0, Icons.orient-90, Icons.orient-180, Icons.orient-270];
+    property <[string]> turn-tips: ["Upright", "Turned 90\u{b0} clockwise", "Turned 180\u{b0}", "Turned 90\u{b0} counter-clockwise"];
+    spacing: 0.35rem;
+    Text { text: "Orientation"; color: Theme.text; font-size: 0.95rem; }
+    HorizontalLayout {
+        spacing: 0.2rem;
+        for g[i] in root.turns: SlotIcon {
+            icon: g;
+            on: CropState.orientation == i;
+            tip: root.turn-tips[i];
+            clicked => { CropState.orient(i); }
+        }
+        Rectangle { width: 0.5rem; Rectangle { x: parent.width / 2; y: 0.3rem; width: 1px; height: parent.height - 0.6rem; background: Theme.line; } }
+        SlotIcon {
+            icon: Icons.flip-horizontal;
+            on: CropState.flip-h;
+            tip: "Flip horizontal";
+            clicked => { CropState.flip(0); }
+        }
+        SlotIcon {
+            icon: Icons.flip-vertical;
+            on: CropState.flip-v;
+            tip: "Flip vertical";
+            clicked => { CropState.flip(1); }
+        }
+    }
+    ParamView {
+        p: CropState.angle-row;
+        edited(v) => { CropState.angle-edited(v); }
+        text-edited(t) => { CropState.angle-text(t); }
+        gesture(g) => { root.gesture(g); }
+    }
+    HorizontalLayout {
+        spacing: 0.3rem;
+        alignment: start;
+        IconTextButton {
+            icon: Icons.auto-level;
+            text: CropState.auto-busy ? "Levelling\u{2026}" : "Auto";
+            enabled: !CropState.auto-busy;
+            clicked => { CropState.auto-level(); }
+        }
+        IconTextButton {
+            icon: Icons.level;
+            text: "Level";
+            armed: CropState.level-armed;
+            clicked => { CropState.level-arm(); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 0.3rem;
+        Text { text: "Aspect"; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; }
+        RgDropdown {
+            horizontal-stretch: 1;
+            choices: CropState.aspects;
+            current: CropState.aspect;
+            picked(c) => { CropState.card-aspect(c); }
+        }
+        Rectangle {
+            width: 1.6rem;
+            height: 1.5rem;
+            border-radius: 0.25rem;
+            background: CropState.swapped ? Theme.line : CropState.can-swap && swap-ta.has-hover ? Theme.bg : transparent;
+            accessible-role: button;
+            accessible-label: "Portrait / landscape";
+            RgIcon {
+                source: Icons.aspect-swap;
+                tint: !CropState.can-swap ? Theme.dim.with-alpha(0.5) : CropState.swapped || swap-ta.has-hover ? Theme.text : Theme.dim;
+                width: 1.1rem;
+                height: 1.1rem;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            swap-ta := TouchArea { enabled: CropState.can-swap; clicked => { CropState.card-swap(); } }
+        }
+        TextButton { text: "Reset"; enabled: CropState.can-reset; clicked => { CropState.reset(); } }
     }
 }
 

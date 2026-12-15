@@ -381,14 +381,16 @@ fn save_node_named(ui: &MainWindow, c: &mut Ctx, name: &str) {
     }
 }
 
-/// Loads the custom node `stem` and inserts it as a group copy at graph point `at` (adopted into
-/// the open group level) in one graph edit. Returns the new group and the loader's notes.
-fn place_node(c: &mut Ctx, stem: &str, at: [f32; 2], conn: Option<crate::graph_view::Conn>, splice: Option<rawgraph_core::Edge>) -> Result<(rawgraph_core::NodeId, Vec<String>, bool), String> {
+/// Loads the custom node `stem` and inserts it as a group copy placed and wired as `place` says (adopted
+/// into the open group level, room made) in one graph edit. Returns the new group, the loader's notes and
+/// whether it could be wired.
+fn place_node(c: &mut Ctx, stem: &str, place: crate::graph_edit::Place) -> Result<(rawgraph_core::NodeId, Vec<String>, bool), String> {
     let dir = dir().ok_or_else(|| "Custom nodes are not available".to_owned())?;
     let (m, notes) = load_node(&dir, stem)?;
     let level = c.graph.nav.level();
     let id = c.app.edit_graph(|g| {
         let backup = g.clone();
+        let at = place.pos(g);
         let id = g.insert_macro(&m, at).map_err(|e| e.to_string())?;
         if let Some(open) = level {
             if let Err(e) = g.adopt(open, &[id]) {
@@ -396,7 +398,14 @@ fn place_node(c: &mut Ctx, stem: &str, at: [f32; 2], conn: Option<crate::graph_v
                 return Err(format!("Custom node \"{stem}\" was not inserted: {e}"));
             }
         }
-        Ok((id, crate::graph_edit::link_group(g, id, conn, splice)))
+        let linked = crate::graph_edit::link_group(g, id, place.conn(), place.splice());
+        if linked {
+            if let Err(e) = place.finish(g, level, id) {
+                *g = backup;
+                return Err(e);
+            }
+        }
+        Ok((id, linked))
     })?;
     Ok((id.0, notes, id.1))
 }
@@ -406,7 +415,7 @@ fn insert_node(ui: &MainWindow, c: &mut Ctx, stem: &str) {
     let s = ui.global::<RecipesUi>();
     let size = c.graph.canvas;
     let at = c.graph.inter.view.to_graph([size[0] / 2.0, size[1] / 2.0]);
-    match place_node(c, stem, at, None, None) {
+    match place_node(c, stem, crate::graph_edit::Place::At([at[0].round(), at[1].round()])) {
         Ok((id, notes, _)) => {
             c.graph.sel.set(vec![id]);
             s.set_manage_open(false);
@@ -420,11 +429,11 @@ fn insert_node(ui: &MainWindow, c: &mut Ctx, stem: &str) {
 
 /// Add-node search: inserts the custom node `stem` at graph point `at` (one undo step, selected).
 pub fn insert_node_at(ui: &MainWindow, c: &mut Ctx, stem: &str, at: [f32; 2]) {
-    insert_node_linked(ui, c, stem, at, None, None);
+    insert_node_placed(ui, c, stem, crate::graph_edit::Place::At(at));
 }
 
-pub fn insert_node_linked(ui: &MainWindow, c: &mut Ctx, stem: &str, at: [f32; 2], conn: Option<crate::graph_view::Conn>, splice: Option<rawgraph_core::Edge>) {
-    match place_node(c, stem, at, conn, splice) {
+pub fn insert_node_placed(ui: &MainWindow, c: &mut Ctx, stem: &str, place: crate::graph_edit::Place) {
+    match place_node(c, stem, place) {
         Ok((id, notes, linked)) => {
             c.graph.wire = None;
             c.graph.sel.replace(id);

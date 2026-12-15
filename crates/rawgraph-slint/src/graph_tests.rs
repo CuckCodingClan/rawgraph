@@ -153,6 +153,86 @@ fn only_wires_into_the_viewed_node_are_active() {
     assert_eq!(ui.visuals().wires.iter().filter(|w| w.active).count(), 2);
 }
 
+/// The screenshot graph: Source -> Metadata Filter (ISO 800..800) -> Range 1 -> Exposure A -> Export and
+/// Unmatched -> Exposure B -> Export. Image 1 is ISO 800, image 2 ISO 100.
+fn split_lanes() -> (Graph, [NodeId; 5]) {
+    use rawgraph_core::graph::SPLIT_UNMATCHED_PORT;
+    let mut g = Graph::new();
+    let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let split = g.add_node(NodeKind::MetadataSplit, [300.0, 0.0]);
+    let a = g.add_node(NodeKind::Exposure, [600.0, -100.0]);
+    let b = g.add_node(NodeKind::Exposure, [600.0, 100.0]);
+    let export = g.add_node(NodeKind::Export, [900.0, 0.0]);
+    g.connect(src, split, 0).unwrap();
+    let ranges = rawgraph_core::NodeData::Ranges(vec![rawgraph_core::NamedRange::number("ISO 800", 800.0, 800.0)]);
+    assert!(g.node_mut(split).unwrap().set_data(ImageId(1), Some(ranges)));
+    g.connect_ports(split, 0, a, 0).unwrap();
+    g.connect_ports(split, SPLIT_UNMATCHED_PORT, b, 0).unwrap();
+    g.connect(a, export, 0).unwrap();
+    g.connect(b, export, 0).unwrap();
+    (g, [src, split, a, b, export])
+}
+
+fn iso_capture(image: ImageId) -> Option<rawgraph_core::CaptureInfo> {
+    let iso = match image.0 {
+        1 => 800.0,
+        2 => 100.0,
+        _ => return None,
+    };
+    Some(rawgraph_core::CaptureInfo { iso: Some(iso), ..Default::default() })
+}
+
+#[test]
+fn only_the_lane_of_the_viewed_image_marches() {
+    let (g, [src, split, a, b, export]) = split_lanes();
+    let images = [ImageId(1), ImageId(2)];
+    let catalog = rawgraph_core::Catalog { images: &images, capture: &iso_capture, memo: None };
+    let wire = |from: NodeId, to: NodeId| *g.edges().iter().find(|e| e.from == from && e.to == to).unwrap();
+    let iso800 = image_path_edges(&g, export, ImageId(1), &catalog).unwrap();
+    assert_eq!(iso800.len(), 3);
+    for e in [wire(src, split), wire(split, a), wire(a, export)] {
+        assert!(iso800.contains(&e), "{e:?}");
+    }
+    assert!(!iso800.contains(&wire(split, b)) && !iso800.contains(&wire(b, export)), "the Unmatched lane is muted");
+    let other = image_path_edges(&g, export, ImageId(2), &catalog).unwrap();
+    for e in [wire(src, split), wire(split, b), wire(b, export)] {
+        assert!(other.contains(&e), "{e:?}");
+    }
+    assert!(!other.contains(&wire(split, a)) && !other.contains(&wire(a, export)), "the Range 1 lane is muted");
+    // Viewing Exposure A with an image that never gets there: no image path, every wire marches as before.
+    assert_eq!(image_path_edges(&g, a, ImageId(2), &catalog), None);
+
+    // The canvas: 3 marching wires, 2 muted, none of the muted ones has dashes.
+    let mut ui = GraphUi { viewed: Some(export), ..GraphUi::default() };
+    ui.rebuild(&g);
+    assert_eq!(ui.flow().iter().filter(|f| !f.is_empty()).count(), 5, "without an image every wire into Export marches");
+    ui.carrying = Some(iso800);
+    let wires = ui.visuals().wires;
+    assert_eq!(wires.iter().filter(|w| w.active).count(), 3);
+    assert_eq!(wires.iter().filter(|w| w.muted).count(), 2);
+    assert!(wires.iter().all(|w| !(w.active && w.muted)));
+    let flow = ui.flow();
+    assert_eq!(flow.iter().filter(|f| !f.is_empty()).count(), 3);
+    for (w, f) in ui.geo.wires.iter().zip(&flow) {
+        assert_eq!(f.is_empty(), [wire(split, b), wire(b, export)].contains(&w.edge), "{:?}", w.edge);
+    }
+}
+
+#[test]
+fn a_merge_carries_the_image_from_the_input_that_supplies_it() {
+    let mut g = Graph::new();
+    let s1 = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let s2 = g.add_node(NodeKind::Source, [0.0, 200.0]);
+    let m = g.add_node(NodeKind::Merge, [300.0, 0.0]);
+    g.connect(s1, m, 0).unwrap();
+    g.connect(s2, m, 1).unwrap();
+    // An empty catalog: the plain Merge rule. Both Sources (no folder) hold every image: the first input wins.
+    let catalog = rawgraph_core::Catalog { images: &[], capture: &iso_capture, memo: None };
+    let path = image_path_edges(&g, m, ImageId(1), &catalog).unwrap();
+    assert_eq!(path.len(), 1);
+    assert_eq!(path[0].from, s1);
+}
+
 #[test]
 fn fit_uses_the_panel_and_includes_every_node() {
     let (g, _, _) = chain();
@@ -530,6 +610,27 @@ fn search_filters_by_label_and_category_and_never_offers_output() {
     assert!(tone.iter().all(|k| k.label().to_lowercase().contains("tone") || k.category().to_lowercase().contains("tone")));
     assert!(tone.contains(&NodeKind::PointCurve));
     assert_eq!(filter_kinds("  EXPOSURE ").first(), Some(&NodeKind::Exposure), "trimmed, case-insensitive");
+}
+
+#[test]
+fn search_finds_kinds_by_their_aliases() {
+    assert!(filter_kinds("split").contains(&NodeKind::MetadataSplit), "split finds the Metadata Filter");
+    assert!(filter_kinds("sort out").contains(&NodeKind::MetadataSplit));
+    assert!(filter_kinds("Range").contains(&NodeKind::MetadataSplit), "case-insensitive");
+    assert!(filter_kinds("brightness").contains(&NodeKind::Exposure));
+    for word in ["crop", "rotate", "straighten", "flip"] {
+        assert_eq!(filter_kinds(word).first(), Some(&NodeKind::Transform), "{word}");
+    }
+    // A label match still ranks before an alias match ("filter" is the label of the Filter node).
+    let filter = filter_kinds("filter");
+    assert!(filter.contains(&NodeKind::MetadataSplit));
+    assert!(filter.iter().position(|k| *k == NodeKind::Blur) < filter.iter().position(|k| *k == NodeKind::MetadataSplit));
+    // A single letter only matches aliases by their start.
+    assert!(!filter_kinds("q").contains(&NodeKind::Sharpen));
+    // The full add-node list too (with a dragged connection it is still filtered by port).
+    let (g, _, _) = chain();
+    assert!(search_choices(&g, "split", None, None, None, &[]).contains(&Choice::Kind(NodeKind::MetadataSplit)));
+    assert!(kind_aliases(NodeKind::Output).is_empty());
 }
 
 #[test]
