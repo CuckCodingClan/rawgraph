@@ -1,9 +1,9 @@
 //! Background source-folder sync, staged (`rawgraph_project::staged`): the
 //! user sees the files first, the slow work follows in the background.
-//! 1. `check`: folders never scanned are reported at once (their listing is the only walk they get);
-//!    once every folder is known, the worker fingerprints them (names, sizes, mtimes; no file is
-//!    opened) and reports which ones changed since they were last scanned. The UI sends only folder
-//!    paths, in priority order (the viewed Source's folder, the other Sources, the project folders).
+//! 1. `check`: folders never scanned are reported at once (their listing is the only walk they get). Known
+//!    folders are not walked by the check: their changes come from `folder_watch` (#149, see below). The UI
+//!    sends only folder paths, in priority order (the viewed Source's folder, the other Sources, the project
+//!    folders).
 //! 2. `scan`, only for changed folders (the UI sends a snapshot of the project):
 //!    a. listing of EVERY folder first, in that order: the directories are read, no file is opened.
 //!    The entries (hash and metadata still pending) are streamed while a folder is read, in small
@@ -88,8 +88,9 @@ impl Stage {
 }
 /// Hash threads allowed while gallery thumbnails wait for a decode (both read the same disk).
 const HASH_THREADS_BESIDE_THUMBS: usize = 2;
-/// A folder with files still being written is listed again this often until they settled.
-const HELD_RETRY: Duration = Duration::from_millis(500);
+/// A folder with files still being written is listed again this often until they settled (a directory walk
+/// each time, so not much more often on a network share).
+const HELD_RETRY: Duration = Duration::from_secs(1);
 
 enum Request {
     Check { project: String, folders: Vec<Folder> },
@@ -244,6 +245,7 @@ impl Progress {
         self.stage.store(0, Ordering::Relaxed);
         *lock(&self.wanted) = (0, Vec::new());
         *lock(&self.extra) = (Vec::new(), Vec::new());
+        lock(&self.held).clear();
         self.has_extra.store(false, Ordering::Relaxed);
         self.active.store(true, Ordering::Relaxed);
     }
@@ -426,7 +428,7 @@ fn send_held(progress: &Progress, uuid: &str, send: &mut dyn FnMut(Reply) -> boo
 /// they stay listed, pending, and their folder is listed again once they may have settled.
 fn hold_unsettled(project: &Project, scan: &mut CatalogScan, settle: &mut Settle, progress: &Progress) {
     let (now, now_ms) = (Instant::now(), settle::now_ms());
-    scan.hold_back(project, &mut |path, stamp| {
+    scan.hold_back(project, &mut |path: &Path, stamp: FileStamp| {
         let ready = settle.ready(path, stamp, now, now_ms);
         if !ready {
             progress.hold(path);
@@ -1544,7 +1546,7 @@ mod tests {
         let (big, known) = (fake_folder(6), fake_folder(3));
         let mut project = Project::default();
         project.set_scan_threads(1);
-        project.scan_folder(known.path(), false, &rawgraph_io::is_supported, &|_: &Path| None);
+        project.scan_folder(known.path(), false, &rawgraph_io::is_supported, &|_: &Path| -> Option<CaptureInfo> { None });
         let new = known.path().join("new.jpg");
         let progress = Progress::default();
         progress.begin();
@@ -1579,7 +1581,7 @@ mod tests {
         let dir = fake_folder(0);
         let folder: Folder = (dir.path().to_owned(), false);
         let mut project = Project::default();
-        project.scan_folder(dir.path(), false, &rawgraph_io::is_supported, &|_: &Path| None);
+        project.scan_folder(dir.path(), false, &rawgraph_io::is_supported, &|_: &Path| -> Option<CaptureInfo> { None });
         let copying = dir.path().join("copying.jpg");
         std::fs::write(&copying, "half a picture").expect("write");
         let mut settle = Settle::with_quiet(Duration::from_millis(800));

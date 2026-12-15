@@ -85,15 +85,17 @@ impl Settle {
 }
 
 /// Whether a file whose read just failed is still being written: its size or time differs from what the
-/// listing saw (`listed`), or it was modified less than `quiet` ago. A time in the future (another machine's
-/// clock) does not count: the settle check already saw such a file unchanged, so the failure stands, rather
-/// than being retried until that clock is reached. A file that is gone is not being written either.
+/// listing saw (`listed`), or it was modified within `quiet` of now. A time far in the future (another
+/// machine's clock) does not count: the settle check already saw such a file unchanged, so the failure stands
+/// rather than being retried until that clock is reached. A file that is gone is not being written either.
 pub fn still_written(path: &Path, listed: FileStamp, quiet: Duration) -> bool {
     let Ok(meta) = std::fs::metadata(path) else { return false };
     let mtime_ms = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).and_then(|d| i64::try_from(d.as_millis()).ok());
     let now = FileStamp { size: meta.len(), mtime_ms };
     let now_ms = now_ms();
-    let young = mtime_ms.is_some_and(|m| m <= now_ms && !old(now, now_ms, quiet));
+    let quiet_ms = i64::try_from(quiet.as_millis()).unwrap_or(i64::MAX);
+    // Written within `quiet` of now, in either direction (timestamps of a share may run a little ahead).
+    let young = mtime_ms.is_some_and(|m| m.abs_diff(now_ms) < quiet_ms.unsigned_abs());
     now != listed || young
 }
 

@@ -1142,7 +1142,7 @@ fn held_back_jobs_leave_the_scan_and_ready_ones_stay() {
     let mut project = Project::new();
     let (mut scan, _) = streamed(&mut project, &t.0, 200);
     let mut asked = Vec::new();
-    let held = scan.hold_back(&project, &mut |p, stamp| {
+    let held = scan.hold_back(&project, &mut |p: &Path, stamp: crate::staged::FileStamp| {
         asked.push(stamp.size);
         p != a.as_path()
     });

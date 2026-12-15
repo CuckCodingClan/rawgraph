@@ -786,7 +786,7 @@ fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
     c.folder_watch.set(p.uuid(), tiers);
     let uuid = p.uuid().to_owned();
     let sync = &c.folder_sync;
-    let mut changed = c.folder_watch.changed(now, &|f| sync.known_fingerprint(&uuid, f));
+    let mut changed = c.folder_watch.changed(now, &|f: &folder_sync::Folder| sync.known_fingerprint(&uuid, f));
     changed.extend(c.folder_sync.held_due(now));
     c.folder_sync.changed(changed);
     if c.folder_sync.busy {

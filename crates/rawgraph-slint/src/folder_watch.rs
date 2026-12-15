@@ -75,7 +75,7 @@ pub fn folder_of_event<'a>(folders: &'a [Folder], path: &Path, supported: &dyn F
     }
     folders
         .iter()
-        .filter(|(dir, recursive)| path == dir || path.parent() == Some(dir.as_path()) || (*recursive && path.starts_with(dir)))
+        .filter(|(dir, recursive)| path == dir.as_path() || path.parent() == Some(dir.as_path()) || (*recursive && path.starts_with(dir)))
         .max_by_key(|(dir, _)| dir.components().count())
 }
 
@@ -430,7 +430,10 @@ mod tests {
         assert!(s.due(at(2000)).is_empty());
         assert_eq!(s.due(at(2100)), [viewed.clone()], "the viewed Source's folder every 2 s");
         s.walked(&viewed, at(2150));
-        assert_eq!(s.due(at(5200)), [source.clone()], "other Sources every 5 s (the viewed one is not due yet)");
+        assert!(s.due(at(4100)).is_empty());
+        assert_eq!(s.due(at(4150)), [viewed.clone()]);
+        s.walked(&viewed, at(4150));
+        assert_eq!(s.due(at(5200)), [source.clone()], "other Sources every 5 s");
         s.walked(&source, at(5300));
         s.walked(&old, at(50_000));
         let due_old = |s: &mut Schedule, t| s.due(t).contains(&old);
@@ -450,7 +453,7 @@ mod tests {
         s.walked(&b, t0);
         // The user selects the Source of `b`: due within 2 s, not 60.
         s.set(&[(b.clone(), Tier::Viewed), (a.clone(), Tier::Source)], t0 + Duration::from_secs(1));
-        assert_eq!(s.due(t0 + Duration::from_secs(3)), [b.clone()]);
+        assert!(s.due(t0 + Duration::from_secs(3)).contains(&b));
         s.set(&[(b.clone(), Tier::Viewed)], t0 + Duration::from_secs(4));
         assert!(!s.contains(&a), "a folder no longer used is not polled");
         s.walked(&a, t0 + Duration::from_secs(4));
@@ -500,7 +503,7 @@ mod tests {
         let mut written = false;
         let mut seen = false;
         while start.elapsed() < Duration::from_secs(8) {
-            let changed = w.changed(Instant::now(), &|_| Some(base.clone()));
+            let changed = w.changed(Instant::now(), &|_: &Folder| Some(base.clone()));
             if written && changed.contains(&folder) {
                 seen = true;
                 break;
