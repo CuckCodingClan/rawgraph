@@ -191,7 +191,7 @@ fn time_bands_and_drags_go_through_the_compressed_axis() {
     // each; the gap starts with the first whole bin after the last image).
     let first = NamedRange { from: Some(day(0, 10) * 1000), to: Some(day(0, 16) * 1000 - 1), ..NamedRange::default() };
     let second = NamedRange { from: Some(day(10, 10) * 1000), to: Some(day(10, 16) * 1000 - 1), ..NamedRange::default() };
-    let b = bands(&map, XAxis::Time, &[first.clone(), second.clone()]);
+    let b = bands(&map, XAxis::Time, &[first.clone(), second]);
     let gap_x0 = gaps.x(gaps.gaps[0].0 as f64);
     let gap_x1 = gaps.x(gaps.gaps[0].1 as f64);
     assert_eq!(b.len(), 2);

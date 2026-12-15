@@ -78,19 +78,32 @@ fn selected_filter(c: &Ctx) -> Option<NodeId> {
     c.app.graph()?.node(id).filter(|n| n.kind == NodeKind::MetadataSplit && n.group().is_none()).map(|_| id)
 }
 
-/// Key, range table and the two options that decide the slot of an image without a value, as the Controls show
-/// them (the selected image's values in Individual mode).
-fn read(c: &Ctx, node: NodeId) -> Option<(Measure, Vec<NamedRange>, bool, bool, bool)> {
+/// What the Timeline needs of a filter, as the Controls show it (the selected image's values in Individual mode).
+struct Filter {
+    measure: Measure,
+    ranges: Vec<NamedRange>,
+    /// Text test "does not contain".
+    negate: bool,
+    /// "Missing metadata" is Exclude.
+    exclude: bool,
+    /// The key is measured on the edited picture.
+    edited: bool,
+}
+
+fn read(c: &Ctx, node: NodeId) -> Option<Filter> {
     let (n, image) = c.app.controls_node(node)?;
     let measure = Measure::from_index(n.choice("measure", image)).unwrap_or(Measure::Iso);
     let ranges = match n.data(image) {
         Some(NodeData::Ranges(r)) => r.clone(),
         _ => Vec::new(),
     };
-    let negate = n.choice("keyword_op", image) == 1;
-    let exclude = n.choice("missing", image) == 1;
-    let edited = edited_content::node_uses_edited(&n, image);
-    Some((measure, ranges, negate, exclude, edited))
+    Some(Filter {
+        measure,
+        ranges,
+        negate: n.choice("keyword_op", image) == 1,
+        exclude: n.choice("missing", image) == 1,
+        edited: edited_content::node_uses_edited(&n, image),
+    })
 }
 
 /// Writes the range table of `node` the way the Controls do (All mode: every image; Individual mode: the selected
@@ -158,7 +171,7 @@ pub fn begin(ui: &MainWindow, c: &Ctx) -> Option<Active> {
         crate::timeline_glue::filter_mode_changed(false, false);
         return None;
     };
-    let Some((measure, ranges, negate, exclude, edited)) = read(c, node) else {
+    let Some(Filter { measure, ranges, negate, exclude, edited }) = read(c, node) else {
         set_off(&g);
         crate::timeline_glue::filter_mode_changed(false, false);
         return None;
@@ -317,7 +330,7 @@ pub fn show_choices(g: &TimelineState<'_>, a: &Active, options: &[&str]) -> Vec<
 
 /// What lies under plot fraction `f` (bands of the current table on the current plot).
 fn grab_at(c: &Ctx, node: NodeId, f: f64, width: f64) -> Option<Grab> {
-    let (measure, ranges, ..) = read(c, node)?;
+    let Filter { measure, ranges, .. } = read(c, node)?;
     let FilterView::Axis(x) = tf::view_of(measure) else { return None };
     crate::timeline_glue::with_plot(|tl, gaps| tf::hit(&tf::bands(&PlotMap { tl, gaps }, x, &ranges), f, width))
 }
@@ -329,7 +342,7 @@ fn active_node() -> Option<NodeId> {
 /// Press on the plot.
 fn press(ui: &MainWindow, c: &Ctx, f: f64, width: f64) {
     let Some(node) = active_node() else { return };
-    let Some((measure, ranges, ..)) = read(c, node) else { return };
+    let Some(Filter { measure, ranges, .. }) = read(c, node) else { return };
     let (grab, option) = match tf::view_of(measure) {
         FilterView::Axis(_) => {
             let Some(grab) = grab_at(c, node, f, width) else { return };
@@ -363,7 +376,7 @@ fn drag_to(ui: &MainWindow, c: &mut Ctx, f: f64) {
         Some((d.node, d.grab, d.start.clone(), d.bounds, d.from))
     });
     let Some((node, grab, start, bounds, from)) = step else { return };
-    let Some((measure, current, ..)) = read(c, node) else { return };
+    let Some(Filter { measure, ranges: current, .. }) = read(c, node) else { return };
     let FilterView::Axis(x) = tf::view_of(measure) else { return };
     let new = crate::timeline_glue::with_plot(|tl, gaps| {
         let map = PlotMap { tl, gaps };
@@ -431,7 +444,7 @@ fn release(ui: &MainWindow, c: &mut Ctx) {
 /// Applies a whole new table from a menu action (delete, rename): one undo step; a refused table says why.
 fn apply(ui: &MainWindow, c: &mut Ctx, rows: Vec<NamedRange>) {
     let Some(node) = active_node() else { return };
-    let Some((measure, ..)) = read(c, node) else { return };
+    let Some(Filter { measure, .. }) = read(c, node) else { return };
     if let Err(e) = ranges_logic::validate(&rows, measure.kind()) {
         crate::graph_glue::say(ui, c, e.to_string());
         return;
@@ -522,7 +535,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         move |i| {
             let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
             let Some(node) = active_node() else { return };
-            let Some(rows) = read(&c, node).and_then(|(_, r, ..)| tf::delete_range(&r, usize::try_from(i).ok()?)) else { return };
+            let Some(rows) = read(&c, node).and_then(|f| tf::delete_range(&f.ranges, usize::try_from(i).ok()?)) else { return };
             set_selected(&ui, None);
             apply(&ui, &mut c, rows);
         }
@@ -532,7 +545,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         move |i, name| {
             let (Some(ui), Ok(mut c)) = (weak.upgrade(), ctx.try_borrow_mut()) else { return };
             let Some(node) = active_node() else { return };
-            let Some(rows) = read(&c, node).and_then(|(_, r, ..)| tf::rename_range(&r, usize::try_from(i).ok()?, name.as_str())) else { return };
+            let Some(rows) = read(&c, node).and_then(|f| tf::rename_range(&f.ranges, usize::try_from(i).ok()?, name.as_str())) else { return };
             apply(&ui, &mut c, rows);
         }
     });

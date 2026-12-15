@@ -580,7 +580,7 @@ export component TimelinePanel inherits Rectangle {
             height: parent.height;
             background: Theme.text.with-alpha(0.08);
         }
-        if !root.scatter && TimelineState.sel-a >= 0: Rectangle {
+        if !root.scatter && !TimelineState.filter-mode && TimelineState.sel-a >= 0: Rectangle {
             property <bool> lanes: root.box-mode && TimelineState.sel-lane-a >= 0;
             property <length> lane-h: parent.height / max(1, TimelineState.keys.length);
             x: TimelineState.edges[root.lo-bin] * parent.width;
@@ -668,9 +668,8 @@ export component TimelinePanel inherits Rectangle {
             y: 0px;
             width: max(2px, (b.x1 - b.x0) * parent.width);
             height: parent.height;
-            property <length> edge-w: b.range == TimelineState.fm-selected ? 3px : 2px;
-            if b.lo-edge: Rectangle { x: 0px; y: 0px; width: parent.edge-w; height: parent.height; background: b.colour; }
-            if b.hi-edge: Rectangle { x: parent.width - parent.edge-w; y: 0px; width: parent.edge-w; height: parent.height; background: b.colour; }
+            if b.lo-edge: Rectangle { x: 0px; y: 0px; width: b.range == TimelineState.fm-selected ? 3px : 2px; height: parent.height; background: b.colour; }
+            if b.hi-edge: Rectangle { x: parent.width - self.width; y: 0px; width: b.range == TimelineState.fm-selected ? 3px : 2px; height: parent.height; background: b.colour; }
             Rectangle {
                 x: max(0px, min(3px, parent.width - self.width));
                 y: 16px;

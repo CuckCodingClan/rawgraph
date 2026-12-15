@@ -446,7 +446,7 @@ pub struct Band {
 /// The bands of `ranges` on the plot (a range entirely outside the view has none).
 pub fn bands(map: &dyn AxisMap, x: XAxis, ranges: &[NamedRange]) -> Vec<Band> {
     let (e0, e1) = map.extent();
-    let inside = |v: f64| v >= e0 && v <= e1;
+    let inside = |v: f64| (e0..=e1).contains(&v);
     let mut out = Vec::new();
     for (i, r) in ranges.iter().enumerate() {
         let b = bounds_of(x, r);
@@ -491,7 +491,7 @@ pub fn hit(bands: &[Band], f: f64, width_px: f64) -> Grab {
     }
     bands
         .iter()
-        .filter(|b| f >= b.x0 && f <= b.x1)
+        .filter(|b| (b.x0..=b.x1).contains(&f))
         .min_by(|a, b| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0)))
         .map_or(Grab::Create, |b| Grab::Body(b.range))
 }
@@ -565,7 +565,7 @@ pub fn tint_bins(tl: &Timeline, points: &[(f64, Slot)], labels: &[String]) -> Ti
     }
     let nb = out.bins.len();
     for (t, s) in points {
-        if nb == 0 || *t < out.t0 || *t >= out.t1 {
+        if nb == 0 || !(out.t0..out.t1).contains(t) {
             continue;
         }
         let k = match s {

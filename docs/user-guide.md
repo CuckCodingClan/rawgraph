@@ -104,7 +104,7 @@ Every drag and every menu action is one undo step, stored like a Controls edit (
 
 Choice keys (flag, colour label, file type, orientation, exposure / metering / white balance mode, GPS) show one bar per option, coloured by the range that holds it. Click a bar to add that option to the selected range (click again to take it out; an option is in one range at a time); with no range selected, a click makes a new range of that option.
 
-Text keys (camera, lens, file name, folder, serials, keywords) and time of day are edited in Controls only; the Timeline then stays as it is and the chip says *(edited in the Controls)*.
+Text keys (camera, lens, file name, folder, serials, keywords), time of day and the number keys the Timeline has no axis for (flash, exposure compensation, rating, hue strength, clipping, faces, closed eyes, subject brightness) are edited in Controls only; the Timeline then stays as it is and the chip says *(edited in the Controls)*.
 
 ## Content metadata
 
