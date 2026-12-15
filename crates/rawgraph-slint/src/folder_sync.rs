@@ -27,6 +27,13 @@
 //!
 //! The UI merges every batch with `Project::merge_scanned` / `merge_capture` (edits made
 //! meanwhile are kept).
+//!
+//! Changes after the first scan (#149) come from `folder_watch` (OS notifications, per-folder polling): the
+//! changed folders get a delta listing (`Project::list_catalog_delta`: only new, changed and re-found files are
+//! sent and queued, removed ones are flagged missing), also while a scan runs: it is taken in like a folder
+//! added meanwhile. Files still being written (`settle`) are listed at once but get no header read or hash
+//! until their size and time stayed the same for 1.5 s; the UI lists their folder again meanwhile
+//! (`Reply::Held`). A header read or hash that fails on such a file is retried the same way.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -35,8 +42,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rawgraph_core::{CaptureInfo, ImageId};
-use rawgraph_project::staged::{needs_header_read, BatchRule, CatalogScan, HashQueue, Listing};
+use rawgraph_project::staged::{needs_header_read, BatchRule, CatalogScan, FileStamp, HashQueue, Listing};
 use rawgraph_project::{fingerprint_folder, FolderFingerprint, ImageEntry, Project};
+
+use crate::settle::{self, Settle};
 
 pub type Folder = (PathBuf, bool);
 type Known = HashMap<(String, Folder), FolderFingerprint>;
@@ -79,10 +88,13 @@ impl Stage {
 }
 /// Hash threads allowed while gallery thumbnails wait for a decode (both read the same disk).
 const HASH_THREADS_BESIDE_THUMBS: usize = 2;
+/// A folder with files still being written is listed again this often until they settled.
+const HELD_RETRY: Duration = Duration::from_millis(500);
 
 enum Request {
     Check { project: String, folders: Vec<Folder> },
-    Scan { project: Box<Project>, folders: Vec<ToScan> },
+    /// `folders` are listed completely, `delta` folders only for what is new to the snapshot.
+    Scan { project: Box<Project>, folders: Vec<ToScan>, delta: Vec<Folder> },
     /// Hash and read the metadata of single files added by hand (dropped or chosen).
     Index { project: Box<Project>, ids: Vec<ImageId> },
 }
@@ -102,6 +114,10 @@ pub enum Reply {
     Hashed(Batch),
     /// Files whose capture metadata is known now.
     Metadata(Batch),
+    /// These files are still being written: listed, but not read yet. Their folder is listed again shortly.
+    Held { project: String, files: Vec<PathBuf> },
+    /// Catalog files a delta listing no longer found: flagged missing (relinking works as before).
+    Gone(Batch),
     /// The scan ended (finished or cancelled).
     Finished(Box<ScanResult>),
 }
@@ -139,26 +155,12 @@ pub fn changed_folders(known: &Known, project: &str, measured: Vec<(Folder, Fold
     measured.into_iter().filter(|(f, fp)| known.get(&(project.to_owned(), f.clone())) != Some(fp)).collect()
 }
 
-/// What a check reports, in the order of `folders`. Folders never scanned (that exist) are reported at
-/// once, without a walk: their listing is the walk, so a new Source folder shows its files without
-/// waiting for the other folders to be walked. Only when every folder is known are they fingerprinted
-/// (a directory walk each) and the changed ones reported.
-fn check_folders(known: &Mutex<Known>, project: &str, folders: Vec<Folder>, supported: &dyn Fn(&Path) -> bool) -> Vec<ToScan> {
-    let unknown: Vec<ToScan> = {
-        let known = lock(known);
-        folders.iter().filter(|f| !known.contains_key(&(project.to_owned(), (*f).clone())) && f.0.is_dir()).map(|f| (f.clone(), None)).collect()
-    };
-    if !unknown.is_empty() {
-        return unknown;
-    }
-    let measured = folders
-        .into_iter()
-        .filter_map(|f| {
-            let fp = fingerprint_folder(&f.0, f.1, supported).ok()?;
-            Some((f, fp))
-        })
-        .collect();
-    changed_folders(&lock(known), project, measured).into_iter().map(|(f, fp)| (f, Some(fp))).collect()
+/// What a check reports, in the order of `folders`: the folders never scanned (that exist), at once and
+/// without a walk (their listing is the walk). Known folders are not walked here: their changes come from
+/// `folder_watch` (notifications and per-folder polling), so one slow folder never delays the others.
+fn check_folders(known: &Mutex<Known>, project: &str, folders: Vec<Folder>) -> Vec<ToScan> {
+    let known = lock(known);
+    folders.into_iter().filter(|f| !known.contains_key(&(project.to_owned(), f.clone())) && f.0.is_dir()).map(|f| (f, None)).collect()
 }
 
 /// The folders to keep in sync, most urgent first: the folder of the viewed Source, then the folders of
@@ -226,7 +228,8 @@ pub struct Progress {
     /// Gallery thumbnails wait for a decode: hashing keeps to two threads (UI thread, every tick).
     thumbs_waiting: AtomicBool,
     /// Folders the user added while the scan runs (a new Source): listed before the hashing goes on.
-    extra: Mutex<Vec<Folder>>,
+    /// Second list: known folders that changed (`folder_watch`), listed for what is new (delta).
+    extra: Mutex<(Vec<Folder>, Vec<Folder>)>,
     has_extra: AtomicBool,
 }
 
@@ -240,7 +243,7 @@ impl Progress {
         self.listed.store(0, Ordering::Relaxed);
         self.stage.store(0, Ordering::Relaxed);
         *lock(&self.wanted) = (0, Vec::new());
-        lock(&self.extra).clear();
+        *lock(&self.extra) = (Vec::new(), Vec::new());
         self.has_extra.store(false, Ordering::Relaxed);
         self.active.store(true, Ordering::Relaxed);
     }
@@ -269,15 +272,26 @@ impl Progress {
     fn push_extra(&self, folders: Vec<Folder>) {
         let mut extra = lock(&self.extra);
         for f in folders {
-            if !extra.contains(&f) {
-                extra.push(f);
+            if !extra.0.contains(&f) {
+                extra.0.push(f);
             }
         }
-        self.has_extra.store(!extra.is_empty(), Ordering::Relaxed);
+        self.has_extra.store(!extra.0.is_empty() || !extra.1.is_empty(), Ordering::Relaxed);
     }
 
-    /// Folders added while the scan runs; empties the list.
-    fn take_extra(&self) -> Vec<Folder> {
+    /// Asks the running scan to list what is new in the known `folders` as soon as possible.
+    fn push_delta(&self, folders: Vec<Folder>) {
+        let mut extra = lock(&self.extra);
+        for f in folders {
+            if !extra.1.contains(&f) {
+                extra.1.push(f);
+            }
+        }
+        self.has_extra.store(!extra.0.is_empty() || !extra.1.is_empty(), Ordering::Relaxed);
+    }
+
+    /// Folders added (first) and folders changed (second) while the scan runs; empties both lists.
+    fn take_extra(&self) -> (Vec<Folder>, Vec<Folder>) {
         let mut extra = lock(&self.extra);
         self.has_extra.store(false, Ordering::Relaxed);
         std::mem::take(&mut *extra)
