@@ -50,6 +50,41 @@ pub struct ParamRow {
     pub scale: f32,
     /// Behind a Timelapse node: the value is interpolated between keyframes (not stored for this image).
     pub interpolated: bool,
+    /// The row does not control what the images show right now (White Balance As shot in All mode: each
+    /// image uses its own camera values). Drawn dimmed; an edit still applies (and makes it active).
+    pub inactive: bool,
+    /// Why, as a short label suffix ("per image"); empty for active rows.
+    pub inactive_text: String,
+}
+
+/// What the Temperature and Tint rows of a Develop node show (see [`App::wb_view_of`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WbView {
+    /// The stored `wb` choice.
+    pub mode: usize,
+    pub kelvin: f32,
+    pub tint: f32,
+    /// As shot in All mode: every image uses its own camera values, the rows show the current image's
+    /// (or 6500 K) dimmed.
+    pub per_image: bool,
+}
+
+/// Label suffix of an inactive White Balance row.
+pub const WB_PER_IMAGE: &str = "per image";
+
+impl WbView {
+    /// Puts the values in effect into a `temperature` / `tint` row (any other row stays as it is).
+    pub fn apply(&self, row: &mut ParamRow) {
+        let v = match row.name {
+            "temperature" => self.kelvin,
+            "tint" => self.tint,
+            _ => return,
+        };
+        row.value = v;
+        row.text = controls::format_param(NodeKind::Develop, row.name, v, row.unit);
+        row.inactive = self.per_image;
+        row.inactive_text = if self.per_image { WB_PER_IMAGE.to_owned() } else { String::new() };
+    }
 }
 
 /// One Controls row of `n`'s parameter `s` for `image`; `label` replaces the usual line-1 label
@@ -97,6 +132,8 @@ pub fn param_row(n: &rawgraph_core::Node, s: &'static rawgraph_core::ParamSpec, 
             logarithmic: false,
             scale: 1.0,
             interpolated: false,
+            inactive: false,
+            inactive_text: String::new(),
         };
     }
     ParamRow {
@@ -109,11 +146,13 @@ pub fn param_row(n: &rawgraph_core::Node, s: &'static rawgraph_core::ParamSpec, 
         max: s.max * scale,
         default: s.default * scale,
         choice,
-        text: controls::format_value_for(shown, s.unit),
+        text: controls::format_param(kind, s.name, shown, s.unit),
         choices,
         logarithmic: s.logarithmic && s.min >= 0.0,
         scale,
         interpolated: false,
+        inactive: false,
+        inactive_text: String::new(),
     }
 }
 
@@ -137,6 +176,8 @@ fn wheel_heading(n: &rawgraph_core::Node, image: ImageId, title: &str, prefix: &
         logarithmic: false,
         scale: 1.0,
         interpolated: false,
+        inactive: false,
+        inactive_text: String::new(),
     }
 }
 
@@ -533,8 +574,9 @@ impl App {
         let resolved = valid.and_then(|image| self.resolved(g, node, image));
         let shown = resolved.as_ref().unwrap_or(n);
         let choice = |name: &str| shown.choice(name, image);
-        // White Balance: the Temperature and Tint rows always show what is in effect for this image.
-        let wb = valid.and_then(|_| self.wb_state());
+        // White Balance: the Temperature and Tint rows always show what is in effect (#151): a preset's
+        // values, Custom's own, the camera's as shot (dimmed "per image" in All mode).
+        let wb = if kind == NodeKind::Develop { self.wb_view_of(node) } else { None };
         let mut rows = Vec::new();
         let mut wheel = None;
         for s in n.param_specs().into_iter().filter(|s| !controls::hidden(kind, s.name, &choice) && !controls::section_param(kind, s.name)) {
@@ -550,16 +592,8 @@ impl App {
                 }
             }
             let mut row = param_row(shown, s, image, None);
-            if let Some((_, (kelvin, tint))) = wb {
-                let v = match s.name {
-                    "temperature" => Some(kelvin),
-                    "tint" => Some(tint),
-                    _ => None,
-                };
-                if let Some(v) = v {
-                    row.value = v;
-                    row.text = controls::format_value_for(v, s.unit);
-                }
+            if let Some(view) = &wb {
+                view.apply(&mut row);
             }
             row.interpolated = resolved.is_some() && (shown.param(s.name, image) - n.param(s.name, image)).abs() > 1e-6;
             rows.push(row);
@@ -691,7 +725,7 @@ impl App {
             self.set_param(row.name, stored)?;
             return Some(self.params().into_iter().nth(index));
         }
-        match self.node.and_then(|node| self.controls_image(node)).and_then(|_| self.wb_state()).filter(|_| matches!(row.name, "temperature" | "tint")) {
+        match self.wb_state().filter(|_| self.wb_node() == self.node && matches!(row.name, "temperature" | "tint")) {
             // White Balance outside Custom: the shown values become the node's own, the mode becomes
             // Custom, then the edit applies (one undo step).
             Some((mode, target)) => self.set_params(&controls::wb_slider_edit(mode, target, row.name, shown / scale))?,
@@ -700,31 +734,45 @@ impl App {
         Some(self.params().into_iter().nth(index))
     }
 
-    /// (mode, (kelvin, tint) in effect for the current image) of the White Balance target node (see
-    /// [`App::wb_node`]).
+    /// (mode, (kelvin, tint) the sliders show) of the White Balance target node (see [`App::wb_node`]);
+    /// also without a current image (a preset's values, Custom's stored ones, 6500 K for As shot).
     pub fn wb_state(&self) -> Option<(usize, (f32, f32))> {
-        self.wb_state_of(self.wb_node()?)
+        self.wb_view_of(self.wb_node()?).map(|v| (v.mode, (v.kelvin, v.tint)))
     }
 
-    /// [`App::wb_state`] of the Develop node `node`.
-    fn wb_state_of(&self, node: NodeId) -> Option<(usize, (f32, f32))> {
-        let (g, image) = (self.graph()?, self.image?);
+    /// What the Temperature and Tint rows of the Develop node `node` show (#151): the values in effect
+    /// for the node's current image (Timelapse interpolation included), or the shared ones without
+    /// one. As shot shows the current image's camera values; in All mode (or without an image of the
+    /// node) they differ per image, so the rows are marked inactive.
+    pub fn wb_view_of(&self, node: NodeId) -> Option<WbView> {
+        let g = self.graph()?;
         let stored = g.node(node).filter(|n| n.kind == NodeKind::Develop)?;
-        let resolved = self.resolved(g, node, image);
-        let n = resolved.as_ref().unwrap_or(stored);
-        let capture = self.project.as_ref()?.image(image).map(|e| e.capture.clone());
-        Some((n.choice("wb", image), rawgraph_core::wb_target(n, image, capture.as_ref())))
+        let valid = self.controls_image(node);
+        let n: Cow<'_, rawgraph_core::Node> = match valid {
+            Some(image) => self.resolved(g, node, image).map_or(Cow::Borrowed(stored), Cow::Owned),
+            None => {
+                let mut c = stored.clone();
+                c.mode = Mode::All;
+                Cow::Owned(c)
+            }
+        };
+        let image = valid.unwrap_or(ImageId(0));
+        // As shot reads the camera values of the image on screen, even when it is not one of the node's.
+        let capture = valid.or(self.image).and_then(|i| self.project.as_ref()?.image(i)).map(|e| e.capture.clone());
+        let mode = n.choice("wb", image);
+        let (kelvin, tint) = rawgraph_core::wb_target(&n, image, capture.as_ref());
+        let individual = valid.is_some() && stored.mode == Mode::Individual;
+        Some(WbView { mode, kelvin, tint, per_image: mode == 0 && !individual })
     }
 
     /// Sets parameters of the White Balance target node in one edit (one undo step). Same image
     /// logic as a group row (`set_params_for`: Individual mode, Timelapse keyframe); without a valid
-    /// image the shared values of the selected Develop node.
+    /// image the shared (All) values of the target node.
     pub fn set_wb_params(&mut self, items: &[(&str, f32)]) -> Option<Vec<f32>> {
         let node = self.wb_node()?;
         match self.controls_image(node) {
             Some(image) => self.set_params_for(node, image, items),
-            None if self.node == Some(node) => self.set_params(items),
-            None => None,
+            None => self.set_shared_params(node, items),
         }
     }
 
@@ -752,6 +800,11 @@ impl App {
         if let Some(image) = self.controls_image(node) {
             return self.set_params_for(node, image, items);
         }
+        self.set_shared_params(node, items)
+    }
+
+    /// Writes the shared (All) values of `node` in one edit, whatever its mode.
+    fn set_shared_params(&mut self, node: NodeId, items: &[(&str, f32)]) -> Option<Vec<f32>> {
         let n = self.project.as_mut()?.graph.node_mut(node)?;
         let mode = n.mode;
         n.mode = Mode::All;
@@ -1517,6 +1570,134 @@ mod tests {
         p.image_mut(ids[0]).unwrap().capture.captured_unix_ms = Some(9000);
         app.touch();
         assert_eq!(app.timelapse_sequence(tl), vec![ids[1], ids[2], ids[0]]);
+    }
+
+    /// Three photos behind Source -> White Balance (Develop) -> Exposure, the Develop node selected; the
+    /// photos' as-shot values are 5000 K / +4, 5600 K / -2 and 6000 K / 0. Returns the app, the ids and the node.
+    fn wb_project(name: &str) -> (App, Vec<ImageId>, NodeId) {
+        let dir = scratch(name);
+        let (lib, id) = three_photos(&dir);
+        let mut app = App::new(lib);
+        app.open(&id, "Smoke").unwrap();
+        let ids: Vec<ImageId> = app.project.as_ref().unwrap().images().iter().map(|e| e.id).collect();
+        let exposure = app.node.unwrap();
+        let p = app.project.as_mut().unwrap();
+        for (i, (k, t)) in ids.iter().zip([(5000.0, 4.0), (5600.0, -2.0), (6000.0, 0.0)]) {
+            let c = &mut p.image_mut(*i).unwrap().capture;
+            (c.as_shot_kelvin, c.as_shot_tint) = (Some(k), Some(t));
+        }
+        let g = &mut p.graph;
+        let source = g.input_of(exposure, 0).unwrap();
+        assert!(g.disconnect_edge(Edge { from: source, from_port: 0, to: exposure, to_port: 0 }));
+        let dev = g.add_node(NodeKind::Develop, [130.0, 0.0]);
+        g.connect(source, dev, 0).unwrap();
+        g.connect(dev, exposure, 0).unwrap();
+        app.node = Some(dev);
+        app.image = Some(ids[0]);
+        app.touch();
+        (app, ids, dev)
+    }
+
+    fn wb_rows(app: &App) -> (ParamRow, ParamRow) {
+        let mut rows = app.params().into_iter();
+        let temperature = rows.find(|r| r.name == "temperature").expect("Temperature row");
+        let tint = rows.find(|r| r.name == "tint").expect("Tint row");
+        (temperature, tint)
+    }
+
+    #[test]
+    fn white_balance_rows_show_the_preset_values_in_all_mode_without_an_image() {
+        let (mut app, _, dev) = wb_project("wb-preset");
+        // A stale Custom value is stored; Tungsten is picked.
+        app.set_params(&[("temperature", 9575.897), ("tint", 12.0)]).unwrap();
+        assert!(app.pick_wb_mode(5), "Tungsten");
+        let (t, tint) = wb_rows(&app);
+        assert_eq!((t.value, t.text.as_str(), tint.value, t.inactive), (2850.0, "2850", 0.0, false));
+        // No current image (All mode, shared values): still the preset.
+        app.image = None;
+        assert_eq!(app.controls_image(dev), None);
+        let (t, tint) = wb_rows(&app);
+        assert_eq!((t.value, tint.value, t.inactive, tint.inactive), (2850.0, 0.0, false, false));
+        // Clicking another preset without an image: the rows follow at once.
+        assert!(app.pick_wb_mode(2), "Daylight");
+        assert_eq!(wb_rows(&app).0.value, 5500.0);
+    }
+
+    #[test]
+    fn white_balance_custom_rows_show_the_stored_values_as_integer_kelvin() {
+        let (mut app, _, _) = wb_project("wb-custom");
+        assert!(app.pick_wb_mode(1));
+        app.set_params(&[("temperature", 9575.897), ("tint", 3.456)]).unwrap();
+        let (t, tint) = wb_rows(&app);
+        assert_eq!((t.text.as_str(), tint.text.as_str(), t.inactive), ("9576", "3.5", false));
+        app.image = None;
+        assert_eq!(wb_rows(&app).0.text, "9576");
+    }
+
+    #[test]
+    fn white_balance_as_shot_in_all_mode_is_dimmed_per_image_with_the_current_values() {
+        let (mut app, ids, _) = wb_project("wb-asshot-all");
+        app.set_params(&[("temperature", 9575.897)]).unwrap();
+        let (t, tint) = wb_rows(&app);
+        assert_eq!((t.value, tint.value), (5000.0, 4.0), "the current image's camera values");
+        assert!(t.inactive && tint.inactive);
+        assert_eq!(t.inactive_text, WB_PER_IMAGE);
+        app.image = Some(ids[1]);
+        assert_eq!(wb_rows(&app).0.value, 5600.0);
+        // Without an image: the default reference, still dimmed.
+        app.image = None;
+        let (t, _) = wb_rows(&app);
+        assert_eq!((t.value, t.inactive), (6500.0, true));
+    }
+
+    #[test]
+    fn white_balance_slider_edit_in_as_shot_all_mode_switches_to_custom_for_all() {
+        let (mut app, ids, dev) = wb_project("wb-asshot-edit");
+        let index = app.params().iter().position(|r| r.name == "temperature").unwrap();
+        let row = app.set_row(index, 4000.0).unwrap().unwrap();
+        assert_eq!((row.value, row.inactive), (4000.0, false), "active again");
+        let n = app.graph().unwrap().node(dev).unwrap();
+        assert_eq!((n.choice("wb", ids[2]), n.param("temperature", ids[2]), n.param("tint", ids[2])), (1, 4000.0, 4.0), "Custom for every image, tint from the shown image");
+    }
+
+    #[test]
+    fn white_balance_as_shot_in_individual_mode_is_active_with_the_camera_values() {
+        let (mut app, ids, _) = wb_project("wb-asshot-individual");
+        assert!(app.set_individual(true));
+        let (t, tint) = wb_rows(&app);
+        assert_eq!((t.value, tint.value, t.inactive, tint.inactive), (5000.0, 4.0, false, false));
+        assert!(t.inactive_text.is_empty());
+        app.image = Some(ids[2]);
+        assert_eq!(wb_rows(&app).0.value, 6000.0);
+    }
+
+    #[test]
+    fn group_card_white_balance_rows_show_the_values_in_effect() {
+        let (mut app, _, _) = wb_project("wb-group");
+        let group = app.project.as_mut().unwrap().graph.insert_macro(&rawgraph_core::graph::develop_preset().unwrap(), [0.0, 300.0]).unwrap();
+        app.node = Some(group);
+        app.touch();
+        let member = app.wb_node().expect("the group's White Balance member");
+        assert_ne!(member, group);
+        let temperature = |app: &App| app.group_view().unwrap().rows.into_iter().find_map(|r| r.param.filter(|p| p.name == "temperature")).expect("Temperature row");
+        // As shot, All mode: the current image's camera value, dimmed.
+        let t = temperature(&app);
+        assert_eq!((t.value, t.inactive, t.inactive_text.as_str()), (5000.0, true, WB_PER_IMAGE));
+        // A preset click: the row follows at once and is active.
+        app.project.as_mut().unwrap().graph.node_mut(member).unwrap().set_param("temperature", ImageId(0), 9575.897);
+        app.touch();
+        assert!(app.pick_wb_mode(5), "Tungsten");
+        let t = temperature(&app);
+        assert_eq!((t.value, t.text.as_str(), t.inactive), (2850.0, "2850", false));
+        // Custom keeps the stored value, in whole kelvin.
+        assert!(app.pick_wb_mode(1));
+        assert_eq!(temperature(&app).text, "2850");
+        // A slider edit in the group from As shot switches the member to Custom.
+        assert!(app.pick_wb_mode(0));
+        let index = app.group_view().unwrap().rows.iter().position(|r| r.param.as_ref().is_some_and(|p| p.name == "temperature")).unwrap();
+        let row = app.set_group_row(index, 4200.0).unwrap().unwrap();
+        assert_eq!(row.param.map(|p| (p.value, p.inactive)), Some((4200.0, false)));
+        assert_eq!(app.graph().unwrap().node(member).unwrap().choice("wb", ImageId(0)), 1);
     }
 
     /// Seeds a library for the GUI smoke test: `RAWGRAPH_SEED_DIR` (library folder, local disk)

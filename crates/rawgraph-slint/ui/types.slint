@@ -61,7 +61,10 @@ export struct ParamItem { label: string, unit: string, kind: int, value: float, 
     // Shown value text (at most 3 decimals, trailing zeros dropped), the Choice labels, log-scaled track.
     text: string, choices: [string], logarithmic: bool,
     // Behind a Timelapse node: the shown value is interpolated between keyframes, not stored for this image.
-    interpolated: bool }
+    interpolated: bool,
+    // The row does not control the images right now (White Balance As shot in All mode): drawn dimmed with
+    // inactive-text after the label ("per image"); an edit still applies and makes it active.
+    inactive: bool, inactive-text: string }
 // Group Controls (src/group_controls.rs). kind: 0 section header, 1 parameter row, 2 curve editor placeholder,
 // 3 edit-mode entry, 4 edit-mode slider input row, 5 White Balance card (Develop section). `published` indexes the group's published list. `param` is only filled for kind 1.
 export struct GroupItem { kind: int, label: string, open: bool, bypassed: bool, published: int, param: ParamItem,
