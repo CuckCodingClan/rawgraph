@@ -29,6 +29,8 @@ pub fn hidden(kind: NodeKind, name: &str, choice: &dyn Fn(&str) -> usize) -> boo
         NodeKind::AiMask => name == "quality" && choice("target") == 2,
         // Only the Motion kernel has a direction.
         NodeKind::Blur => name == "angle" && choice("kernel") != 3,
+        // The viewer's own switch (never set in a project); also hidden in group Controls.
+        NodeKind::Transform => name == "show_all",
         // Manual: the four sliders; Auto (DNG): the same sliders on top of the file's profile;
         // Profile (lensfun): what to correct and how much.
         NodeKind::LensManual => {
@@ -267,7 +269,7 @@ impl Gestures {
 pub fn has_own_section(kind: NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::Exposure | NodeKind::Export | NodeKind::Timelapse | NodeKind::Metadata | NodeKind::SpotRemoval
+        NodeKind::Source | NodeKind::LiveCapture | NodeKind::Group | NodeKind::Layer | NodeKind::Lut | NodeKind::MetadataSplit | NodeKind::Draw | NodeKind::Exposure | NodeKind::Export | NodeKind::Timelapse | NodeKind::Metadata | NodeKind::SpotRemoval | NodeKind::Transform
     )
 }
 
@@ -277,7 +279,6 @@ pub fn note(kind: NodeKind) -> Option<&'static str> {
     Some(match kind {
         NodeKind::Output => "Nothing to adjust: this node shows the final result.",
         NodeKind::DepthMap => "Depth comes from the configured local worker. This node has no settings.",
-        NodeKind::Transform => "Drag the crop rectangle in the viewer. Aspect, orientation and reset are in the bar over the picture.",
         NodeKind::Draw => "Paint the mask in the viewer. Width and height set the mask size.",
         _ => return None,
     })
@@ -292,6 +293,9 @@ pub fn section_param(kind: NodeKind, name: &str) -> bool {
         NodeKind::Layer => name == "mode" || layer_of_param(name).is_some(),
         // The White Balance mode is the icon row of the node's card; Temperature and Tint stay rows.
         NodeKind::Develop => matches!(name, "wb" | "wb_relative"),
+        // Crop / Rotate: the card shows orientation, flips, Rotate and the aspect; `show_all` is the
+        // viewer's own. The four crop edges stay rows.
+        NodeKind::Transform => !matches!(name, "left" | "top" | "right" | "bottom"),
         _ => false,
     }
 }
@@ -758,6 +762,8 @@ mod tests {
         // Parameter-less kinds without a section of their own say why.
         assert!(note(NodeKind::Output).is_some() && note(NodeKind::DepthMap).is_some());
         assert!(note(NodeKind::Exposure).is_none());
+        // Crop / Rotate: no tool explanation in the Controls (the tools are on screen).
+        assert!(note(NodeKind::Transform).is_none());
     }
 
     #[test]
@@ -801,6 +807,13 @@ mod tests {
         assert!(!section_param(NodeKind::Merge, "collision"), "the Merge rule stays a dropdown");
         assert!(section_param(NodeKind::Develop, "wb"));
         assert!(!section_param(NodeKind::Develop, "temperature") && !section_param(NodeKind::Develop, "tint"));
+        // Crop / Rotate: the card owns everything but the four crop edges.
+        for name in ["angle", "rotate", "flip_h", "flip_v", "aspect", "aspect_swap", "show_all"] {
+            assert!(section_param(NodeKind::Transform, name), "{name}");
+        }
+        for name in ["left", "top", "right", "bottom"] {
+            assert!(!section_param(NodeKind::Transform, name), "{name}");
+        }
     }
 
     #[test]

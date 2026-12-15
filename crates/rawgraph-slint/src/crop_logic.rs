@@ -2,9 +2,10 @@
 //! aspect-ratio constrained resizing, moving and clamping to the picture. No Slint types.
 //!
 //! The crop rectangle uses the coordinates of the `left` / `top` / `right` / `bottom` parameters of
-//! a Crop / Rotate node: fractions (0..1) of the straightened picture. The Slint viewer shows
-//! exactly that picture while the tool is active (see `crop::view_override`), so the picture size
-//! used here is the size of the picture the viewer shows.
+//! a Crop / Rotate node: fractions (0..1) of the straightened picture (the "frame"). While the tool
+//! is active the viewer shows the whole rotated picture around that frame (see `crop::view_graph`);
+//! `crop.rs` maps between the two with [`frame_to_shown`], so the picture size used here is the
+//! size of the frame on the picture the viewer shows.
 
 /// A crop rectangle in fractions of the straightened picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -178,16 +179,79 @@ impl Aspect {
         Some(if swap && self.can_swap() { h / w } else { w / h })
     }
 
-    /// Text of the menu entry: the decimal ratio first, the named ratio in brackets (`1.5 (3:2)`).
+    /// Text of the menu entry: `1:x` (long side over short side) first, the common ratio in brackets,
+    /// oriented as the crop will be (`1:1.5 (3:2)`, swapped `1:1.5 (2:3)`).
     pub fn label(self, swap: bool) -> String {
         match self.sides() {
             None => if self == Aspect::Original { "Original".to_owned() } else { "Free".to_owned() },
+            Some((w, h)) if w == h => "1:1".to_owned(),
             Some((w, h)) => {
                 let (w, h) = if swap && self.can_swap() { (h, w) } else { (w, h) };
-                format!("{} ({}:{})", short_number(w / h), w as u32, h as u32)
+                format!("1:{} ({}:{})", short_number(w.max(h) / w.min(h)), w as u32, h as u32)
             }
         }
     }
+
+    /// The preset stored as index `i` of the node's `aspect` choice (`rawgraph_core::CROP_ASPECTS`).
+    pub fn from_index(i: usize) -> Aspect {
+        Aspect::ALL.get(i).copied().unwrap_or_default()
+    }
+
+    /// Index of the preset in `Aspect::ALL` (= the stored value).
+    pub fn index(self) -> usize {
+        Aspect::ALL.iter().position(|a| *a == self).unwrap_or(0)
+    }
+}
+
+/// The fine angle (degrees, positive = clockwise, within -45..45) that makes the line dragged from
+/// `a` to `b` level, when it was drawn on the picture shown with fine angle `current`. The view
+/// shows the picture already flipped, turned and rotated by `current`, so the line's tilt there is
+/// what is left to correct: new = current - tilt, the tilt taken off the nearest axis (a line along
+/// something vertical straightens it vertically). Points are in pixels of the shown picture (or any
+/// uniformly scaled copy: viewer points), y down. `None` for a line shorter than 8 units.
+pub fn level_angle(current: f32, a: [f32; 2], b: [f32; 2]) -> Option<f32> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    if !(dx.is_finite() && dy.is_finite()) || dx.hypot(dy) < 8.0 {
+        return None;
+    }
+    let line = dy.atan2(dx).to_degrees();
+    let tilt = line - 90.0 * (line / 90.0).round();
+    let cur = if current.is_finite() { current } else { 0.0 };
+    Some((cur - tilt).clamp(-45.0, 45.0))
+}
+
+/// The fine angle that levels a picture whose lines tilt by `tilt` degrees (positive = falling to the
+/// right) at the input of the node, given the node's flips: a single flip mirrors the tilt before
+/// the rotation. Quarter turns do not change it (the tilt is taken off the nearest axis).
+pub fn angle_for_input_tilt(tilt: f32, flip_h: bool, flip_v: bool) -> f32 {
+    let mirrored = flip_h != flip_v;
+    let a = if mirrored { tilt } else { -tilt };
+    a.clamp(-45.0, 45.0)
+}
+
+/// The tilt of the input picture's horizon from the camera roll (positive = camera turned clockwise
+/// seen from behind, which makes the horizon rise to the right): off the nearest axis, so a portrait
+/// shot (roll near 90) works too. `None` beyond `max_dev` degrees or without a usable value.
+pub fn tilt_from_roll(roll_deg: f32, max_dev: f32) -> Option<f32> {
+    if !roll_deg.is_finite() {
+        return None;
+    }
+    let dev = roll_deg - 90.0 * (roll_deg / 90.0).round();
+    (dev.abs() <= max_dev).then_some(-dev)
+}
+
+/// A crop rectangle given in fractions of the frame `inner` (fractions `[l, t, r, b]` of the picture
+/// shown) -> fractions of the picture shown, and back.
+pub fn frame_to_shown(inner: [f32; 4], r: CropRect) -> CropRect {
+    let (w, h) = (inner[2] - inner[0], inner[3] - inner[1]);
+    CropRect { l: inner[0] + r.l * w, t: inner[1] + r.t * h, r: inner[0] + r.r * w, b: inner[1] + r.b * h }
+}
+
+/// Inverse of [`frame_to_shown`].
+#[cfg(test)]
+pub fn shown_to_frame(inner: [f32; 4], r: CropRect) -> CropRect {
+    let (w, h) = ((inner[2] - inner[0]).max(1e-6), (inner[3] - inner[1]).max(1e-6));
+    CropRect { l: (r.l - inner[0]) / w, t: (r.t - inner[1]) / h, r: (r.r - inner[0]) / w, b: (r.b - inner[1]) / h }
 }
 
 /// The menu entries in the order of `Aspect::ALL`.
@@ -471,20 +535,75 @@ mod tests {
     }
 
     #[test]
-    fn menu_entries_show_the_decimal_ratio_and_the_named_one() {
+    fn menu_entries_show_1_to_x_first_and_the_common_ratio_in_brackets() {
         assert_eq!(Aspect::Free.label(false), "Free");
         assert_eq!(Aspect::Original.label(true), "Original");
-        assert_eq!(Aspect::Square.label(false), "1 (1:1)");
-        assert_eq!(Aspect::R3x2.label(false), "1.5 (3:2)");
-        assert_eq!(Aspect::R4x3.label(false), "1.33 (4:3)");
-        assert_eq!(Aspect::R16x9.label(false), "1.78 (16:9)");
-        assert_eq!(Aspect::R4x5.label(false), "0.8 (4:5)");
-        assert_eq!(Aspect::R3x2.label(true), "0.67 (2:3)");
-        assert_eq!(Aspect::Square.label(true), "1 (1:1)", "a square has no orientation");
+        assert_eq!(Aspect::Square.label(false), "1:1");
+        assert_eq!(Aspect::R3x2.label(false), "1:1.5 (3:2)");
+        assert_eq!(Aspect::R4x3.label(false), "1:1.33 (4:3)");
+        assert_eq!(Aspect::R16x9.label(false), "1:1.78 (16:9)");
+        assert_eq!(Aspect::R4x5.label(false), "1:1.25 (4:5)");
+        assert_eq!(Aspect::R3x2.label(true), "1:1.5 (2:3)");
+        assert_eq!(Aspect::Square.label(true), "1:1", "a square has no orientation");
         let labels = aspect_labels(false);
         assert_eq!(labels.len(), Aspect::ALL.len());
-        assert_eq!(labels[3], "1.5 (3:2)");
+        assert_eq!(labels[3], "1:1.5 (3:2)");
+        // The node's stored choice lists the same presets in the same order.
+        assert_eq!(labels, rawgraph_core::CROP_ASPECTS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for (i, a) in Aspect::ALL.iter().enumerate() {
+            assert_eq!((Aspect::from_index(i), a.index()), (*a, i));
+        }
+        assert_eq!(Aspect::from_index(99), Aspect::Free);
         assert!(Aspect::R4x5.can_swap() && !Aspect::Free.can_swap() && !Aspect::Original.can_swap() && !Aspect::Square.can_swap());
+    }
+
+    #[test]
+    fn a_level_line_sets_the_angle_that_makes_it_level() {
+        // A line falling 2 degrees to the right on a picture shown at 0: rotate by -2.
+        let t = 2.0f32.to_radians();
+        let b = [100.0 * t.cos(), 100.0 * t.sin()];
+        assert!((level_angle(0.0, [0.0, 0.0], b).unwrap() + 2.0).abs() < 1e-3);
+        // Drawn the other way round: the same.
+        assert!((level_angle(0.0, b, [0.0, 0.0]).unwrap() + 2.0).abs() < 1e-3);
+        // On a picture already rotated by 5: the rest is corrected (5 - 2 = 3).
+        assert!((level_angle(5.0, [0.0, 0.0], b).unwrap() - 3.0).abs() < 1e-3);
+        // A near-vertical line (falls 3 degrees off vertical, its top to the left).
+        let v = (90.0f32 - 3.0).to_radians();
+        let got = level_angle(0.0, [0.0, 0.0], [100.0 * v.cos(), 100.0 * v.sin()]).unwrap();
+        assert!((got - 3.0).abs() < 1e-3, "{got}");
+        // Clamped to the slider's range; too short a line does nothing.
+        assert_eq!(level_angle(44.0, [0.0, 0.0], [100.0, -20.0]), Some(45.0));
+        assert_eq!(level_angle(0.0, [0.0, 0.0], [3.0, 2.0]), None);
+        assert_eq!(level_angle(0.0, [0.0, 0.0], [f32::NAN, 2.0]), None);
+    }
+
+    #[test]
+    fn auto_level_signs_follow_flips_and_the_camera_roll() {
+        // Lines of the input fall 2 degrees to the right: rotate by -2, unless one flip mirrors them.
+        assert_eq!(angle_for_input_tilt(2.0, false, false), -2.0);
+        assert_eq!(angle_for_input_tilt(2.0, true, false), 2.0);
+        assert_eq!(angle_for_input_tilt(2.0, false, true), 2.0);
+        assert_eq!(angle_for_input_tilt(2.0, true, true), -2.0);
+        assert_eq!(angle_for_input_tilt(80.0, false, false), -45.0);
+        // Camera turned clockwise by 1.5: the horizon rises to the right (tilt -1.5), rotate by +1.5.
+        let tilt = tilt_from_roll(1.5, 20.0).unwrap();
+        assert_eq!(tilt, -1.5);
+        assert_eq!(angle_for_input_tilt(tilt, false, false), 1.5);
+        // Portrait (roll near 90) measures off the nearest axis; too far or unknown gives nothing.
+        assert!((tilt_from_roll(91.0, 20.0).unwrap() + 1.0).abs() < 1e-4);
+        assert_eq!(tilt_from_roll(30.0, 20.0), None);
+        assert_eq!(tilt_from_roll(f32::NAN, 20.0), None);
+    }
+
+    #[test]
+    fn crop_rectangles_map_between_the_frame_and_the_whole_picture() {
+        let inner = [0.1, 0.2, 0.9, 0.8];
+        let r = CropRect { l: 0.25, t: 0.5, r: 0.75, b: 1.0 };
+        let shown = frame_to_shown(inner, r);
+        assert!(approx(shown.l, 0.3) && approx(shown.t, 0.5) && approx(shown.r, 0.7) && approx(shown.b, 0.8), "{shown:?}");
+        let back = shown_to_frame(inner, shown);
+        assert!(approx(back.l, r.l) && approx(back.t, r.t) && approx(back.r, r.r) && approx(back.b, r.b));
+        assert_eq!(frame_to_shown([0.0, 0.0, 1.0, 1.0], r), r);
     }
 
     #[test]

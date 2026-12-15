@@ -532,7 +532,6 @@ are deleted or moved away are marked missing, as before.
 - **Reset this image.** In Individual mode the line under the All | Individual switch has **Reset this image**: the image drops its own values (and curves, strokes and other data) and inherits the All values again. It is greyed out while the image has none. One undo step.
 - **White Balance.** Under the mode icons, "As shot: 5250 K, tint +8" shows the camera's values ("As shot: unknown — using 6500 K" without them). For JPEG / PNG / TIFF the card also says that the white balance is already baked in and shows the file's colour profile ("Colour profile: sRGB", "untagged — treated as sRGB", or a warning when an embedded profile cannot be used). A Source shows the same profile line for a rendered file.
 - **Notes.** Noise Reduction with ISO adaptive on shows "ISO 3200 -> strength x 1.13" for the image. Sharpen shows a note that Radius is in full-size pixels and scaled in the preview; Clarity / Texture says it runs on the CPU; Filter explains High pass and the Add Input maps.
-- **Crop / Rotate sizes.** "Resulting size: W x H px (preview; source W x H px)" and "Full size: W x H px", both through every Crop / Rotate node upstream. They appear once the picture is decoded.
 - **Curves.** The L tab shows the luminance histogram of the picture entering the node behind the curve (on the curve's own axis; it is worked out on a background thread at preview size, the viewer render is not involved). A selected point gets **In** and **Out** fields (0..1; Enter or leaving the field applies, Esc restores).
 - **Colour picker.** Below the hex field: **R G B** (0..255) and **H S V** (H 0..360, S and V 0..100) fields. Enter or leaving the field applies; out-of-range values are clamped.
 - **Group edit mode.** Drag an entry by its handle onto another entry to move it there (the arrows still move one step). **Add node section…** lists the nodes inside the group that are not published as a whole section yet. Open / closed sections and edit mode are remembered per project and group (`group-controls.json` in the data folder).
@@ -700,7 +699,7 @@ consumer of a standalone Generator connected to one control input. Handles follo
 Crop / Rotate stages. Each Split Viewer pane applies these rules to its own picture and pin;
 starting a drag in one pane keeps that pane's mapping until release. Unrelated views, multiple
 consumers and unsupported geometry do not provide this control mapping. Brush painting, the crop
-frame and its straighten knob remain available only in the single viewer. Drag a handle to change the setting live; each drag is one
+frame remain available only in the single viewer. Drag a handle to change the setting live; each drag is one
 undo step. Double-click a handle to reset what it controls. In Individual mode a drag changes the photos selected in the gallery
 (the photo on screen when only one is selected), and only the setting that moved. Space+drag and the middle button still pan.
 
@@ -711,10 +710,27 @@ undo step. Double-click a handle to reset what it controls. In Individual mode a
   hollow centre knob moves the whole gradient (new **Gradient center X / Y** settings,
   default 50 % / 50 %, so older graphs look the same). Double-click the centre to recentre;
   double-click an end to reset angle and scale.
-- **Crop / Rotate:** besides the crop frame, a knob above the top edge straightens: drag it
-  around the picture to turn the image (−45° to 45°, the fine grid shows while turning).
-  Double-click it for 0°. Scale and move are the crop frame itself (corners and inside);
-  there are no separate scale or offset settings.
+- **Crop / Rotate:** while the node is selected the viewer shows its whole picture, turned and
+  rotated, with the parts outside the crop darkened (about 45 %) and the corners the rotation
+  leaves empty in the viewer background, so you see what you are cutting away (like Lightroom).
+  Drag the corners, edges or the inside of the crop frame; the bar over the picture has the
+  aspect menu, portrait / landscape and **Reset**.
+  - The node card, top to bottom: **Orientation** (four buttons: upright, 90° clockwise, 180°,
+    90° counter-clockwise) with the **Flip horizontal** / **Flip vertical** toggles next to them;
+    **Rotate** (−45° to 45°, double-click for 0°) with **Auto** and **Level** under it; **Aspect**
+    (the same presets as the bar, written 1:x with the common ratio in brackets: Free, Original,
+    1:1, 1:1.5 (3:2), 1:1.33 (4:3), 1:1.78 (16:9), 1:1.25 (4:5)), the portrait / landscape switch
+    and **Reset**; then the four crop edges under a small "Crop" heading.
+  - The aspect is stored in the node, so it survives reselecting the node and the bar and the card
+    always show the same choice. Older projects open with Free.
+  - **Auto** levels the picture: it uses the camera's level sensor when the file records the roll
+    (Canon, Fujifilm, OM System / Olympus, Panasonic, DJI) and no other geometry node sits before
+    the node; otherwise it looks for the strongest near-horizontal or near-vertical lines (within
+    20°) in the picture entering the node. One undo step; the status bar says by how much it
+    rotated ("Rotated by -1.7° (horizon)") or "No clear horizon found".
+  - **Level** arms a line tool (amber while armed): drag along something that should be horizontal
+    or vertical; on release the picture is rotated so the line becomes level (the nearer of the
+    two). Esc or a second click on **Level** cancels.
 - **Vignette:** three rings at the exact distances the effect uses (the same
   centre-to-half-diagonal metric): the bright ring is the midpoint, the faint inner and
   outer rings are where the feather starts and reaches full strength. Drag the midpoint

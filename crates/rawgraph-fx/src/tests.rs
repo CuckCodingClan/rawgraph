@@ -750,6 +750,36 @@ fn transform_rotation_keeps_flat_image_flat_without_empty_corners() {
 }
 
 #[test]
+fn the_expanded_view_shows_the_whole_rotated_picture_around_the_crop_frame() {
+    let src = flat(120, 80, [0.5, 0.5, 0.5]);
+    // No fine rotation: the turned picture, nothing cut (the crop is ignored).
+    let p = TransformParams { quarter_turns: 1, left: 0.3, right: 0.6, ..Default::default() };
+    let out = transform_expanded(&src, &p);
+    assert_eq!((out.width(), out.height()), (80, 120));
+    assert_eq!(expanded_inner(80.0, 120.0, 0.0), [0.0, 0.0, 1.0, 1.0]);
+    // With a fine rotation: the bounding box, empty corners, the centre covered.
+    let p = TransformParams { angle_deg: 10.0, ..Default::default() };
+    let (bw, bh) = expanded_size(120, 80, &p);
+    let out = transform_expanded(&src, &p);
+    assert_eq!((out.width(), out.height()), (bw, bh));
+    assert!(bw > 120 && bh > 80, "{bw} x {bh}");
+    assert_eq!(out.pixel(0, 0)[3], 0.0, "a corner outside the picture is empty");
+    assert!((out.pixel(bw / 2, bh / 2)[0] - 0.5).abs() < 1e-4);
+    // The frame `transform` keeps lies inside, with the size `transform` produces.
+    let inner = expanded_inner(bw as f32, bh as f32, 10.0);
+    let (tw, th) = transform_size(120, 80, &p);
+    let (iw, ih) = ((inner[2] - inner[0]) * bw as f32, (inner[3] - inner[1]) * bh as f32);
+    assert!((iw - tw as f32).abs() < 2.5 && (ih - th as f32).abs() < 2.5, "{iw} x {ih} vs {tw} x {th}");
+    assert!((inner[0] + inner[2] - 1.0).abs() < 1e-5, "centred");
+    // Every pixel of the frame is covered by the picture.
+    let (x0, y0) = ((inner[0] * bw as f32).ceil() as u32 + 1, (inner[1] * bh as f32).ceil() as u32 + 1);
+    let (x1, y1) = ((inner[2] * bw as f32).floor() as u32 - 2, (inner[3] * bh as f32).floor() as u32 - 2);
+    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        assert!(out.pixel(x, y)[3] > 0.99, "({x}, {y}) is covered");
+    }
+}
+
+#[test]
 fn transform_rotation_direction_and_quarter_equivalence() {
     // 90 degrees of fine rotation on a square image equals one clockwise quarter turn.
     let src = coord_img(16, 16);

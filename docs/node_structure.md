@@ -572,14 +572,22 @@ Warp: Catmull-Rom interpolation in linear light. Runs on the CPU; a base node of
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
+| Rotate | `angle` | 0 | -45 to 45 (degrees, clockwise) |
+| Orientation | `rotate` | 0° | 0° / 90° / 180° / 270° |
+| Flip horizontal | `flip_h` | Off | Off / On |
+| Flip vertical | `flip_v` | Off | Off / On |
+| Aspect | `aspect` | Free | Free / Original / 1:1 / 1:1.5 (3:2) / 1:1.33 (4:3) / 1:1.78 (16:9) / 1:1.25 (4:5) |
+| Aspect swapped | `aspect_swap` | Off | Off / On (portrait / landscape of the aspect) |
 | Crop left | `left` | 0 | 0 to 1 |
 | Crop top | `top` | 0 | 0 to 1 |
 | Crop right | `right` | 1 | 0 to 1 |
 | Crop bottom | `bottom` | 1 | 0 to 1 |
-| Straighten | `angle` | 0 | -45 to 45 deg |
-| Rotate | `rotate` | 0° | 0° / 90° / 180° / 270° |
-| Flip horizontal | `flip_h` | Off | Off / On |
-| Flip vertical | `flip_v` | Off | Off / On |
+| Show the whole picture | `show_all` | Off | Off / On (set only on the viewer's copy while the node is selected) |
+
+`aspect` and `aspect_swap` only lock the crop tool's ratio; they do not change the picture. With
+`show_all` on, the node outputs the whole flipped, turned and rotated picture on its bounding box
+(empty corners) and ignores the crop; the crop edges are fractions of the inscribed rectangle the
+normal output keeps.
 
 ## Input/Output
 

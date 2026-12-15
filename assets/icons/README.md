@@ -37,3 +37,7 @@ Lift / Gamma / Gain headings, gradient bars). They depend on parameter values.
 - `wb-*.svg` (as-shot, daylight, cloudy, shade, tungsten, fluorescent, flash, custom) are the modes of the
   White Balance icon row in the Controls.
 - `eyedropper.svg` is the White Balance **Pick** button (Pick neutral).
+- `orient-0/90/180/270.svg` are the Orientation buttons of the Crop / Rotate card (a frame with an
+  arrow pointing where the top of the picture goes); `flip-horizontal.svg` / `flip-vertical.svg` its flip
+  toggles, `auto-level.svg` **Auto**, `level.svg` the **Level** line tool (a ruler) and `aspect-swap.svg`
+  the portrait / landscape switch of the Aspect row.
