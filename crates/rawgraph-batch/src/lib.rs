@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rawgraph_core::{
-    export_spec, CaptureInfo, ExportCollision, ExportFileFormat, ExportSize, ExportSpec, Graph, ImageBuf, ImageId,
-    LensProfile, MetaSelection, NodeId, NodeKind, OutputSpace, PortType,
+    export_spec, CaptureInfo, ExportCollision, ExportDepth, ExportFileFormat, ExportSize, ExportSpec, Graph, ImageBuf, ImageId,
+    LensProfile, NodeId, NodeKind, OutputSpace, PortType,
 };
 use rawgraph_engine::{CancelToken, EvalError, Evaluator, ImageProvider};
 use rawgraph_io::IoError;
@@ -46,8 +46,6 @@ pub enum ExportFormat {
     /// 16-bit PNG in the chosen output space (display image quantised to u16, round to nearest,
     /// clamped to 0..1).
     Png16,
-    /// Unmanaged RGB data, quantised directly to 16-bit PNG.
-    Png16Data,
     /// 16-bit TIFF (same quantisation as `Png16`).
     Tiff16,
     /// Linear ACEScg float, no display transform, the output colour space is ignored.
@@ -60,6 +58,13 @@ pub enum ExportFormat {
     Heic { quality: u8 },
     /// Sidecars require project culling metadata and are handled by the app.
     Xmp,
+    /// 32-bit float TIFF: the display image as floats (NaN as 0, not clamped).
+    Tiff32,
+    /// EXR with 16-bit half-float channels (otherwise as `Exr`).
+    ExrHalf,
+    /// AVIF with 10-bit samples taken from the 16-bit display image (8-bit `Avif` has 10-bit AV1 too,
+    /// but from 8-bit samples).
+    Avif10 { quality: u8 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,17 +98,20 @@ pub struct ExportSettings {
     /// Embed the ICC profile of `space` in Jpeg/Png/Tiff/Png16/Tiff16/Avif files. Exr is unchanged:
     /// linear ACEScg with chromaticities.
     pub embed_profile: bool,
-    /// Carry the selected capture metadata of the source (see `meta`) into the exported file as
-    /// EXIF (Orientation is always 1). `false` means no metadata block at all. A source without
-    /// readable metadata still exports; the file then only gets Orientation and Software.
+    /// Carry the capture metadata of the source into the exported file as EXIF (Orientation is
+    /// always 1), with the edits of the Metadata nodes upstream of an Export. `false` means no
+    /// metadata block at all. A source without readable metadata still exports; the file then only
+    /// gets Orientation and Software.
     pub copy_metadata: bool,
     /// Output colour space of the display-referred formats.
     pub space: OutputSpace,
-    /// Which metadata groups are written when `copy_metadata` is on.
-    pub meta: MetaSelection,
-    /// Artist override; written only while the `author` group is on. `None` or empty = keep the source's.
+    /// PNG, TIFF and EXR: write the stored values of the picture (no display transform, no colour
+    /// conversion, no profile, no metadata) at the format's depth: 8/16-bit clamped to 0..1, 32-bit
+    /// float and EXR as they are (EXR without the ACEScg chromaticities).
+    pub raw_values: bool,
+    /// Artist override. `None` or empty = keep the source's.
     pub artist: Option<String>,
-    /// Copyright override; written only while the `author` group is on. `None` or empty = keep the source's.
+    /// Copyright override. `None` or empty = keep the source's.
     pub copyright: Option<String>,
     /// Image description; written whenever it is set and not empty.
     pub description: Option<String>,
@@ -113,7 +121,7 @@ pub struct ExportSettings {
 }
 
 /// JPEG quality 92, `{name}`, full size, skip existing files, default display transform, sRGB,
-/// profile on, metadata on (camera, exposure, date, author and software; GPS off), no overrides.
+/// profile on, metadata on (everything the source has), no overrides.
 /// `out_dir` is empty and must be set.
 impl Default for ExportSettings {
     fn default() -> Self {
@@ -129,7 +137,7 @@ impl Default for ExportSettings {
             embed_profile: true,
             copy_metadata: true,
             space: OutputSpace::Srgb,
-            meta: MetaSelection { camera: true, exposure: true, date: true, gps: false, author: true, software: true, keywords: true },
+            raw_values: false,
             artist: None,
             copyright: None,
             description: None,
@@ -138,32 +146,35 @@ impl Default for ExportSettings {
     }
 }
 
-/// Maps the settings of an Export node (one image) to [`ExportSettings`].
-///
-/// Metadata: `copy_metadata` is off when no group is selected and there is no description, so an
-/// export with every metadata switch off carries no metadata block at all.
+/// The writer format of a file format at a bit depth (the Export node's Format and Bit depth).
+pub fn writer_format(format: ExportFileFormat, depth: ExportDepth, quality: u8, webp_lossless: bool) -> ExportFormat {
+    match (format, depth) {
+        (ExportFileFormat::Jpeg, _) => ExportFormat::Jpeg { quality },
+        (ExportFileFormat::Png, ExportDepth::Sixteen) => ExportFormat::Png16,
+        (ExportFileFormat::Png, _) => ExportFormat::Png,
+        (ExportFileFormat::Tiff, ExportDepth::Sixteen) => ExportFormat::Tiff16,
+        (ExportFileFormat::Tiff, ExportDepth::Float32) => ExportFormat::Tiff32,
+        (ExportFileFormat::Tiff, _) => ExportFormat::Tiff,
+        (ExportFileFormat::Exr, ExportDepth::Half) => ExportFormat::ExrHalf,
+        (ExportFileFormat::Exr, _) => ExportFormat::Exr,
+        (ExportFileFormat::Avif, ExportDepth::Ten) => ExportFormat::Avif10 { quality },
+        (ExportFileFormat::Avif, _) => ExportFormat::Avif { quality },
+        (ExportFileFormat::Webp, _) => ExportFormat::Webp { quality, lossless: webp_lossless },
+        (ExportFileFormat::Heic, _) => ExportFormat::Heic { quality },
+        (ExportFileFormat::Xmp, _) => ExportFormat::Xmp,
+    }
+}
+
+/// Maps the settings of an Export node (one image) to [`ExportSettings`]. Metadata is always
+/// copied (a Metadata node in front of the Export decides what), except with Raw values.
 pub fn settings_from_spec(spec: &ExportSpec, display: DisplayTransform) -> ExportSettings {
-    let format = match spec.format {
-        ExportFileFormat::Jpeg => ExportFormat::Jpeg { quality: spec.quality },
-        ExportFileFormat::Png => ExportFormat::Png,
-        ExportFileFormat::Png16 => ExportFormat::Png16,
-        ExportFileFormat::Png16Data => ExportFormat::Png16Data,
-        ExportFileFormat::Tiff => ExportFormat::Tiff,
-        ExportFileFormat::Tiff16 => ExportFormat::Tiff16,
-        ExportFileFormat::Exr => ExportFormat::Exr,
-        ExportFileFormat::Avif => ExportFormat::Avif { quality: spec.quality },
-        ExportFileFormat::Webp => ExportFormat::Webp { quality: spec.quality, lossless: spec.webp_lossless },
-        ExportFileFormat::Heic => ExportFormat::Heic { quality: spec.quality },
-        ExportFileFormat::Xmp => ExportFormat::Xmp,
-    };
+    let format = writer_format(spec.format, spec.depth, spec.quality, spec.webp_lossless);
     let on_conflict = match spec.collision {
         ExportCollision::Skip => OnConflict::Skip,
         ExportCollision::Overwrite => OnConflict::Overwrite,
         ExportCollision::Rename => OnConflict::Rename,
     };
     let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
-    let m = spec.meta;
-    let description = non_empty(&spec.text.description);
     ExportSettings {
         out_dir: PathBuf::from(&spec.text.out_dir),
         format,
@@ -174,12 +185,12 @@ pub fn settings_from_spec(spec: &ExportSpec, display: DisplayTransform) -> Expor
         display,
         generator_view_tone: display.tone_map,
         embed_profile: spec.embed_profile,
-        copy_metadata: m.camera || m.exposure || m.date || m.gps || m.author || m.software || m.keywords || description.is_some(),
+        copy_metadata: true,
         space: spec.space,
-        meta: m,
+        raw_values: spec.raw_values,
         artist: non_empty(&spec.text.artist),
         copyright: non_empty(&spec.text.copyright),
-        description,
+        description: non_empty(&spec.text.description),
         sheet: None,
     }
 }
@@ -301,10 +312,10 @@ fn invalid<T>(msg: impl Into<String>) -> Result<T, ExportError> {
 fn extension(format: ExportFormat) -> &'static str {
     match format {
         ExportFormat::Jpeg { .. } => "jpg",
-        ExportFormat::Png | ExportFormat::Png16 | ExportFormat::Png16Data => "png",
-        ExportFormat::Tiff | ExportFormat::Tiff16 => "tif",
-        ExportFormat::Exr => "exr",
-        ExportFormat::Avif { .. } => "avif",
+        ExportFormat::Png | ExportFormat::Png16 => "png",
+        ExportFormat::Tiff | ExportFormat::Tiff16 | ExportFormat::Tiff32 => "tif",
+        ExportFormat::Exr | ExportFormat::ExrHalf => "exr",
+        ExportFormat::Avif { .. } | ExportFormat::Avif10 { .. } => "avif",
         ExportFormat::Webp { .. } => "webp",
         ExportFormat::Heic { .. } => "heic",
         ExportFormat::Xmp => "xmp",
@@ -398,7 +409,7 @@ fn check_settings(settings: &ExportSettings) -> Result<Vec<template::Token>, Exp
         // Refuse the whole batch up front instead of failing every image with the same message.
         rawgraph_io::heic_available().map_err(ExportError::InvalidSettings)?;
     }
-    if let ExportFormat::Jpeg { quality } | ExportFormat::Avif { quality } | ExportFormat::Webp { quality, .. } | ExportFormat::Heic { quality } = settings.format {
+    if let ExportFormat::Jpeg { quality } | ExportFormat::Avif { quality } | ExportFormat::Avif10 { quality } | ExportFormat::Webp { quality, .. } | ExportFormat::Heic { quality } = settings.format {
         if !(1..=100).contains(&quality) {
             return invalid(format!("quality {quality} is outside 1..=100"));
         }
@@ -529,13 +540,14 @@ enum Output {
     Rgba8 { width: u32, height: u32, rgba: Vec<u8> },
     Rgb8 { width: u32, height: u32, rgb: Vec<u8> },
     Rgb16 { width: u32, height: u32, rgb: Vec<u16> },
+    RgbF32 { width: u32, height: u32, rgb: Vec<f32> },
     Float(ImageBuf),
 }
 
 impl Output {
     fn size(&self) -> (u32, u32) {
         match self {
-            Output::Rgb8 { width, height, .. } | Output::Rgb16 { width, height, .. } => (*width, *height),
+            Output::Rgb8 { width, height, .. } | Output::Rgb16 { width, height, .. } | Output::RgbF32 { width, height, .. } => (*width, *height),
             Output::Rgba8 { width, height, .. } => (*width, *height),
             Output::Float(img) => (img.width(), img.height()),
         }
@@ -543,18 +555,21 @@ impl Output {
 
     fn write(&self, path: &Path, settings: &ExportSettings, overwrite: bool, metadata: &Option<rawgraph_io::ExportMetadata>) -> Result<(), IoError> {
         let quality = match settings.format {
-            ExportFormat::Jpeg { quality } | ExportFormat::Avif { quality } | ExportFormat::Webp { quality, .. } | ExportFormat::Heic { quality } => quality,
+            ExportFormat::Jpeg { quality } | ExportFormat::Avif { quality } | ExportFormat::Avif10 { quality } | ExportFormat::Webp { quality, .. } | ExportFormat::Heic { quality } => quality,
             _ => 100,
         };
+        // Raw values are data, not a picture: no profile, no metadata.
+        let raw = settings.raw_values;
         let options = rawgraph_io::SaveOptions {
             jpeg_quality: quality,
             overwrite,
-            embed_profile: settings.embed_profile && settings.format != ExportFormat::Png16Data,
+            embed_profile: settings.embed_profile && !raw,
             space: settings.space,
-            metadata: if settings.format == ExportFormat::Png16Data { None } else { metadata.clone() },
+            metadata: if raw { None } else { metadata.clone() },
         };
         match self {
-            Output::Float(img) => rawgraph_io::save_exr(path, img, overwrite),
+            Output::Float(img) => rawgraph_io::save_exr_with(path, img, overwrite, settings.format == ExportFormat::ExrHalf, !raw),
+            Output::RgbF32 { width, height, rgb } => rawgraph_io::save_rgb32f_with(path, *width, *height, rgb, &options),
             Output::Rgba8 { width, height, rgba } => match settings.format {
                 ExportFormat::Webp { lossless, .. } => rawgraph_io::save_webp8(path, *width, *height, rgba, lossless, &options),
                 _ => unreachable!(),
@@ -564,17 +579,33 @@ impl Output {
                 ExportFormat::Heic { .. } => rawgraph_io::save_heic8(path, *width, *height, rgb, &options),
                 _ => rawgraph_io::save_srgb8_with(path, *width, *height, rgb, &options),
             },
-            Output::Rgb16 { width, height, rgb } => rawgraph_io::save_srgb16_with(path, *width, *height, rgb, &options),
+            Output::Rgb16 { width, height, rgb } => match settings.format {
+                ExportFormat::Avif10 { .. } => rawgraph_io::save_avif10(path, *width, *height, rgb, &options),
+                _ => rawgraph_io::save_srgb16_with(path, *width, *height, rgb, &options),
+            },
         }
     }
 }
 
-fn data_map_output(img: &ImageBuf) -> Output {
-    let rgb = img.data().as_chunks::<4>().0.iter().flat_map(|p| p[..3].iter().map(|v| {
-        let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
-        (v * 65535.0).round() as u16
-    })).collect();
-    Output::Rgb16 { width: img.width(), height: img.height(), rgb }
+/// Raw values: the stored RGB of the picture at the depth of `format`, without display transform or
+/// colour conversion (8/16-bit clamped to 0..1 and rounded, 32-bit float as stored; NaN as 0).
+fn raw_output(img: &ImageBuf, format: ExportFormat) -> Output {
+    let (width, height) = (img.width(), img.height());
+    let px = img.data().as_chunks::<4>().0;
+    let finite = |v: f32| if v.is_nan() { 0.0 } else { v };
+    let unit = |v: f32| finite(v).clamp(0.0, 1.0);
+    match format {
+        ExportFormat::Tiff32 => Output::RgbF32 { width, height, rgb: px.iter().flat_map(|p| [finite(p[0]), finite(p[1]), finite(p[2])]).collect() },
+        ExportFormat::Png16 | ExportFormat::Tiff16 => {
+            Output::Rgb16 { width, height, rgb: px.iter().flat_map(|p| [p[0], p[1], p[2]].map(|v| (unit(v) * 65535.0).round() as u16)).collect() }
+        }
+        _ => Output::Rgb8 { width, height, rgb: px.iter().flat_map(|p| [p[0], p[1], p[2]].map(|v| (unit(v) * 255.0).round() as u8)).collect() },
+    }
+}
+
+/// 32-bit float RGB of the display image (NaN as 0, not clamped).
+fn to_rgbf32(display: &rawgraph_scopes::DisplayImage) -> Vec<f32> {
+    display.rgb.iter().map(|v| if v.is_nan() { 0.0 } else { *v }).collect()
 }
 
 /// 16-bit RGB: clamp 0..1 (NaN -> 0), round(x * 65535).
@@ -620,13 +651,14 @@ fn output_dims(settings: &ExportSettings, width: u32, height: u32) -> ((u32, u32
     (dims, warning)
 }
 
-/// The metadata block of one export: the source's, narrowed to the selected groups, plus the
-/// overrides. `None` when metadata is switched off.
+/// The metadata block of one export: the source's, plus the overrides. `None` when metadata is
+/// switched off.
 ///
 /// With Metadata nodes upstream of the Export (`edits`, nearest to the Export last, see
-/// `Graph::metadata_edits_for`) they decide instead: the source's metadata with every field kept, then
-/// the per-field edits applied (`rawgraph_io::apply_meta_edits`; the Export's own switches and text
-/// overrides are not used). `copy_metadata == false` still means no block at all.
+/// `Graph::metadata_edits_for`) they decide: the source's metadata with every field kept, then the
+/// per-field edits applied (`rawgraph_io::apply_meta_edits`; the text overrides are not used). Without
+/// one, every field the reduced reader knows is written (camera, exposure, date, GPS, author, software,
+/// description, keywords). `copy_metadata == false` still means no block at all.
 fn build_metadata(
     source: &Path,
     settings: &ExportSettings,
@@ -634,7 +666,7 @@ fn build_metadata(
     edits: &[rawgraph_core::MetaEdits],
     warnings: &mut Vec<String>,
 ) -> Option<rawgraph_io::ExportMetadata> {
-    if !settings.copy_metadata {
+    if !settings.copy_metadata || settings.raw_values {
         return None;
     }
     // HEIC uses a separate platform writer with only reduced EXIF support.
@@ -650,15 +682,12 @@ fn build_metadata(
         warnings.extend(notes);
         return Some(meta);
     }
-    let mut meta = meta.select(&settings.meta);
     let set = |v: &Option<String>| v.as_ref().filter(|s| !s.is_empty()).cloned();
-    if settings.meta.author {
-        if let Some(a) = set(&settings.artist) {
-            meta.artist = Some(a);
-        }
-        if let Some(c) = set(&settings.copyright) {
-            meta.copyright = Some(c);
-        }
+    if let Some(a) = set(&settings.artist) {
+        meta.artist = Some(a);
+    }
+    if let Some(c) = set(&settings.copyright) {
+        meta.copyright = Some(c);
     }
     if let Some(d) = set(&settings.description) {
         meta.description = Some(d);
@@ -805,13 +834,11 @@ fn run_item(ctx: &Ctx, ev: &mut Evaluator, provider: &CatalogProvider, job: &Job
         std::borrow::Cow::Owned(changed) => Some(changed),
     };
     let output = match settings.format {
-        ExportFormat::Png16Data => {
-            data_map_output(resized.as_ref().unwrap_or(&image))
-        }
-        ExportFormat::Exr => Output::Float(match resized {
+        ExportFormat::Exr | ExportFormat::ExrHalf => Output::Float(match resized {
             Some(small) => small,
             None => (*image).clone(),
         }),
+        _ if settings.raw_values => raw_output(resized.as_ref().unwrap_or(&image), settings.format),
         ExportFormat::Webp { .. } => {
             let img = resized.as_ref().unwrap_or(&image);
             let display = settings.display.apply_in_space(img, settings.space);
@@ -822,7 +849,11 @@ fn run_item(ctx: &Ctx, ev: &mut Evaluator, provider: &CatalogProvider, job: &Job
             }).collect();
             Output::Rgba8 { width: display.width, height: display.height, rgba }
         }
-        ExportFormat::Png16 | ExportFormat::Tiff16 => {
+        ExportFormat::Tiff32 => {
+            let display = settings.display.apply_in_space(resized.as_ref().unwrap_or(&image), settings.space);
+            Output::RgbF32 { width: display.width, height: display.height, rgb: to_rgbf32(&display) }
+        }
+        ExportFormat::Png16 | ExportFormat::Tiff16 | ExportFormat::Avif10 { .. } => {
             let display = settings.display.apply_in_space(resized.as_ref().unwrap_or(&image), settings.space);
             Output::Rgb16 { width: display.width, height: display.height, rgb: to_rgb16(&display) }
         }

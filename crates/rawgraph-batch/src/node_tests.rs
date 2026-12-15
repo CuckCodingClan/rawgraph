@@ -161,15 +161,13 @@ fn bypass_export_matches_direct_source_and_restores_effect() {
 #[test]
 fn settings_from_spec_maps_every_field() {
     let mut r = Rig::one(8, 8, [10, 20, 30]);
-    r.p("format", 6.0); // AVIF
+    r.p("format", 4.0); // AVIF
     r.p("quality", 55.0);
     r.p("size", 2.0); // percent
     r.p("percent", 25.0);
     r.p("color_space", 1.0); // Display P3
     r.p("profile", 0.0);
     r.p("collision", 2.0); // rename
-    r.p("meta_gps", 1.0);
-    r.p("meta_software", 0.0);
     r.text(|x| {
         x.name_template = "{name}_x".into();
         x.artist = "Ann".into();
@@ -181,14 +179,14 @@ fn settings_from_spec_maps_every_field() {
     assert_eq!(s.format, ExportFormat::Avif { quality: 55 });
     assert_eq!((s.size, s.enlarge), (ExportSize::Percent(25.0), false));
     assert_eq!((s.space, s.embed_profile, s.on_conflict), (OutputSpace::DisplayP3, false, OnConflict::Rename));
-    assert!(s.meta.gps && !s.meta.software && s.meta.camera && s.meta.exposure && s.meta.date && s.meta.author);
     assert_eq!(s.name_template, "{name}_x");
     assert_eq!(s.out_dir, r.out());
     assert_eq!((s.artist.as_deref(), s.copyright.as_deref(), s.description.as_deref()), (Some("Ann"), Some("(c) Ann"), Some("desc")));
-    assert!(s.copy_metadata);
+    assert!(s.copy_metadata && !s.raw_values, "metadata is always copied: a Metadata node decides what");
 
-    // Long edge, other formats, empty overrides.
-    r.p("format", 4.0);
+    // Long edge, other formats and depths, empty overrides.
+    r.p("format", 2.0);
+    r.p("tiff_depth", 1.0);
     r.p("size", 1.0);
     r.p("long_edge", 640.0);
     r.text(|x| {
@@ -201,46 +199,125 @@ fn settings_from_spec_maps_every_field() {
     assert_eq!(s.format, ExportFormat::Tiff16);
     assert_eq!(s.size, ExportSize::LongEdge(640));
     assert_eq!((s.artist, s.copyright, s.description), (None, None, None));
+}
 
-    // Everything switched off means no metadata block at all.
-    for g in ["meta_camera", "meta_exposure", "meta_date", "meta_gps", "meta_author", "meta_software", "meta_keywords"] {
-        r.p(g, 0.0);
+#[test]
+fn every_format_and_depth_maps_to_its_writer() {
+    use rawgraph_core::ExportDepth as D;
+    use rawgraph_core::ExportFileFormat as F;
+    let cases = [
+        (F::Jpeg, D::Eight, ExportFormat::Jpeg { quality: 80 }),
+        (F::Png, D::Eight, ExportFormat::Png),
+        (F::Png, D::Sixteen, ExportFormat::Png16),
+        (F::Tiff, D::Eight, ExportFormat::Tiff),
+        (F::Tiff, D::Sixteen, ExportFormat::Tiff16),
+        (F::Tiff, D::Float32, ExportFormat::Tiff32),
+        (F::Exr, D::Half, ExportFormat::ExrHalf),
+        (F::Exr, D::Float32, ExportFormat::Exr),
+        (F::Avif, D::Eight, ExportFormat::Avif { quality: 80 }),
+        (F::Avif, D::Ten, ExportFormat::Avif10 { quality: 80 }),
+        (F::Webp, D::Eight, ExportFormat::Webp { quality: 80, lossless: false }),
+        (F::Heic, D::Eight, ExportFormat::Heic { quality: 80 }),
+        (F::Xmp, D::Eight, ExportFormat::Xmp),
+    ];
+    for (format, depth, want) in cases {
+        assert_eq!(crate::writer_format(format, depth, 80, false), want, "{format:?} {depth:?}");
+        // Every case uses a depth the node offers for that format.
+        if let Some((_, depths)) = format.depth_param() {
+            assert!(depths.contains(&depth), "{format:?} {depth:?}");
+        }
     }
-    let node = r.g.node(r.exp).expect("node");
-    assert!(!settings_from_spec(&export_spec(node, A), DisplayTransform::default()).copy_metadata);
+    // Every depth offered in the node maps to a distinct writer format.
+    for format in F::ALL {
+        let Some((_, depths)) = format.depth_param() else { continue };
+        let writers: std::collections::HashSet<String> = depths.iter().map(|d| format!("{:?}", crate::writer_format(format, *d, 80, false))).collect();
+        assert_eq!(writers.len(), depths.len(), "{format:?}");
+    }
 }
 
 // ------------------------------------------------------------------------------ formats, quality, size
 
 #[test]
 fn every_format_is_written_with_its_signature() {
-    for (idx, ext, sig) in [
-        (0.0, "jpg", &[0xFFu8, 0xD8][..]),
-        (1.0, "png", &[0x89, b'P', b'N', b'G'][..]),
-        (2.0, "png", &[0x89, b'P', b'N', b'G'][..]),
-        (5.0, "exr", &[0x76, 0x2F, 0x31, 0x01][..]),
+    for (idx, depth, ext, sig) in [
+        (0.0, None, "jpg", &[0xFFu8, 0xD8][..]),
+        (1.0, None, "png", &[0x89, b'P', b'N', b'G'][..]),
+        (1.0, Some(("png_depth", 1.0)), "png", &[0x89, b'P', b'N', b'G'][..]),
+        (3.0, None, "exr", &[0x76, 0x2F, 0x31, 0x01][..]),
+        (3.0, Some(("exr_depth", 0.0)), "exr", &[0x76, 0x2F, 0x31, 0x01][..]),
     ] {
         let mut r = Rig::one(12, 8, [200, 100, 50]);
         r.p("format", idx);
+        if let Some((name, v)) = depth {
+            r.p(name, v);
+        }
         let p = r.first_path();
         assert_eq!(p, r.out().join(format!("a.{ext}")));
-        assert!(fs::read(&p).expect("read").starts_with(sig), "format {idx}");
+        assert!(fs::read(&p).expect("read").starts_with(sig), "format {idx} {depth:?}");
     }
-    for idx in [3.0, 4.0] {
+    for depth in [0.0, 1.0, 2.0] {
         let mut r = Rig::one(12, 8, [200, 100, 50]);
-        r.p("format", idx);
+        r.p("format", 2.0);
+        r.p("tiff_depth", depth);
         let p = r.first_path();
         assert_eq!(p, r.out().join("a.tif"));
         let b = fs::read(&p).expect("read");
-        assert!(b.starts_with(&[b'I', b'I', 42, 0]) || b.starts_with(&[b'M', b'M', 0, 42]), "TIFF {idx}");
+        assert!(b.starts_with(&[b'I', b'I', 42, 0]) || b.starts_with(&[b'M', b'M', 0, 42]), "TIFF depth {depth}");
+        let color = image::open(&p).expect("decodes").color();
+        let want = [image::ColorType::Rgb8, image::ColorType::Rgb16, image::ColorType::Rgb32F][depth as usize];
+        assert_eq!(color, want, "TIFF depth {depth}");
     }
-    let mut r = Rig::one(16, 16, [200, 100, 50]);
-    r.p("format", 6.0);
-    let p = r.first_path();
-    assert_eq!(p, r.out().join("a.avif"));
-    let b = fs::read(&p).expect("read");
-    assert_eq!(&b[4..8], b"ftyp", "AVIF is an ISO base media file");
-    assert!(b[8..32].windows(4).any(|w| w == b"avif"), "AVIF brand");
+    for depth in [0.0, 1.0] {
+        let mut r = Rig::one(16, 16, [200, 100, 50]);
+        r.p("format", 4.0);
+        r.p("avif_depth", depth);
+        let p = r.first_path();
+        assert_eq!(p, r.out().join("a.avif"));
+        let b = fs::read(&p).expect("read");
+        assert_eq!(&b[4..8], b"ftyp", "AVIF is an ISO base media file");
+        assert!(b[8..32].windows(4).any(|w| w == b"avif"), "AVIF brand");
+    }
+}
+
+#[test]
+fn exr_half_float_keeps_the_values_in_a_smaller_file() {
+    // A half-float EXR is about half the size of the 32-bit one; both read back as floats.
+    let mut full = Rig::one(32, 32, [200, 100, 50]);
+    full.p("format", 3.0);
+    let mut half = Rig::one(32, 32, [200, 100, 50]);
+    half.p("format", 3.0);
+    half.p("exr_depth", 0.0);
+    let (pf, ph) = (full.first_path(), half.first_path());
+    let (wf, hf, f) = read_exr(&pf);
+    let (wh, hh, h) = read_exr(&ph);
+    assert_eq!((wf, hf), (wh, hh));
+    for (a, b) in f.iter().zip(&h) {
+        assert!((a - b).abs() <= a.abs() * 1e-3 + 1e-4, "half {b} vs float {a}");
+    }
+    assert!(fs::metadata(&ph).expect("meta").len() < fs::metadata(&pf).expect("meta").len());
+}
+
+#[test]
+fn raw_values_write_the_stored_values_at_the_chosen_depth() {
+    // Raw values: no display transform, no profile, no metadata, for every depth of PNG and TIFF.
+    for (format, depth_param, depth, want) in [
+        (1.0, "png_depth", 0.0, image::ColorType::Rgb8),
+        (1.0, "png_depth", 1.0, image::ColorType::Rgb16),
+        (2.0, "tiff_depth", 0.0, image::ColorType::Rgb8),
+        (2.0, "tiff_depth", 1.0, image::ColorType::Rgb16),
+        (2.0, "tiff_depth", 2.0, image::ColorType::Rgb32F),
+    ] {
+        let mut r = meta_rig();
+        r.p("format", format);
+        r.p(depth_param, depth);
+        r.p("raw_values", 1.0);
+        let p = r.first_path();
+        let img = image::open(&p).expect("decodes");
+        assert_eq!(img.color(), want, "{depth_param} {depth}");
+        assert!(icc_of(&p).is_none(), "{depth_param} {depth}: no profile");
+        // A TIFF is itself an IFD the EXIF reader accepts: check for the source's fields instead.
+        assert!(exif_of(&p).is_none_or(|e| !has(&e, exif::Tag::Make) && !has(&e, exif::Tag::Software)), "{depth_param} {depth}: no metadata");
+    }
 }
 
 fn noisy(path: &Path, w: u32, h: u32) {
@@ -256,7 +333,7 @@ fn noisy(path: &Path, w: u32, h: u32) {
 
 #[test]
 fn quality_changes_the_file_size() {
-    for (fmt, w) in [(0.0, 96), (6.0, 48)] {
+    for (fmt, w) in [(0.0, 96), (4.0, 48)] {
         let mut r = Rig::one(8, 8, [1, 2, 3]);
         noisy(&r.catalog[0].source, w, w);
         r.p("format", fmt);
@@ -414,7 +491,8 @@ fn each_colour_space_encodes_and_embeds_its_profile() {
 
     // 16-bit follows the same space.
     let mut r = Rig::one(8, 8, src_rgb);
-    r.p("format", 2.0);
+    r.p("format", 1.0);
+    r.p("png_depth", 1.0);
     r.p("color_space", 1.0);
     let p = r.first_path();
     let img = image::open(&p).expect("16-bit").to_rgb16();
@@ -429,22 +507,26 @@ fn each_colour_space_encodes_and_embeds_its_profile() {
 
 #[test]
 fn profile_switch_and_exr_ignore() {
-    for (fmt, ext) in [(0.0, "jpg"), (1.0, "png"), (2.0, "png"), (3.0, "tif"), (4.0, "tif")] {
+    let cases = [(0.0, None, "jpg"), (1.0, None, "png"), (1.0, Some(("png_depth", 1.0)), "png"), (2.0, None, "tif"), (2.0, Some(("tiff_depth", 1.0)), "tif"), (2.0, Some(("tiff_depth", 2.0)), "tif")];
+    for (fmt, depth, ext) in cases {
         let mut r = Rig::one(8, 8, [10, 200, 90]);
         r.p("format", fmt);
+        if let Some((name, v)) = depth {
+            r.p(name, v);
+        }
         r.p("color_space", 2.0);
         r.p("collision", 1.0);
         let on = r.first_path();
-        assert_eq!(icc_of(&on).as_deref(), Some(rawgraph_io::icc_profile(OutputSpace::AdobeRgb)), "{ext}");
+        assert_eq!(icc_of(&on).as_deref(), Some(rawgraph_io::icc_profile(OutputSpace::AdobeRgb)), "{ext} {depth:?}");
         r.p("profile", 0.0);
         let off = r.first_path();
-        assert!(icc_of(&off).is_none(), "{ext}: profile off");
+        assert!(icc_of(&off).is_none(), "{ext} {depth:?}: profile off");
     }
     // EXR is linear ACEScg whatever the space: same pixels for sRGB and Rec. 2020.
     let mut a = Rig::one(8, 8, [10, 200, 90]);
-    a.p("format", 5.0);
+    a.p("format", 3.0);
     let mut b = Rig::one(8, 8, [10, 200, 90]);
-    b.p("format", 5.0);
+    b.p("format", 3.0);
     b.p("color_space", 3.0);
     assert_eq!(read_exr(&a.first_path()).2, read_exr(&b.first_path()).2);
 }
@@ -538,55 +620,50 @@ fn meta_rig() -> Rig {
     r
 }
 
+/// Every group of fields the reduced writer knows (the old Export switches covered these).
 const GROUPS: [(&str, &[exif::Tag]); 6] = [
-    ("meta_camera", &[exif::Tag::Make, exif::Tag::Model, exif::Tag::LensModel]),
+    ("camera", &[exif::Tag::Make, exif::Tag::Model, exif::Tag::LensModel]),
     (
-        "meta_exposure",
+        "exposure",
         &[exif::Tag::PhotographicSensitivity, exif::Tag::ExposureTime, exif::Tag::FNumber, exif::Tag::FocalLength],
     ),
-    ("meta_date", &[exif::Tag::DateTimeOriginal]),
-    ("meta_gps", &[exif::Tag::GPSLatitude, exif::Tag::GPSLongitude]),
-    ("meta_author", &[exif::Tag::Artist, exif::Tag::Copyright]),
-    ("meta_software", &[exif::Tag::Software]),
+    ("date", &[exif::Tag::DateTimeOriginal]),
+    ("gps", &[exif::Tag::GPSLatitude, exif::Tag::GPSLongitude]),
+    ("author", &[exif::Tag::Artist, exif::Tag::Copyright]),
+    ("software", &[exif::Tag::Software]),
 ];
 
 #[test]
-fn each_metadata_switch_controls_its_group_only() {
-    for (only, _) in GROUPS {
-        let mut r = meta_rig();
-        for (g, _) in GROUPS {
-            r.p(g, if g == only { 1.0 } else { 0.0 });
+fn without_a_metadata_node_every_field_is_written_including_gps() {
+    let mut r = meta_rig();
+    r.p("collision", 1.0);
+    let ex = exif_of(&r.first_path()).expect("exif");
+    for (g, tags) in GROUPS {
+        for t in tags {
+            assert!(has(&ex, *t), "{g}: {t:?}");
         }
-        let ex = exif_of(&r.first_path()).unwrap_or_else(|| panic!("{only}: no EXIF block"));
-        for (g, gtags) in GROUPS {
-            for t in gtags {
-                assert_eq!(has(&ex, *t), g == only, "only {only}: tag {t:?} of {g}");
-            }
-        }
+    }
+    assert_eq!(text_of(&ex, exif::Tag::Make).as_deref(), Some("SONY"));
+    assert_eq!(text_of(&ex, exif::Tag::Artist).as_deref(), Some("Source Artist"));
+    assert_eq!(text_of(&ex, exif::Tag::Software).as_deref(), Some("RawGraph"));
+    // The Export has no metadata switches any more.
+    for gone in ["meta_camera", "meta_exposure", "meta_date", "meta_gps", "meta_author", "meta_software", "meta_keywords"] {
+        assert!(r.g.node(r.exp).unwrap().param_spec(gone).is_none(), "{gone}");
     }
 }
 
 #[test]
-fn default_metadata_has_no_gps_and_gps_can_be_enabled() {
+fn a_metadata_node_removes_a_group_the_export_no_longer_can() {
+    // GPS out: a Metadata node in front of the Export excludes it, everything else stays.
     let mut r = meta_rig();
-    r.p("collision", 1.0);
-    let ex = exif_of(&r.first_path()).expect("exif");
-    assert!(!has(&ex, exif::Tag::GPSLatitude) && !has(&ex, exif::Tag::GPSLongitude), "GPS is off by default");
-    assert_eq!(text_of(&ex, exif::Tag::Make).as_deref(), Some("SONY"));
-    assert_eq!(text_of(&ex, exif::Tag::Artist).as_deref(), Some("Source Artist"));
-    assert_eq!(text_of(&ex, exif::Tag::Software).as_deref(), Some("RawGraph"));
-    assert!(has(&ex, exif::Tag::PhotographicSensitivity) && has(&ex, exif::Tag::DateTimeOriginal));
-
-    r.p("meta_gps", 1.0);
-    let ex = exif_of(&r.first_path()).expect("exif");
-    assert!(has(&ex, exif::Tag::GPSLatitude) && has(&ex, exif::Tag::GPSLongitude), "GPS on");
-
-    // All switches off and no description: no metadata block at all.
-    for (g, _) in GROUPS {
-        r.p(g, 0.0);
+    let mut e = rawgraph_core::MetaEdits::default();
+    for name in ["GPSLatitude", "GPSLatitudeRef", "GPSLongitude", "GPSLongitudeRef", "GPSAltitude", "GPSAltitudeRef"] {
+        e.exclude(rawgraph_core::MetaKey::exif(name));
     }
-    r.p("meta_keywords", 0.0);
-    assert!(exif_of(&r.first_path()).is_none());
+    meta_node_between(&mut r, e);
+    let ex = exif_of(&r.first_path()).expect("exif");
+    assert!(!has(&ex, exif::Tag::GPSLatitude) && !has(&ex, exif::Tag::GPSLongitude));
+    assert_eq!(text_of(&ex, exif::Tag::Make).as_deref(), Some("SONY"));
 }
 
 #[test]
@@ -602,20 +679,6 @@ fn overrides_and_description() {
     assert_eq!(text_of(&ex, exif::Tag::Artist).as_deref(), Some("New Artist"));
     assert_eq!(text_of(&ex, exif::Tag::Copyright).as_deref(), Some("(c) New"));
     assert_eq!(text_of(&ex, exif::Tag::ImageDescription).as_deref(), Some("A description"));
-
-    // Author group off: the artist/copyright overrides are dropped, the description stays.
-    r.p("meta_author", 0.0);
-    let ex = exif_of(&r.first_path()).expect("exif");
-    assert!(!has(&ex, exif::Tag::Artist) && !has(&ex, exif::Tag::Copyright));
-    assert_eq!(text_of(&ex, exif::Tag::ImageDescription).as_deref(), Some("A description"));
-
-    // Only a description: a block with just that.
-    for (g, _) in GROUPS {
-        r.p(g, 0.0);
-    }
-    let ex = exif_of(&r.first_path()).expect("exif");
-    assert_eq!(text_of(&ex, exif::Tag::ImageDescription).as_deref(), Some("A description"));
-    assert!(!has(&ex, exif::Tag::Make) && !has(&ex, exif::Tag::Artist) && !has(&ex, exif::Tag::Software));
 
     // Empty overrides keep the source's values.
     let mut r = meta_rig();
@@ -1088,18 +1151,27 @@ fn write_grey_helper_is_used() {
 }
 
 #[test]
-fn data_map_png_stores_unmanaged_rgb_values() {
+fn raw_values_png_stores_unmanaged_rgb_values() {
     let mut rig = Rig::one(1, 1, [128, 128, 255]);
-    rig.p("format", 8.0);
+    rig.p("format", 1.0);
+    rig.p("png_depth", 1.0);
+    rig.p("raw_values", 1.0);
     let spec = export_spec(rig.g.node(rig.exp).unwrap(), A);
-    assert_eq!(spec.format, ExportFileFormat::Png16Data);
-    assert_eq!(settings_from_spec(&spec, DisplayTransform::default()).format, ExportFormat::Png16Data);
+    assert_eq!((spec.format, spec.depth, spec.raw_values), (ExportFileFormat::Png, rawgraph_core::ExportDepth::Sixteen, true));
+    assert_eq!(spec.format_label(), "PNG 16-bit raw values");
+    let settings = settings_from_spec(&spec, DisplayTransform::default());
+    assert_eq!((settings.format, settings.raw_values), (ExportFormat::Png16, true));
     let image = ImageBuf::from_rgba(2, 1, vec![0.5, 0.0, 1.0, 0.2, -1.0, 0.25, 2.0, 1.0]).unwrap();
     let path = rig.t.path("map.png");
-    let settings = ExportSettings { format: ExportFormat::Png16Data, embed_profile: true, ..Default::default() };
-    data_map_output(&image).write(&path, &settings, true, &None).unwrap();
+    let settings = ExportSettings { format: ExportFormat::Png16, raw_values: true, embed_profile: true, ..Default::default() };
+    raw_output(&image, settings.format).write(&path, &settings, true, &None).unwrap();
     let decoded = image::open(&path).unwrap().to_rgb16();
     assert_eq!(decoded.into_raw(), vec![32768, 0, 65535, 0, 16384, 65535]);
+    // 32-bit float TIFF keeps the values unclamped.
+    let tif = rig.t.path("map.tif");
+    let float = ExportSettings { format: ExportFormat::Tiff32, raw_values: true, ..Default::default() };
+    raw_output(&image, float.format).write(&tif, &float, true, &None).unwrap();
+    assert_eq!(image::open(&tif).unwrap().to_rgb32f().into_raw(), vec![0.5, 0.0, 1.0, -1.0, 0.25, 2.0]);
     assert!(icc_of(&path).is_none());
     let bytes = fs::read(&path).unwrap();
     let mut pos = 8;
@@ -1122,7 +1194,7 @@ fn data_map_png_stores_unmanaged_rgb_values() {
 #[test]
 fn webp_node_maps_mode_and_writes_webp() {
     let mut r = Rig::one(32, 24, [70, 120, 180]);
-    r.p("format", 9.0);
+    r.p("format", 5.0);
     r.p("webp_lossless", 1.0);
     let spec = export_spec(r.g.node(r.exp).unwrap(), A);
     assert_eq!(spec.format, ExportFileFormat::Webp);
@@ -1137,7 +1209,7 @@ fn webp_node_maps_mode_and_writes_webp() {
 #[test]
 fn heic_node_maps_format_and_writes_heic_or_reports_the_missing_encoder() {
     let mut r = Rig::one(32, 24, [70, 120, 180]);
-    r.p("format", 10.0);
+    r.p("format", 6.0);
     r.p("color_space", 1.0);
     let spec = export_spec(r.g.node(r.exp).unwrap(), A);
     assert_eq!(spec.format, ExportFileFormat::Heic);
@@ -1236,8 +1308,8 @@ fn tag(r: &mut Rig, id: usize, keywords: &[&str]) {
 }
 
 #[test]
-fn keywords_reach_the_exported_files_and_follow_the_switch() {
-    for (format, ext) in [(0.0, "jpg"), (1.0, "png"), (3.0, "tif"), (9.0, "webp")] {
+fn keywords_reach_the_exported_files() {
+    for (format, ext) in [(0.0, "jpg"), (1.0, "png"), (2.0, "tif"), (5.0, "webp")] {
         let mut r = Rig::one(16, 16, [90, 90, 90]);
         tag(&mut r, 0, &["Reise|Österreich|Graz", "Food"]);
         r.p("format", format);
@@ -1246,9 +1318,6 @@ fn keywords_reach_the_exported_files_and_follow_the_switch() {
         assert_eq!(path.extension().and_then(|e| e.to_str()), Some(ext));
         let packet = rawgraph_io::read_xmp_packet(&path).unwrap_or_else(|| panic!("{ext}: no packet"));
         assert!(packet.contains("<rdf:li>Graz</rdf:li>") && packet.contains("<rdf:li>Reise|Österreich|Graz</rdf:li>"), "{ext}: {packet}");
-        // Switch off: the file carries no keywords.
-        r.p("meta_keywords", 0.0);
-        assert_eq!(rawgraph_io::read_xmp_packet(&r.first_path()), None, "{ext}");
     }
     // Other formats and untagged images: no packet.
     let mut r = Rig::new(&[("a.png", 8, 8, [10, 10, 10]), ("b.png", 8, 8, [10, 10, 10])]);
@@ -1322,14 +1391,14 @@ fn meta_node_between(r: &mut Rig, edits: rawgraph_core::MetaEdits) {
 
 #[test]
 fn metadata_node_edits_decide_the_written_fields() {
-    // No Metadata node: unchanged behaviour (GPS off by default, source artist kept).
+    // No Metadata node: every field the source has (GPS too), source artist kept.
     let mut r = meta_rig();
     r.p("collision", 1.0);
     let ex = exif_of(&r.first_path()).expect("exif");
-    assert!(!has(&ex, exif::Tag::GPSLatitude));
+    assert!(has(&ex, exif::Tag::GPSLatitude));
     assert_eq!(text_of(&ex, exif::Tag::Artist).as_deref(), Some("Source Artist"));
 
-    // A Metadata node: untouched fields pass (GPS too, the Export switches no longer apply), Exclude drops, Set overrides.
+    // A Metadata node: untouched fields pass, Exclude drops, Set overrides.
     let mut r = meta_rig();
     r.p("collision", 1.0);
     let mut e = rawgraph_core::MetaEdits::default();

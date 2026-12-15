@@ -62,14 +62,48 @@ fn enc_err(what: impl std::fmt::Display) -> IoError {
 
 /// Encodes 8-bit RGB (already in `options.space`) to an AVIF file in memory.
 pub(crate) fn encode(width: u32, height: u32, rgb8: &[u8], options: &SaveOptions) -> Result<Vec<u8>, IoError> {
-    let (primaries, transfer) = cicp(options.space)?;
+    cicp(options.space)?;
     let pixels: Vec<RGB8> = rgb8.as_chunks::<3>().0.iter().map(|c| RGB8::new(c[0], c[1], c[2])).collect();
     let img = Img::new(&pixels[..], width as usize, height as usize);
     let encoder = Encoder::new().with_quality(f32::from(options.jpeg_quality.clamp(1, 100))).with_speed(SPEED);
     let encoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| encoder.encode_rgb(img)))
         .map_err(|_| enc_err("panicked"))?
         .map_err(enc_err)?;
+    assemble(width, height, encoded, options)
+}
 
+/// BT.601 full-range Y'CbCr of 10-bit R'G'B' (0..=1023), as ravif's own 8-bit to 10-bit conversion does.
+fn ycbcr10(r: f32, g: f32, b: f32) -> [u16; 3] {
+    const KR: f32 = 0.299;
+    const KB: f32 = 0.114;
+    let y = KR * r + (1.0 - KR - KB) * g + KB * b;
+    let cb = (b - y) * (0.5 / (1.0 - KB)) + 512.0;
+    let cr = (r - y) * (0.5 / (1.0 - KR)) + 512.0;
+    [y, cb, cr].map(|v| v.round().clamp(0.0, 1023.0) as u16)
+}
+
+/// Encodes 16-bit RGB (already in `options.space`) to a 10-bit AVIF file in memory: the samples are
+/// rounded to 10 bits, so the file keeps more than the 8 bits of [`encode`].
+pub(crate) fn encode10(width: u32, height: u32, rgb16: &[u16], options: &SaveOptions) -> Result<Vec<u8>, IoError> {
+    cicp(options.space)?;
+    let to10 = |v: u16| f32::from(v) * 1023.0 / 65535.0;
+    let planes: Vec<[u16; 3]> = rgb16.as_chunks::<3>().0.iter().map(|c| ycbcr10(to10(c[0]), to10(c[1]), to10(c[2]))).collect();
+    let encoder = Encoder::new()
+        .with_quality(f32::from(options.jpeg_quality.clamp(1, 100)))
+        .with_speed(SPEED)
+        .with_bit_depth(ravif::BitDepth::Ten);
+    let encoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        encoder.encode_raw_planes_10_bit(width as usize, height as usize, planes, None::<[u16; 0]>, ravif::PixelRange::Full, ravif::MatrixCoefficients::BT601)
+    }))
+    .map_err(|_| enc_err("panicked"))?
+    .map_err(enc_err)?;
+    assemble(width, height, encoded, options)
+}
+
+/// Takes the AV1 payload out of ravif's file, relabels its colour space and writes the container with
+/// the EXIF item and the XMP packet.
+fn assemble(width: u32, height: u32, encoded: ravif::EncodedImage, options: &SaveOptions) -> Result<Vec<u8>, IoError> {
+    let (primaries, transfer) = cicp(options.space)?;
     // The AV1 payload is the whole mdat of ravif's (alpha-less, EXIF-less) file.
     let (start, end) = find_box(&encoded.avif_file, b"mdat").ok_or_else(|| enc_err("no mdat box"))?;
     let mut av1 = encoded.avif_file[start..end].to_vec();

@@ -1156,34 +1156,43 @@ fn export_node_shape() {
         names,
         [
             "format",
+            "png_depth",
+            "tiff_depth",
+            "avif_depth",
+            "exr_depth",
+            "raw_values",
             "quality",
             "webp_lossless",
             "size",
             "long_edge",
             "percent",
-            "color_space",
-            "profile",
-            "collision",
-            "meta_camera",
-            "meta_exposure",
-            "meta_date",
-            "meta_gps",
-            "meta_author",
-            "meta_software",
-            "meta_keywords",
             "short_edge",
             "width",
             "height",
             "fit_width",
             "fit_height",
             "megapixels",
-            "enlarge"
+            "enlarge",
+            "color_space",
+            "profile",
+            "collision",
         ]
     );
     assert_eq!(
         k.param_spec("format").unwrap().kind,
-        ParamKind::Choice(&["JPEG", "PNG", "PNG 16-bit", "TIFF", "TIFF 16-bit", "EXR", "AVIF", "Adobe XMP sidecar", "PNG 16-bit data map", "WebP", "HEIC"])
+        ParamKind::Choice(&["JPEG", "PNG", "TIFF", "EXR", "AVIF", "WebP", "HEIC", "Adobe XMP sidecar"])
     );
+    for (name, options, default) in [
+        ("png_depth", &["8-bit", "16-bit"][..], 0.0),
+        ("tiff_depth", &["8-bit", "16-bit", "32-bit float"][..], 0.0),
+        ("avif_depth", &["8-bit", "10-bit"][..], 0.0),
+        ("exr_depth", &["16-bit half float", "32-bit float"][..], 1.0),
+    ] {
+        let s = k.param_spec(name).unwrap();
+        assert_eq!((s.label, s.kind, s.default), ("Bit depth", ParamKind::Choice(options), default), "{name}");
+    }
+    let raw = k.param_spec("raw_values").unwrap();
+    assert_eq!((raw.label, raw.kind, raw.default), ("Raw values (no colour conversion)", ParamKind::Toggle, 0.0));
     let q = k.param_spec("quality").unwrap();
     assert_eq!((q.min, q.max, q.default), (1.0, 100.0, 92.0));
     assert_eq!(
@@ -1207,16 +1216,7 @@ fn export_node_shape() {
     );
     assert_eq!(k.param_spec("profile").unwrap().label, "Embed colour profile");
     assert_eq!(k.param_spec("collision").unwrap().kind, ParamKind::Choice(&["Skip", "Overwrite", "Rename"]));
-    for (name, on) in [
-        ("profile", true),
-        ("meta_camera", true),
-        ("meta_exposure", true),
-        ("meta_date", true),
-        ("meta_gps", false),
-        ("meta_author", true),
-        ("meta_software", true),
-        ("meta_keywords", true),
-    ] {
+    for (name, on) in [("profile", true)] {
         let s = k.param_spec(name).unwrap();
         assert_eq!((s.kind, s.default), (ParamKind::Toggle, if on { 1.0 } else { 0.0 }), "{name}");
     }
@@ -1237,6 +1237,8 @@ fn export_spec_defaults() {
         spec,
         ExportSpec {
             format: ExportFileFormat::Jpeg,
+            depth: ExportDepth::Eight,
+            raw_values: false,
             quality: 92,
             webp_lossless: false,
             size: ExportSize::Original,
@@ -1244,7 +1246,6 @@ fn export_spec_defaults() {
             space: OutputSpace::Srgb,
             embed_profile: true,
             collision: ExportCollision::Skip,
-            meta: MetaSelection { camera: true, exposure: true, date: true, gps: false, author: true, software: true, keywords: true },
             text: ExportText {
                 out_dir: String::new(),
                 name_template: "{name}".to_owned(),
@@ -1268,11 +1269,42 @@ fn export_spec_reads_every_param() {
         n.set_param("format", id(1), i as f32);
         assert_eq!(export_spec(n, id(1)).format, *f);
         assert_eq!(f.label(), EXPORT_FORMATS[i]);
+        assert_eq!(f.index(), i);
     }
-    assert_eq!(ExportFileFormat::from_index(9), ExportFileFormat::Webp);
-    assert_eq!(ExportFileFormat::from_index(10), ExportFileFormat::Heic);
-    assert_eq!(ExportFileFormat::from_index(11), ExportFileFormat::Jpeg);
+    assert_eq!(ExportFileFormat::from_index(5), ExportFileFormat::Webp);
+    assert_eq!(ExportFileFormat::from_index(6), ExportFileFormat::Heic);
+    assert_eq!(ExportFileFormat::from_index(7), ExportFileFormat::Xmp);
+    assert_eq!(ExportFileFormat::from_index(8), ExportFileFormat::Jpeg);
     assert_eq!(ExportFileFormat::from_index(99), ExportFileFormat::Jpeg);
+    // Bit depth: each format reads its own choice; the others keep theirs.
+    for (format, name, depths) in [
+        (1.0, "png_depth", &[ExportDepth::Eight, ExportDepth::Sixteen][..]),
+        (2.0, "tiff_depth", &[ExportDepth::Eight, ExportDepth::Sixteen, ExportDepth::Float32][..]),
+        (4.0, "avif_depth", &[ExportDepth::Eight, ExportDepth::Ten][..]),
+        (3.0, "exr_depth", &[ExportDepth::Half, ExportDepth::Float32][..]),
+    ] {
+        n.set_param("format", id(1), format);
+        for (i, d) in depths.iter().enumerate() {
+            n.set_param(name, id(1), i as f32);
+            assert_eq!(export_spec(n, id(1)).depth, *d, "{name} {i}");
+        }
+    }
+    n.set_param("format", id(1), 3.0);
+    n.set_param("exr_depth", id(1), 1.0);
+    assert_eq!(export_spec(n, id(1)).format_label(), "EXR 32-bit float");
+    n.set_param("format", id(1), 2.0);
+    assert_eq!(export_spec(n, id(1)).format_label(), "TIFF 32-bit float", "TIFF keeps its own last choice");
+    n.set_param("format", id(1), 0.0);
+    assert_eq!((export_spec(n, id(1)).depth, export_spec(n, id(1)).format_label()), (ExportDepth::Eight, "JPEG".to_owned()));
+    // Raw values: only for PNG, TIFF and EXR.
+    n.set_param("raw_values", id(1), 1.0);
+    assert!(!export_spec(n, id(1)).raw_values, "JPEG has no raw values");
+    n.set_param("format", id(1), 1.0);
+    n.set_param("png_depth", id(1), 1.0);
+    assert!(export_spec(n, id(1)).raw_values);
+    assert_eq!(export_spec(n, id(1)).format_label(), "PNG 16-bit raw values");
+    n.set_param("raw_values", id(1), 0.0);
+    n.set_param("format", id(1), 0.0);
     for (v, expect) in [(1.0, 1u8), (92.4, 92), (92.6, 93), (100.0, 100)] {
         n.set_param("quality", id(1), v);
         assert_eq!(export_spec(n, id(1)).quality, expect);
@@ -1338,20 +1370,11 @@ fn export_spec_reads_every_param() {
         n.set_param("collision", id(1), v);
         assert_eq!(export_spec(n, id(1)).collision, c);
     }
-    for name in ["meta_camera", "meta_exposure", "meta_date", "meta_gps", "meta_author", "meta_software", "meta_keywords"] {
-        let before = export_spec(n, id(1)).meta;
-        let flipped = !n.toggle(name, id(1));
-        n.set_param(name, id(1), if flipped { 1.0 } else { 0.0 });
-        let after = export_spec(n, id(1)).meta;
-        assert_ne!(before, after, "{name}");
-        let count = |m: MetaSelection| [m.camera, m.exposure, m.date, m.gps, m.author, m.software, m.keywords].iter().filter(|b| **b).count();
-        assert_eq!(count(after) as i32 - count(before) as i32, if flipped { 1 } else { -1 }, "{name}");
-    }
     // Individual mode: per image.
     n.mode = Mode::Individual;
-    n.set_param("format", id(7), 5.0);
+    n.set_param("format", id(7), 3.0);
     assert_eq!(export_spec(n, id(7)).format, ExportFileFormat::Exr);
-    assert_eq!(export_spec(n, id(8)).format, ExportFileFormat::Heic, "inherits the All value (last loop value)");
+    assert_eq!(export_spec(n, id(8)).format, ExportFileFormat::Jpeg, "inherits the All value");
 }
 
 #[test]

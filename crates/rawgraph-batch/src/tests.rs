@@ -1213,7 +1213,6 @@ fn a_huge_keyword_list_is_cut_for_jpeg_and_reported() {
     let (g, _, out) = make_graph(0.0);
     let mut s = settings(&t.path("out"), ExportFormat::Jpeg { quality: 90 });
     s.copy_metadata = true;
-    s.meta = MetaSelection { camera: false, exposure: false, date: false, gps: false, author: false, software: false, keywords: true };
     let report = run(&g, out, &items, &s);
     assert_eq!(report.written(), 1, "{:?}", report.items);
     let fit = rawgraph_io::jpeg_embeddable_keywords(&keywords).len();

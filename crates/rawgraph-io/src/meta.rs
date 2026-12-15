@@ -7,8 +7,6 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use rawgraph_core::MetaSelection;
-
 use crate::{FullExif, IoError};
 
 mod full_writer;
@@ -48,7 +46,7 @@ pub struct ExportMetadata {
     pub artist: Option<String>,
     pub copyright: Option<String>,
     /// Defaults to "RawGraph" when the metadata is written and this is `None`; `Some("")` writes
-    /// no Software tag at all (what [`ExportMetadata::select`] produces when the switch is off).
+    /// no Software tag at all (what a Metadata node's exclusion of Software produces).
     pub software: Option<String>,
     /// GPS position (EXIF GPS IFD). Not written when latitude or longitude is not finite or out of
     /// range.
@@ -63,44 +61,6 @@ pub struct ExportMetadata {
     pub keywords: Vec<String>,
     /// Full Metadata-node passthrough payload (typed EXIF, IPTC and XMP).
     pub full: Option<Box<FullExif>>,
-}
-
-impl ExportMetadata {
-    /// The part of the metadata that the switches allow: `camera` = make, model, lens; `exposure`
-    /// = ISO, exposure time, f-number, focal length; `date` = capture date; `gps` = position;
-    /// `author` = artist, copyright; `software` = the Software tag (a switched-off software tag is
-    /// `Some("")`, which writes nothing instead of the default "RawGraph"). The description has
-    /// no switch and is kept as it is; an override from the export settings is applied by the
-    /// caller.
-    pub fn select(&self, sel: &MetaSelection) -> ExportMetadata {
-        let mut out = ExportMetadata { description: self.description.clone(), ..Default::default() };
-        if sel.camera {
-            out.make = self.make.clone();
-            out.model = self.model.clone();
-            out.lens = self.lens.clone();
-        }
-        if sel.exposure {
-            out.iso = self.iso;
-            out.exposure_time = self.exposure_time;
-            out.f_number = self.f_number;
-            out.focal_length = self.focal_length;
-        }
-        if sel.date {
-            out.datetime_original = self.datetime_original.clone();
-        }
-        if sel.gps {
-            out.gps = self.gps;
-        }
-        if sel.author {
-            out.artist = self.artist.clone();
-            out.copyright = self.copyright.clone();
-        }
-        if sel.keywords {
-            out.keywords = self.keywords.clone();
-        }
-        out.software = if sel.software { self.software.clone() } else { Some(String::new()) };
-        out
-    }
 }
 
 // ---------------------------------------------------------------- reading metadata of a source

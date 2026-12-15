@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use image::{ImageDecoder, ImageReader};
 use rawgraph_core::color::OutputSpace;
-use rawgraph_core::MetaSelection;
 use rawgraph_io::*;
 
 struct Dir(PathBuf);
@@ -216,51 +215,17 @@ fn description_is_stored_as_utf8_in_imagedescription() {
 }
 
 #[test]
-fn select_applies_every_switch() {
-    let all = MetaSelection { camera: true, exposure: true, date: true, gps: true, author: true, software: true, keywords: true };
-    let none = MetaSelection { camera: false, exposure: false, date: false, gps: false, author: false, software: false, keywords: false };
+fn an_empty_software_tag_is_left_out_and_a_missing_one_writes_rawgraph() {
     let full = ExportMetadata { software: Some("App 1".into()), ..with_gps(gps_cases()[0], Some("desc")) };
-    assert_eq!(full.select(&all), full, "all on keeps everything");
-    assert_eq!(
-        full.select(&none),
-        ExportMetadata { software: Some(String::new()), description: Some("desc".into()), ..Default::default() },
-        "all off keeps only the description"
-    );
-
-    let only = |f: &dyn Fn(&mut MetaSelection)| {
-        let mut s = none;
-        f(&mut s);
-        full.select(&s)
-    };
-    let camera = only(&|s| s.camera = true);
-    assert_eq!((&camera.make, &camera.model, &camera.lens), (&full.make, &full.model, &full.lens));
-    assert!(camera.iso.is_none() && camera.datetime_original.is_none() && camera.gps.is_none() && camera.artist.is_none());
-    let exposure = only(&|s| s.exposure = true);
-    assert_eq!((exposure.iso, exposure.exposure_time, exposure.f_number, exposure.focal_length), (full.iso, full.exposure_time, full.f_number, full.focal_length));
-    assert!(exposure.make.is_none() && exposure.copyright.is_none());
-    let date = only(&|s| s.date = true);
-    assert_eq!(date.datetime_original, full.datetime_original);
-    assert!(date.iso.is_none() && date.make.is_none());
-    let gps = only(&|s| s.gps = true);
-    assert_eq!(gps.gps, full.gps);
-    assert!(gps.datetime_original.is_none());
-    let author = only(&|s| s.author = true);
-    assert_eq!((&author.artist, &author.copyright), (&full.artist, &full.copyright));
-    assert!(author.gps.is_none() && author.make.is_none());
-    let software = only(&|s| s.software = true);
-    assert_eq!(software.software.as_deref(), Some("App 1"));
-    assert!(software.artist.is_none());
-
-    // A switched-off Software tag really leaves the tag out; a default one still writes RawGraph.
-    let d = Dir::new("select");
+    let d = Dir::new("software");
     let p = d.file("s.jpg");
-    save_srgb8_with(&p, 8, 8, &rgb8(8, 8), &opts(Some(full.select(&none)), OutputSpace::Srgb)).expect("write");
+    // A Metadata node that excludes Software leaves `Some("")`: the tag is not written.
+    save_srgb8_with(&p, 8, 8, &rgb8(8, 8), &opts(Some(ExportMetadata { software: Some(String::new()), ..full.clone() }), OutputSpace::Srgb)).expect("write");
     let ex = exif_of(&p).expect("exif");
     assert!(ex.get_field(exif::Tag::Software, exif::In::PRIMARY).is_none());
-    assert!(ex.get_field(exif::Tag::Make, exif::In::PRIMARY).is_none());
-    assert!(ex.get_field(exif::Tag::GPSLatitude, exif::In::PRIMARY).is_none());
     assert_eq!(text(&ex, exif::Tag::ImageDescription).as_deref(), Some("desc"));
-    let no_software = ExportMetadata { software: None, ..full.select(&all) };
+    assert!(ex.get_field(exif::Tag::GPSLatitude, exif::In::PRIMARY).is_some(), "GPS is written like any other field");
+    let no_software = ExportMetadata { software: None, ..full };
     save_srgb8_with(&p, 8, 8, &rgb8(8, 8), &opts(Some(no_software), OutputSpace::Srgb)).expect("write");
     assert_eq!(text(&exif_of(&p).expect("exif"), exif::Tag::Software).as_deref(), Some("RawGraph"));
 }

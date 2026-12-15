@@ -516,7 +516,7 @@ pub fn export_frame(graph: &Graph, node: NodeId, image: ImageId, buf: &rawgraph_
     }
 }
 
-/// "JPEG 92 %, 2048 px" for a lossy format with a real roundtrip.
+/// "JPEG 92 %, 2048 px" for a lossy format with a real roundtrip; "PNG 16-bit raw values" otherwise.
 fn codec_summary(spec: &rawgraph_core::ExportSpec) -> Option<String> {
     use rawgraph_core::ExportFileFormat as F;
     let lossy = matches!(spec.format, F::Jpeg | F::Webp | F::Heic) && !(spec.format == F::Webp && spec.webp_lossless);
@@ -524,7 +524,7 @@ fn codec_summary(spec: &rawgraph_core::ExportSpec) -> Option<String> {
     if lossy {
         parts.push(format!("{} {} %", spec.format.label(), spec.quality));
     } else {
-        parts.push(spec.format.label().to_owned());
+        parts.push(spec.format_label());
     }
     if let Some(s) = crate::export_nodes::size_label(spec.size) {
         parts.push(s);

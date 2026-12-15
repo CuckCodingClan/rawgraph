@@ -25,8 +25,8 @@ pub use crate::capture::path_in_folder;
 use crate::capture::{name_key, normalize_path, CaptureInfo, KeyValue, Measure};
 use crate::color::OUTPUT_SPACES;
 use crate::export::{
-    ExportText, EXPORT_COLLISIONS, EXPORT_FORMATS, EXPORT_MP_MAX, EXPORT_MP_MIN, EXPORT_PERCENT_MAX, EXPORT_PX_MAX,
-    EXPORT_PX_MIN, EXPORT_SIZES,
+    ExportText, AVIF_DEPTHS, EXPORT_COLLISIONS, EXPORT_FORMATS, EXPORT_MP_MAX, EXPORT_MP_MIN, EXPORT_PERCENT_MAX, EXPORT_PX_MAX,
+    EXPORT_PX_MIN, EXPORT_SIZES, EXR_DEPTHS, PNG_DEPTHS, TIFF_DEPTHS,
     MAX_EXPORT_TEXT_CHARS,
 };
 use crate::layer::{layer_of_param, layer_param_spec, LayerId, DEFAULT_LAYERS, LAYER_MODES};
@@ -38,8 +38,8 @@ use crate::stack::{group_images, group_kind, GroupSettings, ImageGroup, GROUP_MA
 /// "unknown variant" error.
 /// Version 2 added the Layer and Export kinds, Source folders, curve sets and
 /// the Develop tone parameters; version 1 files still load. Version 5 added the Export "Keywords"
-/// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are. Version 8 moved the Export metadata settings into a Metadata node (see `migrate`). Version 9 changed the Sharpen parameters to Amount 0..150, Radius in px, Detail and Masking (`migrate::catalog_sharpen`; sub-graph version 8). Version 10 merged the Metadata Filter into Split by Metadata (kind `MetadataSplit`, now 12 ranges, Unmatched on port 12; `migrate::catalog_metadata_filter`; sub-graph version 9).
-pub const GRAPH_FORMAT_VERSION: u32 = 10;
+/// toggle. Version 6 added node groups (see [`GroupDef`]); version 5 files contain none and load as they are. Version 8 moved the Export metadata settings into a Metadata node (see `migrate`). Version 9 changed the Sharpen parameters to Amount 0..150, Radius in px, Detail and Masking (`migrate::catalog_sharpen`; sub-graph version 8). Version 10 merged the Metadata Filter into Split by Metadata (kind `MetadataSplit`, now 12 ranges, Unmatched on port 12; `migrate::catalog_metadata_filter`; sub-graph version 9). Version 11 gave the Export node one format entry per file format plus a Bit depth choice and Raw values, and removed its metadata switches (`migrate::catalog_export_formats`; sub-graph version 10).
+pub const GRAPH_FORMAT_VERSION: u32 = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -651,24 +651,26 @@ const EXPORT_FORMAT_OPTIONS: &[&str] = &EXPORT_FORMATS;
 const EXPORT_SIZE_OPTIONS: &[&str] = &EXPORT_SIZES;
 const EXPORT_COLLISION_OPTIONS: &[&str] = &EXPORT_COLLISIONS;
 const OUTPUT_SPACE_OPTIONS: &[&str] = &OUTPUT_SPACES;
+const PNG_DEPTH_OPTIONS: &[&str] = &PNG_DEPTHS;
+const TIFF_DEPTH_OPTIONS: &[&str] = &TIFF_DEPTHS;
+const AVIF_DEPTH_OPTIONS: &[&str] = &AVIF_DEPTHS;
+const EXR_DEPTH_OPTIONS: &[&str] = &EXR_DEPTHS;
+/// In Controls order (rows are shown in this order; values are stored by name). Metadata is not an
+/// Export setting: a Metadata Edit node in front of the Export decides what is written (graph 11
+/// removed the old `meta_*` switches, see `migrate`). Each format with more than one depth has its
+/// own Bit depth choice (only the current format's is shown), so switching formats keeps them.
 const EXPORT_PARAMS: &[ParamSpec] = &[
     choice("format", "Format", EXPORT_FORMAT_OPTIONS, 0),
+    choice("png_depth", "Bit depth", PNG_DEPTH_OPTIONS, 0),
+    choice("tiff_depth", "Bit depth", TIFF_DEPTH_OPTIONS, 0),
+    choice("avif_depth", "Bit depth", AVIF_DEPTH_OPTIONS, 0),
+    choice("exr_depth", "Bit depth", EXR_DEPTH_OPTIONS, 1),
+    toggle("raw_values", "Raw values (no colour conversion)", false),
     p("quality", "Quality", "", 1.0, 100.0, 92.0),
     toggle("webp_lossless", "WebP lossless", false),
     choice("size", "Size", EXPORT_SIZE_OPTIONS, 0),
     plog("long_edge", "Long edge", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2048.0),
     plog("percent", "Percent", "%", 1.0, EXPORT_PERCENT_MAX, 100.0),
-    choice("color_space", "Colour space", OUTPUT_SPACE_OPTIONS, 0),
-    toggle("profile", "Embed colour profile", true),
-    choice("collision", "If the file exists", EXPORT_COLLISION_OPTIONS, 0),
-    toggle("meta_camera", "Camera data", true),
-    toggle("meta_exposure", "Exposure data", true),
-    toggle("meta_date", "Date", true),
-    toggle("meta_gps", "GPS location", false),
-    toggle("meta_author", "Author", true),
-    toggle("meta_software", "Software", true),
-    toggle("meta_keywords", "Keywords", true),
-    // Appended: the other size variants (choices 3..=7) and enlarging.
     plog("short_edge", "Short edge", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2048.0),
     plog("width", "Width", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 3000.0),
     plog("height", "Height", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2000.0),
@@ -676,6 +678,9 @@ const EXPORT_PARAMS: &[ParamSpec] = &[
     plog("fit_height", "Max height", "px", EXPORT_PX_MIN as f32, EXPORT_PX_MAX as f32, 2160.0),
     plog("megapixels", "Megapixels", "MP", EXPORT_MP_MIN, EXPORT_MP_MAX, 12.0),
     toggle("enlarge", "Allow enlarging", false),
+    choice("color_space", "Colour space", OUTPUT_SPACE_OPTIONS, 0),
+    toggle("profile", "Embed colour profile", true),
+    choice("collision", "If the file exists", EXPORT_COLLISION_OPTIONS, 0),
 ];
 /// How the picture meets the camera frame when the aspect ratios differ.
 pub const VCAM_FIT_OPTIONS: &[&str] = &["Fit (bars)", "Fill (crop)"];
@@ -3245,7 +3250,7 @@ impl Graph {
 }
 
 /// Bumped whenever the serialized sub-graph layout changes incompatibly.
-pub const SUBGRAPH_FORMAT_VERSION: u32 = 9;
+pub const SUBGRAPH_FORMAT_VERSION: u32 = 10;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SubNode {

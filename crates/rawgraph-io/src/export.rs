@@ -183,7 +183,8 @@ fn encode_rgb_to<W: Write + Seek>(mut w: W, width: u32, height: u32, bytes: &[u8
     let bytes_per_sample = match color {
         ExtendedColorType::Rgb8 => 1,
         ExtendedColorType::Rgb16 => 2,
-        _ => return Err(IoError::Unsupported("expected RGB8 or RGB16".into())),
+        ExtendedColorType::Rgb32F if matches!(ext, "tif" | "tiff") => 4,
+        _ => return Err(IoError::Unsupported("expected RGB8, RGB16 or (TIFF) RGB32F".into())),
     };
     if !bytes.len().is_multiple_of(bytes_per_sample) {
         return Err(IoError::Io("invalid RGB sample bytes".into()));
@@ -248,6 +249,34 @@ pub fn save_srgb16_with(path: &Path, width: u32, height: u32, rgb16: &[u16], opt
         bytes.extend_from_slice(&v.to_ne_bytes());
     }
     write_rgb(path, width, height, &bytes, ExtendedColorType::Rgb16, &ext, options)
+}
+
+/// Writes a 32-bit float TIFF (`SampleFormat` IEEE float): `rgb` is RGB, 3 `f32` per pixel, encoded in
+/// `options.space` (values are not clamped). Profile, metadata and overwrite rule as in
+/// [`save_srgb8_with`]; only tif/tiff ([`IoError::Unsupported`] otherwise).
+pub fn save_rgb32f_with(path: &Path, width: u32, height: u32, rgb: &[f32], options: &SaveOptions) -> Result<(), IoError> {
+    let ext = extension_of(path);
+    if !matches!(ext.as_str(), "tif" | "tiff") {
+        return Err(IoError::Unsupported(format!("cannot write 32-bit float files with extension '{ext}'")));
+    }
+    check_size(width, height, rgb.len())?;
+    let mut bytes = Vec::with_capacity(rgb.len() * 4);
+    for v in rgb {
+        bytes.extend_from_slice(&v.to_ne_bytes());
+    }
+    write_rgb(path, width, height, &bytes, ExtendedColorType::Rgb32F, &ext, options)
+}
+
+/// Writes a 10-bit AVIF file: `rgb16` is RGB, 3 `u16` per pixel, already encoded in `options.space`;
+/// the samples are reduced to 10 bits (rounded). Otherwise as [`save_avif8`].
+pub fn save_avif10(path: &Path, width: u32, height: u32, rgb16: &[u16], options: &SaveOptions) -> Result<(), IoError> {
+    check_size(width, height, rgb16.len())?;
+    crate::avif::cicp(options.space)?;
+    if !options.overwrite && path.exists() {
+        return Err(IoError::Exists(path.to_path_buf()));
+    }
+    let bytes = crate::avif::encode10(width, height, rgb16, options)?;
+    write_atomic(path, options.overwrite, |tmp| fs::write(tmp, &bytes).map_err(|e| io_err(tmp, e)))
 }
 
 /// Writes an 8-bit AVIF file (pure-Rust encoder `ravif`/rav1e, 4:4:4, 10-bit internal precision).
@@ -357,6 +386,12 @@ pub fn save_srgb8(path: &Path, width: u32, height: u32, rgb8: &[u8], jpeg_qualit
 /// are linear ACEScg, so the file carries the AP1 primaries and ACES white as its
 /// `chromaticities` attribute. Same overwrite rule as [`save_srgb8`].
 pub fn save_exr(path: &Path, image: &ImageBuf, overwrite: bool) -> Result<(), IoError> {
+    save_exr_with(path, image, overwrite, false, true)
+}
+
+/// [`save_exr`] with 16-bit half-float channels (`half`) and without the ACEScg `chromaticities`
+/// attribute (`!chromaticities`: raw values, the channels are data, not colour).
+pub fn save_exr_with(path: &Path, image: &ImageBuf, overwrite: bool, half: bool, chromaticities: bool) -> Result<(), IoError> {
     use exr::meta::attribute::Chromaticities;
     use exr::prelude::*;
 
@@ -364,24 +399,32 @@ pub fn save_exr(path: &Path, image: &ImageBuf, overwrite: bool) -> Result<(), Io
     if w == 0 || h == 0 {
         return Err(IoError::Io("image has zero size".into()));
     }
+    let chroma = chromaticities.then_some(Chromaticities {
+        red: Vec2(0.713, 0.293),
+        green: Vec2(0.165, 0.830),
+        blue: Vec2(0.128, 0.044),
+        white: Vec2(0.32168, 0.33767),
+    });
     write_atomic(path, overwrite, |tmp| {
         let data = image.data();
-        let layer = Layer::new(
-            (w, h),
-            LayerAttributes::named("rgba"),
-            Encoding::SMALL_LOSSLESS,
-            SpecificChannels::rgba(|p: Vec2<usize>| {
+        macro_rules! write_layer {
+            ($pixel:expr) => {{
+                let layer = Layer::new((w, h), LayerAttributes::named("rgba"), Encoding::SMALL_LOSSLESS, SpecificChannels::rgba($pixel));
+                let mut img = Image::from_layer(layer);
+                img.attributes.chromaticities = chroma;
+                img.write().to_file(tmp).map_err(|e| io_err(tmp, e))
+            }};
+        }
+        if half {
+            write_layer!(|p: Vec2<usize>| {
+                let i = (p.y() * w + p.x()) * 4;
+                (f16::from_f32(data[i]), f16::from_f32(data[i + 1]), f16::from_f32(data[i + 2]), f16::from_f32(data[i + 3]))
+            })
+        } else {
+            write_layer!(|p: Vec2<usize>| {
                 let i = (p.y() * w + p.x()) * 4;
                 (data[i], data[i + 1], data[i + 2], data[i + 3])
-            }),
-        );
-        let mut img = Image::from_layer(layer);
-        img.attributes.chromaticities = Some(Chromaticities {
-            red: Vec2(0.713, 0.293),
-            green: Vec2(0.165, 0.830),
-            blue: Vec2(0.128, 0.044),
-            white: Vec2(0.32168, 0.33767),
-        });
-        img.write().to_file(tmp).map_err(|e| io_err(tmp, e))
+            })
+        }
     })
 }

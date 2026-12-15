@@ -43,7 +43,7 @@ pub use color::{OutputSpace, Transfer, OUTPUT_SPACES};
 pub use develop::{develop_settings, wb_target, DevelopSettings};
 pub use graph::WB_PRESETS;
 pub use export::{
-    export_spec, ExportCollision, ExportFileFormat, ExportSize, ExportSpec, ExportText, MetaSelection, EXPORT_COLLISIONS,
+    export_spec, ExportCollision, ExportDepth, ExportFileFormat, ExportSize, ExportSpec, ExportText, EXPORT_COLLISIONS,
     EXPORT_FORMATS, EXPORT_MAX_PIXELS, EXPORT_MP_MAX, EXPORT_MP_MIN, EXPORT_PERCENT_MAX, EXPORT_PX_MAX, EXPORT_PX_MIN,
     EXPORT_SIZES, PREVIEW_MAX_PIXELS,
 };

@@ -14,14 +14,19 @@ pub struct CodecPreview {
 /// One-line description of what the Export preview of `spec` shows (inspector text and status
 /// note). `None`: a real encode/decode roundtrip of a lossy codec, nothing to explain.
 pub fn preview_description(spec: &ExportSpec) -> Option<&'static str> {
-    Some(match spec.format {
-        ExportFileFormat::Png16 => "PNG 16-bit is lossless: quantising to 16 bits is not visible, so the picture is shown unchanged.",
-        ExportFileFormat::Tiff16 => "TIFF 16-bit is lossless: quantising to 16 bits is not visible, so the picture is shown unchanged.",
-        ExportFileFormat::Png16Data => "PNG 16-bit data map is lossless: the picture is shown as stored, without display transform.",
-        ExportFileFormat::Exr => "EXR is lossless (32-bit float): the picture is shown unchanged.",
-        ExportFileFormat::Avif => "No preview for AVIF: this build has no AVIF decoder, so the picture is shown before encoding.",
-        ExportFileFormat::Webp if spec.webp_lossless => "Lossless WebP: only the 8-bit quantisation is visible.",
-        ExportFileFormat::Xmp => "XMP sidecars have no picture to preview.",
+    use rawgraph_core::ExportDepth as D;
+    if spec.raw_values {
+        return Some("Raw values are lossless: the picture is shown as stored, without display transform.");
+    }
+    Some(match (spec.format, spec.depth) {
+        (ExportFileFormat::Png, D::Sixteen) => "PNG 16-bit is lossless: quantising to 16 bits is not visible, so the picture is shown unchanged.",
+        (ExportFileFormat::Tiff, D::Sixteen) => "TIFF 16-bit is lossless: quantising to 16 bits is not visible, so the picture is shown unchanged.",
+        (ExportFileFormat::Tiff, D::Float32) => "TIFF 32-bit float is lossless: the picture is shown unchanged.",
+        (ExportFileFormat::Exr, D::Half) => "EXR is lossless (16-bit half float): the picture is shown unchanged.",
+        (ExportFileFormat::Exr, _) => "EXR is lossless (32-bit float): the picture is shown unchanged.",
+        (ExportFileFormat::Avif, _) => "No preview for AVIF: this build has no AVIF decoder, so the picture is shown before encoding.",
+        (ExportFileFormat::Webp, _) if spec.webp_lossless => "Lossless WebP: only the 8-bit quantisation is visible.",
+        (ExportFileFormat::Xmp, _) => "XMP sidecars have no picture to preview.",
         _ => return None,
     })
 }
@@ -59,13 +64,15 @@ pub fn codec_preview(buf: &ImageBuf, spec: &ExportSpec, transform: DisplayTransf
         (None, s) => s,
     };
     // Formats without a colour transform of their own.
-    match spec.format {
-        ExportFileFormat::Exr => return Ok(Some(CodecPreview { image: transform.apply(source), note })),
-        ExportFileFormat::Png16Data => {
-            let rgb = source.data().as_chunks::<4>().0.iter().flat_map(|p| [finite(p[0]), finite(p[1]), finite(p[2])]).collect();
-            return Ok(Some(CodecPreview { image: DisplayImage { width: source.width(), height: source.height(), rgb }, note }));
-        }
-        _ => {}
+    if spec.format == ExportFileFormat::Exr && !spec.raw_values {
+        return Ok(Some(CodecPreview { image: transform.apply(source), note }));
+    }
+    if spec.raw_values {
+        // 8-bit raw values show their quantisation; deeper ones are shown as stored (clamped for display).
+        let eight = spec.depth == rawgraph_core::ExportDepth::Eight;
+        let q = |v: f32| if eight { (finite(v) * 255.0).round() / 255.0 } else { finite(v) };
+        let rgb = source.data().as_chunks::<4>().0.iter().flat_map(|p| [q(p[0]), q(p[1]), q(p[2])]).collect();
+        return Ok(Some(CodecPreview { image: DisplayImage { width: source.width(), height: source.height(), rgb }, note }));
     }
     let d = transform.apply_in_space(source, spec.space);
     // Output-space codes (0..1) back to the viewer's sRGB, so out-of-gamut clipping shows.
@@ -77,7 +84,8 @@ pub fn codec_preview(buf: &ImageBuf, spec: &ExportSpec, transform: DisplayTransf
         }).collect()
     };
     let shown = |codes: Vec<f32>, note: Option<String>| Ok(Some(CodecPreview { image: DisplayImage { width: d.width, height: d.height, rgb: codes }, note }));
-    if matches!(spec.format, ExportFileFormat::Png16 | ExportFileFormat::Tiff16) {
+    let deep = matches!(spec.format, ExportFileFormat::Png | ExportFileFormat::Tiff) && spec.depth != rawgraph_core::ExportDepth::Eight;
+    if deep {
         let rgb = back(&mut d.rgb.as_chunks::<3>().0.iter().map(|c| [finite(c[0]), finite(c[1]), finite(c[2])]));
         return shown(rgb, note);
     }
@@ -138,6 +146,11 @@ mod tests {
     }
 
     fn preview_rig(format: f32, lossless: bool, quality: f32) -> (ImageBuf, ExportSpec) {
+        preview_rig_with(format, lossless, quality, &[])
+    }
+
+    /// Format index (graph 11 list), plus more Export parameters (Bit depth, Raw values).
+    fn preview_rig_with(format: f32, lossless: bool, quality: f32, extra: &[(&str, f32)]) -> (ImageBuf, ExportSpec) {
         let pixels: Vec<f32> = (0..48 * 48).flat_map(|i| {
             let (x, y) = ((i % 48) as f32 / 47.0, (i / 48) as f32 / 47.0);
             [x * 0.9, y * 0.7, 0.5 * (x + y) * if (i % 7) == 0 { 0.2 } else { 1.0 }, 1.0]
@@ -149,6 +162,9 @@ mod tests {
         n.set_param("format", ImageId(1), format);
         n.set_param("quality", ImageId(1), quality);
         n.set_param("webp_lossless", ImageId(1), if lossless { 1.0 } else { 0.0 });
+        for (name, v) in extra {
+            assert!(n.set_param(name, ImageId(1), *v), "{name}");
+        }
         let spec = export_spec(g.node(exp).unwrap(), ImageId(1));
         (img, spec)
     }
@@ -163,41 +179,45 @@ mod tests {
         assert!(none(&plain));
         let max_diff = |a: &CodecPreview, b: &CodecPreview| a.image.rgb.iter().zip(&b.image.rgb).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
         // TIFF 8-bit is the same lossless 8-bit quantisation as PNG 8-bit.
-        let (_, tiff) = preview_rig(3.0, false, 92.0);
+        let (_, tiff) = preview_rig(2.0, false, 92.0);
         assert_eq!(codec_preview(&img, &tiff, t).unwrap().unwrap().image, plain.image);
         // WebP lossy visibly changes at low quality and less at high quality; lossless equals PNG and says so.
-        let (_, low) = preview_rig(9.0, false, 5.0);
-        let (_, high) = preview_rig(9.0, false, 95.0);
+        let (_, low) = preview_rig(5.0, false, 5.0);
+        let (_, high) = preview_rig(5.0, false, 95.0);
         let (low, high) = (codec_preview(&img, &low, t).unwrap().unwrap(), codec_preview(&img, &high, t).unwrap().unwrap());
         assert!(none(&low) && none(&high));
         assert!(max_diff(&low, &plain) > max_diff(&high, &plain), "lower quality, larger error");
         assert!(max_diff(&low, &plain) > 0.02, "{}", max_diff(&low, &plain));
-        let (_, lossless) = preview_rig(9.0, true, 5.0);
+        let (_, lossless) = preview_rig(5.0, true, 5.0);
         let lossless = codec_preview(&img, &lossless, t).unwrap().unwrap();
         assert_eq!(lossless.image, plain.image, "lossless WebP shows only the 8-bit quantisation");
         assert!(lossless.note.as_deref().is_some_and(|n| n.contains("Lossless WebP")));
-        // 16-bit formats: lossless note; the picture is within half an 8-bit step of the 8-bit one.
-        for index in [2.0, 4.0] {
-            let (_, s) = preview_rig(index, false, 92.0);
+        // 16-bit and 32-bit float: lossless note; the picture is within half an 8-bit step of the 8-bit one.
+        for (format, depth) in [(1.0, ("png_depth", 1.0)), (2.0, ("tiff_depth", 1.0)), (2.0, ("tiff_depth", 2.0))] {
+            let (_, s) = preview_rig_with(format, false, 92.0, &[depth]);
             let p = codec_preview(&img, &s, t).unwrap().unwrap();
             assert!(p.note.as_deref().is_some_and(|n| n.contains("lossless")), "{:?}", p.note);
             assert!(max_diff(&p, &plain) < 1.0 / 255.0, "{}", max_diff(&p, &plain));
         }
         // AVIF has no decoder here: an explicit note and the 8-bit picture.
-        let (_, avif) = preview_rig(6.0, false, 50.0);
+        let (_, avif) = preview_rig(4.0, false, 50.0);
         let p = codec_preview(&img, &avif, t).unwrap().unwrap();
         assert!(p.note.as_deref().is_some_and(|n| n.contains("No preview for AVIF")), "{:?}", p.note);
         assert_eq!(p.image, plain.image);
-        // EXR and the data map are lossless as well; XMP has no picture.
-        for index in [5.0, 8.0] {
-            let (_, s) = preview_rig(index, false, 92.0);
+        // EXR (both depths) and raw values are lossless as well; XMP has no picture.
+        for extra in [&[][..], &[("exr_depth", 0.0)][..]] {
+            let (_, s) = preview_rig_with(3.0, false, 92.0, extra);
             let p = codec_preview(&img, &s, t).unwrap().unwrap();
             assert!(p.note.as_deref().is_some_and(|n| n.contains("lossless")), "{:?}", p.note);
         }
+        let (_, raw) = preview_rig_with(1.0, false, 92.0, &[("png_depth", 1.0), ("raw_values", 1.0)]);
+        let p = codec_preview(&img, &raw, t).unwrap().unwrap();
+        assert!(p.note.as_deref().is_some_and(|n| n.contains("Raw values")), "{:?}", p.note);
+        assert!((p.image.rgb[3] - img.data()[4]).abs() < 1e-6, "raw values are shown as stored");
         let (_, xmp) = preview_rig(7.0, false, 92.0);
         assert!(codec_preview(&img, &xmp, t).unwrap().is_none());
         // HEIC: through the system decoder when it exists, otherwise an explicit note.
-        let (_, heic) = preview_rig(10.0, false, 30.0);
+        let (_, heic) = preview_rig(6.0, false, 30.0);
         let p = codec_preview(&img, &heic, t).unwrap().unwrap();
         match rawgraph_io::heic_available() {
             Ok(()) => {

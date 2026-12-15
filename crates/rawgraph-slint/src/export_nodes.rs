@@ -36,22 +36,32 @@ pub fn quality_applies(format: ExportFileFormat) -> bool {
     matches!(format, ExportFileFormat::Jpeg | ExportFileFormat::Avif | ExportFileFormat::Webp | ExportFileFormat::Heic)
 }
 
-/// Whether the colour space (and the embedded profile) apply to `format`.
-pub fn colour_space_applies(format: ExportFileFormat) -> bool {
-    !matches!(format, ExportFileFormat::Exr | ExportFileFormat::Png16Data)
+/// Whether the colour space (and the embedded profile) apply: not for EXR (linear ACEScg) and not for
+/// raw values (no colour conversion).
+pub fn colour_space_applies(format: ExportFileFormat, raw_values: bool) -> bool {
+    format != ExportFileFormat::Exr && !(raw_values && format.has_raw_values())
 }
 
 pub const EXR_SPACE_NOTE: &str = "EXR files are linear ACEScg: the colour space and the profile do not apply.";
+pub const RAW_VALUES_NOTE: &str = "Raw values: the stored values are written without display transform, colour conversion, profile or metadata.";
 pub const NAME_TEMPLATE_HELP: &str = "{name} source name, {index} / {index:04} position, {id} image id, {keywords} last level of each keyword joined with -";
 
 /// Whether parameter `name` of an Export node is left out of the generic rows in the node's current
-/// state (`choice(other)` reads another Choice parameter). Used by `controls::hidden`. The size
-/// choice (`EXPORT_SIZES`): 0 Original, 1 Long edge, 2 Percent, 3 Short edge, 4 Width, 5 Height,
-/// 6 Fit inside (Max width + Max height), 7 Megapixels; Allow enlarging shows for all but Original.
+/// state (`choice(other)` reads another Choice parameter; toggles read as 0 / 1). Used by
+/// `controls::hidden`. The rows are listed in Controls order in `EXPORT_PARAMS`: Format, Bit depth
+/// (only the current format's, none for JPEG / WebP / HEIC / XMP), Raw values (PNG, TIFF, EXR),
+/// Quality, WebP lossless, Size, the size value rows, Allow enlarging (every size but Original),
+/// Colour space, Embed profile, If the file exists. The size choice (`EXPORT_SIZES`): 0 Original,
+/// 1 Long edge, 2 Percent, 3 Short edge, 4 Width, 5 Height, 6 Fit inside (Max width + Max height),
+/// 7 Megapixels.
 pub fn param_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
     let format = ExportFileFormat::from_index(choice("format"));
+    let raw = format.has_raw_values() && choice("raw_values") != 0;
     let size = choice("size");
+    let depth_of = |f: ExportFileFormat| f.depth_param().map(|(n, _)| n);
     match name {
+        "png_depth" | "tiff_depth" | "avif_depth" | "exr_depth" => depth_of(format) != Some(name),
+        "raw_values" => !format.has_raw_values(),
         "quality" => !quality_applies(format),
         "webp_lossless" => format != ExportFileFormat::Webp,
         "long_edge" => size != 1,
@@ -62,7 +72,7 @@ pub fn param_hidden(name: &str, choice: &dyn Fn(&str) -> usize) -> bool {
         "fit_width" | "fit_height" => size != 6,
         "megapixels" => size != 7,
         "enlarge" => size == 0,
-        "color_space" | "profile" => !colour_space_applies(format),
+        "color_space" | "profile" => !colour_space_applies(format, raw),
         _ => false,
     }
 }
@@ -126,7 +136,7 @@ pub fn entries(g: &Graph, image: ImageId) -> Vec<Entry> {
             let spec = export_spec(n, image);
             let dir = if spec.text.out_dir.trim().is_empty() { "no folder".to_owned() } else { crate::source_controls::folder_name(&spec.text.out_dir) };
             let problem = problem(&spec, g.input_of(n.id, 0).is_some());
-            Entry { node: n.id, label: format!("Export {} \u{2014} {}, {}", i + 1, spec.format.label(), dir), checked: problem.is_none(), problem }
+            Entry { node: n.id, label: format!("Export {} \u{2014} {}, {}", i + 1, spec.format_label(), dir), checked: problem.is_none(), problem }
         })
         .collect()
 }
@@ -370,8 +380,9 @@ fn push_card(ui: &MainWindow, app: &App) {
     };
     let spec = export_spec(n, image);
     let blocker = problem(&spec, g.input_of(id, 0).is_some());
-    let (note, warn) = match (conflict(spec.format, spec.space), colour_space_applies(spec.format)) {
+    let (note, warn) = match (conflict(spec.format, spec.space), colour_space_applies(spec.format, spec.raw_values)) {
         (Some(c), _) => (c.to_owned(), true),
+        (None, false) if spec.raw_values => (RAW_VALUES_NOTE.to_owned(), false),
         (None, false) if spec.format == ExportFileFormat::Exr => (EXR_SPACE_NOTE.to_owned(), false),
         _ => (String::new(), false),
     };
@@ -784,6 +795,50 @@ mod tests {
         assert_eq!(shown(7), ["megapixels", "enlarge"]);
     }
 
+    /// The visible Export rows in Controls order for these choices (unset ones read as 0).
+    fn visible(pairs: &[(&str, usize)]) -> Vec<&'static str> {
+        let c = |n: &str| pairs.iter().find(|(k, _)| *k == n).map_or(0, |(_, v)| *v);
+        NodeKind::Export.params().iter().map(|s| s.name).filter(|n| !param_hidden(n, &c)).collect()
+    }
+
+    #[test]
+    fn each_format_shows_its_own_bit_depth_raw_values_and_quality_rows() {
+        // Format index (graph 11): 0 JPEG, 1 PNG, 2 TIFF, 3 EXR, 4 AVIF, 5 WebP, 6 HEIC, 7 XMP.
+        let base = ["format", "size", "collision"];
+        let cases: [(usize, &[&str]); 8] = [
+            (0, &["quality", "color_space", "profile"]),
+            (1, &["png_depth", "raw_values", "color_space", "profile"]),
+            (2, &["tiff_depth", "raw_values", "color_space", "profile"]),
+            (3, &["exr_depth", "raw_values"]),
+            (4, &["avif_depth", "quality", "color_space", "profile"]),
+            (5, &["quality", "webp_lossless", "color_space", "profile"]),
+            (6, &["quality", "color_space", "profile"]),
+            (7, &["color_space", "profile"]),
+        ];
+        for (format, extra) in cases {
+            let mut want: Vec<&str> = base.iter().chain(extra).copied().collect();
+            let mut got = visible(&[("format", format)]);
+            want.sort_unstable();
+            got.sort_unstable();
+            assert_eq!(got, want, "format {format}");
+        }
+        // Raw values hides the colour space and the profile (PNG, TIFF), not on formats without it.
+        assert!(!visible(&[("format", 1), ("raw_values", 1)]).contains(&"color_space"));
+        assert!(!visible(&[("format", 2), ("raw_values", 1)]).contains(&"profile"));
+        assert!(visible(&[("format", 0), ("raw_values", 1)]).contains(&"color_space"), "JPEG has no raw values");
+    }
+
+    #[test]
+    fn allow_enlarging_sits_right_after_the_size_rows_and_metadata_switches_are_gone() {
+        let rows = visible(&[("format", 1), ("size", 6)]);
+        assert_eq!(rows, ["format", "png_depth", "raw_values", "size", "fit_width", "fit_height", "enlarge", "color_space", "profile", "collision"]);
+        let rows = visible(&[("format", 0), ("size", 1)]);
+        assert_eq!(rows, ["format", "quality", "size", "long_edge", "enlarge", "color_space", "profile", "collision"]);
+        for name in NodeKind::Export.params().iter().map(|s| s.name) {
+            assert!(!name.starts_with("meta_"), "{name}: metadata is the Metadata Edit node's job");
+        }
+    }
+
     #[test]
     fn size_lines_name_every_variant() {
         assert_eq!(size_label(ExportSize::Original), None);
@@ -811,9 +866,9 @@ mod tests {
     #[test]
     fn exr_and_webp_rows_follow_the_format() {
         let at = |pairs: &'static [(&'static str, usize)]| move |n: &str| pairs.iter().find(|(k, _)| *k == n).map_or(0, |(_, v)| *v);
-        let exr = at(&[("format", 5), ("size", 2)]);
+        let exr = at(&[("format", 3), ("size", 2)]);
         assert!(param_hidden("color_space", &exr) && param_hidden("profile", &exr) && !param_hidden("percent", &exr));
-        let webp = at(&[("format", 9)]);
+        let webp = at(&[("format", 5)]);
         assert!(!param_hidden("webp_lossless", &webp) && !param_hidden("quality", &webp));
     }
 

@@ -126,13 +126,9 @@ fn a_huge_keyword_list_is_cut_to_fit_the_jpeg_segment() {
 }
 
 #[test]
-fn the_keywords_switch_of_the_metadata_selection() {
-    let full = ExportMetadata { keywords: keywords(), ..Default::default() };
-    let on = rawgraph_core::MetaSelection::default();
-    assert_eq!(full.select(&on).keywords, keywords());
-    assert!(full.select(&rawgraph_core::MetaSelection { keywords: false, ..on }).keywords.is_empty());
+fn no_keywords_write_no_packet() {
     let d = Dir::new("switch");
     let p = d.file("s.jpg");
-    save_srgb8_with(&p, 8, 8, &rgb8(8, 8), &opts(full.select(&rawgraph_core::MetaSelection { keywords: false, ..on }).keywords)).expect("write");
+    save_srgb8_with(&p, 8, 8, &rgb8(8, 8), &opts(Vec::new())).expect("write");
     assert_eq!(read_xmp_packet(&p), None);
 }

@@ -62,6 +62,18 @@ const SHARPEN_GRAPH_FORMAT: u64 = 9;
 const SHARPEN_SUBGRAPH_FORMAT: u64 = 8;
 const FILTER_GRAPH_FORMAT: u64 = 10;
 const FILTER_SUBGRAPH_FORMAT: u64 = 9;
+/// First formats with the Metadata node taking over the Export's metadata texts (graph 8 / sub-graph 7). Files
+/// of that format and newer still stored the Export switches next to a Metadata node: they are handled by the
+/// graph-11 step, which does not insert a node where one already exists.
+const META_NODE_GRAPH_FORMAT: u64 = 8;
+const META_NODE_SUBGRAPH_FORMAT: u64 = 7;
+/// First formats with one Export format entry per file format, Bit depth and Raw values, and without the
+/// Export metadata switches (graph 11 / sub-graph 10). The format step rewrites choice indices: not idempotent.
+const EXPORT_FORMATS_GRAPH_FORMAT: u64 = 11;
+const EXPORT_FORMATS_SUBGRAPH_FORMAT: u64 = 10;
+
+mod export_formats;
+mod export_meta;
 
 /// `from`: the format the document had when loading started; `sub`: a sub-graph document.
 fn catalog_step(obj: &mut Obj, current: u32, from: u64, sub: bool) -> Vec<String> {
@@ -88,9 +100,15 @@ fn catalog_step(obj: &mut Obj, current: u32, from: u64, sub: bool) -> Vec<String
     }
     notes.extend(catalog_source(obj));
     notes.extend(catalog_vignette_grain(obj));
-    notes.extend(catalog_metadata(obj));
+    if from < if sub { META_NODE_SUBGRAPH_FORMAT } else { META_NODE_GRAPH_FORMAT } {
+        notes.extend(catalog_metadata(obj));
+    }
     if from < if sub { FILTER_SUBGRAPH_FORMAT } else { FILTER_GRAPH_FORMAT } {
         notes.extend(catalog_metadata_filter(obj));
+    }
+    if from < if sub { EXPORT_FORMATS_SUBGRAPH_FORMAT } else { EXPORT_FORMATS_GRAPH_FORMAT } {
+        notes.extend(export_formats::catalog_export_formats(obj));
+        notes.extend(export_meta::catalog_export_meta(obj));
     }
     obj.insert("format_version".into(), json!(current));
     notes
@@ -1951,15 +1969,16 @@ struct MetaPlan {
     pos: [f64; 2],
 }
 
-/// Reads the old metadata choices of an Export node and removes them from it. `None`: nothing to migrate.
-fn take_export_meta(node: &mut Obj) -> Option<MetaPlan> {
+/// Reads the old metadata choices of an Export node and removes them from it. `None`: nothing to migrate
+/// (`force`: migrate even when every choice is at its default, e.g. GPS off by default).
+fn take_export_meta(node: &mut Obj, force: bool) -> Option<MetaPlan> {
     let all_p = node.get("all").and_then(Value::as_object).cloned();
     let ind_p = node.get("individual").and_then(Value::as_object).cloned();
     let data = node.get("data").cloned();
     let ind_d = node.get("individual_data").and_then(Value::as_object).cloned();
     let base = old_meta(all_p.as_ref(), None, data.as_ref());
     let base_edits = base.edits();
-    let mut needed = !base.is_default();
+    let mut needed = force || !base.is_default();
     let mut keys: BTreeSet<String> = BTreeSet::new();
     keys.extend(ind_p.iter().flat_map(|m| m.keys().cloned()));
     keys.extend(ind_d.iter().flat_map(|m| m.keys().cloned()));
@@ -2097,8 +2116,8 @@ fn catalog_metadata(obj: &mut Obj) -> Vec<String> {
     let mut notes = Vec::new();
     for export in exports {
         let plan = match obj.get_mut("nodes") {
-            Some(Value::Object(nodes)) => nodes.get_mut(&export.to_string()).and_then(Value::as_object_mut).and_then(take_export_meta),
-            Some(Value::Array(nodes)) => nodes.get_mut(export as usize).and_then(Value::as_object_mut).and_then(take_export_meta),
+            Some(Value::Object(nodes)) => nodes.get_mut(&export.to_string()).and_then(Value::as_object_mut).and_then(|n| take_export_meta(n, false)),
+            Some(Value::Array(nodes)) => nodes.get_mut(export as usize).and_then(Value::as_object_mut).and_then(|n| take_export_meta(n, false)),
             _ => None,
         };
         if let Some(plan) = plan {

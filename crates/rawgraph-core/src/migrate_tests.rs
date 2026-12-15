@@ -843,9 +843,10 @@ fn format_2_sub_graphs_load_unchanged() {
 
 fn meta_keywords(g: &Graph, id: u64, image: u64) -> bool {
     // Since graph 8 the old switches live in a Metadata node in front of the Export: the keywords are
-    // written unless that node strips everything or excludes them. No Metadata node: the defaults (on).
+    // written unless that node strips everything or excludes them. No Metadata node: written (the Export
+    // has no switch since graph 11).
     let Some(meta) = g.nodes().find(|x| x.kind == NodeKind::Metadata && g.input_edge(NodeId(id), 0).map(|(f, _)| f) == Some(x.id)) else {
-        return n(g, id).toggle("meta_keywords", ImageId(image));
+        return true;
     };
     match meta.data(ImageId(image)) {
         Some(NodeData::MetaEdits(e)) => !e.strip_all && e.get(&MetaKey::iptc("Keywords")) != Some(&FieldEdit::Exclude),
@@ -905,34 +906,35 @@ fn a_format_5_file_with_keyword_data_loads_and_saves_as_6() {
     with_keywords["meta_keywords"] = json!(1.0);
     let text = doc_v(5, vec![node(1, "Source", json!({})), node(2, "Export", with_keywords)], &[(1, 0, 2, 0)]);
     let (g, notes) = load(&text);
-    // The only note is the graph-8 step moving the (non-default) switches into a Metadata node.
+    // The only note is the graph-8 step moving the (non-default) switches into a Metadata node; the graph-11
+    // step finds that node upstream and only drops the switches.
     assert!(notes.len() == 1 && notes[0].contains("Metadata node"), "{notes:?}");
     assert!(meta_keywords(&g, 2, 1));
-    assert!(g.to_json().contains("\"format_version\": 10"));
-    // Sub-graph format 4 (keywords) becomes 8.
+    assert!(g.to_json().contains("\"format_version\": 11"));
+    // Sub-graph format 4 (keywords) becomes the current one.
     let sub = json!({"format_version": 4, "nodes": [sub_node("Export", json!({"meta_keywords": 1.0}))], "edges": []}).to_string();
     let sub = Subgraph::from_json(&sub).unwrap();
-    assert!(sub.to_json().contains("\"format_version\": 9"));
+    assert!(sub.to_json().contains("\"format_version\": 10"));
 }
 
 #[test]
-fn format_6_unaffected_graph_loads_without_notes_and_saves_as_10() {
-    let text = doc_v(6, vec![node(1, "Source", json!({})), node(2, "Export", json!({}))], &[(1, 0, 2, 0)]);
+fn format_6_unaffected_graph_loads_without_notes_and_saves_as_current() {
+    let text = doc_v(6, vec![node(1, "Source", json!({})), node(2, "Output", json!({}))], &[(1, 0, 2, 0)]);
     let (graph, notes) = load(&text);
     assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(serde_json::from_str::<Value>(&graph.to_json()).unwrap()["format_version"], 10);
+    assert_eq!(serde_json::from_str::<Value>(&graph.to_json()).unwrap()["format_version"], 11);
 }
 
 #[test]
 fn a_build_before_groups_reports_this_format_as_newer() {
-    // An older build refuses what this build (graph 9, sub-graph 8) writes: simulate the check
+    // An older build refuses what this build (graph 11, sub-graph 10) writes: simulate the check
     // with the numbers, on the raw JSON before anything is parsed.
-    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (10, 9));
-    let text = Graph::new().to_json().replace("\"format_version\": 10", "\"format_version\": 11");
-    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(11))));
-    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(11))));
-    let sub = json!({"format_version": 10, "nodes": [], "edges": []}).to_string();
-    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(10)));
+    assert_eq!((GRAPH_FORMAT_VERSION, crate::graph::SUBGRAPH_FORMAT_VERSION), (11, 10));
+    let text = Graph::new().to_json().replace("\"format_version\": 11", "\"format_version\": 12");
+    assert!(matches!(Graph::from_json(&text), Err(GraphError::UnsupportedVersion(12))));
+    assert!(matches!(Graph::from_json_repaired(&text), Err(GraphError::UnsupportedVersion(12))));
+    let sub = json!({"format_version": 11, "nodes": [], "edges": []}).to_string();
+    assert_eq!(Subgraph::from_json(&sub), Err(GraphError::UnsupportedSubgraphVersion(11)));
 }
 
 // ---- Sharpen: Lightroom scales (graph 10 / sub-graph 9) ----
@@ -1027,16 +1029,188 @@ fn export_with_data(all: Value, data: Value) -> Value {
     with(node(2, "Export", all), "data", data)
 }
 
+/// The GPS fields the old default (GPS off) kept out of the files.
+const GPS_FIELDS: [&str; 6] = ["GPSLatitude", "GPSLatitudeRef", "GPSLongitude", "GPSLongitudeRef", "GPSAltitude", "GPSAltitudeRef"];
+
 #[test]
-fn default_export_metadata_gets_no_metadata_node() {
-    for version in [2, 6, 7] {
+fn a_default_old_export_keeps_gps_out_through_a_metadata_node() {
+    // GPS was off by default and the Export no longer has a switch: a Metadata Edit node in front of it
+    // keeps it out, so old projects write exactly what they wrote before.
+    for version in [2, 6, 7, 10] {
         let text = doc_v(version, vec![node(1, "Source", json!({})), node(2, "Export", json!({}))], &[(1, 0, 2, 0)]);
         let (g, notes) = load(&text);
-        assert_eq!(g.nodes().count(), 2, "format {version}");
-        assert!(g.nodes().all(|x| x.kind != NodeKind::Metadata));
-        assert!(has_edge(&g, 1, 2, 0));
-        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(g.nodes().count(), 3, "format {version}");
+        assert_eq!(n(&g, 3).kind, NodeKind::Metadata);
+        assert!(has_edge(&g, 1, 3, 0) && has_edge(&g, 3, 2, 0) && !has_edge(&g, 1, 2, 0), "format {version}");
+        let e = meta_edits_of(&g, 3, A);
+        assert_eq!(e.fields.len(), GPS_FIELDS.len(), "format {version}: {e:?}");
+        for f in GPS_FIELDS {
+            assert_eq!(e.get(&MetaKey::exif(f)), Some(&FieldEdit::Exclude), "{f}");
+        }
+        assert!(notes.len() == 1 && notes[0].contains("GPS location") && notes[0].contains("Metadata Edit node (3)"), "format {version}: {notes:?}");
     }
+}
+
+#[test]
+fn graph_10_export_switches_are_dropped_or_kept_as_a_metadata_node() {
+    // GPS switched on, everything else at its default: nothing to keep out, no new node.
+    let text = doc_v(10, vec![node(1, "Source", json!({})), node(2, "Export", json!({"meta_gps": 1.0}))], &[(1, 0, 2, 0)]);
+    let (g, notes) = load(&text);
+    assert_eq!(g.nodes().count(), 2);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(n(&g, 2).param_spec("meta_gps").is_none());
+
+    // Camera and keywords off (GPS on): those stay excluded, named in the note.
+    let all = json!({"meta_gps": 1.0, "meta_camera": 0.0, "meta_keywords": 0.0});
+    let (g, notes) = load(&doc_v(10, vec![node(1, "Source", json!({})), node(2, "Export", all)], &[(1, 0, 2, 0)]));
+    let e = meta_edits_of(&g, 3, A);
+    for f in ["Make", "Model", "LensModel"] {
+        assert_eq!(e.get(&MetaKey::exif(f)), Some(&FieldEdit::Exclude), "{f}");
+    }
+    assert_eq!(e.get(&MetaKey::iptc("Keywords")), Some(&FieldEdit::Exclude));
+    assert!(e.get(&MetaKey::exif("GPSLatitude")).is_none(), "GPS was on");
+    assert!(notes.len() == 1 && notes[0].contains("Camera data, Keywords"), "{notes:?}");
+
+    // A Metadata node already upstream (graph 8..=10 files): the switches had no effect; dropped, no note.
+    let off = json!({"meta_camera": 0.0});
+    let nodes = vec![node(1, "Source", json!({})), node(2, "Metadata", json!({})), node(3, "Export", off)];
+    let (g, notes) = load(&doc_v(10, nodes, &[(1, 0, 2, 0), (2, 0, 3, 0)]));
+    assert_eq!(g.nodes().count(), 3);
+    assert!(notes.is_empty(), "{notes:?}");
+
+    // A bypassed Metadata node does not count.
+    let mut meta = node(2, "Metadata", json!({}));
+    meta["bypassed"] = json!(true);
+    let nodes = vec![node(1, "Source", json!({})), meta, node(3, "Export", json!({}))];
+    let (g, notes) = load(&doc_v(10, nodes, &[(1, 0, 2, 0), (2, 0, 3, 0)]));
+    assert_eq!(g.nodes().filter(|x| x.kind == NodeKind::Metadata).count(), 2, "{notes:?}");
+
+    // Per image: one image with GPS switched on keeps it, the rest do not.
+    let mut export = node(2, "Export", json!({}));
+    export["mode"] = json!("Individual");
+    export["individual"] = json!({"7": {"meta_gps": 1.0}});
+    let (g, _) = load(&doc_v(10, vec![node(1, "Source", json!({})), export], &[(1, 0, 2, 0)]));
+    assert_eq!(meta_edits_of(&g, 3, A).get(&MetaKey::exif("GPSLatitude")), Some(&FieldEdit::Exclude));
+    assert!(meta_edits_of(&g, 3, ImageId(7)).get(&MetaKey::exif("GPSLatitude")).is_none());
+}
+
+#[test]
+fn published_export_switches_are_removed_with_them() {
+    let mut g = Graph::new();
+    let s = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let e = g.add_node(NodeKind::Export, [200.0, 0.0]);
+    g.connect(s, e, 0).unwrap();
+    let group = g.group_nodes(&[e], "Out").expect("group");
+    g.publish_param(group, e, "quality", Some("Quality")).unwrap();
+    let mut doc: Value = serde_json::from_str(&g.to_json()).unwrap();
+    doc["format_version"] = json!(10);
+    doc["nodes"][e.0.to_string()]["all"] = json!({"meta_gps": 1.0});
+    let published = doc["nodes"][group.0.to_string()]["group"]["published"].as_array_mut().unwrap();
+    published.push(json!({"label": "GPS", "node": e.0, "param": "meta_gps"}));
+    let (back, _) = load(&doc.to_string());
+    let published = &back.node(group).unwrap().group().unwrap().published;
+    assert_eq!(published.iter().map(|p| p.param.as_deref()).collect::<Vec<_>>(), [Some("quality")]);
+}
+
+// ---------------------------------------------------------------- Export formats (graph 11 / sub-graph 10)
+
+/// Format, png_depth, tiff_depth, exr_depth, raw_values of the Export (node 2) of `g` for `image`.
+fn format_of(g: &Graph, image: ImageId) -> (ExportFileFormat, ExportDepth, bool) {
+    let s = export_spec(n(g, 2), image);
+    (s.format, s.depth, s.raw_values)
+}
+
+#[test]
+fn every_old_export_format_index_maps_to_format_and_bit_depth() {
+    use ExportDepth as D;
+    use ExportFileFormat as F;
+    let table = [
+        (0.0, F::Jpeg, D::Eight, false, "JPEG"),
+        (1.0, F::Png, D::Eight, false, "PNG 8-bit"),
+        (2.0, F::Png, D::Sixteen, false, "PNG 16-bit"),
+        (3.0, F::Tiff, D::Eight, false, "TIFF 8-bit"),
+        (4.0, F::Tiff, D::Sixteen, false, "TIFF 16-bit"),
+        (5.0, F::Exr, D::Float32, false, "EXR 32-bit float"),
+        (6.0, F::Avif, D::Eight, false, "AVIF 8-bit"),
+        (7.0, F::Xmp, D::Eight, false, "Adobe XMP sidecar"),
+        (8.0, F::Png, D::Sixteen, true, "PNG 16-bit raw values"),
+        (9.0, F::Webp, D::Eight, false, "WebP"),
+        (10.0, F::Heic, D::Eight, false, "HEIC"),
+    ];
+    for (old, format, depth, raw, label) in table {
+        // GPS on so no Metadata node gets in the way of node 2 being the Export.
+        let text = doc_v(10, vec![node(1, "Source", json!({})), node(2, "Export", json!({"format": old, "meta_gps": 1.0}))], &[(1, 0, 2, 0)]);
+        let (g, notes) = load(&text);
+        assert!(notes.is_empty(), "old {old}: the conversion is exact, no note: {notes:?}");
+        assert_eq!(format_of(&g, A), (format, depth, raw), "old {old}");
+        assert_eq!(export_spec(n(&g, 2), A).format_label(), label, "old {old}");
+    }
+}
+
+#[test]
+fn per_image_old_formats_are_converted_each_with_its_own_depth() {
+    use ExportDepth as D;
+    use ExportFileFormat as F;
+    let mut export = node(2, "Export", json!({"format": 4.0, "meta_gps": 1.0}));
+    export["mode"] = json!("Individual");
+    export["individual"] = json!({"7": {"format": 8.0}, "8": {"format": 3.0}, "9": {"quality": 50.0}});
+    let (g, _) = load(&doc_v(10, vec![node(1, "Source", json!({})), export], &[(1, 0, 2, 0)]));
+    assert_eq!(format_of(&g, A), (F::Tiff, D::Sixteen, false), "All: TIFF 16-bit");
+    assert_eq!(format_of(&g, ImageId(7)), (F::Png, D::Sixteen, true), "image 7: data map");
+    assert_eq!(format_of(&g, ImageId(8)), (F::Tiff, D::Eight, false), "image 8: TIFF 8-bit, not the All 16-bit");
+    assert_eq!(format_of(&g, ImageId(9)), (F::Tiff, D::Sixteen, false), "image 9 inherits the All format");
+    assert_eq!(export_spec(n(&g, 2), ImageId(9)).quality, 50);
+}
+
+#[test]
+fn a_current_file_keeps_its_format_values_and_a_sub_graph_is_converted_too() {
+    // Graph 11: index 2 is TIFF now, nothing is converted again.
+    let mut g = Graph::new();
+    let e = g.add_node(NodeKind::Export, [0.0, 0.0]);
+    g.node_mut(e).unwrap().set_param("format", A, 2.0);
+    let (back, notes) = Graph::from_json_with_notes(&g.to_json()).unwrap();
+    assert!(notes.is_empty());
+    assert_eq!(export_spec(back.node(e).unwrap(), A).format, ExportFileFormat::Tiff);
+
+    let text = json!({"format_version": 9, "nodes": [sub_node("Export", json!({"format": 8.0, "meta_gps": 1.0}))], "edges": []}).to_string();
+    let sub = Subgraph::from_json(&text).unwrap();
+    let mut g = Graph::new();
+    let ids = g.insert_subgraph(&sub, [0.0, 0.0]);
+    let s = export_spec(g.node(ids[0]).unwrap(), A);
+    assert_eq!((s.format, s.depth, s.raw_values), (ExportFileFormat::Png, ExportDepth::Sixteen, true));
+}
+
+#[test]
+fn a_published_format_control_is_kept_plain_and_dropped_when_mapped() {
+    let mut g = Graph::new();
+    let s = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let e = g.add_node(NodeKind::Export, [200.0, 0.0]);
+    g.connect(s, e, 0).unwrap();
+    let group = g.group_nodes(&[e], "Out").expect("group");
+    g.publish_param(group, e, "format", Some("Format")).unwrap();
+    let mut doc: Value = serde_json::from_str(&g.to_json()).unwrap();
+    doc["format_version"] = json!(10);
+    doc["nodes"][e.0.to_string()]["all"] = json!({"format": 2.0, "meta_gps": 1.0});
+    let (back, notes) = load(&doc.to_string());
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back.node(group).unwrap().group().unwrap().published.len(), 1, "a plain 1:1 control keeps working");
+    assert_eq!(export_spec(back.node(e).unwrap(), A).format_label(), "PNG 16-bit");
+
+    doc["nodes"][group.0.to_string()]["group"]["published"][0]["range"] = json!([0.0, 4.0, 0.0]);
+    let (back, notes) = load(&doc.to_string());
+    assert!(back.node(group).unwrap().group().unwrap().published.is_empty());
+    assert!(notes.len() == 1 && notes[0].contains("Format"), "{notes:?}");
+}
+
+#[test]
+fn default_export_metadata_of_a_new_export_needs_no_metadata_node() {
+    let mut g = Graph::new();
+    let s = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let e = g.add_node(NodeKind::Export, [100.0, 0.0]);
+    g.connect(s, e, 0).unwrap();
+    let (back, notes) = Graph::from_json_with_notes(&g.to_json()).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back.nodes().count(), 2);
 }
 
 #[test]
@@ -1114,7 +1288,8 @@ fn a_migrated_or_new_file_is_left_alone() {
     let e = g.add_node(NodeKind::Export, [200.0, 0.0]);
     g.connect(s, m, 0).unwrap();
     g.connect(m, e, 0).unwrap();
-    assert!(g.node_mut(e).unwrap().set_param("meta_gps", A, 1.0));
+    assert!(!g.node_mut(e).unwrap().set_param("meta_gps", A, 1.0), "the Export has no metadata switches any more");
+    g.node_mut(e).unwrap().set_param("format", A, 2.0);
     let (back, notes) = Graph::from_json_with_notes(&g.to_json()).unwrap();
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(back.nodes().count(), 3);
@@ -1138,9 +1313,12 @@ fn sub_graph_exports_get_a_metadata_node_too() {
         e.set(MetaKey::exif("Artist"), "Ann");
         e
     })));
-    // A default sub-graph Export gets nothing.
+    // A default sub-graph Export: no graph-8 node, but GPS was off by default, so the graph-11 step keeps it out.
     let text = json!({"format_version": 6, "nodes": [sub_node("Export", json!({}))], "edges": []}).to_string();
-    assert_eq!(Subgraph::from_json(&text).unwrap().kinds(), vec![NodeKind::Export]);
+    assert_eq!(Subgraph::from_json(&text).unwrap().kinds(), vec![NodeKind::Export, NodeKind::Metadata]);
+    // GPS switched on: nothing to keep out.
+    let text = json!({"format_version": 6, "nodes": [sub_node("Export", json!({"meta_gps": 1.0}))], "edges": []}).to_string();
+    assert_eq!(Subgraph::from_json(&text).unwrap().kinds(), vec![NodeKind::Export, NodeKind::Metadata], "graph-8 node, no second one");
 }
 
 #[test]

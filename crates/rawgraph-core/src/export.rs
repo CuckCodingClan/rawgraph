@@ -5,7 +5,15 @@ use serde::{Deserialize, Serialize};
 use crate::color::OutputSpace;
 use crate::graph::{ImageId, Node, NodeData, NodeKind};
 
-pub const EXPORT_FORMATS: [&str; 11] = ["JPEG", "PNG", "PNG 16-bit", "TIFF", "TIFF 16-bit", "EXR", "AVIF", "Adobe XMP sidecar", "PNG 16-bit data map", "WebP", "HEIC"];
+/// One entry per file format (graph format 11; older projects are converted by `migrate`): the bit
+/// depth is its own choice (see [`ExportFileFormat::depth_param`]).
+pub const EXPORT_FORMATS: [&str; 8] = ["JPEG", "PNG", "TIFF", "EXR", "AVIF", "WebP", "HEIC", "Adobe XMP sidecar"];
+/// The Bit depth choices of the formats that have one (stored per format, so switching the format
+/// back and forth keeps each choice). Only depths the writers really produce are offered.
+pub const PNG_DEPTHS: [&str; 2] = ["8-bit", "16-bit"];
+pub const TIFF_DEPTHS: [&str; 3] = ["8-bit", "16-bit", "32-bit float"];
+pub const AVIF_DEPTHS: [&str; 2] = ["8-bit", "10-bit"];
+pub const EXR_DEPTHS: [&str; 2] = ["16-bit half float", "32-bit float"];
 /// Indices 0..=2 keep their meaning for old projects; the rest are appended.
 pub const EXPORT_SIZES: [&str; 8] = ["Original", "Long edge", "Percent", "Short edge", "Width", "Height", "Fit inside", "Megapixels"];
 pub const EXPORT_COLLISIONS: [&str; 3] = ["Skip", "Overwrite", "Rename"];
@@ -57,31 +65,26 @@ impl Default for ExportText {
 pub enum ExportFileFormat {
     Jpeg,
     Png,
-    Png16,
     Tiff,
-    Tiff16,
     Exr,
     Avif,
-    Xmp,
-    Png16Data,
     Webp,
-    /// 8-bit HEIC through the operating system's encoder (stored choice 10, appended).
+    /// 8-bit HEIC through the operating system's encoder.
     Heic,
+    Xmp,
 }
 
 impl ExportFileFormat {
-    pub const ALL: [ExportFileFormat; 11] = [
+    /// In the order of [`EXPORT_FORMATS`] (the stored `format` choice).
+    pub const ALL: [ExportFileFormat; 8] = [
         ExportFileFormat::Jpeg,
         ExportFileFormat::Png,
-        ExportFileFormat::Png16,
         ExportFileFormat::Tiff,
-        ExportFileFormat::Tiff16,
         ExportFileFormat::Exr,
         ExportFileFormat::Avif,
-        ExportFileFormat::Xmp,
-        ExportFileFormat::Png16Data,
         ExportFileFormat::Webp,
         ExportFileFormat::Heic,
+        ExportFileFormat::Xmp,
     ];
 
     /// Format with this index in [`EXPORT_FORMATS`]; out of range gives JPEG.
@@ -89,8 +92,62 @@ impl ExportFileFormat {
         Self::ALL.get(i).copied().unwrap_or(ExportFileFormat::Jpeg)
     }
 
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|f| *f == self).unwrap_or(0)
+    }
+
     pub fn label(self) -> &'static str {
-        EXPORT_FORMATS[Self::ALL.iter().position(|f| *f == self).unwrap_or(0)]
+        EXPORT_FORMATS[self.index()]
+    }
+
+    /// The Bit depth parameter of the format with its choices in order; `None`: one depth only
+    /// (JPEG, WebP and HEIC 8-bit; XMP has no pixels).
+    pub fn depth_param(self) -> Option<(&'static str, &'static [ExportDepth])> {
+        use ExportDepth::*;
+        match self {
+            ExportFileFormat::Png => Some(("png_depth", &[Eight, Sixteen])),
+            ExportFileFormat::Tiff => Some(("tiff_depth", &[Eight, Sixteen, Float32])),
+            ExportFileFormat::Avif => Some(("avif_depth", &[Eight, Ten])),
+            ExportFileFormat::Exr => Some(("exr_depth", &[Half, Float32])),
+            _ => None,
+        }
+    }
+
+    /// The depth a node without a stored Bit depth writes (EXR: 32-bit float, as before the choice).
+    pub fn default_depth(self) -> ExportDepth {
+        match self {
+            ExportFileFormat::Exr => ExportDepth::Float32,
+            _ => ExportDepth::Eight,
+        }
+    }
+
+    /// Whether "Raw values (no colour conversion)" applies: the formats that can hold data maps.
+    pub fn has_raw_values(self) -> bool {
+        matches!(self, ExportFileFormat::Png | ExportFileFormat::Tiff | ExportFileFormat::Exr)
+    }
+}
+
+/// Bits per channel of a written file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExportDepth {
+    Eight,
+    /// AVIF only: 10-bit samples in the AV1 stream.
+    Ten,
+    Sixteen,
+    /// EXR only: 16-bit half float.
+    Half,
+    Float32,
+}
+
+impl ExportDepth {
+    pub fn label(self) -> &'static str {
+        match self {
+            ExportDepth::Eight => "8-bit",
+            ExportDepth::Ten => "10-bit",
+            ExportDepth::Sixteen => "16-bit",
+            ExportDepth::Half => "16-bit half float",
+            ExportDepth::Float32 => "32-bit float",
+        }
     }
 }
 
@@ -120,29 +177,14 @@ pub enum ExportCollision {
     Rename,
 }
 
-/// Which metadata groups an export keeps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct MetaSelection {
-    pub camera: bool,
-    pub exposure: bool,
-    pub date: bool,
-    pub gps: bool,
-    pub author: bool,
-    pub software: bool,
-    /// The keywords of the image (dc:subject / lr:hierarchicalSubject).
-    pub keywords: bool,
-}
-
-impl Default for MetaSelection {
-    /// The defaults of the Export node: everything except GPS.
-    fn default() -> Self {
-        MetaSelection { camera: true, exposure: true, date: true, gps: false, author: true, software: true, keywords: true }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportSpec {
     pub format: ExportFileFormat,
+    /// The Bit depth of the format ([`ExportFileFormat::depth_param`]); the format's only depth otherwise.
+    pub depth: ExportDepth,
+    /// PNG, TIFF and EXR: write the stored values without display transform, colour conversion,
+    /// profile or metadata (data maps: normal maps, depth, generator data), at the chosen depth.
+    pub raw_values: bool,
     /// 1..=100 (lossy formats).
     pub quality: u8,
     pub webp_lossless: bool,
@@ -152,7 +194,6 @@ pub struct ExportSpec {
     pub space: OutputSpace,
     pub embed_profile: bool,
     pub collision: ExportCollision,
-    pub meta: MetaSelection,
     pub text: ExportText,
 }
 
@@ -161,6 +202,8 @@ impl Default for ExportSpec {
     fn default() -> Self {
         ExportSpec {
             format: ExportFileFormat::Jpeg,
+            depth: ExportDepth::Eight,
+            raw_values: false,
             quality: 92,
             webp_lossless: false,
             size: ExportSize::Original,
@@ -168,9 +211,24 @@ impl Default for ExportSpec {
             space: OutputSpace::Srgb,
             embed_profile: true,
             collision: ExportCollision::Skip,
-            meta: MetaSelection::default(),
             text: ExportText::default(),
         }
+    }
+}
+
+impl ExportSpec {
+    /// The format as the node summary and the codec line name it: `JPEG`, `PNG 16-bit`,
+    /// `TIFF 32-bit float`, `PNG 16-bit raw values`, `EXR 16-bit half float`.
+    pub fn format_label(&self) -> String {
+        let mut s = self.format.label().to_owned();
+        if self.format.depth_param().is_some() {
+            s.push(' ');
+            s.push_str(self.depth.label());
+        }
+        if self.raw_values && self.format.has_raw_values() {
+            s.push_str(" raw values");
+        }
+        s
     }
 }
 
@@ -203,8 +261,15 @@ pub fn export_spec(node: &Node, image: ImageId) -> ExportSpec {
         Some(NodeData::Export(t)) => t.clone(),
         _ => ExportText::default(),
     };
+    let format = ExportFileFormat::from_index(node.choice("format", image));
+    let depth = match format.depth_param() {
+        Some((name, depths)) => depths.get(node.choice(name, image)).copied().unwrap_or(format.default_depth()),
+        None => format.default_depth(),
+    };
     ExportSpec {
-        format: ExportFileFormat::from_index(node.choice("format", image)),
+        format,
+        depth,
+        raw_values: format.has_raw_values() && node.toggle("raw_values", image),
         quality: finite("quality", 92.0).round().clamp(1.0, 100.0) as u8,
         webp_lossless: node.toggle("webp_lossless", image),
         size,
@@ -215,15 +280,6 @@ pub fn export_spec(node: &Node, image: ImageId) -> ExportSpec {
             1 => ExportCollision::Overwrite,
             2 => ExportCollision::Rename,
             _ => ExportCollision::Skip,
-        },
-        meta: MetaSelection {
-            camera: node.toggle("meta_camera", image),
-            exposure: node.toggle("meta_exposure", image),
-            date: node.toggle("meta_date", image),
-            gps: node.toggle("meta_gps", image),
-            author: node.toggle("meta_author", image),
-            software: node.toggle("meta_software", image),
-            keywords: node.toggle("meta_keywords", image),
         },
         text,
     }
