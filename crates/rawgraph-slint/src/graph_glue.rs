@@ -512,7 +512,13 @@ fn apply(ui: &MainWindow, c: &mut Ctx, action: Action) {
             let target = c.graph.drop_target.take();
             c.app.touch();
             if let (Some(edge), [id]) = (target, ids.as_slice()) {
-                if let Err(e) = c.app.edit_graph(|g| graph_edit::insert_on_wire(g, edge, *id)) {
+                let level = c.graph.nav.level();
+                let result = c.app.edit_graph(|g| {
+                    graph_edit::insert_on_wire(g, edge, *id)?;
+                    graph_edit::make_room(g, level, *id);
+                    Ok(())
+                });
+                if let Err(e) = result {
                     say(ui, c, e);
                 }
             }
@@ -1079,6 +1085,9 @@ fn add_group_linked(ui: &MainWindow, c: &mut Ctx, at: [f32; 2], conn: Option<Con
     match c.app.edit_graph(|g| {
         let id = add(g, pos, level)?;
         let linked = graph_edit::link_group(g, id, conn, splice);
+        if linked && splice.is_some() {
+            graph_edit::make_room(g, level, id);
+        }
         Ok((id, linked))
     }) {
         Ok((id, linked)) => {
@@ -1105,7 +1114,13 @@ fn add_kind_linked(ui: &MainWindow, c: &mut Ctx, kind: NodeKind, at: [f32; 2], c
         _ => at,
     };
     let pos = [pos[0].round(), pos[1].round()];
-    match c.app.edit_graph(|g| graph_edit::add_linked(g, kind, pos, level, conn, splice)) {
+    match c.app.edit_graph(|g| {
+        let id = graph_edit::add_linked(g, kind, pos, level, conn, splice)?;
+        if splice.is_some() {
+            graph_edit::make_room(g, level, id);
+        }
+        Ok(id)
+    }) {
         Ok(id) => {
             c.graph.wire = None;
             c.graph.sel.replace(id);

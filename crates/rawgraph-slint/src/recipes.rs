@@ -396,7 +396,11 @@ fn place_node(c: &mut Ctx, stem: &str, at: [f32; 2], conn: Option<crate::graph_v
                 return Err(format!("Custom node \"{stem}\" was not inserted: {e}"));
             }
         }
-        Ok((id, crate::graph_edit::link_group(g, id, conn, splice)))
+        let linked = crate::graph_edit::link_group(g, id, conn, splice);
+        if linked && splice.is_some() {
+            crate::graph_edit::make_room(g, level, id);
+        }
+        Ok((id, linked))
     })?;
     Ok((id.0, notes, id.1))
 }

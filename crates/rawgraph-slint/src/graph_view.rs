@@ -962,6 +962,17 @@ fn node_geom(graph: &Graph, id: NodeId, image: ImageId, issues: &HashMap<NodeId,
     })
 }
 
+/// Size of box `id` (graph units) as the canvas draws it (image 0's rows); a plain card size when the
+/// node is unknown.
+pub fn box_size(graph: &Graph, id: NodeId) -> P {
+    node_geom(graph, id, ImageId(0), &HashMap::new()).map_or_else(|| node_size(1, 1, false), |n| n.size())
+}
+
+/// Graph position of output `port` of box `id` as the canvas draws it.
+pub fn output_port_at(graph: &Graph, id: NodeId, port: usize) -> Option<P> {
+    node_geom(graph, id, ImageId(0), &HashMap::new())?.port_opt(true, port)
+}
+
 impl Geometry {
     /// [`Geometry::from_graph_at`] for image 0 (the All values).
     #[cfg(test)]
