@@ -91,7 +91,9 @@ RawGraph measures a few values from the picture itself for every image: how brig
 
 **When.** After a folder is imported, a background pass measures every image that has no values yet (or whose values come from an older version of the maths, which are recomputed once). It runs at low priority and you can keep working; the values appear as they are done, and images not measured yet count as *missing* in filters and the Timeline.
 
-**Progress.** The status bar shows how far the whole project is, with a small bar like the folder scan's: "Analysing content 1,200 / 3,500". While the folder scan is still reading metadata it says "Content analysis waits for the folder scan: 1,200 / 3,500", and images the pass could not read are named ("(2 unreadable)"). The line disappears when every image is measured. When the gallery is sorted by a content value, or the selected node is a Metadata Filter with a content key, a thin line under the gallery header says how many of the listed images already have that value, for example "Brightness: 1,200 / 3,500 measured", and disappears once all of them have it. For the AI values it also says when they cannot arrive: "Needs the AI models: use an AI Mask node once", or that the background AI analysis is switched off in Settings.
+**One read per file.** The folder scan reads only the file headers (capture date, camera, lens, exposure). The rest of the metadata, the white balance as shot, DNG baseline exposure, the camera roll / pitch from the maker notes and the developed size, comes from the same background pass, from the same file open as the small decode, so no file is read twice in the background. Images whose content values are already there but whose metadata is not (projects saved by older versions) get only the metadata read, once. If you open an image before the pass reaches it, the viewer's decode reads the white balance at the same time and stores it, and the pass puts the image you look at first.
+
+**Progress.** The status bar shows one line for all of this background work, with a small bar like the folder scan's: "Analysing 1,200 / 3,500" (an image counts as done when it has its content values and its full metadata). While the folder scan is still running it says "Analysis waits for the folder scan: 1,200 / 3,500", and images the pass could not read are named ("(2 unreadable)"). The line disappears when every image is analysed. When the gallery is sorted by a content value, or the selected node is a Metadata Filter with a content key, a thin line under the gallery header says how many of the listed images already have that value, for example "Brightness: 1,200 / 3,500 measured", and disappears once all of them have it. For the AI values it also says when they cannot arrive: "Needs the AI models: use an AI Mask node once", or that the background AI analysis is switched off in Settings.
 
 **The values.**
 
@@ -458,9 +460,13 @@ thumbnails show within a fraction of a second even for thousands of files on a
 network drive; the status bar says "Listing *folder*: 1,200 files…". The folder
 of the Source you are looking at is read first, then the folders of the other
 Sources, then the project's older folders, and every folder is read before any
-file is opened. Content hashes and capture details follow in the background
-("Indexing 304 / 6,785"), at low priority and visible rows first; the content
-analysis ("Analysing …") waits until that is done. **Capture date** uses file
+file is opened. Capture details from the file headers ("Reading capture data
+1,200 / 3,500") and content hashes ("Indexing 304 / 6,785") follow in the
+background, at low priority and visible rows first; that is all the scan reads.
+White balance as shot, baseline exposure, camera angles and the developed size
+are read afterwards by the background analysis together with the content values,
+from the same single file open (one status bar line, "Analysing …", see
+[Content metadata](#content-metadata)). **Capture date** uses file
 modification time until an EXIF date is available. Cancelling keeps the listed
 images and a subsequent scan can finish pending work. A file with exactly the
 byte size of a catalog image might be that image renamed or moved: it joins the
