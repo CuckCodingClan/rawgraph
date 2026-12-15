@@ -263,7 +263,7 @@ pub struct FolderWatch {
     schedule: Schedule,
     /// Fingerprint of each folder's last poll walk (or of its last scan, see `walk_changed`).
     seen: HashMap<Folder, FolderFingerprint>,
-    /// Folders whose watch or walk failed and that were logged (once each, until they work again).
+    /// Folders whose watch or walk failed and that were logged (once each per project).
     logged: HashSet<Folder>,
 }
 
@@ -279,6 +279,7 @@ impl FolderWatch {
         if project != self.project {
             self.project = project.to_owned();
             self.seen.clear();
+            self.logged.clear();
             self.debounce = Debounce::default();
             self.schedule = Schedule::default();
         }
@@ -323,12 +324,11 @@ impl FolderWatch {
                     }
                 }
                 Msg::Fs(Err(e)) => {
-                    // A watch broke (share disconnected, buffer overflow): list the folders it concerns once,
-                    // polling covers them from now on.
+                    // A watch broke (share disconnected, buffer overflow): logged once; the folder's polling
+                    // covers it. No listing here, or an error repeating every moment would list in a loop.
                     for f in &watched {
                         if e.paths.is_empty() || e.paths.iter().any(|p| p.starts_with(&f.0)) {
-                            self.log_once(f, &format!("watch error: {e}"));
-                            self.debounce.event(f, now);
+                            self.log_once(f, &format!("watch error: {e}; polling it"));
                         }
                     }
                 }
@@ -340,7 +340,6 @@ impl FolderWatch {
                     self.schedule.walked(&f, now);
                     match result {
                         Ok(fp) => {
-                            self.logged.remove(&f);
                             let (report, keep) = walk_changed(self.seen.get(&f), base(&f).as_ref(), &fp);
                             match keep {
                                 Some(fp) => {
@@ -372,7 +371,11 @@ impl FolderWatch {
 
     fn log_once(&mut self, folder: &Folder, what: &str) {
         if self.logged.insert(folder.clone()) {
-            eprintln!("rawgraph: folder {}: {what}", folder.0.display());
+            if folder.0.as_os_str().is_empty() {
+                eprintln!("rawgraph: folder watching: {what}");
+            } else {
+                eprintln!("rawgraph: folder {}: {what}", folder.0.display());
+            }
         }
     }
 }

@@ -58,17 +58,16 @@ impl Settle {
         if self.quiet.is_zero() {
             return true;
         }
-        match self.seen.get_mut(path) {
-            Some((s, since)) if *s == stamp => {
-                if now.duration_since(*since) >= self.quiet {
+        match self.seen.get(path).copied() {
+            Some((s, since)) if s == stamp => {
+                let ready = now.duration_since(since) >= self.quiet;
+                if ready {
                     self.seen.remove(path);
-                    true
-                } else {
-                    false
                 }
+                ready
             }
-            Some(entry) => {
-                *entry = (stamp, now);
+            Some(_) => {
+                self.seen.insert(path.to_path_buf(), (stamp, now));
                 false
             }
             None if old(stamp, now_ms, self.quiet) => true,
@@ -86,12 +85,16 @@ impl Settle {
 }
 
 /// Whether a file whose read just failed is still being written: its size or time differs from what the
-/// listing saw (`listed`), or its time is younger than `quiet`. A file that is gone is not (the failure stands).
+/// listing saw (`listed`), or it was modified less than `quiet` ago. A time in the future (another machine's
+/// clock) does not count: the settle check already saw such a file unchanged, so the failure stands, rather
+/// than being retried until that clock is reached. A file that is gone is not being written either.
 pub fn still_written(path: &Path, listed: FileStamp, quiet: Duration) -> bool {
     let Ok(meta) = std::fs::metadata(path) else { return false };
     let mtime_ms = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).and_then(|d| i64::try_from(d.as_millis()).ok());
     let now = FileStamp { size: meta.len(), mtime_ms };
-    now != listed || !old(now, now_ms(), quiet)
+    let now_ms = now_ms();
+    let young = mtime_ms.is_some_and(|m| m <= now_ms && !old(now, now_ms, quiet));
+    now != listed || young
 }
 
 #[cfg(test)]
