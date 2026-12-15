@@ -7,13 +7,15 @@ use std::cell::RefCell;
 use rawgraph_core::{CaptureInfo, ImageId};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::timeline::{self, Style, Timeline, XAxis, XRow, ZAxis, ZRow, ZSource};
-use crate::{Ctx, MainWindow, Shared, TimelineState, TmCell, TmGap, TmKey, TmTick};
+use crate::timeline::{self, Scatter, Style, Timeline, XAxis, XRow, ZAxis, ZRow, ZSource};
+use crate::ui_prefs::{ViewOptions, DEFAULT_Y};
+use crate::{Ctx, MainWindow, Shared, TimelineState, TmBubble, TmCell, TmGap, TmKey, TmTick};
 
 /// The gap threshold in seconds while the pill switch is on, else None (true time scale). The switch, the
 /// threshold, the axes, the style and the bin choice are remembered across restarts (src/ui_prefs.rs, #147).
+/// The Scatter style (index 2) always shows the true scale: its bubbles sit at their real X.
 fn threshold(g: &TimelineState<'_>) -> Option<f64> {
-    g.get_compress().then(|| f64::from(g.get_compress_threshold()))
+    (g.get_compress() && g.get_style() != 2).then(|| f64::from(g.get_compress_threshold()))
 }
 
 /// Bin choices of the time axis (index = `TimelineState.bin-index`; append only, the index is remembered).
@@ -26,36 +28,43 @@ const BINS: usize = 80;
 
 struct Local {
     x: XAxis,
+    /// Y axis of the Scatter style.
+    y: XAxis,
     z: ZAxis,
     style: Style,
     width: f64,
+    /// Plot height in pixels (bubble sizes and the Scatter grid).
+    height: f64,
     hidden: Vec<String>,
     aggregation: usize,
     view: Option<(f64, f64)>,
     overview: Option<Timeline>,
     tl: Option<Timeline>,
+    /// The Scatter chart while that style is shown.
+    scatter: Option<Scatter>,
 }
 
 thread_local! {
-    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, z: ZAxis::None, style: Style::Stacked, width: 320.0, hidden: Vec::new(), aggregation: 0, view: None, overview: None, tl: None }) };
+    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, y: DEFAULT_Y, z: ZAxis::None, style: Style::Stacked, width: 320.0, height: 120.0, hidden: Vec::new(), aggregation: 0, view: None, overview: None, tl: None, scatter: None }) };
 }
 
-/// The remembered options as the chart uses them: x axis, breakdown, style, bin choice (src/ui_prefs.rs).
-pub fn view_options() -> (XAxis, ZAxis, Style, usize) {
+/// The remembered options as the chart uses them: x and y axis, breakdown, style, bin choice (src/ui_prefs.rs).
+pub fn view_options() -> ViewOptions {
     LOCAL.with(|l| {
         let l = l.borrow();
-        (l.x, l.z, l.style, l.aggregation)
+        ViewOptions { x: l.x, y: l.y, z: l.z, style: l.style, bin: l.aggregation }
     })
 }
 
 /// Restores remembered options (start-up, before the first frame): a fresh chart, no zoom, all keys shown.
-pub fn set_view_options(x: XAxis, z: ZAxis, style: Style, aggregation: usize) {
+pub fn set_view_options(v: ViewOptions) {
     LOCAL.with(|l| {
         let mut l = l.borrow_mut();
-        l.x = x;
-        l.z = z;
-        l.style = style;
-        l.aggregation = aggregation;
+        l.x = v.x;
+        l.y = v.y;
+        l.z = v.z;
+        l.style = v.style;
+        l.aggregation = v.bin;
         l.view = None;
         l.hidden.clear();
     });
@@ -99,9 +108,9 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     let ids = collection_ids(c);
     let caps = captures(c, &ids);
     let list = items(&ids, &caps);
-    let (x, z, style, width, view, aggregation) = LOCAL.with(|l| {
+    let (x, y, z, style, width, height, view, aggregation) = LOCAL.with(|l| {
         let l = l.borrow();
-        (l.x, l.z, l.style, l.width, l.view, l.aggregation)
+        (l.x, l.y, l.z, l.style, l.width, l.height, l.view, l.aggregation)
     });
     let n_bins = timeline::adaptive_bin_count(&list, x, width);
     let steps = [0.0, 1.0, 10.0, 60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 86400.0, 604800.0, 2592000.0];
@@ -157,6 +166,22 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     g.set_marker_label(marker_label.into());
     g.set_bins(tl.bins.len().max(1) as i32);
     let hidden = LOCAL.with(|l| l.borrow().hidden.clone());
+    let ticks: Vec<TmTick> = timeline::mapped_ticks(&tl, &map).iter().map(|t| TmTick { frac: t.frac, text: t.label.as_str().into() }).collect();
+    g.set_ticks(ModelRc::new(VecModel::from(ticks)));
+    if style == Style::Scatter {
+        // A chosen bin size sets the X grid; Auto lets the Scatter pick its own (cells of a few pixels).
+        let x_step = if aggregation == 0 { None } else { fixed.or(auto) };
+        let grid = timeline::ScatterGrid { width_px: width, height_px: height, x_step };
+        let sc = timeline::scatter(&list, &zs, (x, y), z, (tl.t0, tl.t1), grid);
+        let current = c.app.image.and_then(|id| c.app.capture_at(c.app.node, id));
+        show_scatter(&g, sc, &hidden, current.as_ref(), height);
+        LOCAL.with(|l| l.borrow_mut().tl = Some(tl));
+        return;
+    }
+    LOCAL.with(|l| l.borrow_mut().scatter = None);
+    g.set_bubbles(ModelRc::new(VecModel::from(Vec::<TmBubble>::new())));
+    g.set_y_grid(ModelRc::new(VecModel::from(Vec::<TmTick>::new())));
+    g.set_marker_y(-1.0);
     let mut visible_tl = tl.clone();
     for bin in &mut visible_tl.bins {
         for (i, count) in bin.counts.iter_mut().enumerate() {
@@ -172,15 +197,13 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     g.set_cells(ModelRc::new(VecModel::from(cells)));
     let keys: Vec<TmKey> = tl.z_keys.iter().enumerate().map(|(i, k)| TmKey { label: k.as_str().into(), z: i as i32, count: tl.z_totals[i] as i32, visible: !hidden.contains(k) }).collect();
     g.set_keys(ModelRc::new(VecModel::from(keys)));
-    let ticks: Vec<TmTick> = timeline::mapped_ticks(&tl, &map).iter().map(|t| TmTick { frac: t.frac, text: t.label.as_str().into() }).collect();
-    g.set_ticks(ModelRc::new(VecModel::from(ticks)));
     let yt = timeline::y_ticks(visible_tl.max_total);
     let top = yt.last().copied().unwrap_or(1) as f32;
     let yt: Vec<TmTick> = if style == Style::Stacked { yt.into_iter().map(|n| TmTick { frac: n as f32 / top, text: n.to_string().into() }).collect() } else { Vec::new() };
     g.set_y_ticks(ModelRc::new(VecModel::from(yt)));
     let scale = match style {
-        Style::Stacked => format!("max {} / bin{}", visible_tl.max_total, if x.is_log() { " · log axis" } else { "" }),
         Style::Lanes => format!("one lane per key, max {} / bin{}", visible_tl.bins.iter().flat_map(|b| b.counts.iter().copied()).max().unwrap_or(0), if x.is_log() { " · log axis" } else { "" }),
+        _ => format!("max {} / bin{}", visible_tl.max_total, if x.is_log() { " · log axis" } else { "" }),
     };
     g.set_scale_text(if tl.used == 0 { "".into() } else { scale.into() });
     let note = if tl.used == 0 && tl.missing == 0 {
@@ -194,6 +217,74 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     };
     g.set_note(note.into());
     LOCAL.with(|l| l.borrow_mut().tl = Some(tl));
+}
+
+/// Shows the Scatter chart `sc` (bubbles of `hidden` legend keys left out) and keeps it for hover and selection.
+/// `current`: the viewed image's capture data (its X/Y point is marked).
+fn show_scatter(g: &TimelineState<'_>, mut sc: Scatter, hidden: &[String], current: Option<&CaptureInfo>, height: f64) {
+    let max_px = timeline::bubble_max_px(height);
+    let keys: Vec<TmKey> = sc.z_keys.iter().enumerate().map(|(i, k)| TmKey { label: k.as_str().into(), z: i as i32, count: sc.z_totals[i] as i32, visible: !hidden.contains(k) }).collect();
+    g.set_keys(ModelRc::new(VecModel::from(keys)));
+    // The size scale stays that of all keys, so hiding one does not inflate the others.
+    let z_keys = sc.z_keys.clone();
+    sc.bubbles.retain(|b| z_keys.get(b.z).is_some_and(|k| !hidden.contains(k)));
+    let bubbles: Vec<TmBubble> = sc
+        .bubbles
+        .iter()
+        .map(|b| TmBubble { x: b.fx as f32, y: (1.0 - b.fy) as f32, r: timeline::bubble_radius(b.count, sc.max_count, max_px) as f32, z: b.z as i32 })
+        .collect();
+    g.set_bubbles(ModelRc::new(VecModel::from(bubbles)));
+    g.set_cells(ModelRc::new(VecModel::from(Vec::<TmCell>::new())));
+    g.set_y_ticks(ModelRc::new(VecModel::from(Vec::<TmTick>::new())));
+    g.set_y_grid(ModelRc::new(VecModel::from(sc.y.ticks.iter().map(|t| TmTick { frac: t.frac, text: t.label.as_str().into() }).collect::<Vec<_>>())));
+    let marker_y = current
+        .and_then(|cap| sc.y.axis.value(cap))
+        .map(|v| if sc.y.axis.is_log() { v.ln() } else { v })
+        .map(|t| 1.0 - sc.y.frac(t))
+        .filter(|f| (0.0..=1.0).contains(f))
+        .unwrap_or(-1.0);
+    g.set_marker_y(marker_y as f32);
+    let (x, y) = (sc.x.axis, sc.y.axis);
+    let log = |a: XAxis| if a.is_log() { " (log)" } else { "" };
+    let scale = format!("Y: {}{} · bubble area = images, largest {}", y.label(), log(y), sc.max_count);
+    g.set_scale_text(if sc.used == 0 { "".into() } else { scale.into() });
+    let without = format!("without {} or {}", x.label().to_lowercase(), y.label().to_lowercase());
+    let note = if sc.used == 0 && sc.missing == 0 {
+        "No images".to_owned()
+    } else if sc.used == 0 {
+        format!("No image in view has both {} and {} ({} {})", x.label().to_lowercase(), y.label().to_lowercase(), sc.missing, without)
+    } else if sc.missing > 0 {
+        format!("{} images · {} {} (not shown)", sc.used, sc.missing, without)
+    } else {
+        format!("{} images", sc.used)
+    };
+    g.set_note(note.into());
+    LOCAL.with(|l| l.borrow_mut().scatter = Some(sc));
+}
+
+/// Filters the gallery to `ids` (the Timeline's range filter) with the chip text "N images, `label`"; an empty
+/// selection clears the filter.
+fn apply_filter(ui: &MainWindow, c: &mut Ctx, ids: Vec<ImageId>, label: &str) {
+    if ids.is_empty() {
+        clear_filter(ui, c);
+        return;
+    }
+    let text = format!("{} images, {label}", ids.len());
+    c.app.view.ids = Some(ids.into_iter().collect());
+    ui.global::<TimelineState>().set_filter_text(text.into());
+    crate::refresh_gallery(ui, c);
+}
+
+/// The bubble under the pointer (`px`, `py` in a plot `w` x `h` pixels, y from the top) and its hover text.
+fn scatter_hover(px: f32, py: f32, w: f32, h: f32) -> (i32, String) {
+    LOCAL.with(|l| {
+        let l = l.borrow();
+        let Some(sc) = l.scatter.as_ref() else { return (-1, String::new()) };
+        match timeline::bubble_at(&sc.bubbles, sc.max_count, (f64::from(px), f64::from(py)), (f64::from(w), f64::from(h))) {
+            Some(i) => (i as i32, timeline::bubble_text(sc, &sc.bubbles[i])),
+            None => (-1, String::new()),
+        }
+    })
 }
 
 fn hover_text(bin: i32) -> String {
@@ -215,10 +306,11 @@ fn hover_text(bin: i32) -> String {
     })
 }
 
-/// Drops the drag marker (bins and, in Lanes, the lane range).
+/// Drops the drag marker (bins and, in Lanes, the lane range; the Scatter box).
 fn clear_marker(g: &TimelineState<'_>) {
     g.set_sel_a(-1);
     g.set_sel_b(-1);
+    g.set_scatter_box(false);
     g.set_sel_lane_a(-1);
     g.set_sel_lane_b(-1);
 }
@@ -238,6 +330,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     g.set_x_names(ModelRc::new(VecModel::from(timeline::X_MENU.iter().map(|r| match r { XRow::Header(h) => (*h).into(), XRow::Item(x) => x.label().into() }).collect::<Vec<slint::SharedString>>())));
     g.set_x_headers(ModelRc::new(VecModel::from(timeline::X_MENU.iter().map(|r| matches!(r, XRow::Header(_))).collect::<Vec<bool>>())));
     g.set_x_index(timeline::X_MENU.iter().position(|r| *r == XRow::Item(XAxis::Time)).unwrap_or(1) as i32);
+    g.set_y_index(timeline::X_MENU.iter().position(|r| *r == XRow::Item(DEFAULT_Y)).unwrap_or(2) as i32);
     g.set_z_names(ModelRc::new(VecModel::from(timeline::Z_MENU.iter().map(|r| match r { ZRow::Header(h) => (*h).into(), ZRow::Item(z) => z.label().into() }).collect::<Vec<slint::SharedString>>())));
     g.set_z_headers(ModelRc::new(VecModel::from(timeline::Z_MENU.iter().map(|r| matches!(r, ZRow::Header(_))).collect::<Vec<bool>>())));
     g.set_bins(BINS as i32);
@@ -247,7 +340,11 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         move |i| {
             LOCAL.with(|l| {
                 let mut l = l.borrow_mut();
-                let key = l.tl.as_ref().and_then(|tl| usize::try_from(i).ok().and_then(|i| tl.z_keys.get(i))).cloned();
+                let key = match l.scatter.as_ref() {
+                    // Scatter has its own legend (images with both values).
+                    Some(sc) => usize::try_from(i).ok().and_then(|i| sc.z_keys.get(i)).cloned(),
+                    None => l.tl.as_ref().and_then(|tl| usize::try_from(i).ok().and_then(|i| tl.z_keys.get(i))).cloned(),
+                };
                 if let Some(key) = key {
                     if let Some(i) = l.hidden.iter().position(|k| *k == key) { l.hidden.remove(i); }
                     else { l.hidden.push(key); }
@@ -405,11 +502,90 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
         let (ctx, weak) = (ctx.clone(), ui.as_weak());
         move |i| {
             let Some(ui) = weak.upgrade() else { return };
-            LOCAL.with(|l| l.borrow_mut().style = Style::from_index(i.max(0) as usize));
-            // Stacked has no lanes to show a box on: drop it.
+            let style = Style::from_index(i.max(0) as usize);
+            let old = LOCAL.with(|l| std::mem::replace(&mut l.borrow_mut().style, style));
             let mut c = ctx.borrow_mut();
-            if Style::from_index(i.max(0) as usize) != Style::Lanes && ui.global::<TimelineState>().get_sel_lane_a() >= 0 { clear_filter(&ui, &mut c); }
+            let g = ui.global::<TimelineState>();
+            // Stacked has no lanes to show a box on: drop it. A Scatter box (X and Y) means nothing on the bars
+            // and a bin range nothing on the bubbles: switching to or from Scatter drops the filter.
+            let scatter_switch = (old == Style::Scatter) != (style == Style::Scatter);
+            if (style != Style::Lanes && g.get_sel_lane_a() >= 0) || (scatter_switch && !g.get_filter_text().is_empty()) { clear_filter(&ui, &mut c); }
+            g.set_scatter_box(false);
             recompute(&ui, &c);
+        }
+    });
+    g.on_set_y({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(y) = timeline::x_from_menu(i.max(0) as usize) else { return };
+            LOCAL.with(|l| l.borrow_mut().y = y);
+            // A box of the old Y axis means nothing on the new one.
+            let mut c = ctx.borrow_mut();
+            if ui.global::<TimelineState>().get_scatter_box() { clear_filter(&ui, &mut c); }
+            recompute(&ui, &c);
+        }
+    });
+    g.on_resized_height({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |height| {
+            if height <= 0.0 { return; }
+            let changed = LOCAL.with(|l| {
+                let mut l = l.borrow_mut();
+                let changed = (l.height - f64::from(height)).abs() > 0.5;
+                l.height = f64::from(height);
+                changed && l.style == Style::Scatter
+            });
+            if !changed { return; }
+            let (Some(ui), Ok(c)) = (weak.upgrade(), ctx.try_borrow()) else { return };
+            recompute(&ui, &c);
+        }
+    });
+    // Scatter: the bubble under the pointer (pixels in the plot, y from the top); -1 = none.
+    g.on_scatter_hover({
+        let weak = ui.as_weak();
+        move |x, y, w, h| {
+            let Some(ui) = weak.upgrade() else { return };
+            let (i, text) = scatter_hover(x, y, w, h);
+            let g = ui.global::<TimelineState>();
+            g.set_hover_bubble(i);
+            g.set_hover_text(text.into());
+        }
+    });
+    // Scatter: a click (a == b) selects the images of the bubble under it (nothing there: clears the filter); a drag
+    // selects every shown image inside the box. Points are fractions of the plot, y from the top.
+    g.on_scatter_select({
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        move |x0, y0, x1, y1, w, h| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctx.borrow_mut();
+            let click = (x1 - x0).abs() * w < 3.0 && (y1 - y0).abs() * h < 3.0;
+            let picked = LOCAL.with(|l| {
+                let l = l.borrow();
+                let sc = l.scatter.as_ref()?;
+                let ids = collection_ids(&c);
+                let caps = captures(&c, &ids);
+                let list = items(&ids, &caps);
+                let zs = z_sources(&c, &ids, &caps);
+                if click {
+                    let b = timeline::bubble_at(&sc.bubbles, sc.max_count, (f64::from(x0 * w), f64::from(y0 * h)), (f64::from(w), f64::from(h)))?;
+                    let b = &sc.bubbles[b];
+                    return Some((timeline::ids_in_bubble(&list, &zs, sc, b), timeline::bubble_label(sc, b)));
+                }
+                let xs = (sc.x.at(f64::from(x0.min(x1))), sc.x.at(f64::from(x0.max(x1))));
+                let ys = (sc.y.at(1.0 - f64::from(y0.max(y1))), sc.y.at(1.0 - f64::from(y0.min(y1))));
+                let label = format!("{} · {}", sc.x.range_text(xs), sc.y.range_text(ys));
+                Some((timeline::ids_in_scatter(&list, &zs, sc, xs, ys, None, &l.hidden), label))
+            });
+            let g = ui.global::<TimelineState>();
+            let Some((ids, label)) = picked else {
+                g.set_scatter_box(false);
+                clear_filter(&ui, &mut c);
+                return;
+            };
+            // The box stays drawn while the gallery is filtered to it (a click: no box, the bubble is the mark).
+            g.set_scatter_box(!click && !ids.is_empty());
+            apply_filter(&ui, &mut c, ids, &label);
         }
     });
     g.on_hover({
@@ -434,14 +610,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 Some((timeline::ids_in_bins(&list, tl, a, b), timeline::range_label(tl, a, b)))
             });
             let Some((ids, label)) = picked else { return };
-            if ids.is_empty() {
-                clear_filter(&ui, &mut c);
-                return;
-            }
-            let text = format!("{} images, {label}", ids.len());
-            c.app.view.ids = Some(ids.into_iter().collect());
-            ui.global::<TimelineState>().set_filter_text(text.into());
-            crate::refresh_gallery(&ui, &mut c);
+            apply_filter(&ui, &mut c, ids, &label);
         }
     });
     // Lanes box: bins a..=b and keys ka..=kb (indices into the legend keys); hidden keys are not drawn, so not picked.
@@ -461,14 +630,7 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
                 Some((timeline::ids_in_box(&list, &zs, tl, bins, keys, &l.hidden), timeline::box_label(tl, bins, keys)))
             });
             let Some((ids, label)) = picked else { return };
-            if ids.is_empty() {
-                clear_filter(&ui, &mut c);
-                return;
-            }
-            let text = format!("{} images, {label}", ids.len());
-            c.app.view.ids = Some(ids.into_iter().collect());
-            ui.global::<TimelineState>().set_filter_text(text.into());
-            crate::refresh_gallery(&ui, &mut c);
+            apply_filter(&ui, &mut c, ids, &label);
         }
     });
     g.on_bin_click({
