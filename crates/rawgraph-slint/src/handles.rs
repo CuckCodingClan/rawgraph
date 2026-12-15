@@ -624,6 +624,17 @@ mod tests {
         assert!(values_for_sample(&other, ImageId(1), None, [0.2, 0.2, 0.2]).is_err());
     }
 
+    #[test]
+    fn the_pick_button_has_a_themed_eyedropper_icon() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let svg = std::fs::read_to_string(root.join("../../assets/icons/eyedropper.svg")).expect("assets/icons/eyedropper.svg");
+        assert!(svg.contains("viewBox=\"0 0 24 24\"") && svg.contains("stroke=\"currentColor\""), "the shared icon grid, tinted");
+        let widgets = std::fs::read_to_string(root.join("ui/widgets.slint")).unwrap();
+        assert!(widgets.contains("eyedropper: @image-url(\"../../../assets/icons/eyedropper.svg\")"), "registered in Icons");
+        let card = std::fs::read_to_string(root.join("ui/node_sections.slint")).unwrap();
+        assert!(card.contains("source: Icons.eyedropper"), "the White Balance card shows it");
+    }
+
     /// Source -> Develop group (Develop -> ... -> Lens Correction); returns the graph, the group and its members.
     fn develop_group() -> (Graph, NodeId, Vec<NodeId>) {
         let mut g = Graph::new();
