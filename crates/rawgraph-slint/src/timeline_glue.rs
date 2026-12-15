@@ -106,15 +106,23 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     let n_bins = timeline::adaptive_bin_count(&list, x, width);
     let steps = [0.0, 1.0, 10.0, 60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 86400.0, 604800.0, 2592000.0];
     let fixed = if x == XAxis::Time { steps.get(aggregation).copied().filter(|s| *s > 0.0) } else { None };
-    let adjusted = if x != XAxis::Time { match aggregation { 1 => n_bins * 2, 2 => n_bins, 3 => (n_bins / 2).max(1), _ => n_bins } } else { n_bins };
     let zs = z_sources(c, &ids, &caps);
     // The overview spans the whole collection; a zoom left over from an earlier collection or zoom step must stay
     // inside it, so the chart never shows empty time before the first or after the last image (#94).
     let overview = timeline::bins(&list, x, ZAxis::None, n_bins);
     let view = view.and_then(|v| timeline::clamp_view((overview.t0, overview.t1), v));
     LOCAL.with(|l| l.borrow_mut().view = view);
-    let tl = timeline::bins_z(&list, &zs, x, z, adjusted, view, fixed);
+    // Auto (#154): the finest nice step whose bars are at least MIN_BAR_PX wide in the visible range at this plot
+    // width, not counting gaps that compression hides; recomputed on every zoom, pan and resize. The value axes'
+    // Fine / Medium / Coarse use the same rule with other bar widths.
+    let min_px = if x == XAxis::Time { (aggregation == 0).then_some(timeline::MIN_BAR_PX) } else { timeline::value_bin_px(aggregation) };
+    let auto = min_px.and_then(|px| timeline::auto_step(x, &overview.times, view.unwrap_or((overview.t0, overview.t1)), threshold(&g), width, px));
+    let tl = timeline::bins_z(&list, &zs, x, z, n_bins, view, fixed.or(auto));
     let mut names: Vec<String> = if x == XAxis::Time { TIME_BINS.iter().map(|s| s.to_string()).collect() } else { VALUE_BINS.iter().map(|s| s.to_string()).collect() };
+    // Auto on the time axis names the step it picked ("Auto (5 min)").
+    if let (Some(step), true) = (auto, x == XAxis::Time && aggregation == 0) {
+        names[0] = format!("Auto ({})", timeline::gap_duration(step));
+    }
     if let (Some(requested), Some(bin)) = (fixed, tl.bins.first()) {
         let actual = bin.hi - bin.lo;
         if actual > requested * 1.001 { names[aggregation] = format!("{} (limited to {})", names[aggregation], timeline::gap_duration(actual)); }

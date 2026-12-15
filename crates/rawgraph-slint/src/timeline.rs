@@ -677,6 +677,43 @@ pub fn bounded_step(step: f64, span: f64) -> f64 {
     if step.is_finite() && step >= least { step } else { least }
 }
 
+/// Narrowest bar the Auto bin size draws, in pixels (#154): Auto picks the FINEST nice step whose bars are at least
+/// this wide at the current zoom and plot width.
+pub const MIN_BAR_PX: f64 = 3.0;
+
+/// Narrowest bar of the value axes' bin choices (index into `VALUE_BINS`: Auto = [`MIN_BAR_PX`], Fine, Medium,
+/// Coarse). `None` past the end.
+pub fn value_bin_px(choice: usize) -> Option<f64> {
+    [MIN_BAR_PX, 1.5, 6.0, 12.0].get(choice).copied()
+}
+
+/// The Auto bin step (transformed axis units) for the visible `range` on a plot `width_px` wide: the finest step of
+/// the axis' ladder (`bin_step`) whose bar is at least `min_px` wide. With gap compression (`threshold_s`,
+/// time axis only) the hidden gaps (consecutive `times`, sorted, longer than the threshold) do not count: the shown
+/// time shares the plot minus the gap bands, so a few shoots months apart still get fine bars. `None` for an empty
+/// or degenerate range (the caller falls back to a bin count).
+pub fn auto_step(x: XAxis, times: &[f64], range: (f64, f64), threshold_s: Option<f64>, width_px: f64, min_px: f64) -> Option<f64> {
+    let (lo, hi) = range;
+    let full = hi - lo;
+    if !full.is_finite() || full <= 1e-9 || !width_px.is_finite() || width_px <= 0.0 || !min_px.is_finite() || min_px <= 0.0 {
+        return None;
+    }
+    let mut shown = full;
+    let mut gaps = 0usize;
+    if let (Some(threshold), XAxis::Time) = (threshold_s.filter(|t| t.is_finite() && *t > 0.0), x) {
+        for pair in times.windows(2) {
+            let (a, b) = (pair[0].max(lo), pair[1].min(hi));
+            if b - a > threshold {
+                shown -= b - a;
+                gaps += 1;
+            }
+        }
+    }
+    let shown = shown.max(full / MAX_BINS as f64);
+    let width = (width_px - gaps as f64 * GAP_PX).max(width_px * (1.0 - GAP_MAX_SHARE)).max(1.0);
+    Some(bounded_step(bin_step(x, shown * min_px / width), full))
+}
+
 pub fn bins_with_step(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>, fixed: Option<f64>) -> Timeline {
     bins_z(items, &[], x, z, n_bins, view, fixed)
 }
@@ -1211,10 +1248,17 @@ fn thin(mut v: Vec<f64>) -> Vec<f64> {
     v
 }
 
+/// Bin steps of the time axis (seconds), finest first: nice clock and calendar units, at most 3.5x apart (#154).
+pub const TIME_LADDER: [f64; 24] = [
+    1.0, 2.0, 5.0, 10.0, 15.0, 30.0,
+    60.0, 120.0, 300.0, 600.0, 900.0, 1800.0,
+    3600.0, 7200.0, 10800.0, 21600.0, 43200.0,
+    86400.0, 172_800.0, 604_800.0, 1_209_600.0, 2_592_000.0, 7_776_000.0, 31_536_000.0,
+];
+
 fn bin_step(x: XAxis, raw: f64) -> f64 {
     if x == XAxis::Time {
-        const STEPS: [f64; 17] = [1.0, 10.0, 60.0, 120.0, 300.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
-        STEPS.iter().copied().find(|step| *step >= raw).unwrap_or_else(|| nice_step(raw))
+        TIME_LADDER.iter().copied().find(|step| *step >= raw * (1.0 - 1e-9)).unwrap_or_else(|| nice_step(raw))
     } else if x.is_integer() {
         nice_step(raw).max(1.0)
     } else if x == XAxis::Hue {
@@ -1236,7 +1280,8 @@ fn integer_ticks(lo: f64, hi: f64) -> Vec<f64> {
 
 fn nice_step(raw: f64) -> f64 {
     let mag = 10f64.powf(raw.log10().floor());
-    let r = raw / mag;
+    // A small tolerance, so a value that IS a nice step (0.2 = 2.0000000000000004 * 0.1) stays that step.
+    let r = raw / mag * (1.0 - 1e-9);
     let m = if r <= 1.0 {
         1.0
     } else if r <= 2.0 {
@@ -1668,6 +1713,71 @@ mod tests {
         assert!(adaptive_bin_count(&items, XAxis::Time, 80.0) <= 27);
         assert!(adaptive_bin_count(&items, XAxis::Time, 800.0) <= 267);
         assert!(adaptive_bin_count(&items, XAxis::Time, 800.0) > adaptive_bin_count(&items, XAxis::Time, 80.0));
+    }
+
+    #[test]
+    fn time_ladder_has_the_fine_steps_and_no_big_jumps() {
+        for s in [2.0, 5.0, 30.0, 120.0, 600.0] {
+            assert!(TIME_LADDER.contains(&s), "{s}");
+        }
+        for w in TIME_LADDER.windows(2) {
+            assert!(w[1] > w[0] && w[1] / w[0] <= 3.5, "{w:?}");
+        }
+        // A step that is on the ladder stays that step; anything between goes up to the next rung.
+        assert_eq!(bin_step(XAxis::Time, 600.0), 600.0);
+        assert_eq!(bin_step(XAxis::Time, 601.0), 900.0);
+        assert_eq!(bin_step(XAxis::Time, 1.5), 2.0);
+        assert_eq!(nice_step(0.2), 0.2);
+    }
+
+    #[test]
+    fn auto_step_is_the_finest_step_with_bars_of_at_least_three_px() {
+        // A 10 h shoot on 800 px: 3 px per bar = 135 s at least, so 5 min (120 bins of 6.7 px).
+        let range = (0.0, 36_000.0);
+        let step = auto_step(XAxis::Time, &[], range, None, 800.0, MIN_BAR_PX).unwrap();
+        assert_eq!(step, 300.0);
+        let bins = (range.1 - range.0) / step;
+        assert!((100.0..=270.0).contains(&bins), "{bins} bins");
+        // The finest: the next finer rung would make bars narrower than 3 px.
+        let finer = TIME_LADDER[TIME_LADDER.iter().position(|s| *s == step).unwrap() - 1];
+        assert!(800.0 / (36_000.0 / finer) < MIN_BAR_PX);
+        assert!(800.0 / bins >= MIN_BAR_PX);
+        // Zooming in (a smaller range) gives a finer step; a narrower plot a coarser one.
+        assert!(auto_step(XAxis::Time, &[], (0.0, 3600.0), None, 800.0, MIN_BAR_PX).unwrap() < step);
+        assert!(auto_step(XAxis::Time, &[], range, None, 200.0, MIN_BAR_PX).unwrap() > step);
+        // Every width / range: bars at least 3 px wide (up to MAX_BINS), at most one rung coarser than needed.
+        for width in [120.0, 333.0, 800.0, 1920.0] {
+            for span in [60.0, 5000.0, 86_400.0, 40.0 * 86_400.0, 3.0e7] {
+                let s = auto_step(XAxis::Time, &[], (0.0, span), None, width, MIN_BAR_PX).unwrap();
+                assert!(width / (span / s) >= MIN_BAR_PX * (1.0 - 1e-6), "w {width} span {span} step {s}");
+                if let Some(i) = TIME_LADDER.iter().position(|r| *r == s).filter(|i| *i > 0) {
+                    assert!(width / (span / TIME_LADDER[i - 1]) < MIN_BAR_PX, "w {width} span {span}: {} is fine enough", TIME_LADDER[i - 1]);
+                }
+            }
+        }
+        assert_eq!(auto_step(XAxis::Time, &[], (5.0, 5.0), None, 800.0, MIN_BAR_PX), None);
+        assert_eq!(auto_step(XAxis::Time, &[], range, None, 0.0, MIN_BAR_PX), None);
+    }
+
+    #[test]
+    fn auto_step_ignores_gaps_that_compression_hides() {
+        // Two 2 h shoots 60 days apart: without compression the bins are hours long, with it minutes.
+        let day = 86_400.0;
+        let times: Vec<f64> = (0..=24).map(|i| f64::from(i) * 300.0).chain((0..=24).map(|i| 60.0 * day + f64::from(i) * 300.0)).collect();
+        let range = (0.0, 60.0 * day + 7200.0);
+        let plain = auto_step(XAxis::Time, &times, range, None, 800.0, MIN_BAR_PX).unwrap();
+        let compressed = auto_step(XAxis::Time, &times, range, Some(3600.0), 800.0, MIN_BAR_PX).unwrap();
+        assert!(plain >= 3.0 * 3600.0, "{plain}");
+        assert!(compressed <= 120.0, "{compressed}");
+        // Value axes have no gaps: the threshold changes nothing.
+        let iso = auto_step(XAxis::Brightness, &[0.0, 90.0], (0.0, 100.0), Some(1.0), 800.0, MIN_BAR_PX).unwrap();
+        assert_eq!(iso, auto_step(XAxis::Brightness, &[0.0, 90.0], (0.0, 100.0), None, 800.0, MIN_BAR_PX).unwrap());
+        assert_eq!(iso, 0.5);
+        // Fine is finer than Auto, Coarse coarser.
+        let fine = auto_step(XAxis::Brightness, &[], (0.0, 100.0), None, 800.0, value_bin_px(1).unwrap()).unwrap();
+        let coarse = auto_step(XAxis::Brightness, &[], (0.0, 100.0), None, 800.0, value_bin_px(3).unwrap()).unwrap();
+        assert!(fine < iso && coarse > iso);
+        assert_eq!(value_bin_px(4), None);
     }
 
     #[test]
