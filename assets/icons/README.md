@@ -36,3 +36,4 @@ Lift / Gamma / Gain headings, gradient bars). They depend on parameter values.
 - The pin/unpin pair is two files; `unpin.svg` is `pin.svg` plus a slash.
 - `wb-*.svg` (as-shot, daylight, cloudy, shade, tungsten, fluorescent, flash, custom) are the modes of the
   White Balance icon row in the Controls.
+- `eyedropper.svg` is the White Balance **Pick** button (Pick neutral).
