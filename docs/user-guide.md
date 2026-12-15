@@ -137,7 +137,7 @@ With a Metadata node, JPEG, PNG, WebP, TIFF and AVIF exports carry the source’
 
 JPEG and TIFF carry the source’s IPTC datasets as well as XMP. PNG, WebP and AVIF carry IPTC in XMP, using standard properties where available. Embedded XMP takes precedence over a neighbouring `.xmp` sidecar. Unedited fields are retained; Camera Raw develop settings and XMP copies of source dimensions and orientation are dropped because they no longer describe the exported pixels. If an XMP packet exceeds JPEG’s single-segment limit, the export warns and drops the largest non-essential properties first.
 
-HEIC still uses its existing limited EXIF writer. Without a Metadata node, exports keep their previous metadata and keyword behaviour (GPS off by default). Projects saved before the Metadata node was introduced get one in front of an Export that had non-default metadata settings; defaults get none.
+HEIC still uses its existing limited EXIF writer. The Export node has no metadata settings of its own: whatever reaches it is written (without a Metadata node: camera, exposure, date, GPS, author, software, description and keywords). To leave something out, put a Metadata node in front of the Export and exclude it. Older projects are converted so their files do not change: an Export that left fields out (GPS was off by default) gets a Metadata node in front of it that excludes the same fields, and the load note names them. Exports that already had a Metadata node upstream are left as they are.
 
 ### Capture time and camera sync
 
@@ -162,12 +162,26 @@ Every change is one undo step. Syncs belong to the node and, in Individual mode,
 Viewing an Export node automatically shows the result of the node's codec, using the node's settings, on the render worker. It writes no files. The preview can use a reduced-resolution image, so compression artifacts may differ from a full-resolution export.
 
 - **Encode and decode again:** JPEG, PNG and TIFF 8-bit, WebP (lossy shows compression artifacts; lossless shows only the 8-bit quantisation), and HEIC through the system decoder (see HEIC export).
-- **Lossless, shown unchanged with a note:** PNG and TIFF 16-bit (16-bit quantisation is not visible), PNG 16-bit data map (shown as stored, without display transform) and EXR.
+- **Lossless, shown unchanged with a note:** PNG and TIFF 16-bit, TIFF 32-bit float (the quantisation is not visible), Raw values (shown as stored, without display transform) and EXR.
 - **AVIF:** this build has no AVIF decoder, so the picture is shown before encoding, with the note "No preview for AVIF".
 - **HEIC without an encoder:** the picture is shown before encoding, with the reason.
 - **XMP** has no image output.
 
-For PNG and TIFF, select 8 or 16 bits per channel separately from the format.
+### Format, bit depth and size
+
+**Format** has one entry per file format: JPEG, PNG, TIFF, EXR, AVIF, WebP, HEIC and Adobe XMP sidecar. **Bit depth** appears under it for the formats that have more than one; each format remembers its own choice:
+
+| Format | Bit depth |
+|---|---|
+| PNG | 8-bit, 16-bit |
+| TIFF | 8-bit, 16-bit, 32-bit float |
+| AVIF | 8-bit, 10-bit |
+| EXR | 16-bit half float, 32-bit float (default) |
+| JPEG, WebP, HEIC | 8-bit only |
+
+TIFF 32-bit float stores the display-referred values in the output colour space as floats, unclamped. AVIF 10-bit encodes the picture from 16-bit samples, so smooth gradients keep more steps than 8-bit (the 8-bit file is also stored as 10-bit AV1, but from 8-bit samples). 12-bit AVIF and 10-bit HEIC are not offered: the AVIF encoder writes at most 10 bits and the Windows HEIF encoder accepts 8-bit only.
+
+**Allow enlarging** sits right under the size rows (it appears for every Size except Original).
 
 ## WebP export
 
@@ -184,12 +198,16 @@ The Export node and Quick Export check this when they open (a trial encode on a 
 
 ## Data-map export
 
-Choose **PNG 16-bit data map** on an Export node for RGB normal maps or other
-encoded data. RGB values reaching the node are clamped to 0–1 and rounded to
-16-bit directly, without display transform, colour-space conversion, or ICC
-profile or EXIF metadata. Alpha is discarded. Use Original size: resizing averages values and
-does not renormalize normals. This does not undo transforms applied upstream.
-The normal PNG 16-bit option and photo export defaults remain colour-managed.
+Switch on **Raw values (no colour conversion)** on an Export node set to PNG,
+TIFF or EXR for RGB normal maps or other encoded data. The values reaching the
+node are written directly at the chosen bit depth, without display transform,
+colour-space conversion, ICC profile or metadata: 8-bit and 16-bit clamp to 0–1
+and round, TIFF 32-bit float and EXR keep them as they are (EXR then carries no
+ACEScg chromaticities). Alpha is discarded except in EXR. Use Original size:
+resizing averages values and does not renormalize normals. This does not undo
+transforms applied upstream. Without Raw values the formats stay colour-managed.
+Projects that used the old "PNG 16-bit data map" format open as PNG, 16-bit,
+Raw values.
 
 ## Adobe XMP sidecars
 
@@ -559,7 +577,7 @@ Choose **Adobe XMP** in an Export node to write ratings and colour labels for th
 
 ## Depth Map and Normal Map
 
-**Depth Map** outputs a grayscale relative-depth image (black near, white far; opaque alpha). It runs a bundled CPU model inside RawGraph. The first evaluation downloads the model (about 99 MB, checked by SHA-256) into the application data folder and shows the progress in the status bar; if the download is blocked, the node reports the error and the manual alternative. Later runs need no network. Details: [Depth Map](depth-estimate.md). **Normal Map** defaults to **Model**, estimating camera-facing surface directions with MoGe-2 ViT-B on the CPU. Its separate 419 MB model is downloaded and checksum-verified on first use, with progress and errors in the status bar; Detail trades speed for accuracy. **From height** retains the luminance-as-height method and its Strength, Smoothing and Flip Y controls. Switching an existing Normal Map to From height restores its earlier behaviour. If you want near depth to represent higher terrain, invert luminance before the Normal Map. For predictable numeric heights from Generator, choose Data output. Export via **PNG 16-bit data map** at Original size to preserve the encoded channels without photo color transforms.
+**Depth Map** outputs a grayscale relative-depth image (black near, white far; opaque alpha). It runs a bundled CPU model inside RawGraph. The first evaluation downloads the model (about 99 MB, checked by SHA-256) into the application data folder and shows the progress in the status bar; if the download is blocked, the node reports the error and the manual alternative. Later runs need no network. Details: [Depth Map](depth-estimate.md). **Normal Map** defaults to **Model**, estimating camera-facing surface directions with MoGe-2 ViT-B on the CPU. Its separate 419 MB model is downloaded and checksum-verified on first use, with progress and errors in the status bar; Detail trades speed for accuracy. **From height** retains the luminance-as-height method and its Strength, Smoothing and Flip Y controls. Switching an existing Normal Map to From height restores its earlier behaviour. If you want near depth to represent higher terrain, invert luminance before the Normal Map. For predictable numeric heights from Generator, choose Data output. Export via **PNG** with **Bit depth 16-bit** and **Raw values** at Original size to preserve the encoded channels without photo color transforms.
 
 ## AI Mask
 

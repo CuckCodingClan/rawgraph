@@ -640,7 +640,7 @@ An Export applies the edits of every Metadata node upstream of it, nearest to th
 
 ### Export (`Export`)
 
-Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`, and with a loaded caption sheet `{sheet_name}`, `{caption}`, `{no:03}`; an image without a sheet row fails on its own). Controls groups PNG and TIFF by format with a separate 8/16-bit selector; the table lists their underlying stored choices. PNG 16-bit data map bypasses photo colour transforms. Viewing the node shows what the codec does to the picture, without writing a file: JPEG, PNG/TIFF 8-bit, WebP and HEIC (system decoder) are encoded and decoded again; PNG/TIFF 16-bit, the data map and EXR are lossless and shown unchanged with a note; AVIF has no decoder in this build and says so. XMP is metadata-only. HEIC (stored choice 10, appended) is written through the operating system's encoder (Windows with the HEVC Video Extensions; elsewhere unavailable) and is greyed out with the reason when missing. WebP embeds the ICC profile of the output space.
+Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`, and with a loaded caption sheet `{sheet_name}`, `{caption}`, `{no:03}`; an image without a sheet row fails on its own). Controls order: Format, Bit depth (only the current format's, none for JPEG / WebP / HEIC / XMP), Raw values (PNG, TIFF, EXR), Quality, WebP lossless, Size, the size rows, Allow enlarging, Colour space, Embed colour profile, If the file exists. Each format keeps its own Bit depth choice. Raw values writes the stored values without display transform, colour conversion, profile or metadata. Metadata is not an Export setting: a Metadata Edit node in front of the Export decides what is written. Viewing the node shows what the codec does to the picture, without writing a file: JPEG, PNG/TIFF 8-bit, WebP and HEIC (system decoder) are encoded and decoded again; PNG/TIFF 16-bit, TIFF 32-bit float, Raw values and EXR are lossless and shown unchanged with a note; AVIF has no decoder in this build and says so. XMP is metadata-only. HEIC is written through the operating system's encoder (Windows with the HEVC Video Extensions; elsewhere unavailable) and is greyed out with the reason when missing. WebP embeds the ICC profile of the output space. Graph format 11 / sub-graph 10 converted the old 11-entry format list (`PNG 16-bit`, `TIFF 16-bit`, `PNG 16-bit data map`, ...) and removed the `meta_*` switches (see `migrate/export_formats.rs`, `migrate/export_meta.rs`).
 
 - **Inputs:** Images: Images (required)
 - **Outputs:** None
@@ -648,22 +648,17 @@ Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`
 
 | Setting | Key | Default | Range or choices |
 | --- | --- | --- | --- |
-| Format | `format` | JPEG | JPEG / PNG / PNG 16-bit / TIFF / TIFF 16-bit / EXR / AVIF / Adobe XMP sidecar / PNG 16-bit data map / WebP / HEIC |
+| Format | `format` | JPEG | JPEG / PNG / TIFF / EXR / AVIF / WebP / HEIC / Adobe XMP sidecar |
+| Bit depth (PNG) | `png_depth` | 8-bit | 8-bit / 16-bit |
+| Bit depth (TIFF) | `tiff_depth` | 8-bit | 8-bit / 16-bit / 32-bit float |
+| Bit depth (AVIF) | `avif_depth` | 8-bit | 8-bit / 10-bit |
+| Bit depth (EXR) | `exr_depth` | 32-bit float | 16-bit half float / 32-bit float |
+| Raw values (no colour conversion) | `raw_values` | Off | Off / On (PNG, TIFF, EXR) |
 | Quality | `quality` | 92 | 1 to 100 (JPEG, AVIF, HEIC, lossy WebP) |
 | WebP lossless | `webp_lossless` | Off | Off / On |
 | Size | `size` | Original | Original / Long edge / Percent / Short edge / Width / Height / Fit inside / Megapixels (the first three keep their stored index) |
 | Long edge | `long_edge` | 2048 | 16 to 65535 px (log scale); used by Long edge |
 | Percent | `percent` | 100 | 1 to 1000 % (log scale); used by Percent |
-| Colour space | `color_space` | sRGB | sRGB / Display P3 / Adobe RGB (1998) / Rec. 2020 |
-| Embed colour profile | `profile` | On | Off / On |
-| If the file exists | `collision` | Skip | Skip / Overwrite / Rename |
-| Camera data | `meta_camera` | On | Off / On |
-| Exposure data | `meta_exposure` | On | Off / On |
-| Date | `meta_date` | On | Off / On |
-| GPS location | `meta_gps` | Off | Off / On |
-| Author | `meta_author` | On | Off / On |
-| Software | `meta_software` | On | Off / On |
-| Keywords | `meta_keywords` | On | Off / On |
 | Short edge | `short_edge` | 2048 | 16 to 65535 px (log scale); used by Short edge |
 | Width | `width` | 3000 | 16 to 65535 px (log scale); used by Width |
 | Height | `height` | 2000 | 16 to 65535 px (log scale); used by Height |
@@ -671,10 +666,13 @@ Structured fields: output folder, filename template (`{name}`, `{index}`, `{id}`
 | Max height | `fit_height` | 2160 | 16 to 65535 px (log scale); Fit inside box |
 | Megapixels | `megapixels` | 12 | 0.01 to 500 MP (log scale); used by Megapixels |
 | Allow enlarging | `enlarge` | Off | Off / On |
+| Colour space | `color_space` | sRGB | sRGB / Display P3 / Adobe RGB (1998) / Rec. 2020 |
+| Embed colour profile | `profile` | On | Off / On |
+| If the file exists | `collision` | Skip | Skip / Overwrite / Rename |
 
 Size rules keep the aspect ratio. Long edge, Short edge, Width and Height make that edge exactly the given size; Fit inside is the largest size within the Max width x Max height box; Megapixels scales so width x height is about the given millions of pixels; Percent scales both edges. With Allow enlarging off, no rule makes the picture larger than the rendered image (a larger target keeps the original size); on, the picture is enlarged with bilinear interpolation. The written image never exceeds 500 megapixels: a larger target is reduced proportionally and the item reports a warning. The live Export preview applies the same rule to the viewer picture, never beyond 16 megapixels; a larger target is shown at the viewer size with the note "Preview shown at screen size; the export is W x H".
 
-**Keywords in exports.** With the Keywords switch on, the keywords of an image are written into rendered files as an XMP packet: `dc:subject` (flat: the last level of every keyword) and `lr:hierarchicalSubject` (`Parent|Child` paths of the keywords that have levels), the same fields Lightroom writes. Where: JPEG (APP1 `http://ns.adobe.com/xap/1.0/`, after the Exif segment, shortened to fit 65,000 bytes when a list is huge), PNG (uncompressed `iTXt` chunk `XML:com.adobe.xmp` before the pixel data), TIFF 8 and 16 bit (tag 700), WebP lossy and lossless (`XMP ` chunk and the XMP flag of the `VP8X` header). **Not written:** AVIF (the container writer has no XMP item), EXR, PNG 16-bit data map; HEIC is not implemented. An image without keywords gets no packet; with every metadata switch off (including Keywords) and no description the file has no metadata block at all. For Adobe XMP sidecars the switch decides whether the sidecar carries the keywords. File names: the template token `{keywords}` is the last level of every keyword joined with `-`, with characters that are not allowed in file names replaced by `_`, at most 80 characters (`untagged` for an image without keywords or when the text leaves no usable name, e.g. only dots or a reserved device name such as `CON`). A JPEG XMP segment is limited to about 65,000 bytes: keywords that do not fit are dropped from the end of the sorted list and reported as "N keywords not embedded (JPEG XMP limit)". HEIC exports carry no keywords yet.
+**Keywords in exports.** The keywords of an image are written into rendered files as an XMP packet (a Metadata Edit node in front of the Export can exclude them): `dc:subject` (flat: the last level of every keyword) and `lr:hierarchicalSubject` (`Parent|Child` paths of the keywords that have levels), the same fields Lightroom writes. Where: JPEG (APP1 `http://ns.adobe.com/xap/1.0/`, after the Exif segment, shortened to fit 65,000 bytes when a list is huge), PNG (uncompressed `iTXt` chunk `XML:com.adobe.xmp` before the pixel data), TIFF 8 and 16 bit (tag 700), WebP lossy and lossless (`XMP ` chunk and the XMP flag of the `VP8X` header). **Not written:** AVIF (the container writer has no XMP item), EXR, Raw values; HEIC is not implemented. An image without keywords gets no packet. File names: the template token `{keywords}` is the last level of every keyword joined with `-`, with characters that are not allowed in file names replaced by `_`, at most 80 characters (`untagged` for an image without keywords or when the text leaves no usable name, e.g. only dots or a reserved device name such as `CON`). A JPEG XMP segment is limited to about 65,000 bytes: keywords that do not fit are dropped from the end of the sorted list and reported as "N keywords not embedded (JPEG XMP limit)". HEIC exports carry no keywords yet.
 
 ## Tone
 
