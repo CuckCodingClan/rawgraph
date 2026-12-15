@@ -37,25 +37,25 @@ pub fn apply_gallery_and_metadata(ui: &MainWindow, c: &mut Ctx, prefs: &UiPrefs)
 /// The Timeline's options. Call after `timeline_glue::install` (it sets the pickers to their defaults).
 pub fn apply_timeline(ui: &MainWindow, t: &TimelinePrefs) {
     let t = t.sanitized();
-    let (x, z, style, bin) = (t.x_axis(), t.z_axis(), t.style(), t.bin_index());
-    timeline_glue::set_view_options(x, z, style, bin);
+    let v = t.view();
+    timeline_glue::set_view_options(v);
     let g = ui.global::<TimelineState>();
     g.set_compress(t.compress);
     g.set_compress_threshold(t.threshold() as f32);
     g.set_threshold_label(timeline::fmt_threshold(t.threshold()).into());
     // The pickers count menu rows (with section headers); every axis has exactly one row.
-    g.set_x_index(timeline::X_MENU.iter().position(|r| *r == XRow::Item(x)).unwrap_or(1) as i32);
-    g.set_z_index(timeline::Z_MENU.iter().position(|r| *r == ZRow::Item(z)).unwrap_or(0) as i32);
-    g.set_style(ui_prefs::style_index(style));
-    g.set_bin_index(bin as i32);
+    g.set_x_index(timeline::X_MENU.iter().position(|r| *r == XRow::Item(v.x)).unwrap_or(1) as i32);
+    g.set_y_index(timeline::X_MENU.iter().position(|r| *r == XRow::Item(v.y)).unwrap_or(1) as i32);
+    g.set_z_index(timeline::Z_MENU.iter().position(|r| *r == ZRow::Item(v.z)).unwrap_or(0) as i32);
+    g.set_style(ui_prefs::style_index(v.style));
+    g.set_bin_index(v.bin as i32);
 }
 
 /// The options as the window shows them now.
 fn current(ui: &MainWindow, c: &Ctx) -> UiPrefs {
     let g = ui.global::<TimelineState>();
-    let (x, z, style, bin) = timeline_glue::view_options();
     UiPrefs {
-        timeline: TimelinePrefs::of(x, z, style, bin, g.get_compress(), f64::from(g.get_compress_threshold())),
+        timeline: TimelinePrefs::of(timeline_glue::view_options(), g.get_compress(), f64::from(g.get_compress_threshold())),
         gallery: GalleryPrefs::of(&c.app.view),
         metadata: MetadataPrefs { show_all: c.panels.meta.show_all, include_raw: c.panels.meta.include_raw },
         viewer: ViewerPrefs { mask_overlay: overlay::mask_enabled() },

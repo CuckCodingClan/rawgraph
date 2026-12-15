@@ -29,13 +29,50 @@ fn flat(view: View) -> Interaction {
 const ID: View = View { pan: [0.0, 0.0], zoom: 1.0 };
 
 #[test]
-fn fit_centres_small_graphs_and_magnifies_up_to_the_cap() {
+fn fit_centres_small_graphs_at_the_cap_without_magnifying() {
     let canvas = [800.0, 300.0];
     let small = View::fit(Some(([0.0, 0.0], [100.0, 50.0])), canvas);
     assert!(near(small.zoom, FIT_MAX_ZOOM));
     let (a, b) = (small.to_screen([0.0, 0.0]), small.to_screen([100.0, 50.0]));
     assert!(near((a[0] + b[0]) / 2.0, 400.0) && near((a[1] + b[1]) / 2.0, 150.0));
     assert_eq!(View::fit(None, canvas), View::default());
+}
+
+#[test]
+fn fit_never_magnifies_above_100_percent() {
+    // #155: the initial view is static-ish: fitted, but a small graph is not blown up.
+    assert!(near(FIT_MAX_ZOOM, 1.0));
+    let canvases = [[400.0, 300.0], [800.0, 300.0], [1600.0, 900.0], [3840.0, 2000.0]];
+    let sizes = [[1.0, 1.0], [100.0, 50.0], [196.0, 70.0], [500.0, 300.0], [1200.0, 800.0], [5000.0, 3000.0]];
+    for canvas in canvases {
+        for size in sizes {
+            let v = View::fit(Some(([10.0, 20.0], [10.0 + size[0], 20.0 + size[1]])), canvas);
+            assert!(v.zoom <= 1.0 + 1e-6, "zoom {} for {size:?} in {canvas:?}", v.zoom);
+            assert!(v.zoom >= FIT_MIN_ZOOM - 1e-6, "zoom {} for {size:?} in {canvas:?}", v.zoom);
+        }
+    }
+}
+
+#[test]
+fn a_small_graph_opens_centred_at_100_percent() {
+    let canvas = [1600.0, 900.0];
+    let (min, max) = ([-50.0, 40.0], [446.0, 120.0]);
+    let v = View::fit(Some((min, max)), canvas);
+    assert!(near(v.zoom, 1.0), "not magnified: {}", v.zoom);
+    let (a, b) = (v.to_screen(min), v.to_screen(max));
+    assert!(near(b[0] - a[0], max[0] - min[0]), "one graph unit is one pixel");
+    assert!(near((a[0] + b[0]) / 2.0, canvas[0] / 2.0) && near((a[1] + b[1]) / 2.0, canvas[1] / 2.0), "centred");
+}
+
+#[test]
+fn a_big_graph_still_stops_at_the_readable_zoom() {
+    let canvas = [1200.0, 700.0];
+    let v = View::fit(Some(([0.0, 0.0], [8000.0, 4000.0])), canvas);
+    assert!(near(v.zoom, FIT_MIN_ZOOM));
+    assert!(near2(v.to_screen([0.0, 0.0]), [FIT_MARGIN, FIT_MARGIN]), "starts at the top-left margin");
+    // In between: shrunk to fit, below 100 %.
+    let mid = View::fit(Some(([0.0, 0.0], [1400.0, 500.0])), canvas);
+    assert!(mid.zoom < 1.0 && mid.zoom > FIT_MIN_ZOOM);
 }
 
 #[test]

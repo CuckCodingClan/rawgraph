@@ -637,7 +637,8 @@ pub fn go_to_depth(ui: &MainWindow, c: &mut Ctx, depth: usize) {
     }
 }
 
-/// Fit all into the panel (button, group open, project open).
+/// Fit all into the panel (button, group open, project open). Same cap as the initial view: never above 100 %
+/// ([`crate::graph_view::FIT_MAX_ZOOM`], #155); zoom in further with Ctrl+scroll.
 pub fn fit_now(ui: &MainWindow, c: &mut Ctx) {
     let (geo, canvas) = (c.graph.geo.clone(), c.graph.canvas);
     if canvas[0] > 0.0 && canvas[1] > 0.0 {

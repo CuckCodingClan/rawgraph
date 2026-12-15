@@ -24,29 +24,46 @@ export global TitleState {
     in-out property <bool> peek;
 }
 
-// Icon-only panel toggle with a tooltip (shown after a short hover).
+// Panel toggle (#155): a 20 px icon in a 34 x 28 px button; with `labelled` the panel name follows the icon
+// (wide windows, see TitleBar.toggle-labels). Icon-only buttons show the name as a tooltip after a short hover.
 component BarToggle inherits Rectangle {
     in property <string> tip;
     in property <image> icon;
     in property <bool> on;
+    in property <bool> labelled;
     callback clicked;
     property <bool> tip-on;
-    width: 30px;
+    property <length> icon-size: 20px;
+    property <length> pad: 7px;
+    width: root.labelled ? root.pad + root.icon-size + 6px + label.preferred-width + root.pad + 3px : 34px;
+    accessible-role: button;
+    accessible-label: root.tip;
     Rectangle {
-        x: 0px;
-        y: 4px;
-        width: parent.width;
-        height: parent.height - 8px;
+        x: 1px;
+        y: 2px;
+        width: parent.width - 2px;
+        height: parent.height - 4px;
         border-radius: Theme.radius-s;
         background: root.on ? Theme.accent.with-alpha(0.12) : ta.has-hover ? Theme.hover : transparent;
     }
     RgIcon {
         source: root.icon;
-        width: 14px;
-        height: 14px;
-        x: (root.width - self.width) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
+        x: root.labelled ? root.pad : (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        tint: root.on ? Theme.accent : ta.has-hover ? Theme.text : #6b7080;
+        tint: root.on ? Theme.accent : ta.has-hover ? Theme.text : #8a8f9e;
+    }
+    label := Text {
+        visible: root.labelled;
+        x: root.pad + root.icon-size + 6px;
+        y: 0px;
+        width: self.preferred-width;
+        height: root.height;
+        text: root.tip;
+        color: root.on ? Theme.accent : ta.has-hover ? Theme.text : Theme.dim;
+        font-size: Theme.font-s;
+        vertical-alignment: center;
     }
     // Active underline
     Rectangle { y: root.height - 3px; x: Theme.s2; width: root.width - 2 * Theme.s2; height: 2px; background: Theme.accent; visible: root.on; }
@@ -55,7 +72,7 @@ component BarToggle inherits Rectangle {
         changed has-hover => { if (!self.has-hover) { root.tip-on = false; } }
     }
     Timer {
-        running: ta.has-hover && !root.tip-on;
+        running: ta.has-hover && !root.tip-on && !root.labelled;
         interval: 600ms;
         triggered => { root.tip-on = true; }
     }
@@ -135,6 +152,11 @@ export component TitleBar inherits Rectangle {
     callback feed-menu();
     callback feed-select(string);
     callback feed-close();
+    // Panel toggles show their names next to the icons from this window width on (#155): the labelled cluster
+    // (with the caption buttons) is about 620 px wide, so at 1400 px (the default window) the centred project
+    // name still gets ~130 px. Narrower windows get icon-only buttons with tooltips. Checked by a test in
+    // src/titlebar.rs.
+    property <bool> toggle-labels: root.width >= 1400px;
     height: Theme.bar-h;
     background: Theme.panel;
 
@@ -183,13 +205,13 @@ export component TitleBar inherits Rectangle {
         x: root.width - self.width;
         inner := HorizontalLayout {
             spacing: 0px;
-            BarToggle { tip: "Gallery"; icon: Icons.gallery; on: root.show-gallery; clicked => { root.dismiss-menu(); root.toggle-panel(0); } }
-            BarToggle { tip: "Controls"; icon: Icons.controls; on: root.show-controls; clicked => { root.dismiss-menu(); root.toggle-panel(3); } }
-            BarToggle { tip: "Metadata"; icon: Icons.metadata; on: root.show-metadata; clicked => { root.dismiss-menu(); root.toggle-panel(2); } }
-            BarToggle { tip: "Scopes"; icon: Icons.scopes; on: root.show-scopes; clicked => { root.dismiss-menu(); root.toggle-panel(1); } }
-            BarToggle { tip: "Timeline"; icon: Icons.timeline; on: root.show-timeline; clicked => { root.dismiss-menu(); root.toggle-panel(4); } }
+            BarToggle { tip: "Gallery"; icon: Icons.gallery; labelled: root.toggle-labels; on: root.show-gallery; clicked => { root.dismiss-menu(); root.toggle-panel(0); } }
+            BarToggle { tip: "Controls"; icon: Icons.controls; labelled: root.toggle-labels; on: root.show-controls; clicked => { root.dismiss-menu(); root.toggle-panel(3); } }
+            BarToggle { tip: "Metadata"; icon: Icons.metadata; labelled: root.toggle-labels; on: root.show-metadata; clicked => { root.dismiss-menu(); root.toggle-panel(2); } }
+            BarToggle { tip: "Scopes"; icon: Icons.scopes; labelled: root.toggle-labels; on: root.show-scopes; clicked => { root.dismiss-menu(); root.toggle-panel(1); } }
+            BarToggle { tip: "Timeline"; icon: Icons.timeline; labelled: root.toggle-labels; on: root.show-timeline; clicked => { root.dismiss-menu(); root.toggle-panel(4); } }
             Rectangle {
-                width: 30px;
+                width: 34px;
                 BarToggle {
                     x: 0px;
                     y: 0px;
