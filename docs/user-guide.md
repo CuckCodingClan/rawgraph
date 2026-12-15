@@ -507,7 +507,7 @@ original identity.
 - **Curves.** The L tab shows the luminance histogram of the picture entering the node behind the curve (on the curve's own axis; it is worked out on a background thread at preview size, the viewer render is not involved). A selected point gets **In** and **Out** fields (0..1; Enter or leaving the field applies, Esc restores).
 - **Colour picker.** Below the hex field: **R G B** (0..255) and **H S V** (H 0..360, S and V 0..100) fields. Enter or leaving the field applies; out-of-range values are clamped.
 - **Group edit mode.** Drag an entry by its handle onto another entry to move it there (the arrows still move one step). **Add node section…** lists the nodes inside the group that are not published as a whole section yet. Open / closed sections and edit mode are remembered per project and group (`group-controls.json` in the data folder).
-- **Develop group, White Balance.** The White Balance section of the Develop group shows the same mode icons, Absolute | Relative switch, **Pick neutral** and as-shot lines as the White Balance node (Temperature and Tint stay normal rows below).
+- **Develop group, White Balance.** The White Balance section of the Develop group shows the same mode icons, Absolute | Relative switch, **Pick** (eyedropper; Pick neutral, also with the group selected) and as-shot lines as the White Balance node (Temperature and Tint stay normal rows below).
 - **White Balance sliders.** Temperature and Tint always show the values in effect, in the node's card and in the Develop group: a preset's values (Tungsten: 2850 K, tint 0) as soon as it is clicked, Custom's own values, and for **As shot** the camera values of the image on screen (6500 K without one). Temperature is shown in whole kelvin, Tint with at most one decimal. In All mode As shot uses each image's own camera values, so the two sliders are drawn dimmed with "(per image)" after their label; dragging or typing a value still works: it switches to Custom with that value for all images and the sliders become active again. In Individual mode the sliders are active and show the selected image's camera values. Relative mode shows its stored shifts as before.
 - **Export node HEIC.** With format HEIC the card says while the encoder check runs and, when this computer cannot write HEIC, why; **Check HEIC again** probes the encoder at once (a failed check is also repeated after 30 seconds).
 
@@ -693,11 +693,19 @@ undo step. Double-click a handle to reset what it controls. In Individual mode a
 - **Filter (Motion kernel):** an arrow from the image centre points along the blur; the
   faint line through the centre shows the streak length (the radius). Drag the arrow head
   to set Direction, even when a Direction (hue) map is connected. Hidden for other kernels.
-- **White balance picker:** the white-balance card of Develop has a **Pick neutral** button. Then
+- **White balance picker:** the white-balance card of Develop has a **Pick** button (eyedropper icon;
+  amber while armed, its hint shows under the card on hover). Then
   click a grey or white area in the viewer (or drag a box over it): RawGraph averages a small patch of the node's
   input (not its output) and sets temperature and tint so that patch becomes neutral.
   Develop switches to Custom white balance. The picker turns itself off after one click;
   Escape cancels. A colour beyond the slider ranges gets the closest setting and a note.
+  It works the same from the **Develop group**: with the group selected (the viewer shows the group's
+  output) the White Balance section's **Pick** edits the group's White Balance node; with the Develop
+  node itself selected, inside or outside a group, nothing changes. When a Lens Correction or Stabilize
+  node lies between the White Balance node and the picture shown (the Develop group ends with Lens
+  Correction), the patch is read from the node's input rendered through that same geometry, with the
+  colour nodes from White Balance on left out, so the box still covers what you clicked. Crop / Rotate
+  nodes in between are mapped exactly, as before.
 
 ## HDR Merge
 

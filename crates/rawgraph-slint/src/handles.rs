@@ -640,8 +640,8 @@ mod tests {
         let mut g = Graph::new();
         let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
         let group = g.insert_macro(&rawgraph_core::graph::develop_preset().unwrap(), [200.0, 0.0]).unwrap();
-        g.connect(src, group, 0).unwrap();
         let members = g.node(group).unwrap().group().unwrap().members.clone();
+        g.connect(src, members[0], 0).unwrap();
         (g, group, members)
     }
 
