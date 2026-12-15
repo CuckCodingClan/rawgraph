@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(scan_label("Indexing", 0, 0, false), ScanLabel { text: "Indexing…".into(), frac: -1.0 });
         assert_eq!(scan_label("Indexing", 250, 1000, false), ScanLabel { text: "Indexing 250 / 1,000".into(), frac: 0.25 });
         assert_eq!(scan_label("Reading capture data", 1200, 3500, false).text, "Reading capture data 1,200 / 3,500");
-        assert_eq!(scan_label("Reading metadata", 3, 7, false).text, "Reading metadata 3 / 7");
+        assert_eq!(scan_label("Indexing", 3, 7, false).text, "Indexing 3 / 7");
         assert_eq!(scan_label("Indexing", 5, 4, false).frac, 1.0, "never past the end");
         assert_eq!(scan_label("Indexing", 250, 1000, true).text, "Stopping scan…");
         assert_eq!(listing_label("Photos", 1200, false), ScanLabel { text: "Listing Photos: 1,200 files…".into(), frac: -1.0 });

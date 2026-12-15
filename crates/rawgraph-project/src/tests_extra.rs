@@ -596,21 +596,26 @@ fn old_capture_json_loads_without_the_layout_fields_and_is_read_again_once() {
     let old: CaptureInfo = serde_json::from_str(r#"{"make":"X","raw":true,"focal_read":true,"angles_read":true,"extra_read":true}"#).unwrap();
     assert!(!old.layout_read);
     assert_eq!((old.orientation, old.width, old.height, old.has_gps), (None, None, None, None));
-    assert!(staged::needs_metadata(&old), "one missing flag is enough for the (single) re-read");
-    assert!(staged::needs_metadata(&CaptureInfo { layout_read: false, ..all_read() }));
-    assert!(!staged::needs_metadata(&all_read()));
-    assert!(staged::needs_metadata(&CaptureInfo { scan_pending: true, ..all_read() }));
+    assert!(staged::needs_full_read(&old), "one missing flag is enough for the (single) re-read");
+    assert!(staged::needs_full_read(&CaptureInfo { layout_read: false, ..all_read() }));
+    assert!(!staged::needs_full_read(&all_read()));
+    // #148: the scan only reads headers of files never read; the full read is the content analysis' job.
+    assert!(!staged::needs_header_read(&old), "an old record is not read again by the scan");
+    assert!(staged::needs_header_read(&CaptureInfo { scan_pending: true, ..all_read() }));
+    assert!(!staged::needs_header_read(&all_read()));
 }
 
 #[test]
-fn index_pending_lists_exactly_the_hashed_entries_with_an_unread_layout() {
+fn old_records_with_an_unread_layout_wait_for_the_full_read_not_for_the_scan() {
     let t = Tmp::new();
     let mut p = project_with(&t, &[("a.raw", "a"), ("b.raw", "b"), ("c.raw", "c")]);
     let (a, b, c) = (id_of(&p, "a.raw"), id_of(&p, "b.raw"), id_of(&p, "c.raw"));
     p.image_mut(a).unwrap().capture = all_read();
     p.image_mut(b).unwrap().capture = CaptureInfo { layout_read: false, ..all_read() };
     p.image_mut(c).unwrap().capture = CaptureInfo { extra_read: false, ..all_read() };
-    assert_eq!(p.index_pending(&[a, b, c]).metadata, [b, c]);
+    assert!(p.index_pending(&[a, b, c]).metadata.is_empty(), "the scan has nothing to read (#148)");
+    let full: Vec<ImageId> = [a, b, c].into_iter().filter(|id| staged::needs_full_read(&p.image(*id).unwrap().capture)).collect();
+    assert_eq!(full, [b, c]);
     // The read result replaces the capture, the rest of the entry (rating, label, keywords) is untouched.
     p.image_mut(b).unwrap().rating = 4;
     p.image_mut(b).unwrap().color_label = Some(ColorLabel::Green);
@@ -618,7 +623,7 @@ fn index_pending_lists_exactly_the_hashed_entries_with_an_unread_layout() {
     let entry = p.finish_capture(b, Some(read.clone())).unwrap();
     assert_eq!((entry.rating, entry.color_label), (4, Some(ColorLabel::Green)));
     assert_eq!(p.image(b).unwrap().capture, read);
-    assert_eq!(p.index_pending(&[a, b, c]).metadata, [c], "read once");
+    assert!(!staged::needs_full_read(&p.image(b).unwrap().capture), "read once");
 }
 
 #[test]
@@ -630,12 +635,12 @@ fn a_failed_read_settles_the_flags_and_keeps_what_the_record_had() {
     p.finish_capture(a, None).unwrap();
     let c = &p.image(a).unwrap().capture;
     assert_eq!(c.iso, Some(200.0), "an earlier read is kept");
-    assert!(c.layout_read && !staged::needs_metadata(c), "not tried at every start");
+    assert!(c.layout_read && !staged::needs_full_read(c), "not tried at every start");
     p.image_mut(b).unwrap().capture = CaptureInfo { scan_pending: true, iso: Some(1.0), ..Default::default() };
     p.finish_capture(b, None).unwrap();
     let c = &p.image(b).unwrap().capture;
     assert_eq!(c.iso, None, "a record that was never read has nothing to keep");
-    assert!(!c.scan_pending && !staged::needs_metadata(c));
+    assert!(!c.scan_pending && !staged::needs_header_read(c) && !staged::needs_full_read(c));
 }
 
 // ------------------------------------------------------------------ #145: header-only records, full read later
@@ -643,8 +648,9 @@ fn a_failed_read_settles_the_flags_and_keeps_what_the_record_had() {
 #[test]
 fn a_header_only_record_still_needs_the_full_read() {
     let header = CaptureInfo { header_only: true, captured_unix_ms: Some(7), ..all_read() };
-    assert!(staged::needs_metadata(&header), "the header reader sets every *_read flag, but not the full values");
-    assert!(!staged::needs_metadata(&CaptureInfo { header_only: false, ..header.clone() }));
+    assert!(staged::needs_full_read(&header), "the header reader sets every *_read flag, but not the full values");
+    assert!(!staged::needs_header_read(&header), "but the scan is done with it (#148)");
+    assert!(!staged::needs_full_read(&CaptureInfo { header_only: false, ..header.clone() }));
     // Saved without the flag when false, read back as false from older files.
     assert!(!serde_json::to_string(&all_read()).unwrap().contains("header_only"));
     let back: CaptureInfo = serde_json::from_str(&serde_json::to_string(&header).unwrap()).unwrap();
@@ -659,8 +665,8 @@ fn the_full_read_replaces_the_header_values_and_keeps_content_and_library_state(
     p.image_mut(a).unwrap().capture = CaptureInfo { scan_pending: true, ..Default::default() };
     let header = CaptureInfo { header_only: true, captured_unix_ms: Some(1_000), iso: Some(400.0), ..all_read() };
     p.finish_capture(a, Some(header.clone())).unwrap();
-    assert!(p.image(a).unwrap().capture.header_only && staged::needs_metadata(&p.image(a).unwrap().capture), "stage A leaves the full read pending");
-    assert_eq!(p.index_pending(&[a]).metadata, [a]);
+    assert!(p.image(a).unwrap().capture.header_only && staged::needs_full_read(&p.image(a).unwrap().capture), "stage A leaves the full read pending");
+    assert!(p.index_pending(&[a]).metadata.is_empty(), "not for the scan: the content analysis reads it (#148)");
     // Content values computed meanwhile, and the user's rating, survive the full read.
     p.image_mut(a).unwrap().capture.content_read = rawgraph_core::CONTENT_VERSION;
     p.image_mut(a).unwrap().capture.brightness = Some(42.0);
@@ -668,14 +674,14 @@ fn the_full_read_replaces_the_header_values_and_keeps_content_and_library_state(
     let full = CaptureInfo { captured_unix_ms: Some(1_000), iso: Some(400.0), as_shot_kelvin: Some(5200.0), width: Some(8192), ..all_read() };
     let entry = p.finish_capture(a, Some(full)).unwrap();
     let c = &entry.capture;
-    assert!(!c.header_only && !staged::needs_metadata(c), "the full read clears the flag");
+    assert!(!c.header_only && !staged::needs_full_read(c), "the full read clears the flag");
     assert_eq!((c.as_shot_kelvin, c.width, c.brightness, entry.rating), (Some(5200.0), Some(8192), Some(42.0), 5));
     // A full read that fails after a header-only one keeps the header values and is not repeated.
     p.image_mut(b).unwrap().capture = header;
     p.finish_capture(b, None).unwrap();
     let c = &p.image(b).unwrap().capture;
     assert_eq!((c.captured_unix_ms, c.iso), (Some(1_000), Some(400.0)));
-    assert!(!c.header_only && !staged::needs_metadata(c));
+    assert!(!c.header_only && !staged::needs_full_read(c));
 }
 
 #[test]

@@ -548,8 +548,8 @@ fn capture_from(
         .as_ref()
         .and_then(|d| white_from_neutral(d.neutral?, d.matrices.clone()))
         .or_else(|| header().as_ref().and_then(as_shot_white));
-    // The camera angles are read by the scan only (`read_capture_info`, from the bytes it has in memory already),
-    // not on every decode.
+    // The camera angles are read by the full metadata read (`read_capture_info`, and the content analysis'
+    // decode through `load_reading_angles`, from the bytes they have in memory already), not on every decode.
     CaptureInfo {
         roll_deg: angles.and_then(|a| a.roll),
         pitch_deg: angles.and_then(|a| a.pitch),
@@ -1144,23 +1144,33 @@ pub fn load(path: &Path, options: &LoadOptions) -> Result<Loaded, IoError> {
     load_with_mode(path, options, Mode::Auto).map(|(l, _)| l)
 }
 
+/// Like [`load`], and `capture` is the complete record [`read_capture_info`] gives (the camera angles from
+/// the maker notes included, read from the head of the source the decode has open already): one file open
+/// for the picture and the full metadata (#148, the background content analysis).
+pub fn load_reading_angles(path: &Path, options: &LoadOptions) -> Result<Loaded, IoError> {
+    guard("raw", || load_inner(path, options, Mode::Auto, true)).map(|(l, _)| l)
+}
+
 /// Like [`load`] but lets the caller pick the strategy and returns per-stage timings.
 #[doc(hidden)]
 pub fn load_with_mode(path: &Path, options: &LoadOptions, mode: Mode) -> Result<(Loaded, Stages), IoError> {
-    guard("raw", || load_inner(path, options, mode))
+    guard("raw", || load_inner(path, options, mode, false))
 }
 
 type FastPlan = (([f32; 4], [f32; 4]), [usize; 4], Rect, usize);
 
-fn load_inner(path: &Path, options: &LoadOptions, mode: Mode) -> Result<(Loaded, Stages), IoError> {
+/// `read_angles`: look for the camera roll / pitch in the head of the open source (what
+/// `read_capture_info` does), so `capture` is the full record; otherwise `angles_read` stays false.
+fn load_inner(path: &Path, options: &LoadOptions, mode: Mode, read_angles: bool) -> Result<(Loaded, Stages), IoError> {
     let mut st = Stages::default();
     let neutralize = options.neutralize_clipped_highlights;
     let src = st.time("file read", || open_source(path))?;
     let decoder = st.time("container", || rawler::get_decoder(&src).map_err(rawler_err))?;
     let params = RawDecodeParams::default();
     let md = decoder.raw_metadata(&src, &params).map_err(rawler_err)?;
+    let angles = read_angles.then(|| crate::angles::from_head(&src.buf()[..src.buf().len().min(crate::angles::HEAD as usize)]));
     let raw = st.time("decompress", || decoder.raw_image(&src, &params, false).map_err(rawler_err))?;
-    let capture = capture_from(&md, || Some(WbSource::of(&raw)), || developed_size(&raw), path, None);
+    let capture = capture_from(&md, || Some(WbSource::of(&raw)), || developed_size(&raw), path, angles);
     let orientation = orientation_of(&md);
     // Multiply after the matrix exactly as in the former separate baseline pass.
     let gain = 2.0f32.powf(capture.baseline_exposure.filter(|v| v.is_finite()).unwrap_or(0.35) + 1.6);

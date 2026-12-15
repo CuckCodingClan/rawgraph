@@ -50,6 +50,7 @@ pub struct CatalogScan {
     pub entries: Vec<ImageEntry>,
     pub report: ScanReport,
     pub hashes: Vec<HashJob>,
+    /// Images whose capture data is still to be read from the header (`needs_header_read`).
     pub metadata: Vec<ImageId>,
     candidates: HashMap<(u64, String), Vec<ImageId>>,
     /// Fingerprint of the folder as the streamed listing saw it (complete listings without read
@@ -321,7 +322,7 @@ impl Project {
         let same_stat = size == e.file_size && mtime.is_some() && mtime == e.modified_unix_ms;
         e.missing = false;
         if same_stat && !e.content_hash.is_empty() {
-            if needs_metadata(&e.capture) {
+            if needs_header_read(&e.capture) {
                 scan.metadata.push(id);
             } else {
                 scan.report.unchanged += 1;
@@ -372,15 +373,16 @@ impl Project {
         out
     }
 
-    /// The background work still open for `ids` (run on a snapshot): a hash for entries without
-    /// one, capture metadata for entries whose metadata is pending. Nothing for finished entries.
+    /// The background work of the scan still open for `ids` (run on a snapshot): a hash for entries
+    /// without one, the header read for entries never read. Nothing for finished entries (the full
+    /// metadata read is the content analysis' job, see [`needs_full_read`]).
     pub fn index_pending(&self, ids: &[ImageId]) -> CatalogScan {
         let mut scan = CatalogScan::empty();
         for &id in ids {
             let Some(e) = self.image(id) else { continue };
             if e.content_hash.is_empty() {
                 scan.hashes.push(HashJob { path: e.path.clone(), id: Some(id), size: e.file_size, mtime: e.modified_unix_ms, previous: None });
-            } else if needs_metadata(&e.capture) {
+            } else if needs_header_read(&e.capture) {
                 scan.metadata.push(id);
             }
         }
@@ -439,7 +441,7 @@ impl CatalogScan {
                 e.modified_unix_ms = job.mtime;
                 e.missing = false;
                 self.report.relinked.push(id);
-                if needs_metadata(&e.capture) {
+                if needs_header_read(&e.capture) {
                     self.metadata.push(id);
                 }
                 return Some(e.clone());
@@ -463,7 +465,7 @@ impl CatalogScan {
             }
         }
         e.content_hash = hash;
-        if needs_metadata(&e.capture) {
+        if needs_header_read(&e.capture) {
             self.metadata.push(id);
         }
         Some(e.clone())
@@ -594,13 +596,20 @@ impl Project {
     }
 }
 
-/// The metadata of a file has to be read (again) in the background: it was never read (`scan_pending`), or
-/// the record was saved before the reader looked for the focal length, camera angles, extra EXIF fields or
-/// orientation / size / GPS (`layout_read`, #141). One pass reads all of them, so an old project is re-read
-/// once, not once per field. A read that fails sets every flag (`finish_capture`), so it is not repeated.
-/// A record filled by the fast header reader only (`header_only`, #145) still needs the full read.
-pub fn needs_metadata(c: &CaptureInfo) -> bool {
-    c.scan_pending || c.header_only || !(c.focal_read && c.angles_read && c.extra_read && c.layout_read)
+/// The folder scan has to read the capture data of the file (from its header, #145): it was never read.
+pub fn needs_header_read(c: &CaptureInfo) -> bool {
+    c.scan_pending
+}
+
+/// The full metadata read (white balance, baseline exposure, camera angles, developed size) is still due:
+/// the record comes from the fast header reader only (`header_only`, #145), or it was saved before the reader
+/// looked for the focal length, camera angles, extra EXIF fields or orientation / size / GPS (`layout_read`,
+/// #141). One read fills all of them, so an old project is read again once, not once per field. A read that
+/// fails sets every flag and clears `header_only` (`finish_capture`), so it is not repeated. Done by the
+/// background content analysis from the same file open as its small decode (#148), never by the scan.
+/// A record never read (`scan_pending`) has no flag set and needs it too, after the header read.
+pub fn needs_full_read(c: &CaptureInfo) -> bool {
+    c.header_only || !(c.focal_read && c.angles_read && c.extra_read && c.layout_read)
 }
 
 fn pending_capture() -> CaptureInfo {

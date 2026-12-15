@@ -25,8 +25,9 @@ export global StatusState {
     // 0..1; negative while the folder is still being listed
     in property <float> scan-frac: -1;
     in property <bool> scan-cancelling;
-    // Content analysis of the whole project (#146): "Analysing content 1,200 / 3,500" or "Content analysis
-    // waits for the folder scan: ..."; empty once every image is measured. Bar fraction 0..1 and tooltip.
+    // Background analysis of the whole project (#146, #148): content values and the full metadata read in one
+    // line, "Analysing 1,200 / 3,500" or "Analysis waits for the folder scan: ..."; empty once every image is
+    // analysed. Bar fraction 0..1 and tooltip.
     in property <string> content-text;
     in property <float> content-frac: 0;
     in property <string> content-tip;

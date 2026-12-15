@@ -2,7 +2,7 @@
 //! with a byte-bounded cache. Decoding happens on the render worker, never on the UI thread.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -95,7 +95,7 @@ impl ImageProvider for PreviewProvider<'_> {
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
-        let loaded = crate::mem_guard::load(&path, Some(edge)).map_err(|e| e.to_string())?;
+        let loaded = self.0.decode(id, &path, generation, edge)?;
         self.0.note_full_size(id, generation, loaded.full_size);
         self.0.note_decoded_size(id, generation, edge, (loaded.image.width(), loaded.image.height()));
         Ok(Arc::new(loaded.image))
@@ -134,7 +134,7 @@ impl ImageProvider for SizedProvider<'_> {
         }
         *source = None;
         let (path, generation) = self.base.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
-        let loaded = crate::mem_guard::load(&path, Some(self.size)).map_err(|e| e.to_string())?;
+        let loaded = self.base.decode(id, &path, generation, self.size)?;
         self.base.note_full_size(id, generation, loaded.full_size);
         self.base.note_decoded_size(id, generation, self.size, (loaded.image.width(), loaded.image.height()));
         let image = Arc::new(loaded.image);
@@ -173,7 +173,7 @@ impl ImageProvider for BackgroundProvider<'_> {
             return Err(format!("File not found: {}", path.display()));
         }
         let edge = self.0.preview_size();
-        let loaded = crate::mem_guard::load(&path, Some(edge)).map_err(|e| e.to_string())?;
+        let loaded = self.0.decode(id, &path, generation, edge)?;
         self.0.note_full_size(id, generation, loaded.full_size);
         self.0.note_decoded_size(id, generation, edge, (loaded.image.width(), loaded.image.height()));
         Ok(Arc::new(loaded.image))
@@ -222,6 +222,9 @@ pub struct Provider {
     /// Bumped by `set_images` (a project switch): a decode that started before it must not store
     /// its result under an id that now belongs to another project.
     generation: AtomicU64,
+    /// Full metadata records a decode read on the side (#148): the image was still header-only (or an old
+    /// record) when the viewer / an analysis decoded it. The UI thread stores them (`take_full_captures`).
+    full_captures: Mutex<Vec<(ImageId, PathBuf, CaptureInfo)>>,
     /// Long edge of the proxies (Settings > Preview size).
     preview: AtomicU32,
     /// Lookups of the viewer's proxy cache: served from memory / decoded from the file (status bar).
@@ -248,6 +251,7 @@ impl Provider {
             file_rev: AtomicU64::new(0),
             content_bump: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            full_captures: Mutex::default(),
             lens_inflight: Mutex::default(),
             preview: AtomicU32::new(PROXY),
             hits: AtomicU64::new(0),
@@ -345,6 +349,10 @@ impl Provider {
                 d.retain(|(id, _), _| same.contains(id));
             }
             *p = images.iter().map(|e| (e.id, e.path.clone(), e.lookup_capture())).collect();
+            // Records read for the old list may name ids of another project.
+            if let Ok(mut h) = self.full_captures.lock() {
+                h.clear();
+            }
         }
         if let Ok(mut c) = self.cache.lock() {
             c.clear();
@@ -431,6 +439,39 @@ impl Provider {
     /// Content values of `id` arrived (the background pass measured them): the lookup copy follows.
     pub fn set_content(&self, id: ImageId, stats: &ContentStats) {
         self.update_lookup(id, |c| c.set_content(stats));
+    }
+
+    /// The full metadata record of `e` arrived (#148: the content analysis or a decode read it): the lookup
+    /// copy follows. The Develop node's result depends on it through its own fingerprint (as-shot white
+    /// balance, baseline), so the file revision moves only when the graph reads library values (see
+    /// `set_content_bump`), like for content values: the viewer is not re-rendered for every image read.
+    pub fn set_full_capture(&self, e: &ImageEntry) {
+        let next = e.lookup_capture();
+        self.update_lookup(e.id, |c| *c = next);
+    }
+
+    /// The full metadata records decodes read on the side since the last call (UI thread, every tick).
+    pub fn take_full_captures(&self) -> Vec<(ImageId, PathBuf, CaptureInfo)> {
+        self.full_captures.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default()
+    }
+
+    /// Decodes `path` (image `id`) at `edge`. When the image still lacks its full metadata (a header-only
+    /// record, or one saved before every field was read), the decode reads it from the same file open and
+    /// keeps it for the UI thread (`take_full_captures`): a picture opened before the content analysis
+    /// reached it gets its white balance etc. without a second read (#148).
+    pub(crate) fn decode(&self, id: ImageId, path: &Path, generation: u64, edge: u32) -> Result<rawgraph_io::Loaded, String> {
+        let full = self.entry(id, |e| !e.2.scan_pending && rawgraph_project::staged::needs_full_read(&e.2)).unwrap_or(false);
+        if !full {
+            return crate::mem_guard::load(path, Some(edge)).map_err(|e| e.to_string());
+        }
+        let loaded = crate::mem_guard::load_with_capture(path, Some(edge)).map_err(|e| e.to_string())?;
+        let capture = loaded.capture.clone();
+        self.if_current(generation, || {
+            if let Ok(mut h) = self.full_captures.lock() {
+                h.push((id, path.to_path_buf(), capture));
+            }
+        });
+        Ok(loaded)
     }
 
     /// AI values of `id` arrived (always measured on the source picture): the lookup copy follows.
@@ -568,7 +609,7 @@ impl Provider {
             return Err(format!("File not found: {}", path.display()));
         }
         let edge = self.preview_size();
-        let loaded = crate::mem_guard::load(&path, Some(edge)).map_err(|e| e.to_string())?;
+        let loaded = self.decode(id, &path, generation, edge)?;
         self.note_full_size(id, generation, loaded.full_size);
         let image = Arc::new(loaded.image);
         // Lock order: `paths` (inside if_current) before `cache`; nothing takes them the other way.
@@ -600,7 +641,7 @@ impl ImageProvider for Provider {
         if !path.is_file() {
             return Err(format!("File not found: {}", path.display()));
         }
-        let loaded = crate::mem_guard::load(&path, Some(max_edge)).map_err(|e| e.to_string())?;
+        let loaded = self.decode(id, &path, generation, max_edge)?;
         self.note_full_size(id, generation, loaded.full_size);
         Ok(reduce(Arc::new(loaded.image)))
     }
@@ -717,6 +758,30 @@ mod tests {
         // The size the decoder actually delivered (it rounds), not one computed from the full size.
         assert_eq!(pp.proxy_size(ImageId(7)), Some((first.width(), first.height())));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_decode_of_a_header_only_image_keeps_the_full_record_for_the_ui() {
+        // #148: the viewer opens an image the background analysis has not reached: its decode reads the full
+        // metadata from the same open; a complete record is decoded plainly and nothing is kept.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jpg");
+        image::RgbImage::from_pixel(64, 48, image::Rgb([90, 120, 150])).save_with_format(&path, image::ImageFormat::Jpeg).unwrap();
+        let provider = Provider::default();
+        let header = CaptureInfo { header_only: true, focal_read: true, angles_read: true, extra_read: true, layout_read: true, ..Default::default() };
+        provider.paths.write().unwrap().push((ImageId(1), path.clone(), header));
+        provider.image(ImageId(1)).unwrap();
+        let kept = provider.take_full_captures();
+        assert_eq!(kept.len(), 1);
+        let (id, at, c) = &kept[0];
+        assert_eq!((*id, at), (ImageId(1), &path));
+        assert!(!c.header_only && c.layout_read && c.width == Some(64), "the complete record of the file");
+        assert!(provider.take_full_captures().is_empty(), "taken once");
+        let complete = CaptureInfo { header_only: false, ..c.clone() };
+        let other = Provider::default();
+        other.paths.write().unwrap().push((ImageId(2), path, complete));
+        other.image(ImageId(2)).unwrap();
+        assert!(other.take_full_captures().is_empty(), "nothing to read for a complete record");
     }
 
     #[test]
