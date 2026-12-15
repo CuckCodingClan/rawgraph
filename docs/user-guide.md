@@ -361,7 +361,7 @@ View settings are remembered across restarts and are the same in every project (
 
 ## Panel buttons
 
-The right end of the menu bar has four toggle buttons: **Gallery**, **Scopes**, **Metadata** and **Controls** (the node's parameters, formerly called the Inspector). A button is bright while its panel is open; a click opens or closes it, and a closed panel gives its space back. The buttons never move.
+The right end of the menu bar has five toggle buttons: **Gallery**, **Controls** (the node's parameters, formerly called the Inspector), **Metadata**, **Scopes** (crosshair icon) and **Timeline**, followed by the **Clean feed** button. In a window at least 1400 px wide each toggle shows its name next to the icon; in a narrower window the buttons show only their icons and the name appears as a tooltip when you hover one. A button is bright (with an underline) while its panel is open; a click opens or closes it, and a closed panel gives its space back. The buttons never move.
 
 - Gallery, Metadata and Controls are the same switches as View → Workspace → Panels and are saved with workspaces. Metadata docks at the top of the left column, above the Gallery (alone, either one fills the column).
 - Scopes follow View → Scopes position: turning them off hides them, turning them on puts them back where they were (bottom right, right column or separate window).
@@ -443,6 +443,8 @@ Neither output adds a Windows taskbar entry. Press
 Choose a display under **View → Clean feed display**, before or while it is open
 (see Workspaces above for how a missing display is handled). Placement depends on the
 OS/window manager; verify it on your display setup, especially on Wayland.
+
+**Initial view.** When a project or a group opens, the node graph is fitted to the panel but never magnified: a small graph is shown centred at 100 %, a larger one is shrunk until it fits, down to 65 %; a graph that still does not fit starts at its top-left corner and you pan to the rest. Until you scroll or zoom, resizing the panel fits again. **Fit** uses the same rule (at most 100 %); Ctrl+scroll zooms further in or out.
 
 Drop a folder onto the graph to create a Source there and scan that folder. The ghost wire previews the nearest compatible input within about 0.6 of a card width of the ghost's output (the reach scales with zoom, like the cards). If the input accepts multiple Sources, dropping adds a wire alongside the existing ones. Occupied single-connection inputs are skipped. One Undo restores the previous graph. In the Slint app, dragging folders or files from the file manager over the graph shows a ghost Source card under the cursor with a preview wire to the input it would connect to; dropping creates the Source and connects it (one Undo step), and a drop outside the graph creates it unconnected. Viewer pinning, resets, and delete actions use icons with descriptive tooltips.
 
