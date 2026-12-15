@@ -160,3 +160,219 @@ impl Schedule {
         self.folders.contains_key(folder)
     }
 }
+
+/// Whether a poll walk that found `fp` is a change worth a listing, and the fingerprint to compare the next
+/// walk with. The first walk of a folder is compared with the fingerprint of its last scan (`base`); while
+/// the folder was not scanned yet, nothing is reported (its first scan is under way) and no baseline is kept,
+/// so a file added before that scan was remembered is not lost.
+pub fn walk_changed(prev: Option<&FolderFingerprint>, base: Option<&FolderFingerprint>, fp: &FolderFingerprint) -> (bool, Option<FolderFingerprint>) {
+    match prev.or(base) {
+        Some(before) => (before != fp, Some(fp.clone())),
+        None => (false, None),
+    }
+}
+
+/// What the watch threads send to the UI side.
+enum Msg {
+    /// An OS notification (or a watch error with the paths it concerns).
+    Fs(notify::Result<notify::Event>),
+    /// A poll walk ended: the folder's fingerprint, or why it could not be read.
+    Walked(Folder, Result<FolderFingerprint, String>),
+    /// The OS watch of a folder could not be set up.
+    WatchFailed(Folder, String),
+}
+
+/// The folders whose OS watch is wanted; owned by the watch thread (watching a folder on a network share
+/// that went away can block for seconds, so never on the UI thread).
+type ArmList = Vec<Folder>;
+
+/// Keeps the OS watches of `wanted` folders: adds and removes watches when the list changes, retries
+/// failed ones every `REARM_AFTER`. Runs until the UI side is gone.
+fn watch_thread(arm: Receiver<ArmList>, events: Sender<Msg>) {
+    let handler = {
+        let events = events.clone();
+        move |e: notify::Result<notify::Event>| {
+            let _ = events.send(Msg::Fs(e));
+        }
+    };
+    let mut watcher = match notify::recommended_watcher(handler) {
+        Ok(w) => w,
+        Err(e) => {
+            // No notifications at all: every folder is polled.
+            let _ = events.send(Msg::WatchFailed((PathBuf::new(), false), e.to_string()));
+            return;
+        }
+    };
+    let mut wanted: ArmList = Vec::new();
+    let mut armed: HashSet<Folder> = HashSet::new();
+    let mut failed: HashMap<Folder, Instant> = HashMap::new();
+    loop {
+        match arm.recv_timeout(REARM_AFTER) {
+            Ok(list) => wanted = list,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        for f in armed.iter().filter(|f| !wanted.contains(f)).cloned().collect::<Vec<_>>() {
+            let _ = watcher.unwatch(&f.0);
+            armed.remove(&f);
+        }
+        failed.retain(|f, _| wanted.contains(f));
+        let now = Instant::now();
+        for f in &wanted {
+            if armed.contains(f) || failed.get(f).is_some_and(|t| now.duration_since(*t) < REARM_AFTER) {
+                continue;
+            }
+            let mode = if f.1 { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+            match watcher.watch(&f.0, mode) {
+                Ok(()) => {
+                    armed.insert(f.clone());
+                    failed.remove(f);
+                }
+                Err(e) => {
+                    failed.insert(f.clone(), now);
+                    let _ = events.send(Msg::WatchFailed(f.clone(), e.to_string()));
+                }
+            }
+        }
+    }
+}
+
+/// One poll walk of `folder` on its own thread (a slow share delays only itself).
+fn spawn_walk(folder: Folder, events: Sender<Msg>) {
+    let spawned = std::thread::Builder::new().name("rawgraph-folder-poll".into()).spawn(move || {
+        crate::idle_preview::lower_priority();
+        let fp = fingerprint_folder(&folder.0, folder.1, &rawgraph_io::is_supported).map_err(|e| e.to_string());
+        let _ = events.send(Msg::Walked(folder, fp));
+    });
+    if let Err(e) = spawned {
+        eprintln!("rawgraph: folder poll thread: {e}");
+    }
+}
+
+/// OS notifications and polling for the project's folders (UI thread side; see the module documentation).
+pub struct FolderWatch {
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    /// To the watch thread (started with the first folder list).
+    arm: Option<Sender<ArmList>>,
+    project: String,
+    folders: Vec<(Folder, Tier)>,
+    /// The watched list last sent to the watch thread.
+    armed: ArmList,
+    debounce: Debounce,
+    schedule: Schedule,
+    /// Fingerprint of each folder's last poll walk (or of its last scan, see `walk_changed`).
+    seen: HashMap<Folder, FolderFingerprint>,
+    /// Folders whose watch or walk failed and that were logged (once each, until they work again).
+    logged: HashSet<Folder>,
+}
+
+impl FolderWatch {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self { tx, rx, arm: None, project: String::new(), folders: Vec::new(), armed: Vec::new(), debounce: Debounce::default(), schedule: Schedule::default(), seen: HashMap::new(), logged: HashSet::new() }
+    }
+
+    /// The folders of project `project` with their tiers (every tick; cheap when nothing changed). The OS
+    /// watches follow the Source folders; another project starts over.
+    pub fn set(&mut self, project: &str, folders: Vec<(Folder, Tier)>) {
+        if project != self.project {
+            self.project = project.to_owned();
+            self.seen.clear();
+            self.debounce = Debounce::default();
+            self.schedule = Schedule::default();
+        }
+        if folders != self.folders {
+            self.schedule.set(&folders, Instant::now());
+            self.seen.retain(|f, _| folders.iter().any(|(g, _)| g == f));
+            self.debounce.forget(&|f| folders.iter().any(|(g, _)| g == f));
+            self.folders = folders;
+        }
+        let watched: ArmList = self.folders.iter().filter(|(_, t)| t.watched()).map(|(f, _)| f.clone()).collect();
+        if watched != self.armed {
+            self.armed.clone_from(&watched);
+            if self.arm.is_none() {
+                let (arm_tx, arm_rx) = mpsc::channel();
+                let events = self.tx.clone();
+                if std::thread::Builder::new().name("rawgraph-folder-watch".into()).spawn(move || watch_thread(arm_rx, events)).is_ok() {
+                    self.arm = Some(arm_tx);
+                }
+            }
+            if let Some(arm) = &self.arm {
+                let _ = arm.send(watched);
+            }
+        }
+    }
+
+    /// The folders that changed (UI timer): notifications that settled, poll walks that differ. Starts the
+    /// poll walks that are due. `base` gives a folder's fingerprint from its last scan.
+    pub fn changed(&mut self, now: Instant, base: &dyn Fn(&Folder) -> Option<FolderFingerprint>) -> Vec<Folder> {
+        let mut out: Vec<Folder> = Vec::new();
+        let watched: Vec<Folder> = self.folders.iter().filter(|(_, t)| t.watched()).map(|(f, _)| f.clone()).collect();
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Fs(Ok(event)) => {
+                    if matches!(event.kind, notify::EventKind::Access(_)) {
+                        continue;
+                    }
+                    let rescan = event.need_rescan();
+                    for f in &watched {
+                        if rescan || event.paths.iter().any(|p| folder_of_event(std::slice::from_ref(f), p, &rawgraph_io::is_supported).is_some()) {
+                            self.debounce.event(f, now);
+                        }
+                    }
+                }
+                Msg::Fs(Err(e)) => {
+                    // A watch broke (share disconnected, buffer overflow): list the folders it concerns once,
+                    // polling covers them from now on.
+                    for f in &watched {
+                        if e.paths.is_empty() || e.paths.iter().any(|p| p.starts_with(&f.0)) {
+                            self.log_once(f, &format!("watch error: {e}"));
+                            self.debounce.event(f, now);
+                        }
+                    }
+                }
+                Msg::WatchFailed(f, e) => self.log_once(&f, &format!("no change notifications ({e}); polling it")),
+                Msg::Walked(f, result) => {
+                    if !self.schedule.contains(&f) {
+                        continue;
+                    }
+                    self.schedule.walked(&f, now);
+                    match result {
+                        Ok(fp) => {
+                            self.logged.remove(&f);
+                            let (report, keep) = walk_changed(self.seen.get(&f), base(&f).as_ref(), &fp);
+                            match keep {
+                                Some(fp) => {
+                                    self.seen.insert(f.clone(), fp);
+                                }
+                                None => {
+                                    self.seen.remove(&f);
+                                }
+                            }
+                            if report && !out.contains(&f) {
+                                out.push(f);
+                            }
+                        }
+                        Err(e) => self.log_once(&f, &format!("cannot be read ({e})")),
+                    }
+                }
+            }
+        }
+        for f in self.debounce.due(now) {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+        for f in self.schedule.due(now) {
+            spawn_walk(f, self.tx.clone());
+        }
+        out
+    }
+
+    fn log_once(&mut self, folder: &Folder, what: &str) {
+        if self.logged.insert(folder.clone()) {
+            eprintln!("rawgraph: folder {}: {what}", folder.0.display());
+        }
+    }
+}
