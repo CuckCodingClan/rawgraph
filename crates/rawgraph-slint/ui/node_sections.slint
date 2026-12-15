@@ -583,10 +583,15 @@ export component SplitCard inherits Rectangle {
     in property <string> message;
     in property <string> hint;
     in property <bool> can-add;
+    // The range the Timeline highlights (-1 = none) and the colour of each range (its band in the Timeline).
+    in property <int> selected: -1;
+    in property <[color]> colours;
     // Row, field (0 name / text, 1 low, 2 high, 3 option number toggled), text.
     callback edit(int, int, string);
     callback add;
     callback remove(int);
+    // A click on a row's colour mark: select that range in the Timeline too.
+    callback select(int);
     background: Theme.bg;
     border-radius: 0.3rem;
     VerticalLayout {
@@ -598,6 +603,22 @@ export component SplitCard inherits Rectangle {
             spacing: 0.15rem;
             HorizontalLayout {
                 spacing: 0.3rem;
+                // The range's colour (as in the Timeline); the selected range's mark is wider and outlined.
+                Rectangle {
+                    width: 0.7rem;
+                    horizontal-stretch: 0;
+                    Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: i == root.selected ? 0.6rem : 0.4rem;
+                        height: 1.2rem;
+                        border-radius: 0.15rem;
+                        background: i < root.colours.length ? root.colours[i] : Theme.dim;
+                        border-width: i == root.selected ? 1px : 0px;
+                        border-color: Theme.text;
+                    }
+                    TouchArea { clicked => { root.select(i); } }
+                }
                 CommitEdit {
                     horizontal-stretch: 1;
                     text: r.name;

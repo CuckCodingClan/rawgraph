@@ -71,6 +71,8 @@ The **X** picker is grouped into *Capture* and *Content*; the content axes (brig
 
 **Scatter** style plots the X axis against a second axis, picked with **Y** (the same list as X; Time on X works too, e.g. time against ISO). Each bubble is a group of images that share an X cell, a Y cell and a breakdown key: its area grows with the number of images, its colour is the breakdown (**Z**) key as in the legend. The grid is a few pixels fine and gets coarser until there are at most 2000 bubbles; a chosen **Bin** sets the X cells. ISO, aperture and shutter speed use a log scale on either axis. Hover a bubble for its count, its X and Y range and its key; click it to filter the gallery to its images, or drag a box to filter to every image inside (legend keys switched off are left out). Images without the X or the Y value are counted in the note below the chart. Zoom, pan and the navigator move along X as in the bar styles; Y always spans all images.
 
+**Metadata Filter mode.** While a Metadata Filter node is selected, the Timeline shows what enters that filter over the filter's key, as stacked bars, with every range of the node drawn as a coloured band (see [Editing ranges in the Timeline](#editing-ranges-in-the-timeline)). A chip *Metadata Filter: ISO* in the header says so; its **X** returns to your normal Timeline for this node. Your own X axis, style, breakdown, bin and zoom are not changed and are back as soon as another node is selected.
+
 ## Metadata Filter node
 
 Add Node -> Collection -> **Metadata Filter** sorts the images that reach it by one piece of metadata. It replaces the old *Metadata Filter* and *Split by Metadata* nodes (older projects are converted when they open: a filter becomes a filter with one range, with the same result, see the node reference for the one case that differs).
@@ -88,6 +90,21 @@ Add Node -> Collection -> **Metadata Filter** sorts the images that reach it by 
 For a plain filter use one range and connect its output; connect Unmatched to get the rest.
 
 The key list also has the [content values](#content-metadata) (brightness, hue, sharpness, persons and others), including the hue ranges that wrap through 360 degrees.
+
+### Editing ranges in the Timeline
+
+With the Timeline open, selecting the node shows its input over the key, each range as a band in its own colour with its name and image count; bars inside a range take its colour, Unmatched images are grey. The same colour marks the range's row in Controls. Both stay in step: typing a value in Controls moves the band, dragging a band updates the row while you drag.
+
+- **Drag on empty plot space** to add a range from where you pressed to where you let go. The ends snap to useful values: the capture time to whole seconds (or whole bins), ISO, shutter time and aperture to the camera's third-stop values (or to a recorded value next to one), the other keys to the bin step.
+- **Drag a band's left or right edge** to move that limit; **drag the band** to move the whole range (it keeps its width, measured in stops on the ISO, shutter and aperture axes, and in real time across collapsed gaps).
+- **Click** a band, its legend key or the colour mark of its row in Controls to select that range (highlighted in both places); a **double-click** on a band only selects it.
+- **Right-click** a band for **Rename** and **Delete range**.
+
+Every drag and every menu action is one undo step, stored like a Controls edit (for all images, or for the current image in *Individual* mode). Capture time ranges are absolute times; with **Gap compression** on, the bands sit on the compressed axis and drags map through it. Hue ranges that run through 360 are drawn at both ends.
+
+Choice keys (flag, colour label, file type, orientation, exposure / metering / white balance mode, GPS) show one bar per option, coloured by the range that holds it. Click a bar to add that option to the selected range (click again to take it out; an option is in one range at a time); with no range selected, a click makes a new range of that option.
+
+Text keys (camera, lens, file name, folder, serials, keywords), time of day and the number keys the Timeline has no axis for (flash, exposure compensation, rating, hue strength, clipping, faces, closed eyes, subject brightness) are edited in Controls only; the Timeline then stays as it is and the chip says *(edited in the Controls)*.
 
 ## Content metadata
 
