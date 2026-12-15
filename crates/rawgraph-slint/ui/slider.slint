@@ -148,6 +148,10 @@ export component RgParamSlider inherits VerticalLayout {
     in property <float> default-value;
     in property <bool> logarithmic;
     in property <bool> interpolated;
+    // Not in effect right now (White Balance As shot in All mode): label, value and track dimmed, the
+    // label says why (`inactive-text`). Still editable: an edit applies and the row becomes active.
+    in property <bool> inactive;
+    in property <string> inactive-text;
     // Jog wheel (kind 6) instead of the slider track; `unit` picks its nice values.
     in property <bool> jog;
     in property <string> unit;
@@ -155,6 +159,7 @@ export component RgParamSlider inherits VerticalLayout {
     callback text-edited(string);
     callback gesture(bool);
     property <bool> editing;
+    property <float> dim: root.inactive ? 0.45 : 1;
     spacing: 0.1rem;
 
     HorizontalLayout {
@@ -164,9 +169,9 @@ export component RgParamSlider inherits VerticalLayout {
             min-width: 0;
             Text {
                 width: parent.width;
-                text: root.interpolated ? root.label + " (interpolated)" : root.label;
-                color: root.interpolated ? Theme.dim : Theme.text;
-                font-italic: root.interpolated;
+                text: root.interpolated ? root.label + " (interpolated)" : (root.inactive && root.inactive-text != "" ? root.label + " (" + root.inactive-text + ")" : root.label);
+                color: root.interpolated || root.inactive ? Theme.dim : Theme.text;
+                font-italic: root.interpolated || root.inactive;
                 font-size: 0.95rem;
                 vertical-alignment: center;
                 overflow: elide;
@@ -177,6 +182,7 @@ export component RgParamSlider inherits VerticalLayout {
             width: 28%;
             min-width: 3.5rem;
             if !root.editing: Rectangle {
+                opacity: root.dim;
                 Text {
                     width: parent.width;
                     text: root.text;
@@ -238,6 +244,7 @@ export component RgParamSlider inherits VerticalLayout {
         gesture(g) => { root.gesture(g); }
     }
     if !root.jog: RgSlider {
+        opacity: root.dim;
         value: root.value;
         minimum: root.minimum;
         maximum: root.maximum;

@@ -113,13 +113,24 @@ pub fn format_value(v: f32) -> String {
     format_decimals(v, MAX_DECIMALS)
 }
 
-/// Most decimals a value of `unit` shows: 2 for `%`, 1 for `px`, 3 for everything else.
+/// Most decimals a value of `unit` shows: 0 for `K` (colour temperature), 2 for `%`, 1 for `px`, 3 for
+/// everything else.
 pub fn decimals_for(unit: &str) -> usize {
     match unit.trim() {
+        "K" => 0,
         "%" => 2,
         "px" => 1,
         _ => MAX_DECIMALS,
     }
+}
+
+/// The value text of parameter `name` of a `kind` node: [`format_value_for`], except the White Balance
+/// tints, which show at most one decimal.
+pub fn format_param(kind: NodeKind, name: &str, v: f32, unit: &str) -> String {
+    if kind == NodeKind::Develop && matches!(name, "tint" | "shift_tint") {
+        return format_decimals(v, 1);
+    }
+    format_value_for(v, unit)
 }
 
 /// [`format_value`] with the decimals of the parameter's unit (`%` 2, `px` 1), trailing zeros dropped.
@@ -300,7 +311,7 @@ pub fn wb_slot(mode: usize) -> i32 {
 pub fn wb_tip(mode: usize) -> String {
     match rawgraph_core::WB_PRESETS.get(mode) {
         Some(&(_, k, _)) if k > 0.0 => format!("{} \u{b7} {} K", rawgraph_core::WB_PRESETS[mode].0, format_value(k)),
-        _ if mode == 0 => "As shot \u{b7} the camera's values".to_owned(),
+        _ if mode == 0 => "As shot \u{b7} each image's own camera values".to_owned(),
         _ => "Custom \u{b7} your own temperature and tint".to_owned(),
     }
 }
@@ -699,6 +710,13 @@ mod tests {
         assert_eq!(format_value_for(0.3333, ""), "0.333");
         assert_eq!(format_value_for(-0.001, "%"), "0");
         assert_eq!(format_value_for(100.0, "px"), "100");
+        // White Balance (#151): Temperature in whole kelvin, Tint at most one decimal.
+        assert_eq!(format_value_for(9575.897, "K"), "9576");
+        assert_eq!(format_param(NodeKind::Develop, "temperature", 2850.0, "K"), "2850");
+        assert_eq!(format_param(NodeKind::Develop, "tint", 4.567, ""), "4.6");
+        assert_eq!(format_param(NodeKind::Develop, "tint", -3.0, ""), "-3");
+        assert_eq!(format_param(NodeKind::Develop, "shift_tint", 0.04, ""), "0");
+        assert_eq!(format_param(NodeKind::Exposure, "ev", 0.3333, "EV"), "0.333");
     }
 
     #[test]

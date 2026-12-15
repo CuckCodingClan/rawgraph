@@ -177,6 +177,8 @@ export component ParamView inherits VerticalLayout {
         default-value: root.p.default-value;
         logarithmic: root.p.logarithmic;
         interpolated: root.p.interpolated;
+        inactive: root.p.inactive;
+        inactive-text: root.p.inactive-text;
         edited(v) => { root.edited(v); }
         text-edited(t) => { root.text-edited(t); }
         gesture(g) => { root.gesture(g); }
