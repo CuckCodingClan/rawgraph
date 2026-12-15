@@ -95,6 +95,13 @@ pub struct HashJob {
     previous: Option<(u64, String, CaptureInfo)>,
 }
 
+impl HashJob {
+    /// Size and time of the file when it was listed.
+    pub fn stamp(&self) -> FileStamp {
+        FileStamp { size: self.size, mtime_ms: self.mtime }
+    }
+}
+
 /// Job indices in visible-first order. Reprioritizing never queues a job twice.
 pub struct HashQueue {
     remaining: HashSet<usize>,
@@ -139,6 +146,11 @@ impl HashQueue {
     /// Jobs not taken yet.
     pub fn remaining(&self) -> usize {
         self.remaining.len()
+    }
+
+    /// The job of image `id` is still waiting (not taken yet).
+    pub fn queued(&self, id: ImageId) -> bool {
+        self.by_id.get(&id).is_some_and(|i| self.remaining.contains(i))
     }
 }
 
