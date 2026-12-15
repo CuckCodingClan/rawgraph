@@ -674,7 +674,7 @@ pub fn image_path_edges(graph: &Graph, viewed: NodeId, image: ImageId, catalog: 
 fn carrying_inputs(graph: &Graph, node: NodeId, image: ImageId, catalog: &rawgraph_core::Catalog) -> Vec<(Edge, ImageId)> {
     let Some(n) = graph.node(node) else { return Vec::new() };
     let holds = |e: &Edge, img: ImageId| graph.contains_output_in(e.from, e.from_port, img, catalog);
-    let first = |port: usize, img: ImageId| graph.input_edges(node, port).find(|e| holds(e, img)).map(|e| (*e, img));
+    let first = |port: usize, img: ImageId| graph.input_edges(node, port).find(|e| holds(*e, img)).map(|e| (*e, img));
     if graph.is_bypassed(node) {
         return graph.bypass_input(node).and_then(|p| first(p, image)).into_iter().collect();
     }
@@ -1536,14 +1536,14 @@ pub struct GraphUi {
     pub fit_pending: bool,
     /// The user zoomed or panned: a resize no longer re-fits.
     pub view_touched: bool,
-    /// Where the add-node list was opened, in graph units.
-    pub menu_at: Option<P>,
+    /// Where the open add-node prompt puts the chosen node and how it wires it (`None`: no prompt open).
+    pub search: Option<crate::graph_edit::Place>,
     /// Current add-node search result.
     pub choices: Vec<Choice>,
-    /// The connection the open add-node list will wire the new node to.
-    pub search_conn: Option<Conn>,
-    /// The wire the open add-node list will splice the new node into.
-    pub search_splice: Option<Edge>,
+    /// The output a wire was last dragged from (Ctrl+Space appends after it when its node is selected).
+    pub last_port: Option<(NodeId, usize)>,
+    /// Ghost of the highlighted add-node entry while the prompt is open.
+    pub insert_ghost: Option<crate::insert_ghost::InsertGhost>,
     /// Last pointer position over the canvas (screen), for paste.
     pub mouse: Option<P>,
     /// What the open right-click menu (or the group rename prompt) belongs to.
@@ -1724,6 +1724,59 @@ pub struct Visuals {
     pub preview: String,
     /// Rubber band `[x, y, w, h]`, zero size when none.
     pub band: [f32; 4],
+    /// Ghost of the add-node prompt's highlighted entry (screen px; zero width: none).
+    pub ghost: VisGhost,
+}
+
+/// The insert ghost as drawn: a translucent box with a dashed outline and the entry's name, its wires,
+/// and dashed outlines where pushed nodes would go (all SVG path data in canvas px).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VisGhost {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub title_h: f32,
+    pub font: f32,
+    pub label: String,
+    pub outline: String,
+    pub wires: String,
+    pub moved: String,
+}
+
+/// Dash and gap of the ghost outlines at zoom 1 (screen px).
+const GHOST_DASH: f32 = 6.0;
+const GHOST_PERIOD: f32 = 10.0;
+
+impl VisGhost {
+    fn of(g: &crate::insert_ghost::InsertGhost, view: &View) -> VisGhost {
+        use crate::insert_ghost::dashed_rect;
+        let z = view.zoom;
+        let p = view.to_screen(g.pos);
+        let (w, h) = (g.size[0] * z, g.size[1] * z);
+        let wires = g.wires.iter().map(|c| svg(&c.map(|q| view.to_screen(q)))).collect::<Vec<_>>().join(" ");
+        let moved = g
+            .moved
+            .iter()
+            .map(|(pos, size)| {
+                let s = view.to_screen(*pos);
+                dashed_rect(s[0], s[1], size[0] * z, size[1] * z, GHOST_DASH, GHOST_PERIOD)
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        VisGhost {
+            x: p[0],
+            y: p[1],
+            w,
+            h,
+            title_h: TITLE_H * z,
+            font: (LABEL_FONT * z).max(MIN_FONT),
+            label: g.label.clone(),
+            outline: dashed_rect(p[0], p[1], w, h, GHOST_DASH, GHOST_PERIOD),
+            wires,
+            moved,
+        }
+    }
 }
 
 impl GraphUi {
@@ -1824,6 +1877,7 @@ impl GraphUi {
         }
         out.preview = self.inter.preview(&self.geo).unwrap_or_default();
         out.band = self.inter.band().unwrap_or([0.0; 4]);
+        out.ghost = self.insert_ghost.as_ref().map(|g| VisGhost::of(g, view)).unwrap_or_default();
         out
     }
 

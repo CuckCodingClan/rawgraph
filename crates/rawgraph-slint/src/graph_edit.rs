@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use rawgraph_core::{Edge, End, Graph, NodeId, NodeKind, Subgraph};
 
-use crate::graph_view::{box_size, compatible_port, output_port_at, splice_ports, Conn, P, PASTE_STEP};
+use crate::graph_view::{blank_drop_pos, box_size, compatible_port, output_port_at, splice_drop_pos, splice_ports, Conn, P, PASTE_STEP};
 
 /// Horizontal gap kept between an inserted node and the nodes it feeds (and the node feeding it).
 pub const ROOM_GAP: f32 = 40.0;
@@ -193,14 +193,6 @@ fn reach(wires: &[(NodeId, NodeId)], starts: &[NodeId], forward: bool) -> Vec<No
     seen
 }
 
-/// The new positions [`make_room`] gives the boxes of `level` for the freshly inserted (already placed and
-/// wired) box `inserted`, as (box, new position) for every box that moves; the graph is not changed.
-pub fn room_moves(graph: &Graph, level: Option<NodeId>, inserted: NodeId) -> Vec<(NodeId, P)> {
-    let mut trial = graph.clone();
-    make_room(&mut trial, level, inserted);
-    graph.children(level).into_iter().filter_map(|id| Some((id, trial.node(id)?.pos)).filter(|(_, p)| graph.node(id).is_some_and(|n| n.pos != *p))).collect()
-}
-
 /// Makes room for the freshly inserted (already placed and wired) box `inserted` of group level `level`
 /// (`None`: top level), so it overlaps nothing:
 /// 1. the inserted box moves right until it clears the boxes that feed it (by [`ROOM_GAP`]) when it
@@ -248,19 +240,16 @@ pub fn make_room(graph: &mut Graph, level: Option<NodeId>, inserted: NodeId) -> 
     }
     fixed.extend(chain.iter().copied());
     // 3. Unrelated boxes out of the way, one at a time (each moves once).
-    let others = graph.children(level);
+    let mut others: Vec<(NodeId, Rect)> = graph.children(level).into_iter().filter(|id| !fixed.contains(id)).filter_map(|id| Some((id, Rect::of(graph, id)?))).collect();
     for _ in 0..others.len() {
-        let hit = others.iter().filter(|id| !fixed.contains(*id)).find_map(|&id| {
-            let r = Rect::of(graph, id)?;
-            moved.iter().find(|(old, new)| r.overlaps(new) && !old.is_some_and(|o| r.overlaps(&o))).map(|(_, new)| (id, r, *new))
-        });
-        let Some((id, r, by)) = hit else { break };
+        let hit = others.iter().enumerate().find_map(|(i, (_, r))| moved.iter().find(|(old, new)| r.overlaps(new) && !old.is_some_and(|o| r.overlaps(&o))).map(|(_, new)| (i, *new)));
+        let Some((i, by)) = hit else { break };
+        let (id, r) = others.swap_remove(i);
         let right = by.max[0] + ROOM_CLEARANCE - r.min[0];
         let down = by.max[1] + ROOM_CLEARANCE - r.min[1];
         let d = if right <= down { [right.round(), 0.0] } else { [0.0, down.round()] };
         shift(graph, id, d);
         moved.push((Some(r), r.moved(d)));
-        fixed.push(id);
         moved_any = true;
     }
     moved_any
@@ -286,7 +275,7 @@ pub fn append_pos(graph: &Graph, node: NodeId, port: usize) -> Option<P> {
     let n = graph.node(node)?;
     let w = box_size(graph, node)[0];
     let y = output_port_at(graph, node, port).map_or(n.pos[1], |p| p[1]);
-    Some(crate::graph_view::blank_drop_pos([n.pos[0] + w + ROOM_GAP, y], true).map(f32::round))
+    Some(blank_drop_pos([n.pos[0] + w + ROOM_GAP, y], true).map(f32::round))
 }
 
 /// Ctrl+Space: adds a node of `kind` after output `port` of `node` (inside group `level`): wired from that
@@ -305,22 +294,97 @@ pub fn append_after(graph: &mut Graph, kind: NodeKind, node: NodeId, port: usize
 fn append_after_inner(graph: &mut Graph, kind: NodeKind, node: NodeId, port: usize, level: Option<NodeId>) -> Result<NodeId, String> {
     let conn = Conn::FromOutput { node, port };
     let input = compatible_port(graph, conn, kind).ok_or("This node has no input for that output")?;
-    let ty = graph.node(node).and_then(|n| n.output_type(port)).ok_or("No such output")?;
     let pos = append_pos(graph, node, port).ok_or("Node not found")?;
-    let (inner, inner_port) = graph.resolve_output(node, port);
-    let downstream: Vec<Edge> = graph.edges().iter().filter(|e| e.from == inner && e.from_port == inner_port).copied().collect();
     let id = graph.add_node(kind, pos);
     if let Some(open) = level {
         graph.adopt(open, &[id]).map_err(|e| e.to_string())?;
     }
-    if let Some(out) = kind.outputs().iter().position(|p| p.ty == ty).filter(|_| !downstream.is_empty()) {
-        for e in &downstream {
-            graph.disconnect_edge(*e);
-            graph.connect_ports(id, out, e.to, e.to_port).map_err(|e| format!("Cannot connect: {e}"))?;
+    graph.connect_ports(node, port, id, input).map_err(|e| format!("Cannot connect: {e}"))?;
+    take_over_consumers(graph, node, port, id)?;
+    make_room(graph, level, id);
+    Ok(id)
+}
+
+/// After box `id` was wired to output `port` of `node`: every other wire leaving that output now leaves
+/// `id`'s first output of the same type instead (the new box sits between `node` and its consumers).
+/// Nothing changes when `id` has no such output (a sink hangs off the output next to the others).
+pub fn take_over_consumers(graph: &mut Graph, node: NodeId, port: usize, id: NodeId) -> Result<(), String> {
+    let Some(ty) = graph.node(node).and_then(|n| n.output_type(port)) else { return Ok(()) };
+    let Some(out) = graph.node(id).and_then(|n| (0..n.output_len()).find(|&p| n.output_type(p) == Some(ty))) else { return Ok(()) };
+    let mut inside = graph.descendants(id);
+    inside.push(id);
+    let (inner, inner_port) = graph.resolve_output(node, port);
+    let consumers: Vec<Edge> = graph.edges().iter().filter(|e| e.from == inner && e.from_port == inner_port && !inside.contains(&e.to)).copied().collect();
+    for e in consumers {
+        graph.disconnect_edge(e);
+        graph.connect_ports(id, out, e.to, e.to_port).map_err(|e| format!("Cannot connect: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Where the add-node prompt puts the chosen node and how it is wired.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    /// Unconnected, top-left corner at this graph point.
+    At(P),
+    /// A wire dragged from a port and released at `at` on blank canvas: the new node's matching port sits there.
+    Wire { at: P, conn: Conn },
+    /// Spliced into `edge`, centred on the wire point `mid`; then [`make_room`].
+    Splice { mid: P, edge: Edge },
+    /// Ctrl+Space: after output `port` of `node` (see [`append_after`]).
+    After { node: NodeId, port: usize },
+}
+
+impl Place {
+    /// The connection the new node must accept (the add-node list only offers kinds that fit).
+    pub fn conn(self) -> Option<Conn> {
+        match self {
+            Place::Wire { conn, .. } => Some(conn),
+            Place::After { node, port } => Some(Conn::FromOutput { node, port }),
+            _ => None,
         }
     }
-    graph.connect_ports(node, port, id, input).map_err(|e| format!("Cannot connect: {e}"))?;
-    make_room(graph, level, id);
+
+    pub fn splice(self) -> Option<Edge> {
+        match self {
+            Place::Splice { edge, .. } => Some(edge),
+            _ => None,
+        }
+    }
+
+    /// Top-left corner of a new box (graph units, rounded).
+    pub fn pos(self, graph: &Graph) -> P {
+        let p = match self {
+            Place::At(p) => p,
+            Place::Wire { at, conn } => blank_drop_pos(at, matches!(conn, Conn::FromOutput { .. })),
+            Place::Splice { mid, .. } => splice_drop_pos(mid),
+            Place::After { node, port } => append_pos(graph, node, port).unwrap_or([0.0, 0.0]),
+        };
+        [p[0].round(), p[1].round()]
+    }
+
+    /// After a group or custom node `id` was added at [`Place::pos`] and linked with [`Place::conn`] /
+    /// [`Place::splice`]: the consumers of an appended-to output move behind it, and room is made.
+    pub fn finish(self, graph: &mut Graph, level: Option<NodeId>, id: NodeId) -> Result<(), String> {
+        if let Place::After { node, port } = self {
+            take_over_consumers(graph, node, port, id)?;
+        }
+        if matches!(self, Place::Splice { .. } | Place::After { .. }) {
+            make_room(graph, level, id);
+        }
+        Ok(())
+    }
+}
+
+/// Adds a node of `kind` (inside group `level`) placed and wired as `place` says, making room for it.
+/// Rolls the graph back on any error. The add-node prompt and its ghost preview both use this.
+pub fn insert_kind(graph: &mut Graph, kind: NodeKind, place: Place, level: Option<NodeId>) -> Result<NodeId, String> {
+    if let Place::After { node, port } = place {
+        return append_after(graph, kind, node, port, level);
+    }
+    let pos = place.pos(graph);
+    let id = add_linked(graph, kind, pos, level, place.conn(), place.splice())?;
+    place.finish(graph, level, id)?;
     Ok(id)
 }
 
@@ -873,7 +937,6 @@ mod tests {
         let spliced = g.clone();
         assert!(!make_room(&mut g, None, ins));
         assert!(g == spliced);
-        assert!(room_moves(&g, None, ins).is_empty());
     }
 
     #[test]

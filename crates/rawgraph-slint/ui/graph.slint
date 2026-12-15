@@ -31,6 +31,21 @@ export global GraphState {
     in property <length> band-y;
     in property <length> band-w;
     in property <length> band-h;
+    // Ghost of the add-node prompt's highlighted entry (canvas px, set from src/insert_ghost.rs via graph_view.rs):
+    // a translucent box (zero width: none), its dashed outline, its wires and the dashed outlines of the nodes
+    // it would push aside (SVG path data).
+    in property <length> ins-ghost-x;
+    in property <length> ins-ghost-y;
+    in property <length> ins-ghost-w;
+    in property <length> ins-ghost-h;
+    in property <length> ins-ghost-title-h;
+    in property <length> ins-ghost-font;
+    in property <string> ins-ghost-label;
+    in property <string> ins-ghost-outline;
+    in property <string> ins-ghost-wires;
+    in property <string> ins-ghost-moved;
+    // The add-node prompt's highlighted row changed (Up / Down, hover is not tracked): the ghost follows.
+    callback highlight(int);
     // Breadcrumb of the open groups; shown when there is more than the root.
     in property <[string]> crumbs;
     // One overlay at a time: menu-mode 0 add-node prompt, 1 right-click context menu, 2 group rename prompt.
@@ -403,6 +418,71 @@ export component GraphPanel inherits Rectangle {
             border-color: Theme.accent;
         }
 
+        // Ghost of the add-node prompt's highlighted entry: where pushed nodes would go (dashed), the new
+        // node's wires and a translucent box with a dashed outline (no input handling).
+        if GraphState.ins-ghost-w > 0px && GraphState.ins-ghost-moved != "": Path {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: GraphState.ins-ghost-moved;
+            stroke: #ffd25a99;
+            stroke-width: 1.5px;
+        }
+        if GraphState.ins-ghost-w > 0px && GraphState.ins-ghost-wires != "": Path {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: GraphState.ins-ghost-wires;
+            stroke: #8fb4ffaa;
+            stroke-width: 2px;
+        }
+        if GraphState.ins-ghost-w > 0px: Rectangle {
+            x: GraphState.ins-ghost-x;
+            y: GraphState.ins-ghost-y;
+            width: GraphState.ins-ghost-w;
+            height: GraphState.ins-ghost-h;
+            background: #2a2d3659;
+            border-radius: 6px;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: GraphState.ins-ghost-title-h;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
+                background: #8fb4ff33;
+            }
+            Text {
+                x: 10px;
+                y: 0px;
+                width: parent.width - 16px;
+                height: GraphState.ins-ghost-title-h;
+                text: GraphState.ins-ghost-label;
+                color: #ffffffb3;
+                font-size: GraphState.ins-ghost-font;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if GraphState.ins-ghost-w > 0px: Path {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px;
+            viewbox-height: root.height / 1px;
+            commands: GraphState.ins-ghost-outline;
+            stroke: #8fb4ffcc;
+            stroke-width: 1.5px;
+        }
+
         // Ghost Source card and its preview wire while an OS folder is dragged over the canvas (no input handling).
         if GraphState.ghost-visible && GraphState.ghost-wire != "": Path {
             x: 0px;
@@ -584,6 +664,7 @@ export component GraphPanel inherits Rectangle {
                             if e.text == Key.DownArrow || e.text == Key.UpArrow {
                                 if GraphState.choices.length > 0 {
                                     GraphState.menu-sel = e.text == Key.DownArrow ? Math.mod(GraphState.menu-sel + 1, GraphState.choices.length) : Math.mod(GraphState.menu-sel + GraphState.choices.length - 1, GraphState.choices.length);
+                                    GraphState.highlight(GraphState.menu-sel);
                                     if GraphState.menu-sel * 24px < -list.content-y {
                                         list.content-y = -GraphState.menu-sel * 24px;
                                     } else if (GraphState.menu-sel + 1) * 24px > -list.content-y + list.height {

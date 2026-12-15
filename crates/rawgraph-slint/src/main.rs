@@ -50,6 +50,7 @@ mod graph_edit;
 mod graph_clip;
 mod graph_glue;
 mod graph_input;
+mod insert_ghost;
 mod export;
 mod graph_nav;
 #[cfg(test)]
@@ -1370,6 +1371,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             move |index| {
                 let Some(ui) = weak.upgrade() else { return };
                 graph_glue::choose(&ui, &mut ctx.borrow_mut(), index.max(0) as usize);
+            }
+        });
+        gs.on_highlight({
+            let (ctx, weak) = (ctx.clone(), ui.as_weak());
+            move |index| {
+                let Some(ui) = weak.upgrade() else { return };
+                graph_glue::highlight(&ui, &mut ctx.borrow_mut(), index);
             }
         });
         gs.on_menu_pick({

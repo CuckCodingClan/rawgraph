@@ -127,7 +127,7 @@ fn split_lanes() -> (Graph, [NodeId; 5]) {
     let b = g.add_node(NodeKind::Exposure, [600.0, 100.0]);
     let export = g.add_node(NodeKind::Export, [900.0, 0.0]);
     g.connect(src, split, 0).unwrap();
-    let ranges = rawgraph_core::NodeData::Ranges(vec![rawgraph_core::NamedRange::number("", 800.0, 800.0)]);
+    let ranges = rawgraph_core::NodeData::Ranges(vec![rawgraph_core::NamedRange::number("ISO 800", 800.0, 800.0)]);
     assert!(g.node_mut(split).unwrap().set_data(ImageId(1), Some(ranges)));
     g.connect_ports(split, 0, a, 0).unwrap();
     g.connect_ports(split, SPLIT_UNMATCHED_PORT, b, 0).unwrap();
@@ -189,9 +189,8 @@ fn a_merge_carries_the_image_from_the_input_that_supplies_it() {
     let m = g.add_node(NodeKind::Merge, [300.0, 0.0]);
     g.connect(s1, m, 0).unwrap();
     g.connect(s2, m, 1).unwrap();
-    let images = [ImageId(1)];
-    let catalog = rawgraph_core::Catalog { images: &images, capture: &iso_capture, memo: None };
-    // Both Sources (no folder) hold every image: the Merge takes it from the first input.
+    // An empty catalog: the plain Merge rule. Both Sources (no folder) hold every image: the first input wins.
+    let catalog = rawgraph_core::Catalog { images: &[], capture: &iso_capture, memo: None };
     let path = image_path_edges(&g, m, ImageId(1), &catalog).unwrap();
     assert_eq!(path.len(), 1);
     assert_eq!(path[0].from, s1);
