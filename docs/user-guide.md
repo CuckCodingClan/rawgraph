@@ -492,6 +492,17 @@ gallery only when the folder has been read to the end, and if the catalog image
 is gone, only after its hash is checked, so edits and graph references keep the
 original identity.
 
+**New files.** Source folders are watched: a file you copy or save into the
+folder of a Source appears in its gallery within about a second, immediately
+on local drives and within about 2 s on network shares that do not send change
+notifications (the folder of the Source you are looking at is checked every
+2 s, other Sources' folders every 5 s, older project folders every minute).
+This also happens while a scan or the hashing of another folder is running;
+only the new files are read, not the whole folder again. A file that is still
+being copied shows as a pending tile at once; its capture data and hash are
+read once its size and time have stayed the same for about 1.5 s. Files that
+are deleted or moved away are marked missing, as before.
+
 **Picking single images.** Select a Source and the gallery shows its images. Hover a tile to get a tick box at its top left; click it (or right-click and choose **Exclude from this Source**) to leave that image out. With several tiles selected, the menu entry and the box act on all of them. **Space** toggles the selected images (when one of them is excluded, Space takes them back in). An excluded image stays in the gallery while the Source is selected, dimmed with an empty box, so you can take it back in with a click on the box, Space or **Include in this Source**; nodes downstream no longer get it. The card reads "12 images · 3 excluded · 2 added files"; **Include all again** takes every excluded image back in. The node box shows the folder name followed by " − 3" for 3 excluded images. Each action is one undo step.
 
 **Adding files.** **Add files…** in the Source card picks image files (RAW and rendered formats) and adds them to the Source, whatever folder they are in. You can also drag image files from the file manager: onto empty canvas they make a new Source of exactly those files (its box says "12 files"); onto a Source, or onto the gallery while a Source is selected, they join that Source. A dropped file that lies in the Source's folder and was excluded is included again instead. Files that are not images are skipped, and the status bar says "N files skipped (not images)". Dropping folders works as before; in a mixed drop the folders are handled as before and the files as above. Added files are listed at once and hashed and read in the background, like the files of a folder. The Source remembers files and exclusions by path, so they survive a re-import or relink; a Source with no folder and some files holds exactly those files (not every image).

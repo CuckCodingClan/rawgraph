@@ -286,7 +286,7 @@ impl FolderWatch {
         if folders != self.folders {
             self.schedule.set(&folders, Instant::now());
             self.seen.retain(|f, _| folders.iter().any(|(g, _)| g == f));
-            self.debounce.forget(&|f| folders.iter().any(|(g, _)| g == f));
+            self.debounce.forget(&|f: &Folder| folders.iter().any(|(g, _)| g == f));
             self.folders = folders;
         }
         let watched: ArmList = self.folders.iter().filter(|(_, t)| t.watched()).map(|(f, _)| f.clone()).collect();
