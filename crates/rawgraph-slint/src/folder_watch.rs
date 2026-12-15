@@ -376,3 +376,139 @@ impl FolderWatch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(name: &str, recursive: bool) -> Folder {
+        (PathBuf::from(name), recursive)
+    }
+
+    fn fp(n: u64) -> FolderFingerprint {
+        FolderFingerprint::from_entries(vec![(PathBuf::from("a.cr3"), n, None)])
+    }
+
+    #[test]
+    fn a_burst_of_events_is_reported_once_after_it_went_quiet_and_a_long_one_every_second() {
+        let mut d = Debounce::default();
+        let t0 = Instant::now();
+        let a = f("/z/transfer/FTP", false);
+        d.event(&a, t0);
+        d.event(&a, t0 + Duration::from_millis(100));
+        assert!(d.due(t0 + Duration::from_millis(350)).is_empty(), "only 250 ms since the last event");
+        assert_eq!(d.due(t0 + Duration::from_millis(400)), [a.clone()], "300 ms quiet");
+        assert!(d.due(t0 + Duration::from_millis(900)).is_empty(), "reported once");
+        // A copy that writes all the time: reported after a second anyway.
+        let t1 = t0 + Duration::from_secs(10);
+        for i in 0..12 {
+            d.event(&a, t1 + Duration::from_millis(i * 100));
+            if i < 10 {
+                assert!(d.due(t1 + Duration::from_millis(i * 100)).is_empty());
+            }
+        }
+        assert_eq!(d.due(t1 + Duration::from_millis(1100)), [a], "at most a second late");
+    }
+
+    #[test]
+    fn each_folder_is_polled_by_its_tier_and_a_slow_walk_delays_only_itself() {
+        let (viewed, source, old) = (f("/z/viewed", false), f("/z/other", true), f("/y/2019", false));
+        let t0 = Instant::now();
+        let mut s = Schedule::default();
+        s.set(&tiers(Some(viewed.clone()), vec![source.clone(), viewed.clone()], vec![old.clone(), source.clone()]), t0);
+        let mut first = s.due(t0);
+        first.sort();
+        assert_eq!(first.len(), 3, "every folder is walked once at the start");
+        assert!(s.due(t0 + Duration::from_secs(120)).is_empty(), "none again while their walks run");
+        // `old` is a slow network folder: its walk takes 50 s; the others keep their pace.
+        s.walked(&viewed, t0 + Duration::from_millis(100));
+        s.walked(&source, t0 + Duration::from_millis(200));
+        let at = |secs_ms: u64| t0 + Duration::from_millis(secs_ms);
+        assert!(s.due(at(2000)).is_empty());
+        assert_eq!(s.due(at(2100)), [viewed.clone()], "the viewed Source's folder every 2 s");
+        s.walked(&viewed, at(2150));
+        assert_eq!(s.due(at(5200)), [source.clone()], "other Sources every 5 s (the viewed one is not due yet)");
+        s.walked(&source, at(5300));
+        s.walked(&old, at(50_000));
+        let due_old = |s: &mut Schedule, t| s.due(t).contains(&old);
+        assert!(!due_old(&mut s, at(109_000)));
+        assert!(due_old(&mut s, at(110_000)), "old project folders every 60 s");
+        assert_eq!((Tier::Viewed.every(), Tier::Source.every(), Tier::Project.every()), (Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn viewing_another_source_makes_its_folder_due_sooner_and_dropped_folders_are_forgotten() {
+        let (a, b) = (f("/a", false), f("/b", false));
+        let t0 = Instant::now();
+        let mut s = Schedule::default();
+        s.set(&[(a.clone(), Tier::Viewed), (b.clone(), Tier::Project)], t0);
+        s.due(t0);
+        s.walked(&a, t0);
+        s.walked(&b, t0);
+        // The user selects the Source of `b`: due within 2 s, not 60.
+        s.set(&[(b.clone(), Tier::Viewed), (a.clone(), Tier::Source)], t0 + Duration::from_secs(1));
+        assert_eq!(s.due(t0 + Duration::from_secs(3)), [b.clone()]);
+        s.set(&[(b.clone(), Tier::Viewed)], t0 + Duration::from_secs(4));
+        assert!(!s.contains(&a), "a folder no longer used is not polled");
+        s.walked(&a, t0 + Duration::from_secs(4));
+        assert!(!s.contains(&a), "a late walk result does not bring it back");
+    }
+
+    #[test]
+    fn source_folders_are_watched_and_old_project_folders_only_polled() {
+        let t = tiers(None, vec![f("/s", true)], vec![f("/p", false), f("/s", true)]);
+        assert_eq!(t, [(f("/s", true), Tier::Source), (f("/p", false), Tier::Project)], "each folder once, most urgent tier");
+        assert!(Tier::Viewed.watched() && Tier::Source.watched() && !Tier::Project.watched());
+    }
+
+    #[test]
+    fn events_map_to_the_watched_folder_they_concern() {
+        let folders = [f("/z/ftp", false), f("/z/shoot", true), f("/z/shoot/day2", false)];
+        let supported = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cr3"));
+        let of = |p: &str| folder_of_event(&folders, Path::new(p), &supported).cloned();
+        assert_eq!(of("/z/ftp/IMG_1.CR3"), Some(folders[0].clone()));
+        assert_eq!(of("/z/ftp/sub/IMG_1.CR3"), None, "not recursive");
+        assert_eq!(of("/z/shoot/a/b/IMG_2.cr3"), Some(folders[1].clone()), "anywhere below a recursive folder");
+        assert_eq!(of("/z/shoot/day2/IMG_3.cr3"), Some(folders[2].clone()), "the deepest folder");
+        assert_eq!(of("/z/ftp/IMG_1.CR3.tmp"), None, "temp files and sidecars are ignored");
+        assert_eq!(of("/z/shoot/new folder"), Some(folders[1].clone()), "a new subfolder may hold files");
+        assert_eq!(of("/elsewhere/IMG.cr3"), None);
+    }
+
+    #[test]
+    fn a_poll_walk_reports_only_a_difference_from_the_last_walk_or_scan() {
+        assert_eq!(walk_changed(None, None, &fp(1)), (false, None), "never scanned: the first scan is under way");
+        assert_eq!(walk_changed(None, Some(&fp(1)), &fp(1)), (false, Some(fp(1))), "as scanned");
+        assert_eq!(walk_changed(None, Some(&fp(1)), &fp(2)), (true, Some(fp(2))), "a file changed since the scan");
+        assert_eq!(walk_changed(Some(&fp(2)), Some(&fp(1)), &fp(2)), (false, Some(fp(2))), "reported once, not every walk");
+        assert_eq!(walk_changed(Some(&fp(2)), Some(&fp(1)), &fp(3)), (true, Some(fp(3))));
+    }
+
+    #[test]
+    fn a_new_file_is_reported_by_the_watch_or_the_poll_within_seconds() {
+        // Real threads: on this machine the OS notification usually reports it; the 2 s poll covers a share
+        // that drops events. Either way well within the poll interval.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder: Folder = (dir.path().to_owned(), false);
+        let base = fingerprint_folder(dir.path(), false, &rawgraph_io::is_supported).expect("fingerprint");
+        let mut w = FolderWatch::new();
+        w.set("p", vec![(folder.clone(), Tier::Viewed)]);
+        let start = Instant::now();
+        let mut written = false;
+        let mut seen = false;
+        while start.elapsed() < Duration::from_secs(8) {
+            let changed = w.changed(Instant::now(), &|_| Some(base.clone()));
+            if written && changed.contains(&folder) {
+                seen = true;
+                break;
+            }
+            if !written && start.elapsed() > Duration::from_millis(300) {
+                std::fs::write(dir.path().join("IMG_0001.jpg"), b"new picture").expect("copy");
+                written = true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(seen, "the folder was reported");
+        assert!(start.elapsed() < Duration::from_secs(5), "within the poll interval plus a walk ({:?})", start.elapsed());
+    }
+}
