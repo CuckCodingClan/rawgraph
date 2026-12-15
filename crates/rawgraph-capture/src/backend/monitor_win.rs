@@ -13,7 +13,7 @@ use windows_sys::Win32::Foundation::{GetLastError, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayDevicesW,
     EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, DISPLAY_DEVICEW, HDC, HMONITOR,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DISPLAY_DEVICEW, HDC, HMONITOR,
     MONITORINFOEXW, SRCCOPY,
 };
 use windows_sys::Win32::UI::HiDpi::{
@@ -231,8 +231,10 @@ impl MonitorSource {
         let gdi = self.gdi.as_ref().ok_or("capture bitmap missing")?;
         unsafe {
             // Screen DC coordinates are virtual-screen coordinates, so a
-            // monitor left/above the primary has a negative origin.
-            let ok = BitBlt(gdi.mem, 0, 0, w as i32, h as i32, gdi.screen, rect.left, rect.top, SRCCOPY | CAPTUREBLT);
+            // monitor left/above the primary has a negative origin. No CAPTUREBLT: it makes
+            // Windows hide and re-show the mouse pointer on every grab (the pointer flickers at
+            // the capture rate); DWM composes layered windows into the screen DC anyway.
+            let ok = BitBlt(gdi.mem, 0, 0, w as i32, h as i32, gdi.screen, rect.left, rect.top, SRCCOPY);
             GdiFlush();
             if ok == 0 {
                 let e = GetLastError();
