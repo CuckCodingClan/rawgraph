@@ -1145,6 +1145,9 @@ mod tests {
             std::fs::remove_file(f).unwrap();
         }
         app.project.as_mut().unwrap().refresh_missing();
+        // Include subfolders is on by default: switch it off for A first.
+        app.node = Some(src_a);
+        assert!(app.set_param("subfolders", 0.0).is_some());
         let name = |app: &App, ids: &[ImageId]| -> Vec<String> {
             let mut v: Vec<String> = ids.iter().map(|i| app.project.as_ref().unwrap().image(*i).unwrap().file_name()).collect();
             v.sort();
