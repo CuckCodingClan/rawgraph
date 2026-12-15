@@ -525,6 +525,11 @@ fn push_split(s: &ControlsState<'_>, buf: &RangeBuf, hint: &str) {
     s.set_split_message(buf.message.clone().unwrap_or_default().into());
     s.set_split_hint(hint.into());
     s.set_split_can_add(buf.can_add());
+    // The colour of each range, the same as its band in the Timeline (#159).
+    let colours: Vec<slint::Color> = (0..buf.rows.len()).map(crate::timeline_filter::range_colour).map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).collect();
+    if let Some(m) = put(s.get_split_colours(), colours) {
+        s.set_split_colours(m);
+    }
 }
 
 fn push_draw(s: &ControlsState<'_>, g: &Graph, n: &Node, id: NodeId, image: ImageId) {
@@ -970,6 +975,10 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
     on!(on_split_remove, |c, ui, i| {
         ST.with(|st| st.borrow_mut().ranges.remove(i.max(0) as usize));
         commit_ranges(&ui, c);
+    });
+    // A click on a row's colour mark: that range is selected in the Timeline's filter mode too (#159).
+    on!(on_split_select, |c, ui, i| {
+        crate::timeline_filter_glue::select(&ui, c, i);
     });
 
     // Layer: settings of one layer (field 0 on, 1 blend, 2 opacity, 3 fit, 4 filter), add, remove.

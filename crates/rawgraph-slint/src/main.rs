@@ -88,6 +88,8 @@ mod statusbar;
 mod thumbs;
 mod similar_groups;
 mod timeline;
+mod timeline_filter;
+mod timeline_filter_glue;
 mod titlebar;
 mod timeline_glue;
 mod timelapse;
@@ -1311,6 +1313,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     gallery_glue::install(&ui, &ctx);
     timeline_glue::install(&ui, &ctx);
+    timeline_filter_glue::install(&ui, &ctx);
     // The remembered Timeline options replace the pickers' defaults set by `install` (#147).
     ui_prefs_glue::apply_timeline(&ui, &layout.borrow().view_prefs.timeline);
     timeline_glue::recompute(&ui, &ctx.borrow());

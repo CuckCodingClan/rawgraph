@@ -86,6 +86,11 @@ export global ControlsState {
     callback split-edit(int, int, string);
     callback split-add();
     callback split-remove(int);
+    // The range the Timeline highlights (-1 = none; src/timeline_filter_glue.rs) and the range colours (the same
+    // as the Timeline's bands); a click on a row's colour mark selects that range.
+    in property <int> split-selected: -1;
+    in property <[color]> split-colours;
+    callback split-select(int);
     // Layer node.
     in property <bool> layers-shown;
     in property <[LayerItem]> layers;
@@ -650,9 +655,12 @@ export component Controls inherits Rectangle {
                     message: ControlsState.split-message;
                     hint: ControlsState.split-hint;
                     can-add: ControlsState.split-can-add;
+                    selected: ControlsState.split-selected;
+                    colours: ControlsState.split-colours;
                     edit(i, field, t) => { ControlsState.split-edit(i, field, t); }
                     add => { ControlsState.split-add(); }
                     remove(i) => { ControlsState.split-remove(i); }
+                    select(i) => { ControlsState.split-select(i); }
                 }
                 if ControlsState.publish-shown: PublishCard {
                     choices: ControlsState.publish-choices;

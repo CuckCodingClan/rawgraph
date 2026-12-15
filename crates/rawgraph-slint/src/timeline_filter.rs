@@ -57,20 +57,21 @@ pub fn view_of(m: Measure) -> FilterView {
 }
 
 /// Writes `v` into the capture field axis `x` reads (content values measured on the edited picture are
-/// plotted where the filter sees them). Axes without such a field are left alone.
-pub fn set_axis_value(x: XAxis, cap: &mut CaptureInfo, v: f32) {
+/// plotted where the filter sees them; `None` = not measured yet, so the image has no value). Axes without such
+/// a field are left alone.
+pub fn set_axis_value(x: XAxis, cap: &mut CaptureInfo, v: Option<f32>) {
     match x {
-        XAxis::Brightness => cap.brightness = Some(v),
-        XAxis::Saturation => cap.saturation = Some(v),
+        XAxis::Brightness => cap.brightness = v,
+        XAxis::Saturation => cap.saturation = v,
         XAxis::Hue => {
-            cap.hue = Some(v);
-            cap.hue_strength = Some(100.0);
+            cap.hue = v;
+            cap.hue_strength = v.map(|_| 100.0);
         }
-        XAxis::Contrast => cap.contrast = Some(v),
-        XAxis::Warmth => cap.warmth = Some(v),
-        XAxis::Sharpness => cap.sharpness = Some(v),
-        XAxis::Noise => cap.noise = Some(v),
-        XAxis::Colourfulness => cap.colourfulness = Some(v),
+        XAxis::Contrast => cap.contrast = v,
+        XAxis::Warmth => cap.warmth = v,
+        XAxis::Sharpness => cap.sharpness = v,
+        XAxis::Noise => cap.noise = v,
+        XAxis::Colourfulness => cap.colourfulness = v,
         _ => {}
     }
 }
@@ -206,7 +207,7 @@ pub fn bin_step(tl: &Timeline) -> Option<f64> {
     if n == 0 {
         return None;
     }
-    let i = if n >= 3 { 1 } else { 0 };
+    let i = usize::from(n >= 3);
     let w = tl.edges[i + 1] - tl.edges[i];
     (w.is_finite() && w > 0.0).then_some(w)
 }
@@ -542,6 +543,7 @@ pub fn counts(slots: &[Slot], n: usize) -> Counts {
 
 /// The key value of axis value `v` (axis units) for the range test: seconds become milliseconds on the time
 /// axis, everything else is a number.
+#[cfg(test)]
 pub fn key_value_of(x: XAxis, v: f64) -> KeyValue<'static> {
     if x == XAxis::Time {
         KeyValue::Time((v * 1000.0).round() as i64)

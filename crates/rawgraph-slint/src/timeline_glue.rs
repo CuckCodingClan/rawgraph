@@ -7,15 +7,17 @@ use std::cell::RefCell;
 use rawgraph_core::{CaptureInfo, ImageId};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::timeline::{self, Scatter, Style, Timeline, XAxis, XRow, ZAxis, ZRow, ZSource};
+use crate::timeline::{self, GapMap, Scatter, Style, Timeline, XAxis, XRow, ZAxis, ZRow, ZSource};
+use crate::timeline_filter::FilterView;
 use crate::ui_prefs::{ViewOptions, DEFAULT_Y};
 use crate::{Ctx, MainWindow, Shared, TimelineState, TmBubble, TmCell, TmGap, TmKey, TmTick};
 
 /// The gap threshold in seconds while the pill switch is on, else None (true time scale). The switch, the
 /// threshold, the axes, the style and the bin choice are remembered across restarts (src/ui_prefs.rs, #147).
-/// The Scatter style (index 2) always shows the true scale: its bubbles sit at their real X.
+/// The Scatter style (index 2) always shows the true scale: its bubbles sit at their real X. Metadata Filter mode
+/// draws stacked bars whatever the user's style is.
 fn threshold(g: &TimelineState<'_>) -> Option<f64> {
-    (g.get_compress() && g.get_style() != 2).then(|| f64::from(g.get_compress_threshold()))
+    (g.get_compress() && (g.get_filter_mode() || g.get_style() != 2)).then(|| f64::from(g.get_compress_threshold()))
 }
 
 /// Bin choices of the time axis (index = `TimelineState.bin-index`; append only, the index is remembered).
@@ -42,10 +44,52 @@ struct Local {
     tl: Option<Timeline>,
     /// The Scatter chart while that style is shown.
     scatter: Option<Scatter>,
+    /// Gap threshold the shown chart was drawn with (the Metadata Filter drags map through the same plot).
+    shown_threshold: Option<f64>,
+    /// Metadata Filter mode: the user's zoom and hidden legend keys, put aside while filter mode shows its own
+    /// chart and given back when it ends (`None`: not in filter mode).
+    stash: Option<(Option<(f64, f64)>, Vec<String>)>,
+    /// Metadata Filter mode with a Choice key: the hover text of each option bar (the chart has no `tl`).
+    choice_hover: Option<Vec<String>>,
 }
 
 thread_local! {
-    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, y: DEFAULT_Y, z: ZAxis::None, style: Style::Stacked, width: 320.0, height: 120.0, hidden: Vec::new(), aggregation: 0, view: None, overview: None, tl: None, scatter: None }) };
+    static LOCAL: RefCell<Local> = const { RefCell::new(Local { x: XAxis::Time, y: DEFAULT_Y, z: ZAxis::None, style: Style::Stacked, width: 320.0, height: 120.0, hidden: Vec::new(), aggregation: 0, view: None, overview: None, tl: None, scatter: None, shown_threshold: None, stash: None, choice_hover: None }) };
+}
+
+/// Metadata Filter mode started (`fresh`: entered, or switched to another filter node) or ended
+/// (`timeline_filter_glue::begin`): on entering, the user's zoom and hidden keys are put aside (filter mode starts
+/// fitted), on leaving they come back unchanged. The user's axis, style, breakdown and bin choice are never changed
+/// by filter mode (it computes its own, see `timeline_filter::effective`).
+pub fn filter_mode_changed(active: bool, fresh: bool) {
+    LOCAL.with(|l| {
+        let mut l = l.borrow_mut();
+        match (active, l.stash.is_some()) {
+            (true, false) => {
+                let view = l.view.take();
+                let hidden = std::mem::take(&mut l.hidden);
+                l.stash = Some((view, hidden));
+            }
+            (true, true) if fresh => l.view = None,
+            (true, true) => {}
+            (false, _) => {
+                if let Some((view, hidden)) = l.stash.take() {
+                    l.view = view;
+                    l.hidden = hidden;
+                }
+            }
+        }
+    });
+}
+
+/// Runs `f` with the chart on screen and the gap mapping it was drawn with (`None` without a bar chart).
+pub fn with_plot<R>(f: impl FnOnce(&Timeline, &GapMap) -> R) -> Option<R> {
+    LOCAL.with(|l| {
+        let l = l.borrow();
+        let tl = l.tl.as_ref()?;
+        let gaps = GapMap::new(tl, l.shown_threshold, l.width);
+        Some(f(tl, &gaps))
+    })
 }
 
 /// The remembered options as the chart uses them: x and y axis, breakdown, style, bin choice (src/ui_prefs.rs).
@@ -105,12 +149,42 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
         clear_marker(&g);
         g.set_filter_text("".into());
     }
-    let ids = collection_ids(c);
-    let caps = captures(c, &ids);
+    // Metadata Filter mode (#159): the filter's input over the filter's key, its ranges as bands. The user's own
+    // options stay as they are and come back when filter mode ends (`timeline_filter::effective`).
+    let fm = crate::timeline_filter_glue::begin(ui, c);
+    let fm_axis = fm.as_ref().and_then(|a| match a.view {
+        FilterView::Axis(x) => Some(x),
+        _ => None,
+    });
+    if let Some(a) = fm.as_ref() {
+        if let FilterView::Choices(options) = a.view {
+            let hover = crate::timeline_filter_glue::show_choices(&g, a, options);
+            LOCAL.with(|l| {
+                let mut l = l.borrow_mut();
+                l.tl = None;
+                l.scatter = None;
+                l.overview = None;
+                l.choice_hover = Some(hover);
+            });
+            return;
+        }
+    }
+    LOCAL.with(|l| l.borrow_mut().choice_hover = None);
+    let (ids, caps) = match fm.as_ref() {
+        Some(a) => (a.ids.clone(), a.caps.clone()),
+        None => {
+            let ids = collection_ids(c);
+            let caps = captures(c, &ids);
+            (ids, caps)
+        }
+    };
     let list = items(&ids, &caps);
-    let (x, y, z, style, width, height, view, aggregation) = LOCAL.with(|l| {
+    let user = view_options();
+    let shown = crate::timeline_filter::effective(user, fm_axis);
+    let (x, y, z, style, aggregation) = (shown.x, shown.y, shown.z, shown.style, shown.bin);
+    let (width, height, view) = LOCAL.with(|l| {
         let l = l.borrow();
-        (l.x, l.y, l.z, l.style, l.width, l.height, l.view, l.aggregation)
+        (l.width, l.height, l.view)
     });
     let n_bins = timeline::adaptive_bin_count(&list, x, width);
     let steps = [0.0, 1.0, 10.0, 60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 86400.0, 604800.0, 2592000.0];
@@ -150,6 +224,12 @@ pub fn recompute(ui: &MainWindow, c: &Ctx) {
     g.set_overview_b(position(range.1));
     LOCAL.with(|l| l.borrow_mut().overview = Some(overview));
     let map = timeline::GapMap::new(&tl, threshold(&g), width);
+    LOCAL.with(|l| l.borrow_mut().shown_threshold = threshold(&g));
+    // Filter mode: the bars split by range (grey Unmatched) and the ranges as bands over them.
+    let tl = match fm.as_ref() {
+        Some(a) if fm_axis.is_some() => crate::timeline_filter_glue::show_axis(&g, a, x, &tl, &map),
+        _ => tl,
+    };
     g.set_edges(ModelRc::new(VecModel::from((0..=tl.bins.len()).map(|i| map.x(i as f64) as f32).collect::<Vec<_>>())));
     let gaps: Vec<TmGap> = map.gaps.iter().map(|&(a, b)| {
         let (x0, x1) = (map.x(a as f64), map.x(b as f64));
@@ -290,6 +370,10 @@ fn scatter_hover(px: f32, py: f32, w: f32, h: f32) -> (i32, String) {
 fn hover_text(bin: i32) -> String {
     LOCAL.with(|l| {
         let l = l.borrow();
+        // Filter mode with a Choice key: one bar per option.
+        if let Some(h) = l.choice_hover.as_ref() {
+            return usize::try_from(bin).ok().and_then(|i| h.get(i)).cloned().unwrap_or_default();
+        }
         let Some(tl) = l.tl.as_ref() else { return String::new() };
         let Some(b) = usize::try_from(bin).ok().and_then(|i| tl.bins.get(i)) else { return String::new() };
         let total: u32 = tl.z_keys.iter().zip(&b.counts).filter(|(k, _)| !l.hidden.contains(k)).map(|(_, n)| *n).sum();
@@ -297,7 +381,8 @@ fn hover_text(bin: i32) -> String {
             return format!("0 images · {}", timeline::range_label(tl, bin as usize, bin as usize));
         }
         let mut text = format!("{} image{} · {}", total, if total == 1 { "" } else { "s" }, timeline::range_label(tl, bin as usize, bin as usize));
-        if tl.z != ZAxis::None {
+        // A breakdown, or the ranges of a Metadata Filter (filter mode keeps the user's options in `stash`).
+        if tl.z != ZAxis::None || l.stash.is_some() {
             let parts: Vec<String> = tl.z_keys.iter().zip(&b.counts).filter(|(k, n)| **n > 0 && !l.hidden.contains(k)).map(|(k, n)| format!("{k} {n}")).collect();
             text.push_str(" · ");
             text.push_str(&parts.join(", "));
@@ -418,6 +503,10 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
             let threshold = weak.upgrade().and_then(|ui| threshold(&ui.global::<TimelineState>()));
             LOCAL.with(|l| {
                 let l = l.borrow();
+                if let Some(h) = l.choice_hover.as_ref() {
+                    let n = h.len().max(1);
+                    return ((f64::from(x) * n as f64).floor().max(0.0) as usize).min(n - 1) as i32;
+                }
                 l.tl.as_ref().map(|tl| (timeline::GapMap::new(tl, threshold, l.width).position(f64::from(x)).floor() as usize).min(tl.bins.len().saturating_sub(1)) as i32).unwrap_or(0)
             })
         }
