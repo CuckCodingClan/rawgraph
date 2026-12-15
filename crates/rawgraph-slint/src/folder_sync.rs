@@ -166,14 +166,9 @@ fn check_folders(known: &Mutex<Known>, project: &str, folders: Vec<Folder>) -> V
 
 /// The folders to keep in sync, most urgent first: the folder of the viewed Source, then the folders of
 /// the other Sources in the graph, then the project's other folders. Duplicates are dropped.
+#[cfg(test)]
 pub fn prioritized_folders(viewed: Option<Folder>, sources: Vec<Folder>, project: Vec<Folder>) -> Vec<Folder> {
-    let mut out: Vec<Folder> = Vec::new();
-    for f in viewed.into_iter().chain(sources).chain(project) {
-        if !out.contains(&f) {
-            out.push(f);
-        }
-    }
-    out
+    crate::folder_watch::tiers(viewed, sources, project).into_iter().map(|(f, _)| f).collect()
 }
 
 /// The same folders, whatever their order (a new priority alone is no reason for an early check).
@@ -1563,8 +1558,7 @@ mod tests {
             replies.push(r);
             true
         });
-        let from = |dir: &Path| move |p: &PathBuf| p.starts_with(dir);
-        let listed_known: Vec<PathBuf> = sent_paths(&replies, listed).into_iter().filter(from(known.path())).collect();
+        let listed_known: Vec<PathBuf> = sent_paths(&replies, listed).into_iter().filter(|p| p.starts_with(known.path())).collect();
         assert_eq!(listed_known, [new.clone()], "only the new file of the known folder is listed");
         let at = |path: &Path, kind: fn(&Reply) -> Option<&Batch>| replies.iter().position(|r| kind(r).is_some_and(|b| b.entries.iter().any(|e| e.path == path)));
         let listed_new = at(&new, listed).expect("new file listed");
@@ -1573,7 +1567,7 @@ mod tests {
         assert!(listed_new < read_new && read_new < hashed_new, "listed, header read, then hashed");
         // (Whether `big` still had hashes left when the change arrived depends on the hash thread's speed, as in
         // `a_folder_added_while_hashing_is_listed_before_the_hashing_goes_on`; either way nothing is lost.)
-        let hashed_known: Vec<PathBuf> = sent_paths(&replies, hashed).into_iter().filter(from(known.path())).collect();
+        let hashed_known: Vec<PathBuf> = sent_paths(&replies, hashed).into_iter().filter(|p| p.starts_with(known.path())).collect();
         assert_eq!(hashed_known, [new], "the known files are not hashed again");
         assert_eq!(sent_paths(&replies, hashed).iter().filter(|p| p.starts_with(big.path())).count(), 6, "big finished");
         assert_eq!(finished.added, 7);

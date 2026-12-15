@@ -55,6 +55,9 @@ impl Settle {
     /// Whether `path`, seen now with `stamp`, may be read. A file not ready is remembered: it is ready once a
     /// later look finds the same stamp `quiet` after the first look that found it.
     pub fn ready(&mut self, path: &Path, stamp: FileStamp, now: Instant, now_ms: i64) -> bool {
+        if self.quiet.is_zero() {
+            return true;
+        }
         match self.seen.get_mut(path) {
             Some((s, since)) if *s == stamp => {
                 if now.duration_since(*since) >= self.quiet {

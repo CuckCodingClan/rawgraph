@@ -152,13 +152,6 @@ impl HashQueue {
     pub fn queued(&self, id: ImageId) -> bool {
         self.by_id.get(&id).is_some_and(|i| self.remaining.contains(i))
     }
-
-    /// Drops the waiting job of image `id` (its file is still being written; a later listing queues it again).
-    pub fn skip(&mut self, id: ImageId) {
-        if let Some(i) = self.by_id.get(&id) {
-            self.remaining.remove(i);
-        }
-    }
 }
 
 impl Project {

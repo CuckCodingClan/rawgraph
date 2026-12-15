@@ -40,6 +40,8 @@ mod drop_ghost;
 mod file_drop;
 mod file_cmds;
 mod folder_sync;
+mod folder_watch;
+mod settle;
 mod frames;
 mod gallery;
 mod gallery_glue;
@@ -123,6 +125,8 @@ struct Ctx {
     collection: collection::Worker,
     folder_sync: folder_sync::Worker,
     folder_check: std::time::Instant,
+    /// OS notifications and per-folder polling of the project's folders (#149).
+    folder_watch: folder_watch::FolderWatch,
     /// Background measurement of the content values (src/content_pass.rs, driven by its `tick`).
     content: content_pass::Pass,
     renderer: Renderer,
@@ -578,9 +582,9 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
     request_render(c);
 }
 
-/// Folders the project draws from, most urgent first: the folder of the viewed Source (`viewed`), the
-/// folders of the other Source nodes, then the project's scanned folders (`folder_sync::prioritized_folders`).
-fn source_folders(p: &rawgraph_project::Project, viewed: Option<rawgraph_core::NodeId>) -> Vec<folder_sync::Folder> {
+/// Folders the project draws from with their urgency (`folder_watch::Tier`), most urgent first: the folder of
+/// the viewed Source (`viewed`), the folders of the other Source nodes, then the project's scanned folders.
+fn watched_folders(p: &rawgraph_project::Project, viewed: Option<rawgraph_core::NodeId>) -> Vec<(folder_sync::Folder, folder_watch::Tier)> {
     let folder_of = |node: &rawgraph_core::Node| -> Option<folder_sync::Folder> {
         let folder = source_controls::folder_of(node).0?;
         // Without a trailing separator, like the project's folder list.
@@ -590,7 +594,12 @@ fn source_folders(p: &rawgraph_project::Project, viewed: Option<rawgraph_core::N
     let viewed = viewed.and_then(|id| p.graph.node(id)).filter(|n| n.kind.is_source()).and_then(folder_of);
     let sources = p.graph.nodes().filter(|n| n.kind.is_source()).filter_map(folder_of).collect();
     let project = p.folders().iter().map(|f| (f.path.clone(), f.recursive)).collect();
-    folder_sync::prioritized_folders(viewed, sources, project)
+    folder_watch::tiers(viewed, sources, project)
+}
+
+/// The same folders in that order (what the folder sync checks and scans).
+fn source_folders(tiers: &[(folder_sync::Folder, folder_watch::Tier)]) -> Vec<folder_sync::Folder> {
+    tiers.iter().map(|(f, _)| f.clone()).collect()
 }
 
 /// Queues a thumbnail job for every gallery row that has no tile yet. An empty content hash (the
@@ -758,6 +767,9 @@ fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
             folder_sync::Reply::Listed(_) => {}
             folder_sync::Reply::Hashed(b) => apply_scan_batch(ui, c, ScanStage::Hashed, &b),
             folder_sync::Reply::Metadata(b) => apply_scan_batch(ui, c, ScanStage::Metadata, &b),
+            folder_sync::Reply::Gone(b) => apply_gone(ui, c, &b),
+            // Handled by the worker (`drain`): the folder is listed again shortly.
+            folder_sync::Reply::Held { .. } => {}
             folder_sync::Reply::Finished(result) => finish_folder_scan(ui, c, &result),
         }
     }
@@ -766,7 +778,17 @@ fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
     // Hashing keeps to two threads while gallery thumbnails wait for a decode (both read the disk).
     c.folder_sync.progress.set_thumbs_waiting(c.pool.queued() > 0);
     let Some(p) = c.app.project.as_ref() else { return };
-    let folders = source_folders(p, c.app.node);
+    let tiers = watched_folders(p, c.app.node);
+    let folders = source_folders(&tiers);
+    // New files in known folders (#149): OS notifications and per-folder polling report the folders that
+    // changed; they are listed for what is new, also while a scan runs (it takes them in at once).
+    let now = std::time::Instant::now();
+    c.folder_watch.set(p.uuid(), tiers);
+    let uuid = p.uuid().to_owned();
+    let sync = &c.folder_sync;
+    let mut changed = c.folder_watch.changed(now, &|f| sync.known_fingerprint(&uuid, f));
+    changed.extend(c.folder_sync.held_due(now));
+    c.folder_sync.changed(changed);
     if c.folder_sync.busy {
         // A Source that got a folder while a scan runs: listed by that scan as soon as possible.
         c.folder_sync.add_while_scanning(&folders);
@@ -777,9 +799,31 @@ fn sync_folders(ui: &MainWindow, c: &mut Ctx) {
         c.folder_sync.start_queued(p);
         return;
     }
+    // A check only reports folders never scanned (no directory walk), so it can run often.
     if !folder_sync::same_folders(&folders, &c.folder_sync.last) || c.folder_check.elapsed() >= Duration::from_secs(3) {
-        c.folder_check = std::time::Instant::now();
+        c.folder_check = now;
         c.folder_sync.check(p.uuid(), folders);
+        return;
+    }
+    c.folder_sync.start_changed(p);
+}
+
+/// Catalog files a delta listing no longer found (`folder_sync::Reply::Gone`): flagged missing in the live
+/// project, like the missing check at the end of a full scan (`finish_folder_scan`).
+fn apply_gone(ui: &MainWindow, c: &mut Ctx, batch: &folder_sync::Batch) {
+    let Some(p) = c.app.project.as_mut().filter(|p| p.uuid() == batch.project) else { return };
+    let mut flagged = false;
+    for e in &batch.entries {
+        if let Some(live) = p.image_mut(e.id).filter(|l| l.path == e.path && !l.missing) {
+            live.missing = true;
+            flagged = true;
+        }
+    }
+    if flagged {
+        if c.folder_sync.dirty_due(true, true) {
+            c.app.touch();
+        }
+        refresh_overlays(ui, c);
     }
 }
 
@@ -935,6 +979,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         collection: collection::Worker::new(),
         folder_sync: folder_sync::Worker::new(),
         folder_check: std::time::Instant::now() - Duration::from_secs(3),
+        folder_watch: folder_watch::FolderWatch::new(),
         content: content_pass::Pass::new(),
         renderer,
         provider,
