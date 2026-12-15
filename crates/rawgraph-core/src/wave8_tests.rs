@@ -1775,7 +1775,8 @@ fn loading_rejects_invalid_new_data() {
     );
     // Bad parameter values of the new parameters.
     parse_err(load(&|v| v["nodes"]["2"]["all"]["quality"] = serde_json::json!(101)), "outside 1..100");
-    parse_err(load(&|v| v["nodes"]["2"]["all"]["format"] = serde_json::json!(11)), "outside 0..10");
+    let formats = crate::export::EXPORT_FORMATS.len();
+    parse_err(load(&|v| v["nodes"]["2"]["all"]["format"] = serde_json::json!(formats)), &format!("outside 0..{}", formats - 1));
     parse_err(load(&|v| v["nodes"]["2"]["all"]["long_edge"] = serde_json::json!(15)), "outside 16..65535");
     parse_err(load(&|v| v["nodes"]["2"]["all"]["percent"] = serde_json::json!(0)), "outside 1..1000");
     parse_err(load(&|v| v["nodes"]["1"]["all"]["subfolders"] = serde_json::json!(2)), "outside 0..1");
