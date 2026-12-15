@@ -231,6 +231,10 @@ pub struct Progress {
     /// Second list: known folders that changed (`folder_watch`), listed for what is new (delta).
     extra: Mutex<(Vec<Folder>, Vec<Folder>)>,
     has_extra: AtomicBool,
+    /// `Progress::quiet` in milliseconds.
+    quiet_ms: std::sync::atomic::AtomicU64,
+    /// Files whose read was put off because they are still being written (sent as `Reply::Held`).
+    held: Mutex<Vec<PathBuf>>,
 }
 
 impl Progress {
@@ -300,6 +304,32 @@ impl Progress {
     /// Folders are waiting to be listed: the hashing stops after the files in progress.
     fn extra_waiting(&self) -> bool {
         self.has_extra.load(Ordering::Relaxed)
+    }
+
+    /// How long a file must stay unchanged (`settle`); a read that failed on a file changed since its listing
+    /// or younger than this is retried later instead of failing.
+    fn set_quiet(&self, quiet: Duration) {
+        self.quiet_ms.store(u64::try_from(quiet.as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    fn quiet(&self) -> Duration {
+        Duration::from_millis(self.quiet_ms.load(Ordering::Relaxed))
+    }
+
+    /// A read of `path` failed while the file was still being written, or its read is put off: retried later.
+    fn hold(&self, path: &Path) {
+        lock(&self.held).push(path.to_path_buf());
+    }
+
+    /// Whether a read of `path` (listed with `listed`) that failed is to be retried later: the file is
+    /// still being written. Otherwise the failure stands.
+    fn retry_later(&self, path: &Path, listed: FileStamp) -> bool {
+        let quiet = self.quiet();
+        if quiet.is_zero() || !settle::still_written(path, listed, quiet) {
+            return false;
+        }
+        self.hold(path);
+        true
     }
 
     /// The scan ended.
@@ -388,6 +418,27 @@ fn due(last: Option<Instant>) -> bool {
     last.is_none_or(|t| t.elapsed() >= BATCH)
 }
 
+/// Sends the files put off so far (`Progress::hold`) as `Reply::Held`.
+fn send_held(progress: &Progress, uuid: &str, send: &mut dyn FnMut(Reply) -> bool) {
+    let files = std::mem::take(&mut *lock(&progress.held));
+    if !files.is_empty() && !send(Reply::Held { project: uuid.to_owned(), files }) {
+        progress.cancel();
+    }
+}
+
+/// Takes the work of the files of `scan` that are still being written out of it (`CatalogScan::hold_back`):
+/// they stay listed, pending, and their folder is listed again once they may have settled.
+fn hold_unsettled(project: &Project, scan: &mut CatalogScan, settle: &mut Settle, progress: &Progress) {
+    let (now, now_ms) = (Instant::now(), settle::now_ms());
+    scan.hold_back(project, &mut |path, stamp| {
+        let ready = settle.ready(path, stamp, now, now_ms);
+        if !ready {
+            progress.hold(path);
+        }
+        ready
+    });
+}
+
 /// Capture data from the file header, the full read where the header reader has nothing (other
 /// containers, damaged headers); `None` when neither can read the file. (The full read here is the
 /// only read such a file gets from the scan; it is not `header_only`, so the content analysis does not
@@ -449,8 +500,15 @@ fn read_captures(project: &mut Project, jobs: &[(ImageId, PathBuf)], pass: &Pass
         drop(tx);
         for (i, result) in rx {
             done += 1;
-            if let Some(entry) = jobs.get(i).and_then(|(id, _)| project.finish_capture(*id, result)) {
-                batch.push(entry);
+            let Some((id, path)) = jobs.get(i) else { continue };
+            // A file still being written (a copy that went on after the listing): left pending, read again
+            // once it settled, instead of being settled as "nothing found".
+            let unsettled = result.is_none()
+                && project.image(*id).is_some_and(|e| progress.retry_later(path, FileStamp { size: e.file_size, mtime_ms: e.modified_unix_ms }));
+            if !unsettled {
+                if let Some(entry) = project.finish_capture(*id, result) {
+                    batch.push(entry);
+                }
             }
             progress.set(done, total);
             if due(last) && !batch.is_empty() {
@@ -556,6 +614,14 @@ fn index(project: &mut Project, scan: &mut CatalogScan, queue: &mut HashQueue, u
             drop(tx);
             for (i, result) in rx {
                 done += 1;
+                // A hash of another size than listed, or a read error, on a file still being written: retried
+                // once it settled (its entry stays pending), not reported as unreadable.
+                let job = &scan.hashes[i];
+                let bad = !matches!(&result, Ok((_, size)) if *size == job.stamp().size);
+                if bad && progress.retry_later(&job.path, job.stamp()) {
+                    progress.set(base.0 + done, base.1 + total);
+                    continue;
+                }
                 if let Some(entry) = scan.finish_hash(project, i, result) {
                     batch.push(entry);
                 }
@@ -607,6 +673,7 @@ fn index_files(mut project: Project, ids: &[ImageId], progress: &Progress, send:
         failed = scan.report.failed.len();
         report.failed = scan.report.failed.clone();
     }
+    send_held(progress, &uuid, send);
     report.cancelled = progress.is_cancelled();
     ScanResult { project: uuid, added: 0, relinked: 0, updated: 0, failed, confirmed: Vec::new(), missing: Vec::new(), report }
 }
@@ -622,11 +689,13 @@ struct FolderScan {
     headers_read: bool,
     /// Every hash job of the folder ran.
     indexed: bool,
+    /// Listed for what is new only (a known folder that changed, `Project::list_catalog_delta`).
+    delta: bool,
 }
 
 /// Phase 1 for one folder: reads the directory and streams what it finds (`Reply::Listed`, small
-/// batches). No file is opened.
-fn list(project: &mut Project, folder: &Folder, uuid: &str, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> CatalogScan {
+/// batches). No file is opened. `delta`: only what is new to the project is sent (a known folder).
+fn list(project: &mut Project, folder: &Folder, delta: bool, uuid: &str, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> CatalogScan {
     progress.start_listing(&folder.0);
     let mut notify = |event: Listing| {
         let (Listing::Counting(n) | Listing::Count(n)) = event;
@@ -640,7 +709,33 @@ fn list(project: &mut Project, folder: &Folder, uuid: &str, progress: &Progress,
         }
         !progress.is_cancelled()
     };
-    project.list_catalog_streaming(&folder.0, folder.1, &rawgraph_io::is_supported, BatchRule::default(), &mut notify, &mut emit)
+    if delta {
+        project.list_catalog_delta(&folder.0, folder.1, &rawgraph_io::is_supported, BatchRule::default(), &mut notify, &mut emit)
+    } else {
+        project.list_catalog_streaming(&folder.0, folder.1, &rawgraph_io::is_supported, BatchRule::default(), &mut notify, &mut emit)
+    }
+}
+
+/// Lists one folder of a running scan (full or delta), takes the work of files still being written out of
+/// it, drops hash jobs another folder scan of the same files still has queued, and reports what is gone.
+#[allow(clippy::too_many_arguments)]
+fn list_folder(project: &mut Project, scans: &[FolderScan], folder: Folder, fp: Option<FolderFingerprint>, delta: bool, settle: &mut Settle, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> FolderScan {
+    let uuid = project.uuid().to_owned();
+    let mut scan = list(project, &folder, delta, &uuid, progress, &mut *send);
+    hold_unsettled(project, &mut scan, settle, progress);
+    // A file listed again before its first job ran keeps that job (no double hash).
+    scan.hashes.retain(|j| j.id.is_none_or(|id| !scans.iter().any(|f| !f.indexed && f.queue.queued(id))));
+    if !scan.gone.is_empty() {
+        let entries: Vec<ImageEntry> = scan.gone.iter().filter_map(|id| project.image(*id).cloned()).collect();
+        if !send(Reply::Gone(Batch { project: uuid.clone(), entries })) {
+            progress.cancel();
+        }
+    }
+    send_held(progress, &uuid, send);
+    let fingerprint = if delta { scan.listed.clone() } else { fp.or_else(|| scan.listed.clone()) };
+    let queue = HashQueue::new(&scan.hashes);
+    let cancelled = scan.report.cancelled;
+    FolderScan { folder, fingerprint, headers_read: cancelled, indexed: cancelled, scan, queue, delta }
 }
 
 /// Hash jobs left in the folders other than `except` (for one progress bar over all).
@@ -651,10 +746,14 @@ fn pending_elsewhere(folders: &[FolderScan], except: usize) -> usize {
 /// Phase 1 for every folder of the request (and those added meanwhile), then the capture data from the
 /// file headers of every listed folder, then the hashing folder by folder, then the header read of files
 /// the hashing found unread. A folder added meanwhile (a new Source) is listed as soon as the running stage
-/// stopped; its capture data is read before the work goes on. No full metadata read (#148).
-fn scan(mut project: Project, folders: Vec<ToScan>, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> ScanResult {
+/// stopped; its capture data is read before the work goes on. No full metadata read (#148). `delta` folders
+/// (known folders that changed, and those reported while the scan runs) are listed for what is new only;
+/// files still being written (`settle`) are listed but not read yet (#149).
+fn scan(mut project: Project, folders: Vec<ToScan>, delta: Vec<Folder>, settle: &mut Settle, progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) -> ScanResult {
     let uuid = project.uuid().to_owned();
-    let mut todo: std::collections::VecDeque<ToScan> = folders.into();
+    // (folder, fingerprint from the check, delta listing)
+    let mut todo: std::collections::VecDeque<(Folder, Option<FolderFingerprint>, bool)> = folders.into_iter().map(|(f, fp)| (f, fp, false)).collect();
+    todo.extend(delta.into_iter().map(|f| (f, None, true)));
     let mut scans: Vec<FolderScan> = Vec::new();
     // Folders not listed because of a cancel: they count as seen, or the next check would start them again.
     let mut skipped: Vec<(Folder, FolderFingerprint)> = Vec::new();
@@ -663,23 +762,30 @@ fn scan(mut project: Project, folders: Vec<ToScan>, progress: &Progress, send: &
     // Files the hashing found unread (relinked or added meanwhile): their header read (stage d).
     let mut details: Vec<ImageId> = Vec::new();
     loop {
-        for extra in progress.take_extra() {
+        let (added, changed) = progress.take_extra();
+        for extra in added {
             if !scans.iter().any(|f| f.folder == extra) && !todo.iter().any(|t| t.0 == extra) {
-                todo.push_back((extra, None));
+                todo.push_back((extra, None, false));
             }
         }
-        while let Some((folder, fp)) = todo.pop_front() {
+        // A changed folder is listed again even when this scan listed it already (that is the point); first
+        // in line, since the user is waiting for those files.
+        for f in changed.into_iter().rev() {
+            if !todo.iter().any(|t| t.0 == f) {
+                todo.push_front((f, None, true));
+            }
+        }
+        while let Some((folder, fp, is_delta)) = todo.pop_front() {
             if progress.is_cancelled() {
-                if let Some(fp) = fp.or_else(|| fingerprint_folder(&folder.0, folder.1, &rawgraph_io::is_supported).ok()) {
-                    skipped.push((folder, fp));
+                if !is_delta {
+                    if let Some(fp) = fp.or_else(|| fingerprint_folder(&folder.0, folder.1, &rawgraph_io::is_supported).ok()) {
+                        skipped.push((folder, fp));
+                    }
                 }
                 continue;
             }
-            let scan = list(&mut project, &folder, &uuid, progress, &mut *send);
-            let fingerprint = fp.or_else(|| scan.listed.clone());
-            let queue = HashQueue::new(&scan.hashes);
-            let cancelled = scan.report.cancelled;
-            scans.push(FolderScan { folder, fingerprint, headers_read: cancelled, indexed: cancelled, scan, queue });
+            let listed = list_folder(&mut project, &scans, folder, fp, is_delta, settle, progress, &mut *send);
+            scans.push(listed);
         }
         if progress.is_cancelled() {
             break;
@@ -732,6 +838,14 @@ fn scan(mut project: Project, folders: Vec<ToScan>, progress: &Progress, send: &
         // Only a clean (or user-cancelled) scan of a folder that did not change meanwhile is
         // remembered; otherwise the next check scans it again.
         // (They are marked known only when the UI applies the result: `Worker::accept`.)
+        if f.delta {
+            // A delta listing's own fingerprint (complete listings without read errors only) is the new
+            // baseline of the folder's polling; no second walk.
+            if let Some(fp) = f.fingerprint.clone().filter(|_| report.failed.is_empty() && !report.cancelled) {
+                confirmed.push((f.folder.clone(), fp));
+            }
+            continue;
+        }
         let (folder, recursive) = &f.folder;
         let still = fingerprint_folder(folder, *recursive, &rawgraph_io::is_supported).ok();
         let stopped = report.cancelled || progress.is_cancelled();
@@ -741,9 +855,16 @@ fn scan(mut project: Project, folders: Vec<ToScan>, progress: &Progress, send: &
             confirmed.push((f.folder.clone(), fp));
         }
     }
-    let was: Vec<bool> = project.images().iter().map(|e| e.missing).collect();
-    project.refresh_missing();
-    let missing = project.images().iter().zip(was).filter(|(e, was)| e.missing != *was).map(|(e, _)| e.clone()).collect();
+    send_held(progress, &uuid, send);
+    // Checking every catalog file is for full scans; a delta listing flagged its folder's missing files itself
+    // (`Reply::Gone`), and must not stat thousands of files on a network drive for one new file.
+    let missing = if scans.iter().any(|f| !f.delta) {
+        let was: Vec<bool> = project.images().iter().map(|e| e.missing).collect();
+        project.refresh_missing();
+        project.images().iter().zip(was).filter(|(e, was)| e.missing != *was).map(|(e, _)| e.clone()).collect()
+    } else {
+        Vec::new()
+    };
     let report = LastScan { added, relinked, updated, cancelled: last.cancelled || progress.is_cancelled(), ..last };
     ScanResult { project: uuid, added, relinked, updated, failed, confirmed, missing, report }
 }
