@@ -167,10 +167,10 @@ export component GraphPanel inherits Rectangle {
             viewbox-width: root.width / 1px;
             viewbox-height: root.height / 1px;
             commands: w.commands;
-            stroke: w.target ? #78e68c : w.selected ? Theme.accent : w.active ? #8a93a8 : #4a4f5c;
-            stroke-width: w.target ? 4px : w.selected ? 3px : w.active ? 2.5px : 1.5px;
+            stroke: w.target ? #78e68c : w.selected ? Theme.accent : w.active ? #8a93a8 : w.muted ? #383c46 : #4a4f5c;
+            stroke-width: w.target ? 4px : w.selected ? 3px : w.active ? 2.5px : w.muted ? 1.25px : 1.5px;
         }
-        // Marching dashes only on wires that feed the viewed node (the active path).
+        // Marching dashes only on wires that bring the viewed image to the viewed node.
         for f in GraphState.flow: Path {
             x: 0px;
             y: 0px;

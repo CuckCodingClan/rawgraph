@@ -15,7 +15,7 @@ use crate::graph_input::{ctrl_letter, Action, Button, Drag, Mods};
 use crate::graph_view::{self, Conn, MenuTarget};
 use crate::{capture, refresh_params, request_render, Ctx, GNode, GPort, GRow, GStub, GWire, GraphState, MainWindow, MenuRow};
 
-pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nShift+drag a node: pull it out of its wire (drop on another wire to insert)\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: menu (canvas, node, group, port)\nBlue + in a title bar: add an image input · red +: add a channel output\nCtrl+D bypass · Ctrl+G group · F2 rename\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nBackspace: remove, keep the chain connected · Delete: remove\nEsc: leave group\nMarching wires feed the viewed node";
+pub const HINT: &str = "Click: select (shows its Controls)\nDouble-click a wire: delete it\nDouble-click a group: open it\nDouble-click empty space / Tab / Ctrl+Space: add node (type to search, Up/Down, Enter)\nDrag from a port to empty space: add a connected node\nSelect a wire, Ctrl+Space: insert a node into it\nDrag empty space: box select\nShift+drag a node: pull it out of its wire (drop on another wire to insert)\nSpace + drag / middle-drag / scroll: pan\nCtrl+scroll / pinch: zoom · Fit button: show all\nRight-click: menu (canvas, node, group, port)\nBlue + in a title bar: add an image input · red +: add a channel output\nCtrl+D bypass · Ctrl+G group · F2 rename\nCtrl+C / Ctrl+V copy / paste\nCtrl+Z / Ctrl+Y undo / redo\nBackspace: remove, keep the chain connected · Delete: remove\nEsc: leave group\nMarching wires bring the viewed image to the viewed node; dim wires feed it other images";
 
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -57,9 +57,35 @@ pub fn refresh_graph(ui: &MainWindow, c: &mut Ctx) {
     c.graph.viewed = c.app.node;
     c.graph.image = c.app.image;
     c.graph.rebuild(g);
+    update_carrying(c);
+    let Some(g) = c.app.graph() else { return };
     let crumbs = c.graph.nav.crumbs(g);
     ui.global::<GraphState>().set_crumbs(strings(crumbs));
     push_visuals(ui, c);
+}
+
+/// Works out which wires carry the viewed image to the viewed node (the others on its path are drawn
+/// muted), once per edit, image and node. Returns whether the answer changed.
+fn update_carrying(c: &mut Ctx) -> bool {
+    let key = (c.app.token, c.app.image, c.app.node);
+    if c.graph.carrying_key == Some(key) {
+        return false;
+    }
+    c.graph.carrying_key = Some(key);
+    let carrying = match (c.app.graph(), c.app.node, c.app.image) {
+        (Some(g), Some(node), Some(image)) => c.app.with_catalog(|cat| graph_view::image_path_edges(g, node, image, cat)).flatten(),
+        _ => None,
+    };
+    let changed = carrying != c.graph.carrying;
+    c.graph.carrying = carrying;
+    changed
+}
+
+/// Another image was selected: only the image's own path into the viewed node marches.
+pub fn image_changed(ui: &MainWindow, c: &mut Ctx) {
+    if update_carrying(c) {
+        push_visuals(ui, c);
+    }
 }
 
 /// Rebuilds the geometry for the open level without touching any model (the caller pushes the visuals).
@@ -68,6 +94,7 @@ fn rebuild_geometry(c: &mut Ctx) {
     c.graph.viewed = c.app.node;
     c.graph.image = c.app.image;
     c.graph.rebuild(g);
+    update_carrying(c);
 }
 
 /// Copies the screen-space visuals into the canvas models (no geometry rebuild: pan, zoom, band).
@@ -120,7 +147,7 @@ pub fn push_visuals(ui: &MainWindow, c: &Ctx) {
             .collect::<Vec<_>>(),
     )));
     gs.set_wires(ModelRc::new(VecModel::from(
-        v.wires.into_iter().map(|w| GWire { commands: w.commands.into(), selected: w.selected, target: w.target, active: w.active }).collect::<Vec<_>>(),
+        v.wires.into_iter().map(|w| GWire { commands: w.commands.into(), selected: w.selected, target: w.target, active: w.active, muted: w.muted }).collect::<Vec<_>>(),
     )));
     gs.set_stubs(ModelRc::new(VecModel::from(
         v.stubs.into_iter().map(|s| GStub { x: s.x, y: s.y, w: s.w, h: s.h, font: s.font, label: s.label.into(), output: s.output }).collect::<Vec<_>>(),

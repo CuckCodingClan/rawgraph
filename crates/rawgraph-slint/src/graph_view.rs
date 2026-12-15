@@ -618,9 +618,10 @@ fn port_layout(n: &rawgraph_core::Node, ranges: Option<usize>) -> (Vec<Option<f3
     (ins, outs, rows)
 }
 
-/// Stored wires that carry data to `viewed` (it and everything upstream of it): the active path.
+/// Stored wires that carry data to `viewed` (it and everything upstream of it): the active path. A
+/// viewed group stands for the node behind its first output.
 pub fn active_edges(graph: &Graph, viewed: Option<NodeId>) -> Vec<Edge> {
-    let Some(v) = viewed else { return Vec::new() };
+    let Some(v) = viewed.and_then(|v| graph.view_target(v)).map(|(n, _)| n) else { return Vec::new() };
     let mut seen = vec![v];
     let mut out: Vec<Edge> = Vec::new();
     let mut i = 0;
@@ -634,6 +635,72 @@ pub fn active_edges(graph: &Graph, viewed: Option<NodeId>) -> Vec<Edge> {
             if !seen.contains(&e.from) {
                 seen.push(e.from);
             }
+        }
+    }
+    out
+}
+
+/// The wires on the path into `viewed` that carry `image` there, following the routing the renderer
+/// uses: of the wires into one image input the first whose source holds the image; a Metadata Filter
+/// sends it through one output only; a Merge takes it from the input that supplies it; a Layer takes
+/// each layer's own picture from its input; a bypassed node only from its pass-through input; a mask
+/// or intensity-map input carries the same image or the one picture its source makes. `None` when the
+/// viewed node does not show `image` (the caller then marches every wire of the path, as without an image).
+pub fn image_path_edges(graph: &Graph, viewed: NodeId, image: ImageId, catalog: &rawgraph_core::Catalog) -> Option<Vec<Edge>> {
+    let (target, port) = graph.view_target(viewed)?;
+    let shown = if port == 0 { graph.contains_in(target, image, catalog) } else { graph.contains_output_in(target, port, image, catalog) };
+    if !shown {
+        return None;
+    }
+    let mut out: Vec<Edge> = Vec::new();
+    let mut seen: Vec<(NodeId, ImageId)> = Vec::new();
+    let mut stack = vec![(target, image)];
+    while let Some((node, img)) = stack.pop() {
+        if seen.contains(&(node, img)) || seen.len() > 4096 {
+            continue;
+        }
+        seen.push((node, img));
+        for (edge, carried) in carrying_inputs(graph, node, img, catalog) {
+            if !out.contains(&edge) {
+                out.push(edge);
+            }
+            stack.push((edge.from, carried));
+        }
+    }
+    Some(out)
+}
+
+/// The wires into `node` that bring it what it needs for `image`, each with the image it carries.
+fn carrying_inputs(graph: &Graph, node: NodeId, image: ImageId, catalog: &rawgraph_core::Catalog) -> Vec<(Edge, ImageId)> {
+    let Some(n) = graph.node(node) else { return Vec::new() };
+    let holds = |e: &Edge, img: ImageId| graph.contains_output_in(e.from, e.from_port, img, catalog);
+    let first = |port: usize, img: ImageId| graph.input_edges(node, port).find(|e| holds(e, img)).map(|e| (*e, img));
+    if graph.is_bypassed(node) {
+        return graph.bypass_input(node).and_then(|p| first(p, image)).into_iter().collect();
+    }
+    let builtin = n.builtin_input_len();
+    let mut out: Vec<(Edge, ImageId)> = Vec::new();
+    match n.kind {
+        NodeKind::Merge => out.extend(graph.merge_source_in(node, image, catalog).and_then(|p| first(p, image))),
+        NodeKind::Layer => match graph.layer_sources(node, image, catalog) {
+            Some(layers) => {
+                for (port, shown) in layers.iter().enumerate() {
+                    if let Some(img) = shown {
+                        out.extend(first(port, *img));
+                    }
+                }
+            }
+            None => out.extend((0..builtin).filter_map(|port| first(port, image))),
+        },
+        _ => out.extend((0..builtin).filter_map(|port| first(port, image))),
+    }
+    // Masks and intensity maps: the same image, else the one picture a single-image source makes.
+    for port in builtin..n.input_len() {
+        let Some(e) = graph.input_edges(node, port).next().copied() else { continue };
+        if holds(&e, image) {
+            out.push((e, image));
+        } else if let [only] = graph.members(e.from, e.from_port, catalog).as_slice() {
+            out.push((e, *only));
         }
     }
     out
@@ -1476,6 +1543,12 @@ pub struct GraphUi {
     pub viewed: Option<NodeId>,
     /// Stored wires on the path into the viewed node: they march, the rest are dim and solid.
     pub active: Vec<Edge>,
+    /// The wires of `active` that carry the viewed image (see [`image_path_edges`]); `None` without a
+    /// viewed image (or when the viewed node does not show it): every active wire marches. Active
+    /// wires not in it are drawn muted and do not march.
+    pub carrying: Option<Vec<Edge>>,
+    /// (edit token, image, node) `carrying` was worked out for.
+    pub carrying_key: Option<(u64, Option<ImageId>, Option<NodeId>)>,
     /// Box whose folder summary line was pressed while it was already selected (a click on it opens the folder).
     pub link_press: Option<NodeId>,
     /// The image whose values the parameter rows show (set from the app before `rebuild`; `None`: image 0).
@@ -1614,6 +1687,8 @@ pub struct VisWire {
     pub target: bool,
     /// Carries data to the viewed node (marching dashes, bright).
     pub active: bool,
+    /// On the path into the viewed node but does not carry the viewed image (dim, no dashes).
+    pub muted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1648,7 +1723,13 @@ impl GraphUi {
         let mut out = Visuals::default();
         for (i, w) in self.geo.wires.iter().enumerate() {
             if let Some(c) = self.geo.wire_curve(i) {
-                out.wires.push(VisWire { commands: svg(&c.map(|q| view.to_screen(q))), selected: self.wire == Some(w.edge), target: self.drop_target == Some(w.edge), active: self.active.contains(&w.edge) });
+                out.wires.push(VisWire {
+                    commands: svg(&c.map(|q| view.to_screen(q))),
+                    selected: self.wire == Some(w.edge),
+                    target: self.drop_target == Some(w.edge),
+                    active: self.marches(&w.edge),
+                    muted: self.active.contains(&w.edge) && !self.marches(&w.edge),
+                });
                 if let Ep::Node(id, port) = w.from {
                     connected.insert((id, port, true));
                 }
@@ -1735,13 +1816,17 @@ impl GraphUi {
         out
     }
 
+    /// Whether wire `edge` marches: it feeds the viewed node and, with a viewed image, carries that image.
+    pub fn marches(&self, edge: &Edge) -> bool {
+        self.active.contains(edge) && self.carrying.as_ref().is_none_or(|c| c.contains(edge))
+    }
+
     /// Dash paths of the wires at the current phase (screen units), one string per wire.
     pub fn flow(&self) -> Vec<String> {
         let view = &self.inter.view;
         (0..self.geo.wires.len())
             .map(|i| {
-                let active = self.active.contains(&self.geo.wires[i].edge);
-                if !active {
+                if !self.marches(&self.geo.wires[i].edge) {
                     return String::new();
                 }
                 self.geo.wire_curve(i).map_or_else(String::new, |c| dash_path(&c.map(|q| view.to_screen(q)), self.phase))
@@ -1751,7 +1836,7 @@ impl GraphUi {
 
     /// Whether any wire marches (nothing to animate otherwise).
     pub fn has_flow(&self) -> bool {
-        self.geo.wires.iter().any(|w| self.active.contains(&w.edge))
+        self.geo.wires.iter().any(|w| self.marches(&w.edge))
     }
 
     /// The timing pill of box `n` (timing on, zoom large enough, the box was evaluated).

@@ -472,6 +472,7 @@ fn refresh_gallery_rows(ui: &MainWindow, c: &mut Ctx) {
         c.app.select_image(c.rows.first().copied());
         refresh_params(ui, &c.app);
         panels::refresh(ui, &c.app, &mut c.panels);
+        graph_glue::image_changed(ui, c);
         request_render(c);
     }
     let total = c.app.collection.as_ref().filter(|(node, _)| Some(*node) == c.app.node).map_or(0, |(_, members)| members.len());
@@ -606,6 +607,7 @@ fn select_row(ui: &MainWindow, c: &mut Ctx, index: usize) {
     timeline_glue::recompute(ui, c);
     refresh_params(ui, &c.app);
     panels::refresh(ui, &c.app, &mut c.panels);
+    graph_glue::image_changed(ui, c);
     request_render(c);
 }
 
