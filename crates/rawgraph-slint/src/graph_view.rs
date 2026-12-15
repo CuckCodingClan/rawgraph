@@ -675,7 +675,7 @@ pub fn image_path_edges(graph: &Graph, viewed: NodeId, image: ImageId, catalog: 
 fn carrying_inputs(graph: &Graph, node: NodeId, image: ImageId, catalog: &rawgraph_core::Catalog) -> Vec<(Edge, ImageId)> {
     let Some(n) = graph.node(node) else { return Vec::new() };
     let holds = |e: &Edge, img: ImageId| graph.contains_output_in(e.from, e.from_port, img, catalog);
-    let first = |port: usize, img: ImageId| graph.input_edges(node, port).find(|e| holds(*e, img)).map(|e| (*e, img));
+    let first = |port: usize, img: ImageId| graph.input_edges(node, port).find(|e| holds(e, img)).map(|e| (*e, img));
     if graph.is_bypassed(node) {
         return graph.bypass_input(node).and_then(|p| first(p, image)).into_iter().collect();
     }
