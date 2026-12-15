@@ -317,7 +317,6 @@ component IconButton inherits Rectangle {
 export component Controls inherits Rectangle {
     in property <string> node-title;
     in property <[ParamItem]> params;
-    in property <string> save-state;
     in property <bool> mode-shown;
     in property <bool> individual;
     in property <string> mode-note;
@@ -667,7 +666,6 @@ export component Controls inherits Rectangle {
                 if ControlsState.note != "": Text { text: ControlsState.note; color: Theme.dim; font-size: 0.85rem; wrap: word-wrap; }
             }
         }
-        Text { text: root.save-state; color: Theme.dim; font-size: 0.8rem; }
     }
     // Tooltip of the info icon (node count, macro origin); drawn over the panel, outside the layout.
     if root.info-hover && root.group-shown: Rectangle {
