@@ -1075,3 +1075,80 @@ fn a_project_with_a_damaged_group_opens_repaired_with_a_note_and_history_snapsho
     assert!(notes.iter().any(|n| n.contains("repaired")));
     snap.check_group_structure().unwrap();
 }
+
+fn delta(project: &mut Project, dir: &Path) -> (crate::staged::CatalogScan, Vec<ImageEntry>) {
+    let mut sent: Vec<ImageEntry> = Vec::new();
+    let scan = project.list_catalog_delta(dir, false, &supported, crate::staged::BatchRule::default(), &mut |_| true, &mut |b| {
+        sent.extend(b);
+        true
+    });
+    (scan, sent)
+}
+
+#[test]
+fn delta_listing_of_a_known_folder_sends_only_the_new_file() {
+    let t = Tmp::new();
+    for i in 0..4 {
+        t.write(&format!("p{i}.raw"), &format!("photo number {i}"));
+    }
+    let mut project = Project::new();
+    project.scan_folder(&t.0, false, &supported, &no_capture);
+    assert_eq!(project.images().len(), 4);
+    let new = t.write("new.raw", "a brand new picture");
+    let (scan, sent) = delta(&mut project, &t.0);
+    assert_eq!(sent.iter().map(|e| e.path.clone()).collect::<Vec<_>>(), [new.clone()], "only the new file is sent");
+    assert!(sent[0].content_hash.is_empty() && sent[0].capture.scan_pending, "pending until hashed and read");
+    assert_eq!(scan.hashes.iter().map(|j| j.path.clone()).collect::<Vec<_>>(), [new], "only the new file is hashed");
+    assert_eq!((scan.report.unchanged, scan.report.added.len(), project.images().len()), (4, 1, 5));
+    assert!(scan.gone.is_empty());
+    // The full streaming listing sends every file of the folder, for comparison.
+    let (_, batches) = streamed(&mut project, &t.0, 200);
+    assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 5);
+}
+
+#[test]
+fn delta_listing_requeues_an_unhashed_file_without_sending_it_again_and_flags_removed_ones() {
+    let t = Tmp::new();
+    let keep = t.write("keep.raw", "kept picture");
+    let gone = t.write("gone.raw", "picture that will be deleted");
+    let mut project = Project::new();
+    project.scan_folder(&t.0, false, &supported, &no_capture);
+    // A file listed earlier whose hash was held back (still being copied): pending, header already read.
+    let late = t.write("late.raw", "copied late");
+    let (_, sent) = delta(&mut project, &t.0);
+    assert_eq!(sent.len(), 1);
+    let id = sent[0].id;
+    project.finish_capture(id, Some(CaptureInfo { iso: Some(400.0), ..Default::default() }));
+    fs::remove_file(&gone).unwrap();
+    let (scan, sent) = delta(&mut project, &t.0);
+    assert!(sent.is_empty(), "nothing new for the gallery: {:?}", sent.iter().map(|e| e.path.clone()).collect::<Vec<_>>());
+    assert_eq!(scan.hashes.iter().map(|j| (j.path.clone(), j.id)).collect::<Vec<_>>(), [(late, Some(id))], "its hash is queued again");
+    assert_eq!(project.image(id).unwrap().capture.iso, Some(400.0), "the header read is kept");
+    let gone_id = project.images().iter().find(|e| e.path == gone).unwrap().id;
+    assert_eq!(scan.gone, [gone_id]);
+    assert!(project.image(gone_id).unwrap().missing);
+    assert!(!project.images().iter().find(|e| e.path == keep).unwrap().missing);
+    // Back again: sent once more, no longer missing.
+    fs::write(&gone, "picture that will be deleted").unwrap();
+    let (_, sent) = delta(&mut project, &t.0);
+    assert!(sent.iter().any(|e| e.id == gone_id && !e.missing), "a file found again is sent");
+}
+
+#[test]
+fn held_back_jobs_leave_the_scan_and_ready_ones_stay() {
+    let t = Tmp::new();
+    let a = t.write("a.raw", "first");
+    t.write("b.raw", "second file");
+    let mut project = Project::new();
+    let (mut scan, _) = streamed(&mut project, &t.0, 200);
+    let mut asked = Vec::new();
+    let held = scan.hold_back(&project, &mut |p, stamp| {
+        asked.push(stamp.size);
+        p != a.as_path()
+    });
+    assert_eq!(held, 1);
+    assert_eq!(scan.hashes.len(), 1);
+    assert!(scan.hashes.iter().all(|j| j.path != a));
+    assert_eq!(asked.len(), 2, "every job is asked once");
+    assert!(project.images().iter().any(|e| e.path == a && e.capture.scan_pending), "its entry stays, pending");
+}

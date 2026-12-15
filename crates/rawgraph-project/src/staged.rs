@@ -44,6 +44,15 @@ struct Walk {
     stopped: bool,
     /// The folder was recorded in the project's folder list.
     noted: bool,
+    /// Only new, changed and re-found files reach `emit` ([`Project::list_catalog_delta`]).
+    delta: bool,
+}
+
+/// Size and modification time of a file as a listing saw it (ms since the Unix epoch, like the catalog).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    pub size: u64,
+    pub mtime_ms: Option<i64>,
 }
 
 pub struct CatalogScan {
@@ -56,11 +65,25 @@ pub struct CatalogScan {
     /// Fingerprint of the folder as the streamed listing saw it (complete listings without read
     /// errors only; [`Project::list_catalog_streaming`]). Saves a second walk of a folder never scanned.
     pub listed: Option<FolderFingerprint>,
+    /// Catalog images of the folder the delta listing did not find ([`Project::list_catalog_delta`],
+    /// complete listings without read errors only): flagged missing in the scanned project.
+    pub gone: Vec<ImageId>,
 }
 
 impl CatalogScan {
     fn empty() -> Self {
-        Self { entries: Vec::new(), report: ScanReport::default(), hashes: Vec::new(), metadata: Vec::new(), candidates: HashMap::new(), listed: None }
+        Self { entries: Vec::new(), report: ScanReport::default(), hashes: Vec::new(), metadata: Vec::new(), candidates: HashMap::new(), listed: None, gone: Vec::new() }
+    }
+
+    /// Takes the work of files `ready` turns down (still being written) out of the scan: their hash
+    /// jobs and header reads. Their entries stay in the project, pending, so a later listing of the
+    /// folder queues them again. `ready` gets the file's stamp as the listing saw it (for a file waiting
+    /// only for its header read: as the catalog has it). Returns how many jobs were held back.
+    pub fn hold_back(&mut self, project: &Project, ready: &mut dyn FnMut(&Path, FileStamp) -> bool) -> usize {
+        let before = self.hashes.len() + self.metadata.len();
+        self.hashes.retain(|j| ready(&j.path, FileStamp { size: j.size, mtime_ms: j.mtime }));
+        self.metadata.retain(|id| project.image(*id).is_none_or(|e| ready(&e.path, FileStamp { size: e.file_size, mtime_ms: e.modified_unix_ms })));
+        before - (self.hashes.len() + self.metadata.len())
     }
 }
 
@@ -157,7 +180,7 @@ impl Project {
         let candidate_sizes = self.relink_candidates(&mut scan, &new_sizes, &keys);
         let mut entries = Vec::new();
         for file in files {
-            if let Some((path, meta)) = self.list_file(&mut scan, &by_path, file, &|size| candidate_sizes.contains(&size), &mut entries) {
+            if let Some((path, meta)) = self.list_file(&mut scan, &by_path, file, &|size| candidate_sizes.contains(&size), &mut entries, false) {
                 scan.hashes.push(HashJob { size: meta.len(), mtime: modified_ms(&meta), path, id: None, previous: None });
             }
         }
@@ -187,6 +210,39 @@ impl Project {
         notify: &mut dyn FnMut(Listing) -> bool,
         emit: &mut dyn FnMut(Vec<ImageEntry>) -> bool,
     ) -> CatalogScan {
+        self.list_streaming(folder, recursive, is_supported, rule, notify, emit, false)
+    }
+
+    /// [`Project::list_catalog_streaming`] for a folder whose files the caller has already (a running
+    /// app re-listing a folder that changed): only what is new reaches `emit` (new files, files whose
+    /// size or time changed, catalog files found again after they were missing), so a new file in a
+    /// folder of thousands costs one directory walk and one small batch, not the whole catalog again.
+    /// A catalog file listed before but not hashed yet keeps its capture data (a header read for the
+    /// same size and time stays valid) and gets a hash job again; a caller running other scans of the
+    /// folder drops the jobs those still have queued.
+    pub fn list_catalog_delta(
+        &mut self,
+        folder: &Path,
+        recursive: bool,
+        is_supported: &(dyn Fn(&Path) -> bool + Sync),
+        rule: BatchRule,
+        notify: &mut dyn FnMut(Listing) -> bool,
+        emit: &mut dyn FnMut(Vec<ImageEntry>) -> bool,
+    ) -> CatalogScan {
+        self.list_streaming(folder, recursive, is_supported, rule, notify, emit, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn list_streaming(
+        &mut self,
+        folder: &Path,
+        recursive: bool,
+        is_supported: &(dyn Fn(&Path) -> bool + Sync),
+        rule: BatchRule,
+        notify: &mut dyn FnMut(Listing) -> bool,
+        emit: &mut dyn FnMut(Vec<ImageEntry>) -> bool,
+        delta: bool,
+    ) -> CatalogScan {
         let mut scan = CatalogScan::empty();
         let folder = match std::path::absolute(folder) {
             Ok(path) => path,
@@ -198,7 +254,7 @@ impl Project {
         let by_path: HashMap<_, _> = self.images.iter().map(|e| (util::path_key(&e.path), e.id)).collect();
         let hashed_sizes: HashSet<u64> = self.images.iter().filter(|e| !e.content_hash.is_empty()).map(|e| e.file_size).collect();
         let mut failed = Vec::new();
-        let mut walk = Walk { pending: Vec::new(), held: Vec::new(), keys: HashSet::new(), fingerprint: Vec::new(), count: 0, last: Instant::now(), stopped: false, noted: false };
+        let mut walk = Walk { pending: Vec::new(), held: Vec::new(), keys: HashSet::new(), fingerprint: Vec::new(), count: 0, last: Instant::now(), stopped: false, noted: false, delta };
         crate::walk_files(&folder, recursive, is_supported, &mut failed, &mut |found| {
             match found {
                 Some((path, meta, symlink)) => {
@@ -249,9 +305,24 @@ impl Project {
             return scan;
         }
         if scan.report.failed.is_empty() {
+            if delta {
+                self.mark_gone(&mut scan, &folder, recursive, &walk.keys);
+            }
             scan.listed = Some(FolderFingerprint::from_entries(walk.fingerprint));
         }
         scan
+    }
+
+    /// Flags the catalog images of `folder` (below it when `recursive`) the listing did not find
+    /// (`keys`) and that are gone from disk as missing, in `scan.gone`. Only those few are looked up.
+    fn mark_gone(&mut self, scan: &mut CatalogScan, folder: &Path, recursive: bool, keys: &HashSet<String>) {
+        for e in &mut self.images {
+            let inside = if recursive { e.path.starts_with(folder) } else { e.path.parent() == Some(folder) };
+            if inside && !e.missing && !keys.contains(&util::path_key(&e.path)) && std::fs::metadata(&e.path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+                e.missing = true;
+                scan.gone.push(e.id);
+            }
+        }
     }
 
     /// One batch of a streamed listing: sorted by name, put into the scan, handed to `emit`.
@@ -274,7 +345,7 @@ impl Project {
         util::sort_under(folder, &mut files);
         let mut batch = Vec::with_capacity(files.len());
         for file in files {
-            if let Some(held) = self.list_file(scan, by_path, file, &|size| hashed_sizes.contains(&size), &mut batch) {
+            if let Some(held) = self.list_file(scan, by_path, file, &|size| hashed_sizes.contains(&size), &mut batch, walk.delta) {
                 walk.held.push(held);
             }
         }
@@ -300,7 +371,8 @@ impl Project {
 
     /// Puts one listed file into the scan. A catalog file (same path) is hashed again only when its size or
     /// time changed; a new file whose size `defer` names is returned untouched (its identity waits for its
-    /// hash or the end of the listing); any other new file gets a pending entry. Listed entries go to `out`.
+    /// hash or the end of the listing); any other new file gets a pending entry. Listed entries go to `out`;
+    /// with `delta` only those that are new to the caller (new, changed, found again after missing).
     fn list_file(
         &mut self,
         scan: &mut CatalogScan,
@@ -308,6 +380,7 @@ impl Project {
         (path, meta): (PathBuf, std::fs::Metadata),
         defer: &dyn Fn(u64) -> bool,
         out: &mut Vec<ImageEntry>,
+        delta: bool,
     ) -> Option<(PathBuf, std::fs::Metadata)> {
         let size = meta.len();
         let mtime = modified_ms(&meta);
@@ -320,12 +393,19 @@ impl Project {
         };
         let e = self.image_mut(id).expect("listed catalog id");
         let same_stat = size == e.file_size && mtime.is_some() && mtime == e.modified_unix_ms;
-        e.missing = false;
+        let found_again = std::mem::replace(&mut e.missing, false);
         if same_stat && !e.content_hash.is_empty() {
             if needs_header_read(&e.capture) {
                 scan.metadata.push(id);
             } else {
                 scan.report.unchanged += 1;
+            }
+        } else if delta && same_stat {
+            // Listed before, hash still due (held back while it was written, or not reached yet): what was
+            // read from its header for this size and time stays valid.
+            scan.hashes.push(HashJob { path, id: Some(id), size, mtime, previous: None });
+            if !found_again {
+                return None;
             }
         } else {
             let previous = (!e.content_hash.is_empty()).then(|| (e.file_size, std::mem::take(&mut e.content_hash), e.capture.clone()));
@@ -333,8 +413,12 @@ impl Project {
             e.modified_unix_ms = mtime;
             e.capture = pending_capture();
             scan.hashes.push(HashJob { path, id: Some(id), size, mtime, previous });
+            out.push(e.clone());
+            return None;
         }
-        out.push(e.clone());
+        if !delta || found_again {
+            out.push(self.image(id).expect("listed catalog id").clone());
+        }
         None
     }
 
