@@ -317,18 +317,33 @@ impl App {
         }
     }
 
-    /// Removes the selected images whose file is missing from the project (files are never touched; a
-    /// present file would come back with the next folder sync). Returns the removed ones.
-    pub fn remove_selected(&mut self) -> Vec<ImageId> {
-        let Some(p) = self.project.as_ref() else { return Vec::new() };
-        let ids: Vec<ImageId> = self.selection().into_iter().filter(|id| p.image(*id).is_some_and(|e| e.missing)).collect();
+    /// Removes those of `ids` whose file is missing from the project (catalog entries only, files are
+    /// never touched; a present file would come back with the next folder sync) and drops them from
+    /// the selection. Returns the removed ones. Not an undo step: the undo history holds the graph,
+    /// not the catalog.
+    pub fn remove_missing(&mut self, ids: &[ImageId]) -> Vec<ImageId> {
         let Some(p) = self.project.as_mut() else { return Vec::new() };
+        let ids: Vec<ImageId> = ids.iter().copied().filter(|id| p.image(*id).is_some_and(|e| e.missing)).collect();
         if ids.is_empty() || p.remove_images(&ids) == 0 {
             return Vec::new();
         }
-        self.sel.clear();
+        self.sel.retain(|id| !ids.contains(id));
         self.touch();
         ids
+    }
+
+    /// [`Self::remove_missing`] unless removal is blocked (`blocked`: the refusal text, e.g. an
+    /// interrupted rename whose files only look missing). `Err` carries the text to show; nothing is
+    /// removed then.
+    pub fn remove_missing_checked(&mut self, ids: &[ImageId], blocked: Option<String>) -> Result<Vec<ImageId>, String> {
+        if let Some(why) = blocked {
+            return Err(why);
+        }
+        let removed = self.remove_missing(ids);
+        if removed.is_empty() {
+            return Err("Only images whose file is missing can be removed".to_owned());
+        }
+        Ok(removed)
     }
 
     pub fn list(&self) -> Result<Vec<ProjectInfo>, String> {

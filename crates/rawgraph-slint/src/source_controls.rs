@@ -133,6 +133,28 @@ impl App {
         })
     }
 
+    /// Catalog images of the Source `id` whose file is missing, in catalog order: every image the
+    /// Source lists (its folder, with subfolders when they are included, and its added files; an
+    /// excluded image too, since the gallery shows it while the Source is selected). A legacy Source
+    /// without data lists every image. Empty for other nodes.
+    pub fn source_missing_ids(&self, id: NodeId) -> Vec<ImageId> {
+        let (Some(p), Some(node)) = (self.project.as_ref(), self.graph().and_then(|g| g.node(id))) else { return Vec::new() };
+        if !node.kind.is_source() {
+            return Vec::new();
+        }
+        let picks = Picks::of(node);
+        let legacy = picks.is_none() && folder_of(node).1;
+        p.images()
+            .iter()
+            .filter(|e| e.missing)
+            .filter(|e| match &picks {
+                Some(picks) => picks.listed(&e.path.to_string_lossy()),
+                None => legacy,
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+
     /// The selected node is a Source whose images can be left out (it has data).
     pub fn source_has_picks(&self) -> bool {
         self.graph().zip(self.node).and_then(|(g, id)| g.node(id)).is_some_and(|n| n.kind.is_source() && n.all_data().is_some())
