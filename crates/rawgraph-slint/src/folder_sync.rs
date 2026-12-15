@@ -116,7 +116,7 @@ pub enum Reply {
     /// Files whose capture metadata is known now.
     Metadata(Batch),
     /// These files are still being written: listed, but not read yet. Their folder is listed again shortly.
-    Held { project: String, files: Vec<PathBuf> },
+    Held { files: Vec<PathBuf> },
     /// Catalog files a delta listing no longer found: flagged missing (relinking works as before).
     Gone(Batch),
     /// The scan ended (finished or cancelled).
@@ -417,9 +417,9 @@ fn due(last: Option<Instant>) -> bool {
 }
 
 /// Sends the files put off so far (`Progress::hold`) as `Reply::Held`.
-fn send_held(progress: &Progress, uuid: &str, send: &mut dyn FnMut(Reply) -> bool) {
+fn send_held(progress: &Progress, send: &mut dyn FnMut(Reply) -> bool) {
     let files = std::mem::take(&mut *lock(&progress.held));
-    if !files.is_empty() && !send(Reply::Held { project: uuid.to_owned(), files }) {
+    if !files.is_empty() && !send(Reply::Held { files }) {
         progress.cancel();
     }
 }
@@ -671,7 +671,7 @@ fn index_files(mut project: Project, ids: &[ImageId], progress: &Progress, send:
         failed = scan.report.failed.len();
         report.failed = scan.report.failed.clone();
     }
-    send_held(progress, &uuid, send);
+    send_held(progress, send);
     report.cancelled = progress.is_cancelled();
     ScanResult { project: uuid, added: 0, relinked: 0, updated: 0, failed, confirmed: Vec::new(), missing: Vec::new(), report }
 }
@@ -729,7 +729,7 @@ fn list_folder(project: &mut Project, scans: &[FolderScan], folder: Folder, fp: 
             progress.cancel();
         }
     }
-    send_held(progress, &uuid, send);
+    send_held(progress, send);
     let fingerprint = if delta { scan.listed.clone() } else { fp.or_else(|| scan.listed.clone()) };
     let queue = HashQueue::new(&scan.hashes);
     let cancelled = scan.report.cancelled;
@@ -854,7 +854,7 @@ fn scan(mut project: Project, folders: Vec<ToScan>, delta: Vec<Folder>, settle: 
             confirmed.push((f.folder.clone(), fp));
         }
     }
-    send_held(progress, &uuid, send);
+    send_held(progress, send);
     // Checking every catalog file is for full scans; a delta listing flagged its folder's missing files itself
     // (`Reply::Gone`), and must not stat thousands of files on a network drive for one new file.
     let missing = if scans.iter().any(|f| !f.delta) {
@@ -1561,7 +1561,7 @@ mod tests {
             true
         });
         let listed_known: Vec<PathBuf> = sent_paths(&replies, listed).into_iter().filter(|p| p.starts_with(known.path())).collect();
-        assert_eq!(listed_known, [new.clone()], "only the new file of the known folder is listed");
+        assert_eq!(listed_known, std::slice::from_ref(&new), "only the new file of the known folder is listed");
         let at = |path: &Path, kind: fn(&Reply) -> Option<&Batch>| replies.iter().position(|r| kind(r).is_some_and(|b| b.entries.iter().any(|e| e.path == path)));
         let listed_new = at(&new, listed).expect("new file listed");
         let hashed_new = at(&new, hashed).expect("new file hashed");
@@ -1593,10 +1593,10 @@ mod tests {
             replies.push(r);
             true
         });
-        assert_eq!(sent_paths(&replies, listed), [copying.clone()], "a pending tile at once");
+        assert_eq!(sent_paths(&replies, listed), std::slice::from_ref(&copying), "a pending tile at once");
         assert!(sent_paths(&replies, hashed).is_empty(), "not hashed while it may still be written");
         assert!(replies.iter().all(|r| !matches!(r, Reply::Metadata(_))), "its header is not read yet");
-        assert!(replies.iter().any(|r| matches!(r, Reply::Held { files, .. } if files == &[copying.clone()])), "the UI lists it again");
+        assert!(replies.iter().any(|r| matches!(r, Reply::Held { files, .. } if files == std::slice::from_ref(&copying))), "the UI lists it again");
         assert_eq!(first.failed, 0, "not reported as unreadable");
         // The UI merges the listing; the next delta listing (after the quiet time) finds it unchanged.
         let mut listed_ids = HashMap::new();
@@ -1622,7 +1622,7 @@ mod tests {
         w.changed(vec![(PathBuf::from("/unknown"), false)]);
         assert!(w.changed.is_empty(), "a folder never scanned is the check's");
         w.changed(vec![a.clone()]);
-        assert_eq!(w.changed, [a.clone()], "idle: queued for a delta scan");
+        assert_eq!(w.changed, std::slice::from_ref(&a), "idle: queued for a delta scan");
         // A scan runs (fake: no request out): the change goes into it at once.
         w.scanning = true;
         w.changed(vec![b.clone()]);

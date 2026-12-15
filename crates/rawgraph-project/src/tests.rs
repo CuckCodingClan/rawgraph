@@ -1096,7 +1096,7 @@ fn delta_listing_of_a_known_folder_sends_only_the_new_file() {
     assert_eq!(project.images().len(), 4);
     let new = t.write("new.raw", "a brand new picture");
     let (scan, sent) = delta(&mut project, &t.0);
-    assert_eq!(sent.iter().map(|e| e.path.clone()).collect::<Vec<_>>(), [new.clone()], "only the new file is sent");
+    assert_eq!(sent.iter().map(|e| e.path.clone()).collect::<Vec<_>>(), std::slice::from_ref(&new), "only the new file is sent");
     assert!(sent[0].content_hash.is_empty() && sent[0].capture.scan_pending, "pending until hashed and read");
     assert_eq!(scan.hashes.iter().map(|j| j.path.clone()).collect::<Vec<_>>(), [new], "only the new file is hashed");
     assert_eq!((scan.report.unchanged, scan.report.added.len(), project.images().len()), (4, 1, 5));

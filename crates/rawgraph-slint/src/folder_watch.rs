@@ -400,7 +400,7 @@ mod tests {
         d.event(&a, t0);
         d.event(&a, t0 + Duration::from_millis(100));
         assert!(d.due(t0 + Duration::from_millis(350)).is_empty(), "only 250 ms since the last event");
-        assert_eq!(d.due(t0 + Duration::from_millis(400)), [a.clone()], "300 ms quiet");
+        assert_eq!(d.due(t0 + Duration::from_millis(400)), std::slice::from_ref(&a), "300 ms quiet");
         assert!(d.due(t0 + Duration::from_millis(900)).is_empty(), "reported once");
         // A copy that writes all the time: reported after a second anyway.
         let t1 = t0 + Duration::from_secs(10);
@@ -428,12 +428,12 @@ mod tests {
         s.walked(&source, t0 + Duration::from_millis(200));
         let at = |secs_ms: u64| t0 + Duration::from_millis(secs_ms);
         assert!(s.due(at(2000)).is_empty());
-        assert_eq!(s.due(at(2100)), [viewed.clone()], "the viewed Source's folder every 2 s");
+        assert_eq!(s.due(at(2100)), std::slice::from_ref(&viewed), "the viewed Source's folder every 2 s");
         s.walked(&viewed, at(2150));
         assert!(s.due(at(4100)).is_empty());
-        assert_eq!(s.due(at(4150)), [viewed.clone()]);
+        assert_eq!(s.due(at(4150)), std::slice::from_ref(&viewed));
         s.walked(&viewed, at(4150));
-        assert_eq!(s.due(at(5200)), [source.clone()], "other Sources every 5 s");
+        assert_eq!(s.due(at(5200)), std::slice::from_ref(&source), "other Sources every 5 s");
         s.walked(&source, at(5300));
         s.walked(&old, at(50_000));
         let due_old = |s: &mut Schedule, t| s.due(t).contains(&old);
