@@ -498,6 +498,17 @@ gallery only when the folder has been read to the end, and if the catalog image
 is gone, only after its hash is checked, so edits and graph references keep the
 original identity.
 
+**New files.** Source folders are watched: a file you copy or save into the
+folder of a Source appears in its gallery within about a second, immediately
+on local drives and within about 2 s on network shares that do not send change
+notifications (the folder of the Source you are looking at is checked every
+2 s, other Sources' folders every 5 s, older project folders every minute).
+This also happens while a scan or the hashing of another folder is running;
+only the new files are read, not the whole folder again. A file that is still
+being copied shows as a pending tile at once; its capture data and hash are
+read once its size and time have stayed the same for about 1.5 s. Files that
+are deleted or moved away are marked missing, as before.
+
 **Picking single images.** Select a Source and the gallery shows its images. Hover a tile to get a tick box at its top left; click it (or right-click and choose **Exclude from this Source**) to leave that image out. With several tiles selected, the menu entry and the box act on all of them. **Space** toggles the selected images (when one of them is excluded, Space takes them back in). An excluded image stays in the gallery while the Source is selected, dimmed with an empty box, so you can take it back in with a click on the box, Space or **Include in this Source**; nodes downstream no longer get it. The card reads "12 images · 3 excluded · 2 added files"; **Include all again** takes every excluded image back in. The node box shows the folder name followed by " − 3" for 3 excluded images. Each action is one undo step.
 
 **Adding files.** **Add files…** in the Source card picks image files (RAW and rendered formats) and adds them to the Source, whatever folder they are in. You can also drag image files from the file manager: onto empty canvas they make a new Source of exactly those files (its box says "12 files"); onto a Source, or onto the gallery while a Source is selected, they join that Source. A dropped file that lies in the Source's folder and was excluded is included again instead. Files that are not images are skipped, and the status bar says "N files skipped (not images)". Dropping folders works as before; in a mixed drop the folders are handled as before and the files as above. Added files are listed at once and hashed and read in the background, like the files of a folder. The Source remembers files and exclusions by path, so they survive a re-import or relink; a Source with no folder and some files holds exactly those files (not every image).
@@ -513,7 +524,7 @@ original identity.
 - **Curves.** The L tab shows the luminance histogram of the picture entering the node behind the curve (on the curve's own axis; it is worked out on a background thread at preview size, the viewer render is not involved). A selected point gets **In** and **Out** fields (0..1; Enter or leaving the field applies, Esc restores).
 - **Colour picker.** Below the hex field: **R G B** (0..255) and **H S V** (H 0..360, S and V 0..100) fields. Enter or leaving the field applies; out-of-range values are clamped.
 - **Group edit mode.** Drag an entry by its handle onto another entry to move it there (the arrows still move one step). **Add node section…** lists the nodes inside the group that are not published as a whole section yet. Open / closed sections and edit mode are remembered per project and group (`group-controls.json` in the data folder).
-- **Develop group, White Balance.** The White Balance section of the Develop group shows the same mode icons, Absolute | Relative switch, **Pick neutral** and as-shot lines as the White Balance node (Temperature and Tint stay normal rows below).
+- **Develop group, White Balance.** The White Balance section of the Develop group shows the same mode icons, Absolute | Relative switch, **Pick** (eyedropper; Pick neutral, also with the group selected) and as-shot lines as the White Balance node (Temperature and Tint stay normal rows below).
 - **White Balance sliders.** Temperature and Tint always show the values in effect, in the node's card and in the Develop group: a preset's values (Tungsten: 2850 K, tint 0) as soon as it is clicked, Custom's own values, and for **As shot** the camera values of the image on screen (6500 K without one). Temperature is shown in whole kelvin, Tint with at most one decimal. In All mode As shot uses each image's own camera values, so the two sliders are drawn dimmed with "(per image)" after their label; dragging or typing a value still works: it switches to Custom with that value for all images and the sliders become active again. In Individual mode the sliders are active and show the selected image's camera values. Relative mode shows its stored shifts as before.
 - **Export node HEIC.** With format HEIC the card says while the encoder check runs and, when this computer cannot write HEIC, why; **Check HEIC again** probes the encoder at once (a failed check is also repeated after 30 seconds).
 
@@ -699,11 +710,19 @@ undo step. Double-click a handle to reset what it controls. In Individual mode a
 - **Filter (Motion kernel):** an arrow from the image centre points along the blur; the
   faint line through the centre shows the streak length (the radius). Drag the arrow head
   to set Direction, even when a Direction (hue) map is connected. Hidden for other kernels.
-- **White balance picker:** the white-balance card of Develop has a **Pick neutral** button. Then
+- **White balance picker:** the white-balance card of Develop has a **Pick** button (eyedropper icon;
+  amber while armed, its hint shows under the card on hover). Then
   click a grey or white area in the viewer (or drag a box over it): RawGraph averages a small patch of the node's
   input (not its output) and sets temperature and tint so that patch becomes neutral.
   Develop switches to Custom white balance. The picker turns itself off after one click;
   Escape cancels. A colour beyond the slider ranges gets the closest setting and a note.
+  It works the same from the **Develop group**: with the group selected (the viewer shows the group's
+  output) the White Balance section's **Pick** edits the group's White Balance node; with the Develop
+  node itself selected, inside or outside a group, nothing changes. When a Lens Correction or Stabilize
+  node lies between the White Balance node and the picture shown (the Develop group ends with Lens
+  Correction), the patch is read from the node's input rendered through that same geometry, with the
+  colour nodes from White Balance on left out, so the box still covers what you clicked. Crop / Rotate
+  nodes in between are mapped exactly, as before.
 
 ## HDR Merge
 

@@ -257,17 +257,51 @@ export component WbCard inherits VerticalLayout {
     in property <[string]> tips;
     callback pick(int);
     property <int> hover: -1;
+    // The pointer is over the eyedropper button: the hint line explains it.
+    property <bool> pick-hover;
+    property <string> pick-tip: ViewerState.wb-armed ? "Picking: click a grey or white area in the viewer (drag for a box, Esc cancels)" : "Pick neutral: click a grey or white area in the viewer (Esc cancels)";
     property <[image]> glyphs: [
         Icons.wb-as-shot, Icons.wb-daylight, Icons.wb-cloudy, Icons.wb-shade,
         Icons.wb-tungsten, Icons.wb-fluorescent, Icons.wb-flash, Icons.wb-custom,
     ];
     spacing: 0.25rem;
     HorizontalLayout {
+        spacing: 0.4rem;
         Text { text: "White balance"; color: Theme.text; font-size: 0.95rem; vertical-alignment: center; horizontal-stretch: 1; }
-        // Eyedropper (src/handles.rs): click a grey or white area in the viewer; Esc cancels.
-        TextButton {
-            text: ViewerState.wb-armed ? "Picking\u{2026}" : "Pick neutral";
-            clicked => { ViewerState.wb-arm(); }
+        // Eyedropper (src/handles.rs): click a grey or white area in the viewer; Esc cancels. Armed: amber
+        // (a transient mode, not the selection colour).
+        Rectangle {
+            height: 1.5rem;
+            horizontal-stretch: 0;
+            preferred-width: pick-row.preferred-width;
+            min-width: pick-row.min-width;
+            border-radius: 0.25rem;
+            border-width: 1px;
+            border-color: ViewerState.wb-armed ? Theme.warn : Theme.line;
+            background: pick-ta.has-hover ? Theme.line : transparent;
+            accessible-role: button;
+            accessible-label: root.pick-tip;
+            pick-row := HorizontalLayout {
+                padding-left: 0.4rem;
+                padding-right: 0.5rem;
+                spacing: 0.3rem;
+                // Full row height, `contain` keeps it square and centred.
+                RgIcon {
+                    source: Icons.eyedropper;
+                    tint: ViewerState.wb-armed ? Theme.warn : pick-ta.has-hover ? Theme.text : Theme.dim;
+                    width: 0.95rem;
+                }
+                Text {
+                    text: "Pick";
+                    color: ViewerState.wb-armed ? Theme.warn : Theme.text;
+                    font-size: 0.85rem;
+                    vertical-alignment: center;
+                }
+            }
+            pick-ta := TouchArea {
+                clicked => { ViewerState.wb-arm(); }
+                changed has-hover => { root.pick-hover = self.has-hover; }
+            }
         }
     }
     Rectangle {
@@ -310,8 +344,8 @@ export component WbCard inherits VerticalLayout {
             }
         }
     }
-    if !root.relative: Text {
-        text: root.hover >= 0 ? root.tips[root.hover] : root.slot >= 0 ? root.tips[root.slot] : "";
+    if root.pick-hover || !root.relative: Text {
+        text: root.pick-hover ? root.pick-tip : root.hover >= 0 ? root.tips[root.hover] : root.slot >= 0 ? root.tips[root.slot] : "";
         color: Theme.dim;
         font-size: 0.8rem;
         overflow: elide;
