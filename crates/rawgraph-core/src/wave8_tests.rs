@@ -1216,10 +1216,8 @@ fn export_node_shape() {
     );
     assert_eq!(k.param_spec("profile").unwrap().label, "Embed colour profile");
     assert_eq!(k.param_spec("collision").unwrap().kind, ParamKind::Choice(&["Skip", "Overwrite", "Rename"]));
-    for (name, on) in [("profile", true)] {
-        let s = k.param_spec(name).unwrap();
-        assert_eq!((s.kind, s.default), (ParamKind::Toggle, if on { 1.0 } else { 0.0 }), "{name}");
-    }
+    let s = k.param_spec("profile").unwrap();
+    assert_eq!((s.kind, s.default), (ParamKind::Toggle, 1.0), "profile");
     // Nothing connects out of an Export.
     let mut g = Graph::new();
     let e = export_node(&mut g);
