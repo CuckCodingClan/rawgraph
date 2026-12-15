@@ -294,11 +294,11 @@ pub fn transform_expanded(img: &ImageBuf, p: &TransformParams) -> ImageBuf {
         return img.clone();
     }
     let owned = turned(img, p);
-    let base: &ImageBuf = owned.as_ref().unwrap_or(img);
     let angle = p.fine_angle();
     if angle == 0.0 {
         return owned.unwrap_or_else(|| img.clone());
     }
+    let base: &ImageBuf = owned.as_ref().unwrap_or(img);
     let (bw, bh) = expanded_size(img.width(), img.height(), p);
     let (sin, cos) = angle.to_radians().sin_cos();
     let (w1, h1) = (base.width() as usize, base.height() as usize);
