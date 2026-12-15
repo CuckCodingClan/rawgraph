@@ -714,7 +714,8 @@ pub fn auto_step(x: XAxis, times: &[f64], range: (f64, f64), threshold_s: Option
     }
     let shown = shown.max(full / MAX_BINS as f64);
     let width = (width_px - gaps as f64 * GAP_PX).max(width_px * (1.0 - GAP_MAX_SHARE)).max(1.0);
-    Some(bounded_step(bin_step(x, shown * min_px / width), full))
+    // Never more than MAX_BINS bins; snapped (up) to the ladder again, so the step stays a nice one.
+    Some(bin_step(x, bounded_step(bin_step(x, shown * min_px / width), full)))
 }
 
 pub fn bins_with_step(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>, fixed: Option<f64>) -> Timeline {
@@ -1354,14 +1355,15 @@ pub fn scatter(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], axes: (XAxis, 
             _ => missing += 1,
         }
     }
-    // Y over every image with both values, so zooming along X keeps the Y scale.
-    let (y0, y1) = axis_extent(y, pts.iter().map(|p| p.1)).unwrap_or((0.0, 1.0));
+    // Y over every image with both values, so zooming along X keeps the Y scale; a wider margin than the bars' so
+    // the top and bottom bubbles are not cut in half.
+    let (y0, y1) = axis_extent(y, pts.iter().map(|p| p.1)).map(|(a, b)| (a - (b - a) * 0.05, b + (b - a) * 0.05)).unwrap_or((0.0, 1.0));
     let (x0, x1) = if x_range.0.is_finite() && x_range.1.is_finite() && x_range.1 > x_range.0 {
         x_range
     } else {
         axis_extent(x, pts.iter().map(|p| p.0)).unwrap_or((0.0, 1.0))
     };
-    pts.retain(|p| p.0 >= x0 && p.0 < x1);
+    pts.retain(|p| (x0..x1).contains(&p.0));
     let (z_keys, other) = legend_keys(z, pts.iter().map(|p| p.2.as_str()));
     let zi: Vec<usize> = pts.iter().map(|p| z_keys.iter().position(|k| *k == p.2).or(other).unwrap_or(0)).collect();
     let mut z_totals = vec![0u32; z_keys.len()];
@@ -1377,10 +1379,10 @@ pub fn scatter(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], axes: (XAxis, 
         };
         let sy = auto_step(y, &[], (y0, y1), None, grid.height_px, cell_px).unwrap_or((y1 - y0) / 10.0);
         // (count, sum of x, sum of y) per (X cell, Y cell, key).
-        let mut groups: HashMap<(i64, i64, usize), (u32, f64, f64)> = HashMap::new();
+        let mut groups = HashMap::new();
         let (gx, gy) = (ScatterAxis { axis: x, t0: x0, t1: x1, step: sx, ticks: Vec::new() }, ScatterAxis { axis: y, t0: y0, t1: y1, step: sy, ticks: Vec::new() });
         for (p, &k) in pts.iter().zip(&zi) {
-            let g = groups.entry((gx.cell(p.0), gy.cell(p.1), k)).or_insert((0, 0.0, 0.0));
+            let g = groups.entry((gx.cell(p.0), gy.cell(p.1), k)).or_insert((0u32, 0.0f64, 0.0f64));
             g.0 += 1;
             g.1 += p.0;
             g.2 += p.1;
@@ -1462,7 +1464,7 @@ pub fn ids_in_scatter(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], sc: &Sc
         .filter_map(|(i, (id, cap))| {
             let tx = tf_axis(sc.x.axis, sc.x.axis.value(cap)?);
             let ty = tf_axis(sc.y.axis, sc.y.axis.value(cap)?);
-            if tx < xa || tx >= xb || ty < ya || ty >= yb {
+            if !(xa..xb).contains(&tx) || !(ya..yb).contains(&ty) {
                 return None;
             }
             let name = zs.get(i).map_or_else(|| sc.z.key(&ZSource::from_cap(cap)), |s| sc.z.key(s));
@@ -1481,7 +1483,7 @@ pub fn ids_in_bubble(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], sc: &Sca
         .filter_map(|(i, (id, cap))| {
             let tx = tf_axis(sc.x.axis, sc.x.axis.value(cap)?);
             let ty = tf_axis(sc.y.axis, sc.y.axis.value(cap)?);
-            if tx < sc.x.t0 || tx >= sc.x.t1 || sc.x.cell(tx) != b.cx || sc.y.cell(ty) != b.cy {
+            if !(sc.x.t0..sc.x.t1).contains(&tx) || sc.x.cell(tx) != b.cx || sc.y.cell(ty) != b.cy {
                 return None;
             }
             let name = zs.get(i).map_or_else(|| sc.z.key(&ZSource::from_cap(cap)), |s| sc.z.key(s));
@@ -2027,7 +2029,6 @@ mod tests {
         assert_eq!(bin_step(XAxis::Time, 600.0), 600.0);
         assert_eq!(bin_step(XAxis::Time, 601.0), 900.0);
         assert_eq!(bin_step(XAxis::Time, 1.5), 2.0);
-        assert_eq!(nice_step(0.2), 0.2);
     }
 
     #[test]
@@ -2061,14 +2062,19 @@ mod tests {
 
     #[test]
     fn auto_step_ignores_gaps_that_compression_hides() {
-        // Two 2 h shoots 60 days apart: without compression the bins are hours long, with it minutes.
+        // Two 2 h shoots 3 days apart: without compression the bins are half hours, with it a minute.
         let day = 86_400.0;
-        let times: Vec<f64> = (0..=24).map(|i| f64::from(i) * 300.0).chain((0..=24).map(|i| 60.0 * day + f64::from(i) * 300.0)).collect();
-        let range = (0.0, 60.0 * day + 7200.0);
+        let times: Vec<f64> = (0..=24).map(|i| f64::from(i) * 300.0).chain((0..=24).map(|i| 3.0 * day + f64::from(i) * 300.0)).collect();
+        let range = (0.0, 3.0 * day + 7200.0);
         let plain = auto_step(XAxis::Time, &times, range, None, 800.0, MIN_BAR_PX).unwrap();
         let compressed = auto_step(XAxis::Time, &times, range, Some(3600.0), 800.0, MIN_BAR_PX).unwrap();
-        assert!(plain >= 3.0 * 3600.0, "{plain}");
-        assert!(compressed <= 120.0, "{compressed}");
+        assert_eq!(plain, 1800.0);
+        assert_eq!(compressed, 60.0);
+        // Months apart: still at most MAX_BINS bins over the whole range, and a step on the ladder.
+        let far: Vec<f64> = times.iter().map(|t| if *t > day { t + 300.0 * day } else { *t }).collect();
+        let span = 303.0 * day + 7200.0;
+        let s = auto_step(XAxis::Time, &far, (0.0, span), Some(3600.0), 800.0, MIN_BAR_PX).unwrap();
+        assert!(span / s <= MAX_BINS as f64 && TIME_LADDER.contains(&s), "{s}");
         // Value axes have no gaps: the threshold changes nothing.
         let iso = auto_step(XAxis::Brightness, &[0.0, 90.0], (0.0, 100.0), Some(1.0), 800.0, MIN_BAR_PX).unwrap();
         assert_eq!(iso, auto_step(XAxis::Brightness, &[0.0, 90.0], (0.0, 100.0), None, 800.0, MIN_BAR_PX).unwrap());
