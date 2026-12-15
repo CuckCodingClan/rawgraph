@@ -725,6 +725,8 @@ fn finish_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanRe
     }
     if flagged {
         refresh_overlays(ui, c);
+        // The Source card's "Remove n missing images" follows the new count.
+        source_controls::refresh(ui, &c.app);
     }
     let text = folder_sync::summary(result);
     if !text.is_empty() {
