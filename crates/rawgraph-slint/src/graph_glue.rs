@@ -1145,11 +1145,15 @@ type AddGroup = fn(&mut rawgraph_core::Graph, [f32; 2], Option<NodeId>) -> Resul
 fn add_group_placed(ui: &MainWindow, c: &mut Ctx, place: graph_edit::Place, add: AddGroup) {
     let level = c.graph.nav.level();
     match c.app.edit_graph(|g| {
+        let backup = g.clone();
         let pos = place.pos(g);
         let id = add(g, pos, level)?;
         let linked = graph_edit::link_group(g, id, place.conn(), place.splice());
         if linked {
-            place.finish(g, level, id)?;
+            if let Err(e) = place.finish(g, level, id) {
+                *g = backup;
+                return Err(e);
+            }
         }
         Ok((id, linked))
     }) {
