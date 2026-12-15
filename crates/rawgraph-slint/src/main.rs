@@ -243,6 +243,8 @@ fn refresh_params(ui: &MainWindow, app: &App) {
             choices: ModelRc::new(VecModel::from(p.choices.into_iter().map(SharedString::from).collect::<Vec<_>>())),
             logarithmic: p.logarithmic,
             interpolated: p.interpolated,
+            inactive: p.inactive,
+            inactive_text: p.inactive_text.into(),
         })
         .collect();
     ui.set_params(ModelRc::new(VecModel::from(items)));
@@ -286,12 +288,14 @@ fn param_item(p: &app::ParamRow) -> ParamItem {
         choices: ModelRc::new(VecModel::from(p.choices.iter().map(|c| SharedString::from(c.as_str())).collect::<Vec<_>>())),
         logarithmic: p.logarithmic,
         interpolated: p.interpolated,
+        inactive: p.inactive,
+        inactive_text: p.inactive_text.clone().into(),
     }
 }
 
 fn group_item(r: &group_controls::GroupRow) -> GroupItem {
     let param = r.param.as_ref().map_or_else(
-        || ParamItem { label: "".into(), unit: "".into(), kind: 0, value: 0.0, minimum: 0.0, maximum: 1.0, default_value: 0.0, choice: "".into(), text: "".into(), choices: ModelRc::new(VecModel::from(Vec::<SharedString>::new())), logarithmic: false, interpolated: false },
+        || ParamItem { label: "".into(), unit: "".into(), kind: 0, value: 0.0, minimum: 0.0, maximum: 1.0, default_value: 0.0, choice: "".into(), text: "".into(), choices: ModelRc::new(VecModel::from(Vec::<SharedString>::new())), logarithmic: false, interpolated: false, inactive: false, inactive_text: "".into() },
         param_item,
     );
     GroupItem { kind: r.kind as i32, label: r.label.clone().into(), open: r.open, bypassed: r.bypassed, published: r.published as i32, param, input: r.input }
@@ -304,7 +308,22 @@ fn update_group_row(ui: &MainWindow, index: usize, row: &group_controls::GroupRo
         item.param.value = p.value;
         item.param.text = p.text.clone().into();
         item.param.choice = p.choice.clone().into();
+        item.param.inactive = p.inactive;
+        item.param.inactive_text = p.inactive_text.clone().into();
         items.set_row_data(index, item);
+    }
+}
+
+/// Updates the values of every group Controls row in place when the row count is unchanged (a White
+/// Balance edit changes the other slider and the mode too), else rebuilds.
+fn refresh_group_values(ui: &MainWindow, app: &App) {
+    let rows = app.group_view().map(|v| v.rows).unwrap_or_default();
+    if rows.len() != ui.get_group_items().row_count() {
+        refresh_group(ui, app);
+        return;
+    }
+    for (i, row) in rows.iter().enumerate() {
+        update_group_row(ui, i, row);
     }
 }
 
@@ -317,6 +336,8 @@ fn update_param_row(ui: &MainWindow, index: usize, row: &app::ParamRow) {
         item.text = row.text.clone().into();
         item.choice = row.choice.clone().into();
         item.interpolated = row.interpolated;
+        item.inactive = row.inactive;
+        item.inactive_text = row.inactive_text.clone().into();
         params.set_row_data(index, item);
     }
 }
@@ -351,6 +372,12 @@ fn edit_group_row(ui: &MainWindow, c: &mut Ctx, index: usize, value: f32) {
         refresh_group(ui, &c.app);
     } else if let Some(row) = &row {
         update_group_row(ui, index, row);
+    }
+    // A White Balance edit may have switched the mode to Custom: the other slider, the dimming and the
+    // card's icon row follow.
+    if row.as_ref().and_then(|r| r.param.as_ref()).is_some_and(|p| matches!(p.name, "temperature" | "tint")) && c.app.wb_state().is_some() {
+        refresh_group_values(ui, &c.app);
+        source_controls::refresh(ui, &c.app);
     }
     request_render(c);
     thumbs_stale(c);
@@ -707,6 +734,8 @@ fn finish_folder_scan(ui: &MainWindow, c: &mut Ctx, result: &folder_sync::ScanRe
     }
     if flagged {
         refresh_overlays(ui, c);
+        // The Source card's "Remove n missing images" follows the new count.
+        source_controls::refresh(ui, &c.app);
     }
     let text = folder_sync::summary(result);
     if !text.is_empty() {

@@ -363,10 +363,16 @@ impl App {
             info.push_str(&format!("\nInserted from the custom node \"{origin}\"; this copy is independent of the custom node file."));
         }
         let state = self.group_state();
-        let rows = self
+        let mut rows = self
             .image
             .map(|image| rows_resolved(g, id, image, &state, &|n| self.shown_node(n, image).and_then(|c| matches!(c, std::borrow::Cow::Owned(_)).then(|| c.into_owned()))))
             .unwrap_or_default();
+        // White Balance members: Temperature / Tint show the values in effect, like the node's own card (#151).
+        for r in rows.iter_mut().filter(|r| r.mapped.is_none() && r.param.as_ref().is_some_and(|p| matches!(p.name, "temperature" | "tint")) && g.node(r.node).is_some_and(|n| n.kind == NodeKind::Develop)) {
+            if let (Some(p), Some(view)) = (r.param.as_mut(), self.wb_view_of(r.node)) {
+                view.apply(p);
+            }
+        }
         Some(GroupView { info, editing: state.editing(id), rows })
     }
 
@@ -414,6 +420,15 @@ impl App {
         let rows = self.group_rows();
         let image = self.image?;
         let row = rows.get(index)?;
+        // A Temperature / Tint row of a White Balance member outside Custom: the shown values become the
+        // node's own, the mode becomes Custom, then the edit applies (one undo step), like the node's card.
+        let wb = row.param.as_ref().filter(|p| row.mapped.is_none() && matches!(p.name, "temperature" | "tint")).and_then(|p| self.wb_view_of(row.node).map(|v| (p, v)));
+        if let Some((p, view)) = wb {
+            let scale = if p.scale == 0.0 { 1.0 } else { p.scale };
+            let items = controls::wb_slider_edit(view.mode, (view.kelvin, view.tint), p.name, shown / scale);
+            self.set_params_for(row.node, image, &items)?;
+            return Some(self.group_rows().into_iter().nth(index));
+        }
         let keyed = row.param.is_some() && self.prepare_param_edit(row.node, image);
         if !set_row(&mut self.project.as_mut()?.graph, row, image, shown) && !keyed {
             return None;

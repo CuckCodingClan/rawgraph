@@ -343,15 +343,25 @@ fn reveal(ui: &MainWindow, c: &mut Ctx) {
 
 /// "Remove from project" (missing files only): catalog entries, files are never touched.
 fn remove_selected(ui: &MainWindow, c: &mut Ctx) {
-    if let Some(why) = crate::rename::removal_blocked(c) {
-        crate::graph_glue::say(ui, c, why);
-        return;
-    }
-    let removed = c.app.remove_selected();
-    if removed.is_empty() {
-        crate::graph_glue::say(ui, c, "Only images whose file is missing can be removed".to_owned());
-        return;
-    }
+    let ids = c.app.selection();
+    remove_images(ui, c, &ids, false);
+}
+
+/// Removes those of `ids` whose file is missing from the project (files are never touched): the
+/// gallery's "Remove from project" and the Source card's "Remove n missing images" (`all_missing`:
+/// the status says "missing images"). Refused with a status message while removal is blocked (a
+/// rename runs or one was interrupted). Not undoable (the undo history holds the graph only); a
+/// removed image whose file comes back returns with the next folder sync, without its ratings and
+/// edits. Returns how many were removed.
+pub(crate) fn remove_images(ui: &MainWindow, c: &mut Ctx, ids: &[ImageId], all_missing: bool) -> usize {
+    let blocked = crate::rename::removal_blocked(c);
+    let removed = match c.app.remove_missing_checked(ids, blocked) {
+        Ok(removed) => removed,
+        Err(why) => {
+            crate::graph_glue::say(ui, c, why);
+            return 0;
+        }
+    };
     if let Some(p) = c.app.project.as_ref() {
         c.provider.set_images(p.images());
     }
@@ -363,7 +373,13 @@ fn remove_selected(ui: &MainWindow, c: &mut Ctx) {
     crate::refresh_params(ui, &c.app);
     panels::refresh(ui, &c.app, &mut c.panels);
     crate::request_render(c);
-    crate::graph_glue::say(ui, c, format!("Removed {} image{} from the project (files untouched)", removed.len(), if removed.len() == 1 { "" } else { "s" }));
+    crate::graph_glue::say(ui, c, removed_message(removed.len(), all_missing));
+    removed.len()
+}
+
+/// "Removed 15 images from the project (files untouched)"; `missing`: "15 missing images".
+pub(crate) fn removed_message(n: usize, missing: bool) -> String {
+    format!("Removed {n} {}image{} from the project (files untouched)", if missing { "missing " } else { "" }, if n == 1 { "" } else { "s" })
 }
 
 pub fn install(ui: &MainWindow, ctx: &Shared) {

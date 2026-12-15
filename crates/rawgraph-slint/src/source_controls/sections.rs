@@ -283,6 +283,8 @@ fn item(label: &str, kind: i32, value: f32, min: f32, max: f32, default: f32, lo
         choices: ModelRc::new(VecModel::from(Vec::<SharedString>::new())),
         logarithmic: log,
         interpolated: false,
+        inactive: false,
+        inactive_text: "".into(),
     }
 }
 
