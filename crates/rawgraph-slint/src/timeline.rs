@@ -35,11 +35,13 @@ pub enum XAxis {
     Colourfulness,
     SkyShare,
     Persons,
+    /// Exposure value EV100 from aperture, shutter time and ISO (#154), appended.
+    Ev,
 }
 
 /// Every X axis in a STABLE order (new axes are only appended). The picker's display order is `X_MENU`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const X_AXES: [XAxis; 21] = [
+pub const X_AXES: [XAxis; 22] = [
     XAxis::Time,
     XAxis::Iso,
     XAxis::Aperture,
@@ -61,6 +63,7 @@ pub const X_AXES: [XAxis; 21] = [
     XAxis::Colourfulness,
     XAxis::SkyShare,
     XAxis::Persons,
+    XAxis::Ev,
 ];
 
 /// One row of the X picker: a non-selectable section header or an axis.
@@ -71,12 +74,13 @@ pub enum XRow {
 }
 
 /// Display order of the X picker (grouped like the gallery's sort menu; headers are not selectable).
-pub const X_MENU: [XRow; 23] = [
+pub const X_MENU: [XRow; 24] = [
     XRow::Header("Capture"),
     XRow::Item(XAxis::Time),
     XRow::Item(XAxis::Iso),
     XRow::Item(XAxis::Aperture),
     XRow::Item(XAxis::Shutter),
+    XRow::Item(XAxis::Ev),
     XRow::Item(XAxis::Focal),
     XRow::Item(XAxis::Focal35),
     XRow::Item(XAxis::Kelvin),
@@ -142,6 +146,7 @@ impl XAxis {
             XAxis::Colourfulness => "Colourfulness",
             XAxis::SkyShare => "Sky (%)",
             XAxis::Persons => "Persons",
+            XAxis::Ev => "EV",
         }
     }
 
@@ -175,6 +180,8 @@ impl XAxis {
             XAxis::Colourfulness => c.colourfulness.map(f64::from),
             XAxis::SkyShare => c.sky_share.map(f64::from),
             XAxis::Persons => c.persons.map(f64::from),
+            // The same EV100 as the Metadata panel and the Metadata Filter (`CaptureInfo::ev100`).
+            XAxis::Ev => c.ev100().map(f64::from),
         }?;
         if !v.is_finite() || (self.is_log() && v <= 0.0) {
             return None;
@@ -201,6 +208,7 @@ impl XAxis {
             XAxis::Hue => format!("{}°", fmt_num(v)),
             XAxis::SkyShare => format!("{} %", fmt_num(v)),
             XAxis::Persons => format!("{}", v.round() as i64),
+            XAxis::Ev => format!("{} EV", fmt_num(v)),
             XAxis::Iso
             | XAxis::Tint
             | XAxis::Brightness
@@ -519,13 +527,16 @@ impl ZAxis {
 pub enum Style {
     Stacked,
     Lanes,
+    /// Bubble chart (#154): X against a second axis Y, one bubble per group of images.
+    Scatter,
 }
 
 impl Style {
-    /// Index of the Stacked / Lanes switch (a stored 2, the retired Heatmap, shows Stacked).
+    /// Index of the Stacked / Lanes / Scatter switch (`TimelineState.style`).
     pub fn from_index(i: usize) -> Style {
         match i {
             1 => Style::Lanes,
+            2 => Style::Scatter,
             _ => Style::Stacked,
         }
     }
@@ -669,6 +680,44 @@ pub fn bounded_step(step: f64, span: f64) -> f64 {
     if step.is_finite() && step >= least { step } else { least }
 }
 
+/// Narrowest bar the Auto bin size draws, in pixels (#154): Auto picks the FINEST nice step whose bars are at least
+/// this wide at the current zoom and plot width.
+pub const MIN_BAR_PX: f64 = 3.0;
+
+/// Narrowest bar of the value axes' bin choices (index into `VALUE_BINS`: Auto = [`MIN_BAR_PX`], Fine, Medium,
+/// Coarse). `None` past the end.
+pub fn value_bin_px(choice: usize) -> Option<f64> {
+    [MIN_BAR_PX, 1.5, 6.0, 12.0].get(choice).copied()
+}
+
+/// The Auto bin step (transformed axis units) for the visible `range` on a plot `width_px` wide: the finest step of
+/// the axis' ladder (`bin_step`) whose bar is at least `min_px` wide. With gap compression (`threshold_s`,
+/// time axis only) the hidden gaps (consecutive `times`, sorted, longer than the threshold) do not count: the shown
+/// time shares the plot minus the gap bands, so a few shoots months apart still get fine bars. `None` for an empty
+/// or degenerate range (the caller falls back to a bin count).
+pub fn auto_step(x: XAxis, times: &[f64], range: (f64, f64), threshold_s: Option<f64>, width_px: f64, min_px: f64) -> Option<f64> {
+    let (lo, hi) = range;
+    let full = hi - lo;
+    if !full.is_finite() || full <= 1e-9 || !width_px.is_finite() || width_px <= 0.0 || !min_px.is_finite() || min_px <= 0.0 {
+        return None;
+    }
+    let mut shown = full;
+    let mut gaps = 0usize;
+    if let (Some(threshold), XAxis::Time) = (threshold_s.filter(|t| t.is_finite() && *t > 0.0), x) {
+        for pair in times.windows(2) {
+            let (a, b) = (pair[0].max(lo), pair[1].min(hi));
+            if b - a > threshold {
+                shown -= b - a;
+                gaps += 1;
+            }
+        }
+    }
+    let shown = shown.max(full / MAX_BINS as f64);
+    let width = (width_px - gaps as f64 * GAP_PX).max(width_px * (1.0 - GAP_MAX_SHARE)).max(1.0);
+    // Never more than MAX_BINS bins; snapped (up) to the ladder again, so the step stays a nice one.
+    Some(bin_step(x, bounded_step(bin_step(x, shown * min_px / width), full)))
+}
+
 pub fn bins_with_step(items: &[(ImageId, &CaptureInfo)], x: XAxis, z: ZAxis, n_bins: usize, view: Option<(f64, f64)>, fixed: Option<f64>) -> Timeline {
     bins_z(items, &[], x, z, n_bins, view, fixed)
 }
@@ -740,18 +789,7 @@ pub fn bins_z(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], x: XAxis, z: ZA
     tl.t1 = t1;
 
     // Breakdown keys: the most frequent ones, the rest merged.
-    let mut freq: HashMap<&str, u32> = HashMap::new();
-    for (_, _, k) in &pts {
-        *freq.entry(k.as_str()).or_default() += 1;
-    }
-    let mut sorted: Vec<(&str, u32)> = freq.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    let mut keys: Vec<String> = sorted.iter().take(MAX_Z).map(|(k, _)| (*k).to_owned()).collect();
-    z.order_keys(&mut keys);
-    let other = (sorted.len() > MAX_Z).then(|| {
-        keys.push("Other".to_owned());
-        keys.len() - 1
-    });
+    let (keys, other) = legend_keys(z, pts.iter().map(|(_, _, k)| k.as_str()));
     let index: HashMap<String, usize> = keys.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect();
 
     let inv = |t: f64| if log { t.exp() } else { t };
@@ -1061,11 +1099,17 @@ pub fn lane_key(frac: f64, kz: usize) -> usize {
 /// Index into `tl.z_keys` of an image's breakdown key, by the same rule as `bins_z` (keys not shown on their own
 /// go to the merged "Other" key).
 fn key_index(tl: &Timeline, key: &str) -> usize {
-    if let Some(i) = tl.z_keys.iter().position(|k| k == key) {
+    key_slot(&tl.z_keys, key)
+}
+
+/// Index into legend `keys` (from `legend_keys`) of an image's breakdown key: its own entry, else the merged
+/// "Other", else 0.
+fn key_slot(keys: &[String], key: &str) -> usize {
+    if let Some(i) = keys.iter().position(|k| k == key) {
         return i;
     }
-    let other = tl.z_keys.len() > MAX_Z && tl.z_keys.last().is_some_and(|k| k == "Other");
-    if other { tl.z_keys.len() - 1 } else { 0 }
+    let other = keys.len() > MAX_Z && keys.last().is_some_and(|k| k == "Other");
+    if other { keys.len() - 1 } else { 0 }
 }
 
 /// The images of a Lanes box: their value falls into bins `bins.0..=bins.1` (same rule as `ids_in_bins`) and their
@@ -1154,18 +1198,313 @@ pub fn cells(tl: &Timeline, style: Style) -> Vec<Cell> {
                 }
             }
         }
+        // Bubbles, not rectangles: see `scatter`.
+        Style::Scatter => {}
     }
     out
+}
+
+/// Legend keys of a breakdown: the [`MAX_Z`] most frequent of `keys` (one entry per image; a numeric breakdown
+/// ordered by value), then "Other" when there are more (with its index).
+fn legend_keys<'a>(z: ZAxis, keys: impl Iterator<Item = &'a str>) -> (Vec<String>, Option<usize>) {
+    let mut freq: HashMap<&'a str, u32> = HashMap::new();
+    for k in keys {
+        *freq.entry(k).or_default() += 1;
+    }
+    let mut sorted: Vec<(&str, u32)> = freq.into_iter().collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut out: Vec<String> = sorted.iter().take(MAX_Z).map(|(k, _)| (*k).to_owned()).collect();
+    z.order_keys(&mut out);
+    let other = (sorted.len() > MAX_Z).then(|| {
+        out.push("Other".to_owned());
+        out.len() - 1
+    });
+    (out, other)
+}
+
+// ---------------------------------------------------------------------------------------------- scatter
+
+/// Most bubbles a Scatter chart has (#154): the grid gets coarser until the groups fit.
+pub const MAX_BUBBLES: usize = 2000;
+/// Finest grid cell of the Scatter style, in pixels on both axes (doubled while there are too many bubbles).
+pub const SCATTER_CELL_PX: f64 = 6.0;
+/// Radius of the smallest bubble (one image), in pixels.
+pub const BUBBLE_MIN_PX: f64 = 2.5;
+
+fn tf_axis(x: XAxis, v: f64) -> f64 {
+    if x.is_log() { v.ln() } else { v }
+}
+
+fn inv_axis(x: XAxis, t: f64) -> f64 {
+    if x.is_log() { t.exp() } else { t }
+}
+
+/// One axis of the Scatter style: range and grid step in the transformed space (ln for log axes), ticks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScatterAxis {
+    pub axis: XAxis,
+    pub t0: f64,
+    pub t1: f64,
+    pub step: f64,
+    pub ticks: Vec<Tick>,
+}
+
+impl ScatterAxis {
+    /// Position (0..=1) of the transformed value `t`.
+    pub fn frac(&self, t: f64) -> f64 {
+        (t - self.t0) / (self.t1 - self.t0)
+    }
+
+    /// Transformed value at position `f` (0..=1).
+    pub fn at(&self, f: f64) -> f64 {
+        self.t0 + f * (self.t1 - self.t0)
+    }
+
+    /// Grid cell of the transformed value `t`.
+    pub fn cell(&self, t: f64) -> i64 {
+        (t / self.step).floor() as i64
+    }
+
+    /// Transformed range of grid cell `k` (half-open), clipped to the axis.
+    pub fn cell_span(&self, k: i64) -> (f64, f64) {
+        ((k as f64 * self.step).max(self.t0), ((k + 1) as f64 * self.step).min(self.t1))
+    }
+
+    /// "ISO 400 – 800" for a transformed range; values that carry their unit ("f/4", "10 EV", times) without the
+    /// axis name.
+    pub fn range_text(&self, span: (f64, f64)) -> String {
+        let (a, b) = (self.axis.fmt(inv_axis(self.axis, span.0)), self.axis.fmt(inv_axis(self.axis, span.1)));
+        if a.parse::<f64>().is_ok() { format!("{} {a} – {b}", self.axis.label()) } else { format!("{a} – {b}") }
+    }
+}
+
+/// One bubble: the images of one grid cell (X cell `cx`, Y cell `cy`) with one breakdown key `z`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bubble {
+    /// Centre (0..=1 of the plot; `fy` 0 = bottom): the mean of the images' transformed values.
+    pub fx: f64,
+    pub fy: f64,
+    pub count: u32,
+    /// Index into `Scatter::z_keys`.
+    pub z: usize,
+    pub cx: i64,
+    pub cy: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scatter {
+    pub x: ScatterAxis,
+    pub y: ScatterAxis,
+    pub z: ZAxis,
+    pub z_keys: Vec<String>,
+    /// Images per breakdown key (index as in `z_keys`).
+    pub z_totals: Vec<u32>,
+    /// Largest first (drawn first, so small bubbles stay on top).
+    pub bubbles: Vec<Bubble>,
+    /// Images drawn (both values, X inside the visible range).
+    pub used: usize,
+    /// Images without the X or the Y value.
+    pub missing: usize,
+    pub max_count: u32,
+}
+
+/// Grid resolution of a Scatter: the plot size in pixels and, for a chosen bin size of the X axis, its step.
+#[derive(Clone, Copy, Debug)]
+pub struct ScatterGrid {
+    pub width_px: f64,
+    pub height_px: f64,
+    pub x_step: Option<f64>,
+}
+
+/// Data extent of the transformed values `ts` plus the chart margin (a single value gets a range); `None` if empty.
+fn axis_extent(x: XAxis, ts: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
+    let (mut t0, mut t1) = (f64::MAX, f64::MIN);
+    for t in ts {
+        t0 = t0.min(t);
+        t1 = t1.max(t);
+    }
+    if t0 > t1 {
+        return None;
+    }
+    if t1 - t0 < 1e-9 {
+        let pad = if x == XAxis::Time {
+            1800.0
+        } else if x.is_log() {
+            0.1
+        } else {
+            (t0.abs() * 0.05).max(0.5)
+        };
+        return Some((t0 - pad, t1 + pad));
+    }
+    let margin = (t1 - t0) * EXTENT_MARGIN;
+    Some((t0 - margin, t1 + margin))
+}
+
+/// The Scatter (bubble) chart of `items`: X = `axes.0` over `x_range` (transformed space; the bar chart's range, so
+/// zoom and pan stay the same), Y = `axes.1` over its data extent, bubbles = images grouped by (X cell, Y cell,
+/// breakdown key). The grid is the finest nice step whose cells are [`SCATTER_CELL_PX`] wide (or the chosen X bin
+/// size) and doubles until there are at most [`MAX_BUBBLES`] bubbles (a chosen X bin size then gives way).
+/// `zs[i]` describes `items[i]` for the breakdown (missing entries: capture data only).
+pub fn scatter(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], axes: (XAxis, XAxis), z: ZAxis, x_range: (f64, f64), grid: ScatterGrid) -> Scatter {
+    let (x, y) = axes;
+    let mut pts: Vec<(f64, f64, String)> = Vec::new();
+    let mut missing = 0;
+    for (i, (_, cap)) in items.iter().enumerate() {
+        match (x.value(cap), y.value(cap)) {
+            (Some(a), Some(b)) => pts.push((tf_axis(x, a), tf_axis(y, b), zs.get(i).map_or_else(|| z.key(&ZSource::from_cap(cap)), |s| z.key(s)))),
+            _ => missing += 1,
+        }
+    }
+    // Y over every image with both values, so zooming along X keeps the Y scale; a wider margin than the bars' so
+    // the top and bottom bubbles are not cut in half.
+    let (y0, y1) = axis_extent(y, pts.iter().map(|p| p.1)).map(|(a, b)| (a - (b - a) * 0.05, b + (b - a) * 0.05)).unwrap_or((0.0, 1.0));
+    let (x0, x1) = if x_range.0.is_finite() && x_range.1.is_finite() && x_range.1 > x_range.0 {
+        x_range
+    } else {
+        axis_extent(x, pts.iter().map(|p| p.0)).unwrap_or((0.0, 1.0))
+    };
+    pts.retain(|p| (x0..x1).contains(&p.0));
+    let (z_keys, other) = legend_keys(z, pts.iter().map(|p| p.2.as_str()));
+    let zi: Vec<usize> = pts.iter().map(|p| z_keys.iter().position(|k| *k == p.2).or(other).unwrap_or(0)).collect();
+    let mut z_totals = vec![0u32; z_keys.len()];
+    for &k in &zi {
+        z_totals[k] += 1;
+    }
+    let mut cell_px = SCATTER_CELL_PX;
+    let mut x_fixed = grid.x_step;
+    loop {
+        let sx = match x_fixed {
+            Some(s) => bounded_step(bin_step(x, s), x1 - x0),
+            None => auto_step(x, &[], (x0, x1), None, grid.width_px, cell_px).unwrap_or((x1 - x0) / 10.0),
+        };
+        let sy = auto_step(y, &[], (y0, y1), None, grid.height_px, cell_px).unwrap_or((y1 - y0) / 10.0);
+        // (count, sum of x, sum of y) per (X cell, Y cell, key).
+        let mut groups = HashMap::new();
+        let (gx, gy) = (ScatterAxis { axis: x, t0: x0, t1: x1, step: sx, ticks: Vec::new() }, ScatterAxis { axis: y, t0: y0, t1: y1, step: sy, ticks: Vec::new() });
+        for (p, &k) in pts.iter().zip(&zi) {
+            let g = groups.entry((gx.cell(p.0), gy.cell(p.1), k)).or_insert((0u32, 0.0f64, 0.0f64));
+            g.0 += 1;
+            g.1 += p.0;
+            g.2 += p.1;
+        }
+        if groups.len() > MAX_BUBBLES && cell_px < 1e6 {
+            cell_px *= 2.0;
+            x_fixed = None;
+            continue;
+        }
+        let xa = ScatterAxis { ticks: axis_ticks(x, x0, x1), ..gx };
+        let ya = ScatterAxis { ticks: thin_to(axis_ticks(y, y0, y1), 5), ..gy };
+        let mut bubbles: Vec<Bubble> = groups
+            .into_iter()
+            .map(|((cx, cy, k), (n, sum_x, sum_y))| Bubble {
+                fx: xa.frac(sum_x / f64::from(n)).clamp(0.0, 1.0),
+                fy: ya.frac(sum_y / f64::from(n)).clamp(0.0, 1.0),
+                count: n,
+                z: k,
+                cx,
+                cy,
+            })
+            .collect();
+        bubbles.sort_by(|a, b| b.count.cmp(&a.count).then(a.cx.cmp(&b.cx)).then(a.cy.cmp(&b.cy)).then(a.z.cmp(&b.z)));
+        let max_count = bubbles.first().map_or(0, |b| b.count);
+        return Scatter { x: xa, y: ya, z, z_keys, z_totals, bubbles, used: pts.len(), missing, max_count };
+    }
+}
+
+/// Radius in pixels of a bubble of `count` images when the largest has `max_count`: the AREA grows with the count
+/// (radius ~ sqrt), from [`BUBBLE_MIN_PX`] (one image) to `max_px`.
+pub fn bubble_radius(count: u32, max_count: u32, max_px: f64) -> f64 {
+    let max_px = max_px.max(BUBBLE_MIN_PX);
+    if max_count <= 1 || count <= 1 {
+        return if max_count <= 1 { BUBBLE_MIN_PX.max(max_px * 0.35) } else { BUBBLE_MIN_PX };
+    }
+    let share = (f64::from(count.min(max_count) - 1) / f64::from(max_count - 1)).sqrt();
+    BUBBLE_MIN_PX + (max_px - BUBBLE_MIN_PX) * share
+}
+
+/// Largest bubble radius on a plot `height_px` high.
+pub fn bubble_max_px(height_px: f64) -> f64 {
+    (height_px / 7.0).clamp(5.0, 18.0)
+}
+
+/// The bubble under `point` (pixels in a plot of `size`, y from the TOP): the topmost (drawn last) whose disc,
+/// plus 2 px, holds the point. Index into `bubbles`.
+pub fn bubble_at(bubbles: &[Bubble], max_count: u32, point: (f64, f64), size: (f64, f64)) -> Option<usize> {
+    let max_px = bubble_max_px(size.1);
+    bubbles.iter().enumerate().rev().find_map(|(i, b)| {
+        let (cx, cy) = (b.fx * size.0, (1.0 - b.fy) * size.1);
+        let r = bubble_radius(b.count, max_count, max_px) + 2.0;
+        ((point.0 - cx).powi(2) + (point.1 - cy).powi(2) <= r * r).then_some(i)
+    })
+}
+
+/// Hover text of a bubble: count, the X and Y range of its cell and the breakdown key.
+pub fn bubble_text(sc: &Scatter, b: &Bubble) -> String {
+    format!("{} image{} · {}", b.count, if b.count == 1 { "" } else { "s" }, bubble_label(sc, b))
+}
+
+/// The X and Y range of a bubble's cell and its breakdown key ("ISO 400 – 800 · EV 10 – 10.5 · Canon R5").
+pub fn bubble_label(sc: &Scatter, b: &Bubble) -> String {
+    let mut text = format!("{} · {}", sc.x.range_text(sc.x.cell_span(b.cx)), sc.y.range_text(sc.y.cell_span(b.cy)));
+    if let Some(k) = sc.z_keys.get(b.z).filter(|_| sc.z != ZAxis::None) {
+        text.push_str(" · ");
+        text.push_str(k);
+    }
+    text
+}
+
+/// The images inside the transformed box `xs` x `ys` (half-open ranges) of a Scatter, of breakdown key `key` (an
+/// index into `sc.z_keys`; `None` = any shown key), except the `hidden` (legend-off) keys. Same order as `items`.
+pub fn ids_in_scatter(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], sc: &Scatter, xs: (f64, f64), ys: (f64, f64), key: Option<usize>, hidden: &[String]) -> Vec<ImageId> {
+    let (xa, xb) = (xs.0.min(xs.1).max(sc.x.t0), xs.0.max(xs.1).min(sc.x.t1));
+    let (ya, yb) = (ys.0.min(ys.1), ys.0.max(ys.1));
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (id, cap))| {
+            let tx = tf_axis(sc.x.axis, sc.x.axis.value(cap)?);
+            let ty = tf_axis(sc.y.axis, sc.y.axis.value(cap)?);
+            if !(xa..xb).contains(&tx) || !(ya..yb).contains(&ty) {
+                return None;
+            }
+            let name = zs.get(i).map_or_else(|| sc.z.key(&ZSource::from_cap(cap)), |s| sc.z.key(s));
+            let k = key_slot(&sc.z_keys, &name);
+            let shown = sc.z_keys.get(k).is_some_and(|n| !hidden.contains(n));
+            (shown && key.is_none_or(|want| want == k)).then_some(*id)
+        })
+        .collect()
+}
+
+/// The images of a bubble: same grid cell (computed exactly like `scatter` groups them) and the same key.
+pub fn ids_in_bubble(items: &[(ImageId, &CaptureInfo)], zs: &[ZSource], sc: &Scatter, b: &Bubble) -> Vec<ImageId> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (id, cap))| {
+            let tx = tf_axis(sc.x.axis, sc.x.axis.value(cap)?);
+            let ty = tf_axis(sc.y.axis, sc.y.axis.value(cap)?);
+            if !(sc.x.t0..sc.x.t1).contains(&tx) || sc.x.cell(tx) != b.cx || sc.y.cell(ty) != b.cy {
+                return None;
+            }
+            let name = zs.get(i).map_or_else(|| sc.z.key(&ZSource::from_cap(cap)), |s| sc.z.key(s));
+            (key_slot(&sc.z_keys, &name) == b.z).then_some(*id)
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------- ticks
 
 fn ticks(tl: &Timeline) -> Vec<Tick> {
-    let log = tl.x.is_log();
+    axis_ticks(tl.x, tl.t0, tl.t1)
+}
+
+/// Ticks of axis `x` over the transformed range `t0..t1` (ln for log axes), `frac` 0..=1 along it.
+fn axis_ticks(x: XAxis, t0: f64, t1: f64) -> Vec<Tick> {
+    let log = x.is_log();
     let inv = |t: f64| if log { t.exp() } else { t };
-    let (lo, hi) = (inv(tl.t0), inv(tl.t1));
-    let frac = |v: f64| ((tl.tf(v) - tl.t0) / (tl.t1 - tl.t0)) as f32;
-    let values: Vec<f64> = match tl.x {
+    let (lo, hi) = (inv(t0), inv(t1));
+    let frac = |v: f64| ((tf_axis(x, v) - t0) / (t1 - t0)) as f32;
+    let values: Vec<f64> = match x {
         XAxis::Time => time_ticks(lo, hi),
         XAxis::Iso => thin(standard(&[25.0, 50.0, 100.0, 200.0, 400.0, 800.0, 1600.0, 3200.0, 6400.0, 12800.0, 25600.0, 51200.0, 102400.0], lo, hi)),
         XAxis::Aperture => thin(standard(&[0.7, 1.0, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0, 22.0, 32.0, 45.0, 64.0], lo, hi)),
@@ -1185,10 +1524,18 @@ fn ticks(tl: &Timeline) -> Vec<Tick> {
     values
         .into_iter()
         .map(|v| {
-            let label = if tl.x == XAxis::Time { time_label(v as i64, time_step(hi - lo)) } else { tl.x.fmt(v) };
+            let label = if x == XAxis::Time { time_label(v as i64, time_step(hi - lo)) } else { x.fmt(v) };
             Tick { frac: frac(v).clamp(0.0, 1.0), label }
         })
         .collect()
+}
+
+/// At most `n` ticks: drops every second one until it fits.
+fn thin_to(mut v: Vec<Tick>, n: usize) -> Vec<Tick> {
+    while v.len() > n.max(2) {
+        v = v.into_iter().step_by(2).collect();
+    }
+    v
 }
 
 fn standard(list: &[f64], lo: f64, hi: f64) -> Vec<f64> {
@@ -1203,10 +1550,17 @@ fn thin(mut v: Vec<f64>) -> Vec<f64> {
     v
 }
 
+/// Bin steps of the time axis (seconds), finest first: nice clock and calendar units, at most 3.5x apart (#154).
+pub const TIME_LADDER: [f64; 25] = [
+    1.0, 2.0, 5.0, 10.0, 15.0, 30.0,
+    60.0, 120.0, 300.0, 600.0, 900.0, 1800.0,
+    3600.0, 7200.0, 10800.0, 21600.0, 43200.0,
+    86400.0, 172_800.0, 604_800.0, 1_209_600.0, 2_592_000.0, 7_776_000.0, 15_552_000.0, 31_536_000.0,
+];
+
 fn bin_step(x: XAxis, raw: f64) -> f64 {
     if x == XAxis::Time {
-        const STEPS: [f64; 17] = [1.0, 10.0, 60.0, 120.0, 300.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0, 604800.0, 2592000.0, 7776000.0, 31536000.0];
-        STEPS.iter().copied().find(|step| *step >= raw).unwrap_or_else(|| nice_step(raw))
+        TIME_LADDER.iter().copied().find(|step| *step >= raw * (1.0 - 1e-9)).unwrap_or_else(|| nice_step(raw))
     } else if x.is_integer() {
         nice_step(raw).max(1.0)
     } else if x == XAxis::Hue {
@@ -1228,7 +1582,8 @@ fn integer_ticks(lo: f64, hi: f64) -> Vec<f64> {
 
 fn nice_step(raw: f64) -> f64 {
     let mag = 10f64.powf(raw.log10().floor());
-    let r = raw / mag;
+    // A small tolerance, so a value that IS a nice step (0.2 = 2.0000000000000004 * 0.1) stays that step.
+    let r = raw / mag * (1.0 - 1e-9);
     let m = if r <= 1.0 {
         1.0
     } else if r <= 2.0 {
@@ -1663,6 +2018,75 @@ mod tests {
     }
 
     #[test]
+    fn time_ladder_has_the_fine_steps_and_no_big_jumps() {
+        for s in [2.0, 5.0, 30.0, 120.0, 600.0] {
+            assert!(TIME_LADDER.contains(&s), "{s}");
+        }
+        for w in TIME_LADDER.windows(2) {
+            assert!(w[1] > w[0] && w[1] / w[0] <= 3.5, "{w:?}");
+        }
+        // A step that is on the ladder stays that step; anything between goes up to the next rung.
+        assert_eq!(bin_step(XAxis::Time, 600.0), 600.0);
+        assert_eq!(bin_step(XAxis::Time, 601.0), 900.0);
+        assert_eq!(bin_step(XAxis::Time, 1.5), 2.0);
+    }
+
+    #[test]
+    fn auto_step_is_the_finest_step_with_bars_of_at_least_three_px() {
+        // A 10 h shoot on 800 px: 3 px per bar = 135 s at least, so 5 min (120 bins of 6.7 px).
+        let range = (0.0, 36_000.0);
+        let step = auto_step(XAxis::Time, &[], range, None, 800.0, MIN_BAR_PX).unwrap();
+        assert_eq!(step, 300.0);
+        let bins = (range.1 - range.0) / step;
+        assert!((100.0..=270.0).contains(&bins), "{bins} bins");
+        // The finest: the next finer rung would make bars narrower than 3 px.
+        let finer = TIME_LADDER[TIME_LADDER.iter().position(|s| *s == step).unwrap() - 1];
+        assert!(800.0 / (36_000.0 / finer) < MIN_BAR_PX);
+        assert!(800.0 / bins >= MIN_BAR_PX);
+        // Zooming in (a smaller range) gives a finer step; a narrower plot a coarser one.
+        assert!(auto_step(XAxis::Time, &[], (0.0, 3600.0), None, 800.0, MIN_BAR_PX).unwrap() < step);
+        assert!(auto_step(XAxis::Time, &[], range, None, 200.0, MIN_BAR_PX).unwrap() > step);
+        // Every width / range: bars at least 3 px wide (up to MAX_BINS), at most one rung coarser than needed.
+        for width in [120.0, 333.0, 800.0, 1920.0] {
+            for span in [60.0, 5000.0, 86_400.0, 40.0 * 86_400.0, 3.0e7] {
+                let s = auto_step(XAxis::Time, &[], (0.0, span), None, width, MIN_BAR_PX).unwrap();
+                assert!(width / (span / s) >= MIN_BAR_PX * (1.0 - 1e-6), "w {width} span {span} step {s}");
+                if let Some(i) = TIME_LADDER.iter().position(|r| *r == s).filter(|i| *i > 0) {
+                    assert!(width / (span / TIME_LADDER[i - 1]) < MIN_BAR_PX, "w {width} span {span}: {} is fine enough", TIME_LADDER[i - 1]);
+                }
+            }
+        }
+        assert_eq!(auto_step(XAxis::Time, &[], (5.0, 5.0), None, 800.0, MIN_BAR_PX), None);
+        assert_eq!(auto_step(XAxis::Time, &[], range, None, 0.0, MIN_BAR_PX), None);
+    }
+
+    #[test]
+    fn auto_step_ignores_gaps_that_compression_hides() {
+        // Two 2 h shoots 3 days apart: without compression the bins are half hours, with it a minute.
+        let day = 86_400.0;
+        let times: Vec<f64> = (0..=24).map(|i| f64::from(i) * 300.0).chain((0..=24).map(|i| 3.0 * day + f64::from(i) * 300.0)).collect();
+        let range = (0.0, 3.0 * day + 7200.0);
+        let plain = auto_step(XAxis::Time, &times, range, None, 800.0, MIN_BAR_PX).unwrap();
+        let compressed = auto_step(XAxis::Time, &times, range, Some(3600.0), 800.0, MIN_BAR_PX).unwrap();
+        assert_eq!(plain, 1800.0);
+        assert_eq!(compressed, 60.0);
+        // Months apart: still at most MAX_BINS bins over the whole range, and a step on the ladder.
+        let far: Vec<f64> = times.iter().map(|t| if *t > day { t + 300.0 * day } else { *t }).collect();
+        let span = 303.0 * day + 7200.0;
+        let s = auto_step(XAxis::Time, &far, (0.0, span), Some(3600.0), 800.0, MIN_BAR_PX).unwrap();
+        assert!(span / s <= MAX_BINS as f64 && TIME_LADDER.contains(&s), "{s}");
+        // Value axes have no gaps: the threshold changes nothing.
+        let iso = auto_step(XAxis::Brightness, &[0.0, 90.0], (0.0, 100.0), Some(1.0), 800.0, MIN_BAR_PX).unwrap();
+        assert_eq!(iso, auto_step(XAxis::Brightness, &[0.0, 90.0], (0.0, 100.0), None, 800.0, MIN_BAR_PX).unwrap());
+        assert_eq!(iso, 0.5);
+        // Fine is finer than Auto, Coarse coarser.
+        let fine = auto_step(XAxis::Brightness, &[], (0.0, 100.0), None, 800.0, value_bin_px(1).unwrap()).unwrap();
+        let coarse = auto_step(XAxis::Brightness, &[], (0.0, 100.0), None, 800.0, value_bin_px(3).unwrap()).unwrap();
+        assert!(fine < iso && coarse > iso);
+        assert_eq!(value_bin_px(4), None);
+    }
+
+    #[test]
     fn distant_values_land_in_separate_bins_and_match_hit_testing() {
         let caps = vec![cap(100.0, 1_700_000_000), cap(200.0, 1_700_000_600), CaptureInfo::default()];
         let tl = bins(&items(&caps), XAxis::Time, ZAxis::None, 10);
@@ -1877,6 +2301,7 @@ mod tests {
         }
         assert_eq!(XAxis::from_index(11), XAxis::Brightness);
         assert_eq!(XAxis::from_index(20), XAxis::Persons);
+        assert_eq!(XAxis::from_index(21), XAxis::Ev);
         assert_eq!(XAxis::from_index(99), XAxis::Time);
         for x in X_AXES {
             assert_eq!(X_MENU.iter().filter(|r| **r == XRow::Item(x)).count(), 1, "{x:?}");
@@ -1884,8 +2309,31 @@ mod tests {
         assert_eq!(x_from_menu(0), None);
         assert_eq!(x_from_menu(1), Some(XAxis::Time));
         assert_eq!(x_from_menu(X_MENU.len()), None);
-        // The picker's second column starts at the "Content" header (`split-at: 12` in ui/timeline.slint).
-        assert!(matches!(X_MENU[12], XRow::Header("Content")));
+        // The picker's second column starts at the "Content" header (`split-at: 13` in ui/timeline.slint).
+        assert!(matches!(X_MENU[13], XRow::Header("Content")));
+    }
+
+    #[test]
+    fn ev_axis_is_the_metadata_ev100() {
+        // f/16, 1/125 s, ISO 100 = EV100 ~14.97 (sunny 16); one stop more ISO = one EV less.
+        let c = CaptureInfo { iso: Some(100.0), shutter_s: Some(1.0 / 125.0), aperture: Some(16.0), ..CaptureInfo::default() };
+        let v = XAxis::Ev.value(&c).unwrap();
+        assert!((v - 14.966).abs() < 1e-2, "{v}");
+        assert_eq!(v, f64::from(c.ev100().unwrap()));
+        let c2 = CaptureInfo { iso: Some(200.0), ..c.clone() };
+        assert!((XAxis::Ev.value(&c2).unwrap() - (v - 1.0)).abs() < 1e-4);
+        // Any part missing: no value (counted as missing). EV can be negative (night), so it is a linear axis.
+        assert_eq!(XAxis::Ev.value(&CaptureInfo { aperture: None, ..c.clone() }), None);
+        assert!(!XAxis::Ev.is_log());
+        let night = CaptureInfo { iso: Some(6400.0), shutter_s: Some(30.0), aperture: Some(2.8), ..CaptureInfo::default() };
+        assert!(XAxis::Ev.value(&night).unwrap() < 0.0);
+        assert_eq!(XAxis::Ev.fmt(14.97), "14.97 EV");
+        assert_eq!(XAxis::Ev.label(), "EV");
+        // In the Capture group of the picker, before the Content header.
+        let row = X_MENU.iter().position(|r| *r == XRow::Item(XAxis::Ev)).unwrap();
+        assert!(row < 13);
+        let tl = bins(&items(&[c, c2, night]), XAxis::Ev, ZAxis::None, 20);
+        assert_eq!((tl.used, tl.missing), (3, 0));
     }
 
     #[test]
@@ -2124,5 +2572,127 @@ mod tests {
         let wild: Vec<CaptureInfo> = [-100_000_000_000_000i64, 100_000_000_000_000, 0].iter().map(|t| cap(100.0, *t)).collect();
         let tl = bins_with_step(&items(&wild), XAxis::Time, ZAxis::None, 80, None, Some(1.0));
         assert!(tl.bins.len() <= MAX_BINS + 1, "{} bins", tl.bins.len());
+    }
+
+    fn sc_cap(iso: f32, ev_aperture: f32, model: &str) -> CaptureInfo {
+        CaptureInfo { iso: Some(iso), shutter_s: Some(1.0 / 125.0), aperture: Some(ev_aperture), model: Some(model.into()), ..CaptureInfo::default() }
+    }
+
+    const GRID: ScatterGrid = ScatterGrid { width_px: 800.0, height_px: 160.0, x_step: None };
+
+    #[test]
+    fn scatter_groups_by_cell_and_key_and_counts_missing() {
+        let caps = vec![
+            sc_cap(100.0, 8.0, "A"),
+            sc_cap(100.0, 8.0, "A"),
+            sc_cap(100.0, 8.0, "B"),
+            sc_cap(3200.0, 2.8, "A"),
+            // No aperture: no EV, so missing on a Y = EV chart.
+            CaptureInfo { iso: Some(400.0), model: Some("A".into()), ..CaptureInfo::default() },
+            CaptureInfo::default(),
+        ];
+        let it = items(&caps);
+        let sc = scatter(&it, &[], (XAxis::Iso, XAxis::Ev), ZAxis::Camera, (f64::NAN, f64::NAN), GRID);
+        assert_eq!((sc.used, sc.missing), (4, 2));
+        assert_eq!(sc.bubbles.iter().map(|b| b.count).sum::<u32>(), 4);
+        // Two cameras at the same point: two bubbles (colour = key); the A one holds 2 images and is the largest.
+        assert_eq!(sc.bubbles.len(), 3);
+        assert_eq!(sc.max_count, 2);
+        let big = &sc.bubbles[0];
+        assert_eq!((big.count, sc.z_keys[big.z].as_str()), (2, "A"));
+        assert_eq!(sc.z_totals.iter().sum::<u32>(), 4);
+        // Log X (ISO): the 100 and 3200 bubbles sit at the two ends; higher EV is higher up.
+        let low = sc.bubbles.iter().find(|b| b.count == 1 && sc.z_keys[b.z] == "A").unwrap();
+        assert!(big.fx < 0.1 && low.fx > 0.9, "{} {}", big.fx, low.fx);
+        assert!(big.fy > low.fy);
+        // The bubble's images are exactly the ones counted, and the text names both ranges and the key.
+        assert_eq!(ids_in_bubble(&it, &[], &sc, big), vec![ImageId(1), ImageId(2)]);
+        assert_eq!(ids_in_bubble(&it, &[], &sc, low), vec![ImageId(4)]);
+        let text = bubble_text(&sc, big);
+        assert!(text.starts_with("2 images · ISO ") && text.contains(" EV – ") && text.ends_with(" EV · A"), "{text}");
+        // A box over everything picks every drawn image; a hidden key is left out.
+        let all = ids_in_scatter(&it, &[], &sc, (sc.x.t0, sc.x.t1), (sc.y.t0, sc.y.t1), None, &[]);
+        assert_eq!(all, vec![ImageId(1), ImageId(2), ImageId(3), ImageId(4)]);
+        let no_b = ids_in_scatter(&it, &[], &sc, (sc.x.t0, sc.x.t1), (sc.y.t0, sc.y.t1), None, &["B".to_owned()]);
+        assert_eq!(no_b, vec![ImageId(1), ImageId(2), ImageId(4)]);
+        // A box around the low-ISO corner only.
+        let corner = ids_in_scatter(&it, &[], &sc, (sc.x.t0, sc.x.at(0.5)), (sc.y.t0, sc.y.t1), None, &[]);
+        assert_eq!(corner, vec![ImageId(1), ImageId(2), ImageId(3)]);
+    }
+
+    #[test]
+    fn scatter_hit_testing_finds_the_bubble_under_the_pointer() {
+        let caps = vec![sc_cap(100.0, 8.0, "A"), sc_cap(100.0, 8.0, "A"), sc_cap(3200.0, 2.8, "A")];
+        let sc = scatter(&items(&caps), &[], (XAxis::Iso, XAxis::Ev), ZAxis::None, (f64::NAN, f64::NAN), GRID);
+        let size = (800.0, 160.0);
+        for (i, b) in sc.bubbles.iter().enumerate() {
+            let centre = (b.fx * size.0, (1.0 - b.fy) * size.1);
+            assert_eq!(bubble_at(&sc.bubbles, sc.max_count, centre, size), Some(i));
+        }
+        assert_eq!(bubble_at(&sc.bubbles, sc.max_count, (400.0, 80.0), size), None);
+    }
+
+    #[test]
+    fn bubble_area_grows_with_the_count() {
+        let max = 18.0;
+        assert_eq!(bubble_radius(1, 100, max), BUBBLE_MIN_PX);
+        assert_eq!(bubble_radius(100, 100, max), max);
+        // Area ~ count: 4x the images (above the one-image minimum) = 2x the extra radius.
+        let r = |n| bubble_radius(n, 101, max) - BUBBLE_MIN_PX;
+        assert!((r(101) / r(26) - 2.0).abs() < 1e-9);
+        assert!(bubble_radius(50, 100, max) < bubble_radius(51, 100, max));
+        // All bubbles of one image: one size, visible.
+        assert!(bubble_radius(1, 1, max) >= BUBBLE_MIN_PX);
+        assert!((5.0..=18.0).contains(&bubble_max_px(20.0)) && (5.0..=18.0).contains(&bubble_max_px(900.0)));
+    }
+
+    #[test]
+    fn scatter_caps_the_number_of_bubbles() {
+        // 6000 images spread over a 100 x 60 grid of distinct points, 3 keys.
+        let caps: Vec<CaptureInfo> = (0..6000)
+            .map(|i| CaptureInfo {
+                brightness: Some((i % 100) as f32),
+                saturation: Some(((i / 100) % 60) as f32),
+                model: Some(["A", "B", "C"][i % 3].into()),
+                ..CaptureInfo::default()
+            })
+            .collect();
+        let grid = ScatterGrid { width_px: 2400.0, height_px: 600.0, x_step: None };
+        let sc = scatter(&items(&caps), &[], (XAxis::Brightness, XAxis::Saturation), ZAxis::Camera, (f64::NAN, f64::NAN), grid);
+        assert!(sc.bubbles.len() <= MAX_BUBBLES, "{} bubbles", sc.bubbles.len());
+        assert_eq!(sc.bubbles.iter().map(|b| u64::from(b.count)).sum::<u64>(), 6000);
+        assert_eq!(sc.used, 6000);
+        // Sorted largest first (small bubbles drawn on top).
+        assert!(sc.bubbles.windows(2).all(|w| w[0].count >= w[1].count));
+        // A huge chosen X bin falls back to a grid that still fits.
+        let fixed = ScatterGrid { x_step: Some(1e-9), ..grid };
+        assert!(scatter(&items(&caps), &[], (XAxis::Brightness, XAxis::Saturation), ZAxis::Camera, (f64::NAN, f64::NAN), fixed).bubbles.len() <= MAX_BUBBLES);
+    }
+
+    #[test]
+    fn scatter_with_time_on_x_uses_the_view_and_log_y() {
+        let caps: Vec<CaptureInfo> = (0..10).map(|i| cap(if i < 5 { 100.0 } else { 6400.0 }, 1_700_000_000 + i * 600)).collect();
+        let it = items(&caps);
+        // Only the first half of the shoot is in view: the rest is not drawn (and not missing either).
+        let view = (1_700_000_000.0 - 10.0, 1_700_000_000.0 + 2700.0);
+        let sc = scatter(&it, &[], (XAxis::Time, XAxis::Iso), ZAxis::None, view, GRID);
+        assert_eq!((sc.used, sc.missing), (5, 0));
+        assert_eq!((sc.x.t0, sc.x.t1), view);
+        // Y keeps the scale of every image (ISO 100 .. 6400, log), so zooming along X does not rescale Y.
+        assert!(sc.y.t0 < 100f64.ln() && sc.y.t1 > 6400f64.ln());
+        assert!(sc.y.ticks.len() <= 5 && sc.y.ticks.iter().any(|t| t.label == "400" || t.label == "800"));
+        assert!(!sc.x.ticks.is_empty());
+        assert!(sc.bubbles.iter().all(|b| b.fy < 0.1));
+        // Empty input: no bubbles, no panic.
+        let none = scatter(&[], &[], (XAxis::Time, XAxis::Iso), ZAxis::None, (f64::NAN, f64::NAN), GRID);
+        assert!(none.bubbles.is_empty() && none.used == 0);
+    }
+
+    #[test]
+    fn scatter_style_index_and_cells() {
+        assert_eq!(Style::from_index(2), Style::Scatter);
+        assert_eq!(Style::from_index(9), Style::Stacked);
+        let caps = vec![cap(100.0, 1000)];
+        assert!(cells(&bins(&items(&caps), XAxis::Time, ZAxis::None, 10), Style::Scatter).is_empty());
     }
 }

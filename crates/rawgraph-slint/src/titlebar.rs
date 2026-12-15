@@ -257,4 +257,27 @@ mod tests {
         assert_eq!(toggled_fullscreen(false), (true, false));
         assert_eq!(toggled_fullscreen(true), (false, false));
     }
+
+    /// #155: the five panel toggles have 20 px icons and show their names from a fixed window width on;
+    /// the Clean feed button stays icon-only. The rule lives in ui/titlebar.slint, so check its source.
+    #[test]
+    fn panel_toggles_are_labelled_on_wide_windows_only() {
+        let src = include_str!("../ui/titlebar.slint");
+        let rule = src.lines().find(|l| l.contains("property <bool> toggle-labels:")).expect("toggle-labels rule");
+        let px: f32 = rule
+            .split(">=")
+            .nth(1)
+            .and_then(|r| r.trim().strip_suffix("px;"))
+            .and_then(|n| n.trim().parse().ok())
+            .expect("threshold like `root.width >= 1400px;`");
+        assert!((1200.0..=1500.0).contains(&px), "threshold {px} px");
+        for name in ["Gallery", "Controls", "Metadata", "Scopes", "Timeline"] {
+            let line = src.lines().find(|l| l.contains(&format!("tip: \"{name}\";"))).unwrap_or_else(|| panic!("{name} toggle"));
+            assert!(line.contains("labelled: root.toggle-labels;"), "{name} follows the width rule");
+        }
+        let feed = src.find("tip: \"Clean feed\";").expect("clean feed toggle");
+        let feed_block: String = src[feed..].lines().take(4).collect();
+        assert!(!feed_block.contains("labelled:"), "Clean feed stays icon-only");
+        assert!(src.contains("property <length> icon-size: 20px;"), "20 px toggle icons");
+    }
 }
