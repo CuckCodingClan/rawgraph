@@ -278,6 +278,7 @@ fn open_canvas_menu(ui: &MainWindow, c: &mut Ctx, p: [f32; 2]) {
     let ctx = CanvasCtx {
         can_paste: c.graph.clip.is_some() || c.graph.last_copy.is_some() || graph_clip::read().is_some_and(|t| t.trim_start().starts_with('{')),
         has_selection: !c.graph.sel.ids().is_empty(),
+        selected: c.graph.sel.ids().len(),
         inside_group: c.graph.nav.depth() > 0,
         timing: c.graph.timing_on,
         custom: crate::recipes::custom_choices(),
@@ -663,6 +664,11 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
         }
     } else if text == "\n" || text == "\r" {
         open_selected_group(ui, c);
+    } else if !ctrl && shift && text.eq_ignore_ascii_case("h") {
+        // Shift+H: align the selected nodes in one row (Shift+V: one column).
+        arrange_selection(ui, c, graph_edit::Arrange::AlignH);
+    } else if !ctrl && shift && text.eq_ignore_ascii_case("v") {
+        arrange_selection(ui, c, graph_edit::Arrange::AlignV);
     } else if !ctrl && !shift && text.eq_ignore_ascii_case("v") {
         // V: view the selected node (viewer and Controls follow it).
         match c.graph.sel.primary() {
@@ -686,6 +692,16 @@ pub fn key(ui: &MainWindow, c: &mut Ctx, text: &str, ctrl: bool, shift: bool) {
             Some('a') => select_all(ui, c),
             _ => {}
         }
+    }
+}
+
+/// Aligns or distributes the selected boxes (Shift+H / Shift+V, Graph menu, node menu): one undo step.
+pub fn arrange_selection(ui: &MainWindow, c: &mut Ctx, how: graph_edit::Arrange) {
+    let ids = c.graph.sel.ids().to_vec();
+    let primary = c.graph.sel.primary();
+    match c.app.edit_graph(|g| graph_edit::arrange(g, &ids, primary, how)) {
+        Ok(_) => graph_edited(ui, c),
+        Err(e) => say(ui, c, e),
     }
 }
 
@@ -918,6 +934,7 @@ pub fn menu_pick(ui: &MainWindow, c: &mut Ctx, id: &str) {
         (Cmd::SaveRecipe, _) => crate::recipes::open_save(ui, c),
         (Cmd::SaveNode, _) => crate::recipes::open_save_node(ui, c),
         (Cmd::Timing, _) => toggle_timing(ui, c),
+        (Cmd::Arrange(how), _) => arrange_selection(ui, c, how),
         (cmd, MenuTarget::Node(node)) => node_command(ui, c, cmd, node, p),
         (cmd, MenuTarget::Port { node, port, output }) => port_command(ui, c, cmd, node, port, output),
         _ => {}

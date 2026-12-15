@@ -324,6 +324,73 @@ fn append_after_inner(graph: &mut Graph, kind: NodeKind, node: NodeId, port: usi
     Ok(id)
 }
 
+/// How [`arrange`] lines up the selected boxes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrange {
+    /// One row: every box on the horizontal centre line of the primary box.
+    AlignH,
+    /// One column: every box at the x of the primary box.
+    AlignV,
+    /// Equal gaps between the box centres from left to right (the outer two stay).
+    DistributeH,
+    /// Equal gaps between the box centres from top to bottom (the outer two stay).
+    DistributeV,
+}
+
+impl Arrange {
+    /// Boxes the arrangement needs.
+    pub fn min_boxes(self) -> usize {
+        match self {
+            Arrange::AlignH | Arrange::AlignV => 2,
+            Arrange::DistributeH | Arrange::DistributeV => 3,
+        }
+    }
+}
+
+/// Lines up the boxes `ids` (`primary`: the box the others align to, else the first): see [`Arrange`].
+/// Returns how many boxes moved; `Err` (graph unchanged) with too few boxes.
+pub fn arrange(graph: &mut Graph, ids: &[NodeId], primary: Option<NodeId>, how: Arrange) -> Result<usize, String> {
+    let boxes: Vec<(NodeId, P, P)> = ids.iter().filter_map(|id| Some((*id, graph.node(*id)?.pos, box_size(graph, *id)))).collect();
+    if boxes.len() < how.min_boxes() {
+        return Err(format!("Select at least {} nodes", how.min_boxes()));
+    }
+    let anchor = primary.and_then(|p| boxes.iter().find(|b| b.0 == p)).unwrap_or(&boxes[0]);
+    let mut targets: Vec<(NodeId, P)> = Vec::new();
+    match how {
+        Arrange::AlignH => {
+            let centre = anchor.1[1] + anchor.2[1] / 2.0;
+            targets.extend(boxes.iter().map(|(id, pos, size)| (*id, [pos[0], (centre - size[1] / 2.0).round()])));
+        }
+        Arrange::AlignV => {
+            let centre = anchor.1[0] + anchor.2[0] / 2.0;
+            targets.extend(boxes.iter().map(|(id, pos, size)| (*id, [(centre - size[0] / 2.0).round(), pos[1]])));
+        }
+        Arrange::DistributeH | Arrange::DistributeV => {
+            let axis = usize::from(how == Arrange::DistributeV);
+            let centre = |b: &(NodeId, P, P)| b.1[axis] + b.2[axis] / 2.0;
+            let mut sorted = boxes.clone();
+            sorted.sort_by(|a, b| centre(a).total_cmp(&centre(b)));
+            let (first, last) = (centre(&sorted[0]), centre(&sorted[sorted.len() - 1]));
+            let step = (last - first) / (sorted.len() - 1) as f32;
+            for (i, b) in sorted.iter().enumerate() {
+                let mut pos = b.1;
+                pos[axis] = (first + step * i as f32 - b.2[axis] / 2.0).round();
+                targets.push((b.0, pos));
+            }
+        }
+    }
+    let mut moved = 0;
+    for (id, pos) in targets {
+        if graph.node(id).is_some_and(|n| n.pos != pos) {
+            if let Some(n) = graph.node_mut(id) {
+                n.pos = pos;
+                moved += 1;
+            }
+        }
+    }
+    Ok(moved)
+}
+
 /// The wire into the first connected image input of `id` (for a Merge or Layer the first connected
 /// one; exposed control inputs such as masks never count).
 fn main_input(graph: &Graph, id: NodeId) -> Option<Edge> {
@@ -916,5 +983,64 @@ mod tests {
         assert_eq!(append_port(&g, split, Some((split, 2))), Some(2));
         assert_eq!(append_port(&g, split, Some((s, 0))), Some(0), "another node's port does not count");
         assert_eq!(append_port(&g, export, None), None, "Export has no output");
+    }
+
+    fn centre(g: &Graph, id: NodeId) -> P {
+        let r = rect(g, id);
+        [(r.min[0] + r.max[0]) / 2.0, (r.min[1] + r.max[1]) / 2.0]
+    }
+
+    #[test]
+    fn align_puts_the_boxes_on_the_centre_line_of_the_primary_box() {
+        let mut g = Graph::new();
+        let a = g.add_node(NodeKind::Source, [0.0, 10.0]);
+        let b = g.add_node(NodeKind::MetadataSplit, [300.0, 200.0]);
+        let c = g.add_node(NodeKind::Exposure, [600.0, -80.0]);
+        let ids = [a, b, c];
+        let mut h = g.clone();
+        assert_eq!(arrange(&mut h, &ids, Some(c), Arrange::AlignH), Ok(2));
+        for id in ids {
+            assert!((centre(&h, id)[1] - centre(&g, c)[1]).abs() <= 0.5, "{id:?} on the primary's centre line");
+            assert_eq!(h.node(id).unwrap().pos[0], g.node(id).unwrap().pos[0], "x stays");
+        }
+        let mut v = g.clone();
+        arrange(&mut v, &ids, None, Arrange::AlignV).unwrap();
+        for id in ids {
+            assert_eq!(v.node(id).unwrap().pos, [0.0, g.node(id).unwrap().pos[1]], "the first box is the anchor without a primary");
+        }
+        // Again: nothing moves.
+        assert_eq!(arrange(&mut v, &ids, None, Arrange::AlignV), Ok(0));
+        let before = g.clone();
+        assert!(arrange(&mut g, &[a], Some(a), Arrange::AlignH).is_err(), "one box is not enough");
+        assert!(g == before);
+    }
+
+    #[test]
+    fn distribute_spaces_the_centres_evenly_and_keeps_the_outer_boxes() {
+        let mut g = Graph::new();
+        let a = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let b = g.add_node(NodeKind::Exposure, [700.0, 50.0]);
+        let c = g.add_node(NodeKind::Exposure, [100.0, 100.0]);
+        let d = g.add_node(NodeKind::Exposure, [900.0, 0.0]);
+        let mut h = g.clone();
+        arrange(&mut h, &[a, b, c, d], None, Arrange::DistributeH).unwrap();
+        let xs: Vec<f32> = [a, c, b, d].iter().map(|id| x(&h, *id)).collect();
+        assert_eq!(xs, vec![0.0, 300.0, 600.0, 900.0], "left-to-right order kept, outer two stay");
+        assert_eq!(h.node(b).unwrap().pos[1], 50.0, "y stays");
+        assert!(arrange(&mut h, &[a, b], None, Arrange::DistributeV).is_err(), "needs three");
+        let mut v = g.clone();
+        arrange(&mut v, &[a, b, c], None, Arrange::DistributeV).unwrap();
+        assert_eq!([a, b, c].map(|id| v.node(id).unwrap().pos[1]), [0.0, 50.0, 100.0]);
+    }
+
+    #[test]
+    fn an_arrangement_is_one_undo_step() {
+        let mut g = Graph::new();
+        let a = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let b = g.add_node(NodeKind::Exposure, [300.0, 90.0]);
+        let mut hist = crate::history::History::new(&g);
+        arrange(&mut g, &[a, b], Some(a), Arrange::AlignH).unwrap();
+        assert!(hist.commit(&g));
+        assert_eq!(hist.undo().unwrap().node(b).unwrap().pos, [300.0, 90.0]);
     }
 }

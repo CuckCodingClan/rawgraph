@@ -45,7 +45,9 @@ pub static GROUPS: &[Group] = &[
     Group {
         title: "Node graph (the graph has focus)",
         rows: &[
-            ("Ctrl+Space, Tab", "The add-node prompt: search and add a node (on a selected wire: splice it in)"),
+            ("Tab", "The add-node prompt: search and add a node at the pointer"),
+            ("Ctrl+Space", "Add a node after the selected node (wired from its output, its consumers move behind the new node); on a selected wire: splice it in; nothing selected: like Tab"),
+            ("Shift+H / Shift+V", "Align the selected nodes in one row / one column (Graph menu, right-click > Align: also Distribute)"),
             ("Double-click empty space", "The add-node prompt at the pointer"),
             ("Right-click empty space", "Canvas menu: Add node by category, Custom nodes, Recipes, Paste here, Select all, Group selection, Up one level, Frame all (type a letter to search)"),
             ("Right-click a node, group or port", "Node / group menu (Bypass, Copy, Cut, Reset, View, Delete, Rename…, Group colour…) or port menu (Remove port, Expose as group input / output)"),
@@ -209,5 +211,11 @@ mod tests {
         let shortcut = |id: &str| crate::menu::MENUS.iter().flat_map(|m| m.items).find(|i| i.id == id).map(|i| i.shortcut);
         assert_eq!(shortcut("graph.view-selected"), Some("V"));
         assert_eq!(shortcut("graph.frame-all"), Some("F"));
+        assert!(graph.rows.iter().any(|(k, _)| *k == "Shift+H / Shift+V"));
+        assert_eq!(shortcut("graph.align-h"), Some("Shift+H"));
+        assert_eq!(shortcut("graph.align-v"), Some("Shift+V"));
+        // Shift+V aligns; it is no window shortcut that could fire as well.
+        assert_eq!(crate::file_cmds::window_key("V", false, true, false), None);
+        assert_eq!(crate::file_cmds::window_key("H", false, true, false), None);
     }
 }
