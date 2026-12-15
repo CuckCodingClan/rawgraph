@@ -108,6 +108,14 @@ pub fn load(path: &Path, max_dim: Option<u32>) -> Result<rawgraph_io::Loaded, ra
     rawgraph_io::load(path, max_dim)
 }
 
+/// `rawgraph_io::load_with_capture` under the process budget: the decode whose `capture` is the complete
+/// metadata record (white balance, baseline, camera angles, size) from the same file open (#148). Used by
+/// the viewer's proxy decodes and the content analysis, so neither needs a second metadata read.
+pub fn load_with_capture(path: &Path, max_dim: Option<u32>) -> Result<rawgraph_io::Loaded, rawgraph_io::IoError> {
+    let _permit = permit_for(path, LOAD_FACTOR);
+    rawgraph_io::load_with_capture(path, max_dim)
+}
+
 /// `rawgraph_io::load_thumbnail_in` under the process budget. A RAW file normally only has its embedded
 /// preview read ([`THUMB_FACTOR`]); a JPEG / PNG / TIFF is decoded in full before it is shrunk.
 pub fn load_thumbnail(path: &Path, max_dim: u32, space: rawgraph_core::OutputSpace) -> Result<(u32, u32, Vec<u8>), rawgraph_io::IoError> {
