@@ -11,7 +11,8 @@ import { CapturePanel, CaptureState } from "capture.slint";
 import { VcamPanel, VcamState } from "vcam.slint";
 import { IconButton, RgIcon, Icons } from "widgets.slint";
 import { SpotCard, SpotState } from "spot.slint";
-import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, WbCard, LayerItem, RangeItem, ChipLine, InfoRow } from "node_sections.slint";
+import { ParamView, RgSwitch, TextButton, CommitEdit, LutCard, StabilizeCard, SplitCard, LayersSection, DrawCard, CaptureInfoCard, PublishCard, WbCard, CropCard, LayerItem, RangeItem, ChipLine, InfoRow } from "node_sections.slint";
+import { CropState } from "viewer_overlay.slint";
 import { ExportCard, ExportNodesState } from "export_nodes.slint";
 import { TimelapseCard, TimelapseState } from "timelapse.slint";
 import { MetaNodeCard, MetaNodeState } from "meta_node.slint";
@@ -581,6 +582,15 @@ export component Controls inherits Rectangle {
                             TouchArea { clicked => { EditorState.curve-mode-picked(i); } }
                         }
                     }
+                }
+                if CropState.card-shown && !root.group-shown: CropCard {
+                    gesture(g) => { root.gesture(g); }
+                }
+                // The crop edges (the viewer is the main crop tool): a small heading over the four rows.
+                if CropState.card-shown && !root.group-shown && root.params.length > 0: Text {
+                    text: "Crop";
+                    color: Theme.dim;
+                    font-size: 0.85rem;
                 }
                 for p[i] in root.params: ParamView {
                     p: p;

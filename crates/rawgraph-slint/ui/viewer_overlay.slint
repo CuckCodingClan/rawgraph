@@ -1,18 +1,19 @@
-import { Theme } from "types.slint";
+import { Theme, ParamItem } from "types.slint";
 import { Icons, RgIcon } from "widgets.slint";
 
 // State of the crop tool (src/crop.rs). Pointer events arrive in viewer points together with the
 // rectangle the photo is drawn in (`ix, iy, iw, ih`), so the Rust side never needs zoom, pan or fit.
 export global CropState {
     in property <bool> active;
-    // The crop rectangle in fractions of the picture shown.
+    // The crop rectangle in fractions of the picture shown (while the tool is active the viewer shows
+    // the whole rotated picture; src/crop.rs maps the node's own rectangle onto it).
     in property <float> crop-l: 0;
     in property <float> crop-t: 0;
     in property <float> crop-r: 1;
     in property <float> crop-b: 1;
     // Handle under the pointer / being dragged: 0..7 = TL, T, TR, R, BR, B, BL, L; 8 inside; -1 none.
     in property <int> hot: -1;
-    // Menu entries ("1.5 (3:2)") and the chosen one.
+    // Menu entries ("1:1.5 (3:2)") and the chosen one (stored in the node: the bar and the card agree).
     in property <[string]> aspects;
     in property <int> aspect;
     in property <bool> can-swap;
@@ -26,6 +27,31 @@ export global CropState {
     callback pick-aspect(int, float, float);
     callback swap(float, float);
     callback reset();
+    // The node card (ui/node_sections.slint CropCard): shown for a selected Crop / Rotate node.
+    in property <bool> card-shown;
+    // Quarter turns 0..3 and the flips of the node.
+    in property <int> orientation;
+    in property <bool> flip-h;
+    in property <bool> flip-v;
+    callback orient(int);
+    // 0 horizontal, 1 vertical.
+    callback flip(int);
+    // Auto level is being worked out (the button shows it).
+    in property <bool> auto-busy;
+    callback auto-level();
+    // Level line tool: armed from the card; a line dragged in the viewer is made level on release (Esc cancels).
+    in property <bool> level-armed;
+    callback level-arm();
+    callback level-cancel();
+    // press x, y, release x, y, photo rectangle
+    callback level-line(float, float, float, float, float, float, float, float);
+    // The Rotate slider of the card (the node's `angle`; Auto and Level sit next to it).
+    in property <ParamItem> angle-row;
+    callback angle-edited(float);
+    callback angle-text(string);
+    // The card's aspect menu and swap button (the viewer bar's use the picture size it reports).
+    callback card-aspect(int);
+    callback card-swap();
 }
 
 // State of the brush tool (src/brush.rs): active while a Draw node is selected.
@@ -187,7 +213,9 @@ export component CropOverlay inherits Rectangle {
     property <length> cy0: root.iy + CropState.crop-t * root.ih;
     property <length> cx1: root.ix + CropState.crop-r * root.iw;
     property <length> cy1: root.iy + CropState.crop-b * root.ih;
-    property <color> dim: #000000a6;
+    // Outside of the crop, dimmed: lighter than before, so the picture around the crop stays readable
+    // (Lightroom-like). The rotated picture's empty corners show the viewer background through it.
+    property <color> dim: #00000073;
 
     pure function fx(i: int) -> float {
         return (i == 0 || i == 6 || i == 7) ? 0 : (i == 1 || i == 5) ? 0.5 : 1;
@@ -245,7 +273,7 @@ export component CropOverlay inherits Rectangle {
     Rectangle {
         x: 10px;
         y: 8px;
-        width: 312px;
+        width: 324px;
         height: 30px;
         background: #000000b0;
         border-radius: Theme.radius-m;
@@ -258,7 +286,7 @@ export component CropOverlay inherits Rectangle {
             spacing: 0px;
             // Aspect menu
             Rectangle {
-                width: 112px;
+                width: 124px;
                 Rectangle {
                     x: 2px;
                     width: parent.width - 4px;
