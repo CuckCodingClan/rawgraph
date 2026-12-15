@@ -106,7 +106,8 @@ pub fn set_rect(app: &mut App, node: NodeId, image: ImageId, rect: CropRect) -> 
 fn uncropped(graph: &Graph, id: NodeId, image: ImageId) -> Graph {
     let mut g = graph.clone();
     if let Some(n) = g.node_mut(id) {
-        for (name, value) in [("left", 0.0), ("top", 0.0), ("right", 1.0), ("bottom", 1.0), ("show_all", 1.0)] {
+        // The aspect only locks the tool's ratio: neutral on the copy, so picking one never re-renders.
+        for (name, value) in [("left", 0.0), ("top", 0.0), ("right", 1.0), ("bottom", 1.0), ("show_all", 1.0), ("aspect", 0.0), ("aspect_swap", 0.0)] {
             n.set_param(name, image, value);
         }
     }
@@ -573,6 +574,7 @@ mod tests {
         // The shown graph does not depend on the rectangle: dragging it never restarts a render.
         let mut other = g.clone();
         other.node_mut(crop).unwrap().set_param("left", IMG, 0.3);
+        other.node_mut(crop).unwrap().set_param("aspect", IMG, 2.0);
         assert!(view_graph(&other, crop, IMG) == shown);
     }
 

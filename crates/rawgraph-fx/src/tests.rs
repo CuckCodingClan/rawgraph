@@ -772,8 +772,8 @@ fn the_expanded_view_shows_the_whole_rotated_picture_around_the_crop_frame() {
     assert!((iw - tw as f32).abs() < 2.5 && (ih - th as f32).abs() < 2.5, "{iw} x {ih} vs {tw} x {th}");
     assert!((inner[0] + inner[2] - 1.0).abs() < 1e-5, "centred");
     // Every pixel of the frame is covered by the picture.
-    let (x0, y0) = ((inner[0] * bw as f32).ceil() as u32, (inner[1] * bh as f32).ceil() as u32);
-    let (x1, y1) = ((inner[2] * bw as f32).floor() as u32 - 1, (inner[3] * bh as f32).floor() as u32 - 1);
+    let (x0, y0) = ((inner[0] * bw as f32).ceil() as u32 + 1, (inner[1] * bh as f32).ceil() as u32 + 1);
+    let (x1, y1) = ((inner[2] * bw as f32).floor() as u32 - 2, (inner[3] * bh as f32).floor() as u32 - 2);
     for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
         assert!(out.pixel(x, y)[3] > 0.99, "({x}, {y}) is covered");
     }

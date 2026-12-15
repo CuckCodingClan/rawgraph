@@ -2,9 +2,10 @@
 //! aspect-ratio constrained resizing, moving and clamping to the picture. No Slint types.
 //!
 //! The crop rectangle uses the coordinates of the `left` / `top` / `right` / `bottom` parameters of
-//! a Crop / Rotate node: fractions (0..1) of the straightened picture. The Slint viewer shows
-//! exactly that picture while the tool is active (see `crop::view_override`), so the picture size
-//! used here is the size of the picture the viewer shows.
+//! a Crop / Rotate node: fractions (0..1) of the straightened picture (the "frame"). While the tool
+//! is active the viewer shows the whole rotated picture around that frame (see `crop::view_graph`);
+//! `crop.rs` maps between the two with [`frame_to_shown`], so the picture size used here is the
+//! size of the frame on the picture the viewer shows.
 
 /// A crop rectangle in fractions of the straightened picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -247,6 +248,7 @@ pub fn frame_to_shown(inner: [f32; 4], r: CropRect) -> CropRect {
 }
 
 /// Inverse of [`frame_to_shown`].
+#[cfg(test)]
 pub fn shown_to_frame(inner: [f32; 4], r: CropRect) -> CropRect {
     let (w, h) = ((inner[2] - inner[0]).max(1e-6), (inner[3] - inner[1]).max(1e-6));
     CropRect { l: (r.l - inner[0]) / w, t: (r.t - inner[1]) / h, r: (r.r - inner[0]) / w, b: (r.b - inner[1]) / h }
