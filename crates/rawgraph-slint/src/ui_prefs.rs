@@ -64,7 +64,7 @@ pub struct ViewerPrefs {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TimelinePrefs {
-    /// "Compress gaps" (off by default).
+    /// "Gap compression" (off by default).
     pub compress: bool,
     /// Gap threshold in seconds (1 s .. 7 d).
     pub threshold_s: f64,

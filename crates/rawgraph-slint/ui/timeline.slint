@@ -37,7 +37,7 @@ export global TimelineState {
     in property <[TmTick]> ticks;
     in property <[float]> edges;
     in property <[TmGap]> gaps;
-    // "Compress gaps" starts off (#147); the Rust side restores the remembered value at start-up (src/ui_prefs_glue.rs).
+    // "Gap compression" starts off (#147); the Rust side restores the remembered value at start-up (src/ui_prefs_glue.rs).
     in-out property <bool> compress: false;
     // Gap threshold in seconds (1 s .. 7 d): only empty stretches longer than this are compressed (while `compress`
     // is on). Changed by the Rust side (`threshold-typed` / `threshold-step`), which also sets `threshold-label`.
@@ -282,7 +282,7 @@ export component TimelinePanel inherits Rectangle {
                         animate x { duration: 120ms; }
                     }
                 }
-                Text { text: "Compress gaps"; color: TimelineState.compress ? Theme.text : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+                Text { text: "Gap compression"; color: TimelineState.compress ? Theme.text : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
             }
             gap-toggle := TouchArea { clicked => { TimelineState.compress = !TimelineState.compress; TimelineState.toggle-compress(); } }
             if gap-toggle.has-hover: Rectangle {
@@ -291,7 +291,7 @@ export component TimelinePanel inherits Rectangle {
                 background: Theme.panel; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.line;
                 gap-tip := Text {
                     x: 7px; y: 5px;
-                    text: "Long stretches without photos shrink to a hatched band\nthat shows how much time it hides. Off: true time scale.";
+                    text: "Gap compression: stretches without photos longer than the\nthreshold (box on the right) shrink to a hatched band that\nshows how much time it hides. Off: true time scale.";
                     color: Theme.text; font-size: Theme.font-xs;
                 }
             }
@@ -299,12 +299,11 @@ export component TimelinePanel inherits Rectangle {
         // Gap threshold: only empty stretches longer than this are compressed. A value box: click to type
         // ("30s", "5m", "1h30m", "90"), drag sideways or use the wheel to step through 1 s .. 7 d.
         Rectangle {
-            horizontal-stretch: 0; width: 124px; height: 22px;
+            horizontal-stretch: 0; width: 60px; height: 22px;
             HorizontalLayout {
-                x: 6px;
+                x: 3px;
                 spacing: 6px;
                 alignment: start;
-                Text { text: "longer than"; color: TimelineState.compress ? Theme.text : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
                 Rectangle {
                     width: 54px; height: 22px;
                     border-radius: Theme.radius-s;
@@ -392,7 +391,7 @@ export component TimelinePanel inherits Rectangle {
                 background: Theme.panel; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.line;
                 thr-tip := Text {
                     x: 7px; y: 5px;
-                    text: "Only empty stretches longer than this are compressed.\nType e.g. 30s, 5m, 2h — or drag.";
+                    text: "Gap compression threshold: only empty stretches longer\nthan this are compressed. Type e.g. 30s, 5m, 2h, or drag.";
                     color: Theme.text; font-size: Theme.font-xs;
                 }
             }
