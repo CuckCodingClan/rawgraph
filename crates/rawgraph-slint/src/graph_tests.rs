@@ -496,6 +496,27 @@ fn search_filters_by_label_and_category_and_never_offers_output() {
 }
 
 #[test]
+fn search_finds_kinds_by_their_aliases() {
+    assert!(filter_kinds("split").contains(&NodeKind::MetadataSplit), "split finds the Metadata Filter");
+    assert!(filter_kinds("sort out").contains(&NodeKind::MetadataSplit));
+    assert!(filter_kinds("Range").contains(&NodeKind::MetadataSplit), "case-insensitive");
+    assert!(filter_kinds("brightness").contains(&NodeKind::Exposure));
+    for word in ["crop", "rotate", "straighten", "flip"] {
+        assert_eq!(filter_kinds(word).first(), Some(&NodeKind::Transform), "{word}");
+    }
+    // A label match still ranks before an alias match ("filter" is the label of the Filter node).
+    let filter = filter_kinds("filter");
+    assert!(filter.contains(&NodeKind::MetadataSplit));
+    assert!(filter.iter().position(|k| *k == NodeKind::Blur) < filter.iter().position(|k| *k == NodeKind::MetadataSplit));
+    // A single letter only matches aliases by their start.
+    assert!(!filter_kinds("q").contains(&NodeKind::Sharpen));
+    // The full add-node list too (with a dragged connection it is still filtered by port).
+    let (g, _, _) = chain();
+    assert!(search_choices(&g, "split", None, None, None, &[]).contains(&Choice::Kind(NodeKind::MetadataSplit)));
+    assert!(kind_aliases(NodeKind::Output).is_empty());
+}
+
+#[test]
 fn search_offers_the_develop_group_and_saved_custom_nodes() {
     let (g, a, _) = chain();
     let custom = vec![("My Look".to_owned(), "My Look".to_owned()), ("Sky".to_owned(), "Sky".to_owned())];

@@ -1139,6 +1139,57 @@ pub fn dash_path(c: &[P; 4], phase: f32) -> String {
 
 // ------------------------------------------------------------------ add-node search
 
+/// Other words the add-node search finds a kind by (what other editors call the tool, or what it is
+/// used for): "split" finds the Metadata Filter, "crop" the Crop / Rotate node. Lower case.
+pub fn kind_aliases(kind: NodeKind) -> &'static [&'static str] {
+    match kind {
+        NodeKind::Source => &["folder", "import", "files", "input"],
+        NodeKind::Exposure => &["brightness", "ev", "stops", "lighten", "darken"],
+        NodeKind::Blur => &["blur", "gaussian", "soften", "smooth"],
+        NodeKind::Contrast => &["punch"],
+        NodeKind::NoiseReduction => &["denoise", "grain removal"],
+        NodeKind::Merge => &["combine", "union", "join"],
+        NodeKind::Develop => &["temperature", "tint", "wb", "kelvin"],
+        NodeKind::DevelopTone => &["highlights", "shadows", "whites", "blacks"],
+        NodeKind::HueSaturation => &["saturation", "vibrance", "hue", "color"],
+        NodeKind::Sharpen => &["unsharp mask", "crisp"],
+        NodeKind::BlackWhite => &["monochrome", "greyscale", "grayscale", "b&w", "bw"],
+        NodeKind::LensManual => &["distortion", "vignetting", "chromatic aberration", "lens profile"],
+        NodeKind::Transform => &["crop", "rotate", "straighten", "flip", "level", "orientation"],
+        NodeKind::PointCurve => &["curve", "rgb curve"],
+        NodeKind::Draw => &["brush", "paint"],
+        NodeKind::MetadataSplit => &["split", "filter", "range", "sort out", "sort", "route", "iso", "rating"],
+        NodeKind::ColorWheels => &["colour wheels", "color wheels", "grade", "grading"],
+        NodeKind::Clarity => &["texture", "local contrast", "structure"],
+        NodeKind::Layer => &["blend", "composite", "overlay", "mask"],
+        NodeKind::Export => &["save", "write", "render", "jpeg", "tiff"],
+        NodeKind::PixelSort => &["glitch"],
+        NodeKind::NormalMap => &["normals", "relief"],
+        NodeKind::DepthMap => &["depth"],
+        NodeKind::Generator => &["gradient", "solid colour", "solid color", "pattern"],
+        NodeKind::Lut => &["cube", "look"],
+        NodeKind::HdrMerge => &["bracket", "hdr"],
+        NodeKind::Panorama => &["stitch", "pano"],
+        NodeKind::ColourRange => &["color range", "select colour", "select color", "key"],
+        NodeKind::LiveCapture => &["webcam", "camera", "tether", "monitor"],
+        NodeKind::VirtualWebcam => &["obs", "stream"],
+        NodeKind::Dehaze => &["haze", "fog"],
+        NodeKind::Stabilize => &["stabilise", "deshake", "align"],
+        NodeKind::Timelapse => &["deflicker", "holy grail", "ramp"],
+        NodeKind::Metadata => &["exif", "iptc", "xmp", "keywords", "time offset", "camera sync"],
+        NodeKind::Defringe => &["fringe", "purple fringe"],
+        NodeKind::AiMask => &["subject", "sky", "person", "segmentation"],
+        NodeKind::SpotRemoval => &["heal", "clone", "dust"],
+        NodeKind::Output | NodeKind::Group => &[],
+    }
+}
+
+/// Whether an alias of `kind` matches the lower-cased trimmed query `q` (one letter only as a word
+/// start, so a single typed letter does not pull in every alias that contains it).
+fn alias_matches(kind: NodeKind, q: &str) -> bool {
+    !q.is_empty() && kind_aliases(kind).iter().any(|a| if q.chars().count() < 2 { a.starts_with(q) } else { a.contains(q) })
+}
+
 /// Kinds the add-node list offers: every kind except Output (Export is the sink).
 pub fn filter_kinds(query: &str) -> Vec<NodeKind> {
     let q = query.trim().to_lowercase();
@@ -1152,7 +1203,7 @@ pub fn filter_kinds(query: &str) -> Vec<NodeKind> {
                 0
             } else if label.contains(&q) {
                 1
-            } else if k.category().to_lowercase().contains(&q) {
+            } else if alias_matches(k, &q) || k.category().to_lowercase().contains(&q) {
                 2
             } else {
                 return None;
