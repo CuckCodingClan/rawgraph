@@ -43,6 +43,8 @@ serde.workspace = true
 serde_json.workspace = true
 # Native file and folder dialogs (Source folder picker, open / save / export dialogs).
 rfd = "0.18.0"
+# OS change notifications for Source folders (ReadDirectoryChangesW on Windows, inotify on Linux).
+notify = "8.2.0"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6.2"

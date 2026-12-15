@@ -4,7 +4,9 @@
 //! the white-balance picker map pointer positions through [`NodeFrame`].
 //!
 //! Only Crop / Rotate (Transform) nodes can be mapped; any other geometry node (Lens (manual), Stabilize)
-//! between the node and the viewed picture gives no frame, and the tools stay off.
+//! between the node and the viewed picture gives no frame, and the tools stay off (the white-balance
+//! picker then replays the geometry instead, see [`replay_bypass`]). A viewed group is resolved to the
+//! node behind its output first ([`view_leaf`]).
 
 use rawgraph_core::{Graph, ImageId, Node, NodeId, NodeKind};
 use rawgraph_fx::{transform_input_to_output, transform_output_to_input, transform_size, TransformParams};
@@ -138,6 +140,25 @@ pub fn handle_chain(graph: &Graph, node: NodeId, viewed: NodeId) -> Option<Vec<N
     Some(chain)
 }
 
+/// The real node (and port) the viewer renders when it views `node`: a group shows the inner node behind
+/// its first output port (as the evaluator does), every other node itself. Group nodes have no wires of
+/// their own, so chains must start from this node, never from the group.
+pub fn view_leaf(graph: &Graph, node: NodeId) -> (NodeId, usize) {
+    graph.view_target(node).unwrap_or((node, 0))
+}
+
+/// The nodes to bypass so that rendering `viewed` shows the INPUT of `node` through the same geometry as
+/// the picture on screen: `node` and every non-geometry node between it and `viewed` (`viewed` side
+/// first). Works through Lens Correction and Stabilize, which [`handle_chain`] cannot invert. `None`:
+/// `node` is not upstream of (or equal to) `viewed` along the image inputs. The walk follows the first
+/// connected image input, the same input a bypassed node passes through.
+pub fn replay_bypass(graph: &Graph, node: NodeId, viewed: NodeId) -> Option<Vec<NodeId>> {
+    let mut down = vec![viewed];
+    down.extend(ancestors(graph, viewed));
+    let at = down.iter().position(|n| *n == node)?;
+    Some(down[..=at].iter().copied().filter(|n| graph.node(*n).is_some_and(|n| !is_geometry(n.kind))).collect())
+}
+
 /// The node whose frame `node` is drawn in and the Crop / Rotate chain from it to `viewed`. A node on the
 /// viewed picture's image path is its own anchor; a node off that path (a Draw or Generator feeding a control
 /// input) takes the frame of the first consumer that lies on it.
@@ -162,6 +183,11 @@ pub struct NodeFrame {
 }
 
 impl NodeFrame {
+    /// The viewed picture itself (`size` pixels, nothing mapped).
+    pub fn unmapped(size: [f32; 2]) -> Self {
+        Self { size, mapper: None }
+    }
+
     /// Normalised frame point -> normalised point of the viewed picture.
     pub fn to_viewed(&self, p: [f32; 2]) -> [f32; 2] {
         self.mapper.as_ref().map_or(p, |m| m.to_viewed(p))
@@ -250,6 +276,34 @@ mod tests {
         assert_eq!(handle_chain(&g, post[0], exposure), None, "a node downstream of the view");
         let f = node_frame(&g, exposure, last, IMG, [100.0, 50.0], |_| Some((400, 200)));
         assert!(f.is_none());
+    }
+
+    #[test]
+    fn a_replay_bypasses_the_colour_nodes_and_keeps_every_geometry_node() {
+        let (g, _, exposure, post, last) = chain(&[NodeKind::Transform, NodeKind::Contrast, NodeKind::LensManual, NodeKind::Exposure]);
+        assert_eq!(handle_chain(&g, exposure, last), None, "the lens cannot be inverted");
+        // Viewed side first: the last Exposure, the Contrast, the node itself; Crop and Lens stay.
+        assert_eq!(replay_bypass(&g, exposure, last), Some(vec![post[3], post[1], exposure]));
+        assert_eq!(replay_bypass(&g, exposure, post[2]), Some(vec![post[1], exposure]), "viewing the lens itself");
+        assert_eq!(replay_bypass(&g, exposure, exposure), Some(vec![exposure]));
+        assert_eq!(replay_bypass(&g, post[0], exposure), None, "a node downstream of the view");
+    }
+
+    #[test]
+    fn a_viewed_group_resolves_to_the_node_behind_its_output() {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        let exp = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
+        let con = g.add_node(NodeKind::Contrast, [0.0, 0.0]);
+        g.connect(src, exp, 0).unwrap();
+        g.connect(exp, con, 0).unwrap();
+        let grp = g.group_nodes(&[exp, con], "Pair").unwrap();
+        assert_eq!(view_leaf(&g, grp), (con, 0));
+        assert_eq!(view_leaf(&g, exp), (exp, 0), "an ordinary node is its own leaf");
+        // The group itself has no wires: nothing is upstream of it.
+        assert_eq!(handle_chain(&g, exp, grp), None);
+        assert_eq!(handle_chain(&g, exp, view_leaf(&g, grp).0), Some(Vec::new()));
+        assert!(node_frame(&g, exp, view_leaf(&g, grp).0, IMG, [100.0, 50.0], |_| None).is_some());
     }
 
     #[test]

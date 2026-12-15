@@ -77,11 +77,55 @@ fn source_size(image: ImageId) -> Option<(u32, u32)> {
     provider.proxy_size(image).or_else(|| provider.full_size(image))
 }
 
-/// The frame of `node` on the viewed picture (pin applied), with the viewed image.
+/// The frame of `node` on the viewed picture (pin applied), with the viewed image. A viewed group stands
+/// for the node behind its output (what the viewer renders).
 pub fn frame_of(app: &App, node: NodeId) -> Option<(NodeFrame, ImageId)> {
     let (viewed, image) = crate::viewer::viewed(app)?;
-    let f = frames::node_frame(app.graph()?, node, viewed, image, shown_size(), |_| source_size(image))?;
+    let g = app.graph()?;
+    let f = frames::node_frame(g, node, frames::view_leaf(g, viewed).0, image, shown_size(), |_| source_size(image))?;
     Some((f, image))
+}
+
+/// Where the white-balance picker reads the colour under the pointer.
+#[derive(Clone, Debug, PartialEq)]
+enum Sample {
+    /// The node's input, the box mapped into the node's frame (only Crop / Rotate in between, or none).
+    Input(NodeFrame),
+    /// The viewed node `leaf` (output `port`) rendered with `bypass` bypassed: the node's input through the
+    /// same geometry as the picture shown (Lens Correction or Stabilize in between, which cannot be mapped
+    /// back point by point). The box is taken on the viewed picture as is.
+    Replay { leaf: NodeId, port: usize, bypass: Vec<NodeId> },
+}
+
+/// How the picker of `node` samples while the viewer shows `viewed` (a group: the node behind its output)
+/// for `image` at `shown` pixels. `None`: `node` is not behind the picture shown.
+fn sample_plan(graph: &Graph, node: NodeId, viewed: NodeId, image: ImageId, shown: [f32; 2], source: impl FnOnce(NodeId) -> Option<(u32, u32)>) -> Option<Sample> {
+    let (leaf, port) = frames::view_leaf(graph, viewed);
+    if let Some(f) = frames::node_frame(graph, node, leaf, image, shown, source) {
+        return Some(Sample::Input(f));
+    }
+    if !shown.iter().all(|v| v.is_finite() && *v > 0.0) {
+        return None;
+    }
+    frames::replay_bypass(graph, node, leaf).map(|bypass| Sample::Replay { leaf, port, bypass })
+}
+
+/// [`sample_plan`] for the App's viewer, with the viewed image.
+fn sample_of(app: &App, node: NodeId) -> Option<(Sample, ImageId)> {
+    let (viewed, image) = crate::viewer::viewed(app)?;
+    let plan = sample_plan(app.graph()?, node, viewed, image, shown_size(), |_| source_size(image))?;
+    Some((plan, image))
+}
+
+/// `graph` with `nodes` bypassed (what a replay evaluates).
+fn bypassed(graph: &Graph, nodes: &[NodeId]) -> Graph {
+    let mut g = graph.clone();
+    for id in nodes {
+        if let Some(n) = g.node_mut(*id) {
+            n.bypassed = true;
+        }
+    }
+    g
 }
 
 fn model_of(node: &Node, image: ImageId, size: [f32; 2]) -> Option<Shape> {
@@ -219,9 +263,10 @@ pub fn refresh(ui: &MainWindow, app: &App) {
     if current(app).is_none() {
         ST.with(|st| st.borrow_mut().drag = None);
     }
-    // The picker belongs to the selected Develop node.
+    // The picker belongs to the White Balance target: the selected Develop node, or the Develop member of
+    // the selected group (its card is open).
     let armed = ST.with(|st| st.borrow().wb);
-    if armed.is_some() && armed != app.node.filter(|n| app.graph().and_then(|g| g.node(*n)).is_some_and(|n| n.kind == NodeKind::Develop)) {
+    if armed.is_some() && armed != app.wb_node() {
         disarm(ui);
     }
     crate::viewer::push(ui, app);
@@ -340,7 +385,7 @@ fn arm(ui: &MainWindow, c: &mut Ctx) {
         return disarm(ui);
     }
     let Some(node) = c.app.wb_node() else { return };
-    if frame_of(&c.app, node).is_none() {
+    if sample_of(&c.app, node).is_none() {
         return crate::graph_glue::say(ui, c, "Pick neutral needs this node's picture in the viewer (unpin the viewer or view a node behind it)".to_owned());
     }
     ST.with(|st| st.borrow_mut().wb = Some(node));
@@ -391,13 +436,23 @@ fn pick_box(frame: &NodeFrame, img: ImageRect, a: [f32; 2], b: [f32; 2]) -> Opti
 /// Release of the picker in the viewer: samples the node's input in a background thread, then sets the values.
 fn pick(ui: &MainWindow, c: &mut Ctx, a: [f32; 2], b: [f32; 2], img: ImageRect) {
     let Some(node) = ST.with(|st| st.borrow().wb) else { return };
-    let Some((frame, image)) = frame_of(&c.app, node) else { return disarm(ui) };
+    let Some((plan, image)) = sample_of(&c.app, node) else { return disarm(ui) };
+    // A replay renders the picture shown, so the box is taken on it as is.
+    let frame = match &plan {
+        Sample::Input(f) => f.clone(),
+        Sample::Replay { .. } => NodeFrame::unmapped(shown_size()),
+    };
     let Some((lo, hi)) = pick_box(&frame, img, a, b) else {
         return crate::graph_glue::say(ui, c, "Click on the picture to pick a neutral point".to_owned());
     };
     let (Some(graph), Some(provider)) = (c.app.graph().cloned(), ST.with(|st| st.borrow().provider.clone())) else { return };
     let Some((up, port)) = graph.input_edge(node, 0) else {
         return crate::graph_glue::say(ui, c, "Connect an image to pick a neutral point".to_owned());
+    };
+    // What to evaluate: the node's input, or the viewed node with the colour nodes from `node` on bypassed.
+    let (eval_graph, eval_node, eval_port) = match plan {
+        Sample::Input(_) => (graph.clone(), up, port),
+        Sample::Replay { leaf, port, bypass } => (bypassed(&graph, &bypass), leaf, port),
     };
     let generation = ST.with(|st| {
         let mut st = st.borrow_mut();
@@ -410,7 +465,7 @@ fn pick(ui: &MainWindow, c: &mut Ctx, a: [f32; 2], b: [f32; 2], img: ImageRect) 
     std::thread::spawn(move || {
         let mut eval = Evaluator::new();
         eval.set_view_tone(tone);
-        let sample = match eval.eval_output(&graph, up, port, image, provider.as_ref(), &CancelToken::new()) {
+        let sample = match eval.eval_output(&eval_graph, eval_node, eval_port, image, provider.as_ref(), &CancelToken::new()) {
             Ok(Value::Images(img)) => Ok(logic::mean_in_box(img.data(), img.width(), img.height(), lo, hi)),
             Err(e) => Err(format!("The neutral point could not be read: {e}")),
         };
@@ -567,5 +622,63 @@ mod tests {
         let exposure = g.add_node(NodeKind::Exposure, [0.0, 0.0]);
         let other = g.node(exposure).unwrap().clone();
         assert!(values_for_sample(&other, ImageId(1), None, [0.2, 0.2, 0.2]).is_err());
+    }
+
+    #[test]
+    fn the_pick_button_has_a_themed_eyedropper_icon() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let svg = std::fs::read_to_string(root.join("../../assets/icons/eyedropper.svg")).expect("assets/icons/eyedropper.svg");
+        assert!(svg.contains("viewBox=\"0 0 24 24\"") && svg.contains("stroke=\"currentColor\""), "the shared icon grid, tinted");
+        let widgets = std::fs::read_to_string(root.join("ui/widgets.slint")).unwrap();
+        assert!(widgets.contains("eyedropper: @image-url(\"../../../assets/icons/eyedropper.svg\")"), "registered in Icons");
+        let card = std::fs::read_to_string(root.join("ui/node_sections.slint")).unwrap();
+        assert!(card.contains("source: Icons.eyedropper"), "the White Balance card shows it");
+    }
+
+    /// Source -> Develop group (Develop -> ... -> Lens Correction); returns the graph, the group and its members.
+    fn develop_group() -> (Graph, NodeId, Vec<NodeId>) {
+        let mut g = Graph::new();
+        let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+        let group = g.insert_macro(&rawgraph_core::graph::develop_preset().unwrap(), [200.0, 0.0]).unwrap();
+        let members = g.node(group).unwrap().group().unwrap().members.clone();
+        g.connect(src, members[0], 0).unwrap();
+        (g, group, members)
+    }
+
+    #[test]
+    fn the_picker_works_with_the_develop_group_viewed_through_its_lens_correction() {
+        let (g, group, members) = develop_group();
+        let (dev, lens) = (members[0], *members.last().unwrap());
+        assert_eq!(g.node(lens).unwrap().kind, NodeKind::LensManual);
+        let shown = [300.0, 200.0];
+        // The group itself has no wires: without resolving it nothing is upstream of it.
+        assert_eq!(frames::handle_chain(&g, dev, group), None);
+        match sample_plan(&g, dev, group, ImageId(1), shown, |_| Some((300, 200))) {
+            Some(Sample::Replay { leaf, port, bypass }) => {
+                assert_eq!((leaf, port), (lens, 0), "the node behind the group's output");
+                assert!(bypass.contains(&dev), "the Develop node's own correction is left out");
+                assert!(!bypass.contains(&lens), "the lens geometry stays, so the box matches the picture");
+                assert_eq!(bypass.len(), members.len() - 1, "every colour node from Develop on");
+                // The replayed graph bypasses exactly those nodes.
+                let r = bypassed(&g, &bypass);
+                assert!(r.node(dev).unwrap().is_bypassed() && !r.node(lens).unwrap().is_bypassed());
+                assert!(!g.node(dev).unwrap().is_bypassed(), "the project graph is untouched");
+            }
+            other => panic!("expected a replay, got {other:?}"),
+        }
+        assert!(sample_plan(&g, dev, group, ImageId(1), [0.0, 0.0], |_| None).is_none(), "no picture yet");
+    }
+
+    #[test]
+    fn the_picker_samples_the_input_directly_when_nothing_unmappable_lies_in_between() {
+        let (g, _, members) = develop_group();
+        let dev = members[0];
+        // The Develop node selected (inside or outside a group): its own picture, unchanged.
+        let own = sample_plan(&g, dev, dev, ImageId(1), [300.0, 200.0], |_| None);
+        assert_eq!(own, Some(Sample::Input(NodeFrame::unmapped([300.0, 200.0]))));
+        // A colour node behind it is viewed: still the plain input.
+        assert!(matches!(sample_plan(&g, dev, members[1], ImageId(1), [300.0, 200.0], |_| None), Some(Sample::Input(_))));
+        // A node upstream of the Develop node shows nothing of it.
+        assert_eq!(sample_plan(&g, members[1], dev, ImageId(1), [300.0, 200.0], |_| None), None);
     }
 }
