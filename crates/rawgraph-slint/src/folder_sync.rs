@@ -892,6 +892,11 @@ pub struct Worker {
     last_dirty: Option<Instant>,
     /// Report of the last finished scan (Library > Last scan report); `None` until one finished.
     pub last_report: Option<LastScan>,
+    /// Known folders that changed (`folder_watch`) waiting for a delta listing: started as soon as the worker is
+    /// free (`start_changed`); while a scan runs they join it at once instead.
+    changed: Vec<Folder>,
+    /// Folders with files still being written, and when to list them again.
+    held: HashMap<Folder, Instant>,
 }
 
 impl Worker {
@@ -905,14 +910,17 @@ impl Worker {
         std::thread::Builder::new()
             .name("rawgraph-folder-sync".into())
             .spawn(move || {
+                // Owned by this thread: which listed files are still being written.
+                let mut settle = Settle::default();
+                thread_progress.set_quiet(settle.quiet());
                 while let Ok(request) = requests.recv() {
                     let sent = match request {
                         Request::Check { project, folders } => {
-                            let folders = check_folders(&shared, &project, folders, &rawgraph_io::is_supported);
+                            let folders = check_folders(&shared, &project, folders);
                             replies.send(Reply::Changed { folders, project }).is_ok()
                         }
-                        Request::Scan { project, folders } => {
-                            let result = scan(*project, folders, &thread_progress, &mut |r| replies.send(r).is_ok());
+                        Request::Scan { project, folders, delta } => {
+                            let result = scan(*project, folders, delta, &mut settle, &thread_progress, &mut |r| replies.send(r).is_ok());
                             replies.send(Reply::Finished(Box::new(result))).is_ok()
                         }
                         Request::Index { project, ids } => {
@@ -920,13 +928,81 @@ impl Worker {
                             replies.send(Reply::Finished(Box::new(result))).is_ok()
                         }
                     };
+                    settle.prune(Instant::now());
                     if !sent {
                         break;
                     }
                 }
             })
             .expect("spawn folder sync thread");
-        Self { tx, rx, queued: Vec::new(), busy: false, scanning: false, last: Vec::new(), known, progress, listed: HashMap::new(), unsaved: false, last_dirty: None, last_report: None }
+        Self {
+            tx,
+            rx,
+            queued: Vec::new(),
+            busy: false,
+            scanning: false,
+            last: Vec::new(),
+            known,
+            progress,
+            listed: HashMap::new(),
+            unsaved: false,
+            last_dirty: None,
+            last_report: None,
+            changed: Vec::new(),
+            held: HashMap::new(),
+        }
+    }
+
+    /// The fingerprint of `folder` from its last scan in project `project` (the baseline of its polling).
+    pub fn known_fingerprint(&self, project: &str, folder: &Folder) -> Option<FolderFingerprint> {
+        lock(&self.known).get(&(project.to_owned(), folder.clone())).cloned()
+    }
+
+    /// Known folders whose content changed (`folder_watch`): a running scan lists what is new in them as soon
+    /// as its current file batch ends; otherwise a delta scan starts as soon as the worker is free.
+    pub fn changed(&mut self, folders: Vec<Folder>) {
+        let folders: Vec<Folder> = folders.into_iter().filter(|f| self.last.contains(f)).collect();
+        if folders.is_empty() {
+            return;
+        }
+        if self.scanning {
+            self.progress.push_delta(folders);
+            return;
+        }
+        for f in folders {
+            if !self.changed.contains(&f) {
+                self.changed.push(f);
+            }
+        }
+    }
+
+    /// Folders with files still being written whose retry is due (UI timer): handled like changed folders.
+    pub fn held_due(&mut self, now: Instant) -> Vec<Folder> {
+        let due: Vec<Folder> = self.held.iter().filter(|(_, t)| **t <= now).map(|(f, _)| f.clone()).collect();
+        for f in &due {
+            self.held.remove(f);
+        }
+        due
+    }
+
+    /// Starts the delta listing of the changed folders when the worker is free (UI thread; sends a snapshot).
+    pub fn start_changed(&mut self, project: &Project) {
+        if self.busy || self.changed.is_empty() {
+            return;
+        }
+        let delta = std::mem::take(&mut self.changed);
+        self.start_scan(project, Vec::new(), delta);
+    }
+
+    /// Files still being written (`Reply::Held`): their folder is listed again shortly.
+    fn hold(&mut self, files: &[PathBuf]) {
+        let at = Instant::now() + HELD_RETRY;
+        for path in files {
+            let folder = self.last.iter().filter(|(dir, recursive)| path.parent() == Some(dir.as_path()) || (*recursive && path.starts_with(dir))).max_by_key(|(dir, _)| dir.components().count());
+            if let Some(f) = folder {
+                self.held.entry(f.clone()).or_insert(at);
+            }
+        }
     }
 
     /// Asks which of `folders` changed (cheap for the UI: only paths are sent).
@@ -953,11 +1029,16 @@ impl Worker {
         self.progress.push_extra(new);
     }
 
-    /// Scans the changed folders of a snapshot, in the given order.
+    /// Scans the changed folders of a snapshot, in the given order (and what is waiting for a delta listing).
     pub fn scan(&mut self, project: &Project, folders: Vec<ToScan>) {
+        let delta = std::mem::take(&mut self.changed);
+        self.start_scan(project, folders, delta);
+    }
+
+    fn start_scan(&mut self, project: &Project, folders: Vec<ToScan>, delta: Vec<Folder>) {
         self.progress.begin();
         self.listed.clear();
-        self.busy = self.tx.send(Request::Scan { project: Box::new(project.clone()), folders }).is_ok();
+        self.busy = self.tx.send(Request::Scan { project: Box::new(project.clone()), folders, delta }).is_ok();
         self.scanning = self.busy;
         if !self.busy {
             self.progress.end();
@@ -1008,9 +1089,18 @@ impl Worker {
             let Ok(reply) = self.rx.try_recv() else { break };
             match &reply {
                 Reply::Changed { .. } => self.busy = false,
+                Reply::Held { files, .. } => self.hold(files),
                 Reply::Finished(result) => {
                     self.busy = false;
                     self.scanning = false;
+                    // Folders handed to the scan after it took its last look: not lost, they run next.
+                    let (added, changed) = self.progress.take_extra();
+                    self.last.retain(|f| !added.contains(f));
+                    for f in changed {
+                        if !self.changed.contains(&f) {
+                            self.changed.push(f);
+                        }
+                    }
                     self.progress.end();
                     self.last_report = Some(result.report.clone());
                 }
