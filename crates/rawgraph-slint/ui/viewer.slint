@@ -153,6 +153,13 @@ export component Viewer inherits Rectangle {
     }
     changed pw => { HandlesState.frame(root.pw, root.ph); }
     changed ph => { HandlesState.frame(root.pw, root.ph); }
+    // Selecting a Crop / Rotate node shows its whole picture: back to Fit, so all of it is on screen.
+    property <bool> crop-on: CropState.active;
+    changed crop-on => {
+        if root.crop-on {
+            root.fit-view();
+        }
+    }
 
     // Alt was held when the brush stroke started (Alt flips paint / erase).
     property <bool> brush-alt;
