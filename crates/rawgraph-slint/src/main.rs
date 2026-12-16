@@ -80,6 +80,7 @@ mod rename;
 mod render;
 mod revisions;
 mod scopes;
+mod scope_frame;
 mod settings;
 mod shortcuts;
 mod shot;

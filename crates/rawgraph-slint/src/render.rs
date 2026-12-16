@@ -137,7 +137,7 @@ pub fn take_dumped() -> Option<Dumped> {
 fn dump_frame(result: &Result<(Frame, Path), String>, viewer: Option<&GpuViewer>, path: &std::path::Path) -> Result<Path, String> {
     let (frame, took) = result.as_ref().map_err(Clone::clone)?;
     let (width, height, pixels) = match frame {
-        Frame::Cpu { width, height, rgba, .. } => (*width, *height, rgba.clone()),
+        Frame::Cpu { width, height, pixels, .. } => (*width, *height, pixels.as_bytes().to_vec()),
         Frame::Gpu { width, height, .. } => (*width, *height, viewer.ok_or("no GPU viewer")?.read_last().map_err(|e| e.to_string())?),
     };
     std::fs::write(path, crate::shot::encode_png(width, height, &pixels)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -206,6 +206,15 @@ pub(crate) fn secondary_pixels(profile: Option<&DisplayProfile>, rgba: &[u8]) ->
     })
 }
 
+/// RGBA8 pixels as a Slint pixel buffer, built on the render worker: the UI thread then only wraps it
+/// in an `Image` (no copy). A 10240 px zoom-detail frame is ~270 MB; copying it on the UI thread
+/// (`clone_from_slice` in the delivery closure) stalled input for a noticeable moment (#160).
+type Pixels = SharedPixelBuffer<Rgba8Pixel>;
+
+fn pixel_buffer(rgba: &[u8], width: u32, height: u32) -> Pixels {
+    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba, width, height)
+}
+
 pub struct Request {
     pub generation: u64,
     pub graph: Graph,
@@ -223,6 +232,8 @@ pub struct Request {
     /// The viewer already shows a full-quality frame of this node and image (only parameters or the
     /// zoom detail changed, e.g. a slider drag): no preview stage either, see `run_preview_stage`.
     full_on_screen: bool,
+    /// What the scopes analyse of this request (no zoom, no pan), see `scope_frame`.
+    scope: crate::scope_frame::ScopeKey,
 }
 
 /// Stage numbers of `accept_stage`: 0 a kept / thumbnail picture, 1 the fast preview, 2 the full render.
@@ -279,6 +290,21 @@ struct RequestKey {
 }
 
 impl RequestKey {
+    /// What the scopes of this view depend on: everything but the zoom detail, the overlay and the
+    /// display profiles, so zoom and pan never change it (#160).
+    fn scope_key(&self) -> crate::scope_frame::ScopeKey {
+        crate::scope_frame::ScopeKey {
+            graph: self.graph.clone(),
+            node: self.node,
+            image: self.image,
+            revision: self.revision,
+            tone: self.tone,
+            exposure: self.exposure,
+            lut: self.lut,
+            step: self.step,
+        }
+    }
+
     /// What a warmed picture of the same view depends on (see `idle_preview::Key`).
     fn warm_key(&self) -> idle_preview::Key {
         idle_preview::Key {
@@ -488,7 +514,8 @@ impl GpuGate {
 enum Frame {
     /// A texture rendered on the GPU (`Send`; the `Image` is built on the UI thread).
     Gpu { texture: wgpu::Texture, secondary: Option<wgpu::Texture>, width: u32, height: u32 },
-    Cpu { width: u32, height: u32, rgba: Vec<u8>, secondary: Option<Vec<u8>>, note: Option<String>, codec: Option<String> },
+    /// A picture made on the CPU, already in Slint pixel buffers (built on the worker, see [`pixel_buffer`]).
+    Cpu { width: u32, height: u32, pixels: Pixels, secondary: Option<Pixels>, note: Option<String>, codec: Option<String> },
 }
 
 /// What a viewed Export node shows: the picture after the export's codec.
@@ -597,10 +624,13 @@ impl Worker {
             }
         };
         let (width, height) = (display.width, display.height);
-        crate::scopes::submit(display, 1);
-        let secondary = secondary_pixels(secondary, &rgba);
+        // Scopes: this whole-picture frame keeps them live unless they hold the full-resolution frame of this view.
+        let edge = crate::scope_frame::edge_of(provider, req.image);
+        crate::scope_frame::submit_live(&req.scope, width.max(height), edge, || Some((display, 1)));
+        let secondary = secondary_pixels(secondary, &rgba).map(|px| pixel_buffer(&px, width, height));
         profile.convert_srgb8(&mut rgba);
-        Ok(Frame::Cpu { width, height, rgba, secondary, note, codec })
+        let pixels = pixel_buffer(&rgba, width, height);
+        Ok(Frame::Cpu { width, height, pixels, secondary, note, codec })
     }
 
     fn render_gpu(&mut self, req: &Request, provider: &dyn ImageProvider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> GpuOutcome {
@@ -665,14 +695,19 @@ impl Worker {
     /// picture of the last `render_gpu` read back at the working resolution (every 1st / 2nd / 4th
     /// pixel), or at every pixel while a frequency scope is visible (it measures the real picture; the
     /// other panes then sub-sample to the working resolution). Called after the frame was posted to the
-    /// UI thread, so the readback (a GPU sync) does not delay the picture.
-    fn gpu_scopes(&self, exposure: f32) {
+    /// UI thread, so the readback (a GPU sync) does not delay the picture. Skipped (no readback) while
+    /// the scopes hold the full-resolution scope frame of this view (`scope_frame`, #160): a zoom-detail
+    /// frame then changes nothing. `long`: the frame's long edge (always the whole picture).
+    fn gpu_scopes(&self, req: &Request, long: u32, edge: Option<u32>) {
         let Some(viewer) = self.viewer.as_ref() else { return };
         let step = crate::scopes::sample_step();
-        match viewer.scope_samples(exposure, gpu_tone(tone()), step as u32) {
-            Ok(display) => crate::scopes::submit(display, step),
-            Err(e) => eprintln!("GPU scope readback failed (scopes not updated for this frame): {e}"),
-        }
+        crate::scope_frame::submit_live(&req.scope, long, edge, || match viewer.scope_samples(req.exposure, gpu_tone(tone()), step as u32) {
+            Ok(display) => Some((display, step)),
+            Err(e) => {
+                eprintln!("GPU scope readback failed (scopes not updated for this frame): {e}");
+                None
+            }
+        });
     }
 }
 
@@ -711,6 +746,8 @@ impl Renderer {
             Arc::new(move || requested.load(Ordering::SeqCst) > done.load(Ordering::SeqCst))
         };
         let prefetcher = Prefetcher::new(provider_key.clone(), busy.clone());
+        // Full-resolution scope frames of the resting picture (#160), capped like the 100 % zoom detail.
+        crate::scope_frame::spawn(provider_key.clone(), busy.clone(), max_texture);
         let warm = IdlePreview::new(provider_key.clone(), busy);
         std::thread::Builder::new()
             .name("rawgraph-render".into())
@@ -759,6 +796,8 @@ impl Renderer {
                             let feed = secondary_pixels(secondary.as_ref(), &rgba);
                             profile.convert_srgb8(&mut rgba);
                             let (w, h) = (img.width(), img.height());
+                            let (feed, pixels) = (feed.map(|px| pixel_buffer(&px, w, h)), pixel_buffer(&rgba, w, h));
+                            drop(rgba);
                             let (target, key, generation, stages) = (wanted.clone(), (req.node, req.image, req.detail), req.generation, stage_shown.clone());
                             let _ = ui.upgrade_in_event_loop(move |ui| {
                                 let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
@@ -766,10 +805,10 @@ impl Renderer {
                                 if accept_stage(*shown, generation, 1, same) {
                                     *shown = (generation, 1);
                                     if let Some(pixels) = feed {
-                                        let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, w, h));
+                                        let image = Image::from_rgba8(pixels);
                                         SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } });
                                     }
-                                    ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)));
+                                    ui.set_photo(Image::from_rgba8(pixels));
                                     crate::workspaces::mirror_viewer_now();
                                     crate::viewer::preview_shown(&ui);
                                     observe(|| Observed::Preview { image: key.1 });
@@ -788,6 +827,16 @@ impl Renderer {
                     if debug {
                         print_timings("full", full_start.elapsed(), worker.eval.timings().as_deref());
                     }
+                    // RAWGRAPH_DEBUG_MEM: one line per zoom-detail render (decode vs eval, peak memory).
+                    if let Some(sized) = sized.as_ref() {
+                        let size = match &result {
+                            Ok((Frame::Gpu { width, height, .. } | Frame::Cpu { width, height, .. }, _)) => Some((*width, *height)),
+                            Err(_) => None,
+                        };
+                        let outcome = if req.cancel.is_cancelled() { "cancelled" } else if result.is_ok() { "done" } else { "failed" };
+                        let decode = sized.decode_time();
+                        crate::mem_diag::log_frame("viewer detail", size, decode, full_start.elapsed().saturating_sub(decode), outcome);
+                    }
                     if full_timed && !req.cancel.is_cancelled() {
                         let gpu_tail = matches!(result, Ok((_, Path::Gpu)));
                         deliver_timings(&ui, worker.eval.timings(), gpu_tail);
@@ -804,7 +853,7 @@ impl Renderer {
                     let took = result.as_ref().ok().map(|(_, p)| *p);
                     // The mask overlay is best effort: a mask that cannot be computed shows nothing.
                     let overlay = match (&result, req.overlay) {
-                        (Ok(_), Some(port)) => mask_pixels(&mut worker.eval, &req, port, source),
+                        (Ok(_), Some(port)) => mask_pixels(&mut worker.eval, &req, port, source).map(|(w, h, px)| pixel_buffer(&px, w, h)),
                         _ => None,
                     };
                     if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
@@ -812,7 +861,12 @@ impl Renderer {
                     let (gate, shown, target, generation, key) = (latest.clone(), shown_gen.clone(), wanted.clone(), req.generation, (req.node, req.image, req.detail));
                     let viewed = req.graph.node(req.node).map_or("this", |n| n.kind.label());
                     let stages = stage_shown.clone();
-                    let gpu_frame = matches!(result, Ok((Frame::Gpu { .. }, _)));
+                    // Long edge of a GPU frame (always the whole picture, zoom detail or not) for the scope readback.
+                    let frame_long = match &result {
+                        Ok((Frame::Gpu { width, height, .. }, _)) => Some((*width).max(*height)),
+                        _ => None,
+                    };
+                    let frame_ok = result.is_ok();
                     let _ = ui.upgrade_in_event_loop(move |ui| {
                         let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
                         if !should_deliver(&shown, gate.load(Ordering::SeqCst), generation, same) {
@@ -824,7 +878,7 @@ impl Renderer {
                             if !accept_stage(*shown, generation, 2, same) { return; }
                             *shown = (generation, 2);
                             crate::viewer::frame_shown(&ui);
-                            ui.set_mask_overlay(overlay.map_or_else(Image::default, |(w, h, px)| Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h))));
+                            ui.set_mask_overlay(overlay.map_or_else(Image::default, Image::from_rgba8));
                             crate::workspaces::mirror_viewer_now();
                         }
                         // A frame replaces an earlier render error, but never another message ("Saved", scan summaries).
@@ -850,12 +904,13 @@ impl Renderer {
                                 }
                                 Err(e) => ui.set_status(format!("GPU texture rejected by Slint: {e}").into()),
                             },
-                            Ok((Frame::Cpu { width, height, rgba, secondary, note, codec }, path)) => {
+                            Ok((Frame::Cpu { width, height, pixels, secondary, note, codec }, path)) => {
+                                // The pixel buffers were built on the worker: wrapping them here copies nothing.
                                 if let Some(pixels) = secondary {
-                                    let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, width, height));
+                                    let image = Image::from_rgba8(pixels);
                                     SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } });
                                 }
-                                ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height)));
+                                ui.set_photo(Image::from_rgba8(pixels));
                                 crate::workspaces::mirror_viewer_now();
                                 crate::capture::note_view();
                                 crate::statusbar::frame_done(&ui, width, height, path, ms, note.as_deref(), codec.as_deref());
@@ -878,9 +933,17 @@ impl Renderer {
                         }
                     });
                     // The frame is on its way to the UI thread: now the scope readback (throttled while dragging).
-                    if gpu_frame && scopes_due(superseded(latest.load(Ordering::SeqCst), req.generation), last_scope.map_or(std::time::Duration::MAX, |t| t.elapsed())) {
-                        worker.gpu_scopes(req.exposure);
+                    let due = scopes_due(superseded(latest.load(Ordering::SeqCst), req.generation), last_scope.map_or(std::time::Duration::MAX, |t| t.elapsed()));
+                    if let Some(long) = frame_long.filter(|_| due) {
+                        worker.gpu_scopes(&req, long, crate::scope_frame::edge_of(source, req.image));
                         last_scope = Some(Instant::now());
+                    }
+                    // The newest frame is done, the picture rests: the scopes get a full-resolution frame of the
+                    // whole picture in the background (once per view; zoom / pan never start another one, #160).
+                    // Not for Live Capture (the picture changes by itself) or an Export codec view (its scopes
+                    // show the codec preview).
+                    if frame_ok && !live && !export_view && !superseded(latest.load(Ordering::SeqCst), req.generation) {
+                        crate::scope_frame::schedule(&req.scope);
                     }
                 }
             })
@@ -915,6 +978,7 @@ impl Renderer {
 
     pub fn clear_target(&self) {
         self.detail.set(None);
+        crate::scope_frame::retarget(None);
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = None;
         if let Some(token) = self.cancel.lock().unwrap_or_else(PoisonError::into_inner).take() { token.cancel(); }
@@ -967,6 +1031,9 @@ impl Renderer {
         let detail = key.detail;
         let exposure = key.exposure;
         let warm_key = key.warm_key();
+        let scope = key.scope_key();
+        // Another view stops a running full-resolution scope frame; a zoom / pan request keeps it (#160).
+        crate::scope_frame::retarget(Some(&scope));
         let graph = key.graph;
         // Another view (edit, LUT, tone, profile, node): the pictures warmed for the old one are stale.
         self.warm.retarget(&warm_key);
@@ -995,7 +1062,7 @@ impl Renderer {
                 if same_image && warmed.is_none() {
                     // Keep the picture (and its size / path / time in the status bar): the render replaces it.
                     *self.stages.lock().unwrap_or_else(PoisonError::into_inner) = (generation, 0);
-                    let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm, exposure, full_on_screen });
+                    let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm, exposure, full_on_screen, scope });
                     return;
                 }
                 // Another picture: the size / path / time of the old one no longer describe it.
@@ -1041,7 +1108,7 @@ impl Renderer {
                 }
             });
         }
-        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm, exposure, full_on_screen });
+        let _ = self.tx.send(Request { generation, graph, node, image, overlay, detail, cancel, warm, exposure, full_on_screen, scope });
     }
 
     /// The picture of the wanted image is on screen and the renderer is idle: decode the neighbours
@@ -1147,6 +1214,24 @@ mod tests {
         let mut edited = graph;
         edited.node_mut(node).unwrap().set_param("ev", ImageId(1), 1.0);
         assert!(is_new_request(Some(&key), &RequestKey { graph: edited, ..key.clone() }), "an edit");
+    }
+
+    #[test]
+    fn zoom_and_pan_never_change_what_the_scopes_analyse() {
+        let mut graph = Graph::default();
+        let node = graph.add_node(rawgraph_core::NodeKind::Exposure, [0.0, 0.0]);
+        let key = RequestKey { graph: graph.clone(), node, image: ImageId(1), revision: 0, profile: DisplayProfile::srgb(), secondary: None, step: 2, lut: 0, cpu_only: false, tone: ToneMap::Aces2, overlay: None, detail: None, exposure: 0.0 };
+        let scope = key.scope_key();
+        for detail in [Some(2560), Some(5120), Some(10240)] {
+            assert!(RequestKey { detail, ..key.clone() }.scope_key() == scope, "a zoom-detail request keeps the scope frame");
+        }
+        assert!(RequestKey { overlay: Some(1), ..key.clone() }.scope_key() == scope, "the mask overlay is not in the scopes");
+        assert!(RequestKey { exposure: 1.0, ..key.clone() }.scope_key() != scope, "display exposure reaches the scopes");
+        assert!(RequestKey { step: 1, ..key.clone() }.scope_key() != scope, "a frequency scope needs a finer frame");
+        assert!(RequestKey { tone: ToneMap::Clip, ..key.clone() }.scope_key() != scope);
+        let mut edited = graph;
+        edited.node_mut(node).unwrap().set_param("ev", ImageId(1), 1.0);
+        assert!(RequestKey { graph: edited, ..key.clone() }.scope_key() != scope, "an edit makes a new scope frame");
     }
 
     #[test]

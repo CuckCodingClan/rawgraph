@@ -54,8 +54,8 @@ cache on disk**). Reduced-resolution effects can look different from a full
 viewer proxy or export.
 
 **View → Settings → Preview size** (1280, 1920, 2560 or 3840 px on the long edge,
-default 2560) is the size of the picture the viewer, the scopes and the neighbour
-prefetch work on. A change takes effect at once: the decoded pictures are dropped,
+default 2560) is the size of the picture the viewer and the neighbour
+prefetch work on (the scopes use it only while a slider is dragged; at rest they analyse the full resolution). A change takes effect at once: the decoded pictures are dropped,
 the shown image is rendered again and the neighbours are decoded again at the new
 size. Zooming in past the preview still loads more detail.
 
@@ -461,11 +461,11 @@ The **Frequency** scope (pane selector: *Freq*) measures how much fine detail an
 - **Over-sharpening:** a bump in the curve just before the resolution marker, higher than the trend towards it, is sharpening halos; a curve that rises towards the right is noise or aliasing.
 - **2D spectrum** (*View: 2D*): the same analysis as a greyscale picture with zero frequency in the centre, brightness = log amplitude between the 2nd and 99.8th percentile. Bright stripes through the centre mean motion or directional blur (perpendicular to the blur); a regular grid of dots at 8 or 16 pixel spacing means JPEG blocks; isolated bright spikes mean pattern noise or moiré.
 
-**Sampling and stale scopes.** Next to the layout buttons the scopes say how many pixels they analysed ("scopes: all pixels", "scopes: every 2nd pixel", "every 4th": the working resolution Full / Half / Quarter of the scopes menu; hover for details). While the viewer moves to another image and its picture is not ready yet, the scopes are dimmed with "Scopes of the last image shown" until the new picture's scopes arrive.
+**Sampling and stale scopes.** The scopes always analyse the whole picture at full resolution, whatever the viewer's zoom or pan: zooming in or out, or moving the picture, never changes them. While you drag a slider (or the picture is still being made) they follow the viewer's picture so they stay live, and about a third of a second after the picture comes to rest they refine to the full-resolution analysis. Next to the layout buttons the scopes say how many pixels they analysed ("scopes: all pixels", "scopes: every 2nd pixel", "every 4th": the working resolution Full / Half / Quarter of the scopes menu, applied to the full-resolution picture; hover for details). While the viewer moves to another image and its picture is not ready yet, the scopes are dimmed with "Scopes of the last image shown" until the new picture's scopes arrive.
 
 **Status bar.** After each frame the status bar shows "cache N hits / M misses": how many decoded pictures the frame took from memory and how many it decoded from the file (shown when the frame needed any). While a workspace window sits on the primary display because its display is gone, an amber "display missing" note stays in the status bar; hover it for the windows concerned.
 
-The measure is relative to the analysed picture, which is the preview (2560 px on the long side by default, see Settings → Preview size), not the full-resolution file: "measured at 2560×1707" is shown under the curve. A larger preview size resolves finer detail, and a 2× smaller picture reads twice the resolution percentage for the same real detail.
+The measure is relative to the analysed picture, which is the photo at full resolution once the picture rests (while you drag a slider it is the viewer's preview, 2560 px on the long side by default): "measured at 6000×4000" is shown under the curve. A 2× smaller picture reads twice the resolution percentage for the same real detail.
 
 ## Clean feed
 

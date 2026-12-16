@@ -4730,6 +4730,7 @@ dependencies = [
  "rawgraph-scopes",
  "rawgraph-timelapse",
  "rawgraph-vcam",
+ "rayon",
  "rfd",
  "serde",
  "serde_json",

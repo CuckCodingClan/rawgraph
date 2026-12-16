@@ -10,6 +10,9 @@
 //! Example line:
 //! `[mem 12.0s] private 1834 MB (working set 1620 MB) | decodes 2 running, 190 MB | proxies 3 / 2048 MB held 310 MB |
 //! tiles 805 = 215 MB | warm 4 = 62 MB | collection queue 0 (0 dropped) | thumb queue 120 | render pending 0 | images 805 rows 805 | ui +0.2s`
+//!
+//! Every full-size render (a viewer zoom-detail frame, a full-resolution scope frame, #160) also writes
+//! one line when it ends: `[frame] scope full-res done: 8192x5464 (44.8 MP), decode 1600 ms, eval 800 ms | peak 3000 MB`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -54,6 +57,54 @@ pub struct Process {
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PUBLISHED: Mutex<Option<(Instant, Stats)>> = Mutex::new(None);
+/// The `mem.log` path while the diagnostic runs (for [`log_frame`]).
+static LOG: OnceLock<PathBuf> = OnceLock::new();
+
+/// One line per full-size render (pure; tested): `kind` ("viewer detail", "scope full-res"), the
+/// picture size, decode and eval time, how it ended, and the peak memory of the process so far.
+pub fn frame_line(kind: &str, size: Option<(u32, u32)>, decode: Duration, eval: Duration, outcome: &str, peak: Option<u64>) -> String {
+    let size = size.map_or_else(|| "size n/a".to_owned(), |(w, h)| format!("{w}x{h} ({:.1} MP)", f64::from(w) * f64::from(h) / 1e6));
+    let peak = peak.map_or_else(|| "peak n/a".to_owned(), |p| format!("peak {} MB", mb(p)));
+    format!("[frame] {kind} {outcome}: {size}, decode {} ms, eval {} ms | {peak}", decode.as_millis(), eval.as_millis())
+}
+
+/// `RAWGRAPH_DEBUG_MEM`: logs one full-size render (viewer zoom detail, scope frame) to stderr and
+/// `mem.log`; does nothing while the diagnostic is off. Any thread.
+pub fn log_frame(kind: &str, size: Option<(u32, u32)>, decode: Duration, eval: Duration, outcome: &str) {
+    if !active() {
+        return;
+    }
+    let line = frame_line(kind, size, decode, eval, outcome, peak_memory());
+    eprintln!("{line}");
+    if let Some(log) = LOG.get() {
+        append(log, &line);
+    }
+}
+
+/// Peak working set of this process in bytes.
+#[cfg(windows)]
+pub fn peak_memory() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut counters = PROCESS_MEMORY_COUNTERS { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    // SAFETY: `counters` is a properly sized PROCESS_MEMORY_COUNTERS and `cb` says how large it is; the
+    // pseudo handle of the own process needs no closing.
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, counters.cb) };
+    (ok != 0).then_some(counters.PeakWorkingSetSize as u64)
+}
+
+/// Peak resident memory of this process (`VmHWM` in `/proc/self/status`).
+#[cfg(target_os = "linux")]
+pub fn peak_memory() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb: u64 = text.lines().find_map(|l| l.strip_prefix("VmHWM:"))?.split_whitespace().next()?.parse().ok()?;
+    kb.checked_mul(1024)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn peak_memory() -> Option<u64> {
+    None
+}
 
 /// True when the diagnostic runs (the UI timer then calls [`publish`]).
 pub fn active() -> bool {
@@ -161,6 +212,7 @@ pub fn start(log: PathBuf) {
         return;
     }
     ACTIVE.store(true, Ordering::Relaxed);
+    let _ = LOG.set(log.clone());
     static STARTED: OnceLock<Instant> = OnceLock::new();
     let began = *STARTED.get_or_init(Instant::now);
     let header = format!("RAWGRAPH_DEBUG_MEM is on: one line every {} s, also appended to {}", EVERY.as_secs(), log.display());
@@ -197,6 +249,14 @@ mod tests {
             line,
             "[mem 12.0s] private 1834 MB (working set 1620 MB) | decodes 2 running, 190 MB | proxies 3 / 2048 MB held 310 MB | tiles 805 = 215 MB | warm 4 = 62 MB | collection queue 1 (7 dropped) | thumb queue 120 | render pending 1 | images 805 rows 0 | ui +0.2s"
         );
+    }
+
+    #[test]
+    fn a_frame_line_names_kind_size_times_and_peak() {
+        let line = frame_line("scope full-res", Some((8192, 5464)), Duration::from_millis(1600), Duration::from_millis(800), "done", Some(3000 << 20));
+        assert_eq!(line, "[frame] scope full-res done: 8192x5464 (44.8 MP), decode 1600 ms, eval 800 ms | peak 3000 MB");
+        let none = frame_line("viewer detail", None, Duration::ZERO, Duration::from_millis(5), "preempted", None);
+        assert_eq!(none, "[frame] viewer detail preempted: size n/a, decode 0 ms, eval 5 ms | peak n/a");
     }
 
     #[test]

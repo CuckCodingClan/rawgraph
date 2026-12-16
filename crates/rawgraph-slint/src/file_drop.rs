@@ -86,6 +86,10 @@ pub fn install(ui: &MainWindow, ctx: &Shared) {
     let weak = ui.as_weak();
     let ctx = Rc::downgrade(ctx);
     ui.window().on_winit_window_event(move |window, event| {
+        // Any press, drag, wheel or key makes a running full-resolution scope frame give way (#160).
+        if let Some(input) = crate::scope_frame::input_of(event) {
+            crate::scope_frame::note_input(input);
+        }
         let Some(ui) = weak.upgrade() else { return EventResult::Propagate };
         let mut state = pending.borrow_mut();
         match event {

@@ -70,6 +70,7 @@ See the [RawGraph design rules](../README.md#design-rule-dimensions-and-position
 - [ ] Profile Rust hot paths and enforce performance/regression budgets for import, preview, scopes, graph evaluation, batches, memory, and export.
 - [ ] Add project recovery, crash handling, accessibility, keyboard workflows, packaging, privacy/licensing review, and documentation.
 - [ ] Test representative photo batches and Resolve-like single-/dual-monitor layouts, optional third-/fourth-screen clean feed/scopes, and display reconnect behavior on supported systems before release.
+- [ ] Grading panel support (#162): DaVinci Resolve Mini Panel first (trackballs and rings for Lift / Gamma / Gain, knobs for the selected node's parameters, soft keys and both screens for node and parameter names). No official SDK and no public description of the Mini Panel's USB protocol (the Micro Color Panel's is public); starts with USB captures of the panel driven by Resolve.
 
 ## Structure
 

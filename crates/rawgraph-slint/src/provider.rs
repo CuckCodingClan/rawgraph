@@ -116,11 +116,18 @@ pub struct SizedProvider<'a> {
     base: &'a Provider,
     size: u32,
     source: Mutex<Option<(ImageId, u64, Arc<ImageBuf>)>>,
+    /// Time spent decoding files so far, in microseconds (diagnostics: decode vs graph eval).
+    decode_us: AtomicU64,
 }
 
 impl<'a> SizedProvider<'a> {
     pub fn new(base: &'a Provider, size: u32) -> Self {
-        Self { base, size, source: Mutex::new(None) }
+        Self { base, size, source: Mutex::new(None), decode_us: AtomicU64::new(0) }
+    }
+
+    /// Total time this source spent decoding files (a cached picture costs nothing).
+    pub fn decode_time(&self) -> std::time::Duration {
+        std::time::Duration::from_micros(self.decode_us.load(Ordering::Relaxed))
     }
 }
 
@@ -134,7 +141,10 @@ impl ImageProvider for SizedProvider<'_> {
         }
         *source = None;
         let (path, generation) = self.base.path_and_generation(id).ok_or_else(|| format!("image {} is not part of the project", id.0))?;
-        let loaded = self.base.decode(id, &path, generation, self.size)?;
+        let started = std::time::Instant::now();
+        let loaded = self.base.decode(id, &path, generation, self.size);
+        self.decode_us.fetch_add(started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64, Ordering::Relaxed);
+        let loaded = loaded?;
         self.base.note_full_size(id, generation, loaded.full_size);
         self.base.note_decoded_size(id, generation, self.size, (loaded.image.width(), loaded.image.height()));
         let image = Arc::new(loaded.image);

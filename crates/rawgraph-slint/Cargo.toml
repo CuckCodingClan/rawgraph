@@ -33,6 +33,8 @@ rawgraph-vcam = { path = "../rawgraph-vcam" }
 # Same codec and features as rawgraph-io (JPEG thumbnails of the shared disk cache).
 arboard = { version = "3", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+# The small low-priority pool the full-resolution scope frames run in (`scope_frame`, #160).
+rayon.workspace = true
 slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "renderer-femtovg-wgpu", "unstable-wgpu-30", "unstable-winit-030", "compat-1-2", "raw-window-handle-06"] }
 
 # The very wgpu rawgraph-gpu and Slint (wgpu 30) share: one crate in the lock file, so the
