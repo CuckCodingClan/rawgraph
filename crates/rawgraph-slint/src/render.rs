@@ -137,7 +137,7 @@ pub fn take_dumped() -> Option<Dumped> {
 fn dump_frame(result: &Result<(Frame, Path), String>, viewer: Option<&GpuViewer>, path: &std::path::Path) -> Result<Path, String> {
     let (frame, took) = result.as_ref().map_err(Clone::clone)?;
     let (width, height, pixels) = match frame {
-        Frame::Cpu { width, height, rgba, .. } => (*width, *height, rgba.clone()),
+        Frame::Cpu { width, height, pixels, .. } => (*width, *height, pixels.as_bytes().to_vec()),
         Frame::Gpu { width, height, .. } => (*width, *height, viewer.ok_or("no GPU viewer")?.read_last().map_err(|e| e.to_string())?),
     };
     std::fs::write(path, crate::shot::encode_png(width, height, &pixels)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -204,6 +204,15 @@ pub(crate) fn secondary_pixels(profile: Option<&DisplayProfile>, rgba: &[u8]) ->
         p.convert_srgb8(&mut pixels);
         pixels
     })
+}
+
+/// RGBA8 pixels as a Slint pixel buffer, built on the render worker: the UI thread then only wraps it
+/// in an `Image` (no copy). A 10240 px zoom-detail frame is ~270 MB; copying it on the UI thread
+/// (`clone_from_slice` in the delivery closure) stalled input for a noticeable moment (#160).
+type Pixels = SharedPixelBuffer<Rgba8Pixel>;
+
+fn pixel_buffer(rgba: &[u8], width: u32, height: u32) -> Pixels {
+    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba, width, height)
 }
 
 pub struct Request {
@@ -505,7 +514,8 @@ impl GpuGate {
 enum Frame {
     /// A texture rendered on the GPU (`Send`; the `Image` is built on the UI thread).
     Gpu { texture: wgpu::Texture, secondary: Option<wgpu::Texture>, width: u32, height: u32 },
-    Cpu { width: u32, height: u32, rgba: Vec<u8>, secondary: Option<Vec<u8>>, note: Option<String>, codec: Option<String> },
+    /// A picture made on the CPU, already in Slint pixel buffers (built on the worker, see [`pixel_buffer`]).
+    Cpu { width: u32, height: u32, pixels: Pixels, secondary: Option<Pixels>, note: Option<String>, codec: Option<String> },
 }
 
 /// What a viewed Export node shows: the picture after the export's codec.
@@ -617,9 +627,10 @@ impl Worker {
         // Scopes: this whole-picture frame keeps them live unless they hold the full-resolution frame of this view.
         let edge = crate::scope_frame::edge_of(provider, req.image);
         crate::scope_frame::submit_live(&req.scope, width.max(height), edge, || Some((display, 1)));
-        let secondary = secondary_pixels(secondary, &rgba);
+        let secondary = secondary_pixels(secondary, &rgba).map(|px| pixel_buffer(&px, width, height));
         profile.convert_srgb8(&mut rgba);
-        Ok(Frame::Cpu { width, height, rgba, secondary, note, codec })
+        let pixels = pixel_buffer(&rgba, width, height);
+        Ok(Frame::Cpu { width, height, pixels, secondary, note, codec })
     }
 
     fn render_gpu(&mut self, req: &Request, provider: &dyn ImageProvider, profile: &DisplayProfile, secondary: Option<&DisplayProfile>) -> GpuOutcome {
@@ -785,6 +796,8 @@ impl Renderer {
                             let feed = secondary_pixels(secondary.as_ref(), &rgba);
                             profile.convert_srgb8(&mut rgba);
                             let (w, h) = (img.width(), img.height());
+                            let (feed, pixels) = (feed.map(|px| pixel_buffer(&px, w, h)), pixel_buffer(&rgba, w, h));
+                            drop(rgba);
                             let (target, key, generation, stages) = (wanted.clone(), (req.node, req.image, req.detail), req.generation, stage_shown.clone());
                             let _ = ui.upgrade_in_event_loop(move |ui| {
                                 let same = *target.lock().unwrap_or_else(PoisonError::into_inner) == Some(key);
@@ -792,10 +805,10 @@ impl Renderer {
                                 if accept_stage(*shown, generation, 1, same) {
                                     *shown = (generation, 1);
                                     if let Some(pixels) = feed {
-                                        let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, w, h));
+                                        let image = Image::from_rgba8(pixels);
                                         SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } });
                                     }
-                                    ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)));
+                                    ui.set_photo(Image::from_rgba8(pixels));
                                     crate::workspaces::mirror_viewer_now();
                                     crate::viewer::preview_shown(&ui);
                                     observe(|| Observed::Preview { image: key.1 });
@@ -840,7 +853,7 @@ impl Renderer {
                     let took = result.as_ref().ok().map(|(_, p)| *p);
                     // The mask overlay is best effort: a mask that cannot be computed shows nothing.
                     let overlay = match (&result, req.overlay) {
-                        (Ok(_), Some(port)) => mask_pixels(&mut worker.eval, &req, port, source),
+                        (Ok(_), Some(port)) => mask_pixels(&mut worker.eval, &req, port, source).map(|(w, h, px)| pixel_buffer(&px, w, h)),
                         _ => None,
                     };
                     if drop_after_render(req.cancel.is_cancelled(), &result) { continue; }
@@ -865,7 +878,7 @@ impl Renderer {
                             if !accept_stage(*shown, generation, 2, same) { return; }
                             *shown = (generation, 2);
                             crate::viewer::frame_shown(&ui);
-                            ui.set_mask_overlay(overlay.map_or_else(Image::default, |(w, h, px)| Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h))));
+                            ui.set_mask_overlay(overlay.map_or_else(Image::default, Image::from_rgba8));
                             crate::workspaces::mirror_viewer_now();
                         }
                         // A frame replaces an earlier render error, but never another message ("Saved", scan summaries).
@@ -891,12 +904,13 @@ impl Renderer {
                                 }
                                 Err(e) => ui.set_status(format!("GPU texture rejected by Slint: {e}").into()),
                             },
-                            Ok((Frame::Cpu { width, height, rgba, secondary, note, codec }, path)) => {
+                            Ok((Frame::Cpu { width, height, pixels, secondary, note, codec }, path)) => {
+                                // The pixel buffers were built on the worker: wrapping them here copies nothing.
                                 if let Some(pixels) = secondary {
-                                    let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, width, height));
+                                    let image = Image::from_rgba8(pixels);
                                     SECONDARY_SINK.with(|sink| { if let Some(sink) = sink.borrow().as_ref() { sink(image); } });
                                 }
-                                ui.set_photo(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height)));
+                                ui.set_photo(Image::from_rgba8(pixels));
                                 crate::workspaces::mirror_viewer_now();
                                 crate::capture::note_view();
                                 crate::statusbar::frame_done(&ui, width, height, path, ms, note.as_deref(), codec.as_deref());
