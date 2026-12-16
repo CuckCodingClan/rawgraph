@@ -93,7 +93,7 @@ pub static GROUPS: &[Group] = &[
             ("Ctrl+Shift+K", "Scopes window on / off"),
             ("Ctrl+Alt+1 ... 5", "Workspace presets: Single, Dual, Dual + Scopes, + Clean Feed, Clean Feed only"),
             ("Esc", "Close Settings, Shortcuts or the project library"),
-            ("Top bar buttons", "Show or hide Gallery, Controls, Metadata, Scopes and Timeline; the last one opens the clean feed"),
+            ("Top bar buttons", "Show or hide Gallery, Controls, Metadata, Scopes and Stats; the last one opens the clean feed"),
             ("F, double-click, Esc (clean feed)", "Fullscreen on / off, close the clean feed"),
             ("Top menu", "RawGraph, File, Edit, Graph, View, Library; shortcuts are shown next to the items; once one is open, pointing at another title switches to it; Left / Right / Up / Down / Enter / Esc work too"),
         ],

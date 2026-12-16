@@ -271,7 +271,7 @@ mod tests {
             .and_then(|n| n.trim().parse().ok())
             .expect("threshold like `root.width >= 1400px;`");
         assert!((1200.0..=1500.0).contains(&px), "threshold {px} px");
-        for name in ["Gallery", "Controls", "Metadata", "Scopes", "Timeline"] {
+        for name in ["Gallery", "Controls", "Metadata", "Scopes", "Stats"] {
             let line = src.lines().find(|l| l.contains(&format!("tip: \"{name}\";"))).unwrap_or_else(|| panic!("{name} toggle"));
             assert!(line.contains("labelled: root.toggle-labels;"), "{name} follows the width rule");
         }
