@@ -692,12 +692,28 @@ impl Session {
     }
 }
 
-/// The chart options in effect: the user's own, or (filter mode on axis `filter`) that axis with stacked bars,
-/// no breakdown and the Auto bin. The user's options themselves are not touched.
-pub fn effective(user: crate::ui_prefs::ViewOptions, filter: Option<XAxis>) -> crate::ui_prefs::ViewOptions {
-    match filter {
-        Some(x) => crate::ui_prefs::ViewOptions { x, z: crate::timeline::ZAxis::None, style: crate::timeline::Style::Stacked, bin: 0, ..user },
-        None => user,
+/// The view of the Stats panel that shows a filter key (#161): the capture time = the Timeline view (0), value
+/// and option keys = the Scatter view (1, as a histogram: X = the key, Y = Images); keys edited in the Controls
+/// only: none.
+pub fn view_index(v: FilterView) -> Option<usize> {
+    match v {
+        FilterView::Axis(XAxis::Time) => Some(0),
+        FilterView::Axis(_) | FilterView::Choices(_) => Some(1),
+        FilterView::Controls => None,
+    }
+}
+
+/// The options in effect while filter mode draws key view `view`: that view is shown (temporarily, if the user
+/// has it off) with the filter's own axis, stacked bars, no breakdown and automatic bins; the other view keeps the
+/// user's options. The user's options themselves are not touched.
+pub fn effective(user: crate::ui_prefs::ViewOptions, view: FilterView) -> crate::ui_prefs::ViewOptions {
+    use crate::timeline::{ScatterY, Style, ZAxis};
+    use crate::ui_prefs::ViewOptions;
+    match view {
+        FilterView::Axis(XAxis::Time) => ViewOptions { timeline: true, tz: ZAxis::None, style: Style::Stacked, bin: 0, ..user },
+        FilterView::Axis(x) => ViewOptions { scatter: true, x, y: ScatterY::Images, sz: ZAxis::None, ..user },
+        FilterView::Choices(_) => ViewOptions { scatter: true, ..user },
+        FilterView::Controls => user,
     }
 }
 

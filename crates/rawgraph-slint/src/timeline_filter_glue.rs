@@ -14,7 +14,7 @@ use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::source_controls::ranges_logic;
 use crate::timeline::{self, GapMap, Timeline, XAxis};
 use crate::timeline_filter::{self as tf, Bounds, FilterView, Grab, PlotMap, Session, Slot, SnapCtx};
-use crate::{ControlsState, Ctx, MainWindow, Shared, TimelineState, TmBand, TmCell, TmKey, TmTick};
+use crate::{ControlsState, Ctx, MainWindow, Shared, TimelineState, TmBand, TmBubble, TmCell, TmChart, TmGap, TmKey, TmTick};
 
 /// A drag on the plot in progress.
 struct Drag {
@@ -136,10 +136,11 @@ fn set_selected(ui: &MainWindow, sel: Option<usize>) {
     push_selected(ui, sel);
 }
 
-/// Leaves the chart in its normal state (no chip, no bands).
+/// Leaves the charts in their normal state (no chip, no bands).
 fn set_off(g: &TimelineState<'_>) {
-    if g.get_filter_mode() || !g.get_fm_chip().is_empty() {
+    if g.get_filter_mode() || !g.get_fm_chip().is_empty() || g.get_fm_view() >= 0 {
         g.set_filter_mode(false);
+        g.set_fm_view(-1);
         g.set_fm_editable(false);
         g.set_fm_choices(false);
         g.set_fm_chip(SharedString::default());
@@ -179,6 +180,8 @@ pub fn begin(ui: &MainWindow, c: &Ctx) -> Option<Active> {
     let view = tf::view_of(measure);
     crate::timeline_glue::filter_mode_changed(view != FilterView::Controls, changed);
     g.set_filter_mode(!matches!(view, FilterView::Controls));
+    // The view that shows the key (#161): capture time = Timeline, values and options = Scatter.
+    g.set_fm_view(tf::view_index(view).map_or(-1, |v| v as i32));
     g.set_fm_editable(matches!(view, FilterView::Axis(_)));
     g.set_fm_choices(matches!(view, FilterView::Choices(_)));
     let chip = match view {
@@ -264,8 +267,8 @@ pub fn show_axis(g: &TimelineState<'_>, a: &Active, x: XAxis, tl: &Timeline, map
 }
 
 /// Choice keys: one bar per option (coloured by the range holding it, grey when none does), the option names as
-/// ticks, the ranges as legend keys. Returns the hover text per bar.
-pub fn show_choices(g: &TimelineState<'_>, a: &Active, options: &[&str]) -> Vec<String> {
+/// ticks, the ranges as legend keys, drawn in the Scatter view. Returns the chart and the hover text per bar.
+pub fn show_choices(g: &TimelineState<'_>, a: &Active, options: &[&str]) -> (TmChart, Vec<String>) {
     let n = options.len().max(1);
     let values: Vec<Option<usize>> = a.caps.iter().map(|c| match c.key_value(a.measure) {
         Some(KeyValue::Choice(i)) => Some(i),
@@ -287,19 +290,6 @@ pub fn show_choices(g: &TimelineState<'_>, a: &Active, options: &[&str]) -> Vec<
             z: b.range.map_or(unmatched, |r| r as i32),
         })
         .collect();
-    g.set_cells(ModelRc::new(VecModel::from(cells)));
-    g.set_overview_cells(ModelRc::new(VecModel::from(Vec::<TmCell>::new())));
-    g.set_overview_a(0.0);
-    g.set_overview_b(1.0);
-    g.set_gaps(ModelRc::new(VecModel::from(Vec::<crate::TmGap>::new())));
-    g.set_bubbles(ModelRc::new(VecModel::from(Vec::<crate::TmBubble>::new())));
-    g.set_y_grid(ModelRc::new(VecModel::from(Vec::<TmTick>::new())));
-    g.set_marker(-1.0);
-    g.set_marker_y(-1.0);
-    g.set_edges(ModelRc::new(VecModel::from((0..=n).map(|i| i as f32 / n as f32).collect::<Vec<_>>())));
-    g.set_bins(n as i32);
-    g.set_ticks(ModelRc::new(VecModel::from(options.iter().enumerate().map(|(i, o)| TmTick { frac: (i as f32 + 0.5) / n as f32, text: (*o).into() }).collect::<Vec<_>>())));
-    g.set_y_ticks(ModelRc::new(VecModel::from(yt.iter().map(|v| TmTick { frac: *v as f32 / top, text: v.to_string().into() }).collect::<Vec<_>>())));
     let counts = tf::counts(&a.slots, a.ranges.len());
     let labels: Vec<String> = a.ranges.iter().enumerate().map(|(i, r)| tf::range_label(i, r)).collect();
     let keys: Vec<TmKey> = labels
@@ -310,20 +300,40 @@ pub fn show_choices(g: &TimelineState<'_>, a: &Active, options: &[&str]) -> Vec<
         .enumerate()
         .map(|(i, (l, c))| TmKey { label: l.into(), z: i as i32, count: c as i32, visible: true })
         .collect();
-    g.set_keys(ModelRc::new(VecModel::from(keys)));
     g.set_fm_colours(key_colours(a.ranges.len()));
     g.set_fm_bands(ModelRc::new(VecModel::from(Vec::<TmBand>::new())));
-    g.set_scale_text(SharedString::default());
     let sel = ST.with(|st| st.borrow().selected);
     let target = sel.and_then(|i| labels.get(i)).map_or_else(|| "a new range".to_owned(), |l| l.clone());
     let without = if counts.excluded > 0 { format!(" ({} without a value, excluded)", counts.excluded) } else { String::new() };
-    g.set_note(format!("{} images{without} \u{b7} click a bar to add it to {target} (click again to remove)", a.ids.len()).into());
-    bars.iter()
+    let note = format!("{} images{without} \u{b7} click a bar to add it to {target} (click again to remove)", a.ids.len());
+    let model = |v: Vec<TmTick>| ModelRc::new(VecModel::from(v));
+    let chart = TmChart {
+        cells: ModelRc::new(VecModel::from(cells)),
+        keys: ModelRc::new(VecModel::from(keys)),
+        ticks: model(options.iter().enumerate().map(|(i, o)| TmTick { frac: (i as f32 + 0.5) / n as f32, text: (*o).into() }).collect()),
+        y_ticks: model(yt.iter().map(|v| TmTick { frac: *v as f32 / top, text: v.to_string().into() }).collect()),
+        edges: ModelRc::new(VecModel::from((0..=n).map(|i| i as f32 / n as f32).collect::<Vec<_>>())),
+        gaps: ModelRc::new(VecModel::from(Vec::<TmGap>::new())),
+        bubbles: ModelRc::new(VecModel::from(Vec::<TmBubble>::new())),
+        has_marker: false,
+        marker: 0.0,
+        has_marker_y: false,
+        marker_y: 0.0,
+        marker_label: SharedString::default(),
+        note: note.into(),
+        scale_text: SharedString::default(),
+        bins: n as i32,
+        bubble_mode: false,
+        lanes: false,
+    };
+    let hover = bars
+        .iter()
         .map(|b| {
             let owner = b.range.and_then(|r| labels.get(r)).map_or("Unmatched", String::as_str);
             format!("{}: {} image{} \u{b7} {owner}", options.get(b.option).copied().unwrap_or(""), b.count, if b.count == 1 { "" } else { "s" })
         })
-        .collect()
+        .collect();
+    (chart, hover)
 }
 
 // ------------------------------------------------------------------------------ editing

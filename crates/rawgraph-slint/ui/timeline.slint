@@ -1,8 +1,14 @@
 import { Theme } from "types.slint";
 import { RgIcon, Icons, PanelHeader } from "widgets.slint";
 
-// Timeline panel (bottom strip): histogram of the gallery's images over capture time or a numeric property,
-// with a breakdown (z). Pure view: src/timeline.rs computes the bins, src/timeline_glue.rs pushes them here.
+// Stats panel (bottom strip, #161; formerly the Timeline panel). Two views, each switched on and off in the header
+// (at least one is on; both on = side by side):
+// * Timeline (view 0): images over capture time (X is always the time), Breakdown (Z), Stacked / Lanes, time bins,
+//   gap compression and the overview strip.
+// * Scatter (view 1): X against Y (bubbles), or Y = Images (a histogram of X with automatic bins), coloured by a
+//   breakdown.
+// Pure view: src/timeline.rs computes the charts, src/timeline_glue.rs pushes them here. The global keeps the
+// stored names (TimelineState, layout key "timeline") so saved layouts and preferences still load.
 // A cell is a rectangle in fractions (0..1) of the plot area; z is the breakdown key (colour).
 export struct TmCell { x: float, y: float, w: float, h: float, z: int }
 export struct TmKey { label: string, z: int, count: int, visible: bool }
@@ -15,36 +21,67 @@ export struct TmBubble { x: float, y: float, r: float, z: int }
 // Metadata Filter mode: one coloured band of a range over the plot (fractions of the width), the range's index,
 // whether each bound lies inside the plot (it then has a drag handle), "Name · count" and the range colour.
 export struct TmBand { x0: float, x1: float, range: int, lo-edge: bool, hi-edge: bool, label: string, colour: color }
+// Everything one view draws. `y-ticks`: horizontal grid lines with labels in the left gutter (frac 0 = bottom; image
+// counts for bars, values for bubbles). `marker` / `marker-y`: the current image (fractions; y from the top).
+// `bubble-mode`: bubbles instead of bars. `lanes`: one lane per key (Timeline view, Lanes).
+export struct TmChart {
+    cells: [TmCell],
+    keys: [TmKey],
+    ticks: [TmTick],
+    y-ticks: [TmTick],
+    edges: [float],
+    gaps: [TmGap],
+    bubbles: [TmBubble],
+    has-marker: bool,
+    marker: float,
+    has-marker-y: bool,
+    marker-y: float,
+    marker-label: string,
+    note: string,
+    scale-text: string,
+    bins: int,
+    bubble-mode: bool,
+    lanes: bool,
+}
 
 export global TimelineState {
+    // The two views as shown (the user's choice, plus a view Metadata Filter mode needs for now).
+    in property <bool> tl-visible: true;
+    in property <bool> sc-visible: false;
+    // Header toggles: view 0 Timeline, 1 Scatter. Rust keeps at least one on.
+    callback toggle-view(int);
+    in property <TmChart> tl;
+    in property <TmChart> sc;
+
+    // Scatter X / Y pickers: X rows (x-names / x-headers), Y rows = "Images" then the X rows (y-names / y-headers).
     in property <[string]> x-names;
-    // Same length as x-names: true = section header (not selectable). x-index counts menu rows.
     in property <[bool]> x-headers;
-    // Scatter style: the Y axis, a row of the same menu as X (x-names / x-headers).
+    in property <[string]> y-names;
+    in property <[bool]> y-headers;
+    in-out property <int> x-index: 1;
     in-out property <int> y-index: 0;
+    callback set-x(int);
     callback set-y(int);
+    // Breakdown pickers: the Timeline's (z-index) and the Scatter's colour (sz-index); same rows.
     in property <[string]> z-names;
-    // Same length as z-names: true = section header (not selectable).
     in property <[bool]> z-headers;
+    in-out property <int> z-index: 0;
+    in-out property <int> sz-index: 0;
+    callback set-z(int);
+    callback set-sz(int);
+    // Timeline view: time bins and the Stacked / Lanes switch.
     in property <[string]> bin-names;
     in-out property <int> bin-index: 0;
     callback set-bin(int);
-    in property <[string]> style-names: ["Stacked", "Lanes", "Scatter"];
-    in-out property <int> x-index: 0;
-    in-out property <int> z-index: 0;
+    in property <[string]> style-names: ["Stacked", "Lanes"];
     in-out property <int> style: 0;
-    in property <[TmCell]> cells;
+    callback set-style(int);
+
+    // Timeline view: overview strip (whole collection) and the visible window.
     in property <[TmCell]> overview-cells;
     in property <float> overview-a: 0;
     in property <float> overview-b: 1;
     callback overview-drag(int, float, float);
-    in property <[TmKey]> keys;
-    in property <float> marker: -1;
-    in property <string> marker-label;
-    in property <[TmTick]> y-ticks;
-    in property <[TmTick]> ticks;
-    in property <[float]> edges;
-    in property <[TmGap]> gaps;
     // "Gap compression" starts off (#147); the Rust side restores the remembered value at start-up (src/ui_prefs_glue.rs).
     in-out property <bool> compress: false;
     // Gap threshold in seconds (1 s .. 7 d): only empty stretches longer than this are compressed (while `compress`
@@ -56,57 +93,44 @@ export global TimelineState {
     callback threshold-typed(string);
     // Drag / wheel on the threshold box: rungs up (positive) or down on the ladder.
     callback threshold-step(int);
-    callback toggle-series(int);
-    callback zoom(float, float);
-    callback pan(float);
-    callback fit();
-    callback hit(float) -> int;
-    // Number of bins across the plot (the same as src/timeline_glue.rs BINS).
-    in property <int> bins: 80;
-    // Footer: note ("3 of 40 images have no ISO"), scale hint, hover line, active range filter.
-    in property <string> note;
-    in property <string> scale-text;
-    in property <string> hover-text;
-    in property <string> filter-text;
-    // Dragged range in bins (-1 = none), kept while the gallery is filtered to it.
-    in-out property <int> sel-a: -1;
-    in-out property <int> sel-b: -1;
-    // Lanes only: dragged range of lanes as breakdown keys (index into `keys`, key 0 = bottom lane; -1 = none,
-    // i.e. the whole plot height).
-    in-out property <int> sel-lane-a: -1;
-    in-out property <int> sel-lane-b: -1;
-    callback opened();
-    callback resized(float);
-    callback set-x(int);
-    callback set-z(int);
-    callback set-style(int);
-    callback hover(int);
-    callback range(int, int);
-    // Lanes box: bins (lo, hi) and keys (lo, hi); filters the gallery to the images inside it.
-    callback box-select(int, int, int, int);
-    callback bin-click(int);
-    callback clear();
-    // Scatter style (index 2): bubbles, horizontal grid / Y labels (frac 0 = bottom), the current image's Y
-    // (fraction from the top, -1 = none), the bubble under the pointer (-1 = none).
-    in property <[TmBubble]> bubbles;
-    in property <[TmTick]> y-grid;
-    in property <float> marker-y: -1;
-    in-out property <int> hover-bubble: -1;
-    // True while the gallery is filtered to a dragged Scatter box (the box stays drawn).
-    in-out property <bool> scatter-box: false;
-    // Pointer in plot pixels (y from the top) and the plot size: Rust finds the bubble under it.
-    callback scatter-hover(float, float, float, float);
-    // Press and release point (fractions of the plot, y from the top) and the plot size in pixels: a click picks
-    // the bubble under it, a drag every image inside the box.
-    callback scatter-select(float, float, float, float, float, float);
-    // Plot height in pixels (bubble sizes, Scatter grid).
-    callback resized-height(float);
 
-    // Metadata Filter mode (src/timeline_filter_glue.rs): while a Metadata Filter is selected the chart shows the
-    // filter's input over the filter's key; `fm-chip` is the header chip ("Metadata Filter: ISO"; also set, with
+    // Per view (first argument: 0 Timeline, 1 Scatter).
+    callback toggle-series(int, int);
+    callback zoom(int, float, float);
+    callback pan(int, float);
+    callback fit(int);
+    callback hit(int, float) -> int;
+    callback hover(int, int);
+    callback range(int, int, int);
+    // Timeline view in Lanes: bins (lo, hi) and keys (lo, hi); filters the gallery to the images inside the box.
+    callback box-select(int, int, int, int);
+    // Plot size in pixels of a view (bin sizes, bubble sizes).
+    callback resized(int, float, float);
+    callback opened();
+    callback clear();
+    // Scatter bubbles: pointer in plot pixels (y from the top) and the plot size; press and release (fractions of
+    // the plot, y from the top) and the plot size: a click picks the bubble under it, a drag every image in the box.
+    callback scatter-hover(float, float, float, float);
+    callback scatter-select(float, float, float, float, float, float);
+
+    // The hover line (bin or bubble under the pointer) and the view it belongs to; the bubble under the pointer.
+    in-out property <string> hover-text;
+    in-out property <int> hover-view: -1;
+    in-out property <int> hover-bubble: -1;
+    // The active range filter as chip text ("Scatter: 12 images, X: ISO 200 – 400 · Y: 1/250 – 1/60").
+    in property <string> filter-text;
+    // The view whose drag marks (range, lanes box, Scatter box) are valid; every `mark-epoch` change a view whose
+    // marks are no longer valid drops them (filter cleared, zoomed, the other view filtered).
+    in property <int> marks-view: -1;
+    in property <int> mark-epoch: 0;
+
+    // Metadata Filter mode (src/timeline_filter_glue.rs): while a Metadata Filter is selected, the view that can
+    // show its key (`fm-view`: capture time = Timeline, values and options = Scatter with Y = Images) shows the
+    // filter's input over the key; `fm-chip` is the header chip ("Metadata Filter: ISO"; also set, with
     // `filter-mode` false, for keys edited in the Controls only). `fm-editable`: the plot edits ranges (axis keys);
     // `fm-choices`: one bar per option, a click toggles it into the selected range.
     in property <bool> filter-mode: false;
+    in property <int> fm-view: -1;
     in property <bool> fm-editable: false;
     in property <bool> fm-choices: false;
     in property <string> fm-chip;
@@ -116,7 +140,7 @@ export global TimelineState {
     // Range names (for the Rename box) and the selected range (-1 = none).
     in property <[string]> fm-names;
     in property <int> fm-selected: -1;
-    // The X on the chip: back to the normal Timeline.
+    // The X on the chip: back to the normal views.
     callback fm-leave();
     // Press / drag / release on the plot (fraction of the plot width; the press also gets the width in pixels).
     callback fm-press(float, float);
@@ -130,11 +154,6 @@ export global TimelineState {
     callback fm-select(int);
     callback fm-delete(int);
     callback fm-rename(int, string);
-
-    // The colour of key `i`: the range colours in filter mode, else the breakdown palette.
-    public pure function key-colour(i: int) -> color {
-        return filter-mode && i >= 0 && i < fm-colours.length ? fm-colours[i] : palette(i);
-    }
 
     public pure function palette(i: int) -> color {
         return i == 0 ? #5b8def
@@ -156,7 +175,7 @@ component TmPick inherits Rectangle {
     in property <int> current;
     callback picked(int);
     height: 22px;
-    preferred-width: 190px;
+    preferred-width: 170px;
     horizontal-stretch: 0;
     border-radius: Theme.radius-s;
     border-width: 1px;
@@ -200,7 +219,7 @@ component TmPick inherits Rectangle {
     }
 }
 
-// Z picker: like TmPick, but `headers[i]` marks a non-selectable section header; the list scrolls when long.
+// Grouped picker: like TmPick, but `headers[i]` marks a non-selectable section header; two columns.
 component TmGroupPick inherits Rectangle {
     in property <string> caption;
     in property <[string]> choices;
@@ -211,7 +230,7 @@ component TmGroupPick inherits Rectangle {
     callback picked(int);
     property <length> row-h: 22px;
     height: 22px;
-    preferred-width: 190px;
+    preferred-width: 170px;
     horizontal-stretch: 0;
     border-radius: Theme.radius-s;
     border-width: 1px;
@@ -234,15 +253,16 @@ component TmGroupPick inherits Rectangle {
     }
     gp-ta := TouchArea { clicked => { gp-pop.show(); } }
     // Same structure as TmPick (whose rows work): default close policy, rows are plain TouchAreas in layouts,
-    // no Flickable / wrapping TouchArea / explicit close() in the row handler (#109). The 30 rows are split into
-    // two columns so the menu fits without scrolling; column 2 starts at the "White balance" header (Z_MENU[16]).
+    // no Flickable / wrapping TouchArea / explicit close() in the row handler (#109). The rows are split into
+    // two columns so the menu fits without scrolling; column 2 starts at `split-at` (a section header).
     property <int> split: root.split-at;
+    property <int> rows: max(root.split, root.choices.length - root.split);
     property <length> col-w: 200px;
     gp-pop := PopupWindow {
         x: 0px;
-        y: -(root.split * root.row-h + 12px);
+        y: -(root.rows * root.row-h + 12px);
         width: 2 * root.col-w + 8px;
-        height: root.split * root.row-h + 8px;
+        height: root.rows * root.row-h + 8px;
         Rectangle {
             background: Theme.panel;
             border-width: 1px;
@@ -279,31 +299,56 @@ component TmGroupPick inherits Rectangle {
     }
 }
 
-export component TimelinePanel inherits Rectangle {
-    background: Theme.panel;
-    clip: true;
-    property <length> side: 38px;
+// A view toggle of the panel header ("Timeline", "Scatter"): accent while the view is shown.
+component TmViewToggle inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    horizontal-stretch: 0;
+    preferred-width: vt-label.preferred-width + 18px;
+    height: 22px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.on ? Theme.accent : Theme.line;
+    background: root.on ? Theme.accent.with-alpha(0.14) : vt-ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    vt-label := Text {
+        text: root.text;
+        color: root.on ? Theme.text : Theme.dim;
+        font-size: Theme.font-s;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    vt-ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// One chart (plot, axes, legend) of a view. `view`: 0 Timeline, 1 Scatter; `overview`: the navigator strip under
+// the axis (Timeline view).
+component TmPlot inherits Rectangle {
+    in property <int> view;
+    in property <TmChart> c;
+    in property <bool> overview;
+    // Left gutter: the Y labels ("1/1000", "f/5.6", "12800") sit right-aligned in it, centred on their grid line.
+    property <length> side: 50px;
+    property <length> right-pad: 14px;
     property <length> axis-h: 16px;
     property <length> foot-h: 22px;
-    property <length> plot-w: max(0px, root.width - 2 * root.side);
-    property <length> plot-h: max(0px, root.height - Theme.header-h - 6px - root.axis-h - root.foot-h - 30px);
-    property <bool> dragging: false;
-    // True while the threshold box is a text input.
-    property <bool> thr-editing: false;
-    property <int> hover-bin: -1;
-    property <int> lo-bin: min(TimelineState.sel-a, TimelineState.sel-b);
-    init => { TimelineState.resized(root.plot-w / 1px); TimelineState.resized-height(root.plot-h / 1px); TimelineState.opened(); }
-    changed plot-w => { TimelineState.resized(root.plot-w / 1px); }
-    changed plot-h => { TimelineState.resized-height(root.plot-h / 1px); }
-    property <int> hi-bin: max(TimelineState.sel-a, TimelineState.sel-b);
+    property <length> ov-h: root.overview ? 28px : 0px;
+    property <length> plot-w: max(0px, root.width - root.side - root.right-pad);
+    property <length> plot-h: max(0px, root.height - 6px - root.axis-h - root.ov-h - root.foot-h - 2px);
+    init => { TimelineState.resized(root.view, root.plot-w / 1px, root.plot-h / 1px); }
+    changed plot-w => { TimelineState.resized(root.view, root.plot-w / 1px, root.plot-h / 1px); }
+    changed plot-h => { TimelineState.resized(root.view, root.plot-w / 1px, root.plot-h / 1px); }
+
+    // Metadata Filter mode in this view: the plot edits the filter's ranges (a drag on empty space creates one,
+    // an edge resizes, the body moves; option bars toggle on click) instead of filtering the gallery.
+    property <bool> fm-here: TimelineState.fm-view == root.view && (TimelineState.fm-editable || TimelineState.fm-choices);
+    property <bool> fm-editable: TimelineState.fm-view == root.view && TimelineState.fm-editable;
+    property <bool> fm-colours-here: TimelineState.filter-mode && TimelineState.fm-view == root.view;
+    property <bool> bubbles: root.c.bubble-mode && !root.fm-here;
     // Lanes with more than one key: a drag selects a box (bins x lanes) instead of a bin range.
-    property <bool> box-mode: TimelineState.style == 1 && TimelineState.keys.length > 1 && !TimelineState.filter-mode;
-    // Scatter (bubble) style: X against the Y picker's axis. Metadata Filter mode always draws stacked bars.
-    property <bool> scatter: TimelineState.style == 2 && !TimelineState.filter-mode;
-    // Metadata Filter mode: the plot edits the filter's ranges (a drag on empty space creates one, an edge resizes,
-    // the body moves; option bars toggle on click) instead of filtering the gallery.
-    property <bool> fm-active: TimelineState.fm-editable || TimelineState.fm-choices;
-    property <bool> fm-editable: TimelineState.fm-editable;
+    property <bool> box-mode: root.c.lanes && root.c.keys.length > 1 && !root.fm-here;
     property <bool> fm-dragging: false;
     // Under the pointer: 0 empty, 1 a band edge, 2 a band body (sets the cursor).
     property <int> fm-hot: 0;
@@ -311,282 +356,77 @@ export component TimelinePanel inherits Rectangle {
     property <int> menu-range: -1;
     property <length> menu-x: 0px;
     property <int> rename-range: -1;
-    // Scatter drag box, fractions of the plot (y from the top).
+
+    // Drag marks, kept while the gallery is filtered to them (dropped on `mark-epoch` when no longer valid).
+    property <bool> dragging: false;
+    property <int> hover-bin: -1;
+    property <int> sel-a: -1;
+    property <int> sel-b: -1;
+    property <int> sel-lane-a: -1;
+    property <int> sel-lane-b: -1;
+    property <int> lo-bin: min(root.sel-a, root.sel-b);
+    property <int> hi-bin: max(root.sel-a, root.sel-b);
+    property <int> lo-key: min(root.sel-lane-a, root.sel-lane-b);
+    property <int> hi-key: max(root.sel-lane-a, root.sel-lane-b);
     property <float> box-x0: 0;
     property <float> box-y0: 0;
     property <float> box-x1: 0;
     property <float> box-y1: 0;
     property <bool> box-dragging: false;
-    property <int> lo-key: min(TimelineState.sel-lane-a, TimelineState.sel-lane-b);
-    property <int> hi-key: max(TimelineState.sel-lane-a, TimelineState.sel-lane-b);
+    property <bool> box-kept: false;
+    property <int> epoch: TimelineState.mark-epoch;
+    changed epoch => {
+        if (TimelineState.marks-view != root.view) {
+            root.sel-a = -1;
+            root.sel-b = -1;
+            root.sel-lane-a = -1;
+            root.sel-lane-b = -1;
+            root.box-kept = false;
+            root.box-dragging = false;
+            root.dragging = false;
+        }
+    }
 
-    Rectangle { y: 0px; height: 1px; background: Theme.line; }
-    PanelHeader {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        title: "Stats";
-        icon: Icons.timeline;
-        // Metadata Filter mode: what the chart shows, and an X back to the normal Timeline.
-        if TimelineState.fm-chip != "": Rectangle {
-            horizontal-stretch: 0;
-            preferred-width: fm-chip-text.preferred-width + (TimelineState.filter-mode ? 34px : 16px);
-            height: 22px;
-            border-radius: Theme.radius-s;
-            border-width: 1px;
-            border-color: TimelineState.filter-mode ? Theme.accent : Theme.line;
-            background: TimelineState.filter-mode ? Theme.accent.with-alpha(0.12) : transparent;
-            fm-chip-text := Text {
-                x: 8px;
-                text: TimelineState.fm-chip;
-                color: TimelineState.filter-mode ? Theme.text : Theme.dim;
-                font-size: Theme.font-s;
-                vertical-alignment: center;
-            }
-            if TimelineState.filter-mode: Rectangle {
-                x: parent.width - 22px;
-                y: 3px;
-                width: 16px;
-                height: 16px;
-                border-radius: Theme.radius-s;
-                background: fm-x-ta.has-hover ? Theme.hover : transparent;
-                accessible-role: button;
-                accessible-label: "Leave Metadata Filter mode";
-                RgIcon { source: Icons.close; width: 10px; height: 10px; x: 3px; y: 3px; tint: Theme.accent; }
-                fm-x-ta := TouchArea {
-                    clicked => { root.menu-range = -1; root.rename-range = -1; TimelineState.fm-leave(); }
-                }
-            }
-        }
-        if TimelineState.filter-text != "": Rectangle {
-            horizontal-stretch: 0;
-            preferred-width: chip-text.preferred-width + 30px;
-            height: 22px;
-            border-radius: Theme.radius-s;
-            border-width: 1px;
-            border-color: Theme.accent;
-            background: Theme.accent.with-alpha(0.12);
-            chip-text := Text { x: 8px; text: "Filter: " + TimelineState.filter-text; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; }
-            Text { x: parent.width - 18px; width: 14px; text: "×"; color: Theme.accent; font-size: Theme.font-l; vertical-alignment: center; horizontal-alignment: center; }
-            TouchArea { clicked => { TimelineState.clear(); } }
-        }
-        // Gap compression on/off: a pill switch (accent when on) with a tooltip saying what it does.
-        Rectangle {
-            horizontal-stretch: 0; width: gap-row.preferred-width + 12px; height: 22px;
-            border-radius: Theme.radius-s;
-            background: gap-toggle.has-hover ? Theme.hover : transparent;
-            gap-row := HorizontalLayout {
-                x: 6px;
-                spacing: 6px;
-                alignment: start;
-                Rectangle {
-                    y: (22px - 12px) / 2; width: 22px; height: 12px;
-                    border-radius: 6px;
-                    background: TimelineState.compress ? Theme.accent : Theme.line;
-                    Rectangle {
-                        x: TimelineState.compress ? parent.width - 11px : 1px;
-                        y: 1px; width: 10px; height: 10px; border-radius: 5px;
-                        background: Theme.text;
-                        animate x { duration: 120ms; }
-                    }
-                }
-                Text { text: "Gap compression"; color: TimelineState.compress ? Theme.text : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
-            }
-            gap-toggle := TouchArea { clicked => { TimelineState.compress = !TimelineState.compress; TimelineState.toggle-compress(); } }
-            if gap-toggle.has-hover: Rectangle {
-                x: 0px; y: parent.height + 4px;
-                width: gap-tip.preferred-width + 14px; height: gap-tip.preferred-height + 10px;
-                background: Theme.panel; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.line;
-                gap-tip := Text {
-                    x: 7px; y: 5px;
-                    text: "Gap compression: stretches without photos longer than the\nthreshold (box on the right) shrink to a hatched band that\nshows how much time it hides. Off: true time scale.";
-                    color: Theme.text; font-size: Theme.font-xs;
-                }
-            }
-        }
-        // Gap threshold: only empty stretches longer than this are compressed. A value box: click to type
-        // ("30s", "5m", "1h30m", "90"), drag sideways or use the wheel to step through 1 s .. 7 d.
-        Rectangle {
-            horizontal-stretch: 0; width: 60px; height: 22px;
-            HorizontalLayout {
-                x: 3px;
-                spacing: 6px;
-                alignment: start;
-                Rectangle {
-                    width: 54px; height: 22px;
-                    border-radius: Theme.radius-s;
-                    border-width: 1px;
-                    border-color: root.thr-editing ? Theme.accent : Theme.line;
-                    background: TimelineState.compress && thr-ta.has-hover && !root.thr-editing ? Theme.hover : transparent;
-                    opacity: TimelineState.compress ? 1.0 : 0.45;
-                    if !root.thr-editing: Text {
-                        width: parent.width;
-                        text: TimelineState.threshold-label;
-                        color: Theme.text; font-size: Theme.font-xs;
-                        horizontal-alignment: center; vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    thr-ta := TouchArea {
-                        enabled: !root.thr-editing;
-                        mouse-cursor: TimelineState.compress ? MouseCursor.ew-resize : MouseCursor.default;
-                        property <length> press-x: 0px;
-                        property <bool> dragged: false;
-                        property <int> applied: 0;
-                        scroll-event(e) => {
-                            if (!TimelineState.compress) { return reject; }
-                            TimelineState.threshold-step(e.delta-y > 0px ? 1 : -1);
-                            return accept;
-                        }
-                        pointer-event(e) => {
-                            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
-                                self.press-x = self.mouse-x;
-                                self.dragged = false;
-                                self.applied = 0;
-                            } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
-                                if (!self.dragged && TimelineState.compress) { root.thr-editing = true; }
-                            }
-                        }
-                        moved => {
-                            if (self.pressed && TimelineState.compress) {
-                                if (abs(self.mouse-x - self.press-x) > 3px) { self.dragged = true; }
-                                if (self.dragged && round((self.mouse-x - self.press-x) / 8px) != self.applied) {
-                                    // One rung per ~8 px.
-                                    TimelineState.threshold-step(round((self.mouse-x - self.press-x) / 8px) - self.applied);
-                                    self.applied = round((self.mouse-x - self.press-x) / 8px);
-                                }
-                            }
-                        }
-                    }
-                    if root.thr-editing: FocusScope {
-                        capture-key-pressed(e) => {
-                            if (e.text == Key.Escape) {
-                                root.thr-editing = false;
-                                return accept;
-                            }
-                            return reject;
-                        }
-                        Rectangle {
-                            background: Theme.bg;
-                            thr-input := TextInput {
-                                x: 4px;
-                                width: parent.width - 8px;
-                                text: TimelineState.threshold-label;
-                                color: Theme.text; font-size: Theme.font-xs;
-                                horizontal-alignment: center; vertical-alignment: center;
-                                single-line: true;
-                                accepted => {
-                                    root.thr-editing = false;
-                                    TimelineState.threshold-typed(self.text);
-                                }
-                                changed has-focus => {
-                                    if (!self.has-focus && root.thr-editing) {
-                                        root.thr-editing = false;
-                                        TimelineState.threshold-typed(self.text);
-                                    }
-                                }
-                                init => {
-                                    self.focus();
-                                    self.select-all();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if thr-ta.has-hover && !root.thr-editing: Rectangle {
-                x: 0px; y: parent.height + 4px;
-                width: thr-tip.preferred-width + 14px; height: thr-tip.preferred-height + 10px;
-                background: Theme.panel; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.line;
-                thr-tip := Text {
-                    x: 7px; y: 5px;
-                    text: "Gap compression threshold: only empty stretches longer\nthan this are compressed. Type e.g. 30s, 5m, 2h, or drag.";
-                    color: Theme.text; font-size: Theme.font-xs;
-                }
-            }
-        }
-        // Filter mode picks its own axis, bins and style (the user's choices come back when it ends): no pickers.
-        if !TimelineState.filter-mode: TmGroupPick {
-            caption: "X";
-            choices: TimelineState.x-names;
-            headers: TimelineState.x-headers;
-            split-at: 13;
-            current: TimelineState.x-index;
-            picked(i) => { TimelineState.x-index = i; TimelineState.set-x(i); }
-        }
-        if root.scatter: TmGroupPick {
-            caption: "Y";
-            choices: TimelineState.x-names;
-            headers: TimelineState.x-headers;
-            split-at: 13;
-            current: TimelineState.y-index;
-            picked(i) => { TimelineState.y-index = i; TimelineState.set-y(i); }
-        }
-        if !TimelineState.filter-mode: TmPick {
-            caption: "Bin";
-            choices: TimelineState.bin-names;
-            current: TimelineState.bin-index;
-            picked(i) => { TimelineState.bin-index = i; TimelineState.set-bin(i); }
-        }
-        if !TimelineState.filter-mode: TmGroupPick {
-            caption: "Z";
-            choices: TimelineState.z-names;
-            headers: TimelineState.z-headers;
-            current: TimelineState.z-index;
-            picked(i) => { TimelineState.z-index = i; TimelineState.set-z(i); }
-        }
-        if !TimelineState.filter-mode: Rectangle {
-            horizontal-stretch: 0;
-            width: 3 * 62px;
-            height: 22px;
-            border-radius: Theme.radius-s;
-            border-width: 1px;
-            border-color: Theme.line;
-            clip: true;
-            HorizontalLayout {
-                for n[i] in TimelineState.style-names: Rectangle {
-                    background: i == TimelineState.style ? Theme.selected : seg-ta.has-hover ? Theme.hover : transparent;
-                    Text { text: n; color: i == TimelineState.style ? Theme.text : Theme.dim; font-size: Theme.font-xs; horizontal-alignment: center; vertical-alignment: center; }
-                    seg-ta := TouchArea { clicked => { TimelineState.style = i; TimelineState.set-style(i); } }
-                }
-            }
-        }
+    pure function key-colour(i: int) -> color {
+        return root.fm-colours-here && i >= 0 && i < TimelineState.fm-colours.length ? TimelineState.fm-colours[i] : TimelineState.palette(i);
     }
 
     // Plot
     plot := Rectangle {
         x: root.side;
-        y: Theme.header-h + 6px;
+        y: 6px;
         width: root.plot-w;
         height: root.plot-h;
         background: Theme.viewer;
         clip: true;
-        // Vertical grid at the axis ticks.
-        for t in TimelineState.ticks: Rectangle { x: t.frac * parent.width; y: 0px; width: 1px; height: parent.height; background: Theme.line.with-alpha(0.2); }
+        // Grid at the axis ticks (vertical) and at the Y ticks (horizontal, the same mapping as the labels).
+        for t in root.c.ticks: Rectangle { x: t.frac * parent.width; y: 0px; width: 1px; height: parent.height; background: Theme.line.with-alpha(0.2); }
+        for t in root.c.y-ticks: Rectangle { x: 0px; y: (1 - t.frac) * parent.height; width: parent.width; height: 1px; background: Theme.line.with-alpha(0.2); }
         // Lane separators.
-        if TimelineState.style == 1 && TimelineState.keys.length > 1 && !TimelineState.filter-mode: Rectangle {
-            for k in TimelineState.keys: Rectangle {
+        if root.box-mode: Rectangle {
+            for k in root.c.keys: Rectangle {
                 x: 0px;
-                y: k.z * parent.height / TimelineState.keys.length;
+                y: k.z * parent.height / root.c.keys.length;
                 width: parent.width;
                 height: 1px;
                 background: Theme.line.with-alpha(0.5);
             }
         }
         // Dragged range and hover bin.
-        if !root.scatter && root.hover-bin >= 0 && TimelineState.sel-a < 0: Rectangle {
-            x: TimelineState.edges[root.hover-bin] * parent.width;
+        if !root.bubbles && root.hover-bin >= 0 && root.hover-bin + 1 < root.c.edges.length && root.sel-a < 0: Rectangle {
+            x: root.c.edges[root.hover-bin] * parent.width;
             y: 0px;
-            width: max(1px, (TimelineState.edges[root.hover-bin + 1] - TimelineState.edges[root.hover-bin]) * parent.width);
+            width: max(1px, (root.c.edges[root.hover-bin + 1] - root.c.edges[root.hover-bin]) * parent.width);
             height: parent.height;
             background: Theme.text.with-alpha(0.08);
         }
-        if !root.scatter && !TimelineState.filter-mode && TimelineState.sel-a >= 0: Rectangle {
-            property <bool> lanes: root.box-mode && TimelineState.sel-lane-a >= 0;
-            property <length> lane-h: parent.height / max(1, TimelineState.keys.length);
-            x: TimelineState.edges[root.lo-bin] * parent.width;
+        if !root.bubbles && !root.fm-here && root.sel-a >= 0 && root.hi-bin + 1 < root.c.edges.length: Rectangle {
+            property <bool> lanes: root.box-mode && root.sel-lane-a >= 0;
+            property <length> lane-h: parent.height / max(1, root.c.keys.length);
+            x: root.c.edges[root.lo-bin] * parent.width;
             // Key 0 is the bottom lane: the box's top is the lane of the highest key.
-            y: self.lanes ? (TimelineState.keys.length - 1 - root.hi-key) * self.lane-h : 0px;
-            width: (TimelineState.edges[root.hi-bin + 1] - TimelineState.edges[root.lo-bin]) * parent.width;
+            y: self.lanes ? (root.c.keys.length - 1 - root.hi-key) * self.lane-h : 0px;
+            width: (root.c.edges[root.hi-bin + 1] - root.c.edges[root.lo-bin]) * parent.width;
             height: self.lanes ? (root.hi-key - root.lo-key + 1) * self.lane-h : parent.height;
             background: Theme.accent.with-alpha(0.16);
             border-width: 1px;
@@ -595,7 +435,7 @@ export component TimelinePanel inherits Rectangle {
         // Collapsed gaps: a hatched band of fixed on-screen width in place of the hidden empty time, a zig-zag "torn
         // axis" at both edges and the hidden duration inside, rotated vertical (reads bottom to top), so a compressed
         // stretch never reads as a normal piece of the axis.
-        for gap in TimelineState.gaps: Rectangle {
+        for gap in root.c.gaps: Rectangle {
             x: gap.x * parent.width;
             y: 0px;
             width: gap.w * parent.width;
@@ -644,72 +484,60 @@ export component TimelinePanel inherits Rectangle {
             }
         }
         // Metadata Filter ranges: a tinted band per range behind the bars (the selected one stronger).
-        for b in TimelineState.fm-bands: Rectangle {
-            x: b.x0 * parent.width;
-            y: 0px;
-            width: max(2px, (b.x1 - b.x0) * parent.width);
-            height: parent.height;
-            background: b.colour.with-alpha(b.range == TimelineState.fm-selected ? 0.24 : 0.12);
+        if root.fm-here: Rectangle {
+            for b in TimelineState.fm-bands: Rectangle {
+                x: b.x0 * parent.width;
+                y: 0px;
+                width: max(2px, (b.x1 - b.x0) * parent.width);
+                height: parent.height;
+                background: b.colour.with-alpha(b.range == TimelineState.fm-selected ? 0.24 : 0.12);
+            }
         }
-        for c in TimelineState.cells: Rectangle {
-            x: c.x * parent.width;
+        for cell in root.c.cells: Rectangle {
+            x: cell.x * parent.width;
             // A bin with only one or two images in a tall chart would be a 1 px sliver: at least 3 px, so a stray
             // image far from the rest is visible and explains where the axis starts.
-            y: min(c.y * parent.height, (c.y + c.h) * parent.height - 3px);
-            width: max(1px, c.w * parent.width - 1px);
-            height: max(3px, c.h * parent.height);
-            background: TimelineState.key-colour(c.z);
-            border-width: root.hover-bin >= 0 && c.x >= TimelineState.edges[root.hover-bin] && c.x < TimelineState.edges[root.hover-bin + 1] ? 1px : 0px;
+            y: min(cell.y * parent.height, (cell.y + cell.h) * parent.height - 3px);
+            width: max(1px, cell.w * parent.width - 1px);
+            height: max(3px, cell.h * parent.height);
+            background: root.key-colour(cell.z);
+            border-width: root.hover-bin >= 0 && root.hover-bin + 1 < root.c.edges.length && cell.x >= root.c.edges[root.hover-bin] && cell.x < root.c.edges[root.hover-bin + 1] ? 1px : 0px;
             border-color: Theme.text;
         }
         // Range edges (drag handles where the bound is inside the plot) and the "Name · count" chip, over the bars.
-        for b in TimelineState.fm-bands: Rectangle {
-            x: b.x0 * parent.width;
-            y: 0px;
-            width: max(2px, (b.x1 - b.x0) * parent.width);
-            height: parent.height;
-            if b.lo-edge: Rectangle { x: 0px; y: 0px; width: b.range == TimelineState.fm-selected ? 3px : 2px; height: parent.height; background: b.colour; }
-            if b.hi-edge: Rectangle { x: parent.width - self.width; y: 0px; width: b.range == TimelineState.fm-selected ? 3px : 2px; height: parent.height; background: b.colour; }
-            Rectangle {
-                x: max(0px, min(3px, parent.width - self.width));
-                y: 16px;
-                width: min(max(0px, parent.width - 2px), band-label.preferred-width + 8px);
-                height: 15px;
-                visible: parent.width > 18px;
-                background: Theme.viewer.with-alpha(0.9);
-                border-radius: 2px;
-                border-width: 1px;
-                border-color: b.colour;
-                band-label := Text {
-                    x: 4px;
-                    width: parent.width - 8px;
-                    text: b.label;
-                    color: Theme.text;
-                    font-size: Theme.font-xs;
-                    vertical-alignment: center;
-                    overflow: elide;
+        if root.fm-here: Rectangle {
+            for b in TimelineState.fm-bands: Rectangle {
+                x: b.x0 * parent.width;
+                y: 0px;
+                width: max(2px, (b.x1 - b.x0) * parent.width);
+                height: parent.height;
+                if b.lo-edge: Rectangle { x: 0px; y: 0px; width: b.range == TimelineState.fm-selected ? 3px : 2px; height: parent.height; background: b.colour; }
+                if b.hi-edge: Rectangle { x: parent.width - self.width; y: 0px; width: b.range == TimelineState.fm-selected ? 3px : 2px; height: parent.height; background: b.colour; }
+                Rectangle {
+                    x: max(0px, min(3px, parent.width - self.width));
+                    y: 16px;
+                    width: min(max(0px, parent.width - 2px), band-label.preferred-width + 8px);
+                    height: 15px;
+                    visible: parent.width > 18px;
+                    background: Theme.viewer.with-alpha(0.9);
+                    border-radius: 2px;
+                    border-width: 1px;
+                    border-color: b.colour;
+                    band-label := Text {
+                        x: 4px;
+                        width: parent.width - 8px;
+                        text: b.label;
+                        color: Theme.text;
+                        font-size: Theme.font-xs;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
                 }
             }
         }
-        // Scatter: light horizontal grid at the Y ticks (the vertical one is the X ticks' grid above), labelled at
-        // the left edge inside the plot (the side gutter is too narrow for "1/250" or "EV 12.5").
-        if root.scatter: Rectangle {
-            for t in TimelineState.y-grid: Rectangle {
-                x: 0px; y: (1 - t.frac) * parent.height; width: parent.width; height: 1px;
-                background: Theme.line.with-alpha(0.2);
-            }
-            for t in TimelineState.y-grid: Text {
-                x: 3px;
-                y: max(0px, min(parent.height - 13px, (1 - t.frac) * parent.height - 13px));
-                height: 12px;
-                text: t.text;
-                color: Theme.dim;
-                font-size: Theme.font-xs;
-                vertical-alignment: center;
-            }
-        }
-        // Scatter bubbles (largest first, so small ones stay on top): area = images, colour = breakdown key.
-        for b[i] in TimelineState.bubbles: Rectangle {
+        // Scatter bubbles (largest first, so small ones stay on top): area = images, colour = breakdown key. The
+        // centre is the images' mean value through the same mapping as the Y grid lines and labels.
+        for b[i] in root.c.bubbles: Rectangle {
             x: b.x * parent.width - b.r * 1px;
             y: b.y * parent.height - b.r * 1px;
             width: 2 * b.r * 1px;
@@ -720,7 +548,7 @@ export component TimelinePanel inherits Rectangle {
             border-color: i == TimelineState.hover-bubble ? Theme.text : TimelineState.palette(b.z);
         }
         // Scatter: the dragged box (kept while the gallery is filtered to it).
-        if root.scatter && (root.box-dragging || TimelineState.scatter-box): Rectangle {
+        if root.bubbles && (root.box-dragging || root.box-kept): Rectangle {
             x: min(root.box-x0, root.box-x1) * parent.width;
             y: min(root.box-y0, root.box-y1) * parent.height;
             width: max(1px, abs(root.box-x1 - root.box-x0) * parent.width);
@@ -730,73 +558,73 @@ export component TimelinePanel inherits Rectangle {
             border-color: Theme.accent;
         }
         // Scatter: the current image's point (a ring where its X marker line meets its Y value).
-        if root.scatter && TimelineState.marker >= 0 && TimelineState.marker-y >= 0: Rectangle {
-            x: TimelineState.marker * parent.width - 6px;
-            y: TimelineState.marker-y * parent.height - 6px;
+        if root.bubbles && root.c.has-marker && root.c.has-marker-y: Rectangle {
+            x: root.c.marker * parent.width - 6px;
+            y: root.c.marker-y * parent.height - 6px;
             width: 12px; height: 12px; border-radius: 6px;
             border-width: 2px; border-color: Theme.accent;
         }
-        if TimelineState.marker >= 0: Rectangle {
-            x: TimelineState.marker * parent.width; y: 0px; width: 2px; height: parent.height;
+        if root.c.has-marker: Rectangle {
+            x: root.c.marker * parent.width; y: 0px; width: 2px; height: parent.height;
             for dash[i] in 100: Rectangle { x: 0px; y: i * 8px; width: 2px; height: 4px; background: Theme.accent; }
         }
-        if TimelineState.marker >= 0 && plot-ta.has-hover && abs(plot-ta.mouse-x - TimelineState.marker * plot.width) < 8px: Rectangle {
-            x: min(max(0px, TimelineState.marker * parent.width), max(0px, parent.width - self.width)); y: 24px;
+        if root.c.has-marker && plot-ta.has-hover && abs(plot-ta.mouse-x - root.c.marker * plot.width) < 8px: Rectangle {
+            x: min(max(0px, root.c.marker * parent.width), max(0px, parent.width - self.width)); y: 24px;
             width: min(parent.width, marker-text.preferred-width + 12px); height: 20px;
             background: Theme.viewer; border-width: 1px; border-color: Theme.accent;
-            marker-text := Text { x: 6px; width: parent.width - 12px; text: TimelineState.marker-label; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; overflow: elide; }
+            marker-text := Text { x: 6px; width: parent.width - 12px; text: root.c.marker-label; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; overflow: elide; }
         }
-        if TimelineState.hover-text != "": Rectangle {
+        if TimelineState.hover-view == root.view && TimelineState.hover-text != "": Rectangle {
             x: min(max(0px, plot-ta.mouse-x + 10px), max(0px, parent.width - self.width)); y: 4px;
             width: min(parent.width, hover-label.preferred-width + 12px); height: 22px;
             background: Theme.viewer.with-alpha(0.95); border-width: 1px; border-color: Theme.line;
             hover-label := Text { x: 6px; width: parent.width - 12px; text: TimelineState.hover-text; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; overflow: elide; }
         }
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
-        if TimelineState.cells.length == 0 && TimelineState.bubbles.length == 0: Text {
+        if root.c.cells.length == 0 && root.c.bubbles.length == 0: Text {
             x: 0px;
             y: 0px;
             width: parent.width;
             height: parent.height;
-            text: TimelineState.note != "" ? TimelineState.note : "No images";
+            text: root.c.note != "" ? root.c.note : "No images";
             color: Theme.dim;
             font-size: Theme.font-m;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        Rectangle {
-            x: root.scatter ? parent.width - self.width - 3px : 3px; y: 1px;
+        if root.c.scale-text != "": Rectangle {
+            x: parent.width - self.width - 3px; y: 1px;
             width: scale-label.preferred-width + 6px; height: scale-label.preferred-height + 4px;
             background: Theme.viewer.with-alpha(0.9);
-            scale-label := Text { x: 3px; y: 2px; text: TimelineState.scale-text; color: Theme.text; font-size: Theme.font-xs; }
+            scale-label := Text { x: 3px; y: 2px; text: root.c.scale-text; color: Theme.text; font-size: Theme.font-xs; }
         }
         plot-ta := TouchArea {
             mouse-cursor: root.fm-editable ? (root.fm-hot == 1 ? MouseCursor.ew-resize : root.fm-hot == 2 ? MouseCursor.move : MouseCursor.crosshair)
-                : TimelineState.fm-choices ? MouseCursor.pointer : MouseCursor.crosshair;
+                : root.fm-here ? MouseCursor.pointer : MouseCursor.crosshair;
             property <int> bin: 0;
             // Lanes: the breakdown key under the pointer. Lane index from the top = floor(y / height * n); key 0
             // is the BOTTOM lane, so key = n - 1 - lane (same as `timeline::lane_key`, which is tested).
-            property <int> key: TimelineState.keys.length - 1 - clamp(floor(self.mouse-y / max(1px, self.height) * TimelineState.keys.length), 0, max(0, TimelineState.keys.length - 1));
+            property <int> key: root.c.keys.length - 1 - clamp(floor(self.mouse-y / max(1px, self.height) * root.c.keys.length), 0, max(0, root.c.keys.length - 1));
             property <bool> panning: false;
             property <length> pan-x: 0px;
             property <float> fx: clamp(self.mouse-x / max(1px, self.width), 0, 1);
             double-clicked => {
                 // Filter mode: a double-click on a band only selects that range (the press did); elsewhere it fits.
-                if (!(root.fm-active && TimelineState.fm-range-at(self.fx, self.width / 1px) >= 0)) {
+                if (!(root.fm-here && TimelineState.fm-range-at(self.fx, self.width / 1px) >= 0)) {
                     root.dragging = false;
                     root.box-dragging = false;
-                    if (!root.fm-active) { TimelineState.clear(); }
-                    TimelineState.fit();
+                    if (!root.fm-here) { TimelineState.clear(); }
+                    TimelineState.fit(root.view);
                 }
             }
-            scroll-event(e) => { TimelineState.zoom(clamp(self.mouse-x / max(1px, self.width), 0, 1), e.delta-y / 1px); return accept; }
+            scroll-event(e) => { TimelineState.zoom(root.view, clamp(self.mouse-x / max(1px, self.width), 0, 1), e.delta-y / 1px); return accept; }
             changed mouse-x => {
-                self.bin = TimelineState.hit(clamp(self.mouse-x / max(1px, self.width), 0, 1));
-                if (root.scatter) { TimelineState.scatter-hover(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px, self.height / 1px); }
+                self.bin = TimelineState.hit(root.view, clamp(self.mouse-x / max(1px, self.width), 0, 1));
+                if (root.bubbles) { TimelineState.scatter-hover(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px, self.height / 1px); }
                 if (root.fm-editable && !root.fm-dragging) { root.fm-hot = TimelineState.fm-hover(self.fx, self.width / 1px); }
             }
             changed mouse-y => {
-                if (root.scatter) { TimelineState.scatter-hover(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px, self.height / 1px); }
+                if (root.bubbles) { TimelineState.scatter-hover(self.mouse-x / 1px, self.mouse-y / 1px, self.width / 1px, self.height / 1px); }
                 if (root.box-dragging) {
                     root.box-x1 = clamp(self.mouse-x / max(1px, self.width), 0, 1);
                     root.box-y1 = clamp(self.mouse-y / max(1px, self.height), 0, 1);
@@ -808,7 +636,7 @@ export component TimelinePanel inherits Rectangle {
                     else if (e.kind == PointerEventKind.up) { self.panning = false; }
                 }
                 // Metadata Filter mode: the left button edits the ranges, the right one opens the band menu.
-                if (root.fm-active) {
+                if (root.fm-here) {
                     if (e.kind == PointerEventKind.down) { root.menu-range = -1; }
                     if (e.button == PointerEventButton.left) {
                         if (e.kind == PointerEventKind.down) {
@@ -826,11 +654,11 @@ export component TimelinePanel inherits Rectangle {
                         root.menu-x = self.mouse-x;
                     }
                 }
-                // Scatter: a click picks the bubble under the pointer, a drag a box (X and Y range).
-                if (root.scatter && e.button == PointerEventButton.left) {
+                // Bubbles: a click picks the bubble under the pointer, a drag a box (X and Y range).
+                if (root.bubbles && e.button == PointerEventButton.left) {
                     if (e.kind == PointerEventKind.down) {
                         root.box-dragging = true;
-                        TimelineState.scatter-box = false;
+                        root.box-kept = false;
                         root.box-x0 = clamp(self.mouse-x / max(1px, self.width), 0, 1);
                         root.box-y0 = clamp(self.mouse-y / max(1px, self.height), 0, 1);
                         root.box-x1 = root.box-x0;
@@ -840,61 +668,59 @@ export component TimelinePanel inherits Rectangle {
                         root.box-dragging = false;
                         root.box-x1 = clamp(self.mouse-x / max(1px, self.width), 0, 1);
                         root.box-y1 = clamp(self.mouse-y / max(1px, self.height), 0, 1);
+                        // A drag keeps its box drawn while the gallery is filtered to it (a click: the bubble is the mark).
+                        root.box-kept = abs(root.box-x1 - root.box-x0) * self.width >= 3px || abs(root.box-y1 - root.box-y0) * self.height >= 3px;
                         TimelineState.scatter-select(root.box-x0, root.box-y0, root.box-x1, root.box-y1, self.width / 1px, self.height / 1px);
                     }
                 }
-                if (!root.scatter && !root.fm-active && e.button == PointerEventButton.left) {
+                if (!root.bubbles && !root.fm-here && e.button == PointerEventButton.left) {
                     if (e.kind == PointerEventKind.down) {
                         root.dragging = true;
-                        TimelineState.sel-a = self.bin;
-                        TimelineState.sel-b = self.bin;
-                        TimelineState.sel-lane-a = root.box-mode ? self.key : -1;
-                        TimelineState.sel-lane-b = root.box-mode ? self.key : -1;
+                        root.sel-a = self.bin;
+                        root.sel-b = self.bin;
+                        root.sel-lane-a = root.box-mode ? self.key : -1;
+                        root.sel-lane-b = root.box-mode ? self.key : -1;
                         fs.focus();
                     } else if (e.kind == PointerEventKind.up && root.dragging) {
                         root.dragging = false;
-                        TimelineState.sel-b = self.bin;
-                        if (root.box-mode && TimelineState.sel-lane-a >= 0) {
+                        root.sel-b = self.bin;
+                        if (root.box-mode && root.sel-lane-a >= 0) {
                             // A plain click is that one bin in that one lane.
-                            TimelineState.sel-lane-b = self.key;
-                            TimelineState.box-select(min(TimelineState.sel-a, self.bin), max(TimelineState.sel-a, self.bin),
-                                min(TimelineState.sel-lane-a, self.key), max(TimelineState.sel-lane-a, self.key));
-                        } else if (TimelineState.sel-a == self.bin) {
-                            TimelineState.sel-a = self.bin;
-                            TimelineState.range(self.bin, self.bin);
+                            root.sel-lane-b = self.key;
+                            TimelineState.box-select(min(root.sel-a, self.bin), max(root.sel-a, self.bin),
+                                min(root.sel-lane-a, self.key), max(root.sel-lane-a, self.key));
                         } else {
-                            TimelineState.range(min(TimelineState.sel-a, self.bin), max(TimelineState.sel-a, self.bin));
+                            TimelineState.range(root.view, min(root.sel-a, self.bin), max(root.sel-a, self.bin));
                         }
                     }
                 }
             }
             moved => {
-                if (self.panning) { TimelineState.pan((self.mouse-x - self.pan-x) / max(1px, self.width)); self.pan-x = self.mouse-x; }
+                if (self.panning) { TimelineState.pan(root.view, (self.mouse-x - self.pan-x) / max(1px, self.width)); self.pan-x = self.mouse-x; }
                 if (root.fm-dragging) { TimelineState.fm-drag(self.fx); }
                 if (root.box-dragging) {
                     root.box-x1 = clamp(self.mouse-x / max(1px, self.width), 0, 1);
                     root.box-y1 = clamp(self.mouse-y / max(1px, self.height), 0, 1);
                 }
                 if (root.dragging) {
-                    TimelineState.sel-b = self.bin;
-                    if (TimelineState.sel-lane-a >= 0) { TimelineState.sel-lane-b = self.key; }
+                    root.sel-b = self.bin;
+                    if (root.sel-lane-a >= 0) { root.sel-lane-b = self.key; }
                 }
             }
             // `moved` fires only while pressed; the bin under the pointer also changes on plain hover.
             changed bin => {
                 if (root.hover-bin != self.bin) {
                     root.hover-bin = self.bin;
-                    if (!root.scatter) { TimelineState.hover(self.bin); }
+                    if (!root.bubbles) { TimelineState.hover(root.view, self.bin); }
                 }
                 if (root.dragging) {
-                    TimelineState.sel-b = self.bin;
+                    root.sel-b = self.bin;
                 }
             }
             changed has-hover => {
                 if (!self.has-hover) {
                     root.hover-bin = -1;
-                    TimelineState.hover(-1);
-                    TimelineState.hover-bubble = -1;
+                    TimelineState.hover(root.view, -1);
                     root.fm-hot = 0;
                 }
             }
@@ -982,10 +808,18 @@ export component TimelinePanel inherits Rectangle {
         }
     }
 
-    for t in TimelineState.y-ticks: Text {
-        x: 0px; y: plot.y + (1 - t.frac) * max(0px, plot.height - 14px);
-        width: root.side - 4px; height: 14px; text: t.text;
-        color: Theme.dim; font-size: Theme.font-xs; horizontal-alignment: right;
+    // Y labels: right-aligned in the left gutter and vertically CENTRED on their grid line (#161: a label drawn
+    // above or below its line made every bubble read half a stop off). Same mapping as the grid and the bubbles.
+    for t in root.c.y-ticks: Text {
+        x: 0px;
+        y: plot.y + (1 - t.frac) * plot.height - 7px;
+        width: root.side - 5px;
+        height: 14px;
+        text: t.text;
+        color: Theme.dim;
+        font-size: Theme.font-xs;
+        horizontal-alignment: right;
+        vertical-alignment: center;
     }
 
     // Axis labels
@@ -994,7 +828,7 @@ export component TimelinePanel inherits Rectangle {
         y: plot.y + plot.height;
         width: root.plot-w;
         height: root.axis-h;
-        for t in TimelineState.ticks: Text {
+        for t in root.c.ticks: Text {
             x: t.frac * parent.width - 45px;
             width: 90px;
             height: parent.height;
@@ -1006,13 +840,13 @@ export component TimelinePanel inherits Rectangle {
         }
     }
 
-    // Overview navigator, in the same compressed coordinate system as its bars.
-    Rectangle {
+    // Overview navigator (Timeline view), in the same compressed coordinate system as its bars.
+    if root.overview: Rectangle {
         x: root.side; y: plot.y + plot.height + root.axis-h;
         width: root.plot-w; height: 28px; background: Theme.viewer; clip: true;
-        for c in TimelineState.overview-cells: Rectangle {
-            x: c.x * parent.width; y: min(c.y * parent.height, (c.y + c.h) * parent.height - 2px);
-            width: max(1px, c.w * parent.width); height: max(2px, c.h * parent.height);
+        for oc in TimelineState.overview-cells: Rectangle {
+            x: oc.x * parent.width; y: min(oc.y * parent.height, (oc.y + oc.h) * parent.height - 2px);
+            width: max(1px, oc.w * parent.width); height: max(2px, oc.h * parent.height);
             background: Theme.dim.with-alpha(0.5);
         }
         Rectangle {
@@ -1025,7 +859,7 @@ export component TimelinePanel inherits Rectangle {
         TouchArea {
             property <int> mode: 0;
             property <float> last: 0;
-            double-clicked => { root.dragging = false; TimelineState.clear(); TimelineState.fit(); }
+            double-clicked => { root.dragging = false; TimelineState.clear(); TimelineState.fit(root.view); }
             pointer-event(e) => {
                 if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
                     self.last = clamp(self.mouse-x / max(1px, self.width), 0, 1);
@@ -1049,11 +883,11 @@ export component TimelinePanel inherits Rectangle {
         width: root.plot-w;
         height: root.foot-h;
         spacing: Theme.s4;
-        for k in TimelineState.keys: Rectangle {
+        for k in root.c.keys: Rectangle {
             width: min(chip-l.preferred-width, 160px) + 14px;
             // Filter mode: the selected range's key is underlined in its colour.
-            if TimelineState.filter-mode && k.z == TimelineState.fm-selected: Rectangle { x: 0px; y: parent.height - 3px; width: parent.width; height: 2px; background: TimelineState.key-colour(k.z); }
-            Rectangle { x: 0px; y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 2px; background: TimelineState.key-colour(k.z).with-alpha(k.visible ? 1 : 0.2); }
+            if root.fm-colours-here && k.z == TimelineState.fm-selected: Rectangle { x: 0px; y: parent.height - 3px; width: parent.width; height: 2px; background: root.key-colour(k.z); }
+            Rectangle { x: 0px; y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 2px; background: root.key-colour(k.z).with-alpha(k.visible ? 1 : 0.2); }
             chip-l := Text {
                 x: 14px;
                 width: min(self.preferred-width, 160px);
@@ -1066,18 +900,18 @@ export component TimelinePanel inherits Rectangle {
             // Filter mode: a click selects that range (the Unmatched key, last, selects nothing); else it hides the key.
             TouchArea {
                 clicked => {
-                    if (TimelineState.filter-mode) {
-                        TimelineState.fm-select(k.z < TimelineState.keys.length - 1 ? k.z : -1);
+                    if (root.fm-colours-here) {
+                        TimelineState.fm-select(k.z < root.c.keys.length - 1 ? k.z : -1);
                     } else {
-                        TimelineState.toggle-series(k.z);
+                        TimelineState.toggle-series(root.view, k.z);
                     }
                 }
             }
         }
         Text {
             horizontal-stretch: 1;
-            text: TimelineState.hover-text != "" ? TimelineState.hover-text : TimelineState.note;
-            color: TimelineState.hover-text != "" ? Theme.text : Theme.dim;
+            text: TimelineState.hover-view == root.view && TimelineState.hover-text != "" ? TimelineState.hover-text : root.c.note;
+            color: TimelineState.hover-view == root.view && TimelineState.hover-text != "" ? Theme.text : Theme.dim;
             font-size: Theme.font-xs;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -1096,5 +930,322 @@ export component TimelinePanel inherits Rectangle {
             }
             return reject;
         }
+    }
+}
+
+// Gap compression on/off (pill switch, accent when on) and its threshold box (Timeline view).
+component TmGapControls inherits HorizontalLayout {
+    spacing: Theme.s2;
+    alignment: start;
+    // True while the threshold box is a text input.
+    property <bool> thr-editing: false;
+    Rectangle {
+        horizontal-stretch: 0; width: gap-row.preferred-width + 12px; height: 22px;
+        border-radius: Theme.radius-s;
+        background: gap-toggle.has-hover ? Theme.hover : transparent;
+        gap-row := HorizontalLayout {
+            x: 6px;
+            spacing: 6px;
+            alignment: start;
+            Rectangle {
+                y: (22px - 12px) / 2; width: 22px; height: 12px;
+                border-radius: 6px;
+                background: TimelineState.compress ? Theme.accent : Theme.line;
+                Rectangle {
+                    x: TimelineState.compress ? parent.width - 11px : 1px;
+                    y: 1px; width: 10px; height: 10px; border-radius: 5px;
+                    background: Theme.text;
+                    animate x { duration: 120ms; }
+                }
+            }
+            Text { text: "Gap compression"; color: TimelineState.compress ? Theme.text : Theme.dim; font-size: Theme.font-xs; vertical-alignment: center; }
+        }
+        gap-toggle := TouchArea { clicked => { TimelineState.compress = !TimelineState.compress; TimelineState.toggle-compress(); } }
+        if gap-toggle.has-hover: Rectangle {
+            x: 0px; y: parent.height + 4px;
+            width: gap-tip.preferred-width + 14px; height: gap-tip.preferred-height + 10px;
+            background: Theme.panel; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.line;
+            gap-tip := Text {
+                x: 7px; y: 5px;
+                text: "Gap compression: stretches without photos longer than the\nthreshold (box on the right) shrink to a hatched band that\nshows how much time it hides. Off: true time scale.";
+                color: Theme.text; font-size: Theme.font-xs;
+            }
+        }
+    }
+    // Gap threshold: only empty stretches longer than this are compressed. A value box: click to type
+    // ("30s", "5m", "1h30m", "90"), drag sideways or use the wheel to step through 1 s .. 7 d.
+    Rectangle {
+      horizontal-stretch: 0; width: 54px; height: 22px;
+      Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        border-radius: Theme.radius-s;
+        border-width: 1px;
+        border-color: root.thr-editing ? Theme.accent : Theme.line;
+        background: TimelineState.compress && thr-ta.has-hover && !root.thr-editing ? Theme.hover : transparent;
+        opacity: TimelineState.compress ? 1.0 : 0.45;
+        if !root.thr-editing: Text {
+            width: parent.width;
+            text: TimelineState.threshold-label;
+            color: Theme.text; font-size: Theme.font-xs;
+            horizontal-alignment: center; vertical-alignment: center;
+            overflow: elide;
+        }
+        thr-ta := TouchArea {
+            enabled: !root.thr-editing;
+            mouse-cursor: TimelineState.compress ? MouseCursor.ew-resize : MouseCursor.default;
+            property <length> press-x: 0px;
+            property <bool> dragged: false;
+            property <int> applied: 0;
+            scroll-event(e) => {
+                if (!TimelineState.compress) { return reject; }
+                TimelineState.threshold-step(e.delta-y > 0px ? 1 : -1);
+                return accept;
+            }
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                    self.press-x = self.mouse-x;
+                    self.dragged = false;
+                    self.applied = 0;
+                } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                    if (!self.dragged && TimelineState.compress) { root.thr-editing = true; }
+                }
+            }
+            moved => {
+                if (self.pressed && TimelineState.compress) {
+                    if (abs(self.mouse-x - self.press-x) > 3px) { self.dragged = true; }
+                    if (self.dragged && round((self.mouse-x - self.press-x) / 8px) != self.applied) {
+                        // One rung per ~8 px.
+                        TimelineState.threshold-step(round((self.mouse-x - self.press-x) / 8px) - self.applied);
+                        self.applied = round((self.mouse-x - self.press-x) / 8px);
+                    }
+                }
+            }
+        }
+        if root.thr-editing: FocusScope {
+            capture-key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    root.thr-editing = false;
+                    return accept;
+                }
+                return reject;
+            }
+            Rectangle {
+                background: Theme.bg;
+                thr-input := TextInput {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    text: TimelineState.threshold-label;
+                    color: Theme.text; font-size: Theme.font-xs;
+                    horizontal-alignment: center; vertical-alignment: center;
+                    single-line: true;
+                    accepted => {
+                        root.thr-editing = false;
+                        TimelineState.threshold-typed(self.text);
+                    }
+                    changed has-focus => {
+                        if (!self.has-focus && root.thr-editing) {
+                            root.thr-editing = false;
+                            TimelineState.threshold-typed(self.text);
+                        }
+                    }
+                    init => {
+                        self.focus();
+                        self.select-all();
+                    }
+                }
+            }
+        }
+      }
+        // Tooltip outside the dimmed box, so it is readable while compression is off.
+        if thr-ta.has-hover && !root.thr-editing: Rectangle {
+            x: 0px; y: parent.height + 4px;
+            width: thr-tip.preferred-width + 14px; height: thr-tip.preferred-height + 10px;
+            background: Theme.panel; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.line;
+            thr-tip := Text {
+                x: 7px; y: 5px;
+                text: "Gap compression threshold: only empty stretches longer\nthan this are compressed. Type e.g. 30s, 5m, 2h, or drag.";
+                color: Theme.text; font-size: Theme.font-xs;
+            }
+        }
+    }
+}
+
+export component TimelinePanel inherits Rectangle {
+    background: Theme.panel;
+    clip: true;
+    init => { TimelineState.opened(); }
+    property <length> bar-h: 28px;
+    property <bool> both: TimelineState.tl-visible && TimelineState.sc-visible;
+    // Both views: side by side, half the width each (1 px divider between them).
+    property <length> tl-w: !TimelineState.tl-visible ? 0px : root.both ? round(root.width / 2 / 1px) * 1px : root.width;
+    property <length> sc-x: root.both ? root.tl-w + 1px : 0px;
+    property <length> sc-w: !TimelineState.sc-visible ? 0px : root.width - root.sc-x;
+    property <length> body-y: Theme.header-h;
+    property <length> body-h: max(0px, root.height - Theme.header-h);
+    // Metadata Filter mode picks the axis, bins and breakdown of its view (the user's choices come back when it
+    // ends): that view's pickers are hidden.
+    property <bool> tl-fm: TimelineState.filter-mode && TimelineState.fm-view == 0;
+    property <bool> sc-fm: TimelineState.filter-mode && TimelineState.fm-view == 1;
+
+    Rectangle { y: 0px; height: 1px; background: Theme.line; }
+
+    // Views first, controls after them, so the controls' tooltips paint over the plots.
+    if TimelineState.tl-visible: TmPlot {
+        x: 0px;
+        y: root.body-y + root.bar-h;
+        width: root.tl-w;
+        height: max(0px, root.body-h - root.bar-h);
+        view: 0;
+        c: TimelineState.tl;
+        overview: true;
+    }
+    if TimelineState.sc-visible: TmPlot {
+        x: root.sc-x;
+        y: root.body-y + root.bar-h;
+        width: root.sc-w;
+        height: max(0px, root.body-h - root.bar-h);
+        view: 1;
+        c: TimelineState.sc;
+        overview: false;
+    }
+    if root.both: Rectangle { x: root.tl-w; y: root.body-y; width: 1px; height: root.body-h; background: Theme.line; }
+
+    // Timeline view controls: Breakdown, Stacked / Lanes, Bin, Gap compression (X is always the capture time).
+    if TimelineState.tl-visible: HorizontalLayout {
+        x: 0px;
+        y: root.body-y + 3px;
+        width: root.tl-w;
+        height: 22px;
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s3;
+        alignment: start;
+        Text { text: "Timeline"; color: Theme.dim; font-size: Theme.font-xs; font-weight: 600; vertical-alignment: center; }
+        if !root.tl-fm: TmGroupPick {
+            caption: "Breakdown";
+            choices: TimelineState.z-names;
+            headers: TimelineState.z-headers;
+            current: TimelineState.z-index;
+            picked(i) => { TimelineState.z-index = i; TimelineState.set-z(i); }
+        }
+        if !root.tl-fm: Rectangle {
+            horizontal-stretch: 0;
+            width: 2 * 62px;
+            height: 22px;
+            border-radius: Theme.radius-s;
+            border-width: 1px;
+            border-color: Theme.line;
+            clip: true;
+            HorizontalLayout {
+                for n[i] in TimelineState.style-names: Rectangle {
+                    background: i == TimelineState.style ? Theme.selected : seg-ta.has-hover ? Theme.hover : transparent;
+                    Text { text: n; color: i == TimelineState.style ? Theme.text : Theme.dim; font-size: Theme.font-xs; horizontal-alignment: center; vertical-alignment: center; }
+                    seg-ta := TouchArea { clicked => { TimelineState.style = i; TimelineState.set-style(i); } }
+                }
+            }
+        }
+        if !root.tl-fm: TmPick {
+            caption: "Bin";
+            choices: TimelineState.bin-names;
+            current: TimelineState.bin-index;
+            picked(i) => { TimelineState.bin-index = i; TimelineState.set-bin(i); }
+        }
+        TmGapControls { }
+    }
+
+    // Scatter view controls: X, Y (Images = histogram of X), Colour.
+    if TimelineState.sc-visible: HorizontalLayout {
+        x: root.sc-x;
+        y: root.body-y + 3px;
+        width: root.sc-w;
+        height: 22px;
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s3;
+        alignment: start;
+        Text { text: "Scatter"; color: Theme.dim; font-size: Theme.font-xs; font-weight: 600; vertical-alignment: center; }
+        if !root.sc-fm: TmGroupPick {
+            caption: "X";
+            choices: TimelineState.x-names;
+            headers: TimelineState.x-headers;
+            split-at: 13;
+            current: TimelineState.x-index;
+            picked(i) => { TimelineState.x-index = i; TimelineState.set-x(i); }
+        }
+        if !root.sc-fm: TmGroupPick {
+            caption: "Y";
+            choices: TimelineState.y-names;
+            headers: TimelineState.y-headers;
+            split-at: 14;
+            current: TimelineState.y-index;
+            picked(i) => { TimelineState.y-index = i; TimelineState.set-y(i); }
+        }
+        if !root.sc-fm: TmGroupPick {
+            caption: "Colour";
+            choices: TimelineState.z-names;
+            headers: TimelineState.z-headers;
+            current: TimelineState.sz-index;
+            picked(i) => { TimelineState.sz-index = i; TimelineState.set-sz(i); }
+        }
+    }
+
+    PanelHeader {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        title: "Stats";
+        icon: Icons.timeline;
+        // Metadata Filter mode: what the chart shows, and an X back to the normal views.
+        if TimelineState.fm-chip != "": Rectangle {
+            horizontal-stretch: 0;
+            preferred-width: fm-chip-text.preferred-width + (TimelineState.filter-mode ? 34px : 16px);
+            height: 22px;
+            border-radius: Theme.radius-s;
+            border-width: 1px;
+            border-color: TimelineState.filter-mode ? Theme.accent : Theme.line;
+            background: TimelineState.filter-mode ? Theme.accent.with-alpha(0.12) : transparent;
+            fm-chip-text := Text {
+                x: 8px;
+                text: TimelineState.fm-chip;
+                color: TimelineState.filter-mode ? Theme.text : Theme.dim;
+                font-size: Theme.font-s;
+                vertical-alignment: center;
+            }
+            if TimelineState.filter-mode: Rectangle {
+                x: parent.width - 22px;
+                y: 3px;
+                width: 16px;
+                height: 16px;
+                border-radius: Theme.radius-s;
+                background: fm-x-ta.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: "Leave Metadata Filter mode";
+                RgIcon { source: Icons.close; width: 10px; height: 10px; x: 3px; y: 3px; tint: Theme.accent; }
+                fm-x-ta := TouchArea { clicked => { TimelineState.fm-leave(); } }
+            }
+        }
+        // The active range filter: which view, how many images, the ranges; the X clears it.
+        if TimelineState.filter-text != "": Rectangle {
+            horizontal-stretch: 0;
+            preferred-width: chip-text.preferred-width + 30px;
+            height: 22px;
+            border-radius: Theme.radius-s;
+            border-width: 1px;
+            border-color: Theme.accent;
+            background: Theme.accent.with-alpha(0.12);
+            chip-text := Text { x: 8px; text: TimelineState.filter-text; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; }
+            Rectangle {
+                x: parent.width - 22px;
+                y: 3px;
+                width: 16px;
+                height: 16px;
+                accessible-role: button;
+                accessible-label: "Clear the range filter";
+                RgIcon { source: Icons.close; width: 10px; height: 10px; x: 3px; y: 3px; tint: Theme.accent; }
+            }
+            TouchArea { clicked => { TimelineState.clear(); } }
+        }
+        TmViewToggle { text: "Timeline"; on: TimelineState.tl-visible; clicked => { TimelineState.toggle-view(0); } }
+        TmViewToggle { text: "Scatter"; on: TimelineState.sc-visible; clicked => { TimelineState.toggle-view(1); } }
     }
 }
