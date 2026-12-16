@@ -132,7 +132,8 @@ pub static MENUS: &[Menu] = &[
             check("view.controls", "Controls"),
             check("view.metadata", "Metadata"),
             check("view.scopes", "Scopes"),
-            check("view.timeline", "Timeline"),
+            // The Stats panel (#161; formerly Timeline): the id keeps its old name for saved layouts.
+            check("view.timeline", "Stats"),
             act("view.exposure-graph", "Exposure graph", ""),
             SEP,
             act("view.ws.single", "Workspace: Single", "Ctrl+Alt+1"),

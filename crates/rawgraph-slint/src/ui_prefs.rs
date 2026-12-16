@@ -1,24 +1,26 @@
-//! View preferences remembered across restarts (#147): the Timeline's options, the gallery's sort and filters, the
+//! View preferences remembered across restarts (#147): the Stats panel's options, the gallery's sort and filters, the
 //! Metadata panel's switches and the viewer's mask overlay toggle. They are global (the same in every project)
 //! and live in `layout.json` under `view_prefs`, next to the panel layout. Slint-free: `ui_prefs_glue.rs` reads
 //! them from and applies them to the window and the Rust state.
 //!
 //! Stable meaning of stored choices:
-//! * Timeline axes and style are stored by their variant NAME (`"Time"`, `"Iso"`, `"Lanes"`, `"Scatter"`), so
-//!   reordering the pickers or inserting axes keeps a saved choice; an unknown name falls back to the default. The
-//!   Scatter style's Y axis (`y`, #154) is an X axis name too; files from before it load ISO.
-//! * The Timeline bin choice is an index into `timeline_glue::TIME_BINS` / `VALUE_BINS` (append only), valid for
-//!   the stored axis; out of range = Auto.
+//! * The Stats panel (#161, formerly Timeline; the section keeps its key `timeline`) stores axes, breakdowns and the
+//!   style by their variant NAME (`"Iso"`, `"Lanes"`; the Scatter Y also `"Images"`), so reordering the pickers or
+//!   inserting axes keeps a saved choice; an unknown name falls back to the default.
+//! * Files from before #161 have no view switches: they are migrated once by [`TimelinePrefs::view`] (see
+//!   [`migrate`]): the old style `Scatter` becomes the Scatter view (X / Y / Z kept), an old value X axis with
+//!   Stacked / Lanes becomes the Scatter view with Y = Images, an old time X stays the Timeline view.
+//! * The Timeline view's bin choice is an index into `timeline_glue::TIME_BINS` (append only); out of range = Auto.
 //! * The gallery sort is the index the gallery itself uses (`gallery::SORT_KEYS` then `CONTENT_KEYS`, append
 //!   only); out of range = Name.
 //!
-//! Not remembered on purpose: selections and ranges (Timeline range filter, hidden legend keys, zoom), "Show
+//! Not remembered on purpose: selections and ranges (the Stats range filter, hidden legend keys, zoom), "Show
 //! similar", the Metadata search text, the viewer's display exposure, compare mode and pins, dialog job options.
 
 use std::time::{Duration, Instant};
 
 use crate::gallery::{self, View};
-use crate::timeline::{self, Style, XAxis, ZAxis, X_AXES, Z_AXES};
+use crate::timeline::{self, ScatterY, Style, XAxis, ZAxis, X_AXES, Z_AXES};
 
 /// The file is written this long after the last change (a burst of clicks or typing writes once).
 pub const SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -28,12 +30,19 @@ fn name<T: std::fmt::Debug>(value: T) -> String {
 }
 
 /// Every remembered view option.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct UiPrefs {
     pub timeline: TimelinePrefs,
     pub gallery: GalleryPrefs,
     pub metadata: MetadataPrefs,
     pub viewer: ViewerPrefs,
+}
+
+/// The defaults as they are used (the Stats section sanitized, as every loaded file is).
+impl Default for UiPrefs {
+    fn default() -> Self {
+        UiPrefs { timeline: TimelinePrefs::default().sanitized(), gallery: GalleryPrefs::default(), metadata: MetadataPrefs::default(), viewer: ViewerPrefs::default() }
+    }
 }
 
 /// One section of `value`; missing or damaged = defaults (the other sections still load).
@@ -61,99 +70,208 @@ pub struct ViewerPrefs {
     pub mask_overlay: bool,
 }
 
-/// The Timeline strip's options.
+/// The Stats panel's options (#161; stored under the old section key `timeline`). Field names of the #147 / #154
+/// files keep their keys: `x` / `y` are now the Scatter view's axes, `z` / `style` / `bin` / `compress` /
+/// `threshold_s` the Timeline view's. A file without `timeline_view` / `scatter_view` is from before #161 and is
+/// migrated by [`migrate`].
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TimelinePrefs {
-    /// "Gap compression" (off by default).
+    /// "Gap compression" of the Timeline view (off by default).
     pub compress: bool,
     /// Gap threshold in seconds (1 s .. 7 d).
     pub threshold_s: f64,
-    /// X axis by variant name (`XAxis`).
+    /// Scatter view X by variant name (`XAxis`); before #161 the Timeline's X axis.
     pub x: String,
-    /// Breakdown by variant name (`ZAxis`).
+    /// Timeline view breakdown by variant name (`ZAxis`).
     pub z: String,
-    /// `Stacked`, `Lanes` or `Scatter`.
+    /// Timeline view `Stacked` or `Lanes` (before #161 also `Scatter`, see [`migrate`]).
     pub style: String,
-    /// Bin choice of the axis (0 = Auto).
+    /// Timeline view bin choice (index into `timeline_glue::TIME_BINS`, 0 = Auto).
     pub bin: usize,
-    /// Y axis of the Scatter style by variant name (`XAxis`, #154); missing in older files = ISO.
+    /// Scatter view Y: an `XAxis` name or `Images`.
     pub y: String,
+    /// Scatter view colour (breakdown) by variant name; missing before #161.
+    pub sz: Option<String>,
+    /// Which views are shown; both missing = a file from before #161.
+    pub timeline_view: Option<bool>,
+    pub scatter_view: Option<bool>,
 }
 
+/// The raw default: what a missing field of a stored file reads as. The view switches stay `None` here, so a file
+/// from before #161 is recognised and migrated; a missing `x` is the old default, the capture time (Timeline view).
 impl Default for TimelinePrefs {
     fn default() -> Self {
-        TimelinePrefs { compress: false, threshold_s: timeline::THRESHOLD_DEFAULT, x: name(XAxis::Time), z: name(ZAxis::None), style: name(Style::Stacked), bin: 0, y: name(DEFAULT_Y) }
+        TimelinePrefs {
+            compress: false,
+            threshold_s: timeline::THRESHOLD_DEFAULT,
+            x: name(XAxis::Time),
+            z: name(ZAxis::None),
+            style: name(Style::Stacked),
+            bin: 0,
+            y: String::new(),
+            sz: None,
+            timeline_view: None,
+            scatter_view: None,
+        }
     }
 }
 
-/// The Scatter style's Y axis until one is picked.
-pub const DEFAULT_Y: XAxis = XAxis::Iso;
+/// Every Timeline style, in switch order.
+pub const STYLES: [Style; 2] = [Style::Stacked, Style::Lanes];
 
-/// Every style, in switch order.
-pub const STYLES: [Style; 3] = [Style::Stacked, Style::Lanes, Style::Scatter];
-
-/// Number of bin choices of axis `x` (`timeline_glue::TIME_BINS` for the time, `VALUE_BINS` else).
-pub fn bin_count(x: XAxis) -> usize {
-    if x == XAxis::Time {
-        crate::timeline_glue::TIME_BINS.len()
-    } else {
-        crate::timeline_glue::VALUE_BINS.len()
-    }
-}
-
-/// Index of the Stacked / Lanes / Scatter switch.
+/// Index of the Stacked / Lanes switch.
 pub fn style_index(style: Style) -> i32 {
     match style {
         Style::Stacked => 0,
         Style::Lanes => 1,
-        Style::Scatter => 2,
     }
 }
 
-/// The Timeline's options as the chart uses them (see `timeline_glue::view_options`).
+/// The Stats panel's options as the views use them (see `timeline_glue::view_options`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewOptions {
-    pub x: XAxis,
-    pub y: XAxis,
-    pub z: ZAxis,
+    /// The Timeline view is shown (X = capture time).
+    pub timeline: bool,
+    /// The Scatter view is shown.
+    pub scatter: bool,
+    /// Timeline view: breakdown, Stacked / Lanes, bin choice.
+    pub tz: ZAxis,
     pub style: Style,
     pub bin: usize,
+    /// Scatter view: X, Y (an axis or Images) and colour.
+    pub x: XAxis,
+    pub y: ScatterY,
+    pub sz: ZAxis,
+}
+
+impl Default for ViewOptions {
+    fn default() -> Self {
+        ViewOptions {
+            timeline: true,
+            scatter: false,
+            tz: ZAxis::None,
+            style: Style::Stacked,
+            bin: 0,
+            x: XAxis::Iso,
+            y: ScatterY::Axis(timeline::default_y(XAxis::Iso)),
+            sz: ZAxis::None,
+        }
+    }
+}
+
+impl ViewOptions {
+    /// At least one view on (the Timeline view when neither is) and a Scatter Y that is not X itself.
+    pub fn sanitized(self) -> ViewOptions {
+        let mut v = self;
+        if !v.timeline && !v.scatter {
+            v.timeline = true;
+        }
+        if v.y == ScatterY::Axis(v.x) {
+            v.y = ScatterY::Axis(timeline::default_y(v.x));
+        }
+        if v.bin >= crate::timeline_glue::TIME_BINS.len() {
+            v.bin = 0;
+        }
+        v
+    }
+
+    /// The views after a click on header toggle `view` (0 Timeline, 1 Scatter): that view flips, but the last
+    /// shown view stays on.
+    pub fn toggled(self, view: usize) -> ViewOptions {
+        let mut v = self;
+        match view {
+            0 if v.scatter || !v.timeline => v.timeline = !v.timeline,
+            1 if v.timeline || !v.scatter => v.scatter = !v.scatter,
+            _ => {}
+        }
+        v
+    }
+}
+
+fn x_named(s: &str) -> Option<XAxis> {
+    X_AXES.iter().copied().find(|a| name(*a) == s)
+}
+
+fn z_named(s: &str) -> Option<ZAxis> {
+    Z_AXES.iter().copied().find(|a| name(*a) == s)
+}
+
+/// The stored name of a Scatter Y.
+pub fn y_name(y: ScatterY) -> String {
+    match y {
+        ScatterY::Images => "Images".to_owned(),
+        ScatterY::Axis(a) => name(a),
+    }
+}
+
+fn y_named(s: &str) -> Option<ScatterY> {
+    if s == "Images" {
+        Some(ScatterY::Images)
+    } else {
+        x_named(s).map(ScatterY::Axis)
+    }
+}
+
+/// The views of a file from before #161 (no view switches): one Timeline panel with an X axis and a style.
+/// * style `Scatter`: the Scatter view alone, with that X, Y and breakdown;
+/// * a value X (not the capture time) with Stacked / Lanes: the Scatter view alone with Y = Images (the old bar
+///   chart over a value axis is now its histogram), the breakdown as its colour;
+/// * the capture time: the Timeline view alone with its breakdown, style and bin.
+///
+/// The Timeline view keeps the old breakdown and (Stacked / Lanes) style in every case; the bin only where it was
+/// a time bin.
+pub fn migrate(old: &TimelinePrefs) -> ViewOptions {
+    let x = old.x.as_str();
+    let x_axis = x_named(x).unwrap_or(XAxis::Time);
+    let z = z_named(&old.z).unwrap_or(ZAxis::None);
+    let style = STYLES.into_iter().find(|s| name(*s) == old.style).unwrap_or(Style::Stacked);
+    let base = ViewOptions { tz: z, style, sz: z, ..ViewOptions::default() };
+    let v = if old.style == "Scatter" {
+        let y = y_named(&old.y).unwrap_or(ScatterY::Axis(timeline::default_y(x_axis)));
+        ViewOptions { timeline: false, scatter: true, x: x_axis, y, ..base }
+    } else if x_axis != XAxis::Time {
+        ViewOptions { timeline: false, scatter: true, x: x_axis, y: ScatterY::Images, ..base }
+    } else {
+        ViewOptions { timeline: true, scatter: false, bin: old.bin, ..base }
+    };
+    v.sanitized()
 }
 
 impl TimelinePrefs {
     pub fn of(v: ViewOptions, compress: bool, threshold_s: f64) -> TimelinePrefs {
-        TimelinePrefs { compress, threshold_s, x: name(v.x), z: name(v.z), style: name(v.style), bin: v.bin, y: name(v.y) }.sanitized()
-    }
-
-    /// The chart options (sanitized).
-    pub fn view(&self) -> ViewOptions {
-        ViewOptions { x: self.x_axis(), y: self.y_axis(), z: self.z_axis(), style: self.style(), bin: self.bin_index() }
-    }
-
-    pub fn x_axis(&self) -> XAxis {
-        X_AXES.iter().copied().find(|a| name(*a) == self.x).unwrap_or(XAxis::Time)
-    }
-
-    pub fn y_axis(&self) -> XAxis {
-        X_AXES.iter().copied().find(|a| name(*a) == self.y).unwrap_or(DEFAULT_Y)
-    }
-
-    pub fn z_axis(&self) -> ZAxis {
-        Z_AXES.iter().copied().find(|a| name(*a) == self.z).unwrap_or(ZAxis::None)
-    }
-
-    pub fn style(&self) -> Style {
-        STYLES.into_iter().find(|s| name(*s) == self.style).unwrap_or(Style::Stacked)
-    }
-
-    /// The bin choice when it exists for the axis, else Auto.
-    pub fn bin_index(&self) -> usize {
-        if self.bin < bin_count(self.x_axis()) {
-            self.bin
-        } else {
-            0
+        let v = v.sanitized();
+        TimelinePrefs {
+            compress,
+            threshold_s,
+            x: name(v.x),
+            z: name(v.tz),
+            style: name(v.style),
+            bin: v.bin,
+            y: y_name(v.y),
+            sz: Some(name(v.sz)),
+            timeline_view: Some(v.timeline),
+            scatter_view: Some(v.scatter),
         }
+    }
+
+    /// The views' options (sanitized; a file from before #161 is migrated).
+    pub fn view(&self) -> ViewOptions {
+        if self.timeline_view.is_none() && self.scatter_view.is_none() {
+            return migrate(self);
+        }
+        let d = ViewOptions::default();
+        ViewOptions {
+            timeline: self.timeline_view.unwrap_or(false),
+            scatter: self.scatter_view.unwrap_or(false),
+            tz: z_named(&self.z).unwrap_or(d.tz),
+            style: STYLES.into_iter().find(|s| name(*s) == self.style).unwrap_or(d.style),
+            bin: self.bin,
+            x: x_named(&self.x).unwrap_or(d.x),
+            y: y_named(&self.y).unwrap_or(d.y),
+            sz: self.sz.as_deref().and_then(z_named).unwrap_or(d.sz),
+        }
+        .sanitized()
     }
 
     pub fn threshold(&self) -> f64 {
@@ -165,7 +283,7 @@ impl TimelinePrefs {
     }
 
     pub fn sanitized(&self) -> TimelinePrefs {
-        TimelinePrefs { compress: self.compress, threshold_s: self.threshold(), x: name(self.x_axis()), z: name(self.z_axis()), style: name(self.style()), bin: self.bin_index(), y: name(self.y_axis()) }
+        TimelinePrefs::of(self.view(), self.compress, self.threshold())
     }
 }
 
@@ -306,11 +424,12 @@ impl Debounce {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timeline_glue::{TIME_BINS, VALUE_BINS};
+    use crate::timeline_glue::TIME_BINS;
 
     fn all_set() -> UiPrefs {
+        let v = ViewOptions { timeline: true, scatter: true, tz: ZAxis::Lens, style: Style::Lanes, bin: 2, x: XAxis::Iso, y: ScatterY::Axis(XAxis::Aperture), sz: ZAxis::Camera };
         UiPrefs {
-            timeline: TimelinePrefs { compress: true, threshold_s: 7200.0, x: "Iso".into(), z: "Lens".into(), style: "Lanes".into(), bin: 2, y: "Aperture".into() },
+            timeline: TimelinePrefs::of(v, true, 7200.0),
             gallery: GalleryPrefs {
                 sort: 7,
                 descending: true,
@@ -338,10 +457,13 @@ mod tests {
 
     #[test]
     fn compress_gaps_is_off_by_default() {
-        let t = TimelinePrefs::default();
+        let t = UiPrefs::default().timeline;
         assert!(!t.compress);
-        assert_eq!((t.x_axis(), t.z_axis(), t.style(), t.bin_index()), (XAxis::Time, ZAxis::None, Style::Stacked, 0));
+        let v = t.view();
+        assert_eq!((v.timeline, v.scatter, v.tz, v.style, v.bin), (true, false, ZAxis::None, Style::Stacked, 0));
         assert_eq!(t.threshold(), timeline::THRESHOLD_DEFAULT);
+        // The default Scatter Y differs from its X.
+        assert_ne!(v.y, ScatterY::Axis(v.x));
     }
 
     #[test]
@@ -361,47 +483,101 @@ mod tests {
     }
 
     #[test]
-    fn every_axis_and_style_round_trips_by_name() {
+    fn every_axis_view_and_style_round_trips_by_name() {
         for x in X_AXES {
             for style in STYLES {
-                let v = ViewOptions { x, y: XAxis::Ev, z: ZAxis::Camera, style, bin: 1 };
-                let t = TimelinePrefs::of(v, true, 60.0);
-                let back = round_trip(&UiPrefs { timeline: t, ..UiPrefs::default() }).timeline;
-                assert_eq!(back.view(), v, "{x:?}");
+                for (tl, sc) in [(true, false), (false, true), (true, true)] {
+                    let y = ScatterY::Axis(timeline::default_y(x));
+                    let v = ViewOptions { timeline: tl, scatter: sc, tz: ZAxis::Camera, style, bin: 1, x, y, sz: ZAxis::Lens };
+                    let back = round_trip(&UiPrefs { timeline: TimelinePrefs::of(v, true, 60.0), ..UiPrefs::default() }).timeline;
+                    assert_eq!(back.view(), v, "{x:?}");
+                }
             }
-            // Every axis is also a Y axis of the Scatter style.
-            let v = ViewOptions { x: XAxis::Time, y: x, z: ZAxis::None, style: Style::Scatter, bin: 0 };
-            assert_eq!(round_trip(&UiPrefs { timeline: TimelinePrefs::of(v, false, 3600.0), ..UiPrefs::default() }).timeline.view(), v);
+            // Every axis is also a Y of the Scatter view (except X itself), and so is Images.
+            for y in [ScatterY::Axis(x), ScatterY::Images] {
+                let v = ViewOptions { x: XAxis::Time, y, ..ViewOptions::default() }.sanitized();
+                assert_eq!(round_trip(&UiPrefs { timeline: TimelinePrefs::of(v, false, 3600.0), ..UiPrefs::default() }).timeline.view(), v);
+            }
         }
         for z in Z_AXES {
-            let v = ViewOptions { x: XAxis::Time, y: DEFAULT_Y, z, style: Style::Stacked, bin: 0 };
-            assert_eq!(round_trip(&UiPrefs { timeline: TimelinePrefs::of(v, false, 3600.0), ..UiPrefs::default() }).timeline.z_axis(), z);
+            let v = ViewOptions { tz: z, sz: z, ..ViewOptions::default() };
+            let back = round_trip(&UiPrefs { timeline: TimelinePrefs::of(v, false, 3600.0), ..UiPrefs::default() }).timeline.view();
+            assert_eq!((back.tz, back.sz), (z, z));
         }
         // Stored by name: the JSON says what it is.
-        let v = ViewOptions { x: XAxis::Ev, y: XAxis::Shutter, z: ZAxis::Lens, style: Style::Scatter, bin: 0 };
+        let v = ViewOptions { timeline: false, scatter: true, x: XAxis::Ev, y: ScatterY::Images, sz: ZAxis::Lens, ..ViewOptions::default() };
         let json = serde_json::to_value(TimelinePrefs::of(v, false, 3600.0)).unwrap();
-        assert_eq!((json["x"].as_str(), json["y"].as_str(), json["style"].as_str()), (Some("Ev"), Some("Shutter"), Some("Scatter")));
-        assert_eq!(STYLES.map(style_index), [0, 1, 2]);
+        assert_eq!((json["x"].as_str(), json["y"].as_str(), json["sz"].as_str()), (Some("Ev"), Some("Images"), Some("Lens")));
+        assert_eq!((json["timeline_view"].as_bool(), json["scatter_view"].as_bool()), (Some(false), Some(true)));
+        assert_eq!(STYLES.map(style_index), [0, 1]);
         assert_eq!(STYLES.map(|s| Style::from_index(style_index(s) as usize)), STYLES);
     }
 
+    /// The migration of files from before #161 (one Timeline panel with an X axis and a style).
     #[test]
-    fn prefs_from_before_the_scatter_style_still_load() {
-        // A #147 file: no `y`, style Lanes, x Aperture.
-        let v = serde_json::json!({"timeline": {"compress": true, "threshold_s": 600.0, "x": "Aperture", "z": "Camera", "style": "Lanes", "bin": 3}});
-        let t = UiPrefs::from_value(&v).timeline;
-        assert_eq!(t.view(), ViewOptions { x: XAxis::Aperture, y: DEFAULT_Y, z: ZAxis::Camera, style: Style::Lanes, bin: 3 });
-        assert!(t.compress);
+    fn prefs_from_before_the_stats_panel_are_migrated() {
+        let old = |x: &str, style: &str, y: Option<&str>, bin: usize| {
+            let mut t = serde_json::json!({"compress": true, "threshold_s": 600.0, "x": x, "z": "Camera", "style": style, "bin": bin});
+            if let Some(y) = y {
+                t["y"] = y.into();
+            }
+            UiPrefs::from_value(&serde_json::json!({ "timeline": t })).timeline
+        };
+        let iso = ScatterY::Axis(XAxis::Iso);
+        // (old x, old style, old y, old bin) -> (Timeline on, Scatter on, Scatter X, Scatter Y, Timeline bin)
+        type Old = (&'static str, &'static str, Option<&'static str>, usize);
+        type New = (bool, bool, XAxis, ScatterY, usize);
+        let table: [(Old, New); 7] = [
+            // Old Timeline over the capture time: the Timeline view, bin and style kept.
+            (("Time", "Stacked", None, 3), (true, false, XAxis::Iso, ScatterY::Axis(XAxis::Shutter), 3)),
+            (("Time", "Lanes", Some("Ev"), 5), (true, false, XAxis::Iso, ScatterY::Axis(XAxis::Shutter), 5)),
+            // Old Scatter style: the Scatter view with its X and Y.
+            (("Iso", "Scatter", Some("Ev"), 0), (false, true, XAxis::Iso, ScatterY::Axis(XAxis::Ev), 0)),
+            (("Time", "Scatter", Some("Iso"), 2), (false, true, XAxis::Time, iso, 0)),
+            // Old Scatter with Y = X (the reported ISO x ISO): Y moves off X.
+            (("Iso", "Scatter", Some("Iso"), 0), (false, true, XAxis::Iso, ScatterY::Axis(XAxis::Shutter), 0)),
+            // A value X with Stacked / Lanes: the Scatter view's histogram (Y = Images).
+            (("Aperture", "Lanes", None, 3), (false, true, XAxis::Aperture, ScatterY::Images, 0)),
+            (("Brightness", "Stacked", Some("Iso"), 1), (false, true, XAxis::Brightness, ScatterY::Images, 0)),
+        ];
+        for ((x, style, y, bin), (tl, sc, sx, sy, tbin)) in table {
+            let t = old(x, style, y, bin);
+            let v = t.view();
+            assert_eq!((v.timeline, v.scatter, v.x, v.y, v.bin), (tl, sc, sx, sy, tbin), "{x} {style} {y:?}");
+            // The breakdown carries over to both views; compression stays as it was.
+            assert_eq!((v.tz, v.sz), (ZAxis::Camera, ZAxis::Camera));
+            assert!(t.compress);
+            // Migrated once: the stored file now has the view switches and reads the same.
+            assert!(t.timeline_view.is_some() && t.scatter_view.is_some());
+            assert_eq!(round_trip(&UiPrefs { timeline: t.clone(), ..UiPrefs::default() }).timeline.view(), v);
+        }
         // An unknown Y name falls back to the default, the rest stays.
-        let t = TimelinePrefs { y: "Diagonal".into(), style: "Scatter".into(), ..TimelinePrefs::default() }.sanitized();
-        assert_eq!((t.y_axis(), t.style()), (DEFAULT_Y, Style::Scatter));
+        let t = old("Ev", "Scatter", Some("Diagonal"), 0);
+        assert_eq!((t.view().scatter, t.view().y), (true, ScatterY::Axis(XAxis::Iso)));
+    }
+
+    #[test]
+    fn views_toggle_but_one_always_stays_on() {
+        let tl = ViewOptions::default();
+        assert_eq!((tl.timeline, tl.scatter), (true, false));
+        // The only shown view does not switch off.
+        assert_eq!(tl.toggled(0), tl);
+        let both = tl.toggled(1);
+        assert_eq!((both.timeline, both.scatter), (true, true));
+        let sc = both.toggled(0);
+        assert_eq!((sc.timeline, sc.scatter), (false, true));
+        assert_eq!(sc.toggled(1), sc);
+        assert_eq!(sc.toggled(7), sc);
+        // A stored file with both off shows the Timeline view.
+        let none = ViewOptions { timeline: false, scatter: false, ..ViewOptions::default() }.sanitized();
+        assert!(none.timeline && !none.scatter);
     }
 
     #[test]
     fn missing_or_damaged_sections_fall_back() {
         let v = serde_json::json!({"timeline": 5, "gallery": {"sort": 3, "flag": "pick"}, "metadata": {"show_all": true}});
         let p = UiPrefs::from_value(&v);
-        assert_eq!(p.timeline, TimelinePrefs::default());
+        assert_eq!(p.timeline, UiPrefs::default().timeline);
         // A field of the wrong type makes its section default (the others still load).
         assert_eq!(p.gallery, GalleryPrefs::default());
         assert!(p.metadata.show_all && !p.metadata.include_raw);
@@ -412,17 +588,26 @@ mod tests {
 
     #[test]
     fn invalid_values_fall_back_to_defaults() {
-        let t = TimelinePrefs { compress: true, threshold_s: f64::NAN, x: "Sideways".into(), z: "".into(), style: "Heatmap".into(), bin: 99, y: "".into() }.sanitized();
-        assert_eq!(t, TimelinePrefs { compress: true, ..TimelinePrefs::default() });
+        let raw = TimelinePrefs {
+            compress: true,
+            threshold_s: f64::NAN,
+            x: "Sideways".into(),
+            z: "".into(),
+            style: "Heatmap".into(),
+            bin: 99,
+            y: "".into(),
+            sz: Some("Nope".into()),
+            timeline_view: Some(true),
+            scatter_view: Some(false),
+        };
+        assert_eq!(raw.sanitized(), TimelinePrefs { compress: true, ..UiPrefs::default().timeline });
         assert_eq!(TimelinePrefs { threshold_s: 1e12, ..TimelinePrefs::default() }.threshold(), timeline::THRESHOLD_MAX);
         assert_eq!(TimelinePrefs { threshold_s: 0.0, ..TimelinePrefs::default() }.threshold(), timeline::THRESHOLD_MIN);
-        // A bin choice is valid for its axis only: the time axis has more choices than the value axes.
-        let time = TimelinePrefs { bin: TIME_BINS.len() - 1, ..TimelinePrefs::default() };
-        assert_eq!(time.bin_index(), TIME_BINS.len() - 1);
-        let iso = TimelinePrefs { x: "Iso".into(), bin: TIME_BINS.len() - 1, ..TimelinePrefs::default() };
-        assert_eq!(iso.bin_index(), 0);
-        let iso = TimelinePrefs { x: "Iso".into(), bin: VALUE_BINS.len() - 1, ..TimelinePrefs::default() };
-        assert_eq!(iso.bin_index(), VALUE_BINS.len() - 1);
+        // The Timeline view's bin is a time bin: the last one is kept, past the end is Auto.
+        let time = TimelinePrefs { bin: TIME_BINS.len() - 1, timeline_view: Some(true), ..TimelinePrefs::default() };
+        assert_eq!(time.view().bin, TIME_BINS.len() - 1);
+        let past = TimelinePrefs { bin: TIME_BINS.len(), timeline_view: Some(true), ..TimelinePrefs::default() };
+        assert_eq!(past.view().bin, 0);
         let g = GalleryPrefs { sort: 999, min_rating: 9, flag: -1, label: 6, flash: 3, ..GalleryPrefs::default() }.sanitized();
         assert_eq!(g, GalleryPrefs::default());
         let last = (gallery::SORT_KEYS.len() + gallery::CONTENT_KEYS.len()) as i32 - 1;

@@ -34,7 +34,7 @@ pub fn apply_gallery_and_metadata(ui: &MainWindow, c: &mut Ctx, prefs: &UiPrefs)
     overlay::set_mask(ui, prefs.viewer.mask_overlay);
 }
 
-/// The Timeline's options. Call after `timeline_glue::install` (it sets the pickers to their defaults).
+/// The Stats panel's options. Call after `timeline_glue::install` (it sets the pickers to their defaults).
 pub fn apply_timeline(ui: &MainWindow, t: &TimelinePrefs) {
     let t = t.sanitized();
     let v = t.view();
@@ -43,10 +43,13 @@ pub fn apply_timeline(ui: &MainWindow, t: &TimelinePrefs) {
     g.set_compress(t.compress);
     g.set_compress_threshold(t.threshold() as f32);
     g.set_threshold_label(timeline::fmt_threshold(t.threshold()).into());
+    g.set_tl_visible(v.timeline);
+    g.set_sc_visible(v.scatter);
     // The pickers count menu rows (with section headers); every axis has exactly one row.
     g.set_x_index(timeline::X_MENU.iter().position(|r| *r == XRow::Item(v.x)).unwrap_or(1) as i32);
-    g.set_y_index(timeline::X_MENU.iter().position(|r| *r == XRow::Item(v.y)).unwrap_or(1) as i32);
-    g.set_z_index(timeline::Z_MENU.iter().position(|r| *r == ZRow::Item(v.z)).unwrap_or(0) as i32);
+    g.set_y_index(timeline::y_menu_row(v.y) as i32);
+    g.set_z_index(timeline::Z_MENU.iter().position(|r| *r == ZRow::Item(v.tz)).unwrap_or(0) as i32);
+    g.set_sz_index(timeline::Z_MENU.iter().position(|r| *r == ZRow::Item(v.sz)).unwrap_or(0) as i32);
     g.set_style(ui_prefs::style_index(v.style));
     g.set_bin_index(v.bin as i32);
 }

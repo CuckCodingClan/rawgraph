@@ -691,7 +691,7 @@ mod tests {
     fn view_prefs_round_trip_and_old_files_load_the_defaults() {
         use crate::ui_prefs::{GalleryPrefs, MetadataPrefs, TimelinePrefs, UiPrefs, ViewerPrefs};
         let prefs = UiPrefs {
-            timeline: TimelinePrefs { compress: true, threshold_s: 600.0, x: "Aperture".into(), z: "Camera".into(), style: "Lanes".into(), bin: 3, y: "Ev".into() },
+            timeline: TimelinePrefs { compress: true, threshold_s: 600.0, x: "Aperture".into(), z: "Camera".into(), style: "Lanes".into(), bin: 3, y: "Ev".into(), ..TimelinePrefs::default() }.sanitized(),
             gallery: GalleryPrefs { sort: 2, descending: true, min_rating: 4, keywords: vec!["A|B".into()], best_of: true, ..GalleryPrefs::default() },
             metadata: MetadataPrefs { show_all: true, include_raw: false },
             viewer: ViewerPrefs { mask_overlay: true },

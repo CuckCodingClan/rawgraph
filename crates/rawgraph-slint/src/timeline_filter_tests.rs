@@ -1,5 +1,5 @@
 use super::*;
-use crate::timeline::{self, Style, ZAxis};
+use crate::timeline::{self, ScatterY, Style, ZAxis};
 use crate::ui_prefs::ViewOptions;
 use rawgraph_core::ImageId;
 
@@ -294,18 +294,24 @@ fn choice_bars_toggle_options_into_the_selected_range() {
 }
 
 #[test]
-fn leaving_filter_mode_restores_the_users_axis_and_never_changes_it() {
-    let user = ViewOptions { x: XAxis::Time, y: XAxis::Aperture, z: ZAxis::Camera, style: Style::Lanes, bin: 3 };
+fn leaving_filter_mode_restores_the_users_options_and_never_changes_them() {
+    let user = ViewOptions { timeline: true, scatter: false, tz: ZAxis::Camera, style: Style::Lanes, bin: 3, x: XAxis::Aperture, y: ScatterY::Axis(XAxis::Ev), sz: ZAxis::Lens };
     let mut s = Session::default();
     let f = NodeId(7);
     assert_eq!(s.update(Some(f)), Some(f));
-    let shown = effective(user, Some(XAxis::Iso));
-    assert_eq!((shown.x, shown.style, shown.z, shown.bin, shown.y), (XAxis::Iso, Style::Stacked, ZAxis::None, 0, XAxis::Aperture));
-    // The X on the chip: normal Timeline with the user's options, and it stays so while the node is selected.
+    // A value key: the Scatter view (shown for now) as a histogram of the key; the Timeline view untouched.
+    let shown = effective(user, FilterView::Axis(XAxis::Iso));
+    assert_eq!((shown.scatter, shown.x, shown.y, shown.sz), (true, XAxis::Iso, ScatterY::Images, ZAxis::None));
+    assert_eq!((shown.timeline, shown.tz, shown.style, shown.bin), (true, ZAxis::Camera, Style::Lanes, 3));
+    // The capture time: the Timeline view with stacked bars, no breakdown, Auto bins; the Scatter view untouched.
+    let shown = effective(ViewOptions { timeline: false, scatter: true, ..user }, FilterView::Axis(XAxis::Time));
+    assert_eq!((shown.timeline, shown.tz, shown.style, shown.bin), (true, ZAxis::None, Style::Stacked, 0));
+    assert_eq!((shown.scatter, shown.x, shown.y), (true, XAxis::Aperture, ScatterY::Axis(XAxis::Ev)));
+    // The X on the chip: normal views with the user's options, and it stays so while the node is selected.
     s.leave();
     assert_eq!(s.active(), None);
     assert_eq!(s.update(Some(f)), None, "a refresh does not bring it back");
-    assert_eq!(effective(user, None), user);
+    assert_eq!(effective(user, FilterView::Controls), user);
     // Selecting another node and coming back enters filter mode again.
     assert_eq!(s.update(None), None);
     assert_eq!(s.update(Some(f)), Some(f));
@@ -314,6 +320,28 @@ fn leaving_filter_mode_restores_the_users_axis_and_never_changes_it() {
     assert_eq!(s.update(Some(NodeId(8))), Some(NodeId(8)));
     // Deselecting: the user's options, untouched.
     assert_eq!(s.update(None), None);
-    assert_eq!(effective(user, None), user);
     assert_eq!(chip_text(Measure::Iso), "Metadata Filter: ISO");
+}
+
+/// #161: Metadata Filter mode goes to the view that can show the key.
+#[test]
+fn filter_mode_is_routed_to_the_view_of_its_key() {
+    assert_eq!(view_index(view_of(Measure::CaptureTime)), Some(0), "capture time: Timeline view");
+    for m in [Measure::Iso, Measure::ShutterSeconds, Measure::Aperture, Measure::Ev100, Measure::Brightness, Measure::Hue, Measure::Persons] {
+        assert_eq!(view_index(view_of(m)), Some(1), "{m:?}: Scatter view");
+    }
+    assert_eq!(view_index(view_of(Measure::Flag)), Some(1), "choice keys: Scatter view (option bars)");
+    assert_eq!(view_index(view_of(Measure::Camera)), None, "text keys: Controls only");
+    // Every key: time keys to the Timeline view, every other plottable key to the Scatter view.
+    for m in Measure::ALL {
+        match (view_of(m), view_index(view_of(m))) {
+            (FilterView::Axis(XAxis::Time), v) => assert_eq!(v, Some(0)),
+            (FilterView::Controls, v) => assert_eq!(v, None),
+            (_, v) => assert_eq!(v, Some(1), "{m:?}"),
+        }
+    }
+    // A Choice key keeps the user's X / Y (the option bars replace the chart), but shows the Scatter view.
+    let user = ViewOptions::default();
+    let shown = effective(user, view_of(Measure::Flag));
+    assert!(shown.scatter && shown.x == user.x && shown.y == user.y);
 }

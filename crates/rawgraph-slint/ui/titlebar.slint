@@ -209,7 +209,7 @@ export component TitleBar inherits Rectangle {
             BarToggle { tip: "Controls"; icon: Icons.controls; labelled: root.toggle-labels; on: root.show-controls; clicked => { root.dismiss-menu(); root.toggle-panel(3); } }
             BarToggle { tip: "Metadata"; icon: Icons.metadata; labelled: root.toggle-labels; on: root.show-metadata; clicked => { root.dismiss-menu(); root.toggle-panel(2); } }
             BarToggle { tip: "Scopes"; icon: Icons.scopes; labelled: root.toggle-labels; on: root.show-scopes; clicked => { root.dismiss-menu(); root.toggle-panel(1); } }
-            BarToggle { tip: "Timeline"; icon: Icons.timeline; labelled: root.toggle-labels; on: root.show-timeline; clicked => { root.dismiss-menu(); root.toggle-panel(4); } }
+            BarToggle { tip: "Stats"; icon: Icons.timeline; labelled: root.toggle-labels; on: root.show-timeline; clicked => { root.dismiss-menu(); root.toggle-panel(4); } }
             Rectangle {
                 width: 34px;
                 BarToggle {
