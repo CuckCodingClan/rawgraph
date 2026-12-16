@@ -347,6 +347,8 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
     s.set_save_tip(save_tip(last, c.app.dirty).into());
     let scopes = if ui.get_show_scopes() { scope_text(crate::scopes::last_ms()) } else { String::new() };
     s.set_scope_text(scopes.into());
+    // Full-resolution scope frames are only made while scopes are on screen (docked or their own window).
+    crate::scope_frame::set_visible(ui.get_show_scopes() || ui.global::<crate::WorkspaceState>().get_scopes_window());
 
     let (note, tip) = display_note(&crate::workspaces::missing_display_windows()).unwrap_or_default();
     if s.get_display_text().as_str() != note {

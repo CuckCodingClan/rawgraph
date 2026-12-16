@@ -3,7 +3,8 @@
 //! the Slint glue (`bind`).
 //!
 //! The render worker hands every finished frame to [`submit`] together with the pixel step it
-//! was read back with. The scope thread keeps only the newest one (latest wins) and analyses it
+//! was read back with (through `crate::scope_frame`, which also adds a full-resolution frame of the
+//! whole picture once it rests, so the scopes never depend on the viewer's zoom, #160). The scope thread keeps only the newest one (latest wins) and analyses it
 //! once at the working resolution chosen in the panel (Full / Half / Quarter); there is no idle
 //! refinement. A visible frequency pane (or Full) makes the readback step 1; the other panes
 //! then sub-sample that picture to the chosen step, so they look the same with or without it.
@@ -51,7 +52,7 @@ pub fn step_label(step: usize) -> String {
 }
 
 /// Tooltip of the sampling label.
-pub const STEP_TIP: &str = "The scopes analyse the picture at the working resolution set in the scopes menu (Full = every pixel, Half = every 2nd, Quarter = every 4th). A visible Frequency scope always measures every pixel.";
+pub const STEP_TIP: &str = "The scopes analyse the whole picture at full resolution, whatever the viewer's zoom (while you drag a slider they follow the viewer's picture and refine when you stop), at the working resolution set in the scopes menu (Full = every pixel, Half = every 2nd, Quarter = every 4th). A visible Frequency scope always measures every pixel.";
 
 
 /// The scopes show another image than the viewer: `scoped` is the image of the last frame the
