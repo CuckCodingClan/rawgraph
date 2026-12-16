@@ -1429,7 +1429,7 @@ pub fn scatter_ticks(x: XAxis, t0: f64, t1: f64, len_px: f64) -> Vec<Tick> {
     let mut v = axis_ticks_from(x, t0, t1, raw_tick_values(x, inv_axis(x, t0), inv_axis(x, t1)));
     while v.len() > n {
         let last = v.len() - 1;
-        v = v.into_iter().enumerate().filter(|(i, _)| (last - i) % 2 == 0).map(|(_, t)| t).collect();
+        v = v.into_iter().enumerate().filter(|(i, _)| (last - i).is_multiple_of(2)).map(|(_, t)| t).collect();
     }
     v
 }
@@ -2952,7 +2952,7 @@ mod tests {
     /// once, split by the colour breakdown.
     #[test]
     fn images_histogram_bins_are_automatic_and_count_every_image() {
-        let caps: Vec<CaptureInfo> = (0..200).map(|i| CaptureInfo { brightness: Some((i % 100) as f32), raw: Some(i % 2 == 0), ..CaptureInfo::default() }).collect();
+        let caps: Vec<CaptureInfo> = (0..200u32).map(|i| CaptureInfo { brightness: Some((i % 100) as f32), raw: Some(i.is_multiple_of(2)), ..CaptureInfo::default() }).collect();
         let it = items(&caps);
         for width in [120.0, 600.0, 1800.0] {
             let probe = bins(&it, XAxis::Brightness, ZAxis::None, 10);
