@@ -11,23 +11,39 @@
 //!
 //! CPU, not the GPU viewer pipeline: the GPU context belongs to the render worker, and a second
 //! base at full size would double its texture memory; the CPU path is the reference anyway.
+//!
+//! UI responsiveness comes first. A full-resolution render (decode, every node at 45 MP) would take
+//! every core if it ran on rayon's global pool, which the viewer, the thumbnails and the background
+//! passes share, so the next viewer frame and the thumbnails would wait for it. The job therefore runs
+//! in its own small pool ([`pool_threads`] workers at the lowest thread priority): every `par_iter` of
+//! the engine, the decoder and the scope analysis of that frame stays inside it. And it yields: while
+//! the viewer renders or the user interacts (pointer pressed or moved while pressed, wheel, keys), the
+//! job does not start, and a running one is cancelled and restarted after the next rest
+//! ([`attempt`]). The engine checks the cancel token between nodes, so a preempted job still
+//! finishes the node it is in, on the small pool. The evaluator keeps no intermediates (lean mode).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rawgraph_core::{Graph, ImageBuf, ImageId, NodeId};
 use rawgraph_engine::{CancelToken, Evaluator, ImageProvider};
 use rawgraph_scopes::{DisplayImage, DisplayTransform, ToneMap};
 
-use crate::prefetch::{wait_while_busy, Busy};
+use crate::prefetch::Busy;
 use crate::provider::Provider;
 
-/// Quiet time (10 ms steps) after the last frame before the scope frame is made: the picture rests.
+/// Quiet time (10 ms steps) after the last frame or input before the scope frame is made: the picture rests.
 const SETTLE_STEPS: usize = 30;
 
 /// How long the thread keeps the decoded full-resolution picture after its last scope frame.
 const KEEP_SOURCE: Duration = Duration::from_secs(30);
+
+/// The user counts as interacting this long after a press, release, wheel step, key or drag move.
+const INPUT_QUIET: Duration = Duration::from_millis(300);
+/// A pointer held down without moving counts as interacting at most this long (a release lost outside
+/// the window must not stop the scope frames for good).
+const HELD_LIMIT: Duration = Duration::from_secs(10);
 
 /// Everything the scope analysis of a view depends on. No zoom-detail size, no pan, no display
 /// profile (the scopes read the display-encoded values before the profile conversion).
@@ -228,7 +244,8 @@ pub fn schedule(key: &ScopeKey) {
     }
 }
 
-/// Starts the scope-frame thread (low priority; it waits while the viewer renders).
+/// Starts the scope-frame thread. It waits for a rest (no viewer render, no input), runs the job in the
+/// small low-priority pool and gives way again whenever the viewer or the user needs the machine.
 pub fn spawn(provider: Arc<Provider>, busy: Busy, limit: u32) {
     LIMIT.store(limit.max(1), Ordering::Relaxed);
     let (tx, rx) = mpsc::channel::<Job>();
@@ -239,6 +256,9 @@ pub fn spawn(provider: Arc<Provider>, busy: Busy, limit: u32) {
         crate::idle_preview::lower_priority();
         let provider: &Provider = &provider;
         let mut eval = Evaluator::new();
+        // Lean: an upstream full-size result is dropped as soon as its consumer is computed, so one
+        // render holds about two full-size pictures at a time instead of one per node.
+        eval.set_keep_intermediates(false);
         // The decoded full-resolution source of the last job (one picture; re-decoding a RAW for every
         // rest after a slider drag would cost a second each), per scope-frame edge.
         let mut source: Option<(u32, crate::provider::SizedProvider<'_>)> = None;
@@ -256,45 +276,201 @@ pub fn spawn(provider: Arc<Provider>, busy: Busy, limit: u32) {
             while let Ok(newer) = rx.try_recv() {
                 job = newer;
             }
-            let sampled = run(&job, provider, &busy, &mut eval, &mut source);
+            let made = run(&job, provider, &busy, &mut eval, &mut source);
             // Full-size intermediates of every node are not kept between rests (hundreds of MB each).
             eval.clear();
-            if let Some(sampled) = sampled {
+            if let Some((image, step)) = made {
                 let mut st = state().lock().unwrap_or_else(PoisonError::into_inner);
                 if st.finish(&job.key, &job.cancel) {
-                    crate::scopes::submit(sampled.0, sampled.1);
+                    crate::scopes::submit_background(image, step);
                 }
             }
         }
     });
 }
 
-/// Makes the scope samples of one job; `None` when cancelled, failed or the size is unknown.
-fn run<'a>(job: &Job, provider: &'a Provider, busy: &Busy, eval: &mut Evaluator, source: &mut Option<(u32, crate::provider::SizedProvider<'a>)>) -> Option<(DisplayImage, usize)> {
-    let cancelled = || job.cancel.is_cancelled();
-    for _ in 0..SETTLE_STEPS {
-        if cancelled() {
-            return None;
+/// Workers of the scope-frame pool on a machine with `cores` logical cores: a quarter of them, at
+/// least 1 and at most 4 (2 on 8 cores). Few threads keep the cores, the memory bandwidth and the
+/// global rayon pool free for the viewer; more than 4 would only add bandwidth pressure.
+pub fn pool_threads(cores: usize) -> usize {
+    (cores / 4).clamp(1, 4)
+}
+
+/// The small pool of [`pool_threads`] lowest-priority workers; `None` when it could not be built.
+fn pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(pool_threads(cores))
+            .thread_name(|i| format!("rawgraph-scope-pool-{i}"))
+            .start_handler(|_| crate::idle_preview::lowest_priority())
+            .build()
+            .map_err(|e| eprintln!("scope-frame pool not available, using the shared pool: {e}"))
+            .ok()
+    })
+    .as_ref()
+}
+
+/// Runs `f` in the scope-frame pool: every rayon `par_*` call inside it (engine, decoder, scope
+/// analysis) uses the pool's few low-priority workers instead of the global pool.
+pub fn in_pool<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    match pool() {
+        Some(p) => p.install(f),
+        None => f(),
+    }
+}
+
+/// Kinds of user input that make the scope frame give way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Press,
+    Release,
+    /// Pointer moved (counts only while a button is held: a drag).
+    Move,
+    Wheel,
+    Key,
+}
+
+/// Time base of the input stamps (ms since the first use; 0 means "never").
+fn now_ms() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis().min(u128::from(u64::MAX - 1)) as u64 + 1
+}
+
+/// Last input (ms stamp), and since when a pointer button is held (0 = none).
+static INPUT_AT: AtomicU64 = AtomicU64::new(0);
+static DOWN_AT: AtomicU64 = AtomicU64::new(0);
+
+/// The input `input` happened now (UI thread, from the window event hook).
+pub fn note_input(input: Input) {
+    let now = now_ms();
+    match input {
+        Input::Press => {
+            DOWN_AT.store(now, Ordering::Relaxed);
+            INPUT_AT.store(now, Ordering::Relaxed);
         }
-        std::thread::sleep(Duration::from_millis(10));
+        Input::Release => {
+            DOWN_AT.store(0, Ordering::Relaxed);
+            INPUT_AT.store(now, Ordering::Relaxed);
+        }
+        Input::Move => {
+            if DOWN_AT.load(Ordering::Relaxed) != 0 {
+                INPUT_AT.store(now, Ordering::Relaxed);
+            }
+        }
+        Input::Wheel | Input::Key => INPUT_AT.store(now, Ordering::Relaxed),
     }
-    wait_while_busy(busy, cancelled);
-    if cancelled() {
-        return None;
+}
+
+/// The scope-frame relevant input of a window event, if any.
+pub fn input_of(event: &slint::winit_030::winit::event::WindowEvent) -> Option<Input> {
+    use slint::winit_030::winit::event::{ElementState, TouchPhase, WindowEvent};
+    match event {
+        WindowEvent::MouseInput { state: ElementState::Pressed, .. } => Some(Input::Press),
+        WindowEvent::MouseInput { state: ElementState::Released, .. } => Some(Input::Release),
+        WindowEvent::CursorMoved { .. } => Some(Input::Move),
+        WindowEvent::MouseWheel { .. } | WindowEvent::PinchGesture { .. } => Some(Input::Wheel),
+        WindowEvent::KeyboardInput { .. } => Some(Input::Key),
+        WindowEvent::Touch(t) => Some(match t.phase {
+            TouchPhase::Started => Input::Press,
+            TouchPhase::Moved => Input::Move,
+            TouchPhase::Ended | TouchPhase::Cancelled => Input::Release,
+        }),
+        _ => None,
     }
-    let key = &job.key;
-    let edge = edge_of(provider, key.image)?;
-    if source.as_ref().is_none_or(|(e, _)| *e != edge) {
-        *source = Some((edge, crate::provider::SizedProvider::new(provider, edge)));
+}
+
+/// Pure: the user interacts at `now` (ms stamps as [`now_ms`]; 0 = never): an input less than
+/// [`INPUT_QUIET`] ago, or a pointer held down for less than [`HELD_LIMIT`].
+pub fn interacting(now: u64, input_at: u64, down_at: u64) -> bool {
+    let quiet = INPUT_QUIET.as_millis() as u64;
+    let held = HELD_LIMIT.as_millis() as u64;
+    (input_at != 0 && now.saturating_sub(input_at) < quiet) || (down_at != 0 && now.saturating_sub(down_at) < held)
+}
+
+fn interacting_now() -> bool {
+    interacting(now_ms(), INPUT_AT.load(Ordering::Relaxed), DOWN_AT.load(Ordering::Relaxed))
+}
+
+/// How one attempt at a scope frame ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Attempt<R> {
+    Done(R),
+    /// The viewer or the user needed the machine: try again after the next rest.
+    Preempted,
+    /// The job was cancelled (another view), or the render failed.
+    Cancelled,
+}
+
+/// Runs `work` with a token of its own that is cancelled as soon as `job` is cancelled or
+/// `yield_now()` holds (checked every 5 ms by a watcher thread while `work` runs).
+pub fn attempt<R>(job: &CancelToken, yield_now: &(dyn Fn() -> bool + Sync), work: impl FnOnce(&CancelToken) -> Option<R>) -> Attempt<R> {
+    let token = CancelToken::new();
+    let done = AtomicBool::new(false);
+    let preempted = AtomicBool::new(false);
+    let result = std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                if job.is_cancelled() {
+                    token.cancel();
+                    break;
+                }
+                if yield_now() {
+                    preempted.store(true, Ordering::Relaxed);
+                    token.cancel();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let r = work(&token);
+        done.store(true, Ordering::Relaxed);
+        r
+    });
+    match result {
+        _ if job.is_cancelled() => Attempt::Cancelled,
+        // Finished before the watcher saw the input: the frame is good.
+        Some(r) => Attempt::Done(r),
+        None if preempted.load(Ordering::Relaxed) => Attempt::Preempted,
+        None => Attempt::Cancelled,
     }
-    let (_, sized) = source.as_ref()?;
-    let img = eval.eval_image(&key.graph, key.node, key.image, sized, &job.cancel).ok()?;
-    if cancelled() {
-        return None;
+}
+
+/// Makes the scope samples of one job; `None` when cancelled, failed or the size is unknown.
+/// Preempted attempts start over after the next rest (the decoded source is kept).
+fn run<'a>(job: &Job, provider: &'a Provider, busy: &Busy, eval: &mut Evaluator, source: &mut Option<(u32, crate::provider::SizedProvider<'a>)>) -> Option<(DisplayImage, usize)> {
+    let yield_now = || busy() || interacting_now();
+    loop {
+        // The rest: SETTLE_STEPS quiet steps in a row (no viewer render, no input).
+        let mut quiet = 0;
+        while quiet < SETTLE_STEPS {
+            if job.cancel.is_cancelled() {
+                return None;
+            }
+            quiet = if yield_now() { 0 } else { quiet + 1 };
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let key = &job.key;
+        let edge = edge_of(provider, key.image)?;
+        if source.as_ref().is_none_or(|(e, _)| *e != edge) {
+            *source = Some((edge, crate::provider::SizedProvider::new(provider, edge)));
+        }
+        let (_, sized) = source.as_ref()?;
+        let outcome = attempt(&job.cancel, &yield_now, |token| {
+            in_pool(|| {
+                let img = eval.eval_image(&key.graph, key.node, key.image, sized, token).ok()?;
+                let step = key.step.max(1);
+                Some((DisplayTransform { exposure_ev: key.exposure, tone_map: key.tone }.apply(&sample_every(&img, step)), step))
+            })
+        });
+        eval.clear();
+        match outcome {
+            Attempt::Done(made) => return Some(made),
+            Attempt::Preempted => continue,
+            Attempt::Cancelled => return None,
+        }
     }
-    let step = key.step.max(1);
-    let display = DisplayTransform { exposure_ev: key.exposure, tone_map: key.tone }.apply(&sample_every(&img, step));
-    Some((display, step))
 }
 
 #[cfg(test)]
@@ -394,5 +570,70 @@ mod tests {
         assert_eq!(reds, vec![0.0, 2.0, 4.0, 10.0, 12.0, 14.0]);
         assert_eq!(sample_every(&img, 1), img);
         assert_eq!(sample_every(&img, 0), img);
+    }
+
+    #[test]
+    fn the_scope_frame_pool_is_a_quarter_of_the_cores() {
+        assert_eq!(pool_threads(1), 1);
+        assert_eq!(pool_threads(4), 1);
+        assert_eq!(pool_threads(8), 2, "2 on 8 cores");
+        assert_eq!(pool_threads(16), 4);
+        assert_eq!(pool_threads(64), 4, "never more than 4");
+        assert_eq!(pool_threads(0), 1);
+    }
+
+    #[test]
+    fn the_pool_runs_parallel_work_off_the_global_pool() {
+        use rayon::prelude::*;
+        let names: Vec<String> = in_pool(|| (0..64).into_par_iter().map(|_| std::thread::current().name().unwrap_or("").to_owned()).collect());
+        assert!(names.iter().all(|n| n.starts_with("rawgraph-scope-pool-")), "{names:?}");
+    }
+
+    #[test]
+    fn presses_drags_wheel_and_keys_count_as_interaction_for_a_while() {
+        assert!(!interacting(10_000, 0, 0), "no input ever");
+        assert!(interacting(10_000, 9_900, 0), "an input 100 ms ago");
+        assert!(!interacting(10_000, 9_600, 0), "400 ms of quiet is a rest");
+        assert!(interacting(10_000, 5_000, 4_000), "a button held for 6 s (slider gesture)");
+        assert!(!interacting(20_000, 5_000, 4_000), "a lost release does not block for good");
+    }
+
+    #[test]
+    fn a_viewer_request_or_input_during_the_job_preempts_it() {
+        let job = CancelToken::new();
+        let busy = AtomicBool::new(false);
+        let yield_now = || busy.load(Ordering::Relaxed);
+        // The viewer gets a request while the job runs: the job's token is cancelled, the job itself not.
+        let outcome = attempt(&job, &yield_now, |token| {
+            busy.store(true, Ordering::Relaxed);
+            for _ in 0..400 {
+                if token.is_cancelled() {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Some(1)
+        });
+        assert_eq!(outcome, Attempt::Preempted);
+        assert!(!job.is_cancelled(), "the job restarts after the next rest");
+        busy.store(false, Ordering::Relaxed);
+        assert_eq!(attempt(&job, &yield_now, |_| Some(7)), Attempt::Done(7), "a quiet attempt finishes");
+    }
+
+    #[test]
+    fn another_view_cancels_the_job_for_good() {
+        let job = CancelToken::new();
+        let outcome = attempt(&job, &|| false, |token| {
+            job.cancel();
+            for _ in 0..400 {
+                if token.is_cancelled() {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Some(1)
+        });
+        assert_eq!(outcome, Attempt::Cancelled);
+        assert_eq!(attempt(&job, &|| false, |_| Some(2)), Attempt::Cancelled, "a cancelled job's frame is never used");
     }
 }

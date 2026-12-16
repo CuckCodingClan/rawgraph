@@ -349,6 +349,27 @@ pub(crate) fn lower_priority() {
     }
 }
 
+/// Lowest priority short of idle: the workers of the scope-frame pool (`scope_frame`), whose
+/// full-resolution renders must never take time from the UI, the viewer or the thumbnails.
+pub(crate) fn lowest_priority() {
+    #[cfg(windows)]
+    // The pseudo-handle identifies only this background thread.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn nice(increment: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        // Linux nice is per-thread, and raising the nice value requires no privilege.
+        unsafe {
+            nice(15);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

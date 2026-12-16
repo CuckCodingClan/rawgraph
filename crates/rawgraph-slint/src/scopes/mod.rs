@@ -71,6 +71,8 @@ pub fn last_ms() -> u32 {
 pub struct Sampled {
     pub image: DisplayImage,
     pub step: usize,
+    /// A full-resolution scope frame: analysed in the scope-frame pool (`scope_frame::in_pool`).
+    pub background: bool,
 }
 
 struct Inner {
@@ -105,8 +107,18 @@ pub fn sample_step() -> usize {
 /// Hand the newest display-transformed frame to the scopes (latest wins). Cheap; call it from the
 /// render worker. `step` is the sampling step the image was made with (1 for a full picture).
 pub fn submit(image: DisplayImage, step: usize) {
+    submit_item(Sampled { image, step: step.max(1), background: false });
+}
+
+/// [`submit`] for a full-resolution scope frame (`scope_frame`): its analysis runs in the scope-frame
+/// pool's few low-priority workers instead of rayon's global pool, which the viewer needs.
+pub fn submit_background(image: DisplayImage, step: usize) {
+    submit_item(Sampled { image, step: step.max(1), background: true });
+}
+
+fn submit_item(item: Sampled) {
     if let Some(shared) = HANDLE.get() {
-        shared.lock().sched.submit(Sampled { image, step: step.max(1) });
+        shared.lock().sched.submit(item);
         shared.wake.notify_one();
     }
 }
@@ -145,7 +157,12 @@ fn spawn_thread(shared: Arc<Shared>, deliver: impl Fn(view::Frame) + Send + 'sta
                         drop(inner);
                         let started = Instant::now();
                         // Every pane analyses at the working resolution, whatever the readback step.
-                        let prepared = analyze_panes_at(&item.image, &panel.prepare_settings(panel.step()), item.step);
+                        let settings = panel.prepare_settings(panel.step());
+                        let prepared = if item.background {
+                            crate::scope_frame::in_pool(|| analyze_panes_at(&item.image, &settings, item.step))
+                        } else {
+                            analyze_panes_at(&item.image, &settings, item.step)
+                        };
                         LAST_MS.store(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32, Ordering::Relaxed);
                         LAST_STEP.store(panel.step().max(1), Ordering::Relaxed);
                         deliver(view::frame_from(&panel, &prepared));
