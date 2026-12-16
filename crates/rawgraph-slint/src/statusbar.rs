@@ -67,9 +67,26 @@ pub fn eval_with_codec(ms: u128, codec: Option<&str>) -> String {
     }
 }
 
-/// "scopes 8 ms"; empty before the first analysis.
-pub fn scope_text(ms: u32) -> String {
-    if ms == 0 { String::new() } else { format!("scopes {ms} ms") }
+/// "scopes 8 ms"; empty before the first analysis. With the full-resolution scope frame on screen its
+/// cost follows (#160): "scopes 40 ms · full res 2.4 s (decode 1.6 s)" (no decode part when the decode
+/// of an earlier rest was reused), so the analysis time is not mistaken for the whole full-res cost.
+pub fn scope_text(ms: u32, full: Option<crate::scope_frame::Cost>) -> String {
+    if ms == 0 {
+        return String::new();
+    }
+    let mut text = format!("scopes {ms} ms");
+    if let Some(cost) = full {
+        text.push_str(&format!(" \u{b7} full res {}", duration_text(cost.total)));
+        if !cost.decode.is_zero() {
+            text.push_str(&format!(" (decode {})", duration_text(cost.decode)));
+        }
+    }
+    text
+}
+
+/// "850 ms" below a second, "2.4 s" from one second on.
+fn duration_text(d: std::time::Duration) -> String {
+    if d.as_millis() < 1000 { format!("{} ms", d.as_millis()) } else { format!("{:.1} s", d.as_secs_f64()) }
 }
 
 /// "cache 3 hits / 1 misses": the decoded-picture lookups between two delivered frames (`now` minus
@@ -345,7 +362,7 @@ pub fn tick(ui: &MainWindow, c: &Ctx) {
 
     let last = c.app.last_save.as_ref().map(|(at, rev)| (at.elapsed(), rev.as_str()));
     s.set_save_tip(save_tip(last, c.app.dirty).into());
-    let scopes = if ui.get_show_scopes() { scope_text(crate::scopes::last_ms()) } else { String::new() };
+    let scopes = if ui.get_show_scopes() { scope_text(crate::scopes::last_ms(), crate::scope_frame::held_cost()) } else { String::new() };
     s.set_scope_text(scopes.into());
     // Full-resolution scope frames are only made while scopes are on screen (docked or their own window).
     crate::scope_frame::set_visible(ui.get_show_scopes() || ui.global::<crate::WorkspaceState>().get_scopes_window());
@@ -372,8 +389,13 @@ mod tests {
         assert_eq!(eval_text(12), "eval 12 ms");
         assert_eq!(eval_with_codec(12, Some("JPEG 92 %")), "eval 12 ms \u{b7} JPEG 92 %");
         assert_eq!(eval_with_codec(12, None), "eval 12 ms");
-        assert_eq!(scope_text(0), "");
-        assert_eq!(scope_text(8), "scopes 8 ms");
+        assert_eq!(scope_text(0, None), "");
+        assert_eq!(scope_text(8, None), "scopes 8 ms");
+        let ms = std::time::Duration::from_millis;
+        let cost = |total, decode| Some(crate::scope_frame::Cost { total: ms(total), decode: ms(decode) });
+        assert_eq!(scope_text(40, cost(2400, 1600)), "scopes 40 ms \u{b7} full res 2.4 s (decode 1.6 s)");
+        assert_eq!(scope_text(40, cost(850, 0)), "scopes 40 ms \u{b7} full res 850 ms", "decode reused: no decode part");
+        assert_eq!(scope_text(0, cost(850, 0)), "", "nothing analysed yet");
     }
 
     #[test]

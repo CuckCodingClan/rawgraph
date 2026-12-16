@@ -814,6 +814,16 @@ impl Renderer {
                     if debug {
                         print_timings("full", full_start.elapsed(), worker.eval.timings().as_deref());
                     }
+                    // RAWGRAPH_DEBUG_MEM: one line per zoom-detail render (decode vs eval, peak memory).
+                    if let Some(sized) = sized.as_ref() {
+                        let size = match &result {
+                            Ok((Frame::Gpu { width, height, .. } | Frame::Cpu { width, height, .. }, _)) => Some((*width, *height)),
+                            Err(_) => None,
+                        };
+                        let outcome = if req.cancel.is_cancelled() { "cancelled" } else if result.is_ok() { "done" } else { "failed" };
+                        let decode = sized.decode_time();
+                        crate::mem_diag::log_frame("viewer detail", size, decode, full_start.elapsed().saturating_sub(decode), outcome);
+                    }
                     if full_timed && !req.cancel.is_cancelled() {
                         let gpu_tail = matches!(result, Ok((_, Path::Gpu)));
                         deliver_timings(&ui, worker.eval.timings(), gpu_tail);

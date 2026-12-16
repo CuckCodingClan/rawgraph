@@ -115,6 +115,15 @@ pub fn sample_every(img: &ImageBuf, step: usize) -> ImageBuf {
     ImageBuf::from_rgba(ow as u32, oh as u32, data).unwrap_or_else(|| ImageBuf::new(0, 0))
 }
 
+/// What the last full-resolution scope frame cost (status bar: "full res 2.4 s (decode 1.6 s)").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cost {
+    /// Whole attempt that made the frame: decode, graph eval, display transform, sampling.
+    pub total: Duration,
+    /// Part of `total` spent decoding the file (zero when the decode of an earlier rest was reused).
+    pub decode: Duration,
+}
+
 /// Which view the scopes are on and whether they hold its full-resolution frame.
 #[derive(Default)]
 pub struct State {
@@ -123,6 +132,8 @@ pub struct State {
     /// The scopes hold the full-resolution frame of `key`.
     held: bool,
     cancel: Option<CancelToken>,
+    /// Cost of the held scope frame (`None` while none is held, or when a viewer frame already was full resolution).
+    cost: Option<Cost>,
 }
 
 impl State {
@@ -130,6 +141,7 @@ impl State {
     /// Same view (only zoom / pan changed): nothing happens.
     pub fn retarget(&mut self, key: Option<&ScopeKey>) {
         if self.key.as_ref() != key {
+            self.cost = None;
             if let Some(c) = self.cancel.take() {
                 c.cancel();
             }
@@ -150,6 +162,7 @@ impl State {
         let token = CancelToken::new();
         self.key = Some(key.clone());
         self.held = false;
+        self.cost = None;
         self.cancel = Some(token.clone());
         Some(token)
     }
@@ -169,20 +182,32 @@ impl State {
                 }
                 self.key = Some(key.clone());
                 self.held = true;
+                self.cost = None;
             }
         }
         decision
     }
 
     /// The scope frame of `key` made with `token` is done: true when it may still be shown.
-    pub fn finish(&mut self, key: &ScopeKey, token: &CancelToken) -> bool {
+    pub fn finish(&mut self, key: &ScopeKey, token: &CancelToken, cost: Option<Cost>) -> bool {
         let current = self.key.as_ref() == Some(key) && !token.is_cancelled();
         if current {
             self.held = true;
             self.cancel = None;
+            self.cost = cost;
         }
         current
     }
+
+    /// Cost of the full-resolution scope frame the scopes hold, if any.
+    pub fn cost(&self) -> Option<Cost> {
+        self.cost.filter(|_| self.held)
+    }
+}
+
+/// Cost of the full-resolution scope frame on screen (status bar, UI thread).
+pub fn held_cost() -> Option<Cost> {
+    state().lock().unwrap_or_else(PoisonError::into_inner).cost()
 }
 
 fn state() -> &'static Mutex<State> {
@@ -279,9 +304,9 @@ pub fn spawn(provider: Arc<Provider>, busy: Busy, limit: u32) {
             let made = run(&job, provider, &busy, &mut eval, &mut source);
             // Full-size intermediates of every node are not kept between rests (hundreds of MB each).
             eval.clear();
-            if let Some((image, step)) = made {
+            if let Some((image, step, cost)) = made {
                 let mut st = state().lock().unwrap_or_else(PoisonError::into_inner);
-                if st.finish(&job.key, &job.cancel) {
+                if st.finish(&job.key, &job.cancel, Some(cost)) {
                     crate::scopes::submit_background(image, step);
                 }
             }
@@ -437,9 +462,9 @@ pub fn attempt<R>(job: &CancelToken, yield_now: &(dyn Fn() -> bool + Sync), work
     }
 }
 
-/// Makes the scope samples of one job; `None` when cancelled, failed or the size is unknown.
-/// Preempted attempts start over after the next rest (the decoded source is kept).
-fn run<'a>(job: &Job, provider: &'a Provider, busy: &Busy, eval: &mut Evaluator, source: &mut Option<(u32, crate::provider::SizedProvider<'a>)>) -> Option<(DisplayImage, usize)> {
+/// Makes the scope samples of one job and what they cost; `None` when cancelled, failed or the size
+/// is unknown. Preempted attempts start over after the next rest (the decoded source is kept).
+fn run<'a>(job: &Job, provider: &'a Provider, busy: &Busy, eval: &mut Evaluator, source: &mut Option<(u32, crate::provider::SizedProvider<'a>)>) -> Option<(DisplayImage, usize, Cost)> {
     let yield_now = || busy() || interacting_now();
     loop {
         // The rest: SETTLE_STEPS quiet steps in a row (no viewer render, no input).
@@ -457,16 +482,27 @@ fn run<'a>(job: &Job, provider: &'a Provider, busy: &Busy, eval: &mut Evaluator,
             *source = Some((edge, crate::provider::SizedProvider::new(provider, edge)));
         }
         let (_, sized) = source.as_ref()?;
+        let started = Instant::now();
+        let decode_before = sized.decode_time();
         let outcome = attempt(&job.cancel, &yield_now, |token| {
             in_pool(|| {
                 let img = eval.eval_image(&key.graph, key.node, key.image, sized, token).ok()?;
                 let step = key.step.max(1);
-                Some((DisplayTransform { exposure_ev: key.exposure, tone_map: key.tone }.apply(&sample_every(&img, step)), step))
+                let size = (img.width(), img.height());
+                Some((DisplayTransform { exposure_ev: key.exposure, tone_map: key.tone }.apply(&sample_every(&img, step)), step, size))
             })
         });
+        let total = started.elapsed();
+        let decode = sized.decode_time().saturating_sub(decode_before);
         eval.clear();
+        let (word, size) = match &outcome {
+            Attempt::Done((_, _, size)) => ("done", Some(*size)),
+            Attempt::Preempted => ("preempted", None),
+            Attempt::Cancelled => ("cancelled", None),
+        };
+        crate::mem_diag::log_frame("scope full-res", size, decode, total.saturating_sub(decode), word);
         match outcome {
-            Attempt::Done(made) => return Some(made),
+            Attempt::Done((display, step, _)) => return Some((display, step, Cost { total, decode })),
             Attempt::Preempted => continue,
             Attempt::Cancelled => return None,
         }
@@ -513,7 +549,7 @@ mod tests {
         // Zoom: same view, the request does not cancel it.
         st.retarget(Some(&a));
         assert!(!token.is_cancelled());
-        assert!(st.finish(&a, &token));
+        assert!(st.finish(&a, &token, None));
         assert_eq!(st.live(&a, 5120, Some(6000)), Live::Skip, "zoomed detail frame after the scope frame");
         assert_eq!(st.live(&a, 2560, Some(6000)), Live::Skip, "zoomed back out");
         assert!(st.schedule(&a).is_none(), "no new scope frame after zoom / pan");
@@ -527,12 +563,15 @@ mod tests {
         let token = st.schedule(&a).unwrap();
         st.retarget(Some(&b));
         assert!(token.is_cancelled(), "an edit cancels the running scope frame");
-        assert!(!st.finish(&a, &token), "a cancelled frame is never shown");
+        assert!(!st.finish(&a, &token, None), "a cancelled frame is never shown");
         assert_eq!(st.live(&b, 2560, Some(6000)), Live::Feed);
         let tb = st.schedule(&b).unwrap();
-        assert!(st.finish(&b, &tb));
+        let cost = Cost { total: Duration::from_millis(2400), decode: Duration::from_millis(1600) };
+        assert!(st.finish(&b, &tb, Some(cost)));
+        assert_eq!(st.cost(), Some(cost), "the status bar shows what the held frame cost");
         // Undo back to the first view: the scopes show b, so a's live frame must be fed again.
         st.retarget(Some(&a));
+        assert_eq!(st.cost(), None, "another view: the cost of b's frame is no longer shown");
         assert_eq!(st.live(&a, 2560, Some(6000)), Live::Feed);
         assert!(st.schedule(&a).is_some(), "and a gets its own scope frame again");
         st.retarget(None);
@@ -546,7 +585,7 @@ mod tests {
         new.exposure = 0.5;
         st.retarget(Some(&new));
         let token = st.schedule(&new).unwrap();
-        assert!(st.finish(&new, &token));
+        assert!(st.finish(&new, &token, None));
         assert_eq!(st.live(&old, 2560, Some(6000)), Live::Skip, "a superseded slider tick finishing late");
     }
 
