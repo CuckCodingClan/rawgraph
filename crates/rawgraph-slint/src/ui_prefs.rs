@@ -525,7 +525,9 @@ mod tests {
         };
         let iso = ScatterY::Axis(XAxis::Iso);
         // (old x, old style, old y, old bin) -> (Timeline on, Scatter on, Scatter X, Scatter Y, Timeline bin)
-        let table: [((&str, &str, Option<&str>, usize), (bool, bool, XAxis, ScatterY, usize)); 7] = [
+        type Old = (&'static str, &'static str, Option<&'static str>, usize);
+        type New = (bool, bool, XAxis, ScatterY, usize);
+        let table: [(Old, New); 7] = [
             // Old Timeline over the capture time: the Timeline view, bin and style kept.
             (("Time", "Stacked", None, 3), (true, false, XAxis::Iso, ScatterY::Axis(XAxis::Shutter), 3)),
             (("Time", "Lanes", Some("Ev"), 5), (true, false, XAxis::Iso, ScatterY::Axis(XAxis::Shutter), 5)),
