@@ -25,7 +25,7 @@ const BAR_H: usize = 24;
 struct State {
     curve: cl::Interaction,
     grad: el::GradInteraction,
-    pickers: [el::Picker; 2],
+    pickers: [el::Picker; 3],
     node: Option<NodeId>,
     message: Option<String>,
     start: Instant,
@@ -40,7 +40,7 @@ thread_local! {
     static ST: RefCell<State> = RefCell::new(State {
         curve: cl::Interaction::default(),
         grad: el::GradInteraction::default(),
-        pickers: [el::Picker::default(), el::Picker::default()],
+        pickers: [el::Picker::default(), el::Picker::default(), el::Picker::default()],
         node: None,
         message: None,
         start: Instant::now(),
@@ -205,6 +205,10 @@ pub fn refresh(ui: &MainWindow, app: &App) {
                 es.set_solid(picker_state(&st.pickers[0], rgb));
             }
         }
+        // The brush colour of a Draw node in Colour mode (also the Draw inside a selected group).
+        let rgb = crate::source_controls::sections::brush().colour;
+        st.pickers[2].sync(rgb);
+        es.set_brush(picker_state(&st.pickers[2], rgb));
     });
 }
 
@@ -356,8 +360,11 @@ fn gradient_set(ui: &MainWindow, c: &mut crate::Ctx, field: i32, v: f32) {
     refresh(ui, &c.app);
 }
 
-/// Current colour of picker `target` (0 solid colour, 1 selected gradient stop).
+/// Current colour of picker `target` (0 solid colour, 1 selected gradient stop, 2 brush colour).
 fn current_rgb(app: &App, target: i32) -> Option<[f32; 3]> {
+    if target == 2 {
+        return Some(crate::source_controls::sections::brush().colour);
+    }
     let (n, image) = app.controls_node(app.node?)?;
     if target == 0 {
         return Some(solid_rgb(&n, image));
@@ -367,6 +374,10 @@ fn current_rgb(app: &App, target: i32) -> Option<[f32; 3]> {
 }
 
 fn apply_color(app: &mut App, target: i32, rgb: [f32; 3]) -> bool {
+    if target == 2 {
+        crate::source_controls::sections::set_brush_colour(rgb);
+        return true;
+    }
     if target == 0 {
         return app.set_params(&[("solid_r", rgb[0]), ("solid_g", rgb[1]), ("solid_b", rgb[2])]).is_some();
     }
@@ -383,11 +394,14 @@ fn apply_color(app: &mut App, target: i32, rgb: [f32; 3]) -> bool {
 }
 
 fn picker_event(ui: &MainWindow, c: &mut crate::Ctx, target: i32, f: impl FnOnce(&mut el::Picker) -> Option<[f32; 3]>) {
-    let slot = usize::from(target == 1);
+    let slot = target.clamp(0, 2) as usize;
     if let Some(rgb) = ST.with(|st| f(&mut st.borrow_mut().pickers[slot])) {
         if apply_color(&mut c.app, target, rgb) {
-            crate::request_render(c);
-            crate::thumbs_stale(c);
+            // The brush colour is only the next stroke's colour: nothing to render.
+            if target != 2 {
+                crate::request_render(c);
+                crate::thumbs_stale(c);
+            }
         }
     }
     // In place: rebuilding the model would destroy the picker being dragged.
@@ -434,7 +448,7 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
         refresh(&ui, &c.app);
     });
     on!(on_picker_open, |c, ui, target| {
-        let slot = usize::from(target == 1);
+        let slot = target.clamp(0, 2) as usize;
         if let Some(rgb) = current_rgb(&c.app, target) {
             ST.with(|st| st.borrow_mut().pickers[slot].open(rgb));
         }

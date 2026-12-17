@@ -107,6 +107,8 @@ export global ControlsState {
     callback layer-add();
     // Draw node (brush settings are shared with the brush tool).
     in property <bool> draw-shown;
+    // Colour paint: the Draw card shows the brush colour picker.
+    in property <bool> draw-colour;
     in property <[ParamItem]> draw-params;
     in property <string> draw-count;
     in property <string> draw-note;
@@ -633,6 +635,7 @@ export component Controls inherits Rectangle {
                 if SpotState.card-shown: SpotCard { }
                 if ControlsState.draw-shown: DrawCard {
                     params: ControlsState.draw-params;
+                    colour: ControlsState.draw-colour;
                     count: ControlsState.draw-count;
                     note: ControlsState.draw-note;
                     note-warn: ControlsState.draw-note-warn;

@@ -359,6 +359,10 @@ GPU preview: the grid is estimated on the CPU (cached) and the per-pixel part ru
 
 ## Effects
 
+### Liquify (preset group)
+
+Built by `liquify_preset` (Add Node -> Effects -> Liquify (group)): an entry Exposure (the group's one input, so one wire feeds the picture and the size of the field) -> a Draw (`paint` = Displacement, Individual mode) -> the Map input of a Displace (Offset mode), with the entry also feeding the Displace's Image input. Published: Amount (`amount`), Edges, Interpolation. Selecting the group and painting in the viewer paints into its Draw member (`brush::draw_node`); the tool, size and flow are the Draw card's.
+
 ### Vignette (preset group)
 
 Vignette is not a node kind any more: Add Node → Effects → Vignette (group), or the search, inserts a group built from ordinary nodes: an entry Exposure (neutral), two Generators (radial gradient, Data output, input-sized, frame axes) and two Layer nodes (blend Multiply). The first Generator holds the darkening half, the second the brightening half of the signed Amount, so the control is a mapped published control (see Group: `neg_only` / `pos_only` with a `2^(2 a)` gain per half). Published: Amount, Midpoint, Feather.
@@ -398,7 +402,11 @@ Old files: a Grain node is converted to this group on load. Difference to the re
 
 ### Draw (`Draw`)
 
-Paint or erase in the viewer. Size, Hardness and Flow are brush-tool settings; the node stores normalized strokes. Draw starts in Individual mode and renders white coverage on opaque black. An optional input supplies dimensions and membership, not background pixels. With no input the canvas is a standalone image at Width × Height.
+Paint or erase in the viewer. Size, Hardness and Flow are brush-tool settings; the node stores normalized strokes. Draw starts in Individual mode. **Paint** (`paint`, appended; old files are Mask) chooses the output: *Mask* renders white coverage on opaque black (an optional input supplies dimensions and membership, not background pixels; with no input the canvas is a standalone image at Width x Height); *Colour* renders the strokes' colours with normal over blending as straight-alpha RGBA, a transparent layer at Width x Height, or painted over the input when one is connected; *Displacement* renders the liquify field (R = dx, G = dy, B = 0, A = 1, signed, in units of 10 % of the long edge) at the input size, or at Width x Height without an input.
+
+Strokes (`BrushStroke`) gained two optional fields that older files do not have and that are only written when set: `tool` (Displacement: 0 Push, 1 Twirl CW, 2 Twirl CCW, 3 Bloat, 4 Pucker, 5 Reconstruct; the stroke's `erase` flag resets the field) and `colour` (Colour: linear ACEScg `[r, g, b, opacity]`, straight alpha; missing = opaque white). No graph format bump: an older build loads a file with these fields by ignoring them.
+
+Liquify strokes compose by advection: every dab of a stroke with displacement `v(x)` (Push: the movement of the pointer times the brush falloff; Twirl: a small rotation about the centre; Bloat / Pucker: a radial move) updates the field as `d'(x) = d(x - v(x)) + v(x)` (first-order approximation of composing two warps, exact for a constant `v`); Reconstruct multiplies the field by `1 - 0.2 w`, Erase by `1 - w` (`w` = flow x falloff). The engine keeps the field of the last evaluation, so a new stroke or point only applies its own dabs.
 
 - **Inputs:** Images: Images (optional)
 - **Outputs:** Images: Images
@@ -408,6 +416,7 @@ Paint or erase in the viewer. Size, Hardness and Flow are brush-tool settings; t
 | --- | --- | --- | --- |
 | Width | `width` | 1024 | 1 to 8192 px |
 | Height | `height` | 1024 | 1 to 8192 px |
+| Paint | `paint` | Mask | Mask / Colour / Displacement |
 
 ### Normal Map (`NormalMap`)
 
@@ -528,6 +537,20 @@ Image input is optional: it supplies dimensions and collection membership when c
 | Output | `output` | Display | Display / Data |
 
 ## Geometry
+
+### Displace (`Displace`)
+
+Moves the pixels of the image by a map: `out(x) = in(x - d(x))`, so a map that points right moves content right. Without a Map connection, or with Amount 0, the input Arc passes through. The map is resampled bilinearly to the image size. CPU only (the GPU tail planner treats it as a base node); frames and pickers behind it are treated like behind Lens Correction (`frames::is_geometry`). The Map input is resolved like a control input (it may be a generated picture, e.g. a Draw without an image input).
+
+- **Inputs:** Images: Image (required), Map (optional)
+- **Outputs:** Images: Images
+
+| Setting | Key | Default | Range or choices |
+| --- | --- | --- | --- |
+| Mode | `mode` | Offset (RG) | Offset (RG) / Direction (hue). Offset: d = (R, G) x amount (signed, 0 = none). Direction: hue = angle (0 red = right, 60 deg sectors, y down), max channel = strength 0..1, grey = none |
+| Amount | `amount` | 100 | 0 to 500 per mille of the long edge (a map value of 1.0) |
+| Edges | `edges` | Clamp | Clamp / Mirror / Transparent |
+| Interpolation | `interpolation` | Bilinear | Bilinear / Bicubic (Catmull-Rom) |
 
 ### Lens Correction (`LensManual`)
 

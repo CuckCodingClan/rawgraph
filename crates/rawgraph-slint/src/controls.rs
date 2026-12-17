@@ -279,7 +279,7 @@ pub fn note(kind: NodeKind) -> Option<&'static str> {
     Some(match kind {
         NodeKind::Output => "Nothing to adjust: this node shows the final result.",
         NodeKind::DepthMap => "Depth comes from the configured local worker. This node has no settings.",
-        NodeKind::Draw => "Paint the mask in the viewer. Width and height set the mask size.",
+        NodeKind::Draw => "Paint in the viewer. Width and height set the size without an input; Paint chooses a mask, a colour layer or a displacement field.",
         _ => return None,
     })
 }

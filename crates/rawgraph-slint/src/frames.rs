@@ -47,7 +47,7 @@ fn ancestors(graph: &Graph, id: NodeId) -> Vec<NodeId> {
 
 /// Nodes that change the picture geometry.
 pub fn is_geometry(kind: NodeKind) -> bool {
-    matches!(kind, NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize)
+    matches!(kind, NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize | NodeKind::Displace)
 }
 
 /// Crop / Rotate nodes upstream of `id`, source first.
@@ -169,7 +169,7 @@ pub fn frame_chain(graph: &Graph, node: NodeId, viewed: NodeId) -> Option<(NodeI
     graph
         .edges()
         .iter()
-        .filter(|e| e.from == node && graph.node(e.to).is_some_and(|n| n.is_control_input(e.to_port)))
+        .filter(|e| e.from == node && graph.node(e.to).is_some_and(|n| n.is_control_input(e.to_port) || (n.kind == NodeKind::Displace && e.to_port == 1)))
         .find_map(|e| handle_chain(graph, e.to, viewed).map(|chain| (e.to, chain)))
 }
 

@@ -1085,6 +1085,8 @@ pub const BRUSH_TOOL_PUCKER: u8 = 4;
 pub const BRUSH_TOOL_RECONSTRUCT: u8 = 5;
 /// Number of liquify tools (valid `tool` values are `0..BRUSH_TOOL_COUNT`).
 pub const BRUSH_TOOL_COUNT: u8 = 6;
+/// Labels of the liquify tools, in the order of the `BRUSH_TOOL_*` values.
+pub const BRUSH_TOOL_LABELS: &[&str] = &["Push", "Twirl clockwise", "Twirl counter-clockwise", "Bloat", "Pucker", "Reconstruct"];
 
 /// What a Draw node paints (the `paint` choice): a grey mask (default, the original behaviour), a
 /// full-colour layer or a displacement field for the Displace node.

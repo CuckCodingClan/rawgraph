@@ -35,13 +35,18 @@ pub struct Brush {
     pub hardness: f32,
     pub flow: f32,
     pub erase: bool,
+    /// Displacement paint: the liquify tool (`BRUSH_TOOL_*`).
+    pub tool: u8,
+    /// Colour paint: the colour as the picker shows it (display-encoded RGB) and the opacity.
+    pub colour: [f32; 3],
+    pub opacity: f32,
     /// "Clear all strokes" waits for a second click.
     pub confirm_clear: bool,
 }
 
 impl Default for Brush {
     fn default() -> Self {
-        Self { size_pct: 6.0, hardness: 0.5, flow: 1.0, erase: false, confirm_clear: false }
+        Self { size_pct: 6.0, hardness: 0.5, flow: 1.0, erase: false, tool: 0, colour: [0.9, 0.25, 0.2], opacity: 1.0, confirm_clear: false }
     }
 }
 
@@ -160,6 +165,11 @@ struct Env {
 thread_local! {
     static ST: RefCell<State> = RefCell::new(State::default());
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
+}
+
+/// Sets the brush colour of the Draw panel (display-encoded RGB, as the picker shows it).
+pub fn set_brush_colour(rgb: [f32; 3]) {
+    ST.with(|st| st.borrow_mut().brush.colour = rgb.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }));
 }
 
 /// The brush settings the Draw panel shows (for the brush tool).
@@ -503,12 +513,20 @@ fn push_draw(s: &ControlsState<'_>, g: &Graph, n: &Node, id: NodeId, image: Imag
         }
         (st.brush.clone(), count)
     });
-    let items = vec![
+    let paint = n.choice("paint", image);
+    let mut items = vec![
         item("Size (% of long edge)", 0, brush.size_pct, SIZE_MIN, SIZE_MAX, Brush::default().size_pct, true),
         item("Hardness", 0, brush.hardness, 0.0, 1.0, Brush::default().hardness, false),
         item("Flow", 0, brush.flow, 0.0, 1.0, Brush::default().flow, false),
         item("Erase", 2, if brush.erase { 1.0 } else { 0.0 }, 0.0, 1.0, 0.0, false),
     ];
+    // Index 4 is the setting of the paint mode (see `set_brush_for`): the liquify tool or the opacity.
+    match paint {
+        rawgraph_core::graph::DRAW_PAINT_DISPLACEMENT => items.push(choice_item("Tool", usize::from(brush.tool), rawgraph_core::graph::BRUSH_TOOL_LABELS)),
+        rawgraph_core::graph::DRAW_PAINT_COLOUR => items.push(item("Opacity", 0, brush.opacity, 0.0, 1.0, Brush::default().opacity, false)),
+        _ => {}
+    }
+    s.set_draw_colour(paint == rawgraph_core::graph::DRAW_PAINT_COLOUR);
     if let Some(m) = put(s.get_draw_params(), items) {
         s.set_draw_params(m);
     }
@@ -525,7 +543,19 @@ fn push_draw(s: &ControlsState<'_>, g: &Graph, n: &Node, id: NodeId, image: Imag
         .into(),
     );
     s.set_draw_note_warn(!individual);
-    s.set_draw_hint("Paint in the viewer. Alt erases, [ and ] change the size, { and } the hardness. Width and height set the mask size.".into());
+    let hint = match paint {
+        rawgraph_core::graph::DRAW_PAINT_COLOUR => "Paint in the viewer with the colour below. Alt erases, [ and ] change the size, { and } the hardness. Without an input the layer has the width and height set here; with one it is painted over the picture.",
+        rawgraph_core::graph::DRAW_PAINT_DISPLACEMENT => "Paint in the viewer: Push follows the stroke, Twirl turns, Bloat and Pucker push out and in, Reconstruct eases the warp back, Alt (Erase) resets it. Strokes build on each other. Connect the result to the Map input of a Displace node.",
+        _ => "Paint in the viewer. Alt erases, [ and ] change the size, { and } the hardness. Width and height set the mask size.",
+    };
+    s.set_draw_hint(hint.into());
+}
+
+fn choice_item(label: &str, current: usize, options: &[&str]) -> ParamItem {
+    let mut it = item(label, 1, current as f32, 0.0, options.len().saturating_sub(1) as f32, 0.0, false);
+    it.choice = options.get(current).copied().unwrap_or("").into();
+    it.choices = ModelRc::new(VecModel::from(options.iter().map(|o| SharedString::from(*o)).collect::<Vec<_>>()));
+    it
 }
 
 /// Pushes everything the node sections show for the selected node.
@@ -591,9 +621,9 @@ pub fn refresh(ui: &MainWindow, app: &App) {
         None => s.set_layers_shown(false),
     }
 
-    match sel.filter(|_| is(NodeKind::Draw)) {
-        Some((g, n, id, image)) => {
-            push_draw(&s, g, n, id, image);
+    match draw_target(app) {
+        Some((g, id, n, image)) => {
+            push_draw(&s, g, &n, id, image);
             s.set_draw_shown(true);
         }
         None => s.set_draw_shown(false),
@@ -835,8 +865,16 @@ fn reset_wheel(app: &mut App, prefix: &str) -> bool {
     any
 }
 
+/// The Draw node the Draw card and the brush edit (the selected one, or the one inside the selected Liquify
+/// group) with the node as shown.
+fn draw_target(app: &App) -> Option<(&Graph, NodeId, std::borrow::Cow<'_, Node>, ImageId)> {
+    let id = crate::brush::draw_node(app)?;
+    let (n, image) = app.controls_node(id)?;
+    Some((app.graph()?, id, n, image))
+}
+
 fn strokes_set(app: &mut App, f: impl FnOnce(&mut Vec<BrushStroke>)) -> bool {
-    let (Some(id), Some(viewed)) = (app.node, app.image) else { return false };
+    let (Some(id), Some(viewed)) = (crate::brush::draw_node(app), app.image) else { return false };
     let Some(g) = app.project.as_mut().map(|p| &mut p.graph) else { return false };
     let image = draw_image(g, id, viewed);
     let Some(n) = g.node_mut(id).filter(|n| n.kind == NodeKind::Draw) else { return false };
@@ -849,16 +887,25 @@ fn strokes_set(app: &mut App, f: impl FnOnce(&mut Vec<BrushStroke>)) -> bool {
     ok
 }
 
-fn set_brush(i: i32, v: f32) {
+fn set_brush(i: i32, v: f32, paint: usize) {
     ST.with(|st| {
         let b = &mut st.borrow_mut().brush;
         match i {
             0 => b.size_pct = v.clamp(SIZE_MIN, SIZE_MAX),
             1 => b.hardness = v.clamp(0.0, 1.0),
             2 => b.flow = v.clamp(0.0, 1.0),
-            _ => b.erase = v >= 0.5,
+            3 => b.erase = v >= 0.5,
+            // The setting of the paint mode: the liquify tool or the colour opacity.
+            4 if paint == rawgraph_core::graph::DRAW_PAINT_DISPLACEMENT => b.tool = (v.round().max(0.0) as u8).min(rawgraph_core::graph::BRUSH_TOOL_COUNT - 1),
+            4 if paint == rawgraph_core::graph::DRAW_PAINT_COLOUR => b.opacity = v.clamp(0.0, 1.0),
+            _ => {}
         }
     });
+}
+
+/// The paint mode of the Draw node the brush edits.
+fn draw_paint(app: &App) -> usize {
+    draw_target(app).map_or(rawgraph_core::graph::DRAW_PAINT_MASK, |(_, _, n, image)| n.choice("paint", image))
 }
 
 pub fn wire(ui: &MainWindow, ctx: &Shared) {
@@ -1006,12 +1053,14 @@ pub fn wire(ui: &MainWindow, ctx: &Shared) {
 
     // Draw: brush settings live here, strokes in the node.
     on!(on_draw_set, |c, ui, i, v| {
-        set_brush(i, v);
+        let paint = draw_paint(&c.app);
+        set_brush(i, v, paint);
         refresh(&ui, &c.app);
     });
     on!(on_draw_text, |c, ui, i, text| {
         if let Some(v) = controls::parse_value(&text) {
-            set_brush(i, v);
+            let paint = draw_paint(&c.app);
+            set_brush(i, v, paint);
         }
         refresh(&ui, &c.app);
     });

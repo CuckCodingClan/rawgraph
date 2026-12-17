@@ -694,7 +694,28 @@ The selection reads the stored values, not the displayed picture, so it works on
 
 ## Draw
 
-Draw paints white strokes on an opaque black RGBA canvas. Select it to paint in the viewer; set Size, Hardness and Flow in Controls and hold Alt to erase. With an image input, Draw inherits the collection and dimensions without copying the source pixels. Unconnected, it uses its own Width and Height and produces one image without needing a photo. Draw starts in Individual mode. To paint a photo-specific control, give Draw the same input as the effect, then wire its output to the added control; a compatible pinned preview lets you paint over downstream Crop / Rotate.
+Draw paints in the viewer. Select it to paint; set Size, Hardness and Flow in Controls and hold Alt to erase. With an image input, Draw inherits the collection and dimensions without copying the source pixels. Unconnected, it uses its own Width and Height and produces one image without needing a photo. Draw starts in Individual mode. To paint a photo-specific control, give Draw the same input as the effect, then wire its output to the added control; a compatible pinned preview lets you paint over downstream Crop / Rotate.
+
+**Paint** chooses what the strokes make:
+
+- **Mask** (default): white strokes on an opaque black canvas, for the intensity inputs of other nodes.
+- **Colour**: a full-colour paint layer. Pick the colour with the swatch in the card (shown as on screen; stored in the linear working space) and set **Opacity**; Size, Hardness and Flow shape the stroke, Alt erases paint. Strokes are composited in order with normal "over" blending. Unconnected, the output is a transparent layer at Width x Height (use it as a layer in a Layer node, with any blend mode). With an input, the paint is painted over that picture.
+- **Displacement**: a liquify field for the Displace node (see Displace). The **Tool** row picks Push (follows the direction of the stroke), Twirl clockwise or counter-clockwise, Bloat (pushes outwards), Pucker (pulls inwards) and Reconstruct (eases the warp back to nothing under the brush); Alt (Erase) resets the warp completely. Strokes build on each other like in a real liquify tool: a later stroke moves content that earlier strokes already moved. Wire the Draw output into the **Map** input of a Displace node (or use the Liquify group, which does this).
+
+## Displace
+
+Add Node -> Geometry -> **Displace** moves the pixels of its **Image** input by a **Map** input (any size; it is resampled to the picture). Without a map, or with Amount 0, the picture passes through unchanged. Each pixel shows the picture at `x - d(x)`, so a map that points right moves the content right.
+
+- **Mode**: *Offset (RG)*: the map's red channel is the move in x and green the move in y, signed floats (0 = no move, 1 = Amount, -1 = Amount the other way). *Direction (hue)*: the hue of the map colour is the direction (the same hue convention as the Filter node's motion direction: red = right, yellow = right-down, green = down-right to left, y points down) and the brightness is the strength, so a hue-coloured brush can steer pixels; grey does not move anything.
+- **Amount**: how far a map value of 1.0 moves the picture, in per mille of the long edge (so previews and exports match); the default is 100 (10 %).
+- **Edges**: *Clamp* repeats the border pixels, *Mirror* reflects them, *Transparent* leaves transparent pixels.
+- **Interpolation**: *Bilinear* or *Bicubic* (sharper, slower).
+
+Displace runs on the CPU. Crop handles and pickers upstream of it keep working; behind a Displace they are treated like behind Lens Correction.
+
+## Liquify
+
+Add Node -> Effects -> **Liquify (group)** (search *liquify*, *push*, *warp*, *bloat*, *pucker*, *twirl*) inserts a Draw node in Displacement mode feeding a Displace node. Select the group, pick a Tool in the Controls and paint on the picture: each stroke warps the picture, and later strokes build on earlier ones. The group publishes **Amount**, **Edges** and **Interpolation**. Undo steps are per stroke; **Clear all** removes the warp.
 
 ## Spot Removal
 

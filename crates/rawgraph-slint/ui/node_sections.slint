@@ -787,6 +787,8 @@ export component LayersSection inherits VerticalLayout {
 // Draw node: brush settings, stroke count, Undo last / Clear all. The brush tool itself paints in the viewer.
 export component DrawCard inherits Rectangle {
     in property <[ParamItem]> params;
+    // Colour paint: the brush colour (picker target 2) under the rows.
+    in property <bool> colour;
     in property <string> count;
     in property <string> note;
     in property <bool> note-warn;
@@ -812,6 +814,12 @@ export component DrawCard inherits Rectangle {
             edited(v) => { root.change(i, v); }
             text-edited(t) => { root.change-text(i, t); }
             gesture(g) => { root.gesture(g); }
+        }
+        if root.colour: HorizontalLayout {
+            spacing: 0.4rem;
+            alignment: start;
+            Text { text: "Colour"; color: Theme.text; font-size: 0.95rem; width: 30%; vertical-alignment: top; overflow: elide; }
+            RgColorPicker { target: 2; picker: EditorState.brush; in-rows: true; row-gesture(g) => { root.gesture(g); } }
         }
         Text { text: root.count; color: #82beaf; font-size: 0.85rem; }
         HorizontalLayout {

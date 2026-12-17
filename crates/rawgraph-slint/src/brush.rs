@@ -34,11 +34,23 @@ thread_local! {
     static PAINT: RefCell<Option<Paint>> = const { RefCell::new(None) };
 }
 
-/// The selected Draw node, the image its strokes belong to and its frame on the picture shown.
-fn target(app: &App) -> Option<(NodeId, ImageId, NodeFrame)> {
+/// The Draw node the brush paints into: the selected Draw node, else (a selected group) the first Draw node
+/// inside it, so selecting the Liquify group and painting works like painting on the Draw node itself.
+pub fn draw_node(app: &App) -> Option<NodeId> {
     let g = app.graph()?;
     let id = app.node?;
-    g.node(id).filter(|n| n.kind == NodeKind::Draw && n.group().is_none())?;
+    let n = g.node(id)?;
+    if n.kind == NodeKind::Draw && n.group().is_none() {
+        return Some(id);
+    }
+    n.group()?;
+    g.leaves_of(id).into_iter().find(|m| g.node(*m).is_some_and(|n| n.kind == NodeKind::Draw && n.group().is_none()))
+}
+
+/// The selected Draw node, the image its strokes belong to and its frame on the picture shown.
+fn target(app: &App) -> Option<(NodeId, ImageId, NodeFrame)> {
+    let id = draw_node(app)?;
+    let g = app.graph()?;
     let (frame, viewed_image) = crate::handles::frame_of(app, id)?;
     Some((id, sc::draw_image(g, id, viewed_image), frame))
 }
@@ -77,7 +89,13 @@ fn grab(ui: &MainWindow, c: &mut crate::Ctx, p: [f32; 2], img: ImageRect, alt: b
     }
     let b = sc::brush();
     let aspect = frame.size[0] / frame.size[1];
-    let builder = StrokeBuilder::new(b.size_pct, b.hardness, b.flow, b.erase != alt, first, aspect);
+    let mut builder = StrokeBuilder::new(b.size_pct, b.hardness, b.flow, b.erase != alt, first, aspect);
+    let paint = c.app.controls_node(node).map_or(rawgraph_core::graph::DRAW_PAINT_MASK, |(n, img)| n.choice("paint", img));
+    match paint {
+        rawgraph_core::graph::DRAW_PAINT_COLOUR => builder.stroke.colour = Some(bl::linear_colour(b.colour, b.opacity)),
+        rawgraph_core::graph::DRAW_PAINT_DISPLACEMENT => builder.stroke.tool = b.tool,
+        _ => {}
+    }
     let live = bl::with_stroke(&base, &builder.stroke);
     PAINT.with(|st| *st.borrow_mut() = Some(Paint { node, image, frame, base, builder }));
     c.app.gesture = true;

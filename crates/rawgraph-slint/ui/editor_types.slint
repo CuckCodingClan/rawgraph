@@ -11,6 +11,8 @@ export struct GradStop { pos: float, lane: int, selected: bool, color: color }
 export global EditorState {
     // 0 none, 1 curve editor (Curves node), 2 gradient editor (Generator, type Gradient)
     in property <int> kind;
+    // Draw node card, Colour paint: the brush colour picker (target 2).
+    in property <PickerState> brush;
 
     // ---- curve editor ----
     in property <int> curve-mode;
@@ -51,7 +53,7 @@ export global EditorState {
     // field: 0 position, 1 opacity, 2 midpoint
     callback grad-set(int, float);
 
-    // ---- colour pickers: target 0 = solid colour of the Generator, 1 = selected gradient stop ----
+    // ---- colour pickers: target 0 = solid colour of the Generator, 1 = selected gradient stop, 2 = brush colour of Draw ----
     in property <PickerState> solid;
     in property <PickerState> stop;
     callback picker-open(int);

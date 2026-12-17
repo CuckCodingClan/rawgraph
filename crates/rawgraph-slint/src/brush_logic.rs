@@ -83,9 +83,28 @@ pub fn can_add_stroke(count: usize) -> bool {
     count < MAX_STROKES
 }
 
+/// The linear ACEScg colour and opacity a colour stroke stores for a brush colour picked in display space
+/// (the picker shows display-encoded RGB; the stroke is composited in the working space).
+pub fn linear_colour(display_rgb: [f32; 3], opacity: f32) -> [f32; 4] {
+    let lin = rawgraph_scopes::InverseDisplayTransform::new(crate::render::tone()).apply(display_rgb);
+    [lin[0], lin[1], lin[2], if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colour_strokes_store_linear_values_and_clamped_opacity() {
+        let white = linear_colour([1.0; 3], 2.0);
+        assert!((white[3] - 1.0).abs() < 1e-6 && white[..3].iter().all(|v| *v > 0.5), "{white:?}");
+        let black = linear_colour([0.0; 3], f32::NAN);
+        assert_eq!(black[3], 1.0);
+        assert!(black[..3].iter().all(|v| v.abs() < 1e-3));
+        let mid = linear_colour([0.5; 3], 0.25);
+        assert!(mid[0] < 0.5, "display 0.5 is darker in linear light: {mid:?}");
+        assert_eq!(mid[3], 0.25);
+    }
 
     #[test]
     fn a_point_is_added_only_after_a_quarter_radius() {
