@@ -182,6 +182,9 @@ pub struct Evaluator {
     /// Stabilize: the analysis inputs of each node, kept between items of one export run
     /// ([`Evaluator::clear_between_items`]); `None` = computed per evaluation.
     stab_inputs: Option<HashMap<NodeId, u64>>,
+    /// Displacement paint (#163): the field after the strokes of each Draw node and image, with the strokes
+    /// and size it was built from, so painting one more stroke (or point) only applies the new part.
+    fields: HashMap<(NodeId, ImageId), (Vec<rawgraph_core::BrushStroke>, (u32, u32), Arc<ImageBuf>)>,
 }
 
 /// What a run of evaluations shares, see [`Evaluator::shared_query`].
@@ -195,7 +198,7 @@ const MAX_GRIDS: usize = 16;
 
 impl Default for Evaluator {
     fn default() -> Self {
-        Self { cache: HashMap::new(), view_tone: ToneMap::Aces2, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new(), stab: HashMap::new(), stab_inputs: None }
+        Self { cache: HashMap::new(), view_tone: ToneMap::Aces2, pre_tone: HashMap::new(), grids: Vec::new(), hits: 0, misses: 0, keep_intermediates: true, timings: None, timing_children: Vec::new(), timing_hit: Vec::new(), notes: Vec::new(), group_notes: HashMap::new(), stab: HashMap::new(), stab_inputs: None, fields: HashMap::new() }
     }
 }
 
@@ -641,6 +644,7 @@ impl Evaluator {
         self.group_notes.clear();
         self.pre_tone.clear();
         self.grids.clear();
+        self.fields.clear();
     }
 
     /// The local tone grid of the [`TailOp::LocalTone`] at `index` of `plan.ops`: the guided-filter
@@ -834,6 +838,16 @@ impl Evaluator {
         let mut inputs: Vec<Option<Value>> = vec![None; specs.len() + node.exposed_inputs().len()];
         for (port, spec) in specs.iter().enumerate() {
             if chosen.is_some_and(|c| c != port) { continue; }
+            // The Displace map may be a generated picture (a Draw without an input): resolve it like a control.
+            if node.kind == NodeKind::Displace && port == 1 {
+                if let Some((up, up_port, up_image)) = env.control_edge(graph, id, port, image) {
+                    let mut other_memo = FingerprintMemo::new();
+                    let (_, value) = self.eval_node(graph, up, up_image, &env.control(true), cancel, visiting, if up_image == image { memo } else { &mut other_memo })?;
+                    inputs[port] = Some(output_value(graph, up, up_port, value));
+                    if up_image == image { used.push(up); } else { self.release(&[up], up_image); }
+                }
+                continue;
+            }
             match env.input_edge(graph, id, port, image) {
                 Some((up, up_port)) => {
                     used.push(up);
@@ -870,6 +884,8 @@ impl Evaluator {
         }
         let value = if node.kind == NodeKind::Develop {
             self.compute_develop(graph, node, image, &inputs, env, memo)?
+        } else if node.kind == NodeKind::Draw && node.choice("paint", image) != rawgraph_core::graph::DRAW_PAINT_MASK {
+            self.compute_paint(node, image, &inputs)
         } else {
             let lens = if node.kind == NodeKind::LensManual { lens_profile_for(graph, node, image, provider) } else { None };
             // Profile (lensfun) mode needs the uncropped frame, like Auto.
@@ -880,6 +896,54 @@ impl Evaluator {
         self.cache.insert(key, Entry { fingerprint, value: value.clone() });
         self.release(&used, image);
         Ok((fingerprint, value))
+    }
+
+    /// Draw in Colour or Displacement mode (#163). Size: the input picture when one is connected, else the
+    /// node's width and height. Colour gives the paint layer (straight alpha), over the input when there is
+    /// one. Displacement gives the liquify field; the field of the last evaluation is kept, so a stroke added
+    /// to the list (or points added to the last stroke) only applies the new part.
+    fn compute_paint(&mut self, node: &rawgraph_core::Node, image: ImageId, inputs: &[Option<Value>]) -> Value {
+        let src = match inputs.first() {
+            Some(Some(Value::Images(src))) => Some(src.clone()),
+            _ => None,
+        };
+        let (width, height) = match &src {
+            Some(src) => (src.width(), src.height()),
+            None => (node.param("width", image).round().clamp(1.0, 8192.0) as u32, node.param("height", image).round().clamp(1.0, 8192.0) as u32),
+        };
+        let strokes: &[rawgraph_core::BrushStroke] = match node.data(image) {
+            Some(NodeData::Strokes(s)) => s.as_slice(),
+            _ => &[],
+        };
+        if node.choice("paint", image) == rawgraph_core::graph::DRAW_PAINT_COLOUR {
+            let layer = fx::paint_layer(width, height, strokes);
+            return Value::Images(Arc::new(match &src {
+                Some(base) => fx::paint_over(base, &layer),
+                None => layer,
+            }));
+        }
+        let key = (node.id, image);
+        let cached = self.fields.remove(&key).filter(|(_, size, _)| *size == (width, height));
+        let field = match cached {
+            Some((old, size, field)) => match fx::liquify_resume(&old, strokes) {
+                Some((s, p)) => {
+                    let mut f = Arc::try_unwrap(field).unwrap_or_else(|a| (*a).clone());
+                    fx::liquify_apply(&mut f, strokes, s, p);
+                    let f = Arc::new(f);
+                    self.fields.insert(key, (strokes.to_vec(), size, f.clone()));
+                    f
+                }
+                None => self.rebuild_field(key, width, height, strokes),
+            },
+            None => self.rebuild_field(key, width, height, strokes),
+        };
+        Value::Images(field)
+    }
+
+    fn rebuild_field(&mut self, key: (NodeId, ImageId), width: u32, height: u32, strokes: &[rawgraph_core::BrushStroke]) -> Arc<ImageBuf> {
+        let f = Arc::new(fx::liquify_field(width, height, strokes));
+        self.fields.insert(key, (strokes.to_vec(), (width, height), f.clone()));
+        f
     }
 
     /// Develop: white balance and the RAW baseline only (tone and colour are separate nodes).
@@ -1906,6 +1970,19 @@ fn node_fingerprint_inner(
     let specs = node.kind.inputs();
     for (port, spec) in specs.iter().enumerate() {
         if chosen.is_some_and(|c| c != port) { continue; }
+        if node.kind == NodeKind::Displace && port == 1 {
+            // The map is resolved like a control input (it may be a generated picture, see `eval_node_inner`).
+            match env.control_edge(graph, id, port, image) {
+                Some((up, up_port, up_image)) => {
+                    up_port.hash(&mut hasher);
+                    output_channel(graph.node(up).unwrap(), up_port).hash(&mut hasher);
+                    let mut other_memo = FingerprintMemo::new();
+                    node_fingerprint(graph, up, up_image, &env.control(true), if up_image == image { memo } else { &mut other_memo }, visiting)?.hash(&mut hasher);
+                }
+                None => u64::MAX.hash(&mut hasher),
+            }
+            continue;
+        }
         match env.input_edge(graph, id, port, image) {
             Some((up, up_port)) => {
                 up_port.hash(&mut hasher);
@@ -2722,6 +2799,21 @@ fn compute(
                 return Ok(Value::Images(src));
             }
             Ok(Value::Images(Arc::new(fx::defringe(&src, &params))))
+        }
+        NodeKind::Displace => {
+            let src = input_image(inputs, 0, id)?;
+            let Some(Value::Images(map)) = inputs.get(1).and_then(|v| v.as_ref()) else { return Ok(Value::Images(src)) };
+            let amount_px = param("amount") / 1000.0 * long_edge(&src);
+            if amount_px == 0.0 {
+                return Ok(Value::Images(src));
+            }
+            let p = fx::DisplaceParams {
+                direction: node.choice("mode", image) == 1,
+                amount_px,
+                edges: fx::Edges::from_index(node.choice("edges", image)),
+                bicubic: node.choice("interpolation", image) == 1,
+            };
+            Ok(Value::Images(Arc::new(fx::displace(&src, map, &p))))
         }
         NodeKind::Merge => match inputs.iter().flatten().next() {
             Some(v) => Ok(v.clone()),
@@ -7396,6 +7488,9 @@ mod stabilize_tests;
 
 #[cfg(test)]
 mod defringe_tests;
+
+#[cfg(test)]
+mod displace_tests;
 
 #[cfg(test)]
 mod colour_range_tests {
