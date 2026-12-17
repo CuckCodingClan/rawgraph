@@ -146,10 +146,11 @@ fn colour_paint_is_a_layer_or_paints_over_the_input() {
     // Without an input the output is the transparent layer at width x height.
     let mut g2 = Graph::new();
     let d = g2.add_node(NodeKind::Draw, [0.0; 2]);
-    set(&mut g2, d, "paint", DRAW_PAINT_COLOUR as f32);
-    set(&mut g2, d, "width", 16.0);
-    set(&mut g2, d, "height", 16.0);
+    // A Draw node starts in Individual mode: its own image is the one evaluated without an input.
     let own = ImageId(u64::MAX - d.0);
+    for (name, v) in [("paint", DRAW_PAINT_COLOUR as f32), ("width", 16.0), ("height", 16.0)] {
+        assert!(g2.node_mut(d).unwrap().set_param(name, own, v));
+    }
     assert!(g2.node_mut(d).unwrap().set_data(own, Some(NodeData::Strokes(vec![red]))));
     let layer = ev.eval_image(&g2, d, own, &RampProvider, &CancelToken::new()).unwrap();
     assert_eq!((layer.width(), layer.height()), (16, 16));
