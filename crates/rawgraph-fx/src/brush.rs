@@ -48,7 +48,10 @@ pub fn stroke_mask(width: u32, height: u32, strokes: &[BrushStroke], invert: boo
         let w = width as usize;
         let long_edge = width.max(height) as f32;
         for stroke in strokes {
-            paint_stroke(&mut mask.data, w, height as usize, long_edge, stroke);
+            let erase = stroke.erase;
+            paint_stroke(&mut mask.data, w, height as usize, 1, long_edge, stroke, |px, a| {
+                px[0] = if erase { px[0] * (1.0 - a) } else { px[0] + (1.0 - px[0]) * a };
+            });
         }
     }
     if invert {
@@ -57,7 +60,12 @@ pub fn stroke_mask(width: u32, height: u32, strokes: &[BrushStroke], invert: boo
     mask
 }
 
-fn paint_stroke(data: &mut [f32], w: usize, h: usize, long_edge: f32, stroke: &BrushStroke) {
+/// Rasterises the coverage of one stroke (see [`stroke_mask`]) into interleaved `channels`-wide
+/// pixels; `apply(pixel, a)` combines the pixel with the coverage `a = flow * coverage` (0..1).
+pub(crate) fn paint_stroke<F>(data: &mut [f32], w: usize, h: usize, channels: usize, long_edge: f32, stroke: &BrushStroke, apply: F)
+where
+    F: Fn(&mut [f32], f32) + Sync,
+{
     let r = finite_or(stroke.radius, 0.0).clamp(RADIUS_MIN, RADIUS_MAX) * long_edge;
     let hardness = c01(finite_or(stroke.hardness, 1.0));
     let flow = c01(finite_or(stroke.flow, 1.0));
@@ -104,10 +112,9 @@ fn paint_stroke(data: &mut [f32], w: usize, h: usize, long_edge: f32, stroke: &B
     if y0 >= y1 {
         return;
     }
-    let erase = stroke.erase;
     let segs = &segs;
 
-    data[y0 * w..y1 * w].par_chunks_mut(w).enumerate().for_each_init(
+    data[y0 * w * channels..y1 * w * channels].par_chunks_mut(w * channels).enumerate().for_each_init(
         || (Vec::<f32>::new(), Vec::<(usize, usize, usize)>::new()),
         |(buf, active), (i, row)| {
             let yc = (y0 + i) as f32 + 0.5;
@@ -155,7 +162,7 @@ fn paint_stroke(data: &mut [f32], w: usize, h: usize, long_edge: f32, stroke: &B
                     *b = b.min(dx * dx + dy * dy);
                 }
             }
-            for (o, &d2) in row[lo..hi].iter_mut().zip(&buf[lo..hi]) {
+            for (o, &d2) in row[lo * channels..hi * channels].chunks_exact_mut(channels).zip(&buf[lo..hi]) {
                 if d2 >= r2 {
                     continue;
                 }
@@ -166,8 +173,7 @@ fn paint_stroke(data: &mut [f32], w: usize, h: usize, long_edge: f32, stroke: &B
                     let s = (r - d) * inv_fall;
                     s * s * (3.0 - 2.0 * s)
                 };
-                let a = flow * cov;
-                *o = if erase { *o * (1.0 - a) } else { *o + (1.0 - *o) * a };
+                apply(o, flow * cov);
             }
         },
     );

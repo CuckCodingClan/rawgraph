@@ -14,6 +14,7 @@ mod color;
 mod curve;
 mod defringe;
 mod dehaze;
+mod displace;
 mod geometry;
 mod grain;
 mod hdr;
@@ -24,6 +25,7 @@ mod level;
 mod local;
 mod lut;
 mod masks;
+mod paint;
 mod pixel_sort;
 pub mod pano;
 mod sharpen;
@@ -35,6 +37,8 @@ pub use brush::stroke_mask;
 pub use color::color_wheels;
 pub use colour_range::{colour_range_mask, ColourRange};
 pub use dehaze::dehaze;
+pub use displace::{displace, DisplaceParams, Edges};
+pub use paint::{field_zero, liquify_apply, liquify_field, liquify_resume, paint_layer, paint_over};
 pub use defringe::{defringe, Defringe};
 pub use curve::{curve_eval, point_curve, CurveChannel};
 pub use geometry::{
@@ -59,6 +63,8 @@ mod tests;
 mod tests_brush_curve;
 #[cfg(test)]
 mod tests_defringe;
+#[cfg(test)]
+mod tests_paint;
 #[cfg(test)]
 mod tests_wave7;
 #[cfg(test)]
