@@ -40,7 +40,7 @@ pub struct StrokeBuilder {
 impl StrokeBuilder {
     /// `size_pct`: diameter in percent of the long edge; `erase` is already the toggle xor Alt.
     pub fn new(size_pct: f32, hardness: f32, flow: f32, erase: bool, first: [f32; 2], aspect: f32) -> Self {
-        let stroke = BrushStroke { points: vec![clamp_norm(first)].into(), radius: radius_of(size_pct), hardness: hardness.clamp(0.0, 1.0), flow: flow.clamp(0.0, 1.0), erase };
+        let stroke = BrushStroke { points: vec![clamp_norm(first)].into(), radius: radius_of(size_pct), hardness: hardness.clamp(0.0, 1.0), flow: flow.clamp(0.0, 1.0), erase, tool: 0, colour: None };
         Self { stroke, aspect: if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 } }
     }
 

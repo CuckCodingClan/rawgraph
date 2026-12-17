@@ -317,6 +317,8 @@ fn bench_save_4000_images_100_history_entries() {
             hardness: 0.5,
             flow: 1.0,
             erase: false,
+            tool: 0,
+            colour: None,
         })
         .collect();
     assert!(p.graph.node_mut(draw).unwrap().set_data(ImageId(1), Some(NodeData::Strokes(strokes))));

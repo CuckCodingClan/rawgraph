@@ -1539,6 +1539,16 @@ fn hash_node_data(data: Option<&NodeData>, hasher: &mut DefaultHasher) {
                 hasher.write_u32(s.hardness.to_bits());
                 hasher.write_u32(s.flow.to_bits());
                 hasher.write_u8(u8::from(s.erase));
+                // Only when set, so the fingerprint of every older stroke is unchanged.
+                if s.tool != 0 {
+                    hasher.write_u8(0xA0 | s.tool);
+                }
+                if let Some(c) = s.colour {
+                    hasher.write_u8(0xC0);
+                    for v in c {
+                        hasher.write_u32(v.to_bits());
+                    }
+                }
             }
         }
         Some(NodeData::Ranges(ranges)) => {
@@ -4806,7 +4816,7 @@ mod tests {
     }
 
     fn stroke() -> rawgraph_core::BrushStroke {
-        rawgraph_core::BrushStroke { points: vec![[0.2, 0.2], [0.6, 0.5]].into(), radius: 0.1, hardness: 0.5, flow: 1.0, erase: false }
+        rawgraph_core::BrushStroke { points: vec![[0.2, 0.2], [0.6, 0.5]].into(), radius: 0.1, hardness: 0.5, flow: 1.0, erase: false, tool: 0, colour: None }
     }
 
     #[test]
@@ -5583,6 +5593,8 @@ mod tests {
                 hardness: 0.5,
                 flow: 1.0,
                 erase: s % 7 == 0,
+                tool: 0,
+                colour: None,
             })
             .collect();
         let data = NodeData::Strokes(strokes);

@@ -5,7 +5,7 @@ use rawgraph_core::{BrushStroke, ImageBuf};
 use crate::*;
 
 fn stroke(points: &[[f32; 2]], radius: f32, hardness: f32, flow: f32, erase: bool) -> BrushStroke {
-    BrushStroke { points: points.to_vec().into(), radius, hardness, flow, erase }
+    BrushStroke { points: points.to_vec().into(), radius, hardness, flow, erase, tool: 0, colour: None }
 }
 
 fn dab(x: f32, y: f32, radius: f32, hardness: f32) -> BrushStroke {
@@ -23,7 +23,7 @@ pub(crate) fn wavy_strokes(n: usize, pts: usize) -> Vec<BrushStroke> {
                     [ox + 0.2 * u, oy + 0.05 * (u * 9.0 + s as f32).sin()]
                 })
                 .collect();
-            BrushStroke { points, radius: 0.02, hardness: 0.4 + 0.02 * (s % 20) as f32, flow: 0.8, erase: s % 7 == 6 }
+            BrushStroke { points, radius: 0.02, hardness: 0.4 + 0.02 * (s % 20) as f32, flow: 0.8, erase: s % 7 == 6, tool: 0, colour: None }
         })
         .collect()
 }

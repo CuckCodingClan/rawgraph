@@ -150,6 +150,8 @@ pub enum NodeKind {
     AiMask,
     /// Heal / clone spots (sensor dust, blemishes): each spot replaces a disc with texture from a source disc.
     SpotRemoval,
+    /// Moves the pixels of the image by an offset or direction map (second input); the base of Liquify.
+    Displace,
 }
 
 /// How a parameter is edited and which values it accepts.
@@ -702,6 +704,23 @@ const VIRTUAL_WEBCAM_PARAMS: &[ParamSpec] = &[
 const DRAW_PARAMS: &[ParamSpec] = &[
     p("width", "Width", "px", 1.0, 8192.0, 1024.0),
     p("height", "Height", "px", 1.0, 8192.0, 1024.0),
+    // Appended (#163): "Mask" keeps every older Draw exactly as it was.
+    choice("paint", "Paint", DRAW_PAINT_OPTIONS, 0),
+];
+/// Displace: how the map is read, see `rawgraph_fx::displace`.
+pub const DISPLACE_MODES: &[&str] = &["Offset (RG)", "Direction (hue)"];
+pub const DISPLACE_EDGES: &[&str] = &["Clamp", "Mirror", "Transparent"];
+pub const DISPLACE_INTERPOLATION: &[&str] = &["Bilinear", "Bicubic"];
+const DISPLACE_PARAMS: &[ParamSpec] = &[
+    choice("mode", "Mode", DISPLACE_MODES, 0),
+    // The distance a map value of 1.0 moves the picture, relative to the long edge so previews match.
+    p("amount", "Amount", "\u{2030} of long edge", 0.0, 500.0, 100.0),
+    choice("edges", "Edges", DISPLACE_EDGES, 0),
+    choice("interpolation", "Interpolation", DISPLACE_INTERPOLATION, 0),
+];
+const DISPLACE_INPUTS: &[InputSpec] = &[
+    InputSpec { label: "Image", ty: PortType::Images, required: true },
+    InputSpec { label: "Map", ty: PortType::Images, required: false },
 ];
 /// Spot Removal has no parameter rows: the tool settings (mode, size, feather, opacity of new spots) live in
 /// the viewer tool and the card, the spots in the node data.
@@ -811,7 +830,7 @@ pub fn curve_set(node: &Node, image: ImageId) -> Vec<CurveEntry> {
 pub fn generated_image(node: NodeId) -> ImageId { ImageId(u64::MAX - node.0) }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 38] = [
+    pub const ALL: [NodeKind; 39] = [
         NodeKind::Source,
         NodeKind::Exposure,
 
@@ -852,6 +871,7 @@ impl NodeKind {
         NodeKind::Defringe,
         NodeKind::AiMask,
         NodeKind::SpotRemoval,
+        NodeKind::Displace,
     ];
 
     /// A folder source: Source with a folder choice and "Include subfolders" option.
@@ -871,7 +891,7 @@ impl NodeKind {
             NodeKind::HueSaturation | NodeKind::BlackWhite => "Colour",
             NodeKind::ColorWheels | NodeKind::Lut => "Colour",
             NodeKind::NoiseReduction | NodeKind::Sharpen | NodeKind::Blur | NodeKind::Clarity | NodeKind::Dehaze => "Detail",
-            NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize => "Geometry",
+            NodeKind::Transform | NodeKind::LensManual | NodeKind::Stabilize | NodeKind::Displace => "Geometry",
             NodeKind::PixelSort => "Effects",
             NodeKind::Merge | NodeKind::MetadataSplit | NodeKind::Layer | NodeKind::HdrMerge | NodeKind::Panorama | NodeKind::Timelapse => "Collection",
             NodeKind::Draw | NodeKind::DepthMap | NodeKind::NormalMap | NodeKind::Generator | NodeKind::ColourRange | NodeKind::AiMask => "Generators",
@@ -924,6 +944,7 @@ impl NodeKind {
             NodeKind::Defringe => "Defringe",
             NodeKind::AiMask => "AI Mask",
             NodeKind::SpotRemoval => "Spot Removal",
+            NodeKind::Displace => "Displace",
         }
     }
 
@@ -966,6 +987,7 @@ impl NodeKind {
             NodeKind::Defringe => DEFRINGE_PARAMS,
             NodeKind::AiMask => AI_MASK_PARAMS,
             NodeKind::SpotRemoval => &[],
+            NodeKind::Displace => DISPLACE_PARAMS,
         }
     }
 
@@ -975,6 +997,7 @@ impl NodeKind {
             NodeKind::Generator | NodeKind::Draw => OPTIONAL_IMAGE_INPUTS,
             NodeKind::Merge => MERGE_INPUTS,
             NodeKind::Layer => LAYER_INPUTS,
+            NodeKind::Displace => DISPLACE_INPUTS,
             _ => IMAGE_INPUTS,
         }
     }
@@ -1035,7 +1058,43 @@ pub struct BrushStroke {
     pub hardness: f32,
     pub flow: f32,
     pub erase: bool,
+    /// Displacement paint only: the liquify tool (`BRUSH_TOOL_*`). 0 = Push, so files written before
+    /// the tools existed (and every Mask stroke) load with it and never write it.
+    #[serde(default, skip_serializing_if = "is_zero_tool")]
+    pub tool: u8,
+    /// Colour paint only: linear ACEScg RGB and opacity (straight alpha). `None` = opaque white, which
+    /// is also what a stroke from an older file gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<[f32; 4]>,
 }
+
+fn is_zero_tool(t: &u8) -> bool {
+    *t == 0
+}
+
+/// Liquify tools of a Displacement stroke (`BrushStroke::tool`). Push follows the stroke direction.
+pub const BRUSH_TOOL_PUSH: u8 = 0;
+/// Rotates the content under the brush clockwise (on screen) at every point of the stroke.
+pub const BRUSH_TOOL_TWIRL_CW: u8 = 1;
+pub const BRUSH_TOOL_TWIRL_CCW: u8 = 2;
+/// Moves the content away from the brush centre (magnifies it).
+pub const BRUSH_TOOL_BLOAT: u8 = 3;
+/// Moves the content towards the brush centre (shrinks it).
+pub const BRUSH_TOOL_PUCKER: u8 = 4;
+/// Scales the displacement under the brush towards 0.
+pub const BRUSH_TOOL_RECONSTRUCT: u8 = 5;
+/// Number of liquify tools (valid `tool` values are `0..BRUSH_TOOL_COUNT`).
+pub const BRUSH_TOOL_COUNT: u8 = 6;
+
+/// What a Draw node paints (the `paint` choice): a grey mask (default, the original behaviour), a
+/// full-colour layer or a displacement field for the Displace node.
+pub const DRAW_PAINT_OPTIONS: &[&str] = &["Mask", "Colour", "Displacement"];
+pub const DRAW_PAINT_MASK: usize = 0;
+pub const DRAW_PAINT_COLOUR: usize = 1;
+pub const DRAW_PAINT_DISPLACEMENT: usize = 2;
+/// Displacement values of a Draw field are in units of this fraction of the long edge: a field value of
+/// 1.0 moves content by 10 % of the long edge when the Displace node's Amount is 100 per mille (its default).
+pub const DISPLACE_FIELD_UNIT: f32 = 0.1;
 
 /// The points of one brush stroke, reference counted: cloning a stroke (an undo snapshot of a
 /// Draw node with thousands of strokes) shares the points instead of copying them; a write
@@ -1252,6 +1311,10 @@ fn clamp_data(data: &mut NodeData) {
             s.radius = s.radius.clamp(BRUSH_RADIUS_MIN, BRUSH_RADIUS_MAX);
             s.hardness = s.hardness.clamp(0.0, 1.0);
             s.flow = s.flow.clamp(0.0, 1.0);
+            s.tool = s.tool.min(BRUSH_TOOL_COUNT - 1);
+            if let Some(c) = &mut s.colour {
+                c[3] = c[3].clamp(0.0, 1.0);
+            }
         }
     }
 }
@@ -1322,6 +1385,15 @@ fn validate_data(kind: NodeKind, data: &NodeData) -> Result<(), String> {
                 }
                 if !ok(s.hardness, 0.0, 1.0) || !ok(s.flow, 0.0, 1.0) {
                     return Err(format!("stroke {i} hardness or flow is outside 0..1"));
+                }
+                if s.tool >= BRUSH_TOOL_COUNT {
+                    return Err(format!("stroke {i} has the unknown brush tool {}", s.tool));
+                }
+                if let Some(c) = s.colour {
+                    // Colour may exceed 1 (scene-linear); opacity is 0..1.
+                    if !c.iter().all(|v| v.is_finite()) || !(0.0..=1.0).contains(&c[3]) || c[..3].iter().any(|v| v.abs() > 1000.0) {
+                        return Err(format!("stroke {i} has an invalid colour"));
+                    }
                 }
             }
         }
@@ -4649,7 +4721,7 @@ mod tests {
     use serde_json::json;
 
     fn stroke(points: usize) -> BrushStroke {
-        BrushStroke { points: vec![[0.5, 0.5]; points].into(), radius: 0.05, hardness: 0.5, flow: 1.0, erase: false }
+        BrushStroke { points: vec![[0.5, 0.5]; points].into(), radius: 0.05, hardness: 0.5, flow: 1.0, erase: false, tool: 0, colour: None }
     }
 
     fn range(name: &str, min: f32, max: f32) -> NamedRange {
