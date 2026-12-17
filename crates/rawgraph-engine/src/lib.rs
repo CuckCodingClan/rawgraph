@@ -184,8 +184,11 @@ pub struct Evaluator {
     stab_inputs: Option<HashMap<NodeId, u64>>,
     /// Displacement paint (#163): the field after the strokes of each Draw node and image, with the strokes
     /// and size it was built from, so painting one more stroke (or point) only applies the new part.
-    fields: HashMap<(NodeId, ImageId), (Vec<rawgraph_core::BrushStroke>, (u32, u32), Arc<ImageBuf>)>,
+    fields: HashMap<(NodeId, ImageId), CachedField>,
 }
+
+/// A cached displacement field: the strokes and size it was built from, and the field itself.
+type CachedField = (Vec<rawgraph_core::BrushStroke>, (u32, u32), Arc<ImageBuf>);
 
 /// What a run of evaluations shares, see [`Evaluator::shared_query`].
 pub struct SharedQuery {
