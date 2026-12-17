@@ -1137,6 +1137,7 @@ fn add_preset_placed(ui: &MainWindow, c: &mut Ctx, preset: graph_view::Preset, p
     match preset {
         graph_view::Preset::Grain => add_group_placed(ui, c, place, graph_edit::add_grain_group),
         graph_view::Preset::Vignette => add_group_placed(ui, c, place, graph_edit::add_vignette_group),
+        graph_view::Preset::Liquify => add_group_placed(ui, c, place, graph_edit::add_liquify_group),
     }
 }
 

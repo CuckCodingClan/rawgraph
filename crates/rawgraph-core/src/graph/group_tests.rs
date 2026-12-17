@@ -985,6 +985,33 @@ fn adopt_refuses_ancestors_and_too_deep_nesting_and_ids_are_not_reused() {
 }
 
 #[test]
+fn liquify_preset_structure_and_published_controls() {
+    let preset = liquify_preset().unwrap();
+    assert_eq!(preset.name, "Liquify");
+    assert_eq!(preset.published_labels(), ["Amount", "Edges", "Interpolation"]);
+    assert_eq!((preset.input_labels().len(), preset.output_labels().len()), (1, 1));
+    let mut g = Graph::new();
+    let src = g.add_node(NodeKind::Source, [0.0, 0.0]);
+    let group = g.insert_macro(&preset, [100.0, 0.0]).unwrap();
+    g.connect(src, group, 0).unwrap();
+    let def = g.node(group).unwrap().group().unwrap().clone();
+    let find = |k: NodeKind| *def.members.iter().find(|m| g.node(**m).unwrap().kind == k).unwrap();
+    let (draw, displace) = (find(NodeKind::Draw), find(NodeKind::Displace));
+    // The field is a Draw in Displacement mode, sized from the entry; it feeds the map input of the Displace.
+    assert_eq!(g.node(draw).unwrap().choice("paint", A), crate::graph::DRAW_PAINT_DISPLACEMENT);
+    assert_eq!(g.node(draw).unwrap().mode, Mode::Individual, "strokes belong to one image");
+    assert!(g.edges().iter().any(|e| e.from == draw && e.to == displace && e.to_port == 1));
+    assert!(g.edges().iter().any(|e| e.to == draw && e.to_port == 0), "input-sized");
+    assert!(g.edges().iter().any(|e| e.to == displace && e.to_port == 0));
+    assert_eq!(g.node(displace).unwrap().choice("mode", A), 0, "Offset mode");
+    let amount = def.published[0].clone();
+    assert!(g.set_published_value(&amount, A, 150.0));
+    assert!((g.node(displace).unwrap().param("amount", A) - 150.0).abs() < 1e-3);
+    let (back, _) = Graph::from_json_with_notes(&g.to_json()).unwrap();
+    assert_eq!(back.to_json(), g.to_json());
+}
+
+#[test]
 fn grain_preset_structure_and_published_controls() {
     let preset = grain_preset().unwrap();
     assert_eq!(preset.name, "Grain");

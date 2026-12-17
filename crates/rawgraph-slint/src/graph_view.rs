@@ -1236,7 +1236,7 @@ pub fn kind_aliases(kind: NodeKind) -> &'static [&'static str] {
         NodeKind::LensManual => &["distortion", "vignetting", "chromatic aberration", "lens profile"],
         NodeKind::Transform => &["crop", "rotate", "straighten", "flip", "level", "orientation"],
         NodeKind::PointCurve => &["curve", "rgb curve"],
-        NodeKind::Draw => &["brush", "paint"],
+        NodeKind::Draw => &["brush", "paint", "colour paint", "color paint", "liquify field"],
         NodeKind::MetadataSplit => &["split", "filter", "range", "sort out", "sort", "route", "iso", "rating"],
         NodeKind::ColorWheels => &["colour wheels", "color wheels", "grade", "grading"],
         NodeKind::Clarity => &["texture", "local contrast", "structure"],
@@ -1259,6 +1259,7 @@ pub fn kind_aliases(kind: NodeKind) -> &'static [&'static str] {
         NodeKind::Defringe => &["fringe", "purple fringe"],
         NodeKind::AiMask => &["subject", "sky", "person", "segmentation"],
         NodeKind::SpotRemoval => &["heal", "clone", "dust"],
+        NodeKind::Displace => &["warp", "distort", "offset", "displacement map", "displace"],
         NodeKind::Output | NodeKind::Group => &[],
     }
 }
@@ -1365,15 +1366,18 @@ pub enum Choice {
 pub enum Preset {
     Grain,
     Vignette,
+    /// Draw (Displacement) -> Displace (#163).
+    Liquify,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 2] = [Preset::Grain, Preset::Vignette];
+    pub const ALL: [Preset; 3] = [Preset::Grain, Preset::Vignette, Preset::Liquify];
 
     pub fn label(self) -> &'static str {
         match self {
             Preset::Grain => "Grain (group)",
             Preset::Vignette => "Vignette (group)",
+            Preset::Liquify => "Liquify (group)",
         }
     }
 
@@ -1381,6 +1385,7 @@ impl Preset {
         match self {
             Preset::Grain => &["grain", "film", "noise"],
             Preset::Vignette => &["vignette", "vignetting", "darken", "edges"],
+            Preset::Liquify => &["liquify", "push", "warp", "bloat", "pucker", "twirl"],
         }
     }
 }

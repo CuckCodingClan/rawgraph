@@ -1744,6 +1744,33 @@ pub fn vignette_preset() -> Result<MacroFile, GraphError> {
     graph.extract_macro(group, "Vignette", "Radial darkening or brightening from two Generator ramps")
 }
 
+/// The built-in Liquify group (#163): an entry Exposure (the one input, so one wire feeds both the picture
+/// and the size of the field) -> a Draw in Displacement mode (the liquify field, sized like the input) and a
+/// Displace node that moves the picture by that field (Offset mode, field on its Map input). Published:
+/// Amount (how far a field value of 1.0 moves the picture), Edges and Interpolation. The brush tool and its
+/// settings are the viewer's; selecting the group and painting paints into the Draw member.
+pub fn liquify_preset() -> Result<MacroFile, GraphError> {
+    let mut graph = Graph::new();
+    let entry = graph.add_node(NodeKind::Exposure, [0.0, 0.0]);
+    let field = graph.add_node(NodeKind::Draw, [240.0, 140.0]);
+    let displace = graph.add_node(NodeKind::Displace, [480.0, 0.0]);
+    graph.connect(entry, field, 0)?;
+    graph.connect(entry, displace, 0)?;
+    graph.connect(field, displace, 1)?;
+    // The paint mode is an All value (a Draw is Individual: its strokes belong to one image, the mode does not).
+    if let Some(n) = graph.node_mut(field) {
+        n.mode = super::Mode::All;
+        n.set_param("paint", ImageId(0), super::DRAW_PAINT_DISPLACEMENT as f32);
+        n.mode = super::Mode::Individual;
+    }
+    set_all(&mut graph, displace, &[("mode", 0.0), ("amount", 100.0)]);
+    let group = graph.group_nodes(&[entry, field, displace], "Liquify")?;
+    graph.publish_param(group, displace, "amount", Some("Amount"))?;
+    graph.publish_param(group, displace, "edges", Some("Edges"))?;
+    graph.publish_param(group, displace, "interpolation", Some("Interpolation"))?;
+    graph.extract_macro(group, "Liquify", "Push, twirl, bloat and pucker the picture with brushes (a Draw field driving a Displace node)")
+}
+
 impl Graph {
     /// Saves the group `id` with everything inside it as a macro.
     pub fn extract_macro(&self, id: NodeId, name: &str, description: &str) -> Result<MacroFile, GraphError> {

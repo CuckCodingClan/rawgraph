@@ -643,6 +643,11 @@ pub fn add_vignette_group(graph: &mut Graph, pos: P, level: Option<NodeId>) -> R
     add_preset_group(graph, rawgraph_core::graph::vignette_preset(), pos, level)
 }
 
+/// Inserts the built-in Liquify group (see `liquify_preset`) like [`add_develop_group`].
+pub fn add_liquify_group(graph: &mut Graph, pos: P, level: Option<NodeId>) -> Result<NodeId, String> {
+    add_preset_group(graph, rawgraph_core::graph::liquify_preset(), pos, level)
+}
+
 fn add_preset_group<E: std::fmt::Display>(graph: &mut Graph, preset: Result<rawgraph_core::graph::MacroFile, E>, pos: P, level: Option<NodeId>) -> Result<NodeId, String> {
     let backup = graph.clone();
     let result = preset.map_err(|e| e.to_string()).and_then(|preset| {

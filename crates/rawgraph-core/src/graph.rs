@@ -20,7 +20,7 @@ pub use spots::{Spot, SpotMode, MAX_SPOTS, SPOT_RADIUS_MAX, SPOT_RADIUS_MIN};
 
 use timelapse::time_sorted;
 pub use timelapse::{TimelapseData, MAX_DEFLICKER_WIDTH, MAX_TIMELAPSE_KEYFRAMES, MAX_TIMELAPSE_OFFSETS, TIMELAPSE_OFFSET_LIMIT_EV};
-pub use group::{develop_preset, grain_preset, vignette_preset, GroupDef, GroupPort, MacroFile, Published, PublishedTarget, ValueMap, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
+pub use group::{develop_preset, grain_preset, liquify_preset, vignette_preset, GroupDef, GroupPort, MacroFile, Published, PublishedTarget, ValueMap, LevelEdge, End, MAX_GROUP_DEPTH, MACRO_FORMAT_VERSION};
 pub use crate::capture::path_in_folder;
 use crate::capture::{name_key, normalize_path, CaptureInfo, KeyValue, Measure};
 use crate::color::OUTPUT_SPACES;
@@ -4258,6 +4258,7 @@ mod tests {
             (NodeKind::Defringe, "Defringe", "Detail"),
             (NodeKind::AiMask, "AI Mask", "Generators"),
             (NodeKind::SpotRemoval, "Spot Removal", "Detail"),
+            (NodeKind::Displace, "Displace", "Geometry"),
         ];
         assert_eq!(labels.len(), NodeKind::ALL.len());
         for (kind, label, category) in labels {
@@ -4945,7 +4946,7 @@ mod tests {
         let on = s.param_spec("measure_on").unwrap();
         assert_eq!((on.kind, on.default), (ParamKind::Choice(MEASURE_ON_OPTIONS), 0.0));
         assert!(NodeKind::ALL.contains(&c) && NodeKind::ALL.contains(&b) && NodeKind::ALL.contains(&s));
-        assert_eq!(NodeKind::ALL.len(), 38);
+        assert_eq!(NodeKind::ALL.len(), 39);
     }
 
     #[test]

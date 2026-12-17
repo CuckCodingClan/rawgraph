@@ -32,6 +32,7 @@ pub fn insert_ghost(graph: &Graph, level: Option<NodeId>, place: Place, choice: 
         Choice::DevelopGroup => insert_group(&mut trial, place, level, graph_edit::add_develop_group),
         Choice::Preset(Preset::Grain) => insert_group(&mut trial, place, level, graph_edit::add_grain_group),
         Choice::Preset(Preset::Vignette) => insert_group(&mut trial, place, level, graph_edit::add_vignette_group),
+        Choice::Preset(Preset::Liquify) => insert_group(&mut trial, place, level, graph_edit::add_liquify_group),
         Choice::Custom { .. } | Choice::Recipe { .. } => None,
     };
     let label = choice.label();

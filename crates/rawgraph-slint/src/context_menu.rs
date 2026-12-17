@@ -298,6 +298,7 @@ pub fn parse(id: &str) -> Option<Cmd> {
         "add-develop" => Cmd::AddDevelop,
         "add-grain" => Cmd::AddPreset(crate::graph_view::Preset::Grain),
         "add-vignette" => Cmd::AddPreset(crate::graph_view::Preset::Vignette),
+        "add-liquify" => Cmd::AddPreset(crate::graph_view::Preset::Liquify),
         "paste" => Cmd::Paste,
         "select-all" => Cmd::SelectAll,
         "group" => Cmd::GroupSelection,
@@ -383,6 +384,7 @@ pub fn canvas_menu(ctx: &CanvasCtx) -> Vec<Entry> {
             if cat == crate::graph_view::PRESET_CATEGORY {
                 list.push(Entry::item("Grain (group)", "", "add-grain"));
                 list.push(Entry::item("Vignette (group)", "", "add-vignette"));
+                list.push(Entry::item("Liquify (group)", "", "add-liquify"));
             }
             list.extend(kinds.into_iter().map(|k| Entry::item(k.label(), "", add_id(k))));
             Entry::sub(cat, list)
@@ -789,7 +791,7 @@ mod tests {
         let menu = canvas_menu(&CanvasCtx::default());
         let add = find(&menu, "Add node");
         let effects = find(&add.children, "Effects");
-        for (label, id) in [("Grain (group)", "add-grain"), ("Vignette (group)", "add-vignette")] {
+        for (label, id) in [("Grain (group)", "add-grain"), ("Vignette (group)", "add-vignette"), ("Liquify (group)", "add-liquify")] {
             assert_eq!(find(&effects.children, label).id, id);
         }
         assert_eq!(parse("add-grain"), Some(Cmd::AddPreset(crate::graph_view::Preset::Grain)));

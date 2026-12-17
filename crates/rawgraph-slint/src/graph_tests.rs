@@ -675,6 +675,20 @@ fn search_offers_the_grain_and_vignette_groups_and_inserts_them() {
 }
 
 #[test]
+fn search_finds_displace_and_the_liquify_group_by_their_aliases() {
+    let (g, _, _) = chain();
+    for word in ["warp", "distort", "offset", "displacement map"] {
+        assert!(search_choices(&g, word, None, None, None, &[]).contains(&Choice::Kind(NodeKind::Displace)), "{word}");
+    }
+    for word in ["liquify", "push", "warp", "bloat", "pucker", "twirl"] {
+        assert!(search_choices(&g, word, None, None, None, &[]).contains(&Choice::Preset(Preset::Liquify)), "{word}");
+    }
+    let mut g = Graph::new();
+    let liquify = crate::graph_edit::add_liquify_group(&mut g, [0.0, 0.0], None).unwrap();
+    assert_eq!(g.node(liquify).unwrap().group().unwrap().label, "Liquify");
+}
+
+#[test]
 fn search_offers_recipes_with_and_without_a_connection() {
     let (g, a, _) = chain();
     let recipes = vec!["Warm Film".to_owned(), "Sky".to_owned()];
